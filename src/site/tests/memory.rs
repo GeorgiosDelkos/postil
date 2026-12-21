@@ -9,7 +9,7 @@ use super::*;
 use crate::memory::{self, Memory, State};
 use crate::notes;
 use crate::settings::TeamMemory;
-use crate::testing::TempDir;
+use crate::testing::{TempDir, signal_in_stub, wait_in_stub};
 
 const CHECK: &str = "postil://localhost/api/memory/check";
 const SETUP: &str = "postil://localhost/api/memory/setup";
@@ -158,11 +158,11 @@ fn an_older_check_that_ends_after_a_newer_one_does_not_replace_its_state() {
     program(
         &bin,
         &format!(
-            "if [ ! -f {first} ]; then\n  /usr/bin/touch {first}\n  echo in > {entered}\n  \
-             /bin/cat {gate} > /dev/null\n  exit 1\nfi\nexit 0",
+            "if [ ! -f {first} ]; then\n  /usr/bin/touch {first}\n  {entered}\n  {gate}\n  \
+             exit 1\nfi\nexit 0",
             first = first.display(),
-            entered = entered.display(),
-            gate = gate.display(),
+            entered = signal_in_stub(&entered, "in"),
+            gate = wait_in_stub(&gate),
         ),
     );
 
@@ -244,15 +244,17 @@ doctor) echo >> {dir}/doctors; [ -f {dir}/configured ] && exit 0; exit 1 ;;
     echo "Error: a config already exists at /tmp/c; run doctor" >&2
     exit 1
   fi
-  echo started > {dir}/started
-  /bin/cat {dir}/gate > /dev/null
+  {signal}
+  {wait}
   /usr/bin/touch {dir}/configured
   echo "INFO probe passed" >&2
   echo "Trial vault ready at /tmp/v."
   echo "  1. Ask an agent to remember something."
   exit 0 ;;
 *) echo "unexpected arguments: $*" >&2; exit 9 ;;
-esac"#
+esac"#,
+            signal = signal_in_stub(&started, "started"),
+            wait = wait_in_stub(&gate),
         ),
     );
 
@@ -457,10 +459,7 @@ fn team_memory_turns_on_only_when_ready_and_stays_on_when_the_program_goes() {
     // While a check runs, the state is not known yet.
     let gate = bin.path().join("gate");
     make_fifo(&gate);
-    program(
-        &bin,
-        &format!("/bin/cat {} > /dev/null\nexit 0", gate.display()),
-    );
+    program(&bin, &format!("{}\nexit 0", wait_in_stub(&gate)));
     post(&site, CHECK, "");
     refused("hippius-mem is still being checked");
     fs::write(&gate, "go").unwrap();
@@ -1088,14 +1087,14 @@ fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
         &format!(
             "  *'\"method\":\"initialize\"'*)\n    \
              if [ ! -f {first} ]; then\n      \
-             /usr/bin/touch {first}; echo in > {entered}; /bin/cat {gate} > /dev/null\n      \
+             /usr/bin/touch {first}; {entered}; {gate}\n      \
              echo 'Error: failed to load configuration' >&2; exit 1\n    \
              fi\n    \
              reply \"$id\" '{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\
              \"serverInfo\":{{\"name\":\"rmcp\",\"version\":\"3.9.0\"}}}}' ;;",
             first = first.display(),
-            entered = entered.display(),
-            gate = gate.display(),
+            entered = signal_in_stub(&entered, "in"),
+            gate = wait_in_stub(&gate),
         ),
     );
 
@@ -1126,8 +1125,8 @@ fn closing_the_window_stops_a_server_whose_handshake_hangs() {
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            "  *'\"method\":\"initialize\"'*) echo in > {}; /bin/sleep 60 & wait ;;",
-            entered.display()
+            "  *'\"method\":\"initialize\"'*) {}; /bin/sleep 60 & wait ;;",
+            signal_in_stub(&entered, "in")
         ),
     );
 
@@ -1303,10 +1302,9 @@ fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_fil
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            "  *first.rs*) echo in > {entered}; /bin/cat {gate} > /dev/null; \
-             text \"$id\" '{pointers}' ;;",
-            entered = entered.display(),
-            gate = gate.display(),
+            "  *first.rs*) {entered}; {gate}; text \"$id\" '{pointers}' ;;",
+            entered = signal_in_stub(&entered, "in"),
+            gate = wait_in_stub(&gate),
             pointers = pointers(),
         ),
     );
@@ -2064,9 +2062,9 @@ fn closing_the_window_ends_a_doctor_under_way() {
     make_fifo(&entered);
     agents.write(&format!(
         "case \"$*\" in\ndoctor)\n  /bin/sleep 60 &\n  echo $! > {pid}\n  \
-         echo in > {entered}\n  wait\n  ;;\nesac\n{serving}",
+         {entered}\n  wait\n  ;;\nesac\n{serving}",
         pid = pid_file.display(),
-        entered = entered.display(),
+        entered = signal_in_stub(&entered, "in"),
         serving = agents.serving(),
     ));
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
@@ -2642,11 +2640,10 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            "  *'\"summary\":\"slow'*'\"name\":\"remember\"'*) echo in > {entered}; \
-             /bin/cat {gate} > /dev/null; \
+            "  *'\"summary\":\"slow'*'\"name\":\"remember\"'*) {entered}; {gate}; \
              text \"$id\" '{{\\\"id\\\":\\\"mem_01SLOW\\\",\\\"repo\\\":\\\"global\\\"}}' ;;",
-            entered = entered.display(),
-            gate = gate.display(),
+            entered = signal_in_stub(&entered, "in"),
+            gate = wait_in_stub(&gate),
         ),
     );
 
@@ -2935,11 +2932,10 @@ fn a_check_that_ends_while_a_save_runs_keeps_its_answer_and_writes_once() {
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            "  *'\"summary\":\"slow'*'\"name\":\"remember\"'*) echo in > {entered}; \
-             /bin/cat {gate} > /dev/null; \
+            "  *'\"summary\":\"slow'*'\"name\":\"remember\"'*) {entered}; {gate}; \
              text \"$id\" '{{\\\"id\\\":\\\"mem_01SLOW\\\",\\\"repo\\\":\\\"global\\\"}}' ;;",
-            entered = entered.display(),
-            gate = gate.display(),
+            entered = signal_in_stub(&entered, "in"),
+            gate = wait_in_stub(&gate),
         ),
     );
 
@@ -3986,10 +3982,12 @@ fn a_project_opened_during_a_set_up_is_checked_once_it_ends() {
 doctor) /bin/pwd -P > {dir}/cwd; exit 0 ;;
 "quickstart --no-wire")
   /bin/cat > /dev/null
-  echo started > {dir}/started
-  /bin/cat {dir}/gate > /dev/null
+  {signal}
+  {wait}
   exit 0 ;;
-esac"#
+esac"#,
+            signal = signal_in_stub(&started, "started"),
+            wait = wait_in_stub(&gate),
         ),
     );
 
@@ -4084,7 +4082,6 @@ fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
     repo.write("a.txt", "a\n");
 
     let bin = TempDir::new("memory-save-again-running-bin");
-    let dir = bin.path().display();
     let started = bin.path().join("started");
     let gate = bin.path().join("gate");
 
@@ -4094,7 +4091,9 @@ fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            r#"  *'"name":"remember"'*) echo started > {dir}/started; /bin/cat {dir}/gate > /dev/null; text "$id" '{{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}}' ;;"#
+            r#"  *'"name":"remember"'*) {signal}; {wait}; text "$id" '{{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}}' ;;"#,
+            signal = signal_in_stub(&started, "started"),
+            wait = wait_in_stub(&gate),
         ),
     );
 

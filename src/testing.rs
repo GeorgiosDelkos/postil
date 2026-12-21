@@ -149,7 +149,9 @@ fn running_pids() -> Option<std::collections::HashSet<u32>> {
 }
 
 /// Makes a named pipe at `path`, through which a process the test starts tells it something
-/// happened: the test's read ends when the process has written and closed the pipe.
+/// happened: the test's read ends when the process has written and closed the pipe. A stub
+/// script writes it with [`signal_in_stub`], or waits at it with [`wait_in_stub`], never with a
+/// bare `echo` or `cat`, which would wait for good once the test process is gone.
 pub(crate) fn make_fifo(path: &Path) {
     let made = Command::new("mkfifo")
         .arg(path)
@@ -175,6 +177,45 @@ pub(crate) fn read_fifo(path: &Path, wait: Duration) -> String {
         .recv_timeout(wait)
         .unwrap_or_else(|_| panic!("nothing wrote {} in {wait:?}", path.display()))
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// Shell text, for a stub script a test writes, that writes `text` into the named pipe at
+/// `fifo`, as `echo text > fifo` does: the test's [`read_fifo`] learns from it that the stub got
+/// there. The stub gives up, and exits, when this test process is gone or after
+/// [`STUB_PATIENCE_TICKS`] ([`bounded_in_stub`]).
+pub(crate) fn signal_in_stub(fifo: &Path, text: &str) -> String {
+    bounded_in_stub(&format!("echo {text} > {}", fifo.display()))
+}
+
+/// Shell text, for a stub script a test writes, that waits until the test writes the named pipe
+/// at `fifo` and closes it, a gate the test opens when it is ready. The stub gives up, and
+/// exits, when this test process is gone or after [`STUB_PATIENCE_TICKS`] ([`bounded_in_stub`]).
+pub(crate) fn wait_in_stub(fifo: &Path) -> String {
+    bounded_in_stub(&format!("/bin/cat {} > /dev/null", fifo.display()))
+}
+
+/// How many tenths of a second a stub waits at a named pipe at most: a minute, far longer than
+/// any test waits for it.
+const STUB_PATIENCE_TICKS: u32 = 600;
+
+/// Shell text that runs `operation`, an open of a named pipe that blocks until the test opens
+/// the other end, in the background, with a watcher that kills it once this test process is
+/// gone or after [`STUB_PATIENCE_TICKS`]; the stub exits then. Waiting itself, a stub killed with
+/// its test process would wait for good (issue #409): Postil kills a stub's process group when
+/// it is done with it, but a test process killed (Ctrl-C, a timeout) kills nothing, and the
+/// stub, never reading its standard input again, never sees it end. The pid is the test
+/// process's: the script is written by the test that starts it. The watcher holds none of the
+/// stub's output open, and the stub goes on as soon as the pipe opens.
+fn bounded_in_stub(operation: &str) -> String {
+    let test = std::process::id();
+
+    format!(
+        "{{ {operation} & postil_op=$!; \
+         ( n=0; while [ $n -lt {STUB_PATIENCE_TICKS} ] && kill -0 {test} 2> /dev/null; do \
+         /bin/sleep 0.1; n=$((n + 1)); done; kill $postil_op ) < /dev/null > /dev/null 2>&1 & \
+         postil_watch=$!; wait $postil_op; postil_done=$?; kill $postil_watch 2> /dev/null; \
+         [ $postil_done -eq 0 ] || exit 1; }}"
+    )
 }
 
 /// Whether the tests run as root, which file modes do not stop: a test that relies on a mode

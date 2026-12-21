@@ -2032,11 +2032,17 @@ async function prompt(id, params) {
       // has exited, the grandchild writes `<pid file>.exited`, which a test cannot learn from
       // the pid: an exited agent stays a zombie until it is reaped. The grandchild learns it
       // from its standard input, a pipe only the agent writes to: the pipe ends when the
-      // agent exits. It then stays, holding standard error, until its group is killed.
+      // agent exits. It then stays, holding standard error, until its group is killed, or at
+      // most a minute should its test process be gone and kill nothing.
       const exited = JSON.stringify(`${extra[0]}.exited`);
-      const watch = `process.stdin.on("end", () => {
-          require("node:fs").writeFileSync(${exited}, "x");
-          setInterval(() => {}, 1000);
+      const watch = `const testAlive = ${testAlive};
+        const tellTest = ${tellTest};
+        process.stdin.on("end", () => {
+          tellTest(${testProcess}, ${exited}, "x");
+          const since = Date.now();
+          setInterval(() => {
+            if (!testAlive(${testProcess}) || Date.now() - since > 60_000) process.exit(0);
+          }, 100);
         }).resume();`;
       spawn(process.execPath, ["-e", watch], { stdio: ["pipe", "ignore", "inherit"] });
       send({ id, result: { stopReason: "end_turn" } });
@@ -2219,10 +2225,54 @@ async function prompt(id, params) {
   }
 }
 
+// The test process that started this agent: Postil, in the test, starts it itself.
+const testProcess = process.ppid;
+
+// Whether the process `test` runs. It names nothing but its argument and globals, so the
+// grandchild of "exit-leaving-stderr" runs its text too.
+function testAlive(test) {
+  try {
+    process.kill(test, 0);
+
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// Writes `text` to the file at `path` for the test process `test`, as `writeFileSync` does. A
+// test that waits for it made it a named pipe, which opens only once the test opens its end to
+// read: until then this asks again every 20 ms, and gives up once the test process is gone or
+// after a minute, far longer than any test waits. Waiting in the open itself, an agent whose
+// test process was killed would wait there for good (issue #409), as `src/testing.rs`'s
+// `bounded_in_stub` keeps the shell stubs from doing. It names nothing but its arguments,
+// `testAlive` and globals, so the grandchild of "exit-leaving-stderr" runs its text too.
+function tellTest(test, path, text) {
+  const fs = process.getBuiltinModule("node:fs");
+  const { O_CREAT, O_NONBLOCK, O_TRUNC, O_WRONLY } = fs.constants;
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try {
+      const fd = fs.openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK);
+      fs.writeSync(fd, text);
+      fs.closeSync(fd);
+
+      return;
+    } catch (error) {
+      // ENXIO: a named pipe no one reads yet.
+      if (error.code !== "ENXIO") throw error;
+    }
+
+    if (Date.now() > deadline || !testAlive(test)) return;
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
+
 // These agents say who they are, so a test can check that they are gone.
 const tellsPid = ["silent", "exit-after-turn", "exit-leaving-stderr", "reviewer-silent"];
 if (tellsPid.includes(scenario) && extra[0]) {
-  writeFileSync(extra[0], String(process.pid));
+  tellTest(testProcess, extra[0], String(process.pid));
 }
 
 // "close-stdin": answers `initialize` and `session/new`, then closes its standard input and
