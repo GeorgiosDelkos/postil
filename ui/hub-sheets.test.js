@@ -7,6 +7,7 @@ import {
   autopilotIdle,
   autopilotPausedSays,
   autopilotQuotaHoldSays,
+  autopilotCatchUpHeldSays,
   autopilotDiskHoldSays,
   autopilotQueueSays,
   autopilotOutcome,
@@ -202,6 +203,7 @@ test("the Autopilot sheet says when the disk holds launches back, while it runs 
   const ap = {
     enabled: true,
     paused: false,
+    pendingCount: 1,
     diskHold: {
       free: 5_000_000_000,
       floor: 20_000_000_000,
@@ -216,6 +218,36 @@ test("the Autopilot sheet says when the disk holds launches back, while it runs 
   assert.equal(autopilotDiskHoldSays({ ...ap, enabled: false }), null);
   assert.equal(autopilotDiskHoldSays({ enabled: true }), null, "an older server says none");
   assert.equal(autopilotDiskHoldSays(null), null);
+  // None queued, none is said to start: a catch-up queues nothing (#381).
+  assert.equal(
+    autopilotDiskHoldSays({ ...ap, pendingCount: 0 }),
+    "Launches are held: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free. Ending threads frees some.",
+  );
+});
+
+test("the Autopilot sheet lists what its catch-up holds for the disk, while it runs (#381)", () => {
+  const ap = {
+    enabled: true,
+    paused: false,
+    catchUpHeld: [
+      {
+        repoPath: "/r",
+        repoName: "api",
+        kind: "issue",
+        number: 21,
+        title: "Fix the typo",
+        url: "https://github.com/o/api/issues/21",
+        rule: "implementEasyIssue",
+      },
+    ],
+  };
+  assert.deepEqual(autopilotCatchUpHeldSays(ap), [
+    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
+  ]);
+  assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, paused: true }), []);
+  assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, enabled: false }), []);
+  assert.deepEqual(autopilotCatchUpHeldSays({ enabled: true }), [], "an older server says none");
+  assert.deepEqual(autopilotCatchUpHeldSays(null), []);
 });
 
 test("the Autopilot sheet says whose quota holds launches back, while it runs (#346)", () => {

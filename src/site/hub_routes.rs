@@ -125,7 +125,13 @@ impl Site {
     fn autopilot_view(&self) -> crate::autopilot::AutopilotView {
         let enabled = self.current_settings().autopilot().enabled;
         let (running, _) = self.running_pipeline_counts();
-        self.autopilot.view(enabled, running)
+        let mut view = self.autopilot.view(enabled, running);
+        // Said as a disk hold is: only while Autopilot runs.
+        if enabled && !view.paused {
+            view.catch_up_held = self.catch_up_held_for_disk();
+        }
+
+        view
     }
 
     fn respond_autopilot(&self, path: &str, method: &Method, body: &[u8]) -> Reply {

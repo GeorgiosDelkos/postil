@@ -10,11 +10,15 @@
 //! event's would be (launched, or queued while Autopilot is paused or has no room); what else
 //! of it waits is left for the next tick too. What still waits [`GIVE_UP_SECS`] after it was
 //! first looked at is given up.
+//!
+//! A launch the disk holds is still queued by nothing, but the sheet lists it for as long as
+//! the hold lasts ([`CatchUpHeld`]), so that turning Autopilot on while the disk is low says
+//! what waits and that it is tried again (issue #381).
 
 use std::collections::{HashMap, HashSet};
 
 use super::{Batch, Considered, IssueWaits, LaunchRoom};
-use crate::autopilot::{AutopilotOutcome, AutopilotRule, RuleMatch};
+use crate::autopilot::{AutopilotOutcome, AutopilotRule, CatchUpHeld, RuleMatch};
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
 use crate::settings::{AutopilotSettings, Settings};
@@ -58,6 +62,22 @@ pub(in crate::site) struct CatchUp {
     /// The evaluated issues left for the next tick (no room, they wait, or a launch held
     /// Autopilot's lock), by repository and number, and since when they were awaited.
     evaluated: Vec<(String, u64, u64)>,
+    /// Counts the passes of the catch-up over the repositories, so that one finds what the
+    /// pass before it held and this one did not.
+    pass: u64,
+    /// The launch the catch-up holds for the disk in each repository, by its path, and the
+    /// pass that last held it.
+    held_for_disk: HashMap<String, (CatchUpHeld, u64)>,
+}
+
+impl CatchUp {
+    /// Forgets the launches held for the disk; returns whether any was.
+    fn forget_held(&mut self) -> bool {
+        let any = !self.held_for_disk.is_empty();
+        self.held_for_disk.clear();
+
+        any
+    }
 }
 
 /// What a catch-up made of one item's match.
@@ -148,8 +168,15 @@ impl Site {
             if catch_up.rules.is_empty() {
                 catch_up.done.clear();
                 catch_up.asked.clear();
+                let forgot = catch_up.forget_held();
+                drop(catch_up);
+                if forgot {
+                    (self.signals.hub)();
+                }
+
                 return rechecks_left;
             }
+            catch_up.pass += 1;
             (
                 catch_up.rules.clone(),
                 catch_up.round,
@@ -184,7 +211,13 @@ impl Site {
                 rules: &rules,
                 since,
             };
-            if self.consider_autopilot(&events, &items, batch) == Considered::All {
+            let considered = self.consider_autopilot(&events, &items, batch);
+            // Considered, the repository's launch held for the disk is the one this pass
+            // held, if any: what it held before found room, or waits for something else.
+            if considered != Considered::Busy {
+                self.forget_held_before(&path);
+            }
+            if considered == Considered::All {
                 let mut catch_up = lock(&self.autopilot_catch_up);
                 if catch_up.round == round {
                     catch_up.done.insert(path);
@@ -199,9 +232,62 @@ impl Site {
                 catch_up.rules.clear();
                 catch_up.done.clear();
                 catch_up.asked.clear();
+                let forgot = catch_up.forget_held();
+                drop(catch_up);
+                if forgot {
+                    (self.signals.hub)();
+                }
             }
         }
+
         left || rechecks_left
+    }
+
+    /// Forgets the launch held for the disk in the repository at `path` unless this pass of
+    /// the catch-up held it, nudging the page when one was.
+    fn forget_held_before(&self, path: &str) {
+        let mut catch_up = lock(&self.autopilot_catch_up);
+        let pass = catch_up.pass;
+        let stale = catch_up
+            .held_for_disk
+            .get(path)
+            .is_some_and(|(_, held_in)| *held_in != pass);
+        if stale {
+            catch_up.held_for_disk.remove(path);
+            drop(catch_up);
+            (self.signals.hub)();
+        }
+    }
+
+    /// Notes that the catch-up holds the launch of `rule` on `item` for the disk, nudging the
+    /// page when it holds another than before in the repository.
+    fn note_held_for_disk(&self, item: &HubItem, rule: AutopilotRule) {
+        let held = CatchUpHeld::of(item, rule);
+        let mut catch_up = lock(&self.autopilot_catch_up);
+        let pass = catch_up.pass;
+        let changed = catch_up
+            .held_for_disk
+            .get(&item.repo_path)
+            .is_none_or(|(was, _)| *was != held);
+        catch_up
+            .held_for_disk
+            .insert(item.repo_path.clone(), (held, pass));
+        drop(catch_up);
+        if changed {
+            (self.signals.hub)();
+        }
+    }
+
+    /// The launches the catch-up holds for the disk, by repository name.
+    pub(in crate::site) fn catch_up_held_for_disk(&self) -> Vec<CatchUpHeld> {
+        let mut held: Vec<CatchUpHeld> = lock(&self.autopilot_catch_up)
+            .held_for_disk
+            .values()
+            .map(|(held, _)| held.clone())
+            .collect();
+        held.sort_by(|a, b| a.repo_name.cmp(&b.repo_name).then(a.number.cmp(&b.number)));
+
+        held
     }
 
     /// Moves the start of the catch-up under way `secs` back.
@@ -213,7 +299,11 @@ impl Site {
 
     /// Notes that `item`, of an event, is an issue that has no evaluation of it as it is now
     /// while a rule that takes up issues is on: the evaluation that lands may match the rule
-    /// where the issue's triage did not ([`Self::consider_evaluated_issue`]).
+    /// where the issue's triage did not ([`Self::consider_evaluated_issue`]). Newly awaited,
+    /// its evaluation is asked for, pushing out none another asked for: a change of its
+    /// labels drops the one it had, and nothing else may ask for it again while the Hub does
+    /// not show it (issue #381). One the full urgent queue refuses is left to the background
+    /// evaluator.
     pub(super) fn await_evaluation(&self, item: &HubItem, ap: &AutopilotSettings) {
         let on = rules_on(ap);
         if item.kind != WorkKind::Issue
@@ -235,9 +325,13 @@ impl Site {
         {
             awaited.remove(&oldest);
         }
-        awaited
-            .entry((item.repo_path.clone(), item.number))
-            .or_insert(now);
+        let key = (item.repo_path.clone(), item.number);
+        if awaited.contains_key(&key) {
+            return;
+        }
+        awaited.insert(key, now);
+        drop(catch_up);
+        self.ask_issue_evaluation(item, None, false);
     }
 
     /// Considers `item`, an issue whose evaluation was just applied, as it stands, if an event
@@ -365,8 +459,11 @@ impl Site {
             Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
             None => {}
         }
-        // Low on disk, nothing launches: what is left waits for room.
+        // Low on disk, nothing launches: what is left waits for room, and the sheet lists
+        // what would launch first.
         if self.autopilot_disk_block(item).is_some() {
+            self.note_held_for_disk(item, plan.rule);
+
             return Taken::NoRoom;
         }
         if self
