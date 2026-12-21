@@ -5172,7 +5172,7 @@ test("OpenCode refused in the repository says why once, and its follow-up boxes 
   assert.equal(await detail.getByText("the agent cannot be used").count(), 0);
   // The engineer may fix why (their configuration, a plugin in the worktree): Send stays.
   const warning =
-    "OpenCode is not started in this repository (see the failure above): a follow-up is refused too until that is fixed.";
+    "OpenCode is not started in this repository: a follow-up is refused too until that is fixed.";
   await detail.locator(".follow-up .note-dialog-why", { hasText: warning }).waitFor();
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to OpenCode/ });
   assert.ok(await send.isEnabled(), "the cause may be fixed in place");

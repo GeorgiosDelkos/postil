@@ -567,7 +567,7 @@ test("a run whose agent is not started in its repository warns its follow-up, un
   const exited = run("R2", "failed", [{ kind: "failed", error: "the agent exited: bye" }]);
   assert.match(
     notStartedWarning(refused),
-    /^OpenCode is not started in this repository \(see the failure above\): a follow-up is refused too until that is fixed\. Fix it and send again, or start a new run with another agent\.$/,
+    /^OpenCode is not started in this repository: a follow-up is refused too until that is fixed\. Fix it and send again, or start a new run with another agent\.$/,
   );
   assert.equal(notStartedWarning(exited), null);
   assert.equal(notStartedWarning(run("R3", "ended")), null);

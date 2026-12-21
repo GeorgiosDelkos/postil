@@ -377,8 +377,7 @@ export function runFailure(run) {
 // OpenCode configuration) or the worktree's: the box stays open, and says so (issue #381).
 export function notStartedWarning(run) {
   if (!run?.entries?.some((entry) => entry.kind === "agentNotStarted")) return null;
-
-  return `${run.agent} is not started in this repository (see the failure above): a follow-up is refused too until that is fixed. Fix it and send again, or start a new run with another agent.`;
+  return `${run.agent} is not started in this repository: a follow-up is refused too until that is fixed. Fix it and send again, or start a new run with another agent.`;
 }
 
 // A short human-readable explanation when a reviewer stage did not finish cleanly, or null.
