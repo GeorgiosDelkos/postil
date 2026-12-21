@@ -832,7 +832,8 @@ engineer is told at once, in every run, by the path of a run that waits for them
 an unread Activity entry of the pipeline's item, drawn red (`agentUnasked`, "An agent ran
 “git push origin HEAD” without asking Postil"; its row in the sheet names the item and the
 age as any other does, and a summary quoting a long command is cut with an ellipsis inside the
-row and given whole on hover, issue #339), and a macOS notification, which counts as
+row and given whole on hover, issue #339; the item's title is cut first, then its
+repository's name, never its number, issue #362), and a macOS notification, which counts as
 urgent: sent at high signal too, only Off silences it. A run of no item the Hub shows is told
 by the notification alone. No answer closes the entry, so it stays unread until the engineer
 reads it. The kind is new to the events file, so the file is version 3 from then on ("A run
@@ -1155,6 +1156,11 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
+- **A note lets go of a deleted run.** When Delete or Clear in the Work Tree removes finished
+  work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
+  goes with it, as an ask's status is its run's; any other note that named one of those runs
+  is resolved with no run (`notes::forget_runs`, issue #363). No note is left naming a run
+  that is gone, which every page load would ask for and get 404.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
@@ -1182,7 +1188,9 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   timed out or asked anew, the sheet reads the run again and says nothing waits any more, or
   draws the new request; a plan still at its gate is left as drawn, with what was typed for it.
   The keys answer nothing while the focus is in a field (`input`, `textarea`, `select`,
-  `[contenteditable]`), as on the open project's pages. "Switch to
+  `[contenteditable]`), as on the open project's pages. Cmd-Enter sends a question's answer
+  wherever the focus is in the sheet: a click on a choice, which WebKit does not focus, leaves
+  it on the dialog, outside the form (issue #361). "Switch to
   <repo>" stays at its foot and in the item's dock, never needed. A request left open,
   answered or withdrawn tells the Hub too, a pipeline's thread only. A pipeline another
   Postil process runs says nothing of it, and is still answered by switching there (its runner

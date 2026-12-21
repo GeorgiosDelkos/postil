@@ -2208,6 +2208,131 @@ test("with two repositories, the one not open stops its runs in place, asking on
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #361: a click on a choice does not focus it in WebKit, so the focus falls back to the sheet's
+// dialog, outside the question's form; Cmd-Enter sends the answer all the same.
+test("the Hub's answer sheet sends a choice picked with the mouse on Cmd-Enter", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const startedAt = Date.now() - 60_000;
+  const waiting = {
+    runId: "R12",
+    kind: "question",
+    title: "Which colour should the button be?",
+    agent: "Fake",
+    startedAt,
+  };
+  const pipeline = {
+    id: "R11",
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "running",
+        runId: "R12",
+        startedAt,
+      },
+    ],
+    activeRunId: "R12",
+    createdAt: startedAt,
+    prReviewSubmitted: false,
+    writablePr: false,
+    waiting,
+  };
+  const issue = {
+    repoPath: "/web",
+    repoName: "web",
+    kind: "issue",
+    number: 18,
+    title: "Colour the button",
+    url: "https://github.com/o/web/issues/18",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    pipeline,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/web", name: "web", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [issue],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/run\?id=R12/, (route) =>
+    route.fulfill({
+      json: {
+        id: "R12",
+        agent: "Fake",
+        status: "waiting",
+        entries: [
+          {
+            kind: "question",
+            request: 0,
+            message: "Which colour should the button be?",
+            fields: {
+              type: "object",
+              properties: { colour: { type: "string", title: "Colour", enum: ["red", "blue"] } },
+            },
+          },
+        ],
+      },
+    }),
+  );
+  const answers = [];
+  await page.route(/\/api\/run\/question/, (route) => {
+    const url = new URL(route.request().url());
+    answers.push({
+      repo: url.searchParams.get("repo"),
+      body: JSON.parse(route.request().postData()),
+    });
+    return route.fulfill({ json: {} });
+  });
+
+  await openHubView(page);
+  await openLane(page, "issue:/web::18");
+  await page.locator("#hub .hub-stage-workbench > .dock .dock-main", { hasText: "Answer" }).click();
+  const sheet = page.locator("#hub-answer");
+  await sheet.getByRole("button", { name: /Send answer/ }).waitFor();
+  await sheet.locator("label.question-choice", { hasText: "red" }).click();
+  assert.equal(await sheet.getByRole("radio", { name: "red" }).isChecked(), true);
+  // Wherever the click left the focus in the sheet, the dialog itself included.
+  await sheet.evaluate((dialog) => {
+    dialog.tabIndex = -1;
+    dialog.focus();
+  });
+  await page.keyboard.press("Meta+Enter");
+  await sheet.waitFor({ state: "hidden" });
+  assert.deepEqual(answers, [
+    { repo: "/web", body: { run: "R12", request: 0, content: { colour: "red" } } },
+  ]);
+});
+
 // #296: postil-playground-web#6 is blocked on postil-playground-api#4. Up next says so, linked
 // to the blocking issue, after what is ready to start; its item recommends nothing, and still
 // starts on "Start anyway".
@@ -3208,14 +3333,15 @@ test("a call an agent ran without asking is a red unread entry in Activity", asy
 test("an alert quoting a long command is cut inside its Activity row, and the item and age stay in sight", async (t) => {
   const { page } = await openProject(t, "plain");
   const command = `git push https://x-access-token:${"a".repeat(40)}@github.com/o/r.git HEAD:refs/heads/x`;
+  // A long repository name and title (#362): they are cut, never the item's number.
   const event = {
     id: "E10",
     timestamp: Math.floor(Date.now() / 1000),
     repoPath: "/r",
-    repoName: "r",
+    repoName: "postil-playground-api-w1-with-a-much-longer-name",
     kind: "issue",
     number: 50,
-    title: "Fake-agent unasked probe",
+    title: "Should the new comment above the router mention every single route it registers",
     url: "https://github.com/o/r/issues/50",
     revision: "1",
     priority: "P3",
@@ -3251,9 +3377,27 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
       ageText: age.textContent,
       cut: say.scrollWidth > say.clientWidth,
       whole: say.title,
+      number: text.querySelector(".hub-event-number").textContent,
+      numberWhole: (() => {
+        const number = text.querySelector(".hub-event-number");
+        return (
+          number.scrollWidth <= number.clientWidth &&
+          of(number).width > 0 &&
+          of(number).right <= of(text).right + 0.5
+        );
+      })(),
+      repoCut: (() => {
+        const repo = text.querySelector(".hub-event-repo");
+        return repo.scrollWidth > repo.clientWidth && repo.clientWidth > 0;
+      })(),
+      itemTitle: text.title,
     };
   });
   assert.equal(laid.inside, true, "nothing runs past the row");
+  assert.equal(laid.number, " #50");
+  assert.equal(laid.numberWhole, true, "the item's number is whole and in sight");
+  assert.equal(laid.repoCut, true, "the repository's name is cut, and still shows");
+  assert.equal(laid.itemTitle, `${event.repoName} #50 · ${event.title}`);
   assert.ok(laid.textWidth > 80, `the item keeps room: ${laid.textWidth}`);
   assert.ok(laid.ageWidth > 0, "the age is in sight");
   assert.equal(laid.ageText, "just now");
@@ -9277,6 +9421,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   assert.equal(await laneOf(page, "thread:R1").count(), 0);
 
   // Bulk two-click Clear in Code Mode's Work Tree removes the discarded R2 item from UI and disk.
+  await recordFailures(page);
   await page.locator("#toggle-files").click();
   await page.locator("#toggle-files").click();
   const clearBtn = page.locator("#inbox .inbox-group-clear");
@@ -9284,6 +9429,11 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await clickThenRedraw(page, clearBtn);
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor({ state: "detached" });
+  await page
+    .locator("#toast")
+    .getByText(/^Cleared /)
+    .waitFor();
+  assert.deepEqual(await page.evaluate(() => window.failures), [], "an error was shown (#358)");
 
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
@@ -9336,10 +9486,104 @@ test("a thread deleted with its follow-up leaves no ask for the deleted runs' lo
     const runs = await fetch("api/runs").then((res) => res.json());
     return !runs.runs.includes("R1") && !runs.runs.includes("R2");
   });
-  // The notes sent in them still name them: the tray draws them.
+  // The notes sent in them name them no more (#363): the tray draws them.
+  const named = (await api("api/notes")).notes.filter((note) =>
+    ["R1", "R2"].includes(note.state.run),
+  );
+  assert.deepEqual(named, [], "a note still names a deleted run");
   await page.locator("#toggle-files").click();
   await page.locator("#tab-notes").click();
   await page.waitForTimeout(500);
+  assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
+});
+
+// Each signal that something failed shown on the page from now on, by its text.
+async function recordFailures(page) {
+  await page.evaluate(() => {
+    window.failures = [];
+    const toast = document.getElementById("toast");
+    new MutationObserver(() => {
+      if (toast.classList.contains("tone-fail")) window.failures.push(toast.textContent);
+    }).observe(toast, { attributes: true, childList: true, subtree: true });
+  });
+}
+
+// #358, #363: the Work Tree's Delete and Clear on finished asks. Each says what it did, with no
+// error, and no note is left naming a deleted run, which a page load would ask for. An ask's
+// thread stays open until the ask is resolved, so Clear keeps the other two with their notes.
+test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no load asks for a deleted run", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  for (const [body, run] of [
+    ["ask one?", "R1"],
+    ["ask two?", "R2"],
+    ["ask three?", "R3"],
+  ]) {
+    const note = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body };
+    await api("api/run/ask", { method: "POST", body: JSON.stringify({ note }) });
+    await until(
+      page,
+      async (id) => {
+        const res = await fetch(`api/run?id=${id}`);
+        return res.ok && (await res.json()).status === "ended";
+      },
+      run,
+    );
+  }
+  const askedGone = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.status() === 404 && url.pathname.endsWith("/api/run")) askedGone.push(url.search);
+  });
+  await recordFailures(page);
+
+  // Code again: the left rail shows the Work Tree, its Done group with the three asks.
+  await page.locator("#toggle-files").click();
+  const toast = page.locator("#toast");
+  const del = page.locator('#inbox .inbox-row-delete[data-delete-id="R3"]');
+  await del.waitFor({ state: "attached" });
+  await page
+    .locator("#inbox .inbox-item-row", {
+      has: page.locator('.inbox-row-delete[data-delete-id="R3"]'),
+    })
+    .hover();
+  await del.click();
+  // A second click counts only once the first has been seen (`actOnSecondClick`).
+  await page.waitForTimeout(450);
+  const deleted = page.waitForResponse((response) => response.url().endsWith("/api/work/delete"));
+  await page
+    .locator('#inbox .inbox-row-delete[data-delete-id="R3"]', { hasText: "Delete?" })
+    .click();
+  assert.deepEqual((await (await deleted).json()).deletedRuns, ["R3"]);
+  await toast.getByText(/^Deleted /).waitFor();
+  await page.locator('#inbox .inbox-row[data-id="R3"]').waitFor({ state: "detached" });
+  const notes = async () =>
+    (await api("api/notes")).notes.map((note) => [note.body, note.state.run ?? null]);
+  // The ask goes with its run.
+  assert.deepEqual(await notes(), [
+    ["ask one?", "R1"],
+    ["ask two?", "R2"],
+  ]);
+
+  const clear = page.locator("#inbox .inbox-group-clear");
+  await clear.waitFor({ state: "visible" });
+  await clear.click();
+  await page.waitForTimeout(450);
+  const cleared = page.waitForResponse((response) =>
+    response.url().endsWith("/api/work/clear-done"),
+  );
+  await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
+  assert.deepEqual((await (await cleared).json()).deletedRuns, []);
+  await toast.getByText("No done items to clear.").waitFor();
+  assert.deepEqual(await notes(), [
+    ["ask one?", "R1"],
+    ["ask two?", "R2"],
+  ]);
+  assert.deepEqual(await page.evaluate(() => window.failures), [], "an error was shown");
+
+  // Read again, the page asks for no run that was deleted.
+  await page.reload();
+  await page.locator("#toggle-files").waitFor();
+  await page.waitForTimeout(1000);
   assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
 });
 

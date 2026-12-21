@@ -2494,6 +2494,98 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
     }
 }
 
+#[test]
+fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
+    let dir = TempDir::new("work-delete-notes");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    for (id, notes) in [("R1", "\"N1\",\"N2\""), ("R2", "\"N4\""), ("R3", "\"N5\"")] {
+        let line = format!(
+            "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[{notes}],\"prompt\":\"work\",\"startedAt\":1}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+    }
+    let note = |id: &str, state: &str, intent: &str| {
+        format!(
+            "{{\"id\":\"{id}\",\"path\":\"a.txt\",\"target\":\"file\",\"body\":\"Why?\",\
+             \"state\":{state},\"intent\":\"{intent}\"}}"
+        )
+    };
+    let notes = [
+        note("N1", r#"{"kind":"sent","run":"R1"}"#, "ask"),
+        note("N2", r#"{"kind":"sent","run":"R1"}"#, "change"),
+        note("N3", r#"{"kind":"resolved","run":"R1"}"#, "change"),
+        note("N4", r#"{"kind":"sent","run":"R2"}"#, "ask"),
+        note("N5", r#"{"kind":"sent","run":"R3"}"#, "change"),
+        // Never sent, and sent in a run whose id starts as a deleted one's: both stay.
+        note("N6", r#"{"kind":"open"}"#, "change"),
+        note("N7", r#"{"kind":"sent","run":"R10"}"#, "ask"),
+    ];
+    fs::write(
+        runner.repo.review_file(),
+        format!(
+            "{{\"version\":8,\"nextId\":8,\"notes\":[{}]}}",
+            notes.join(",")
+        ),
+    )
+    .unwrap();
+    let states = || {
+        let review: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(runner.repo.review_file()).unwrap()).unwrap();
+        review["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| {
+                (
+                    note["id"].as_str().unwrap().to_owned(),
+                    note["state"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let resolved = serde_json::json!({ "kind": "resolved" });
+    let open = serde_json::json!({ "kind": "open" });
+    let sent_r10 = serde_json::json!({ "kind": "sent", "run": "R10" });
+
+    // The ask sent in the deleted run goes with it; the other notes that named it are
+    // resolved with no run, and the rest stay as they were.
+    let report = runner.delete_work_item("R1").unwrap();
+    assert_eq!(report.deleted_runs, ["R1"]);
+    assert_eq!(
+        states(),
+        [
+            ("N2".to_owned(), resolved.clone()),
+            ("N3".to_owned(), resolved.clone()),
+            (
+                "N4".to_owned(),
+                serde_json::json!({ "kind": "sent", "run": "R2" })
+            ),
+            (
+                "N5".to_owned(),
+                serde_json::json!({ "kind": "sent", "run": "R3" })
+            ),
+            ("N6".to_owned(), open.clone()),
+            ("N7".to_owned(), sent_r10.clone()),
+        ]
+    );
+
+    // Clear sweeps the other finished runs, and their notes as well (issue #363).
+    let report = runner.clear_done_work().unwrap();
+    assert_eq!(report.deleted_runs, ["R2", "R3"]);
+    assert_eq!(
+        states(),
+        [
+            ("N2".to_owned(), resolved.clone()),
+            ("N3".to_owned(), resolved.clone()),
+            ("N5".to_owned(), resolved),
+            ("N6".to_owned(), open),
+            ("N7".to_owned(), sent_r10),
+        ]
+    );
+}
+
 fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bool) {
     let fork = "1111111111111111111111111111111111111111";
     let tip = "2222222222222222222222222222222222222222";

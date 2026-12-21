@@ -113,6 +113,8 @@ export function runPanel({
     checkPullRequests: store.checkPullRequests,
     followPullRequests: store.followPullRequests,
     reload: store.reload,
+    // Runs a delete of finished work removed: never asked for again (run-store.js, #341).
+    deleted: store.deleted,
     markListStale: store.markListStale,
     run: store.run,
     liveRuns: store.liveRuns,

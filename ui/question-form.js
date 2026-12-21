@@ -98,6 +98,9 @@ function fieldView(field, index, values) {
       input.type = field.kind === "many" ? "checkbox" : "radio";
       input.name = name;
       input.addEventListener("change", () => {
+        // A click on a choice or its label does not focus it in WebKit, so the focus would
+        // fall back to the dialog, outside the form that takes Cmd-Enter (#361).
+        if (document.activeElement !== input) input.focus({ preventScroll: true });
         if (field.kind === "many") {
           if (input.checked) chosen.add(option.value);
           else chosen.delete(option.value);

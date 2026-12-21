@@ -666,6 +666,8 @@ impl Runner {
         lock(&self.pull_work).remove(id);
 
         self.evict_run_caches(&deleted_runs);
+        // No note is left naming a deleted run (issue #363); told once the rest is done.
+        let forgot = notes::forget_runs(&self.repo, &deleted_runs);
         if let Some(home) = self.home.as_deref() {
             thread::empty_trash(&thread::trash_for(self.repo.root(), home));
         }
@@ -674,6 +676,7 @@ impl Runner {
         } else {
             (self.notify)();
         }
+        forgot?;
         Ok(report)
     }
 
@@ -878,6 +881,8 @@ impl Runner {
         report.deleted_runs = sorted(&deleted_runs);
 
         self.evict_run_caches(&deleted_runs);
+        // No note is left naming a deleted run (issue #363); told once the rest is done.
+        let forgot = notes::forget_runs(&self.repo, &deleted_runs);
         if let Some(home) = self.home.as_deref() {
             thread::empty_trash(&thread::trash_for(self.repo.root(), home));
         }
@@ -886,6 +891,7 @@ impl Runner {
         } else if report.removed_threads > 0 || report.removed_runs > 0 {
             (self.notify)();
         }
+        forgot?;
         Ok(report)
     }
 
