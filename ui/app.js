@@ -1790,7 +1790,8 @@ window.addEventListener("keydown", (event) => {
     else if (action === "close-changes") changes.close();
     else if (action === "leave-change-map") map.leaveChangeMap();
     else if (action === "clear-selection") code.clearSelection();
-    else if (action === "stop") runs.stop();
+    // Stop asks once more: Escape held down presses it once, never twice (issue #364).
+    else if (action === "stop" && !event.repeat) runs.stop();
   } else if (prompting || isMapAlone()) {
     // The prompt, or the map, covers the code: no key acts on what is behind it.
   } else if (

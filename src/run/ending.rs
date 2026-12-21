@@ -32,8 +32,8 @@ pub(crate) struct WorkCleanupReport {
     pub(crate) kept_unapplied: usize,
     /// The finished asks kept: an ask's thread stays open, to ask on, until the engineer
     /// deletes it, so Clear names them rather than leave a toast that says nothing was there
-    /// (issue #364). Clear removing them waits for the owner: it would delete the engineer's
-    /// ask notes.
+    /// (issue #364). The owner decided Clear keeps them: removing them would delete the
+    /// engineer's ask notes.
     pub(crate) kept_asks: usize,
     /// The ids of the run logs removed, sorted: the page stops asking for them at once, before
     /// it reads the run list again (issue #341).

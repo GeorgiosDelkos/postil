@@ -441,11 +441,12 @@ export function eventIsAlert(event) {
   return ALERTS.has(event.eventKind);
 }
 
-// The tone of the dot of Activity's `event`: read, at rest; an alert, or an entry of a P0
-// item, which the dot alone marks, failed; else at work.
+// The tone of the dot of Activity's `event`: read, at rest; an alert, failed; else at work.
+// It follows the entry alone: a P0 item does not colour its entries' dots (owner, #364).
 export function eventDotTone(event) {
   if (event.read) return "rest";
-  return eventIsAlert(event) || event.priority === "P0" ? "fail" : "work";
+
+  return eventIsAlert(event) ? "fail" : "work";
 }
 
 export function fillEvents(sheet, { events, openEvent, markAllRead }) {

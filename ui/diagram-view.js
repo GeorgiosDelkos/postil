@@ -987,7 +987,7 @@ export function diagramView({
       parts.push(el("span", "map-run-dot"));
       parts.push(el("span", "map-run-status", status));
       parts.push(stripButton("Open run", () => runs.openRun(live.id)));
-      parts.push(stripButton("Stop", () => runs.stopRun(live.id)));
+      parts.push(stopButton(live.id));
     } else if (diverged) {
       parts.push(el("span", "map-run-status", "The checkout moved to another history."));
       const update = stripButton("Update", () => startRun("api/analysis/update", {}));
@@ -1012,6 +1012,26 @@ export function diagramView({
     const button = el("button", "button", text);
     button.type = "button";
     button.addEventListener("click", act);
+    return button;
+  }
+
+  // The strip's Stop of the analysis run `id`: it asks once more, as every Stop does, and
+  // stays armed across a redraw of the strip (issue #364).
+  function stopButton(id) {
+    const button = el("button", "button", "Stop");
+    button.type = "button";
+    button.title = "Stop the analysis (hold, or click twice)";
+    actOnSecondClick(button, {
+      ...confirmOf.mapRunStop(id),
+      arm: () => {
+        button.textContent = "Confirm stop";
+      },
+      disarm: () => {
+        button.textContent = "Stop";
+      },
+      act: () => runs.stopRun(id),
+    });
+
     return button;
   }
 

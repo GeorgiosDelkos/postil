@@ -283,8 +283,8 @@ function stageOf(page, id) {
   return page.locator(`#hub .spine-stage[data-stage-id="${id}"]`);
 }
 
-// Stops the run `view`, the Hub's workbench, shows: its Stop asks once more, and a second
-// click past the wait of a double click answers (issue #364).
+// Stops the run `view` shows, the Hub's workbench or a run's dialog: its Stop asks once
+// more, and a second click past the wait of a double click answers (issue #364).
 async function stopTwice(page, view) {
   const stop = view.locator("button.stop");
   await view.getByRole("button", { name: "Stop", exact: true }).click();
@@ -293,21 +293,56 @@ async function stopTwice(page, view) {
   await stop.click();
 }
 
-test("one click on Stop stops a run that streams (JS1)", async (t) => {
+test("two clicks on Stop stop a run that streams, its node kept while it draws (JS1)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
 
-  // A person's click: the button is held while the run draws again, then released.
-  const stop = await page.locator("#run-header .stop").boundingBox();
+  // Stop asks once more (#364): the first click arms it, which the run's draws keep, and
+  // stops nothing.
+  const header = page.locator("#run-header .stop");
+  const stop = await header.boundingBox();
   await page.mouse.move(stop.x + stop.width / 2, stop.y + stop.height / 2);
   await page.mouse.down();
+  await page.mouse.up();
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
   await draws(page, 3);
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
+  assert.ok(
+    !(await api("api/run")).entries.some((entry) => entry.kind === "cancelRequested"),
+    "the first click stops nothing",
+  );
+
+  // A person's second click, past the wait of a double click: the button is pressed while
+  // the run draws again, then released.
+  await page.waitForTimeout(450);
+  await page.mouse.down();
+  await draws(page, 1);
   await page.mouse.up();
 
   // The header drops Stop once the run ended.
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
   const run = await api("api/run");
   assert.equal(run.status, "ended");
+});
+
+// Every Stop asks once more (owner, 2026-12-21, #364): Escape presses the Run tab's, so the
+// first arms it and stops nothing, and a second Escape stops the run.
+test("Escape asks once more before it stops the run, and a second Escape stops it", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const header = page.locator("#run-header .stop");
+
+  await page.keyboard.press("Escape");
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
+  await draws(page, 3);
+  const run = await api("api/run");
+  assert.ok(isLive(run), `the run goes on: ${run.status}`);
+  assert.ok(!run.entries.some((entry) => entry.kind === "cancelRequested"), "no stop was asked");
+
+  await page.waitForTimeout(450);
+  await page.keyboard.press("Escape");
+  await header.waitFor({ state: "detached" });
+  assert.equal((await api("api/run")).status, "ended");
 });
 
 test("Stop in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
@@ -3582,7 +3617,7 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
   // Stopped, the bar is full; Conversation has the reply, Steps the step.
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   await summary.locator('.run-progress[aria-valuenow="100"]').waitFor();
   await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
   await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
@@ -3672,7 +3707,7 @@ test("Review's picker picks who reviews, and the review runs those", async (t) =
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
   let resolveSent;
@@ -3706,7 +3741,7 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   const box = detail.locator(".follow-up-input");
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to/ });
   await page.waitForFunction(
@@ -4729,7 +4764,7 @@ test("two threads run side by side, and each stops from its own dialog", async (
     page,
     page.locator("#run .run-entry").filter({ hasText: "R1" }),
   );
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   // Its Stop goes once the run ended: the dialog is drawn again without it. Seen to time out
   // on CI now and then: the run's state and the dialog's text then say which side lagged.
   await page

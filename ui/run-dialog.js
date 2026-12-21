@@ -503,8 +503,25 @@ export function runDialog({
       button.disabled = waitingForce;
       button.title = waitingForce
         ? `Waiting ${waitSecs}s before Force stop is available`
-        : `Stop ${live.id}`;
-      button.addEventListener("click", () => store.stop(live.id));
+        : stopping
+          ? `Force stop ${live.id}`
+          : `Stop ${live.id} (hold, or click twice)`;
+      // Stop asks once more, as every Stop does (issue #364); Force stop, offered only after
+      // a confirmed Stop, acts at once.
+      if (stopping) {
+        button.addEventListener("click", () => store.stop(live.id));
+      } else {
+        actOnSecondClick(button, {
+          ...confirmOf.runDialogStop(live.id),
+          arm: () => {
+            button.textContent = "Confirm stop";
+          },
+          disarm: () => {
+            button.textContent = "Stop";
+          },
+          act: () => store.stop(live.id),
+        });
+      }
       actions.push(button);
     }
     const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
