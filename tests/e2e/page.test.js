@@ -45,6 +45,7 @@ const init = () => {
   addEventListener("DOMContentLoaded", () => {
     const dialog = new MutationObserver(() => (window.e2eDraws.noteDialog += 1));
     dialog.observe(document.getElementById("note-dialog"), { childList: true });
+
     // Count real DOM mutations on `#run-header` / `#run` rather than raw SSE microtasks so
     // lost-click regression tests verify actual redraws occurred during pointer holds.
     const runObserver = new MutationObserver(() => (window.e2eDraws.run += 1));
@@ -121,6 +122,7 @@ async function newPage(t, { asShipped = false } = {}) {
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
   if (!asShipped) await page.addInitScript(listsAndMap);
+
   return page;
 }
 
@@ -132,6 +134,7 @@ async function openProject(t, scenario = "flood", route = "new", { files, asShip
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
+
   // Register page teardown before site teardown so `node:test`'s FIFO `t.after` closes the
   // page before the backend site is removed.
   let page;
@@ -141,6 +144,7 @@ async function openProject(t, scenario = "flood", route = "new", { files, asShip
     await fetch(site, { method: "DELETE" }).catch(() => {});
     throw error;
   }
+
   t.after(async () => {
     await fetch(site, { method: "DELETE" }).catch(() => {});
   });
@@ -150,8 +154,10 @@ async function openProject(t, scenario = "flood", route = "new", { files, asShip
     const response = await fetch(new URL(path, site), options);
     const text = await response.text();
     assert.ok(response.ok, `${path}: ${response.status} ${text}`);
+
     return JSON.parse(text);
   };
+
   return { page, api };
 }
 
@@ -185,6 +191,7 @@ async function startRun(page, api, notes) {
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: ids }) });
   await page.locator("#tab-run").click();
   await page.locator("#run-header .stop").waitFor();
+
   // Wait for `flood` to finish its edit and begin streaming `part N` chunks: counting draws
   // from Stop alone can finish on startup status draws before `src/a.rs` is written.
   await until(
@@ -193,6 +200,7 @@ async function startRun(page, api, notes) {
       const response = await fetch("api/run");
       if (!response.ok) return false;
       const run = await response.json();
+
       return (
         run &&
         expected.every((id) => run.notes?.includes(id)) &&
@@ -231,6 +239,7 @@ async function openRunDetail(page, entry = page.locator("#run .run-entry")) {
   const detail = page.locator("#run-detail");
   await detail.locator(".run-thread-line").waitFor();
   await waitForAnimations(detail);
+
   return detail;
 }
 
@@ -356,6 +365,7 @@ test("Stop in the Hub workbench keeps the focus when the detail is drawn again",
   await page.evaluate(() => {
     window.drawnTitle = document.querySelector("#hub .runs-detail-title-group");
   });
+
   // The note the run is on changes: the detail, which lists it, is drawn anew.
   await api(`api/notes?id=${note.id}`, {
     method: "PATCH",
@@ -392,6 +402,7 @@ test("the Hub workbench detail has header, body, and bottom follow-up composer",
     "runs-detail-footer",
   ]);
   const body = view.locator(".runs-detail-body");
+
   // The card on top says the state, and Review is in the dock; Steps holds the tools,
   // Conversation does not.
   await view.locator(".runs-detail-header .hero").waitFor();
@@ -457,6 +468,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
     assert.ok(tries < 200, "the run did not end");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+
   // R1's dialog, drawn and closed.
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
@@ -495,6 +507,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Tidy the slot lock" });
   await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
+
   // Stage opens inline in Hub workbench (no modal popup) with a breadcrumb back to the pipeline.
   await view.getByText("no run R77").waitFor();
   assert.equal(await view.locator(".runs-detail-header .hub-pane-title").textContent(), "R77");
@@ -747,6 +760,7 @@ test("an issue whose lane was discarded while it built reads as not started, its
 test("another repository's finished PR review reads as waiting to be submitted, not Discarded (#294)", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
+
   // A read-only review's thread ends once its run does: the Hub sends it as discarded.
   const review = {
     id: "R7",
@@ -826,6 +840,7 @@ test("another repository's finished PR review reads as waiting to be submitted, 
 
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
+
   // Long enough that the dialog's body scrolls.
   const text = Array.from({ length: 80 }, (_, line) => `Line ${line + 1} of the note.`).join("\n");
   const note = await addNote(api, text);
@@ -844,16 +859,19 @@ test("the note dialog keeps its scroll and its two-click Delete while its run st
       return body.scrollTop;
     }, to);
   assert.equal(await scroll(200), 200, "the dialog's body scrolls");
+
   // The reply is a line about the note, so the dialog draws again on every part.
   await draws(page, 5, "noteDialog");
   assert.equal(await scroll(null), 200);
 
   await dialog.getByRole("button", { name: "Delete note" }).click();
   await draws(page, 5, "noteDialog");
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
   await dialog.waitFor({ state: "hidden" });
+
   // The page sends the delete after it closed the dialog; the note's card goes once it is done.
   await page.locator("#notes .note").waitFor({ state: "detached" });
   const { notes } = await api("api/notes");
@@ -879,6 +897,7 @@ test("notes that failed to read show why until a read brings the same notes back
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.locator("#notes").getByText("the review file is unreadable").waitFor();
   assert.equal(await card.count(), 0);
+
   // The notes read next are the ones drawn before the failure: they are drawn again.
   failing = false;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -891,6 +910,7 @@ test("a read of the notes answered while a delete is on its way does not keep th
   await addNote(api, "Rename two.");
   await page.reload();
   await page.locator("#notes .note").first().waitFor();
+
   // The delete is held until the page has read the notes again, from before it was written.
   let release;
   const held = new Promise((resolve) => (release = resolve));
@@ -905,16 +925,20 @@ test("a read of the notes answered while a delete is on its way does not keep th
   await page.locator("#notes .note").first().click();
   const dialog = page.locator("#note-dialog");
   await dialog.getByRole("button", { name: "Delete note" }).click();
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await read;
+
   // Drawn, the read's notes (the note still there) are the newest shown.
   for (let frame = 0; frame < 2; frame += 1) {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   }
+
   release();
+
   // The delete's reply holds the notes as they are after it: drawn, though the read was
   // asked after the delete was sent.
   await page.locator("#notes .note").waitFor({ state: "detached" });
@@ -937,6 +961,7 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   await find.fill("a.rs");
   const row = page.getByRole("option", { name: "src/a.rs" });
   await row.waitFor();
+
   // A file's row shows a file, not a note.
   assert.equal(await row.locator("svg").innerHTML(), await uiIconMarkup(page, "file"));
   await find.press("Enter");
@@ -1047,6 +1072,7 @@ test("what is not committed says when git could not read the new files", async (
     route.fulfill({ json: { patch, tooLarge: [], cutShort: false, newFilesLeftOut: true } }),
   );
   const why = "Git could not read every new file here";
+
   // The files' status is read again as the window takes the focus.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await dockTool(page, "diff").click();
@@ -1067,6 +1093,7 @@ test("Recent files finds a file by its path", async (t) => {
     await page.locator(`#files .file[data-path="src/${name}"]`).click();
     await page.locator("#crumbs b").filter({ hasText: name }).waitFor();
   }
+
   await page.keyboard.press("Meta+e");
   await page.getByRole("combobox", { name: "Recent files" }).fill("src/a");
   await page.getByRole("option", { name: /a\.rs/ }).waitFor();
@@ -1106,6 +1133,7 @@ test("a thread says how full its agent's context window is, and warns from 80%",
     await api("api/run/follow", { method: "POST", body: JSON.stringify({ of, text: "more" }) });
     await ended(next);
   }
+
   await meter.filter({ hasText: "Context 90%" }).waitFor();
   assert.equal(await meter.getAttribute("class"), "context-meter is-high");
   assert.match(await meter.getAttribute("title"), /Nearly full/);
@@ -1200,6 +1228,7 @@ test("a pipeline stage's run shows its agent's context window, and loses it with
   await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
   const meter = view.locator(".runs-detail-header .context-meter");
   await meter.filter({ hasText: "Context 45%" }).waitFor();
+
   // The stage's own page, its run alone, under the pipeline: not the thread's.
   await view.locator(".work-crumb-btn", { hasText: "Rename the slot" }).waitFor();
   assert.match(await view.locator(".runs-detail-header").textContent(), /R1/);
@@ -1218,6 +1247,7 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await stopTwice(page, view);
   const box = view.locator(".runs-followup-input:enabled");
+
   // Long as a review of nine findings is: the new turn is drawn below what is in view.
   await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
   await box.fill("And the tests.");
@@ -1274,6 +1304,7 @@ test("a message to a lane's thread is brought into view, under its findings", as
     const query = new URL(route.request().url()).searchParams;
     const found = runs[query.get("id") ?? Object.keys(runs).at(-1)];
     const entries = found.entries.slice(Number(query.get("after") ?? 0));
+
     return route.fulfill({ json: { ...found, entries } });
   });
   await page.route(/api\/thread\?id=R1/, (route) =>
@@ -1323,12 +1354,14 @@ test("a planner's turn is followed while the timeline redraws", async (t) => {
   const item = page.locator("#hub .hub-stage-wb-embedded");
   await item.getByText(/^Reading \d+$/).waitFor();
   const before = reads;
+
   // Each click draws the item again, sooner than the page reads the plans (1.2 s).
   const stage = page.locator("#hub .spine-stage").first();
   for (let i = 0; i < 12; i++) {
     await stage.click();
     await page.waitForTimeout(300);
   }
+
   assert.ok(reads > before, "the plans were read again");
 });
 
@@ -1505,6 +1538,7 @@ test("the judge and publishing wait for a plan's edits to be saved", async (t) =
 
 test("a repository change that fails while a sync is shown keeps polling", async (t) => {
   const { page } = await openProject(t, "plain");
+
   // A sync under way, every read: the page polls while it lasts.
   let hits = 0;
   let release;
@@ -1531,6 +1565,7 @@ test("a repository change that fails while a sync is shown keeps polling", async
   await page.locator("#hub .hub-repos-btn").click();
   const add = page.locator("#hub-repos .hub-recent-row").getByRole("button", { name: /^Follow/ });
   await add.waitFor();
+
   // The poll's read is under way when the change is asked, and lands after it failed: it is
   // older than the change, so it draws nothing, and the change's failure must poll on.
   await secondAsked;
@@ -1631,6 +1666,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
+
   // The line fades on its way down: from the pull request's colour at the knot to the colour
   // and weight of the seam it runs into, where the two meet without a step. Its gradient is
   // laid in the drawing's own units, the way down having a box of no width.
@@ -1642,6 +1678,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
       (stop) => getComputedStyle(stop).stopColor,
     );
     const seam = getComputedStyle(lane.querySelector(".line-seam"));
+
     return {
       stroke: path.getAttribute("stroke"),
       painted: getComputedStyle(path).stroke,
@@ -1748,6 +1785,7 @@ async function timelineByRepository(t, repos, issues) {
       return node.classList.contains("line-group") ? { group: node.firstChild.textContent } : null;
     }),
   );
+
   return { page, drawn };
 }
 
@@ -1768,6 +1806,7 @@ test("with two repositories a group's lanes stand by repository, each under its 
     [{ group: "Up next" }],
     JSON.stringify(all),
   );
+
   // Neither is the open project, so by name: each head, then that repository's lanes.
   // Under its repository's head a lane's tag is its number alone: the head names it.
   const shape = drawn.slice(1).map((node) => (node.repo ? `head ${node.repo}` : node.number));
@@ -1794,8 +1833,10 @@ test("with two repositories a group's lanes stand by repository, each under its 
       assert.equal(lane.color, head.color);
     }
   }
+
   assert.notEqual(heads[0].hue, heads[1].hue);
   assert.notEqual(heads[0].color, heads[1].color);
+
   // Another range draws the same heads again.
   await page.locator("#hub .line-ruler .segment", { hasText: "1w" }).click();
   await page.locator('#hub .line-ruler .segment[aria-pressed="true"]', { hasText: "1w" }).waitFor();
@@ -1888,6 +1929,7 @@ test("with two repositories, Space and Next go to web's answer before api's fail
   const api = "issue:/api::8";
   await laneOf(page, web).waitFor();
   await laneOf(page, api).waitFor();
+
   // The timeline keeps its order: You, then api before web by name.
   const drawn = await hub
     .locator(".line-lane")
@@ -1899,6 +1941,7 @@ test("with two repositories, Space and Next go to web's answer before api's fail
   // The dock's Next leads to web's answer.
   const next = hub.locator(".hub-home .dock-main");
   await next.filter({ hasText: "Answer" }).waitFor();
+
   // Another repository's issue is named with its repository: api#11 and web#11 may both be (#341).
   assert.match(await next.textContent(), /Answer web #11/);
 
@@ -2085,6 +2128,7 @@ test("with two repositories, the one not open starts its lane and is answered in
     await page.evaluate(() => Boolean(document.activeElement?.closest("#hub-answer"))),
     "the focus is in the sheet",
   );
+
   // Closed by the keyboard, it gives the focus back to the button that opened it.
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
@@ -2231,6 +2275,7 @@ test("with two repositories, the one not open stops its runs in place, asking on
   await twice(dock.locator("button.pill", { hasText: "Stop" }));
   await toast.getByText("Stopping R9 in api").waitFor();
   assert.deepEqual(stops, [{ repo: "/api", body: { run: "R9" } }]);
+
   // Its Triage stage, where the run is opened from, stops it as well.
   stops.length = 0;
   await hub.locator('.spine-stage[data-stage-id="triage"]').click();
@@ -2366,6 +2411,7 @@ test("the Hub's answer sheet sends a choice picked with the mouse on Cmd-Enter",
   await sheet.getByRole("button", { name: /Send answer/ }).waitFor();
   await sheet.locator("label.question-choice", { hasText: "red" }).click();
   assert.equal(await sheet.getByRole("radio", { name: "red" }).isChecked(), true);
+
   // Wherever the click left the focus in the sheet, the dialog itself included.
   await sheet.evaluate((dialog) => {
     dialog.tabIndex = -1;
@@ -2412,6 +2458,7 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
     ...extra,
   });
   const blockedBy = [{ source: "reference", reference: "postil-playground-api#4", url: api4 }];
+
   // #336: a lane tried once and discarded did not start it; it is held all the same.
   const discarded = {
     id: "R4",
@@ -2461,6 +2508,7 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
   assert.equal(await link.getAttribute("href"), api4);
   assert.match(await link.getAttribute("title"), /postil-playground-api#4/);
   assert.equal(await laneOf(page, "issue:/web::2").locator(".line-blocked").count(), 0);
+
   // The ready one first, though the blocked one ranks higher.
   const order = await hub
     .locator(".line-lane")
@@ -2635,6 +2683,7 @@ test("with two repositories, the stages of a lane ended in the one not open say 
       createdAt: 1,
     },
   };
+
   // A Hard lane stopped at its plan in api.
   const planning = {
     ...base,
@@ -2661,6 +2710,7 @@ test("with two repositories, the stages of a lane ended in the one not open say 
       createdAt: 2,
     },
   };
+
   // A fix of a pull request of api, stopped there.
   const pull = {
     ...base,
@@ -2864,8 +2914,10 @@ test("with two repositories, the one not open merges its pull request in place, 
     merges.push({ repo: url.searchParams.get("repo"), body: route.request().postData() });
     if (refuse) {
       refuse = false;
+
       return route.fulfill({ status: 400, body: "R57 has commits its pull request does not have" });
     }
+
     return route.fulfill({ json: {} });
   });
   await page.route(/\/api\/thread\?id=R57/, (route) => {
@@ -2884,6 +2936,7 @@ test("with two repositories, the one not open merges its pull request in place, 
   await mergeBtn.waitFor();
   assert.equal(await dock.getByText("Switch to api").count(), 0, "no switch offered");
   assert.equal(await dock.getByText("Merge…").count(), 0);
+
   // The stage says the merge it offers, not GitHub's (#341).
   const says = await hub.locator(".spine-say").textContent();
   assert.match(says, /Regular merge commit/);
@@ -2909,11 +2962,13 @@ test("with two repositories, the one not open merges its pull request in place, 
   while ((merges.length < 2 || reads.length === 0) && Date.now() < deadline) {
     await page.waitForTimeout(50);
   }
+
   assert.equal(merges.length, 2);
   for (const merge of merges) {
     assert.equal(merge.repo, "/api");
     assert.deepEqual(JSON.parse(merge.body), { thread: "R57", method: "merge", cleanup: true });
   }
+
   assert.ok(reads.length > 0 && reads.every((name) => name === "/api"), JSON.stringify(reads));
   assert.deepEqual(opens, [], "merged without opening its repository");
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
@@ -3028,6 +3083,7 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   const sheet = page.locator("#hub-answer");
   await sheet.getByText("Take the read lock first.").waitFor();
   assert.ok(reads.length > 0 && reads.every((name) => name === "/api"), JSON.stringify(reads));
+
   // The plan as whole as at the open project's gate.
   for (const [head, line] of [
     ["What must stay true", "No slot is read while it is written"],
@@ -3037,6 +3093,7 @@ test("with two repositories, the one not open shows its whole plan in place, dis
     await sheet.locator(".hub-answer-head", { hasText: head }).waitFor();
     await sheet.locator("li", { hasText: line }).waitFor();
   }
+
   await sheet.getByText("Name the order").waitFor();
 
   // Discarded there, held or clicked twice, by the repository the body names.
@@ -3415,6 +3472,7 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
   await page.locator(".hub-activity-btn").click();
   const row = page.locator("#hub-events .hub-event-row");
   await row.waitFor();
+
   // A sync can render the row again (#388): measure the row in the page once the fonts are in
   // and its box has held for two frames, never a row the next render took away.
   const laid = await page.evaluate(async () => {
@@ -3430,9 +3488,11 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
       held = width === last && width > 0 ? held + 1 : 0;
       last = width;
     }
+
     const box = node.getBoundingClientRect();
     const [, text, say, age] = node.children;
     const of = (part) => part.getBoundingClientRect();
+
     return {
       inside: [text, say, age].every((part) => of(part).right <= box.right + 0.5),
       textWidth: of(text).width,
@@ -3510,6 +3570,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
     revision: "1",
     read: false,
   };
+
   // Every reply is the snapshot from before the sync that reads the pull request back.
   let updatedAt = pr.updatedAt;
   const stale = (hub) => ({
@@ -3533,6 +3594,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, "pr:/r::7");
+
   // Nobody reviewed it here, so Mark ready, named for what it starts, asks once more: the
   // engineer may have reviewed it on GitHub, and the second click marks it.
   let marked = 0;
@@ -3545,6 +3607,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await ready.click();
   await hub.locator(".mark-ready.is-armed .mark-ready-ask", { hasText: "click again" }).waitFor();
   assert.equal(marked, 0);
+
   // The pull request changes on GitHub before the second click, and the dock is drawn again:
   // drawn anew, the button still asks (issue #323).
   await ready.evaluate((node) => (node.dataset.first = "1"));
@@ -3552,6 +3615,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".mark-ready:not([data-first])").waitFor();
   assert.equal(await hub.locator(".mark-ready.is-armed").count(), 1, "still asks");
+
   // The second click answers the question once there was time to read it.
   await page.waitForTimeout(450);
   await ready.click();
@@ -3625,8 +3689,10 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
     const ends = [...document.querySelectorAll("#run-detail .run-actions-end > *")].map((node) =>
       node.textContent.trim(),
     );
+
     return ends.at(-1) === "Apply" && ends.includes("Open pull request");
   }, order);
+
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
@@ -3639,6 +3705,7 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   assert.equal(await detail.locator(".detail-tab-panel .run-card.step").count(), 0);
   await showTab(detail, "Steps");
   await detail.locator(".detail-tab-panel .run-card.step").first().waitFor();
+
   // The arrow keys move between the tabs, and the focus goes with them.
   await page.keyboard.press("ArrowLeft");
   await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
@@ -3652,10 +3719,12 @@ test("a run's dialog holds its tabs and its thread's buttons still as its run en
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
   await detail.locator(".run-actions-end", { hasText: "Apply" }).waitFor();
+
   // Steps is short: the dialog is less high than it may be, and its height changes as the
   // run ends.
   await showTab(detail, "Steps");
   await waitForAnimations(detail);
+
   // Where the tabs and the last of the thread's buttons are, on every frame from here on.
   await page.evaluate(() => {
     window.e2eWhere = [];
@@ -3679,6 +3748,7 @@ test("a run's dialog holds its tabs and its thread's buttons still as its run en
     .locator('.note-dialog-body > .run-summary .run-progress[aria-valuenow="100"]')
     .waitFor();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
+
   // Its thread read again, the buttons are back on.
   await page.waitForFunction(
     () => !document.querySelector("#run-detail .run-actions-end > button:last-child")?.disabled,
@@ -3741,6 +3811,7 @@ test("Review's picker picks who reviews, and the review runs those", async (t) =
   for (const box of await boxes.all()) if (await box.isChecked()) await box.uncheck();
   await picker.locator(".note-dialog-why", { hasText: "Pick one." }).waitFor();
   assert.ok(await detail.locator(".split-button > .button").first().isDisabled());
+
   // One ticked: it judges and fixes, and Review sends it.
   await boxes.first().check();
   await rows.first().locator(".review-picker-role", { hasText: "judges and fixes" }).waitFor();
@@ -3862,6 +3933,7 @@ test("a thread that changed nothing leads with no Apply, and once ended no follo
   await detail.locator(".follow-up-input").fill("And the tests.");
   const discard = detail.locator(".run-actions-end button", { hasText: /discard/i });
   await discard.click();
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await detail.getByRole("button", { name: "Click again to discard" }).click();
@@ -3905,6 +3977,7 @@ test("the changes view of a thread follows it to a follow-up's turn", async (t) 
   await title.filter({ hasText: /^Changes in R1 to R2$/ }).waitFor();
   await counts.filter({ hasText: "1 file · +1 -0" }).waitFor();
   await page.locator("#changes-view", { hasText: "written" }).waitFor();
+
   // Its end was read: the diff is no longer compared with the files as they are now.
   await page.waitForFunction(
     () => !document.querySelector("#changes-view .changes-notice")?.textContent.includes("now"),
@@ -4005,6 +4078,7 @@ async function openWalkthrough(t) {
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   await changes.locator(".changes-step").first().waitFor();
+
   return { page, changes };
 }
 
@@ -4016,6 +4090,7 @@ test("n moves to the walkthrough's next step, and still does after a click on Wa
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();
   await page.keyboard.press("p");
   await current.filter({ hasText: "Step 1 of 3" }).waitFor();
+
   // p at the first step, and n with a modifier held, do nothing.
   await page.keyboard.press("p");
   await page.keyboard.press("Control+n");
@@ -4078,6 +4153,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
   await changes.locator(".changes-step-number", { hasText: /^Step 1 of 1$/ }).waitFor();
   assert.equal(await changes.locator(".changes-finding").count(), 0, "no review yet");
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
+
   // The review is run R2: once it ended, the page has only to read it, not wait for the agent.
   const reviewDeadline = Date.now() + WAIT;
   for (;;) {
@@ -4088,6 +4164,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
   }
 
   await openRunDetail(page);
+
   // The run's dialog lists the findings once the page holds the review.
   await showTab(detail, "Review");
   await detail.locator(".run-card.finding").filter({ hasText: "no test" }).waitFor();
@@ -4110,8 +4187,10 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
 test("a note's remark on the code follows an edit and a delete of the note (JS18)", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "First.");
+
   // The page reads the notes again on focus (ui/app.js, `refresh`).
   await page.evaluate(() => dispatchEvent(new Event("focus")));
+
   // Opening a file while the notes are read would make that read give way.
   await page.locator("#notes .note").waitFor();
   await page.locator("#filter").fill("a.rs");
@@ -4124,12 +4203,14 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   const dialog = page.locator("#note-dialog");
   await dialog.getByRole("button", { name: "Edit" }).click();
   await dialog.locator("textarea").fill("Second.");
+
   // Escape keeps a changed text, and says to save or cancel it.
   await dialog.locator("textarea").press("Escape");
   await dialog.getByText("Save or cancel this edit before leaving it.").waitFor();
   assert.equal(await dialog.locator("textarea").inputValue(), "Second.");
   await dialog.getByRole("button", { name: /Save/ }).click();
   await chip.filter({ hasText: "N1 · Second." }).waitFor();
+
   // An unchanged one it leaves.
   await dialog.getByRole("button", { name: "Edit" }).click();
   await dialog.locator("textarea").press("Escape");
@@ -4137,6 +4218,7 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   assert.equal(await chip.count(), 1);
 
   await dialog.getByRole("button", { name: "Delete note" }).click();
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
@@ -4170,6 +4252,7 @@ test("a changed text in a note's dialog holds Send and Show, and an input method
     assert.ok(await page.locator("#note-dialog[open]").isVisible(), String(name));
     assert.equal(await box.inputValue(), "Second.");
   }
+
   assert.equal(runs.length, 0, "the old text was not sent");
 
   // ⌘↵ while an input method composes picks its candidate.
@@ -4217,6 +4300,7 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
   assert.deepEqual(await highlighted(), ["src/c.rs"], "the last stays highlighted");
   await filter.press("ArrowUp");
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
+
   // While an input method composes, its keys pick its candidate: the highlight stays, and
   // Escape keeps the filter.
   await filter.evaluate((box) => {
@@ -4234,6 +4318,7 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
     page.evaluate(() => document.querySelector("#files").classList.contains("filter-has-keys"));
   await filter.focus();
   assert.equal(await hasKeys(), true);
+
   // The focus goes to the code, as it does when a file opens.
   await page.locator("#code").focus();
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
@@ -4247,6 +4332,7 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
 test("a send whose request fails shows the error and leaves Send usable (JS7)", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");
+
   // The page reads the notes as it loads; this one was written after.
   await page.reload();
   await page.locator(".note-item").first().waitFor();
@@ -4291,6 +4377,7 @@ test("a send that fails after its step was closed leaves the next send alone (JS
   await send.click();
   await send.click();
   await sent(1);
+
   // The step closes while its request runs; a new step sends again.
   await page.keyboard.press("Escape");
   await send.click();
@@ -4392,6 +4479,7 @@ test("with Changes open, q on a file's row still asks about the file", async (t)
   const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Changes" }).click();
   await page.locator("#changes-view").waitFor();
+
   // The changes view covers the code, not the file list beside it.
   await page.locator('#files .dir[data-path="src"]').click();
   await page.locator('#files .file[data-path="src/b.rs"]').focus();
@@ -4437,9 +4525,11 @@ test("every row of the file list has its whole path as hover text, for a name cu
         row.title,
       ]),
     );
+
   // The tree: the folder and the files in it.
   await page.locator('#files .dir[data-path="src"]').click();
   await page.locator('#files .file[data-path="src/a.rs"]').waitFor();
+
   // Away from the rows: a row under the pointer lends its title to the page's hint (hints.js).
   await page.mouse.move(0, 0);
   for (const [path, title] of await titles()) assert.equal(title, path);
@@ -4475,6 +4565,7 @@ test("a long tree scrolled away from its Tab stop gives it to a row in view", as
   await page.locator("#crumbs b").filter({ hasText: "f399.txt" }).waitFor();
   await page.locator("#filter").fill("");
   await page.locator("#filter").press("Escape");
+
   // The tree drawn again at its top: the open file's row, Tab's stop, is not among its rows.
   await page.locator('#files .file[data-path="f100.txt"]').waitFor();
   await page.waitForFunction(() => document.querySelector('#files [tabindex="0"]') !== null);
@@ -4523,6 +4614,7 @@ test("c on a file's row writes a note on the file, with Discard and Save note", 
 
   const dialog = page.locator("#path-note-dialog");
   await dialog.locator(".note-dialog-where").filter({ hasText: "src/b.rs" }).waitFor();
+
   // An empty note is refused in the dialog, which stays open.
   await dialog.getByRole("button", { name: /Save note/ }).click();
   await dialog.locator(".note-dialog-why").filter({ hasText: "Write the note first." }).waitFor();
@@ -4544,6 +4636,7 @@ test("c on a file's row writes a note on the file, with Discard and Save note", 
     [["src/b.rs", "file"]],
   );
   assert.equal(await api("api/run"), null, "Save note sends nothing");
+
   // The file's row counts its note.
   const count = page.locator('#files .file[data-path="src/b.rs"] .count');
   await count.filter({ hasText: "1" }).waitFor();
@@ -4602,6 +4695,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await detail.waitFor({ state: "hidden" });
   await card.click();
   await dialog.getByRole("button", { name: "Resolve" }).click();
+
   // Resolve keeps the note dialog open, as for a change note: its button turns to Reopen.
   await dialog.getByRole("button", { name: "Reopen" }).waitFor();
   await card.filter({ hasText: "Resolved" }).waitFor();
@@ -4625,6 +4719,7 @@ async function askOnLine(page, body) {
   await card.waitFor();
   await card.click();
   await page.locator("#note-dialog").getByRole("button", { name: "Open R1" }).click();
+
   return page.locator("#run-detail");
 }
 
@@ -4659,6 +4754,7 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
   const body = JSON.stringify({ kind: "analyze" });
   const { run } = await api("api/analysis", { method: "POST", body });
   assert.equal(run, "R2");
+
   // The page reads R2, as it reads every run it lists, and draws again once it has. It may have
   // ended already: `flood` fails at once on a prompt with no note.
   await until(page, async () => {
@@ -4678,12 +4774,14 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
   await detail.locator(".run-thread-branch").filter({ hasText: "postil/r1-rename-two" }).waitFor();
+
   // A thread whose run goes on cannot end.
   const apply = detail.getByRole("button", { name: "Apply" });
   assert.ok(await apply.isDisabled(), "Apply waits for the run");
 
   await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
+
   // A wait that fails says what the dialog drew and what the server holds: it failed on CI
   // only, and twice in ways that would not show again here.
   const explained = (wait) =>
@@ -4697,6 +4795,7 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
       t.diagnostic(`branch section: ${drawn}`);
       throw error;
     });
+
   // What it writes is listed at once: the window does not lose the focus for it.
   let applied = false;
   await page.route("**/api/thread/apply", async (route) => {
@@ -4714,6 +4813,7 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
   const thread = await api("api/thread?id=R1");
   assert.equal(thread.state, "applied");
   await page.locator('#mode-changed[title="1 changed file"]').waitFor({ state: "attached" });
+
   // And a file left with conflict markers is named.
   await page.locator("#toast").filter({ hasText: "to resolve in src/a.rs." }).waitFor();
 });
@@ -4723,9 +4823,11 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
   const note = await addNote(api, "Fix it.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
+
   // A check claimed and not in the log ranks below one that failed.
   const card = page.locator("#run .run-entry");
   await card.locator(".run-evidence.failed").waitFor();
+
   // Ended first: the dialog drawn again as the run ends would replace the row being clicked.
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
@@ -4745,6 +4847,7 @@ test("a step opened while its run goes on counts the steps the run gains", async
   const note = await addNote(api, "Read it.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
+
   // The question waits, and is no step until it is answered.
   await page.locator("#run .run-card.needs").waitFor();
   const detail = await openRunDetail(page);
@@ -4813,12 +4916,14 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   await dialog.locator(".usage-summary").waitFor();
   await dialog.getByRole("radio", { name: "All projects" }).click();
   await dialog.getByRole("radio", { name: "24h" }).click();
+
   // A radio group moves with the arrow keys, and the focus stays on the radio chosen.
   await dialog.getByRole("radio", { name: "24h" }).focus();
   await page.keyboard.press("ArrowRight");
   await dialog.getByRole("radio", { name: "7d", checked: true }).waitFor();
   await page.keyboard.press("End");
   await dialog.getByRole("radio", { name: "All", exact: true, checked: true }).waitFor();
+
   // The group is one tab stop, as a native one is: Tab leaves it rather than stepping on to
   // another radio of it.
   const range = dialog.locator('[role="radiogroup"][aria-label="Time range"]');
@@ -4831,6 +4936,7 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   );
   const refresh = dialog.getByRole("button", { name: "Refresh" });
   await refresh.click();
+
   // Even when the reply matches the previous view, Refresh must settle back to enabled.
   await dialog.getByRole("button", { name: "Refresh", disabled: false }).waitFor();
 
@@ -4891,6 +4997,7 @@ test("the Usage button's warning dot stays a dot beside the label", async (t) =>
 
 test("the quota strip shows one bar per agent, the bars in one column", async (t) => {
   const { page } = await openProject(t);
+
   // The e2e site has no built-in agents installed, so their quotas are put into its reply.
   const quota = (...windows) => ({ status: "ok", windows });
   const agents = [
@@ -4945,6 +5052,7 @@ test("an agent whose quota check failed keeps its ring, and the page asks again 
     retryAt: Math.floor(Date.now() / 1000),
   });
   const read = { status: "ok", windows: [{ label: "5-hour", shortLabel: "5h", usedPercent: 40 }] };
+
   // The check fails until the failed ring has been seen: the page may ask more than once
   // before then (on load and on its own poll), and none of those may see the reading.
   let failing = true;
@@ -4962,6 +5070,7 @@ test("an agent whose quota check failed keeps its ring, and the page asks again 
     [true, "Claude · quota unknown: Claude usage endpoint rate-limited (HTTP 429)"],
   );
   failing = false;
+
   // Asked again once the retry is due, with nothing else asking: the reading shows then.
   await page.waitForFunction(
     () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
@@ -5105,6 +5214,7 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
   const { page, api } = await openProject(t, null, "new-opencode");
   const logo = 'svg.agent-logo use[href="#agent-opencode"]';
   const note = await addNote(api, "Rename two.");
+
   // The page reads the notes as it loads; this one was written after.
   await page.reload();
   await page.locator(".note-item").first().waitFor();
@@ -5131,6 +5241,7 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
     assert.ok(Date.now() < deadline, `R1 is ${status}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
   const detail = await openRunDetail(page, card);
   await showTab(detail, "Review");
@@ -5184,6 +5295,7 @@ test("OpenCode refused in the repository says why once, and its follow-up boxes 
     /^OpenCode is not started in this repository: /,
   );
   assert.equal(await detail.getByText("the agent cannot be used").count(), 0);
+
   // The engineer may fix why (their configuration, a plugin in the worktree): Send stays.
   const warning =
     "OpenCode is not started in this repository: a follow-up is refused too until that is fixed.";
@@ -5210,6 +5322,7 @@ test("Enter in a question's number field sends nothing: the answer goes on Cmd-E
   const form = page.locator("form.question");
   await form.getByLabel("Count").fill("3");
   await form.getByLabel("Count").press("Enter");
+
   // A form submitted then would have its post on the way by the next frames.
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
@@ -5253,6 +5366,7 @@ test("Settings shows one page at a time, and stays on it when it is drawn again"
   const before = await size();
   await settings.getByRole("button", { name: "Autopilot" }).click();
   await settings.getByRole("heading", { name: "Autopilot", exact: true }).waitFor();
+
   // The settings asked for as the dialog opens come back changed just after the click.
   release();
   await settings.locator('.settings-file[title$=".moved"]').waitFor();
@@ -5271,6 +5385,7 @@ test("Settings lists the models the agent reports and saves one per slot", async
   const model = (key) => dialog.locator(`[data-key="${key}"]`);
   await model("agent-model").locator('option[value="deep"]').waitFor({ state: "attached" });
   await model("agent-model").selectOption("pro");
+
   // The same agent reviews twice, each time on a model of its own.
   await addReviewer(dialog, "Fake");
   await model("reviewer-model-0").locator('option[value="fast"]').waitFor({ state: "attached" });
@@ -5286,6 +5401,7 @@ test("Settings lists the models the agent reports and saves one per slot", async
       { name: "Fake", model: "deep" },
     ],
   };
+
   // Each change saves on its own, one after another: the last one's reply ends the wait.
   const deadline = Date.now() + WAIT;
   for (;;) {
@@ -5295,11 +5411,13 @@ test("Settings lists the models the agent reports and saves one per slot", async
     assert.ok(Date.now() < deadline, `saved ${JSON.stringify(saved)}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+
   assert.equal(await model("reviewer-model-1").inputValue(), "deep");
 });
 
 test("a settings read answered after a later save leaves that save on screen", async (t) => {
   const { page, api } = await openProject(t, "plain");
+
   // The read the dialog sends on opening is answered with the file as it was then, but only
   // once the save after it has been answered.
   let release;
@@ -5311,6 +5429,7 @@ test("a settings read answered after a later save leaves that save on screen", a
     const response = await route.fetch();
     caught();
     await held;
+
     return route.fulfill({ response });
   });
   await page.locator("#open-settings").click();
@@ -5327,6 +5446,7 @@ test("a settings read answered after a later save leaves that save on screen", a
     await dialog.locator('[data-key="theme-dark"]').getAttribute("aria-checked"),
     "true",
   );
+
   // The next change names the file as the save left it, so it is not refused.
   const next = page.waitForResponse((response) => response.request().method() === "PUT");
   await dialog.locator('[data-key="tab-8"]').click();
@@ -5349,6 +5469,7 @@ test("Reset leaves a settings file fixed since the dialog showed it broken", asy
   await page.locator("#open-settings").click();
   const dialog = page.locator("#settings");
   await dialog.locator('[data-key="reset"]').click();
+
   // Fixed by hand while the dialog asks: Reset no longer applies to the file it showed.
   writeFileSync(current.file, fixed);
   await dialog.locator('[data-key="reset-confirm"]').click();
@@ -5369,6 +5490,7 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
 
   await dialog.getByText("Installed, not set up").waitFor();
   await dialog.locator('[data-key="memory-setup"]').click();
+
   // The set up takes half a second; the dialog asks again every 250 ms until it ends.
   await dialog.locator(".memory-output").filter({ hasText: "Trial vault ready at" }).waitFor();
   assert.equal(
@@ -5381,6 +5503,7 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
     () => document.querySelector('[data-key="agent-memory"]')?.ariaChecked === "true",
   );
   assert.equal(await toggle.isDisabled(), false);
+
   // The toggle flips optimistically while `PUT api/settings` is in flight: wait for it to land.
   await until(
     page,
@@ -5395,6 +5518,7 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   page.on("request", (request) => {
     if (request.url().includes("api/memory/recall")) recalls.push(request.url());
   });
+
   // An open note puts Send in the dock.
   await addNote(api, "check this");
   await page.reload();
@@ -5437,11 +5561,13 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
   await showTab(detail, "Context");
+
   // Pending first, then the cards, the guess under "Possibly related".
   const section = detail.locator(".note-dialog-section").filter({ hasText: /^Memory/ });
   await section.locator(".memory-card").first().waitFor();
   assert.equal(await section.locator(".memory-weak .memory-card").count(), 1);
   await section.locator(".memory-card").filter({ hasText: "a.rs parses lazily" }).click();
+
   // Seen once on CI to time out: say whether the dialog opened, and what it showed.
   await page
     .locator("#memory-dialog .run-message")
@@ -5461,12 +5587,14 @@ test("a finding shows the team memory it names, on its card and in the changes v
   // `review-memory` plays the author and both reviewers; the proposer names mem_01A, which the
   // fake hippius-mem recalls, and mem_01NOTGIVEN, which no recall gave.
   const { page, api } = await openProject(t, "review-memory", "new-memory-server");
+
   // Team memory turns on only once hippius-mem's check found it ready.
   const checked = Date.now() + WAIT;
   while ((await api("api/settings")).memory?.state?.kind !== "ready") {
     assert.ok(Date.now() < checked, "hippius-mem was not found ready");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+
   const current = await api("api/settings");
   const settings = {
     ...current.settings,
@@ -5479,6 +5607,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   });
   const note = await addNote(api, "Rename two.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+
   // Until run `id` exists and has ended.
   const ended = async (id) => {
     const deadline = Date.now() + WAIT;
@@ -5528,6 +5657,7 @@ test("a sent note's thread drafts the memory, and is free again once the draft e
     assert.ok(tries < 200, "the run did not end");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+
   await page.locator("#tab-notes").click();
   const card = page
     .locator("#notes .note")
@@ -5545,6 +5675,7 @@ test("a sent note's thread drafts the memory, and is free again once the draft e
     await dialog.locator(".remember-body").inputValue(),
     "The parser reads a.txt whole: keep it to one line.",
   );
+
   // Typed in, the memory is kept from Escape, which says to save or cancel it.
   await summary.fill("a.txt holds one line, on purpose");
   await summary.press("Escape");
@@ -5570,10 +5701,12 @@ test("Remember waits for the thread's run, saves a note's text, and the note ope
     page
       .locator("#notes .note")
       .filter({ has: page.locator(".note-id", { hasText: new RegExp(`^${id}$`) }) });
+
   // The page read the notes before `addNote`: focus reads them so `followRun` sees `running`
   // open and reloads once `hang` marks it sent, even if the run starts before the first sync.
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await card(unsent.id).waitFor();
+
   // Not startRun: `hang` streams nothing, so waiting for its draws races the run's own status
   // draws, which a slow machine has already made by the time Stop shows. Stop is enough here.
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [running.id] }) });
@@ -5672,9 +5805,11 @@ async function openLongNameProject(t) {
   };
   const body = JSON.stringify({ revision, settings: next });
   await opened.api("api/settings", { method: "PUT", body });
+
   // The page reads the settings as it loads; these were written after.
   await opened.page.reload();
   await opened.page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+
   return opened;
 }
 
@@ -5716,6 +5851,7 @@ async function waitForSlotsSettled(dialog) {
 async function assertSlotsAligned(dialog, keys) {
   await waitForSlotsSettled(dialog);
   const select = dialog.locator('[data-key="reviewer-model-1"]');
+
   // Waited for first: a dialog drawn again as its settings come in (seen on a loaded machine)
   // has, for a moment, no box for a row it is about to draw.
   const box = async (key) => {
@@ -5727,6 +5863,7 @@ async function assertSlotsAligned(dialog, keys) {
   for (const [index, model] of models.entries()) {
     assert.equal(model.x, models[0].x, `${keys[index]} starts where ${keys[0]} does`);
   }
+
   const agents = await Promise.all(
     (await dialog.locator(".slot-agent").all()).map((agent) => agent.boundingBox()),
   );
@@ -5744,6 +5881,7 @@ async function assertSlotsAligned(dialog, keys) {
     const { x, width } = await card.boundingBox();
     assert.ok(x >= outer.x && x + width <= outer.x + outer.width, "a slot card fits its dialog");
   }
+
   const name = dialog.locator("li .slot-agent").filter({ hasText: LONG_NAME });
   assert.equal(await name.getAttribute("title"), LONG_NAME);
   const cut = await name
@@ -5794,6 +5932,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
   await openSettingsPage(page, "Agents");
   const settings = page.locator("#settings");
   await settings.locator('[data-key="reviewer-model-1"]').waitFor();
+
   // Settings has the Analyzer's row, which the wizard does not.
   await assertSlotsAligned(settings, [
     "agent-model",
@@ -5848,6 +5987,7 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
     await page.keyboard.press("Tab");
     keys.push(await focused());
   }
+
   assert.deepEqual(keys, ["unreview-0", "reviewer-model-1", "up-1", "unreview-1", "reviewer-add"]);
 });
 
@@ -5905,6 +6045,7 @@ test("Skip on the first run saves the defaults with the installed agents turned 
   const created = await fetch(new URL("new-fresh-antigravity", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
   const page = await newPage(t);
+
   // Until the scan has found the agents, Skip waits: it would turn none on.
   let scanning = true;
   await page.route("**/api/settings", async (route) => {
@@ -5933,6 +6074,7 @@ test("Skip on the first run saves the defaults with the installed agents turned 
       .evaluate((node) => Number(getComputedStyle(node).opacity));
   assert.equal(await opacity("Antigravity"), 1);
   assert.ok((await opacity("OpenCode")) < 1, "a missing agent is dimmed");
+
   // OpenCode's logo refers to a symbol the page loaded from agent-logos.svg.
   const logo = row("OpenCode").locator("svg.agent-logo");
   const symbol = await logo.locator("use").getAttribute("href");
@@ -6027,6 +6169,7 @@ async function openDefinitions(t) {
   opened.page.on("request", (request) => {
     if (request.url().includes("api/definitions?")) asked.push(request.url());
   });
+
   return { ...opened, asked };
 }
 
@@ -6171,6 +6314,7 @@ test("a jump the index made wait is dropped once a dialog opened meanwhile", asy
     assert.ok(Date.now() < deadline, asked.join("\n"));
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+
   await page.locator("#open-settings").click();
   await page.locator("#settings[open]").waitFor();
   const answered = page.waitForResponse(/api\/definitions\?/);
@@ -6339,6 +6483,7 @@ async function openMapped(t, scenario = "flood", options = {}) {
   opened.page.on("request", (request) => {
     if (request.url().endsWith("vendor/dagre.min.js")) dagre.push(request.url());
   });
+
   return { ...opened, dagre };
 }
 
@@ -6410,6 +6555,7 @@ test("the map's divider resizes the map and keeps its width; focus mode hides th
   await page.mouse.up();
   const after = await page.locator("#map").boundingBox();
   assert.ok(Math.abs(after.width - before.width - 60) <= 2, `${before.width} to ${after.width}`);
+
   // The width is saved after 300 ms of quiet (dividers.js): read until it lands.
   const deadline = Date.now() + WAIT;
   let saved = (await api("api/layout")).map;
@@ -6417,11 +6563,13 @@ test("the map's divider resizes the map and keeps its width; focus mode hides th
     await new Promise((resolve) => setTimeout(resolve, 100));
     saved = (await api("api/layout")).map;
   }
+
   assert.ok(Math.abs(saved - after.width) <= 2, `saved ${saved}, drawn ${after.width}`);
 
   await page.evaluate(() => window.postil.menu("focus-mode"));
   await page.locator("#map").waitFor({ state: "hidden" });
   assert.ok(!(await divider.isVisible()), "nor its divider");
+
   // Cmd-Shift-M leaves focus mode, the map open as it was.
   await page.evaluate(() => window.postil.menu("map"));
   await node(page, "Parser").waitFor();
@@ -6436,6 +6584,7 @@ test("a node's dialog shows its detail, code, connections and notes, and Add not
     body: "On two.",
   };
   await api("api/notes", { method: "POST", body: JSON.stringify(request) });
+
   // The page read the notes as it opened, before this one: the window's focus reads them again,
   // as it does on returning from another app.
   await page.evaluate(() => dispatchEvent(new Event("focus")));
@@ -6462,6 +6611,7 @@ test("the keyboard moves between nodes, and Enter opens the dialog", async (t) =
   const { page } = await openMapped(t);
   await page.locator("#toggle-map").click();
   await node(page, "Parser").focus();
+
   // The arrow that points from Parser to Cache as dagre placed them: the edge between them
   // crosses a boundary, so it is not laid out and does not put Cache to the right
   // (ui/diagram.js, `layoutDiagram`).
@@ -6529,6 +6679,7 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.locator("#map").waitFor({ state: "hidden" });
   assert.ok(await page.locator("#code").isVisible(), "Cmd-Shift-M switches to the code");
   await page.evaluate(() => window.postil.menu("map"));
+
   // The node's dialog leaves the map where it is, and a click on the node goes to its code.
   await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
@@ -6549,6 +6700,7 @@ test("a node's dialog outlives the second click of a double click", async (t) =>
   await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
+
   // A double click's second click, on a card outside the dialog's panel, lands on the backdrop
   // of the dialog its first opened: it stays. A click of its own closes it.
   await dialog.dispatchEvent("click", { detail: 2 });
@@ -6632,6 +6784,7 @@ test("the map is one Tab stop, and an arrow from its pane selects a card", async
     "0",
     "the selected card is the stop",
   );
+
   // The diagram opened again lets its selection go, and its cards say so.
   await page.locator("#map").getByRole("button", { name: "Architecture" }).click();
   await page.waitForFunction(() => !document.querySelector("#map .selected[data-node-id]"));
@@ -6774,6 +6927,7 @@ async function openMarked(t, analysis = MARKED) {
   await opened.page.evaluate(() => dispatchEvent(new Event("focus")));
   await openFile(opened.page, "src/m.rs");
   await opened.page.locator('#code-rows .ln[data-line="1"] .map-stripe').waitFor();
+
   return { ...opened, dagre };
 }
 
@@ -6847,6 +7001,7 @@ test("a click on a stripe keeps the line selection, and the map follows the code
     ["2", "3"],
     "the selection stays",
   );
+
   // The selection's moving end is on line 4, the parser's.
   await onlyNode(page, "ringed", "D1.2");
 
@@ -6920,6 +7075,7 @@ test("a flow's step numbers show in the gutter only while the map shows that flo
   const kind = (name) => page.locator(".map-kind").filter({ hasText: name }).click();
   await kind("Traces");
   await node(page, "Read").waitFor();
+
   // Each step on the first line of its reference: lines 20 and 25.
   assert.deepEqual(await steps(), [
     ["19", "1"],
@@ -6942,6 +7098,7 @@ test("a pan towards the code's node stops when another diagram opens", async (t)
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.locator("#toggle-map").click();
   await card(page, "D1.4").waitFor();
+
   // Far off the map's screen, as in the test above.
   const body = await page.locator("#map .map-body").boundingBox();
   const far = await card(page, "D1.4").boundingBox();
@@ -6953,6 +7110,7 @@ test("a pan towards the code's node stops when another diagram opens", async (t)
       right,
     body.x + body.width,
   );
+
   // Line 150 starts a 160 ms glide to Far; wait until the scroll's rAF rings Far, then open
   // User Flow at once, and Types must stay where it is drawn.
   const moved = await page.evaluate(async () => {
@@ -6966,6 +7124,7 @@ test("a pan towards the code's node stops when another diagram opens", async (t)
       ringed = document.querySelector(".map-node.ringed")?.dataset.nodeId;
       if (ringed === "D1.4") break;
     }
+
     [...document.querySelectorAll(".map-kind")]
       .find((each) => each.textContent === "User Flow")
       .click();
@@ -6973,6 +7132,7 @@ test("a pan towards the code's node stops when another diagram opens", async (t)
     const drawn = pane();
     await new Promise((resolve) => setTimeout(resolve, 400));
     const crumb = document.querySelector(".map-crumbs b").textContent;
+
     return { ringed, crumb, drawn, later: pane() };
   });
   assert.equal(moved.ringed, "D1.4", "the glide had started");
@@ -6988,6 +7148,7 @@ test("a note shown in the code moves the ring off the node the map showed", asyn
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await page.locator(".note-item").first().waitFor();
   await page.locator("#toggle-map").click();
+
   // Far's code shown, a third of the way down: the map follows Far, not the first line.
   await card(page, "D1.4").click();
   await onlyNode(page, "ringed", "D1.4");
@@ -7021,6 +7182,7 @@ test("a stripe's node keeps the focus when the map, opened by the stripe, reads 
   });
   assert.equal(await page.evaluate(() => window.focusedCard.dataset.nodeId), "D1.3");
   await analysisRead;
+
   // Wait a frame so any post-fetch render completes.
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   assert.equal(await page.evaluate(() => window.focusedCard.isConnected), true);
@@ -7038,6 +7200,7 @@ test("a note being written moves no line, and a note on a striped line shows bot
   await page.locator("#note-body").fill("On three.");
   await page.keyboard.press("Meta+Enter");
   await row(page, 2).locator(".note-chip").waitFor();
+
   // The map chip comes before the note chip, drawn in either order.
   const order = () =>
     row(page, 2).evaluate((line) =>
@@ -7213,6 +7376,7 @@ test("Trace from here on a node starts at its id, its chip clears, and a flow's 
 test("a flow's question is refused in the page, Trace from Here starts at the file, and Delete takes two clicks", async (t) => {
   const { page, api } = await openAnalyzed(t);
   await page.locator("#toggle-map").click();
+
   // No Architecture yet: Traces is open to choose all the same.
   await kindButton(page, "Traces").click();
   const question = page.locator(".map-flow-question");
@@ -7260,6 +7424,7 @@ test("a flow's question is refused in the page, Trace from Here starts at the fi
   await question.hover();
   await remove.filter({ hasText: /^×$/ }).waitFor();
   await remove.click();
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await remove.click();
@@ -7286,6 +7451,7 @@ test("an outdated node is marked, Not on the map lists 20 files of 205, and Upda
   for (let n = 0; n < 205; n += 1) {
     writeFileSync(join(root, `extra/e${String(n).padStart(3, "0")}.rs`), "fn e() {}\n");
   }
+
   await page.evaluate(() => dispatchEvent(new Event("focus")));
 
   await page.waitForFunction(() =>
@@ -7365,6 +7531,7 @@ test("a branch switch offers one Update, and a blocked or forced update says why
     document.querySelector('.map-node[data-node-id="D1.1"]')?.classList.contains("outdated"),
   );
   assert.equal(await page.locator("#map .map-update").count(), 1, "one Update in the map");
+
   // Update runs, and moves the analysis to this history: the strip goes.
   await strip.locator(".map-update").click();
   await node(page, "Renewed").waitFor();
@@ -7449,12 +7616,14 @@ async function stopHanging(api, strip) {
   while (Date.now() < force && (await live())) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+
   if (await live()) {
     // The run may finish between `live()` and this force cancel: only fail if it stays live.
     await cancel().catch(async (error) => {
       if (await live()) throw error;
     });
   }
+
   await strip
     .locator(".map-run-status", { hasText: /^Updating after/ })
     .waitFor({ state: "detached" });
@@ -7582,6 +7751,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   const changes = page.locator("#changes-view");
   const current = changes.locator('.changes-step[aria-current="step"] .changes-step-number');
   await current.filter({ hasText: /^Step 3 of 3$/ }).waitFor();
+
   // The hunk of `path` is wholly in the view: the last one may not reach its top, with too
   // little below it to scroll that far.
   const inView = (path) =>
@@ -7590,6 +7760,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
       const block = view.querySelector(`.changes-hunk-block[data-path="${wanted}"]`);
       if (!block) return false;
       const top = block.getBoundingClientRect().top - view.getBoundingClientRect().top;
+
       return top >= 0 && top + block.offsetHeight <= view.clientHeight + 1;
     }, path);
   await inView("lib.txt");
@@ -7604,6 +7775,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
     const body = document.querySelector("#map .map-body").getBoundingClientRect();
     const gone = document.querySelector('#map .map-node[data-node-id="D1.3"]');
     const box = gone.getBoundingClientRect();
+
     return box.left >= body.left && box.right <= body.right && box.top >= body.top;
   });
   await card("D1.3").click();
@@ -7766,6 +7938,7 @@ test("a ticked note deleted in the send step leaves it, and a double click sends
   await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   const second = page.locator("#notes .note-item").filter({ hasText: "Rename two." });
   await second.locator(".note-delete").click();
+
   // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
   await page.waitForTimeout(450);
   await second.locator(".note-delete").click();
@@ -8113,6 +8286,7 @@ test("the project's pill is as wide as its content, which is centred in it", asy
       },
       [project, branch],
     );
+
   // The pill's box, the space left and right of its content, and the column it stands in.
   const measure = () =>
     page.evaluate(() => {
@@ -8134,6 +8308,7 @@ test("the project's pill is as wide as its content, which is centred in it", asy
       };
     });
   const cut = (element) => element.scrollWidth > element.clientWidth;
+
   // The pill's padding and border, both sides: all it adds to its content.
   const chrome = 2 * (14 + 1);
 
@@ -8232,12 +8407,15 @@ test("a click whose button a redraw replaced between press and release still lan
   // Replaced while pressed: the node now there takes the click, once.
   await press(() => window.redraw("second"));
   assert.deepEqual(await clicks(), ["second"]);
+
   // Not replaced: its own click, not a second one.
   await press(() => {});
   assert.deepEqual(await clicks(), ["second"]);
+
   // Replaced by a disabled one: no click, as the pointer would give none.
   await press(() => window.redraw("off", true));
   assert.deepEqual(await clicks(), []);
+
   // Replaced by something else (another kind of control): it is not the one pressed.
   await page.evaluate(() => window.redraw("fifth"));
   await press(() => {
@@ -8245,6 +8423,7 @@ test("a click whose button a redraw replaced between press and release still lan
     document.querySelector("#redrawn").className = "other";
   });
   assert.deepEqual(await clicks(), []);
+
   // A dialog the redraw closed takes the click with it: a button that looks the same behind it,
   // on the page, is not clicked.
   await page.evaluate(() => {
@@ -8328,6 +8507,7 @@ test("a review the server posted but could not record is not offered to be poste
   const { page } = await openProject(t, "plain");
   const posts = [];
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+
   // Comments saved on the diff go with the review, though the diff was never opened.
   const saved = [
     { path: "src/a.rs", line: 1, side: "RIGHT", body: "Saved on the diff." },
@@ -8345,6 +8525,7 @@ test("a review the server posted but could not record is not offered to be poste
       kept.push(JSON.parse(route.request().postData()).comments);
       resolveKept();
     }
+
     return route.fulfill({ status: 204 });
   });
   await page.route("**/api/pr/submit-review", (route) => {
@@ -8380,6 +8561,7 @@ test("a review the server posted but could not record is not offered to be poste
     posts[0].comments.some((c) => c.body === "Saved on the diff."),
     JSON.stringify(posts[0].comments),
   );
+
   // The comment left out of it is still a draft; the one posted is not.
   // `clearPosted` persists remaining drafts asynchronously after redrawing the status.
   await keptSaved;
@@ -8388,6 +8570,7 @@ test("a review the server posted but could not record is not offered to be poste
     ["No room for this one."],
     JSON.stringify(kept),
   );
+
   // A click on it posts nothing.
   await posted.click({ force: true });
   assert.equal(posts.length, 1);
@@ -8412,6 +8595,7 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await view.locator("button", { hasText: /^Post$/ }).click();
   await view.getByText("The saved diff comments could not be read: disk on fire").waitFor();
   assert.equal(posts, 0);
+
   // Post is offered again: nothing went to GitHub.
   await view.locator("button", { hasText: /^Post$/ }).waitFor();
 });
@@ -8541,6 +8725,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
         at: i,
       });
     }
+
     return route.fulfill({
       json: {
         id: "R-pr-stage",
@@ -8595,6 +8780,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
     }
     assert.ok(runFetches > prev, `tick ${tick + 1} should fetch a live run update`);
   }
+
   await draws(page, 3);
   assert.equal(highlightCalls, 1);
   assert.deepEqual(
@@ -8646,10 +8832,12 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   await page.route("**/api/lane/start", (route) => {
     if (failFirstFixStart) {
       failFirstFixStart = false;
+
       return route.fulfill({ status: 409, contentType: "text/plain", body: "busy right now" });
     }
     const body = JSON.parse(route.request().postData());
     startedLanes.push(body);
+
     return route.fulfill({
       json: { id: "R-fix", lane: body.lane, number: body.number, kind: body.kind },
     });
@@ -8687,6 +8875,7 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   while (startedLanes.length === 0 && Date.now() < deadline) {
     await page.waitForTimeout(50);
   }
+
   assert.equal(postedReviews.length, 1);
   assert.equal(postedReviews[0].verdict, "requestChanges");
   assert.equal(postedReviews[0].comments.length, 1);
@@ -8759,6 +8948,7 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
         at: i + 2,
       })),
     ];
+
     return route.fulfill({
       json: {
         id: "R15",
@@ -8835,6 +9025,7 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
     const method = route.request().method();
     if (method === "GET") return route.fulfill({ json: saved });
     deletes.push(method);
+
     return route.fulfill({ status: 500, contentType: "text/plain", body: "disk on fire" });
   });
   await page.route("**/api/pr/submit-review", (route) =>
@@ -8890,10 +9081,12 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
   const files = { "a.txt": "a\n", "big.txt": lines("b", 900) };
   const { page, api } = await openProject(t, "plain", "new", { files });
   const { root } = await api("api/repo");
+
   // Every other line changed: one hunk of some 1,350 lines, past the 400 drawn at first.
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
   writeFileSync(join(root, "a.txt"), "z\n");
+
   // Edited outside: the window's next focus reads their status, which offers Diff.
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await dockTool(page, "diff").click();
@@ -8911,6 +9104,7 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
     .getByRole("checkbox", { name: "Viewed" })
     .check();
   await changes.locator(".changes-file-head input:checked").waitFor();
+
   // The box drawn again in its place keeps the keyboard where it was.
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.viewed), "a.txt");
   assert.equal(await inline.count(), 1, "the draft is still there");
@@ -8970,6 +9164,7 @@ test("a note being written in the changes view holds them until it is saved or d
   await inline.getByText("Save or discard this note before").waitFor();
   assert.equal(await changes.isVisible(), true);
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+
   // Escape outside the note shows it rather than dropping it.
   await changes.focus();
   await page.keyboard.press("Escape");
@@ -9058,6 +9253,7 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
     ],
   };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
+
   // The first read answers; those after it are held, as a read again after a run's change is
   // while it runs.
   const open = { state: "open", mode: "write", branch: "postil/R90", tip: "abc" };
@@ -9083,7 +9279,9 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
     await page.evaluate(() => window.postil.runChanged());
     await page.waitForTimeout(50);
   }
+
   assert.ok(held.length >= 2, "the thread was read again");
+
   // Its record not known meanwhile, the draft is kept: a quit is still held.
   await page.evaluate(() => window.postil.menu("quit"));
   await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
@@ -9125,6 +9323,7 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   await view.locator('[data-focus-key="gate-extra:R-gate"]').waitFor({ state: "detached" });
   assert.equal(approved.length, 1);
   assert.equal(approved[0].extraInstructions, "Keep the old lock for reads.");
+
   // Sent: the gate is gone, and so is the draft.
   await page.evaluate(() => window.postil.menu("quit"));
   await page.waitForFunction(() => window.posted.includes("quit"));
@@ -9150,6 +9349,7 @@ test("the Plan Gate's Discard stays armed when the gate is drawn again, and asks
   await openLane(page, { hasText: "Split the slot lock" });
   const discard = view.locator('button[data-focus-key="gate-discard:R-gate"]:not(:disabled)');
   await discard.waitFor();
+
   // Drawn again: a run's change reads the pipelines again.
   const redrawn = async (clicked) =>
     until(
@@ -9251,6 +9451,7 @@ test("the projects screen greets by name, shows the project's light, and leads b
   const tiles = welcome.locator(".project-tile");
   assert.equal(await tiles.first().getAttribute("aria-current"), "true");
   assert.equal(await tiles.last().getAttribute("id"), "open-folder");
+
   // They read down the page like a table of contents, beside the greeting.
   const boxes = await tiles.evaluateAll((nodes) =>
     nodes.map((n) => n.getBoundingClientRect().toJSON()),
@@ -9341,6 +9542,7 @@ test("a signal over a dialog is dismissed by its button and leaves the dialog op
   await toast.evaluate((node) =>
     Promise.allSettled(node.getAnimations().map((each) => each.finished)),
   );
+
   // Escape closes what is open, or stops a run: it is not the signal's key.
   assert.equal(await toast.locator("button").getAttribute("title"), "Dismiss");
   const press = async (selector) => {
@@ -9390,6 +9592,7 @@ test("a sheet's warning shows with every field open, and the second Escape close
 
 test("a new plan's sheet turns into an issue's with what was typed in it", async (t) => {
   const { page } = await openProject(t, "plain");
+
   // An issue needs a repository of the timeline, so a plan of the project open offers none.
   let monitored = false;
   await page.route("**/api/hub", async (route) => {
@@ -9416,6 +9619,7 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   await sheet.locator("textarea").fill("And this");
   await sheet.getByRole("button", { name: "Issue", exact: true }).click();
   await sheet.getByRole("heading", { name: "New issue" }).waitFor();
+
   // An issue has no title to give: both are what the issue is, for the agent that writes it.
   const said = sheet.locator("textarea");
   assert.equal(await said.inputValue(), "Keep this\n\nAnd this");
@@ -9444,6 +9648,7 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
         : { state: "writing", activity: "Reading lib.rs" },
     }),
   );
+
   // The page says when it has seen an issue's end, and stops one from its lane.
   const forgotten = [];
   let opening = true;
@@ -9480,6 +9685,7 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   await page.locator("#toggle-hub").click();
   const earlier = page.locator("#hub .line-lane", { hasText: "Asked earlier" });
   await earlier.waitFor();
+
   // Stopped while GitHub opens it, it stays; stopped while written, it goes and its words
   // are in the next sheet.
   const stop = earlier.getByRole("button", { name: "Stop writing the issue: Asked earlier" });
@@ -9574,6 +9780,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
         const res = await fetch(`api/run?id=${id}`);
         if (!res.ok) return false;
         const run = await res.json();
+
         return run.status === "ended";
       },
       expectedId,
@@ -9592,6 +9799,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await view.locator(".runs-more-btn").click();
   const discardBtn = view.locator('button[data-focus-key="discard:R2"]:not(:disabled)');
   await discardBtn.waitFor();
+
   // Each two-click button here is drawn again between its clicks, and stays armed (#328).
   await clickThenRedraw(page, discardBtn);
   await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
@@ -9599,6 +9807,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
   });
+
   // The discarded thread leaves, and the timeline comes back by itself.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
 
@@ -9613,11 +9822,13 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await openLane(page, "thread:R1");
   const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
   await deleteBtn.waitFor();
+
   // Its thread's record read, nothing draws the header again and disarms the button.
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
   await clickThenRedraw(page, deleteBtn);
   await view.getByRole("button", { name: "Confirm Delete" }).click();
+
   // With nothing left of it to show, the timeline is back, without it.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
   assert.equal(await laneOf(page, "thread:R1").count(), 0);
@@ -9671,6 +9882,7 @@ test("a thread deleted with its follow-up leaves no ask for the deleted runs' lo
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
+
   // A run is read once by the page from here on; a deleted one never again.
   const askedGone = [];
   page.on("response", (response) => {
@@ -9681,6 +9893,7 @@ test("a thread deleted with its follow-up leaves no ask for the deleted runs' lo
   await clickThenRedraw(page, deleteBtn);
   const deleted = page.waitForResponse((response) => response.url().endsWith("/api/work/delete"));
   await view.getByRole("button", { name: "Confirm Delete" }).click();
+
   // The delete names the runs it removed, for the page to stop asking for them at once.
   assert.deepEqual((await (await deleted).json()).deletedRuns, ["R1", "R2"]);
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
@@ -9688,6 +9901,7 @@ test("a thread deleted with its follow-up leaves no ask for the deleted runs' lo
     const runs = await fetch("api/runs").then((res) => res.json());
     return !runs.runs.includes("R1") && !runs.runs.includes("R2");
   });
+
   // The notes sent in them name them no more (#363): the tray draws them.
   const named = (await api("api/notes")).notes.filter((note) =>
     ["R1", "R2"].includes(note.state.run),
@@ -9731,6 +9945,7 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
       run,
     );
   }
+
   const askedGone = [];
   page.on("response", (response) => {
     const url = new URL(response.url());
@@ -9749,6 +9964,7 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
     })
     .hover();
   await del.click();
+
   // A second click counts only once the first has been seen (`actOnSecondClick`).
   await page.waitForTimeout(450);
   const deleted = page.waitForResponse((response) => response.url().endsWith("/api/work/delete"));
@@ -9775,6 +9991,7 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
   );
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   assert.deepEqual((await (await cleared).json()).deletedRuns, []);
+
   // The asks stay, and Clear says why it removed nothing (issue #364).
   await toast.getByText("Nothing cleared: 2 finished asks stay until you delete them.").waitFor();
   assert.deepEqual(await notes(), [
@@ -9887,6 +10104,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     pipelines = pipelines.filter((p) => p.id !== "R81");
     runsList = runsList.filter((r) => r.id !== "R81");
     delete threads.R81;
+
     return route.fulfill({ json: { ok: true } });
   });
 
@@ -9908,6 +10126,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     })
     .waitFor();
   assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
+
   // Applying it here is behind More.
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();
@@ -9916,6 +10135,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   // click, and retires from the timeline with no ghost lane.
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
+
   // With no check run and no review, nothing says the merge is next: Merge is at hand, not
   // leading, as the thread's own Merge while its checks are not clear.
   const dock = page.locator("#hub .hub-stage-workbench > .dock .dock-acts");
@@ -9930,6 +10150,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
   await laneOf(page, "pr:").waitFor({ state: "detached" });
+
   // The item left under the focus: it goes to the home, not to the page's body.
   assert.ok(
     await page.evaluate(() =>
@@ -10006,6 +10227,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
     ],
     findings: [],
   };
+
   // Autopilot's review of the draft, read-only and through, with nothing found.
   const review = {
     id: "R94",
@@ -10052,6 +10274,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   await page.route(/api\/thread\?id=R90/, (route) => route.fulfill({ json: thread }));
   await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+
   // GitHub takes no approval on one's own pull request: the review goes as a comment.
   await page.route("**/api/pr/submit-review", (route) => {
     const sent = JSON.parse(route.request().postData());
@@ -10062,6 +10285,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
       commentsCount: 0,
       submittedAt: 1,
     };
+
     return route.fulfill({
       json: { inlinePosted: 0, foldedIntoBody: 0, effectiveVerdict: "comment" },
     });
@@ -10113,6 +10337,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   await dock.locator(".mark-ready.dock-main").waitFor();
   assert.deepEqual(await dockSays(), ["Mark ready (starts CI)!"]);
   assert.equal(await dock.locator("button", { hasText: /^(Approve|Post again)$/ }).count(), 0);
+
   // The focus Approve had is on what now leads.
   await page.waitForFunction(() => document.activeElement?.classList.contains("mark-ready"));
   await view.locator(".runs-more-btn").click();
@@ -10160,6 +10385,7 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     url: "https://github.com/o/r/issues/92",
     linkedPr: { number: 93 },
   };
+
   // Ready, its checks green, its review posted.
   const pull = {
     ...hubItem,
@@ -10242,6 +10468,7 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await page.route(/api\/thread\?id=R9[56]/, (route) =>
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
+
   // The first merge is refused, as the server refuses one with commits not pushed yet.
   let refuse = true;
   await page.route("**/api/thread/pr/merge", (route) => {
@@ -10326,6 +10553,7 @@ test("a draft its thread opened, marked ready elsewhere than in the thread, is m
     url: "https://github.com/o/r/issues/97",
     linkedPr: { number: 98 },
   };
+
   // A draft still, as the Hub and the thread first read it.
   const pull = {
     ...hubItem,
@@ -10421,6 +10649,7 @@ test("a draft its thread opened, marked ready elsewhere than in the thread, is m
 test("opening a pull request takes an issue from its build to its review, where what leads follows the review: Mark ready only after one that is done and of the work as it is", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
+
   // With a reviewer in Settings, the review of the work can be started from the item itself.
   const current = await api("api/settings");
   const settings = { ...current.settings, reviewers: [{ name: "Fake" }] };
@@ -10502,6 +10731,7 @@ test("opening a pull request takes an issue from its build to its review, where 
     pullRequest: null,
   };
   const runsList = [{ id: "R80", agent: "Claude", title: issue.title, status: "ended" }];
+
   // The reviewer's run, as its log has it: what it found, and that it ended well.
   const reviewRun = {
     id: "R82",
@@ -10512,10 +10742,13 @@ test("opening a pull request takes an issue from its build to its review, where 
     review: { of: "R80", reviewer: 1, reviewers: 1 },
   };
   let found = [];
+
   // Whether the Hub has read the pull request from GitHub.
   let onGitHub = true;
+
   // What was asked of GitHub and of the reviewers, in order.
   const asked = [];
+
   // The sync that follows Mark ready answers as the Hub does here too: answered by the server
   // alone, its own sync time could drop the mark and draw the draft again.
   await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
@@ -10585,6 +10818,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   await head.locator(".hub-pane-title", { hasText: "Draft PR #81 · not reviewed" }).waitFor();
   assert.ok(await work.isHidden(), "the build's own view is gone");
   assert.equal(await hub.locator(".hub-item.is-embedded").count(), 0);
+
   // So at once, from what the thread holds of it. Not reviewed is said once, in the head; the
   // checks of a draft have not run, which one line says.
   const rows = body.locator(".review-rows .sheet-row");
@@ -10623,6 +10857,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   );
   assert.equal(await armed.evaluate((node) => node.getBoundingClientRect().width), width);
   assert.deepEqual(asked, ["open"]);
+
   // Asked and answered, it does what it says, by the thread while the Hub has not read the
   // pull request: the review may have been made on GitHub, so it is never refused.
   await page.waitForTimeout(450);
@@ -10645,9 +10880,11 @@ test("opening a pull request takes an issue from its build to its review, where 
     "Not run · CI starts when you mark it ready",
   ]);
   await body.locator('button[data-focus-key="review-row:changes"]').waitFor();
+
   // Only the rows that lead somewhere are buttons, and look like links.
   assert.equal(await body.locator(".review-rows div.sheet-row.is-link").count(), 0);
   assert.equal(await body.locator(".review-rows button.sheet-row.is-link").count(), 2);
+
   // The two sides of Review are the review and the work, which stays a click away.
   const modes = hub.locator(".item-end .segment");
   assert.deepEqual(await modes.allTextContents(), ["Review", "Work"]);
@@ -11071,6 +11308,7 @@ test("Go to File looks through every file, and a file that cannot be read says w
   await problem.getByText("gone.txt is deleted, and that is not committed yet.").waitFor();
   await list.getByText("pic.bin").click();
   await problem.getByText("pic.bin is not text: there is nothing to show.").waitFor();
+
   // Only the file last asked for has the mark, though neither became the open file.
   assert.deepEqual(
     await list.locator(".file.open").evaluateAll((rows) => rows.map((row) => row.dataset.path)),
@@ -11088,6 +11326,7 @@ test("Go to File looks through every file, and a file that cannot be read says w
   assert.ok(await page.locator("#mode-files").evaluate((el) => el.classList.contains("active")));
   await page.keyboard.type("no-such-file-anywhere");
   await list.getByText("No file by that name.").waitFor();
+
   // From a search too, where the text would be looked for in the files.
   await page.locator("#mode-search").click();
   await page.evaluate(() => window.postil.menu("go-to-file"));
@@ -11118,6 +11357,7 @@ test("the cards drawn anew leave the code where it was scrolled", async (t) => {
   await card.focus();
   const scroll = () => page.locator("#code").evaluate((el) => el.scrollTop);
   await page.locator("#code").evaluate((el) => (el.scrollTop = 1500));
+
   // Another window's note: the cards are drawn again.
   const { snippet } = (await api("api/notes")).notes[0];
   await api("api/notes", {
@@ -11202,6 +11442,7 @@ test("Markdown files render with GitHub alerts, toggle to Source, and switch on 
   for (const kind of ["note", "tip", "important", "warning", "caution", "info"]) {
     await markdown.locator(`.md-alert-${kind}`).waitFor();
   }
+
   assert.equal(await markdown.locator("img").count(), 0);
   assert.equal(
     await markdown.locator('a.md-link[href="https://example.com/diagram.png"]').textContent(),
@@ -11265,6 +11506,7 @@ function solidPng(width, height, rgb) {
     out.writeUInt32BE(data.length, 0);
     body.copy(out, 4);
     out.writeUInt32BE(crc32(body), body.length + 4);
+
     return out;
   };
   const header = Buffer.alloc(13);
@@ -11273,6 +11515,7 @@ function solidPng(width, height, rgb) {
   header.set([8, 2, 0, 0, 0], 8);
   const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, Buffer.from(rgb))]);
   const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+
   return Buffer.concat([
     Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
     chunk("IHDR", header),
@@ -11396,6 +11639,7 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     await image.scrollIntoViewIfNeeded();
     await until(page, (img) => img.complete && img.naturalWidth > 0, await image.elementHandle());
   }
+
   assert.deepEqual(await images.evaluateAll((all) => all.map((img) => img.draggable)), [
     false,
     false,
@@ -11436,6 +11680,7 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     [],
     "nothing is asked of another origin",
   );
+
   // The route itself: an image's reply, and none for a file that is not one.
   const served = await fetch(new URL("api/image?path=art%2Flogo.svg", page.url()));
   assert.equal(served.headers.get("content-type"), "image/svg+xml");
@@ -11500,6 +11745,7 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     }
     assert.fail("Tab never reached the code pane");
   };
+
   // What the rules ask for is checked, not the style drawn: a window not in front (CI's)
   // matches no `:focus-visible`. Focus on the pane after a key, the rendered view shown or
   // not, and the rule that draws the line for the first.
@@ -11572,6 +11818,7 @@ test("Check for Updates… says why it failed, offers a release, installs it and
     if (path.endsWith("/install")) {
       return route.fulfill({ json: { ...view, update: reply.update, installed: "9.9.9" } });
     }
+
     return route.fulfill({ json: path.endsWith("/relaunch") ? {} : reply });
   });
 
@@ -11617,6 +11864,7 @@ test("a click on a line leaves the cursor there: c writes on it, again once put 
   await page.keyboard.type("A draft");
   await page.keyboard.press("Escape");
   await label.waitFor({ state: "detached" });
+
   // The cursor is where the note was: the next one needs no step away and back.
   await page.keyboard.press("q");
   await label.filter({ hasText: "Ask on line 20" }).waitFor();
@@ -11669,6 +11917,7 @@ test("a merge left under way is shown on its thread, with the ways to go on with
       return route.fulfill({ json: {} });
     });
   }
+
   await openWorkView(page);
   await openLane(page, "thread:R1");
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -11678,6 +11927,7 @@ test("a merge left under way is shown on its thread, with the ways to go on with
   const back = view.locator('button[data-focus-key="take-back:R1"]:not(:disabled)');
   await resolve.waitFor();
   await back.waitFor();
+
   // None of the thread's own actions leads over the banner: Mark ready and Push are refused
   // half merged.
   const leading = '[data-focus-key$=":R1"]:is(.is-main, .dock-main)';
@@ -11694,6 +11944,7 @@ test("a merge left under way is shown on its thread, with the ways to go on with
     .elementHandle();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await until(page, (button) => !button.isConnected, clicked);
+
   // Nothing in the page brings the resolutions back: a double click only asks.
   await page.waitForTimeout(450);
   await view.locator('button[data-focus-key="take-back:R1"].is-armed').click();
@@ -11769,6 +12020,7 @@ test("the Fix mode's Start resolves a pull request's conflicts with the conflict
   await openLane(page, "pr:");
   const hub = page.locator("#hub");
   await hub.locator('[data-focus-key="pr-mode:fix"]').click();
+
   // Named for what it does: one turn that resolves the conflicts, whatever lane is chosen.
   const start = hub.locator("button.dock-main, button.is-main", { hasText: "Resolve Conflicts" });
   await start.first().click();
@@ -11930,6 +12182,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   assert.match(red.head, /\btone-fail\b/);
   assert.equal(red.ask, "Fix");
   assert.match(red.why, /^Checks failing \(/);
+
   // A draft that waits for its review keeps the waiting tone and its own word.
   const amber = await says(8);
   assert.match(amber.head, /\btone-you\b/);
@@ -11994,6 +12247,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
     "An earlier fix by Claude is out of date: the pull request moved on after it",
   );
   assert.equal(await outdated.getAttribute("data-shown"), "false");
+
   // Opened, the fix's thread says so, and has no Push to offer.
   await outdated.click();
   await hub.locator('.item-notice .sheet-row[data-shown="true"]').waitFor();
@@ -12003,6 +12257,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
     })
     .waitFor();
   assert.equal(await hub.locator("button", { hasText: /^Push$/ }).count(), 0);
+
   // Nor does a merge, which its commits not pushed would refuse, or Mark ready lead: what is
   // at hand is to drop it.
   const leads = hub.locator("button.dock-main, button.is-main", { hasText: /Merge|Mark ready/ });
