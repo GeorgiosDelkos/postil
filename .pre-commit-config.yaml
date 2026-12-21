@@ -23,6 +23,13 @@ repos:
         language: system
         files: '\.(rs|js|mjs)$'
         exclude: '^ui/vendor/'
+      # The layout rule's blank line before a return, in the Rust (tools/layout-check).
+      - id: layout-check
+        name: layout check
+        entry: cargo run --quiet --locked --release --manifest-path tools/layout-check/Cargo.toml -- src tests tools/layout-check/src
+        language: system
+        files: '(\.rs|rust-toolchain\.toml|^tools/layout-check/Cargo\.(toml|lock))$'
+        pass_filenames: false
       # CARGO_BUILD_WARNINGS rather than `-D warnings`, as in check.yml: the build stays
       # shared with `cargo test` instead of compiling the crate again with other flags.
       - id: cargo-clippy
@@ -47,15 +54,15 @@ repos:
         pass_filenames: false
       - id: oxlint
         name: oxlint --deny-warnings
-        entry: env npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+        entry: env npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxlintrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|scripts/oxlint-layout\.mjs|\.oxlintrc\.json)$'
         pass_filenames: false
       - id: oxfmt
         name: oxfmt --check
-        entry: env npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
+        entry: env npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxfmtrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|scripts/oxlint-layout\.mjs|\.oxfmtrc\.json)$'
         pass_filenames: false
       # The scripts and workflows, as check.yml's `workflows` job checks them.
       - id: shellcheck

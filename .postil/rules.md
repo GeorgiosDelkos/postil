@@ -8,3 +8,5 @@ confirm it.
   trailing return expression.
 - A short function of two or three statements stays compact, with no extra blank line.
 - This holds for Rust (`src/`) and JavaScript (`ui/`, `tests/`) alike.
+- CI checks the blank line before a return: `tools/layout-check` in the Rust (`--fix` adds the
+  missing lines), the oxlint rule `layout/blank-before-return` in the JavaScript.
