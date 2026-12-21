@@ -86,12 +86,14 @@ impl Site {
                 "say what the issue is: the agent writes its title and text from that".to_owned(),
             ));
         }
+
         if !self.hub.holds_repo(&request.repo) {
             return Err(Error::BadRequest(format!(
                 "repository is not in Hub: {}",
                 request.repo
             )));
         }
+
         let settings = self.current_settings();
         let search_path = self.agents.wait();
         let installed =
@@ -105,6 +107,7 @@ impl Site {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1
         );
+
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
@@ -153,6 +156,7 @@ impl Site {
                     };
                     draft.state = next;
                 }
+
                 // Opened from a thread of its own: `gh` takes seconds, and this is the run's.
                 // Without it (a site that started no services) the page's next look opens it.
                 if let Some(site) = site.and_then(|weak| weak.upgrade()) {
@@ -161,9 +165,11 @@ impl Site {
                         .spawn(move || site.open_written_issue(&done_id));
                     drop(opened);
                 }
+
                 (hub_signal)();
             }),
         });
+
         match launched {
             Ok(run) => {
                 if let Some(IssueDraft {
@@ -192,6 +198,7 @@ impl Site {
             if !matches!(draft.state, DraftState::Written { .. }) {
                 return;
             }
+
             let DraftState::Written {
                 labels,
                 title,
@@ -202,6 +209,7 @@ impl Site {
             };
             (draft.repo.clone(), labels, title, body)
         };
+
         let use_memory = super::hub_routes::triages_with_memory(
             &self.current_settings(),
             self.memory.is_ready(),
@@ -214,6 +222,7 @@ impl Site {
             };
             self.hub.create_issue(&repo, &new, use_memory)
         };
+
         let mut unlabelled = false;
         let mut opened = open(&labels);
         // A label the repository does not have refuses the whole issue, before it is made:
@@ -225,6 +234,7 @@ impl Site {
             unlabelled = true;
             opened = open(&[]);
         }
+
         let next = match opened {
             Ok(mut item) => {
                 self.attach_hub_pipelines(std::slice::from_mut(&mut item));
@@ -238,6 +248,7 @@ impl Site {
         if let Some(draft) = lock(&self.issue_drafts).get_mut(id) {
             draft.state = next;
         }
+
         (self.signals.hub)();
     }
 
@@ -257,6 +268,7 @@ impl Site {
             })
             .collect();
         list.sort_by_key(|draft| draft["since"].as_u64());
+
         to_json(&serde_json::json!({ "drafts": list }))
     }
 
@@ -266,6 +278,7 @@ impl Site {
         let id = query_value(query, "id")
             .ok_or_else(|| Error::BadRequest("expected ?id=<issue draft>".to_owned()))?;
         self.open_written_issue(&id);
+
         let unknown = || Error::BadRequest(format!("no issue is being written as {id}"));
         // What the run is doing is asked with the drafts' lock let go: the run's end takes it.
         let writing = {
@@ -285,9 +298,11 @@ impl Site {
                         "unlabelled": unlabelled,
                     });
                     drop(drafts);
+
                     let mut reply = reply;
                     reply["hub"] =
                         serde_json::to_value(self.hub_view()).unwrap_or(serde_json::Value::Null);
+
                     return Ok(to_json(&reply));
                 }
                 DraftState::Failed(error) => {
@@ -306,6 +321,7 @@ impl Site {
             || "Starting the agent…".to_owned(),
             |(_, activity)| activity,
         );
+
         Ok(to_json(&serde_json::json!({
             "state": "writing",
             "activity": activity,
@@ -337,6 +353,7 @@ impl Site {
         {
             drop(runner.cancel(&run));
         }
+
         Ok(to_json(&serde_json::json!({ "opening": false })))
     }
 }
@@ -348,6 +365,7 @@ fn first_words(context: &str) -> String {
     if line.chars().count() > 60 {
         words.push('…');
     }
+
     words
 }
 
@@ -412,11 +430,13 @@ mod tests {
             "{prompt}"
         );
         assert_eq!(parse_issue(&prompt), None);
+
         let after = format!("{prompt}\n<issue><title>Fee</title><body>Uncapped</body></issue>");
         assert_eq!(
             parse_issue(&after),
             Some(("Fee".to_owned(), "Uncapped".to_owned()))
         );
+
         // A pull request's marks hold no issue.
         let other = "<pull-request><title>Fee</title><body>Uncapped</body></pull-request>";
         assert_eq!(parse_issue(other), None);

@@ -155,14 +155,18 @@ impl Site {
         struct PauseRequest {
             paused: bool,
         }
+
         let req: PauseRequest = parse_body(body, Error::BadRequest)?;
         self.autopilot.set_paused(req.paused);
+
         // What waits is retried on the scheduler's thread, not here: a launch under way holds
         // the Autopilot lock while `gh` fetches, and this request would wait for it.
         if !req.paused {
             self.wake_for_pending();
         }
+
         (self.signals.hub)();
+
         Ok(to_json(&self.autopilot_view()))
     }
 
@@ -199,6 +203,7 @@ impl Site {
                 merged: false,
             });
         }
+
         let repo = self
             .repo()
             .ok()
@@ -221,6 +226,7 @@ impl Site {
             .and_then(|tail| tail.split(['?', '#', '/']).next())
             .and_then(|digits| digits.parse::<u64>().ok())
             .map_or_else(|| "a pull request".to_owned(), |n| format!("PR #{n}"));
+
         Some(IssuePrBlock {
             label,
             merged: pr.state == crate::thread::PullState::Merged,
@@ -231,6 +237,7 @@ impl Site {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
         self.issue_eval.stamp_items(&mut view.items);
+
         view
     }
 
@@ -303,12 +310,14 @@ impl Site {
             #[serde(default)]
             id: Option<String>,
         }
+
         let req: MarkReadRequest = if body.is_empty() {
             MarkReadRequest::default()
         } else {
             parse_body(body, Error::BadRequest)?
         };
         self.hub.mark_events_read(req.id.as_deref());
+
         Ok(to_json(&self.hub_view()))
     }
 
@@ -320,6 +329,7 @@ impl Site {
                 .as_deref()
                 .ok_or_else(|| Error::BadRequest(format!("expected path to {to}")))
         };
+
         let selected = request.selected.unwrap_or(true);
         match request.action.as_str() {
             "add" => {
@@ -327,6 +337,7 @@ impl Site {
                 if path.trim().is_empty() {
                     return Err(Error::BadRequest("expected path to monitor".to_owned()));
                 }
+
                 let use_memory =
                     triages_with_memory(&self.current_settings(), self.memory.is_ready());
                 self.hub.add_repo(Path::new(path), use_memory)?;
@@ -344,6 +355,7 @@ impl Site {
                 )));
             }
         }
+
         Ok(to_json(&self.hub_view()))
     }
 
@@ -371,12 +383,14 @@ impl Site {
             (item, None)
         };
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+
         let queued = self.request_issue_evaluation(&item, forced_agent);
         self.issue_eval.stamp_items(std::slice::from_mut(&mut item));
         if queued {
             item.ai_evaluating = true;
             item.ai_eval_error = None;
         }
+
         Ok(to_json(&item))
     }
 
@@ -416,20 +430,24 @@ impl Site {
                 request.number
             )));
         }
+
         let outcome = self.hub.close_issue(
             &request.repo,
             request.number,
             request.reason,
             &request.comment,
         )?;
+
         self.issue_eval
             .clear_item(&request.repo, WorkKind::Issue, request.number);
+
         let repo_root = repo
             .as_deref()
             .map_or_else(|| Path::new(&request.repo), Repo::root);
         if let Some(runner) = self.live_runner_at(repo_root) {
             runner.retire_for_closed_pr_or_issues(None, &[request.number]);
         }
+
         let still_open = self.hub.open_issue_numbers(repo_root);
         if self.plans.retire_for_closed_issues(
             &request.repo,
@@ -439,6 +457,7 @@ impl Site {
         {
             (self.signals.hub)();
         }
+
         Ok(to_json(&HubCloseIssueReply {
             closed: true,
             comment_url: outcome.comment_url,
@@ -548,6 +567,7 @@ impl Site {
                 )));
             }
         };
+
         let kind = match query_value(query, "kind").as_deref() {
             Some("issue") => WorkKind::Issue,
             Some("pullRequest") => WorkKind::PullRequest,
@@ -557,6 +577,7 @@ impl Site {
                 )));
             }
         };
+
         let writable_pr = matches!(
             query_value(query, "writablePr").as_deref(),
             Some("1" | "true")
@@ -566,6 +587,7 @@ impl Site {
         } else {
             kind
         };
+
         // A review of a pull request Postil opened prefers agents other than those that wrote
         // it, as its start does ([`crate::run::Runner::pr_authors`]).
         let url = query_value(query, "url").unwrap_or_default();
@@ -574,12 +596,14 @@ impl Site {
             .filter(|_| stage_kind == WorkKind::PullRequest)
             .and_then(|number| Some(self.runner().ok()?.pr_authors(number, &url)))
             .unwrap_or_default();
+
         let settings = self.current_settings();
         let search_path = self.agents.wait();
         let installed =
             |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
         let stages =
             lane::resolve_review_stages(&settings, lane, stage_kind, &authors, &installed)?;
+
         Ok(to_json(&serde_json::json!({
             "lane": lane,
             "kind": kind,
@@ -597,6 +621,7 @@ impl Site {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+
         // The runner's own repository, so the item is looked up where it starts.
         let runner = self.runner_in(query, true)?;
         let repo_root = runner.repo().root().to_string_lossy().into_owned();
@@ -611,11 +636,14 @@ impl Site {
                 pr.verb()
             )));
         }
+
         self.fill_start_request(&mut request, &repo_root, use_memory);
         if !use_memory {
             request.memories.clear();
         }
+
         let pipeline = runner.start_pipeline(request, &settings)?;
+
         Ok(to_json(&pipeline))
     }
 
@@ -634,7 +662,9 @@ impl Site {
         if !use_memory {
             request.memories.clear();
         }
+
         let started = runner.resolve_conflicts(request, &settings)?;
+
         Ok(to_json(&started))
     }
 
@@ -650,6 +680,7 @@ impl Site {
         // The Hub's evaluation of this item, from the Hub's own copy of it: a request cannot
         // say what it is, nor pass off another item's or one the item has outgrown.
         request.evaluation = item.as_ref().and_then(crate::hub::eval::evaluation_note);
+
         // A run that pushes to a pull request is told its CI failure as the Hub last read it;
         // a request cannot say what it is (`ci_context` is the server's).
         let cached = item.filter(|_| request.body.is_empty() || request.writable_pr);
@@ -663,6 +694,7 @@ impl Site {
             );
             request.ci_context_head.clone_from(&cached.head_oid);
         }
+
         // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
         if request.body.is_empty()
             && let Some(cached) = cached
@@ -671,21 +703,27 @@ impl Site {
             if request.url.is_empty() {
                 request.url = cached.url;
             }
+
             if request.labels.is_empty() {
                 request.labels = cached.labels;
             }
+
             if use_memory && request.memories.is_empty() {
                 request.memories = cached.memories;
             }
+
             if request.base_branch.is_none() {
                 request.base_branch = cached.base_ref;
             }
+
             if request.head_branch.is_none() {
                 request.head_branch = cached.head_ref;
             }
+
             if request.head_oid.is_none() {
                 request.head_oid = cached.head_oid;
             }
+
             if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
                 request.is_draft = Some(cached.is_draft);
             }
@@ -719,9 +757,11 @@ impl Site {
             #[serde(default)]
             repo: Option<String>,
         }
+
         let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
         let Some(repo_path) = request.repo.as_deref() else {
             self.runner()?.discard_pipeline(&request.pipeline)?;
+
             return Ok(to_json(&self.hub_view()));
         };
         // The repository's root first (subdirectories and symlinks resolved): a project of
@@ -746,6 +786,7 @@ impl Site {
                 drop(runner.discard_pipeline(&request.pipeline));
             }
         }
+
         Ok(to_json(&self.hub_view()))
     }
 
@@ -758,9 +799,11 @@ impl Site {
         if let Some(p) = project.as_ref().filter(|p| p.repo.root() == root) {
             return Some(Arc::clone(&p.runner));
         }
+
         if let Some(p) = bg.get(root) {
             return Some(Arc::clone(&p.runner));
         }
+
         // Fallback for symlinked repository paths.
         let canonical = root.canonicalize().ok()?;
         if let Some(p) = project
@@ -769,6 +812,7 @@ impl Site {
         {
             return Some(Arc::clone(&p.runner));
         }
+
         bg.iter().find_map(|(k, p)| {
             k.canonicalize()
                 .ok()
@@ -810,17 +854,20 @@ impl Site {
             #[serde(skip_serializing_if = "Option::is_none")]
             reviewed_oid: Option<String>,
         }
+
         let number = parse_pr_number_query(query)?;
         let (repo, runner) = self.repo_and_runner()?;
         let reviewed = super::http::query_param(query, "pipeline")?
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
             .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
+
         let (gh, search_path) = self.gh()?;
         let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
             (Some(oid), Some(diff.to_string()))
         });
         let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
+
         Ok(to_json(&PrDiffDetail {
             detail,
             reviewed_oid,
@@ -831,9 +878,11 @@ impl Site {
         let target = query_value(query, "target")
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
+
         let repo = self.repo()?;
         let (gh, search_path) = self.gh()?;
         let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
+
         Ok(to_json(&checks))
     }
 
@@ -841,9 +890,11 @@ impl Site {
         let run_id = query_value(query, "run_id")
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
+
         let repo = self.repo()?;
         let (gh, search_path) = self.gh()?;
         let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
+
         Ok(to_json(&serde_json::json!({ "log": log })))
     }
 
@@ -852,6 +903,7 @@ impl Site {
         let repo = self.repo()?;
         let (gh, search_path) = self.gh()?;
         let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
+
         Ok(to_json(&comments))
     }
 
@@ -863,11 +915,13 @@ impl Site {
             #[serde(default)]
             repo: Option<String>,
         }
+
         let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
         let target = request.target.trim();
         if target.is_empty() {
             return Err(Error::BadRequest("target must not be empty".to_owned()));
         }
+
         let repo = match request.repo.as_deref() {
             Some(path) if !path.trim().is_empty() => Arc::new(Repo::open(Path::new(path))?),
             _ => self.repo()?,
@@ -876,6 +930,7 @@ impl Site {
         let (gh, search_path) = self.gh()?;
         crate::github::pr_ready(&gh, repo.root(), &search_path, target)?;
         self.hub.mark_ready(&repo_root, target);
+
         // Its thread, Autopilot's or one that pushes to it, offers Merge from now on: its record
         // said a draft. A number is the Hub's item's; with none held, the next fetch tells it.
         let url = if target.contains("/pull/") {
@@ -894,6 +949,7 @@ impl Site {
         if let Some(url) = url {
             drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
         }
+
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 
@@ -906,6 +962,7 @@ impl Site {
             crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
             crate::files::Stored::Nothing => Vec::new(),
         };
+
         Ok(to_json(&comments))
     }
 
@@ -914,6 +971,7 @@ impl Site {
         if request.number == 0 {
             return Err(Error::BadRequest("invalid PR number 0".to_owned()));
         }
+
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
         let _held =
@@ -928,18 +986,21 @@ impl Site {
                     source,
                 },
             })?;
+
         // Not written over: what a newer Postil saved, this one could not read back.
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts {
                 number: request.number,
             });
         }
+
         let stored = PrDraftCommentsFile {
             version: PR_DRAFTS_VERSION,
             comments: request.comments,
         };
         crate::files::save_json(&path, &stored)
             .map_err(|source| Error::WritePrDrafts { path, source })?;
+
         Ok(to_json(&stored.comments))
     }
 
@@ -959,9 +1020,11 @@ impl Site {
                     source,
                 },
             })?;
+
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts { number });
         }
+
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(b"[]".to_vec()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
@@ -987,7 +1050,9 @@ impl Site {
                 pr.verb()
             )));
         }
+
         let pipeline = runner.retry_pipeline(&request.pipeline)?;
+
         Ok(to_json(&pipeline))
     }
 }

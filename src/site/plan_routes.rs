@@ -194,15 +194,20 @@ impl Site {
                 |n| n.to_string_lossy().into_owned(),
             );
         }
+
         let created = self.plans.create(input)?;
+
         (self.signals.hub)();
+
         Ok(to_json(&created))
     }
 
     fn update_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
         let patch: UpdatePlanPatch = parse_body(body, Error::BadRequest)?;
         let updated = self.plans.update(patch)?;
+
         (self.signals.hub)();
+
         Ok(to_json(&self.hydrate_live(updated)))
     }
 
@@ -212,6 +217,7 @@ impl Site {
             .ok_or_else(|| Error::BadRequest("expected ?id=<plan id>".to_owned()))?;
         self.plans.delete(&id)?;
         (self.signals.hub)();
+
         Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
     }
 
@@ -230,6 +236,7 @@ impl Site {
         if let Some(name) = req_agent {
             return settings.choice(name, req_model);
         }
+
         // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
         // and judging automatically picks a diverse 2nd model.
         if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue, installed) {
@@ -246,16 +253,20 @@ impl Site {
                 {
                     choice = alt.choice.clone();
                 }
+
                 if let Some(m) = req_model {
                     return settings.choice(&choice.name, Some(m));
                 }
+
                 return Ok(choice);
             }
         }
+
         let choice = settings.default_agent()?;
         if let Some(m) = req_model {
             return settings.choice(&choice.name, Some(m));
         }
+
         Ok(choice)
     }
 
@@ -271,6 +282,7 @@ impl Site {
             full_prompt,
             fork,
         } = launch;
+
         let settings = self.current_settings();
         let agent_name = choice.name.clone();
         let model_name = choice.model.clone();
@@ -323,6 +335,7 @@ impl Site {
                 }
             }),
         });
+
         match launched {
             Ok(run_id) => {
                 let (updated, bound) =
@@ -332,6 +345,7 @@ impl Site {
                     // Stop arrived before binding completed: cancel the newly spawned orphan run.
                     drop(runner.cancel(&run_id));
                 }
+
                 (self.signals.hub)();
                 Ok(to_json(&self.hydrate_live(updated.unwrap_or(plan))))
             }
@@ -350,6 +364,7 @@ impl Site {
         if prompt_text.is_empty() {
             return Err(Error::BadRequest("prompt cannot be empty".to_owned()));
         }
+
         let plan = self
             .plans
             .get(&req.id)
@@ -359,6 +374,7 @@ impl Site {
             plan.source_issue.as_ref(),
             "running a planning turn",
         )?;
+
         let settings = self.current_settings();
         let req_agent = req
             .agent
@@ -370,6 +386,7 @@ impl Site {
             .model
             .as_deref()
             .or_else(|| same_agent.then_some(plan.model.as_deref()).flatten());
+
         let search_path = self.agents.wait();
         let installed =
             |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
@@ -380,6 +397,7 @@ impl Site {
             None,
             &installed,
         )?;
+
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
 
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
@@ -397,7 +415,9 @@ impl Site {
         } else {
             Vec::new()
         };
+
         let (fork, repo_files) = plan_base(&runner);
+
         // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
         // in the prompt rather than overwritten with a stale pre-I/O snapshot.
         let plan = self
@@ -425,12 +445,14 @@ impl Site {
             },
             req.split,
         );
+
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
         let full_prompt = crate::standards::attach_to_prompt(
             &base_prompt,
             crate::standards::Role::Plan,
             &guidance,
         );
+
         self.launch_plan_run(LaunchPlanRun {
             plan,
             runner: &runner,
@@ -458,6 +480,7 @@ impl Site {
                 "draft a plan document before requesting a Plan Judge critique".to_owned(),
             ));
         }
+
         let settings = self.current_settings();
         let search_path = self.agents.wait();
         let installed =
@@ -469,6 +492,7 @@ impl Site {
             plan.agent.as_deref(),
             &installed,
         )?;
+
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         let memories = if use_memory {
@@ -485,6 +509,7 @@ impl Site {
         } else {
             Vec::new()
         };
+
         let (fork, repo_files) = plan_base(&runner);
         let plan = self
             .plans
@@ -500,6 +525,7 @@ impl Site {
                 "draft a plan document before requesting a Plan Judge critique".to_owned(),
             ));
         }
+
         let base_judge_prompt = planning_judge_prompt(&plan, &memories, &repo_files)?;
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
         let judge_prompt = crate::standards::attach_to_prompt(
@@ -507,6 +533,7 @@ impl Site {
             crate::standards::Role::PlanJudge,
             &guidance,
         );
+
         self.launch_plan_run(LaunchPlanRun {
             plan,
             runner: &runner,
@@ -528,7 +555,9 @@ impl Site {
         {
             drop(runner.cancel(run_id));
         }
+
         (self.signals.hub)();
+
         Ok(to_json(&updated))
     }
 
@@ -549,7 +578,9 @@ impl Site {
                 plan.repo_path
             )));
         }
+
         let relative_path = export_plan_to_docs(repo.root(), &plan)?;
+
         Ok(to_json(&serde_json::json!({
             "path": relative_path,
         })))
@@ -567,12 +598,14 @@ impl Site {
                 "wait for the active planning run to finish before publishing".to_owned(),
             ));
         }
+
         if !plan.is_ready_to_publish() {
             return Err(Error::BadRequest(
                 "complete the plan (summary and approach or steps) before publishing or launching"
                     .to_owned(),
             ));
         }
+
         let settings = self.current_settings();
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
 
@@ -585,6 +618,7 @@ impl Site {
                 Some(src),
                 "posting a plan comment",
             )?;
+
             return self.publish_plan_comment(&plan, src);
         }
 
@@ -594,6 +628,7 @@ impl Site {
                 .published_issues
                 .iter()
                 .any(|i| matches!(i.role.as_deref(), Some("issue" | "parent")));
+
             let selected_subs: Vec<PlanSubIssue> = plan
                 .sub_issues
                 .iter()
@@ -603,12 +638,14 @@ impl Site {
             if !selected_subs.is_empty() || (has_included && !has_parent) {
                 return self.publish_plan_split(&plan, &selected_subs, use_memory);
             }
+
             if has_included {
                 return Err(Error::BadRequest(
                     "all included sub-issues have already been published".to_owned(),
                 ));
             }
         }
+
         self.publish_plan_single(&plan, use_memory)
     }
 
@@ -626,6 +663,7 @@ impl Site {
             src.number,
             &comment_body,
         )?;
+
         let linked = LinkedIssue {
             number: src.number,
             title: src.title.clone(),
@@ -635,7 +673,9 @@ impl Site {
         let updated = self
             .plans
             .record_published(&plan.id, vec![linked.clone()], &[])?;
+
         (self.signals.hub)();
+
         Ok(to_json(&serde_json::json!({
             "plan": updated,
             "issues": [linked],
@@ -657,6 +697,7 @@ impl Site {
         {
             return Ok(Some(existing.number));
         }
+
         let initial_parent_body = format_plan_as_issue_body(plan, all_children);
         let parent = self.hub.create_issue(
             &plan.repo_path,
@@ -674,11 +715,13 @@ impl Site {
             role: Some("parent".to_owned()),
         };
         published.push(parent_link.clone());
+
         // Persist immediately so a partial failure mid-loop reuses this parent on retry.
         drop(
             self.plans
                 .record_published(&plan.id, vec![parent_link], &[]),
         );
+
         Ok(Some(parent.number))
     }
 
@@ -691,8 +734,10 @@ impl Site {
         let Some(parent_num) = parent_number.filter(|_| !all_children.is_empty()) else {
             return Ok(());
         };
+
         let (gh, search_path) = self.gh()?;
         let body = format_plan_as_issue_body(plan, all_children);
+
         github::edit_issue_body(
             &gh,
             Path::new(&plan.repo_path),
@@ -757,11 +802,13 @@ impl Site {
                         drop(self.sync_split_parent_body(plan, parent_number, &all_children));
                         (self.signals.hub)();
                     }
+
                     return Err(error);
                 }
             };
             resolved_deps.insert(sub.id.clone(), created.number);
             all_children.push((sub.title.clone(), created.number, created.url.clone()));
+
             let child_link = LinkedIssue {
                 number: created.number,
                 title: created.title,
@@ -771,6 +818,7 @@ impl Site {
             let child_url = created.url.clone();
             sub_links.push((sub.id.clone(), created.number, created.url));
             published.push(child_link.clone());
+
             // Persist each created child link immediately so a partial failure mid-loop never
             // recreates duplicate GitHub issues on retry.
             drop(self.plans.record_published(
@@ -783,13 +831,16 @@ impl Site {
         let parent_edit_err = self
             .sync_split_parent_body(plan, parent_number, &all_children)
             .err();
+
         let updated = self
             .plans
             .record_published(&plan.id, published.clone(), &sub_links)?;
+
         (self.signals.hub)();
         if let Some(error) = parent_edit_err {
             return Err(error);
         }
+
         Ok(to_json(&serde_json::json!({
             "plan": updated,
             "issues": published,
@@ -807,6 +858,7 @@ impl Site {
                 "this planning session has already been published as a GitHub issue".to_owned(),
             ));
         }
+
         let issue_body = format_plan_as_issue_body(plan, &[]);
         let created = self.hub.create_issue(
             &plan.repo_path,
@@ -826,7 +878,9 @@ impl Site {
         let updated = self
             .plans
             .record_published(&plan.id, vec![link.clone()], &[])?;
+
         (self.signals.hub)();
+
         Ok(to_json(&serde_json::json!({
             "plan": updated,
             "issues": [link],
@@ -861,12 +915,14 @@ fn order_sub_issues_by_deps(subs: &[PlanSubIssue]) -> Vec<PlanSubIssue> {
             if self.visited[idx] || self.active[idx] {
                 return;
             }
+
             self.active[idx] = true;
             for dep in &self.subs[idx].depends_on {
                 if let Some(&dep_idx) = self.by_id.get(dep.as_str()) {
                     self.visit(dep_idx);
                 }
             }
+
             self.active[idx] = false;
             self.visited[idx] = true;
             self.ordered.push(self.subs[idx].clone());
@@ -887,5 +943,6 @@ fn order_sub_issues_by_deps(subs: &[PlanSubIssue]) -> Vec<PlanSubIssue> {
     for idx in 0..subs.len() {
         state.visit(idx);
     }
+
     state.ordered
 }
