@@ -1,10 +1,10 @@
 # From rust-style/templates/.pre-commit-config.yaml, with rustdoc and the page's lints added.
 # Run `prek install` once per clone. Runs check.yml's blocking lints locally on every commit,
-# so a push does not fail on them, with the same commands, settings and versions as check.yml:
-# the Rust lint set comes from Cargo.toml's [lints] table and clippy.toml, the page's from
-# .oxlintrc.json and .oxfmtrc.json. The page's two need network the first time, for npx to
-# fetch them. prek sets unstaged changes aside while the hooks run, so they check what is
-# being committed.
+# so a push does not fail on them, with the same commands, settings and versions as check.yml,
+# most of them through the same parts of scripts/check.sh: the Rust lint set comes from
+# Cargo.toml's [lints] table and clippy.toml, the page's from .oxlintrc.json and .oxfmtrc.json.
+# The page's two need network the first time, for npx to fetch them. prek sets unstaged changes
+# aside while the hooks run, so they check what is being committed.
 repos:
   - repo: local
     hooks:
@@ -12,7 +12,7 @@ repos:
       # and rustdoc report with no Rust file changed.
       - id: cargo-fmt
         name: cargo fmt --check
-        entry: cargo fmt --all --check
+        entry: scripts/check.sh rustfmt
         language: system
         files: '(\.rs|rust-toolchain\.toml)$'
         pass_filenames: false
@@ -26,23 +26,16 @@ repos:
       # The layout rule's blank line before a return, in the Rust (tools/layout-check).
       - id: layout-check
         name: layout check
-        entry: cargo run --quiet --locked --release --manifest-path tools/layout-check/Cargo.toml -- src tests tools/layout-check/src
+        entry: scripts/check.sh layout
         language: system
         files: '(\.rs|rust-toolchain\.toml|^tools/layout-check/Cargo\.(toml|lock))$'
         pass_filenames: false
-      # CARGO_BUILD_WARNINGS rather than `-D warnings`, as in check.yml: the build stays
-      # shared with `cargo test` instead of compiling the crate again with other flags.
+      # Both feature sets, warnings denied.
       - id: cargo-clippy
-        name: cargo clippy, warnings denied
-        entry: env CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
+        name: cargo clippy (all features, no default features), warnings denied
+        entry: scripts/check.sh clippy
         language: system
         # Manifest and lint-config changes can introduce warnings without touching a .rs file.
-        files: '(\.rs|Cargo\.toml|Cargo\.lock|clippy\.toml|rust-toolchain\.toml)$'
-        pass_filenames: false
-      - id: cargo-clippy-no-default-features
-        name: cargo clippy (--no-default-features), warnings denied
-        entry: env CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --no-default-features
-        language: system
         files: '(\.rs|Cargo\.toml|Cargo\.lock|clippy\.toml|rust-toolchain\.toml)$'
         pass_filenames: false
       # Clippy does not run rustdoc, so a broken intra-doc link would pass it.
@@ -54,13 +47,13 @@ repos:
         pass_filenames: false
       - id: oxlint
         name: oxlint --deny-warnings
-        entry: env npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
+        entry: scripts/check.sh oxlint
         language: system
         files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|scripts/oxlint-layout\.mjs|\.oxlintrc\.json)$'
         pass_filenames: false
       - id: oxfmt
         name: oxfmt --check
-        entry: env npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
+        entry: scripts/check.sh oxfmt
         language: system
         files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|scripts/oxlint-layout\.mjs|\.oxfmtrc\.json)$'
         pass_filenames: false
@@ -71,7 +64,7 @@ repos:
         language: system
         # The scripts changed, as their names: a hook's entry is not run by a shell, so a glob
         # in it would reach shellcheck unexpanded.
-        files: '^scripts/.*\.sh$'
+        files: '^(scripts|\.claude/hooks)/.*\.sh$'
       - id: actionlint
         name: actionlint
         entry: actionlint

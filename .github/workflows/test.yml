@@ -6,7 +6,7 @@
 # glob itself only from Node 21, and the runner image's Node changes without notice.
 # Dropped from the template: minimal-versions (libraries only), Windows (not a target), and
 # coverage (no Codecov account).
-# See check.yml for how drafts and concurrency are handled.
+# See check.yml for how drafts, concurrency and the `required` job are handled.
 permissions:
   contents: read
 on:
@@ -92,3 +92,29 @@ jobs:
           cargo test --locked --test window -- --ignored --exact \
             the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
           grep -q "test result: ok. 1 passed" window.log
+  # The check the ruleset requires for this workflow; see check.yml's job of the same name.
+  required:
+    needs: [test, page-e2e]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    name: test / required
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded, on a PR that is not a draft
+        env:
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          if [ "$DRAFT" = "true" ]; then
+            echo "::error::A draft: its checks are skipped until it is marked ready."
+            exit 1
+          fi
+          failed=$(jq -r 'to_entries[]
+            | select(.value.result != "success")
+            | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "::error::Jobs that did not succeed:"
+            echo "$failed"
+            exit 1
+          fi

@@ -13,8 +13,13 @@
 # Dropped from the template: semver and msrv (libraries only), hack (clippy checks both
 # --all-features and --no-default-features explicitly), and the beta clippy run:
 # rust-toolchain.toml pins the toolchain, which would override the matrix.
-# A draft PR gets no CI (gh-actions-style): every job carries the draft condition and no job has
-# `needs:`, so a skipped run's green is replaced as soon as the PR is marked ready.
+# - required: the one check the ruleset names for this workflow (house addition), green only
+#   when every job above it succeeded.
+# The commands are scripts/check.sh's parts, the ones AGENTS.md and the Stop hook run.
+# A draft PR gets no CI (gh-actions-style): every job but `required` carries the draft
+# condition, so a skipped run's green is replaced as soon as the PR is marked ready. GitHub
+# counts a skipped check as passed, so `required` runs on drafts too and fails there, and fails
+# whenever a job it needs did not succeed: a PR whose checks were all skipped cannot merge.
 permissions:
   contents: read
 on:
@@ -42,10 +47,10 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: cargo fmt --check
-        run: cargo fmt --check
+        run: scripts/check.sh rustfmt
       # What rustfmt and oxfmt leave to us: comments, kept to their 100 columns.
       - name: comment width
-        run: scripts/comment-width.sh
+        run: scripts/check.sh comment-width
       # What a tool can decide of the layout rule (AGENTS.md, "Code Layout"): a blank line
       # before every return in a long function. The checker is a crate of its own, outside
       # Postil's build; its build is kept between runs, written by main only, as in clippy's job.
@@ -63,9 +68,7 @@ jobs:
       - name: layout check, its tests
         run: cargo test --locked --release --manifest-path tools/layout-check/Cargo.toml
       - name: layout check
-        run: >-
-          cargo run --locked --release --manifest-path tools/layout-check/Cargo.toml --
-          src tests tools/layout-check/src
+        run: scripts/check.sh layout
   clippy:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
@@ -84,16 +87,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: cargo clippy (all features)
-        run: cargo clippy --locked --all-targets --all-features
-        env:
-          # Fails the build on any warning without touching RUSTFLAGS, so the build cache stays
-          # shared with other cargo invocations.
-          CARGO_BUILD_WARNINGS: deny
-      - name: cargo clippy (no default features)
-        run: cargo clippy --locked --all-targets --no-default-features
-        env:
-          CARGO_BUILD_WARNINGS: deny
+      # Both feature sets, warnings denied through CARGO_BUILD_WARNINGS rather than RUSTFLAGS,
+      # so the build cache stays shared with other cargo invocations.
+      - name: cargo clippy (all features, no default features)
+        run: scripts/check.sh clippy
       - name: cargo doc
         run: cargo doc --no-deps --locked --all-features
         env:
@@ -115,14 +112,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # tag=v7.2.0
         with:
           node-version: "26.13.0"
+      # npx runs no install scripts: scripts/check.sh sets npm_config_ignore_scripts.
       - name: oxlint
-        env:
-          npm_config_ignore_scripts: "true"
-        run: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
+        run: scripts/check.sh oxlint
       - name: oxfmt --check
-        env:
-          npm_config_ignore_scripts: "true"
-        run: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
+        run: scripts/check.sh oxfmt
   # The shell scripts and the workflows, which hold the release path and its secrets: a
   # quoting or injection mistake there would otherwise merge with every other check green.
   # The versions are the ones the README's Development section names.
@@ -152,8 +146,37 @@ jobs:
           tar -xzf actionlint_1.7.12_linux_amd64.tar.gz -C bin actionlint
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: shellcheck
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh .claude/hooks/*.sh
       - name: actionlint
         run: actionlint
       - name: zizmor
         run: pipx run zizmor==1.29.0 --offline .github/workflows
+  # The check the ruleset requires for this workflow, in place of each job's own: it runs on
+  # every event, drafts included, and is green only when every job it needs succeeded. A draft
+  # fails it, as do a skipped, cancelled or failed job, so marking a PR ready is what turns it
+  # green. It checks out nothing and takes seconds.
+  required:
+    needs: [fmt, clippy, page, workflows]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    name: check / required
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded, on a PR that is not a draft
+        env:
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          if [ "$DRAFT" = "true" ]; then
+            echo "::error::A draft: its checks are skipped until it is marked ready."
+            exit 1
+          fi
+          failed=$(jq -r 'to_entries[]
+            | select(.value.result != "success")
+            | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "::error::Jobs that did not succeed:"
+            echo "$failed"
+            exit 1
+          fi

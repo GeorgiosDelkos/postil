@@ -258,23 +258,20 @@ default).
 ## Development
 
 ```sh
-cargo fmt --check
-scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
-cargo run --locked --release --manifest-path tools/layout-check/Cargo.toml -- src tests tools/layout-check/src
-CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
-CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --no-default-features
+scripts/check.sh fast                # rustfmt, comment width, layout, oxlint, oxfmt, page tests
+scripts/check.sh clippy              # clippy with all features and with none, warnings denied
+scripts/check.sh test                # cargo test --locked --lib
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
 cargo test --locked --no-default-features --test cli_errors
-node --test ui/*.test.js             # the page's tests alone
-npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
-npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
-shellcheck scripts/*.sh              # 0.11.0
+shellcheck scripts/*.sh .claude/hooks/*.sh   # 0.11.0
 actionlint                           # 1.7.12
 zizmor --offline .github/workflows   # 1.29.0
 ```
 
-These are CI's commands, at the versions CI pins. In debug builds you can also set
+These are CI's commands, at the versions CI pins. `scripts/check.sh` holds most of them, each
+part named in its header (`scripts/check.sh` alone runs `all`), and CI's jobs run the same
+parts, so a command or a pinned version is changed there once. In debug builds you can also set
 `POSTIL_UI_DIR=ui` to load frontend HTML/CSS/JS directly from disk without recompiling.
 
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
@@ -326,7 +323,10 @@ would signal the test's own process group, or every process the user owns.
 
 CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
 ready for review, and `cargo deny` (advisories, licenses, bans, sources) when the dependencies
-change and every night. To run that one here, with the version CI pins:
+change and every night. A draft's jobs are skipped, and GitHub counts a skipped check as
+passed, so `check` and `test` each end in a `required` job that runs on drafts too: it fails on
+a draft and whenever a job before it did not succeed. To run `cargo deny` here, with the
+version CI pins:
 
 ```sh
 cargo install --locked cargo-deny@0.19.0
