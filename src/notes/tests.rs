@@ -148,8 +148,9 @@ fn a_prompt_quotes_a_note_only_on_a_whole_head_line_of_its_place() {
 
 #[test]
 fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
-    let dir = std::env::temp_dir().join(format!("postil-notes-{}-bytes", std::process::id()));
-    drop(fs::remove_dir_all(&dir));
+    let temp = crate::testing::TempDir::new("notes-bytes");
+    // A folder not made yet, as the first save finds it.
+    let dir = temp.path().join("postil");
     let file = dir.join("review.json");
     let lines = || Target::Lines {
         lines: LineRange { start: 2, end: 3 },

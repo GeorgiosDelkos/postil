@@ -55,6 +55,7 @@ pub(crate) struct TempRepo {
 impl TempRepo {
     /// `name` must differ between tests: they run in parallel in one process.
     pub(crate) fn new(name: &str) -> Self {
+        crate::testing::sweep_leftovers();
         let root = std::env::temp_dir().join(format!("postil-{}-{name}", std::process::id()));
         // A leftover of a process that had this pid would hold its files and git history.
         drop(fs::remove_dir_all(&root));
@@ -249,6 +250,7 @@ fn new_note(path: &str, start: usize, end: usize, snippet: &str, body: &str) -> 
 
 /// A plain folder in the temporary directory, outside any repository.
 pub(crate) fn plain_folder(name: &str) -> PathBuf {
+    crate::testing::sweep_leftovers();
     let dir = std::env::temp_dir().join(format!("postil-{}-plain-{name}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).unwrap();

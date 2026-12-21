@@ -382,7 +382,9 @@ const agentCapabilities = () => {
 
 // The scenarios whose sessions outlive the process, as a real agent's store keeps them: each
 // session is saved to a file (`extra[0]`, else one in the system's temporary folder named for
-// the working directory, which each test's worktree makes its own), so a new process reopens
+// the working directory, which each test's worktree makes its own, and for the test process that
+// started this one, whose leftovers the next test process removes once it is gone, as
+// `src/testing.rs`'s `sweep_leftovers` does with `postil-<pid>-…`), so a new process reopens
 // it with `session/resume` or `session/load` and counts its prompts on. "resumable" offers
 // both, "loadable" only `session/load`, whose replay of the conversation comes partly after
 // its reply, as Antigravity's did on 2026-12-18; "resumable-exits" exits after each turn, so
@@ -411,7 +413,7 @@ const sessionStore =
   extra[0] ??
   join(
     tmpdir(),
-    `postil-fake-sessions-${createHash("sha1").update(process.cwd()).digest("hex")}.json`,
+    `postil-${process.ppid}-fake-sessions-${createHash("sha1").update(process.cwd()).digest("hex")}.json`,
   );
 const storedSessions = () => {
   try {
