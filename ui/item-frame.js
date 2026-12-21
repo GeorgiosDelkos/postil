@@ -25,6 +25,7 @@ export function itemFrame(host, { findButton }) {
   const tools = el("div", "dock-tools");
   const field = el("div", "dock-field");
   const acts = el("div", "dock-acts");
+
   // What one of the tools has open, over the dock.
   const drawer = el("div", "dock-drawer");
   drawer.hidden = true;
@@ -80,6 +81,7 @@ export function itemFrame(host, { findButton }) {
       say = box;
       field.replaceChildren(form);
     }
+
     const box = say;
     box.write = write;
     box.send = send;
@@ -94,11 +96,13 @@ export function itemFrame(host, { findButton }) {
       box.known = value;
       box.area.value = value;
     }
+
     box.submit.hidden = !send;
     if (send) {
       box.submit.title = `${send.label} (⌘↩)`;
       box.submit.setAttribute("aria-label", send.label);
     }
+
     box.sync();
   }
 

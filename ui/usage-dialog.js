@@ -77,6 +77,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     } else if (!merged.scanning && !merged.polling) {
       polls = 0;
     }
+
     if (!unchanged) render();
   }
 
@@ -101,6 +102,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       ui.scope = ui.view.scope;
       ui.range = ui.view.range;
     }
+
     render();
   }
 
@@ -116,14 +118,18 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       view = await request(usageUrl(base, ui.scope, ui.range), init);
     } catch (error) {
       if (token === ui.asked) throw error;
+
       return;
     }
+
     if (token !== ui.asked) return;
+
     show(view);
   }
 
   function setScope(scope) {
     if (scope === ui.scope) return;
+
     ui.scope = scope;
     render();
     fetchView().catch(fail);
@@ -131,6 +137,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function setRange(range) {
     if (range === ui.range) return;
+
     ui.range = range;
     render();
     fetchView().catch(fail);
@@ -138,6 +145,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function triggerRefresh() {
     if (ui.refreshing || ui.view?.scanning || ui.view?.polling) return;
+
     ui.refreshing = true;
     ui.error = null;
     render();
@@ -154,6 +162,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const body = dialogEl.querySelector(".settings-body");
     if (body) body.scrollTop = scrolled;
     if (!focused) return;
+
     const target = dialogEl.querySelector(`[data-key="${CSS.escape(focused)}"]`);
     if (target && !target.disabled) target.focus();
     else dialogEl.focus();
@@ -179,6 +188,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     );
     const scope = segmented("scope", scopes, ui.scope, setScope, { label: "Project scope" });
     node.append(title, scope, close);
+
     return node;
   }
 
@@ -186,13 +196,16 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const node = el("div", "settings-body");
     if (!ui.view || ui.view.scanning || ui.view.agents === null) {
       node.append(el("p", "sheet-none scanning", "Looking for installed agents…"));
+
       return node;
     }
+
     if (ui.view.agents.length === 0) {
       node.append(
         el("p", "sheet-none", "No agent yet."),
         controlButton("Open Settings", "usage-open-settings", () => openSettings?.()),
       );
+
       return node;
     }
 
@@ -203,6 +216,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const open = ui.view.agents.find((agent) => agent.name === ui.open);
     if (open) node.append(quotaRows(open.quota), modelRows(open.activity));
     else node.append(summaryRows(ui.view.summary));
+
     return node;
   }
 
@@ -219,6 +233,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     });
     const card = rowCard(...rows);
     card.classList.add("usage-summary");
+
     return card;
   }
 
@@ -251,6 +266,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       .filter(Boolean)
       .join("\n");
     card.append(gauge, text);
+
     return card;
   }
 
@@ -258,8 +274,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     if (!hasQuotaData(quota)) {
       const note = noQuotaNote(quota);
       note.classList.add("sheet-note");
+
       return note;
     }
+
     const nowSecs = Date.now() / 1000;
     const rows = (quota.windows ?? []).map((win) => {
       const end = el("span", "quota-end");
@@ -270,8 +288,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       const value = el("span", "row-value num", formatCredits(quota.credits));
       rows.push(settingRow(quota.credits.label, null, value, { icon: "scale" }));
     }
+
     const card = rowCard(...rows);
     if (quota.status === "error" && quota.message) card.append(noteParagraph(quota.message, true));
+
     return card;
   }
 
@@ -285,6 +305,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       ].join(" · ");
       const detail = [formatDuration(model.durationSecs), tokenBreakdownTitle(model)];
       const end = el("span", "row-value num", value);
+
       return settingRow(model.model, detail.filter(Boolean).join("\n"), end, { icon: "layers" });
     });
     return rowCard(...rows);
@@ -309,22 +330,27 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     refresh.dataset.key = "usage-refresh";
     refresh.classList.toggle("is-busy", busy);
     node.append(range, status, refresh);
+
     return node;
   }
 
   function updatedLabel(agents) {
     if (ui.refreshing || ui.view?.polling) return "Checking quotas…";
     if (!Array.isArray(agents)) return "";
+
     let latest = 0;
     for (const agent of agents) {
       if (agent.quota?.fetchedAt && agent.quota.fetchedAt > latest) {
         latest = agent.quota.fetchedAt;
       }
     }
+
     if (!latest) return "";
+
     const date = new Date(latest * 1000);
     const hh = String(date.getHours()).padStart(2, "0");
     const mm = String(date.getMinutes()).padStart(2, "0");
+
     return `Updated ${hh}:${mm}`;
   }
 
@@ -339,8 +365,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   return {
     async open() {
       if (dialogEl.open) return;
+
       ui.error = null;
       ui.open = null;
+
       // Each opening polls afresh: a probe that ran past the cap before does not keep this
       // one from following it.
       polls = 0;

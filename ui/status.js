@@ -28,8 +28,10 @@ export function runOf(note, runs, lives) {
   // A follow-up under way works on its thread's notes, so they show it while it runs.
   const following = lives.find((run) => run.followUp && carries(run));
   if (following) return following;
+
   const id = sentIn(note);
   if (id !== null) return lives.find((run) => run.id === id) ?? runs.get(id) ?? null;
+
   // A reviewer's run carries the notes it reviews, but they were not sent in it.
   return lives.find((run) => !run.review && carries(run)) ?? null;
 }
@@ -51,8 +53,10 @@ export function runStatus(note, run) {
       ? { kind: "open", label: "Open", tone: "idle" }
       : { kind: "sent", label: `Sent in ${id}`, tone: "idle" };
   }
+
   // A note the agent never took (a refused turn) is open again, though its run is known.
   if (isOpen(note) && !isLive(run)) return { kind: "open", label: "Open", tone: "idle" };
+
   switch (run.status) {
     case "starting":
       return { kind: "starting", label: "Starting", tone: "busy" };
@@ -68,6 +72,7 @@ export function runStatus(note, run) {
       }
       // An answer is the reply itself: it names no note.
       if (isAsk(note)) return { kind: "answered", label: `Answered in ${run.id}`, tone: "done" };
+
       return agentSaid(run, note.id) === null
         ? { kind: "silent", label: `No word in ${run.id}`, tone: "idle" }
         : { kind: "addressed", label: `Addressed in ${run.id}`, tone: "done" };
@@ -100,6 +105,7 @@ const saidCache = new WeakMap();
 function saidMapFor(entries) {
   const cached = saidCache.get(entries);
   if (cached && cached.len === entries.length) return cached.map;
+
   const map = new Map();
   for (const item of foldRun(entries).items) {
     if (item.type !== "message") continue;
@@ -108,7 +114,9 @@ function saidMapFor(entries) {
       if (match) map.set(match[1], match[2].trim());
     }
   }
+
   saidCache.set(entries, { len: entries.length, map });
+
   return map;
 }
 
@@ -120,6 +128,7 @@ export function agentSaid(run, id) {
   if (SIMPLE_ID.test(id)) {
     return saidMapFor(run.entries).get(id) ?? null;
   }
+
   const escaped = escapeRegExp(id);
   const line = new RegExp(
     String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?${escaped}\]?(?:\*\*|__|\x60)?` +
@@ -133,6 +142,7 @@ export function agentSaid(run, id) {
       if (match) said = match[1].trim();
     }
   }
+
   return said;
 }
 
@@ -156,11 +166,13 @@ export function noteHistory(note, run) {
       steps.push({ kind: "tool", ...toolRow(item, live) });
     }
   }
+
   const named = new RegExp(String.raw`\b${escapeRegExp(note.id)}\b`);
   for (const step of plan ?? []) {
     if (named.test(step.content))
       steps.push({ kind: "step", text: step.content, status: step.status });
   }
+
   return steps;
 }
 
@@ -220,8 +232,10 @@ export function groupNotes(notes, statusOf) {
     else if (kind === "resolved") resolved.push(note);
     else done.push(note);
   }
+
   const number = (note) => Number(sentIn(note)?.slice(1) ?? 0);
   done.sort((a, b) => number(b) - number(a));
+
   return { inRun, open, done, resolved };
 }
 
@@ -233,6 +247,7 @@ export function threadOf(id, views) {
   const roots = rootsOf(views);
   const root = roots.get(id);
   if (root === undefined) return [];
+
   return views
     .filter((view) => !view.review && roots.get(view.id) === root)
     .sort((a, b) => runNumber(a) - runNumber(b));
@@ -245,10 +260,12 @@ export function latestOfThreads(views) {
   const latest = new Map();
   for (const view of views) {
     if (view.review) continue;
+
     const root = roots.get(view.id);
     const known = latest.get(root);
     if (!known || runNumber(view) > runNumber(known)) latest.set(root, view);
   }
+
   return latest;
 }
 
@@ -269,8 +286,10 @@ export function followTip(followed, views) {
   const thread = threadOf(followed.from, views);
   const tip = thread.at(-1);
   if (!tip || !thread.some((view) => view.id === followed.to)) return null;
+
   const settled = !isLive(tip);
   if (tip.id === followed.to && (followed.settled || !settled)) return null;
+
   return { from: followed.from, to: tip.id, settled };
 }
 
@@ -286,6 +305,7 @@ function rootsOf(views) {
     }
     roots.set(view.id, at.id);
   }
+
   return roots;
 }
 
@@ -308,8 +328,10 @@ export function reviewOf(id, views) {
     .sort((a, b) => runNumber(a) - runNumber(b));
   const start = stages.findLastIndex((view) => view.review.reviewer === 1);
   if (start < 0) return null;
+
   const chain = stages.slice(start);
   const reviewers = chain[0].review.reviewers;
+
   // A stage that did not end well, or a proposer whose findings say why it stopped the
   // review, ends the chain before its judge.
   const stopped = chain.some(
@@ -318,18 +340,23 @@ export function reviewOf(id, views) {
   const judge = chain.find((view) => reviewers > 1 && view.review.reviewer === reviewers) ?? null;
   const verdict = (finding) => {
     if (reviewers === 1) return { word: "not judged", text: "" };
+
     if (!judge) {
       const last = chain.at(-1);
+
       // Between stages the next reviewer is about to start; a stopped chain has no judge.
       return !stopped && (isLive(last) || chain.length < reviewers)
         ? { word: "waiting", text: "" }
         : { word: "not judged", text: `the review stopped after ${last.id}` };
     }
+
     const said = agentSaid(judge, finding.id);
     if (said !== null) {
       const word = /^(accepted|rejected)\b/i.exec(said)?.[1]?.toLowerCase() ?? "answered";
+
       return { word, text: said };
     }
+
     return { word: isLive(judge) ? "judging" : "no word", text: "" };
   };
   const findings = chain.flatMap((view) =>
@@ -343,6 +370,7 @@ export function reviewOf(id, views) {
       .map((entry) => `${view.id}: ${entry.problem}`),
   );
   const notices = [...new Set(chain.map((view) => view.memoryNotice).filter(Boolean))];
+
   return { stages: chain, reviewers, findings, problems, notices, stopped };
 }
 
@@ -386,20 +414,27 @@ export function stageReason(stage) {
   if (stage.status === "failed") return runFailure(stage) ?? "The agent failed before finishing.";
   if (stage.status === "unfinished") return statusLine(stage).text;
   if (stage.status !== "ended") return null;
+
   const reason = stage.entries?.findLast((entry) => entry.kind === "ended")?.reason;
   if (reason === "end_turn") return null;
+
   if (reason === "cancelled") {
     const entries = stage.entries ?? [];
     if (entries.some((entry) => entry.kind === "cancelRequested")) return "Stopped by you.";
+
     const perms = new Map();
     for (const entry of entries) {
       if (entry.kind === "permission") perms.set(entry.request, entry);
     }
+
     const rejected = entries.findLast((entry) => {
       if (entry.kind !== "answer" || !entry.option) return false;
+
       const perm = perms.get(entry.request);
       if (!perm) return false;
+
       const picked = perm.options?.find((opt) => opt.id === entry.option);
+
       return (
         picked?.kind === "reject_once" ||
         picked?.kind === "reject_always" ||
@@ -409,10 +444,13 @@ export function stageReason(stage) {
     if (rejected) {
       const perm = perms.get(rejected.request);
       const what = perm?.title ? `permission for ${perm.title}` : "a tool permission";
+
       return `Stopped after rejecting ${what}.`;
     }
+
     return "Stopped before finishing.";
   }
+
   return statusLine(stage).text;
 }
 
@@ -439,6 +477,7 @@ export function reviewOutcome(review) {
       emptyMessage: "Review in progress…",
     };
   }
+
   if (failed) {
     return {
       icon: "failed",
@@ -447,6 +486,7 @@ export function reviewOutcome(review) {
       emptyMessage: "Review failed before finishing. Click a reviewer to inspect its log.",
     };
   }
+
   if (stopped) {
     return {
       icon: "stopped",
@@ -455,6 +495,7 @@ export function reviewOutcome(review) {
       emptyMessage: "Review stopped before finishing. Click a reviewer to inspect its log.",
     };
   }
+
   if (found > 0) {
     return {
       icon: "needs",
@@ -463,6 +504,7 @@ export function reviewOutcome(review) {
       emptyMessage: "",
     };
   }
+
   if (hasProblems) {
     return {
       icon: "needs",
@@ -471,6 +513,7 @@ export function reviewOutcome(review) {
       emptyMessage: "A reviewer's findings could not be read. Click a reviewer to inspect its log.",
     };
   }
+
   return {
     icon: "resolved",
     tone: "done",
@@ -524,6 +567,7 @@ export function replyText(run) {
       .join("\n\n");
     replies.set(items, text);
   }
+
   return text;
 }
 
@@ -543,8 +587,10 @@ export function reportNotice(run) {
   const entry = reportOf(run);
   if (!entry) return null;
   if (!entry.report) return `No report from the agent: ${entry.problem}`;
+
   const { cut } = entry.report;
   if (cut === 0) return null;
+
   return `${cut} ${cut === 1 ? "part" : "parts"} of the agent's report could not be used`;
 }
 
@@ -589,6 +635,7 @@ export function replyShown(run) {
   if (report) text = withoutReport(text, report.block);
   const pull = pullTextOf(run);
   if (pull) text = withBlockAs(text, pull.block, `**Pull request: ${pull.title}**\n\n${pull.body}`);
+
   return text;
 }
 
@@ -652,6 +699,7 @@ function turnShown(turn) {
   const live = isLive(turn);
   const { plan, items } = foldRun(turn.entries);
   const report = reportOf(turn);
+
   return [
     turn.id,
     turn.agent,
@@ -742,9 +790,11 @@ export function noteDialogKey(note, run, review, shown) {
 // ("Notes N1 N3 · R1") or the prompt it was given. Null for a turn started from neither.
 export function turnLabel(turn) {
   if (turn.followUp) return `You · ${turn.id}`;
+
   const notes = turn.notes ?? [];
   if (notes.length)
     return `${notes.length === 1 ? "Note" : "Notes"} ${notes.join(" ")} · ${turn.id}`;
+
   return turn.prompt ? `Prompt · ${turn.id}` : null;
 }
 
@@ -784,6 +834,7 @@ export function runSummary(run, review = null, thread = null) {
       tone: finished ? "done" : live ? "busy" : "idle",
     });
   }
+
   let count = 0;
   let failed = 0;
   for (const turn of thread ?? [run]) {
@@ -796,6 +847,7 @@ export function runSummary(run, review = null, thread = null) {
       (step) => step.type === "tool" && toolRow(step, going).state === "failed",
     ).length;
   }
+
   if (count) {
     let steps = `${count} ${count === 1 ? "step" : "steps"}`;
     if (thread && thread.length > 1) steps += ` in ${thread.length} turns`;
@@ -803,14 +855,17 @@ export function runSummary(run, review = null, thread = null) {
     // own status says whether it failed, so the count is plain.
     facts.push({ label: failed ? `${steps} · ${failed} failed` : steps, tone: "idle" });
   }
+
   const rows = evidence(reportOf(run)?.report ?? null, items);
   const claimed = rows.filter((row) => row.claim !== null);
   const counted = claimed.length ? claimed : rows;
   if (counted.length) {
     facts.push(checksFact(claimed.length ? "Checks" : "Commands", counted, live));
   }
+
   if (review) facts.push(reviewFact(review));
   const failure = run.status === "failed" ? runFailure(run) : null;
+
   return { tone, text, progress, facts, failure };
 }
 
@@ -835,6 +890,7 @@ function checksFact(name, rows, live) {
   if (failed) tone = "failed";
   else if (unfinished && live) tone = "busy";
   else if (missing || stale || unfinished) tone = "attention";
+
   return { label: `${name} · ${parts.join(", ")}`, tone };
 }
 
@@ -849,14 +905,17 @@ function reviewFact(review) {
     if (outcome.tone === "failed") return { label: "Review · failed", tone: "failed" };
     if (outcome.label === "Stopped") return { label: "Review · stopped", tone: "attention" };
     if (outcome.label === "Unreadable") return { label: "Review · unreadable", tone: "attention" };
+
     return { label: "Review · nothing found", tone: "done" };
   }
+
   const words = (word) => review.findings.filter((finding) => finding.verdict.word === word).length;
   const accepted = words("accepted");
   const rejected = words("rejected");
   const parts = [`${found} ${found === 1 ? "finding" : "findings"}`];
   if (accepted) parts.push(`${accepted} accepted`);
   if (rejected) parts.push(`${rejected} rejected`);
+
   return { label: `Review · ${parts.join(", ")}`, tone: live ? "busy" : "attention" };
 }
 
@@ -892,19 +951,23 @@ export function pipelineSummary(pipeline) {
         : `${finished} of ${stages.length} stages done`;
     facts.push({ label: where, tone: pipeline.status === "running" ? "busy" : "idle" });
   }
+
   const failedStage = stages.find((stage) => stage.status === "failed");
   if (failedStage) {
     facts.push({ label: `${failedStage.label} failed`, tone: "failed" });
   }
+
   const found = pipeline.findings?.length ?? 0;
   if (found) {
     facts.push({ label: `${found} ${found === 1 ? "finding" : "findings"}`, tone: "attention" });
   }
+
   // Only a pipeline still going runs on with nothing to measure by: one with no stages that
   // ended is full.
   const going = ["running", "awaitingGate"].includes(pipeline.status);
   let progress = going ? null : 1;
   if (stages.length) progress = finished / stages.length;
+
   return { tone, text, progress, segments, facts };
 }
 
@@ -915,6 +978,7 @@ export function liveRunActivity(run) {
   if (run.status === "waiting") return "Waiting for your answer…";
   if (run.status === "cancelling") return "Stopping…";
   if (!run.entries?.length) return "Starting agent…";
+
   const { items } = foldRun(run.entries);
   const tools = items.filter((item) => item.type === "tool");
   const active = [...tools]
@@ -922,17 +986,23 @@ export function liveRunActivity(run) {
     .find((t) => (t.status === "in_progress" || t.status === "pending") && t.title?.trim());
   if (active) {
     const title = active.title.trim().replace(/\s+/g, " ");
+
     return title.length > 72 ? `${title.slice(0, 71)}…` : title;
   }
+
   if (tools.length > 0) {
     const edits = tools.filter((t) => t.tool === "edit").length;
     const cmds = tools.filter((t) => t.tool === "execute").length;
     const parts = [`${tools.length} ${tools.length === 1 ? "step" : "steps"}`];
     if (edits > 0) parts.push(`${edits} ${edits === 1 ? "edit" : "edits"}`);
     if (cmds > 0) parts.push(`${cmds} ${cmds === 1 ? "command" : "commands"}`);
+
     return parts.join(" · ");
   }
+
   if (items.some((i) => i.type === "message")) return "Writing response…";
+
   const hasThought = items.some((i) => i.type === "thought");
+
   return hasThought ? "Reasoning…" : "Starting agent…";
 }

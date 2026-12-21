@@ -53,13 +53,16 @@ const entryParents = new WeakMap();
 
 export function appendEntries(base, added) {
   if (added.length === 0) return base;
+
   const next = base.concat(added);
+
   // Truncate the parent chain at depth 8 (matching `startsWith`'s hop bound) so older
   // intermediate arrays are not pinned in memory for the lifetime of the run.
   let node = base;
   for (let hops = 0; node && hops < 7; hops += 1) node = entryParents.get(node);
   if (node) entryParents.delete(node);
   entryParents.set(next, base);
+
   return next;
 }
 
@@ -80,6 +83,7 @@ export function foldRun(entries) {
         break;
       }
     }
+
     const next = foldMore(base ?? emptyFold(), entries);
     recentFolds.push(next);
     if (recentFolds.length > MAX_RECENT_FOLDS) recentFolds.shift();
@@ -93,6 +97,7 @@ export function foldRun(entries) {
 function startsWith(entries, prefix) {
   const len = prefix.length;
   if (len === 0 || len > entries.length) return false;
+
   // O(1) fast path when `entries` was extended from `prefix` via `appendEntries`.
   let ancestor = entryParents.get(entries);
   for (let hops = 0; ancestor && hops < 8; hops += 1) {
@@ -100,11 +105,14 @@ function startsWith(entries, prefix) {
     if (ancestor.length < len) break;
     ancestor = entryParents.get(ancestor);
   }
+
   // Fast reject on endpoints before scanning the full prefix.
   if (entries[0] !== prefix[0] || entries[len - 1] !== prefix[len - 1]) return false;
+
   for (let i = 1; i < len - 1; i += 1) {
     if (entries[i] !== prefix[i]) return false;
   }
+
   return true;
 }
 
@@ -177,12 +185,14 @@ function foldMore(base, entries) {
       const earlier = messages.get(message);
       if (earlier !== undefined && carriesOn(items[earlier].text, text)) open = earlier;
     }
+
     if (open === undefined) {
       open = items.length;
       items.push({ type, text, message });
     } else {
       own(open).text += text;
     }
+
     if (message) messages.set(message, open);
   };
 
@@ -226,6 +236,7 @@ function foldMore(base, entries) {
           if (isCompletedEdit(items[known])) completedEdits -= 1;
           items[known] = tool;
         }
+
         if (isCompletedEdit(tool)) completedEdits += 1;
         break;
       }
@@ -246,14 +257,17 @@ function foldMore(base, entries) {
             endedAt: null,
           });
         }
+
         const tool = own(tools.get(entry.id));
         const wasEdit = isCompletedEdit(tool);
         for (const field of ["title", "tool", "status", "places", "output", "command", "exit"]) {
           if (entry[field] !== null && entry[field] !== undefined) tool[field] = entry[field];
         }
+
         if (entry.status !== null && entry.status !== undefined) {
           tool.endedAt = ended(tool.endedAt, entry.status, at);
         }
+
         const isEdit = isCompletedEdit(tool);
         if (wasEdit !== isEdit) completedEdits += isEdit ? 1 : -1;
         break;
@@ -337,6 +351,7 @@ function foldMore(base, entries) {
         break;
     }
   }
+
   return { entries, plan, items, completedEdits, tools, messages, permissions, early };
 }
 
@@ -362,9 +377,11 @@ function underWay(tool) {
 // key answers once.
 export function permissionKey(event) {
   if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return null;
+
   const key = event.key.toLowerCase();
   if (key === "a") return event.shiftKey ? "A" : "a";
   if (key === "r" && !event.shiftKey) return "r";
+
   return null;
 }
 
@@ -380,6 +397,7 @@ export function permissionKeys(options) {
   if (allow !== undefined) keys.set("a", allow);
   if (always !== undefined) keys.set("A", always);
   if (reject !== undefined) keys.set("r", reject);
+
   return keys;
 }
 
@@ -435,7 +453,9 @@ export function toolRow(tool, live) {
     const stats = diffStats(tool.output);
     state = stats ? `+${stats.added} -${stats.removed}` : "done";
   } else state = live ? "" : "unfinished";
+
   const running = live && underWay(tool);
+
   return { verb, target, state, running };
 }
 
@@ -476,6 +496,7 @@ export function evidence(report, items) {
     if (run.status !== "completed" || run.endedAt === null) return "unfinished";
     return lastEdit > run.endedAt ? "stale" : "passed";
   };
+
   // The forms of each run's command a claim may match, made once: `evidence` runs on every
   // redraw of the dialog and the card.
   const forms = runs.map((run) =>
@@ -490,12 +511,14 @@ export function evidence(report, items) {
     for (const run of same) claimed.add(run);
     const item = same.at(-1) ?? null;
     const state = item ? stateOf(item) : "not-seen";
+
     return { command: check.command, claim: check.result, state, item };
   });
   for (const run of runs) {
     if (claimed.has(run)) continue;
     rows.push({ command: run.command ?? run.title, claim: null, state: stateOf(run), item: run });
   }
+
   return rows;
 }
 
@@ -548,6 +571,7 @@ export function diffStats(output) {
   let stats = null;
   for (const part of output) {
     if (part.type !== "diff") continue;
+
     let counted = countedDiffs.get(part);
     if (!counted) {
       counted = { added: 0, removed: 0 };
@@ -557,6 +581,7 @@ export function diffStats(output) {
       }
       countedDiffs.set(part, counted);
     }
+
     stats ??= { added: 0, removed: 0 };
     stats.added += counted.added;
     stats.removed += counted.removed;
@@ -592,6 +617,7 @@ export function diffLines(oldText, newText) {
   const m = after.length;
   const offset = n + m + 1;
   const reach = new Int32Array(2 * offset + 1);
+
   // trace[d] is the frontier before round d, over diagonals -d-1..d+1.
   const trace = [];
   for (let d = 0; d <= Math.min(n + m, MAX_EDITS); d += 1) {
@@ -604,10 +630,12 @@ export function diffLines(oldText, newText) {
         x += 1;
         y += 1;
       }
+
       reach[offset + k] = x;
       if (x >= n && y >= m) return walkBack(trace, before, after);
     }
   }
+
   return [
     ...before.map((text) => ({ kind: "del", text })),
     ...after.map((text) => ({ kind: "add", text })),
@@ -632,6 +660,7 @@ function walkBack(trace, before, after) {
       y -= 1;
       lines.push({ kind: "same", text: before[x] });
     }
+
     if (d > 0) {
       if (down) {
         y -= 1;
@@ -642,13 +671,16 @@ function walkBack(trace, before, after) {
       }
     }
   }
+
   return lines.reverse();
 }
 
 function splitLines(text) {
   if (text === "") return [];
+
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
+
   return lines;
 }
 
@@ -708,7 +740,9 @@ export function contextFill(context) {
   const used = Number(context?.used);
   const size = Number(context?.size);
   if (!Number.isFinite(used) || !Number.isFinite(size) || size <= 0 || used < 0) return null;
+
   const percent = Math.min(100, Math.round((used / size) * 100));
+
   return { percent, high: percent >= CONTEXT_HIGH, used, size };
 }
 
@@ -765,6 +799,7 @@ export function escapeAction({
   if (changeMap) return "leave-change-map";
   if (selection) return "clear-selection";
   if (live) return "stop";
+
   return null;
 }
 
@@ -774,6 +809,7 @@ export function elapsed(seconds) {
   const pad = (n) => String(n).padStart(2, "0");
   const hours = Math.floor(s / 3600);
   const minutes = Math.floor((s % 3600) / 60);
+
   return hours > 0 ? `${hours}:${pad(minutes)}:${pad(s % 60)}` : `${minutes}:${pad(s % 60)}`;
 }
 
@@ -787,11 +823,13 @@ export function promptLines(text) {
     .map((line) => {
       if (/^\[N\d+\] /.test(line)) return { kind: "heading", text: line };
       if (line.startsWith("> ")) return { kind: "quote", text: line };
+
       // The sentences src/notes.rs `prompt` writes under a note whose target is gone.
       if (line === "(These lines are no longer in the file; they were:)")
         return { kind: "lost", text: line };
       if (/^\(This (file|folder) is no longer in the repository\.\)$/.test(line))
         return { kind: "lost", text: line };
+
       return { kind: "text", text: line };
     });
 }

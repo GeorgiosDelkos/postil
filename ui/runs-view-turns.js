@@ -21,6 +21,7 @@ export function formatFreedBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+
   return `${bytes} B`;
 }
 
@@ -30,6 +31,7 @@ export function formatClearDoneToast(report) {
   const freed = formatFreedBytes(report?.freedBytes ?? 0);
   const kept = report?.keptUnapplied ?? 0;
   const keptSuffix = kept > 0 ? ` · ${kept} with unapplied changes kept` : "";
+
   // A finished ask stays, to ask on, until it is deleted: Clear says so, never that there was
   // nothing to clear (issue #364).
   const asks = report?.keptAsks ?? 0;
@@ -57,6 +59,7 @@ export function formatClearDoneToast(report) {
 export function buildPlanList(latest) {
   const { plan } = foldRun(latest.entries);
   if (!plan?.length) return null;
+
   const progress = planProgress(latest);
   const planSec = el("section", "runs-detail-section");
   planSec.append(
@@ -74,13 +77,16 @@ export function buildPlanList(latest) {
     item.append(statusIcon(icon), fillInlineMarkdown(el("span"), step.content));
     list.append(item);
   }
+
   planSec.append(list);
+
   return planSec;
 }
 
 export function buildChecksList(turn, labelled) {
   const report = reportOf(turn)?.report;
   if (!report?.checks?.length) return null;
+
   const checks = evidence(report, foldRun(turn.entries).items);
   const checksSec = el("section", "runs-detail-section");
   const of = labelled ? ` · ${turn.id}` : "";
@@ -95,7 +101,9 @@ export function buildChecksList(turn, labelled) {
     );
     list.append(row);
   }
+
   checksSec.append(list);
+
   return checksSec;
 }
 
@@ -121,27 +129,33 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
       fillMarkdown(promptCard, turn.followUp.text);
       sec.append(promptCard);
     }
+
     let reply = replyShown(turn);
     const live = isLive(turn);
     const registerStream = (node, placeholder) => {
       if (!live) return;
+
       let current = node;
       let raf = null;
       streamed.push(() => {
         const now = replyShown(runs.byId(turn.id) ?? turn);
         if (now === reply) return;
+
         reply = now;
         if (!reply?.trim()) return;
         if (raf !== null) return;
+
         raf = requestAnimationFrame(() => {
           raf = null;
           if (!current.isConnected) return;
+
           if (placeholder) {
             const prose = el("div", "work-prose-card hub-prose run-message runs-turn-reply");
             current.replaceWith(prose);
             current = prose;
             placeholder = false;
           }
+
           fillMarkdown(current, reply);
         });
       });
@@ -158,6 +172,7 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
       registerStream(waiting, true);
       sec.append(waiting);
     }
+
     return sec;
   }
 
@@ -177,6 +192,7 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
       more.addEventListener("click", () => runs.openRun(turn.id));
       toolList.append(more);
     }
+
     for (const item of visibleTools) {
       const rowData = toolRow(item, live);
       const btn = el("button", "runs-tool-row");
@@ -189,7 +205,9 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
       btn.addEventListener("click", () => runs.openStep(turn.id, stepKey(item)));
       toolList.append(btn);
     }
+
     sec.append(toolList);
   }
+
   return sec;
 }

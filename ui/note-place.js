@@ -27,7 +27,9 @@ export function fullPlace(note) {
 function place(note, name) {
   if (note.target === "folder") return `${name}/`;
   if (note.target === "file") return name;
+
   const { start, end } = note.lines;
+
   return `${name}:${start === end ? start : `${start}-${end}`}`;
 }
 
@@ -52,6 +54,7 @@ export function noteMarks(notes, path, lineCount) {
   for (const note of notes) {
     if (!onLines(note) || note.path !== path || note.anchor !== "found") continue;
     if (note.lines.start > lineCount) continue;
+
     const last = Math.min(note.lines.end, lineCount);
     for (let line = note.lines.start; line <= last; line += 1) {
       if (!byLine.has(line)) byLine.set(line, []);
@@ -93,6 +96,7 @@ export function noteMarks(notes, path, lineCount) {
     };
     marks.set(line - 1, mark);
   }
+
   return marks;
 }
 
@@ -108,5 +112,6 @@ function innermostNote(covering) {
       bestSpan = span;
     }
   }
+
   return best;
 }

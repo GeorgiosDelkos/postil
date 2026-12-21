@@ -70,9 +70,11 @@ import {
 // uncommitted Autopilot label draft, or `null` when unchanged, locked, or missing settings.
 export function pendingImplLabelSave(draft, view, isLocked) {
   if (draft === null || isLocked || !view?.settings) return null;
+
   const trimmed = draft.trim();
   const current = view.settings.autopilot?.autoImplementLabel ?? "";
   if (trimmed === current) return null;
+
   return updateAutopilot(view.settings, { autoImplementLabel: trimmed || null });
 }
 
@@ -163,15 +165,18 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       ui.applied = settingsJson;
       apply(view.settings);
     }
+
     if (memoryChanged) onMemoryChanged?.(next.memory);
     if (dialogEl.open && !view.problem) models.request(ui.view.settings);
     clearTimeout(ui.pollTimer);
     if ((scanning || view.memory.pending) && (dialogEl.open || view.memory.pending)) {
       ui.pollTimer = setTimeout(() => refresh().catch(fail), SCAN_POLL_MS);
     }
+
     if (!unchanged && dialogEl.open) render();
     const setupEnded = ui.settingUp && ["succeeded", "failed"].includes(view.memory.setup?.status);
     if (!setupEnded) return;
+
     ui.settingUp = false;
     const ready = view.memory.setup.status === "succeeded" && view.memory.state?.kind === "ready";
     if (ready && !locked() && !ui.view.settings.agentMemory) {
@@ -191,6 +196,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const sent = ui.saves;
     const view = await fetchSettingsJson();
     show(view, sent);
+
     return view;
   }
 
@@ -199,8 +205,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function save(next) {
     if (next.error) {
       fail(new Error(next.error));
+
       return Promise.resolve(false);
     }
+
     const preserveAutoMemory =
       Boolean(ui.view?.agentMemoryAuto) &&
       next.settings.agentMemory === ui.view.settings.agentMemory;
@@ -220,6 +228,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       models.request(next.settings);
       render();
     }
+
     ui.queue = ui.queue.then(async () => {
       try {
         // The revision of the last reply: the file as this save expects to find it. A save
@@ -233,14 +242,17 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         // The file as this save left it, which the next save must name even while it waits.
         ui.view = { ...ui.view, revision: reply.revision };
         show(reply);
+
         return true;
       } catch (error) {
         ui.pending -= 1;
         fail(error);
         if (ui.pending === 0) await refresh().catch(() => {});
+
         return false;
       }
     });
+
     return ui.queue;
   }
 
@@ -254,6 +266,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   function render() {
     if (composition.held()) return;
+
     const focus = dialogFocus(dialogEl, ui.focusNext);
     ui.focusNext = null;
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
@@ -279,6 +292,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       if (key === page.key) link.setAttribute("aria-current", "page");
       nav.append(link);
     }
+
     const close = asCloseButton(controlButton("", "close", () => dialogEl.close(), "icon-button"));
     header.append(title, nav, close);
 
@@ -288,7 +302,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       if (ui.view.problem) body.append(problem());
       body.append(...page.draw());
     }
+
     node.append(header, body, footer());
+
     return node;
   }
 
@@ -304,6 +320,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function goToSection(key) {
     if (!PAGES.some((page) => page.key === key)) return;
     if (key === ui.section) return;
+
     // A form begun on a page waits there, with what was typed in it.
     ui.section = key;
     ui.focusNext = `section-${key}`;
@@ -316,6 +333,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     node.setAttribute("role", "alert");
     node.append(el("p", "", ui.view.problem));
     if (!ui.view.file) return node;
+
     const actions = el("div", "settings-actions");
     if (ui.confirmReset) {
       actions.append(
@@ -334,7 +352,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
+
     node.append(actions);
+
     return node;
   }
 
@@ -412,6 +432,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
+
     return settingSection(
       null,
       tileChoice("theme", THEMES, settings.theme, (theme) => set({ theme }), {
@@ -427,6 +448,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     if (ui.view.agents === null) {
       return [el("p", "sheet-none scanning", "Looking for installed agents…")];
     }
+
     const parts = [
       agentTiles(agentRows(ui.view.agents, ui.view.settings), {
         disabled: locked(),
@@ -449,7 +471,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
+
     parts.push(chosenAgent(), reviewers(), analyzer());
+
     return parts;
   }
 
@@ -462,6 +486,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     try {
       const sent = ui.saves;
       const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
+
       // The rescan forgot every agent's models too: they are asked for again.
       models.reset();
       show(view, sent);
@@ -486,13 +511,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   async function submitAgentForm() {
     const form = ui.form;
     if (!form || form.submitting) return;
+
     const builtIn = ui.view.agents.filter((agent) => agent.builtIn).map((agent) => agent.name);
     const next = saveCustomAgent(ui.view.settings, form, form.previous, builtIn);
     if (next.error) {
       form.error = next.error;
       render();
+
       return;
     }
+
     form.submitting = true;
     render();
     try {
@@ -598,6 +626,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       card.append(list, addRow);
       node.append(slotSection(label, hint, card));
     }
+
     return node;
   }
 
@@ -630,6 +659,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       (value) => save(setIssueEvalIntervalHours(ui.view.settings, Number(value) || 24)),
       { disabled: locked() || !lanes.autoTriage },
     );
+
     return [
       settingRow(
         "Ask me before building",
@@ -742,11 +772,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     implLabelInput.addEventListener("input", () => {
       ui.implLabelDraft = implLabelInput.value;
     });
+
     // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
     // draft (a model report, a poll) holds it as its value from the start, and `change` then
     // never fires for it.
     const commitLabel = () => {
       if (ui.implLabelDraft === null) return;
+
       const trimmed = ui.implLabelDraft.trim();
       ui.implLabelDraft = null;
       if (trimmed !== (ap.autoImplementLabel ?? "")) patch({ autoImplementLabel: trimmed || null });
@@ -874,6 +906,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ),
       );
     }
+
     node.append(rowCard(...rows));
 
     // doctor's own message, as it printed it, over several lines.
@@ -888,6 +921,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ),
       );
     }
+
     if (canSetUp(state)) {
       node.append(
         el(
@@ -907,6 +941,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ),
       );
     }
+
     const setup = memory.setup;
     if (setup?.status === "succeeded" || setup?.status === "failed") {
       const failed = setup.status === "failed";
@@ -917,6 +952,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
     node.append(memoryActions(state, setup?.status === "running"));
     if (ui.memoryForm) node.append(memoryBackendForm(ui.memoryForm));
+
     return node;
   }
 
@@ -931,12 +967,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     } else if (state === null) {
       actions.append(el("span", "settings-hint", "Checking hippius-mem…"));
     }
+
     if (state?.kind === "missing") {
       const rescan = controlButton("Rescan", "memory-rescan", rescanAgents);
       rescan.disabled = ui.scanning || settingUp;
       actions.append(rescan);
+
       return actions;
     }
+
     const check = controlButton("Check", "memory-check", () => memoryJob("api/memory/check"));
     check.disabled = state === null || settingUp;
     actions.append(check);
@@ -947,6 +986,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       setUp.disabled = settingUp;
       actions.append(setUp);
     }
+
     if (state && state.kind !== "missing") {
       const s3 = controlButton("Move to S3…", "memory-s3", () => {
         ui.memoryForm = {
@@ -967,6 +1007,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       join.disabled = settingUp;
       actions.append(s3, join);
     }
+
     return actions;
   }
 
@@ -975,10 +1016,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     node.addEventListener("keydown", (event) => {
       // Escape cancelling an input method's candidate is not Escape closing the form.
       if (event.key !== "Escape" || isComposing(event)) return;
+
       event.preventDefault();
       event.stopPropagation();
+
       // Not while it is sent: its failure would then have no form to be shown in.
       if (form.submitting) return;
+
       ui.memoryForm = null;
       render();
     });
@@ -996,6 +1040,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         form[key] = input.value;
       });
       wrap.append(el("span", "settings-hint", label), input);
+
       return wrap;
     };
     if (form.kind === "s3") {
@@ -1035,9 +1080,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       );
       node.append(wrap);
     }
+
     if (form.error) {
       node.append(el("div", "form-error", form.error));
     }
+
     const actions = el("div", "settings-actions");
     const submit = el(
       "button",
@@ -1059,6 +1106,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     node.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (form.submitting) return;
+
       const route = form.kind === "s3" ? "api/memory/upgrade" : "api/memory/join";
       const payload =
         form.kind === "s3"
@@ -1087,12 +1135,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         // The dialog closed meanwhile, its form with it: the failure is said all the same.
         if (ui.memoryForm !== form) {
           fail(error);
+
           return;
         }
+
         form.error = String(error.message ?? error);
         render();
       }
     });
+
     return node;
   }
 
@@ -1120,6 +1171,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       file.setAttribute("role", "img");
       file.setAttribute("aria-label", `Settings file: ${ui.view.file}`);
     }
+
     const said = ui.error ?? (ui.saved ? "Saved" : "");
     const status = el("span", `settings-status${ui.error ? " failed" : ""}`, said);
     status.setAttribute("role", "status");
@@ -1127,7 +1179,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     if (ui.section === "agents" && ui.view?.agents) {
       node.append(rescanButton("rescan", rescanAgents, { scanning: ui.scanning }));
     }
+
     node.append(controlButton("Done", "done", () => dialogEl.close(), "button primary"));
+
     return node;
   }
 
@@ -1169,8 +1223,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     async open(section = null) {
       if (dialogEl.open) {
         if (section) goToSection(section);
+
         return;
       }
+
       ui.error = null;
       ui.saved = false;
       if (section) ui.section = section;

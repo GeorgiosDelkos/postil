@@ -49,12 +49,14 @@ export function memoryDialog(dialogEl) {
 
   function open(id) {
     if (!isMemoryId(id)) return;
+
     stop?.();
     draw(id, { state: "pending" });
     if (!dialogEl.open) {
       dialogEl.showModal();
       dialogEl.focus();
     }
+
     stop = pollMemory(`api/memory?id=${encodeURIComponent(id)}`, {
       // `open` drew the pending state; drawing it again would replace the header under a
       // click on esc.
@@ -117,6 +119,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     release(shown);
     shown = null;
   });
+
   // Escape and the close button keep a memory the engineer typed in, as quitting does: the form
   // says why, and Cancel lets it go. One the agent drafted and nobody touched goes.
   const holdEdited = () => Boolean(shown?.form?.edited) && holdDraft("closing");
@@ -145,6 +148,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       dialogEl.showModal();
       dialogEl.focus();
     }
+
     void startDraft(drafting);
   }
 
@@ -159,15 +163,20 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     } catch (error) {
       reply = { kind: "error", error: String(error) };
     }
+
     if (shown !== drafting) {
       // Closed before the draft's start was answered: its run is stopped, as on a close after.
       if (reply.kind === "run") stopRun(reply.run);
+
       return;
     }
+
     if (reply.kind === "fallback") return edit({ summary: "", body: reply.body, notice: null });
+
     if (reply.kind === "error") {
       return edit({ summary: "", body: drafting.fallback, notice: `No draft: ${reply.error}` });
     }
+
     drafting.fallback = reply.fallback;
     drafting.draftRun = reply.run;
     onDraftStarted();
@@ -211,29 +220,36 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       clearTimeout(timer);
       timer = null;
       if (stopped || inFlight || document.hidden) return;
+
       inFlight = true;
       try {
         const response = await fetch(`api/run?id=${encodeURIComponent(run)}&after=${total}`);
         if (!response.ok) throw new Error(await response.text());
+
         const view = await response.json();
         if (stopped) return;
+
         total = view.total;
         if (view.draft) return done(view.draft);
+
         if (view.status && !isLive(view)) {
           return done({
             state: "failed",
             problem: view.problem || "draft run ended without a draft",
           });
         }
+
         if (Date.now() - started >= DRAFT_TIMEOUT_MS) {
           return done({ state: "failed", problem: "timed out waiting for a draft" }, true);
         }
       } catch (error) {
         if (!stopped) done({ state: "failed", problem: String(error.message ?? error) }, true);
+
         return;
       } finally {
         inFlight = false;
       }
+
       polls += 1;
       const delay = polls > 20 ? 1000 : MEMORY_POLL_MS;
       if (!stopped && !document.hidden) {
@@ -349,8 +365,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const summary = form.summaryEl.value;
     if (!summary.trim()) {
       form.checkEl.replaceChildren(el("div", "empty", "A summary is checked once written."));
+
       return;
     }
+
     const stop = pollMemory(`api/memory/recall?text=${encodeURIComponent(summary)}`, {
       onReply: (reply) => {
         if (reply.state === "pending" || reply.state === "ready") {
@@ -372,6 +390,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   function save(force) {
     const form = shown?.form;
     if (!form || form.saving) return;
+
     const draft = {
       summary: form.summaryEl.value,
       body: form.bodyEl.value,
@@ -379,6 +398,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     };
     const problem = checkMemoryDraft({ ...draft, memoryRepo: memoryRepo() });
     if (problem) return say(problem);
+
     const request = { ...draft, noteType: form.typeEl.control.value };
     if (shown.note) request.note = shown.note;
     if (force) request.force = true;
@@ -395,6 +415,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       body: JSON.stringify(request),
       onReply: (reply) => {
         if (reply.state === "pending") return;
+
         saving.stops.delete("save");
         // Closed, or another draft opened, since: the outcome still counts, said in a toast.
         if (shown !== saving) {
@@ -404,8 +425,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
           } else {
             showError(`Memory not saved: ${replyProblem(reply)}`);
           }
+
           return;
         }
+
         form.saving = false;
         form.saveEl.disabled = false;
         form.anywayEl.disabled = false;
@@ -414,8 +437,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
         if (reply.state === "ready") {
           dialogEl.close();
           onSaved(reply);
+
           return;
         }
+
         const error = replyProblem(reply);
         form.anywayEl.hidden = !isNearDuplicateError(error);
         say(`Not saved: ${error}`);
@@ -436,8 +461,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const form = shown?.form;
     if (!dialogEl.open || !form) return false;
     if (!form.edited && !form.summaryEl.value.trim() && !form.bodyEl.value.trim()) return false;
+
     say(`Save or cancel this memory before ${action}.`);
     form.summaryEl.focus();
+
     return true;
   }
 
@@ -472,6 +499,7 @@ function select(className, text, choices) {
   });
   control.append(...options);
   label.append(el("span", "", text), control);
+
   return { label, control, options };
 }
 
@@ -498,6 +526,7 @@ function detailParts(detail) {
     const limit = `${MEMORY_BODY_LIMIT / 1024} KiB`;
     parts.push(el("div", "note-dialog-said muted", `Cut at ${limit}.`));
   }
+
   if (detail.tags.length) parts.push(el("div", "note-dialog-said muted", detail.tags.join(", ")));
   const history = el("ol", "memory-history");
   for (const op of detail.history) {
@@ -507,8 +536,10 @@ function detailParts(detail) {
     row.append(`${op.kind} · `, who, ` · ${anchorWords(op.anchor)}`);
     history.append(row);
   }
+
   const section = el("section", "note-dialog-section");
   section.append(el("div", "note-dialog-label", "History"), history);
   parts.push(section);
+
   return parts;
 }

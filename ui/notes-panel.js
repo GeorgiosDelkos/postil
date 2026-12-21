@@ -78,17 +78,21 @@ export function notesPanel({
   function guardEditDraft(action) {
     const holder = draftHolder();
     if (!holder) return false;
+
     showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`, "you");
     selectNote(holder.noteId);
+
     return true;
   }
 
   function runShown(note, run) {
     if (!run) return null;
+
     const last = lastRunShown;
     if (last?.note === note && last.entries === run.entries && last.status === run.status) {
       return last.shown;
     }
+
     const said = agentSaid(run, note.id);
     const shown = {
       said,
@@ -99,6 +103,7 @@ export function notesPanel({
       snapshot: hasBeforeSnapshot(run),
     };
     lastRunShown = { note, entries: run.entries, status: run.status, shown };
+
     return shown;
   }
 
@@ -106,6 +111,7 @@ export function notesPanel({
     const notes = state.notes;
     const liveRuns = runs.liveRuns();
     const cards = notes.map((n) => tray.cardOf(n, liveRuns));
+
     return JSON.stringify(["open-notes", runs.full(), state.projectOpen, notes, cards]);
   }
 
@@ -137,6 +143,7 @@ export function notesPanel({
     const sections = [];
     const appendGroup = (heading, items) => {
       if (!items.length) return;
+
       const sec = el("section", "runs-detail-section");
       sec.append(el("div", "hub-subhead", `${heading} (${items.length})`));
       const list = el("div", "runs-findings-list");
@@ -177,8 +184,10 @@ export function notesPanel({
           });
           row.append(quickBtn);
         }
+
         list.append(row);
       }
+
       sec.append(list);
       sections.push(sec);
     };
@@ -210,6 +219,7 @@ export function notesPanel({
     const shown = isEditing ? null : runShown(note, run);
     const rootId = sentIn(note);
     const threadBusy = !isMemoryId(note.memory) && Boolean(rootId && runs.threadLive(rootId));
+
     return {
       sig: noteDetailDigest({
         note,
@@ -283,6 +293,7 @@ export function notesPanel({
       if (askLive) resolve.title = "Wait for the answer to finish";
       acts.push(resolve);
     }
+
     if (card.sendable) {
       const send = pill(
         "Send",
@@ -295,6 +306,7 @@ export function notesPanel({
       send.title = "Send this note alone. Shift-click shows the prompt first.";
       acts.push(send);
     }
+
     acts.at(-1).classList.add("dock-main");
 
     const sections = [];
@@ -321,8 +333,10 @@ export function notesPanel({
         if (editing && editing.noteId !== note.id && editing.text !== editing.original) {
           showToast(`Save or cancel your edit of ${editing.noteId} first.`, "you");
           selectNote(editing.noteId);
+
           return;
         }
+
         editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
         onRedraw();
       };
@@ -366,8 +380,10 @@ export function notesPanel({
       });
       const saveEdit = async () => {
         if (!editing) return;
+
         const nextBody = editing.text.trim();
         if (!nextBody || editing.saving) return;
+
         editing.saving = true;
         onRedraw();
         try {
@@ -395,6 +411,7 @@ export function notesPanel({
             showToast("Save or cancel your edit of this note.", "you");
             return;
           }
+
           editing = null;
           onRedraw();
         }
@@ -422,6 +439,7 @@ export function notesPanel({
       fillMarkdown(bodyCard, note.body);
       bodySec.append(bodyCard);
     }
+
     sections.push(bodySec);
 
     if (run) {
@@ -443,6 +461,7 @@ export function notesPanel({
         const walk = () => showChanges(run.id, run.id);
         runBtns.append(iconButton("diff", "Changes", walk, { key: `note-diff:${note.id}` }));
       }
+
       runHead.append(runInfo, runBtns);
       runSec.append(runHead);
 
@@ -459,9 +478,11 @@ export function notesPanel({
           if (prose.isConnected) fillMarkdown(prose, now);
         };
       }
+
       if (stats) {
         runSec.append(el("div", "meta", `Changes on target: +${stats.added} −${stats.removed}`));
       }
+
       if (filesChanged.length > 0) {
         const list = el("div", "runs-notes-row");
         for (const f of filesChanged) {
@@ -473,6 +494,7 @@ export function notesPanel({
         }
         runSec.append(list);
       }
+
       if (history.length > 0) {
         const list = el("div", "runs-tool-list");
         for (const step of history) {
@@ -493,6 +515,7 @@ export function notesPanel({
         }
         runSec.append(list);
       }
+
       sections.push(runSec);
     }
 

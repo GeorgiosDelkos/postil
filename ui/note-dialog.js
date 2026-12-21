@@ -70,24 +70,32 @@ export function noteDialog(
   },
 ) {
   let shownId = null;
+
   // The open question's form, kept while it stays open: a redraw must not drop what the
   // engineer has chosen or typed.
   let asking = null;
+
   // The editor of the note's text while it is open, `{ id, form, hold(action) }`, kept across
   // redraws for the same reason.
   let editing = null;
+
   // What the dialog was drawn from (`noteDialogKey`): drawn again only when this changes.
   let drawn = null;
+
   // The note whose dialog body's scroll a redraw keeps.
   let scrolledId = null;
+
   // The footer drawn last, `{ key, node }`: a redraw keeps it while its key stays the same.
   let foot = null;
+
   // Make it a note's state for the note shown, `{ id, busy, said, failed }`: kept here, as an
   // answer streaming in draws the body again many times a second, which would enable the
   // button mid-request and drop what it said.
   let making = null;
+
   // In-flight Create Issue request keyed by note id, preserved across footer redraws.
   let creatingIssue = null;
+
   // The answer's text drawn last, `{ run, node }`: moved into each new body, so a streamed part
   // draws only what it adds (`fillMarkdown`), and a diagram is neither laid out again nor
   // turned back from its source.
@@ -102,6 +110,7 @@ export function noteDialog(
     editing = null;
     making = null;
     answerView = null;
+
     // Opened again, its Delete note is drawn at rest.
     forgetArmed();
   });
@@ -126,6 +135,7 @@ export function noteDialog(
     // opens nothing: shown, the dialog would hold the last note drawn in it, whose buttons act
     // on that note.
     if (!find(id)) return;
+
     shownId = id;
     drawn = null;
     draw();
@@ -136,11 +146,14 @@ export function noteDialog(
   // Draws the dialog again if what it shows changed; closes it when its note is gone.
   function draw() {
     if (shownId === null) return;
+
     const found = find(shownId);
     if (!found) {
       dialogEl.close();
+
       return;
     }
+
     const { note, run } = found;
     const review = run ? reviewOf(run.id) : null;
     const key = noteDialogKey(note, run, review, [
@@ -151,9 +164,11 @@ export function noteDialog(
       threadLive(note),
     ]);
     if (key === drawn) return;
+
     drawn = key;
     const same = shownId === scrolledId;
     scrolledId = shownId;
+
     // The question's form is the same node across redraws, and so is the control that had
     // the focus in it, which gets it back; a button outside it is found by its class.
     const active = document.activeElement;
@@ -163,6 +178,7 @@ export function noteDialog(
     const focused = typing || !dialogEl.contains(active) ? null : active.className;
     const focusedText = active?.textContent;
     const scroll = dialogEl.querySelector(".note-dialog-body")?.scrollTop ?? 0;
+
     // The footer's buttons are kept while what they show and act on stays the same. A reply
     // that streams a line about the note changes the body on every part, many times a second,
     // and a footer drawn again with it would drop clicks and disarm the two-click Delete.
@@ -182,6 +198,7 @@ export function noteDialog(
       foot = { key: footKey, node: footer(note, run) };
       dialogEl.replaceChildren(header(note, run), body(note, run), foot.node);
     }
+
     typing?.focus();
     if (focused) {
       // A class several buttons share (`button`) names none of them: the one with the same
@@ -192,6 +209,7 @@ export function noteDialog(
         (sharing.length === 1 ? sharing[0] : dialogEl);
       match.focus();
     }
+
     // The same note drawn again keeps its place; another note starts at its top.
     if (same) dialogEl.querySelector(".note-dialog-body").scrollTop = scroll;
   }
@@ -206,6 +224,7 @@ export function noteDialog(
       dialogEl.close();
       showInCode(note);
     });
+
     return dialogHeader({
       title: status.label,
       titleId: "note-dialog-title",
@@ -221,6 +240,7 @@ export function noteDialog(
 
   function body(note, run) {
     const main = el("div", "note-dialog-body");
+
     // The agent's question comes first: it is why a note needs the engineer (board 9).
     asking = keptQuestion(asking, run, answerQuestion);
     if (asking) main.append(asking.form);
@@ -239,6 +259,7 @@ export function noteDialog(
       main.append(answerPart(note, run));
     } else if (run) {
       main.append(section(`What ${run.agent} said about ${note.id}`, said(note, run)));
+
       // What the run did to the note's file, whole: the card only says the note's status.
       // A folder note lists the files instead (status.js, `changedFiles`).
       const diffs = fileDiffs(note, run);
@@ -252,9 +273,11 @@ export function noteDialog(
         );
         main.append(changed);
       }
+
       main.append(section(`History · ${run.id} · ${run.agent}`, history(note, run)));
       main.append(reviewPart(note, run));
     }
+
     return main;
   }
 
@@ -284,8 +307,10 @@ export function noteDialog(
       made.textContent = mine.said;
       made.classList.toggle("failed", mine.failed);
     }
+
     make.addEventListener("click", async () => {
       if (making?.id === note.id && making.busy) return;
+
       const state = { id: note.id, busy: true, said: "", failed: false };
       making = state;
       drawn = null;
@@ -296,6 +321,7 @@ export function noteDialog(
       state.failed = failure !== null;
       // Another note shown since, or the dialog closed, has nothing to say it in.
       if (making !== state) return;
+
       drawn = null;
       draw();
     });
@@ -319,7 +345,9 @@ export function noteDialog(
       }[runStatus(note, run).kind];
       answer.append(el("div", "note-dialog-said muted", words ?? "No answer."));
     }
+
     answer.append(made);
+
     return part;
   }
 
@@ -327,12 +355,14 @@ export function noteDialog(
   function noteSection(note) {
     const label = isAsk(note) ? "Your question" : "Your note";
     if (editing?.id === note.id) return section(label, editing.form);
+
     const bodyEl = el("div", "work-prose-card hub-prose note-dialog-note");
     fillMarkdown(bodyEl, note.body);
     const part = section(label, bodyEl);
     const button = el("button", "button note-dialog-edit", "Edit");
     button.type = "button";
     button.addEventListener("click", () => startEditing(note));
+
     // The team memory remembered from it (src/notes.rs).
     if (isMemoryId(note.memory)) {
       const chip = el("button", "button remembered-chip", "Remembered");
@@ -341,7 +371,9 @@ export function noteDialog(
       chip.addEventListener("click", () => openMemory(note.memory));
       part.firstChild.append(chip);
     }
+
     part.firstChild.append(button);
+
     return part;
   }
 
@@ -365,6 +397,7 @@ export function noteDialog(
       editing = null;
       drawn = null;
       draw();
+
       // Back to Edit: the focus kept by class could otherwise land on Send.
       dialogEl.querySelector(".note-dialog-edit")?.focus();
     };
@@ -373,6 +406,7 @@ export function noteDialog(
       event.preventDefault();
       const text = input.value.trim();
       if (!text || save.disabled) return;
+
       // What is saved is what the box shows, a dictation's words so far included: it takes no
       // more typing, or dictation, until the reply.
       const typed = input.value;
@@ -406,9 +440,11 @@ export function noteDialog(
     const hold = (action) => {
       const text = input.value.trim();
       if (!text || text === note.body) return false;
+
       why.textContent = `Save or cancel this edit before ${action}.`;
       why.classList.add("failed");
       input.focus();
+
       return true;
     };
     editing = { id: note.id, form, hold };
@@ -426,6 +462,7 @@ export function noteDialog(
   function said(note, run) {
     const line = agentSaid(run, note.id);
     if (line !== null) return fillInlineMarkdown(el("div", "note-dialog-said"), line);
+
     const words = {
       starting: `${run.agent} is starting.`,
       working: `${run.agent} is working on it. Its line comes when the run ends.`,
@@ -448,6 +485,7 @@ export function noteDialog(
       });
       text.append(" ", go);
     }
+
     return text;
   }
 
@@ -468,6 +506,7 @@ export function noteDialog(
       hintClass: "note-dialog-said muted",
     });
     if (!review) return part;
+
     if (mine.length === 0) {
       part.append(
         el(
@@ -476,8 +515,10 @@ export function noteDialog(
           `No finding about ${note.id}; ${review.findings.length} about the run.`,
         ),
       );
+
       return part;
     }
+
     for (const finding of mine) {
       const item = el("div", "review-finding");
       const head = el("div", "review-finding-head");
@@ -507,6 +548,7 @@ export function noteDialog(
       if (finding.memory) item.append(findingMemoryLink(finding.memory, null, openMemory));
       part.append(item);
     }
+
     return part;
   }
 
@@ -528,9 +570,12 @@ export function noteDialog(
         keep.button,
         resolve,
       );
+
       return foot;
     }
+
     const sendable = canSend(note);
+
     // The default agent, which Send uses, whichever agent ran the note before.
     const to = agent();
     const button = el("button", "button primary note-dialog-send");
@@ -546,6 +591,7 @@ export function noteDialog(
       dialogEl.close();
       send(note, { review: event.shiftKey });
     });
+
     // A disabled button says why beside it, not only in a tooltip.
     const why = sendable
       ? keep.why
@@ -562,6 +608,7 @@ export function noteDialog(
       resolveButton(note),
       button,
     );
+
     return foot;
   }
 
@@ -574,6 +621,7 @@ export function noteDialog(
     button.addEventListener("click", async () => {
       if (creatingIssue === note.id) return;
       if (holdDraft("making an issue of it")) return;
+
       creatingIssue = note.id;
       button.disabled = true;
       button.textContent = "Creating…";
@@ -589,6 +637,7 @@ export function noteDialog(
         if (dialogEl.open && shownId === note.id) draw();
       }
     });
+
     return button;
   }
 
@@ -608,6 +657,7 @@ export function noteDialog(
       dialogEl.close();
       remember(note);
     });
+
     return { button, why: live ? "Wait for the run." : "" };
   }
 
@@ -618,6 +668,7 @@ export function noteDialog(
     button.type = "button";
     button.title = done ? "Back to where it was before you resolved it." : "Mark the note done.";
     button.addEventListener("click", () => (done ? reopen(note) : resolve(note)));
+
     return button;
   }
 
@@ -638,25 +689,30 @@ export function noteDialog(
         remove(note);
       },
     });
+
     return button;
   }
 
   function canResolve() {
     if (!dialogEl.open || !shownId) return false;
+
     const found = find(shownId);
     const note = found?.note ?? found;
     const run = found?.run ?? null;
     if (!note || isResolved(note)) return false;
     if (isAsk(note) && isLive(run)) return false;
+
     return true;
   }
 
   function resolveOpen() {
     if (!canResolve()) return false;
     if (holdDraft("resolving it")) return false;
+
     const found = find(shownId);
     const note = found?.note ?? found;
     resolve(note);
+
     return true;
   }
 
@@ -720,6 +776,8 @@ function history(note, run) {
     }
     list.append(item);
   }
+
   if (!isLive(run)) list.append(el("li", "end", `Run ended: ${statusLine(run).text}`));
+
   return list;
 }

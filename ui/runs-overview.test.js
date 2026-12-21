@@ -148,15 +148,18 @@ test("a check fails in the states the server offers the agent fix for", () => {
     assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), true, conclusion);
     assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
   }
+
   for (const conclusion of ["SUCCESS", "NEUTRAL", "skipped"]) {
     assert.equal(isFailingCheck({ conclusion }), false, conclusion);
     assert.equal(isPassingCheck({ conclusion }), true, conclusion);
   }
+
   // Cancelled (most often for a newer push), or awaiting a maintainer's approval: neither.
   for (const conclusion of ["CANCELLED", "ACTION_REQUIRED"]) {
     assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
     assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
   }
+
   // No conclusion yet: the status decides, and with neither it is pending.
   assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");
   assert.equal(checkState({}), "PENDING");
@@ -198,9 +201,11 @@ test("what Autopilot did not do for its pipeline is said until the engineer has 
     tone: "error",
     why: "gh said no",
   });
+
   // Once a pull request is open there is nothing left to say of it.
   const opened = { hasPr: true, ahead: true };
   assert.equal(autopilotStepNote(issue({ state: "failed", why: "x" }), opened), null);
+
   // A fix is said while the thread holds commits its pull request lacks.
   const behind = { hasPr: true, ahead: true };
   assert.deepEqual(autopilotStepNote(fix({ state: "failed", why: "rejected" }), behind), {
@@ -220,6 +225,7 @@ test("what Autopilot did not do for its pipeline is said until the engineer has 
   for (const end of [{ state: "done" }, { state: "underWay" }, undefined, null]) {
     assert.equal(autopilotStepNote(issue(end), open), null, JSON.stringify(end));
   }
+
   assert.equal(autopilotStepNote(null, open), null);
 });
 
@@ -322,15 +328,18 @@ test("a run's card names the stage it ran though a retry took its place, and say
   };
   assert.equal(runWork(judge, [retried]), "#33 Plan Judge & Proposals");
   assert.equal(runCardLine(judge, [retried]).tone, "failed");
+
   // The pipeline's own id is its first stage's first run, after a revised plan too.
   const revised = { ...retried, stages: [{ ...retried.stages[0], runId: "R36" }] };
   assert.equal(runWork(makeRun("R33", { notes: [] }), [revised]), "#33 Architect / Planner");
   // A follow-up kept in the history has no stage to name.
   assert.equal(runWork(makeRun("R30", { notes: [] }), [retried]), "#33");
+
   // A stage stopped is marked failed, but its run that had ended its turn did not fail.
   const stoppedJudge = { ...failedJudge, status: "stopped" };
   assert.equal(runCardLine(judge, [stoppedJudge]).word, "Done");
   assert.equal(runWork(judge, [stoppedJudge]), "#33 Plan Judge & Proposals");
+
   // A run stopped, or of no lane, says what its own status says.
   const stopped = makeRun("R34", { entries: [{ kind: "ended", reason: "cancelled" }] });
   assert.equal(runCardLine(stopped, [failedJudge]).tone, "idle");

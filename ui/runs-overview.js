@@ -67,9 +67,11 @@ const checksCache = new WeakMap();
 export function checksOf(turn) {
   if (!turn?.entries) return null;
   if (checksCache.has(turn.entries)) return checksCache.get(turn.entries);
+
   const report = reportOf(turn)?.report;
   const result = report ? worstEvidence(evidence(report, foldRun(turn.entries).items)) : null;
   checksCache.set(turn.entries, result);
+
   return result;
 }
 
@@ -97,6 +99,7 @@ export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
       });
     }
   }
+
   for (const run of liveRuns) {
     const folded = foldRun(run.entries).items;
     const permission = openPermission(folded);
@@ -109,6 +112,7 @@ export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
         permission,
       });
     }
+
     const question = openQuestion(folded);
     if (question) {
       items.push({
@@ -120,6 +124,7 @@ export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
       });
     }
   }
+
   return items;
 }
 
@@ -156,12 +161,14 @@ export function collectRunThreads({
       cur = byId(cur.followUp.of);
     }
   }
+
   const latests = latestOfThreads(knownViews);
   const liveByThread = new Map();
   for (const r of liveRuns) {
     const threadId = liveThread?.(r.id);
     if (threadId && !liveByThread.has(threadId)) liveByThread.set(threadId, r);
   }
+
   const threads = [];
   for (const id of candidates) {
     const view = byId(id);
@@ -179,7 +186,9 @@ export function collectRunThreads({
       }
       continue;
     }
+
     if (view.review || view.followUp || view.analysis || view.remember || view.plan) continue;
+
     const latest = latests.get(id) ?? view;
     const liveFromMap = liveByThread.get(id) ?? null;
     const live = isLive(latest) || liveFromMap !== null;
@@ -193,8 +202,10 @@ export function collectRunThreads({
         needsAttention = Boolean(openPermission(items) || openQuestion(items));
       }
     }
+
     threads.push({ id, root: view, latest, problem: null, live, needsAttention });
   }
+
   return threads;
 }
 
@@ -208,6 +219,7 @@ export function filterRunsAndPipelines({
 
   const matchesPipeline = (pipeline) => {
     if (filter === "live" && pipeline.status !== "running") return false;
+
     if (
       filter === "attention" &&
       pipeline.status !== "awaitingGate" &&
@@ -215,13 +227,16 @@ export function filterRunsAndPipelines({
     ) {
       return false;
     }
+
     if (
       filter === "completed" &&
       (isPipelineActive(pipeline) || pipeline.status === "needsDecision")
     ) {
       return false;
     }
+
     if (!needle) return true;
+
     const haystack = [
       pipeline.id,
       pipeline.lane,
@@ -234,6 +249,7 @@ export function filterRunsAndPipelines({
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+
     return haystack.includes(needle);
   };
 
@@ -243,6 +259,7 @@ export function filterRunsAndPipelines({
     if (filter === "attention" && !entry.needsAttention) return false;
     if (filter === "completed" && entry.live) return false;
     if (!needle) return true;
+
     const haystack = [
       entry.id,
       entry.latest?.id,
@@ -254,6 +271,7 @@ export function filterRunsAndPipelines({
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+
     return haystack.includes(needle);
   };
 
@@ -297,7 +315,9 @@ export function isPassingCheck(check) {
 export function checkTone(check) {
   if (isFailingCheck(check)) return "failed";
   if (isPassingCheck(check)) return "done";
+
   const state = checkState(check);
+
   return state === "CANCELLED" || state === "ACTION_REQUIRED" ? "idle" : "working";
 }
 
@@ -324,9 +344,12 @@ export function pullWorkText(work) {
 export function autopilotStepNote(pipeline, { hasPr, ahead }) {
   const end = pipeline?.autopilotEnd;
   if (end?.state !== "left" && end?.state !== "failed") return null;
+
   const opens = pipeline.kind === "issue";
   if (opens ? hasPr : !ahead) return null;
+
   const step = opens ? "open the draft pull request" : "push the fix";
+
   return end.state === "left"
     ? { text: `Autopilot left this for you to ${step}: ${end.why}`, tone: "info", why: end.why }
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
@@ -344,11 +367,13 @@ function stageRunOf(id, pipelines) {
     if (stage) {
       return { pipeline, stage, failed: stage.status === "failed" && pipeline.status === "failed" };
     }
+
     const earlier = pipeline.earlierTries?.find((one) => one.runId === id);
     if (earlier) {
       const failed = earlier.error != null;
       return { pipeline, stage: pipeline.stages?.[earlier.stage] ?? null, failed };
     }
+
     if (pipeline.id === id) return { pipeline, stage: pipeline.stages?.[0] ?? null, failed: false };
     if (pipeline.historyRunIds?.includes(id)) return { pipeline, stage: null, failed: false };
   }
@@ -359,8 +384,10 @@ function stageRunOf(id, pipelines) {
 // request its lane works on and its stage of that lane ("#10 Reviewer 1"), else "".
 export function runWork(view, pipelines) {
   if (view.notes.length > 0) return view.notes.join(" ");
+
   const of = stageRunOf(view.id, pipelines);
   if (!of) return "";
+
   return of.stage ? `#${of.pipeline.number} ${of.stage.label}` : `#${of.pipeline.number}`;
 }
 
@@ -372,5 +399,6 @@ export function runCardLine(run, pipelines) {
   const line = statusLine(run);
   const of = line.tone === "done" ? stageRunOf(run.id, pipelines) : null;
   if (!of?.failed) return { ...line, word: statusWord(run) };
+
   return { text: `${of.stage?.label ?? "Its stage"} failed`, tone: "failed", word: "Failed" };
 }

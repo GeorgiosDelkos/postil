@@ -22,6 +22,7 @@ export function sheet({ dialogEl, title, small = false, onClose = null }) {
   // Opened again, its buttons that act on a second click are drawn at rest.
   dialogEl.addEventListener("close", forgetArmed);
   if (onClose) dialogEl.addEventListener("close", onClose);
+
   return {
     heading,
     middle,
@@ -44,5 +45,6 @@ export function sheetRow({ lead, title, detail = "", end = [], className = "" })
   const text = el("span", "sheet-row-text", title);
   text.title = detail || title;
   row.append(lead, text, ...end);
+
   return row;
 }

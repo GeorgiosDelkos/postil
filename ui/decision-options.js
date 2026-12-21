@@ -6,6 +6,7 @@ export function decisionChoices(decision) {
   for (const entry of decision?.options ?? []) {
     const option = typeof entry === "string" ? entry : entry?.option;
     if (typeof option !== "string" || !option.trim()) continue;
+
     const tradeoffs = typeof entry === "string" ? null : entry.tradeoffs;
     choices.push({
       option: option.trim(),

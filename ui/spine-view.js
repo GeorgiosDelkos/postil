@@ -39,12 +39,14 @@ export function spineView({ host, onSelect }) {
   row.setAttribute("aria-label", "Stages");
   const say = el("p", "spine-say");
   host.append(row, say);
+
   // The arrows step through the stages, and show the one they reach.
   row.addEventListener("keydown", (event) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     const at = shown.nodes.findIndex((node) => node.button === document.activeElement);
     const next = step && at >= 0 ? shown.nodes[at + step] : null;
     if (!next) return;
+
     event.preventDefault();
     next.button.focus();
     onSelect(next.id);
@@ -63,6 +65,7 @@ export function spineView({ host, onSelect }) {
       const head = el("span", "spine-head");
       const name = el("span", "spine-name", stageName(stage));
       button.append(rail, head, name);
+
       return { id: stage.id, button, head, icon: null };
     });
     row.replaceChildren(...nodes.map((node) => node.button));
@@ -86,6 +89,7 @@ export function spineView({ host, onSelect }) {
       if (button.className !== className) button.className = className;
       if (here) button.setAttribute("aria-current", "step");
       else button.removeAttribute("aria-current");
+
       const title = stage.headline || stageName(stage);
       if (button.title !== title) button.title = title;
       const icon = stage.state === "done" ? "check" : (STAGE_ICON[stage.id] ?? "issue");

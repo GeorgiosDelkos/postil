@@ -15,10 +15,13 @@ import { foldRun, isLive, openQuestion } from "./run.js";
 export function keptQuestion(kept, run, answer) {
   const question = isLive(run) ? openQuestion(foldRun(run.entries).items) : null;
   if (!question) return null;
+
   const key = `${run.id}:${question.request}`;
   if (kept?.key === key) return kept;
+
   const reply = (content) => answer(run.id, question.request, content);
   const form = questionForm(question, run.agent, reply);
+
   return { key, form };
 }
 
@@ -42,16 +45,19 @@ function questionForm(question, agent, answer) {
   send.append("Send answer", el("kbd", "", "⌘↵"));
   actions.append(skip, el("span", "spacer"), send);
   form.append(actions);
+
   // Sent once: the buttons stay disabled while the reply is on its way, and the run's next
   // draw replaces the form. A reply that was not taken (the post failed) can be sent again.
   // `sent` holds back Cmd-Enter too: `requestSubmit` submits though Send answer is disabled.
   let sent = false;
   const reply = async (content) => {
     if (sent) return;
+
     sent = true;
     skip.disabled = true;
     send.disabled = true;
     if (await answer(content)) return;
+
     sent = false;
     skip.disabled = false;
     send.disabled = false;
@@ -74,6 +80,7 @@ function questionForm(question, agent, answer) {
       event.preventDefault();
     }
   });
+
   return form;
 }
 
@@ -114,8 +121,10 @@ function fieldView(field, index, values) {
       choice.append(input, text);
       part.append(choice);
     }
+
     return part;
   }
+
   const input = field.kind === "text" ? el("textarea") : el("input");
   if (field.kind === "text") input.rows = 2;
   else {
@@ -124,6 +133,7 @@ function fieldView(field, index, values) {
     // another value: a fraction is let through only where the field asks for a number.
     input.step = field.integer ? "1" : "any";
   }
+
   input.className = "field question-input";
   input.setAttribute("aria-label", field.title);
   input.addEventListener("input", () => {
@@ -136,5 +146,6 @@ function fieldView(field, index, values) {
   } else {
     part.append(input);
   }
+
   return part;
 }

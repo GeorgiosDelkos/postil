@@ -214,6 +214,7 @@ test("wizardSummary and readinessItems describe the chosen settings and tools", 
     agent: slot("Claude", "opus"),
     reviewers: [slot("Antigravity", "gemini-4-neon"), slot("Claude")],
   };
+
   // Claude reported its models; Antigravity's probe is still running, so its id stands.
   const models = {
     Claude: { status: "ready", current: "opus", options: [{ value: "opus", name: "Opus 5.5" }] },

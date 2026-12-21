@@ -19,6 +19,7 @@ let openRepo = "";
 export function armIn(root) {
   const next = root ?? "";
   if (next === openRepo) return;
+
   openRepo = next;
   forgetArmed();
 }

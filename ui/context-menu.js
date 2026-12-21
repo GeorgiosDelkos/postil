@@ -25,6 +25,7 @@ export function contextMenu({ menuEl, codeEl }) {
 
   function openMenu(x, y, actions) {
     menuActions = actions;
+
     // Where some items have an icon, the rest keep an empty slot of its width, so every
     // label starts at the same place.
     const iconed = actions.some((action) => action.icon);
@@ -46,8 +47,10 @@ export function contextMenu({ menuEl, codeEl }) {
       // leaving it on the item before, which Enter would then run.
       item.addEventListener("mouseenter", () => (item.disabled ? menuEl : item).focus());
       if (!action.separated) return [item];
+
       const separator = el("div", "menu-separator");
       separator.setAttribute("role", "separator");
+
       return [separator, item];
     });
     menuEl.replaceChildren(...items);
@@ -78,11 +81,14 @@ export function contextMenu({ menuEl, codeEl }) {
     const own = menuActions.some((each) => !each.disabled && each.matches?.(event));
     if (event.metaKey && !own) {
       closeMenu();
+
       return;
     }
+
     event.stopPropagation();
     // Enter and Space are the focused item's own: they click it.
     if (event.key === "Enter" || event.key === " ") return;
+
     event.preventDefault();
 
     const items = [...menuEl.querySelectorAll("button:not(:disabled)")];

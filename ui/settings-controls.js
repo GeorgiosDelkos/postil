@@ -20,6 +20,7 @@ export async function fetchSettingsJson(route = "api/settings", init = undefined
   const response = await fetch(route, init);
   const text = await response.text();
   if (!response.ok) throw new Error(text);
+
   return JSON.parse(text);
 }
 
@@ -33,6 +34,7 @@ export function controlButton(text, key, onClick, className = "button") {
   // WebKit's Tab skips a button that does not say so.
   node.tabIndex = 0;
   node.addEventListener("click", onClick);
+
   return node;
 }
 
@@ -41,6 +43,7 @@ export function settingSection(title, ...children) {
   const node = el("section", "settings-section");
   if (title) node.append(el("h3", "settings-heading", title));
   node.append(...children);
+
   return node;
 }
 
@@ -62,6 +65,7 @@ export function settingRow(label, hint, control, { icon = null } = {}) {
     const target = control.matches("button, input, select, [role]") ? control : null;
     target?.setAttribute("aria-description", hint);
   }
+
   return node;
 }
 
@@ -76,10 +80,12 @@ export function tileChoice(key, options, current, choose, { disabled = false, la
     tile.setAttribute("aria-checked", String(value === current));
     tile.disabled = disabled;
     tile.append(uiIcon(icon), el("span", "tile-name", text));
+
     return tile;
   });
   radioArrowKeys(radios);
   node.append(...radios);
+
   return node;
 }
 
@@ -98,7 +104,9 @@ export function segmented(key, options, current, choose, { disabled = false, lab
     radios.push(option);
     node.append(option);
   }
+
   radioArrowKeys(radios);
+
   return node;
 }
 
@@ -109,6 +117,7 @@ export function fontStepper(size, [smallest, largest], onStep, { disabled = fals
     button.append(uiIcon(icon));
     button.title = label;
     button.setAttribute("aria-label", label);
+
     return button;
   };
   const smaller = step("minus", "font-smaller", "Smaller", -1);
@@ -116,6 +125,7 @@ export function fontStepper(size, [smallest, largest], onStep, { disabled = fals
   smaller.disabled = disabled || size <= smallest;
   larger.disabled = disabled || size >= largest;
   stepper.append(smaller, el("span", "stepper-value", String(size)), larger);
+
   return stepper;
 }
 
@@ -125,6 +135,7 @@ export function toggleSwitch(key, on, flip, { label, disabled = false } = {}) {
   node.setAttribute("aria-checked", String(on));
   if (label) node.setAttribute("aria-label", label);
   node.disabled = disabled;
+
   return node;
 }
 
@@ -139,8 +150,10 @@ export function selectBox(key, label, options, value, choose, { disabled = false
     option.selected = optionValue === value;
     node.append(option);
   }
+
   node.disabled = disabled;
   node.addEventListener("change", () => choose(node.value));
+
   return node;
 }
 
@@ -154,6 +167,7 @@ export function stateMark(state) {
   const mark = el("span", `agent-mark ${state.kind}`, AGENT_MARKS[state.kind]);
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", state.label);
+
   return mark;
 }
 
@@ -169,6 +183,7 @@ export function agentTiles(
   for (const agent of agents) {
     const state = agentState(agent);
     const box = el("div", `agent-tile ${state.kind}`);
+
     // Keys of per-agent controls hold a `/`, which no fixed key does, so an agent named "add"
     // cannot take the key of the Add agent button.
     const tile = toggleSwitch(
@@ -200,6 +215,7 @@ export function agentTiles(
         button.setAttribute("aria-label", label);
         button.disabled = disabled || formOpen;
         button.tabIndex = 0;
+
         return button;
       };
       const actions = el("div", "agent-tile-actions");
@@ -209,12 +225,15 @@ export function agentTiles(
       );
       box.append(actions);
     }
+
     node.append(box);
   }
+
   const add = controlButton("", addKey, onAdd, "tile is-add");
   add.append(uiIcon("plus"), el("span", "tile-name", "Add agent"));
   add.disabled = disabled || formOpen;
   node.append(add);
+
   return node;
 }
 
@@ -225,6 +244,7 @@ export function rescanButton(key, onRescan, { scanning, disabled = scanning }) {
   button.title = scanning ? "Looking for installed agents…" : "Look for installed agents again";
   button.setAttribute("aria-label", button.title);
   button.disabled = disabled;
+
   return button;
 }
 
@@ -236,12 +256,15 @@ export function modelSelectOptions(report, saved) {
   const options = [["", "Agent default"]];
   if (report?.status !== "ready") {
     if (saved !== null) options.push([saved, saved]);
+
     return options;
   }
+
   options.push(...report.options.map((option) => [option.value, option.name]));
   if (saved !== null && !report.options.some((option) => option.value === saved)) {
     options.push([saved, `${saved} (not offered)`]);
   }
+
   return options;
 }
 
@@ -261,6 +284,7 @@ export function picker(select) {
   select.addEventListener("change", show);
   show();
   node.append(text, select);
+
   return node;
 }
 
@@ -286,6 +310,7 @@ export function modelSelect(key, slot, report, choose, { disabled = false, of = 
     hint.title = report.error;
     node.append(hint);
   }
+
   return node;
 }
 
@@ -295,6 +320,7 @@ function agentCell(agentName, name) {
   const logo = agentName ? agentLogoIcon(agentName) : null;
   if (logo) node.append(logo);
   node.append(name);
+
   return node;
 }
 
@@ -343,8 +369,10 @@ export function agentSlotControl(
   if (chosen) {
     row.append(modelSelect(`${key}-model`, chosen, models[chosen.name], onModel, { disabled }));
   }
+
   const node = el("div", "slot-card");
   node.append(row);
+
   return node;
 }
 
@@ -362,6 +390,7 @@ export function modelReports({ onChange, onError }) {
   let asked = null;
   let timer = null;
   let models = {};
+
   // Counts requests, so the reply of one that a newer request replaced is dropped.
   let generation = 0;
   let failedRetries = 0;
@@ -371,6 +400,7 @@ export function modelReports({ onChange, onError }) {
 
   function onVisible() {
     if (!hasDoc || document.hidden || !pending) return;
+
     const { body, id } = pending;
     pending = null;
     document.removeEventListener?.("visibilitychange", onVisible);
@@ -399,10 +429,13 @@ export function modelReports({ onChange, onError }) {
     timer = setTimeout(() => {
       timer = null;
       if (id !== generation) return;
+
       if (hasDoc && document.hidden) {
         deferUntilVisible(body, id);
+
         return;
       }
+
       void poll(body, id);
     }, delay);
   }
@@ -411,6 +444,7 @@ export function modelReports({ onChange, onError }) {
     try {
       const reply = await fetchSettingsJson("api/agents/models", { method: "POST", body });
       if (id !== generation) return;
+
       const changed = !sameJson(reply.models, models);
       models = reply.models;
       const failed = Object.values(models).some((report) => report.status === "failed");
@@ -422,6 +456,7 @@ export function modelReports({ onChange, onError }) {
         failedRetries += 1;
         schedule(body, id, delay);
       }
+
       if (changed) onChange(models);
     } catch (error) {
       if (id !== generation) return;
@@ -440,6 +475,7 @@ export function modelReports({ onChange, onError }) {
       const agents = settings.enabledAgents;
       const body = JSON.stringify({ agents, customAgents: settings.customAgents });
       if (body === asked) return;
+
       asked = body;
       generation += 1;
       failedRetries = 0;
@@ -477,6 +513,7 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
       form[key === "form-name" ? "name" : "command"] = input.value;
     });
     wrap.append(el("span", "settings-hint", label), input);
+
     return wrap;
   };
   node.append(
@@ -500,10 +537,12 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
   // candidate is the method's.
   node.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || isComposing(event)) return;
+
     event.preventDefault();
     event.stopPropagation();
     onCancel();
   });
+
   return node;
 }
 
@@ -531,6 +570,7 @@ export function reviewerControls(
       button.append(uiIcon(icon));
       button.title = label;
       button.setAttribute("aria-label", label);
+
       return button;
     };
     const up = action("arrowUp", `Move ${name} up`, `up-${index}`, () => onMove(index, -1));
@@ -538,6 +578,7 @@ export function reviewerControls(
     const remove = action("close", `Remove ${name} as a reviewer`, `unreview-${index}`, () =>
       onRemove(index),
     );
+
     // A move the row cannot make is not shown; `impossible` hides it and keeps its place, so
     // the buttons of every row stay in one column.
     const first = index === 0;
@@ -560,6 +601,7 @@ export function reviewerControls(
   const card = el("div", "slot-card");
   const adding = { disabled, menu, quotaBadge, onAdd };
   card.append(list, slotAddRow("reviewer-add", "Add reviewer", settings.enabledAgents, adding));
+
   return card;
 }
 
@@ -592,6 +634,7 @@ export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, on
   if (enabled.length === 0) add.title = "Turn on an agent first";
   const row = el("div", "slot-row");
   row.append(add);
+
   return row;
 }
 
@@ -611,6 +654,7 @@ export function dialogMenu(dialogEl) {
   const back = { focus: () => restoreDialogFocus(dialogEl, returnKey) };
   const menu = contextMenu({ menuEl: element, codeEl: back });
   dialogEl.addEventListener("close", menu.close);
+
   return {
     element,
     open(x, y, actions, focusKey = "reviewer-add") {
@@ -639,6 +683,7 @@ export function dialogFocus(dialogEl, focusNext = null) {
     hasCaret(active) && active.dataset.key === key
       ? { start: active.selectionStart, end: active.selectionEnd }
       : null;
+
   return { key, selection };
 }
 
@@ -654,6 +699,7 @@ export function replacePanel(dialogEl, panel, menu) {
 // else the caret at the end.
 export function restoreDialogFocus(dialogEl, focusedKey, selection = null) {
   if (!focusedKey) return;
+
   const target = dialogEl.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
   const enabled = "button:not(:disabled), select:not(:disabled), input:not(:disabled)";
   if (target && !target.disabled) {

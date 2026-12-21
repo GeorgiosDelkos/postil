@@ -58,6 +58,7 @@ test("every icon the mapping can return is in the sprite", () => {
     ids.add(fileIcon(key));
     ids.add(fileIcon(`x.${key}`));
   }
+
   for (const id of ids) assert.ok(symbols.has(id), `${id} is missing from icons.svg`);
 });
 
@@ -76,6 +77,7 @@ test("each built-in agent's logo is a symbol of agent-logos.svg, other names get
   for (const id of named.filter(Boolean)) {
     assert.ok(ids.has(id), `${id} is missing from agent-logos.svg`);
   }
+
   // A custom agent cannot take a built-in name in any case (saveCustomAgent in settings.js),
   // so a name that differs only in case is not a built-in agent.
   assert.equal(agentLogo("opencode"), null);

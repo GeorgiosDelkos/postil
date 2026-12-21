@@ -124,5 +124,6 @@ export function fileIcon(name) {
   // A leading dot starts a hidden file's name, not an extension: `.bashrc` has none.
   const dot = lower.lastIndexOf(".");
   const extension = dot > 0 ? lower.slice(dot + 1) : "";
+
   return `icon-${EXTENSIONS.get(extension) ?? "document"}`;
 }

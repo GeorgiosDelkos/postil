@@ -33,8 +33,10 @@ function readCachedUsage() {
   try {
     const raw = sessionStorage.getItem(USAGE_CACHE_KEY);
     if (!raw) return null;
+
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed.fetchedAtMs !== "number" || !parsed.view) return null;
+
     return parsed;
   } catch {
     return null;
@@ -61,6 +63,7 @@ export function noteParagraph(text, isError = false) {
       node.append(document.createTextNode(part));
     }
   }
+
   return node;
 }
 
@@ -76,6 +79,7 @@ export function quotaTrack(usedPercent) {
   const fill = el("div", `quota-fill tone-${quotaTone(usedPercent)}`);
   fill.style.width = `${Math.max(0, Math.min(100, usedPercent))}%`;
   track.append(fill);
+
   return track;
 }
 
@@ -103,12 +107,15 @@ export function ringSvg(left) {
     ]) {
       circle.setAttribute(key, value);
     }
+
     if (name === "ring-left") {
       circle.setAttribute("stroke-dasharray", "100 100");
       circle.setAttribute("stroke-dashoffset", String(100 - Math.max(0, Math.min(100, left))));
     }
+
     box.append(circle);
   }
+
   return box;
 }
 
@@ -132,6 +139,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
 
   function updateWarnDot(tone) {
     if (!warnDotEl) return;
+
     warnDotEl.hidden = tone === null;
     warnDotEl.classList.toggle("is-critical", tone === "critical");
     warnDotEl.classList.toggle("is-warn", tone === "warn");
@@ -160,6 +168,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     } else if (!merged.scanning && !merged.polling) {
       ui.polls = 0;
     }
+
     askAgainAtRetry(merged);
 
     renderStrip();
@@ -173,6 +182,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     ui.retryTimer = null;
     const retryAt = nextQuotaRetry(view?.agents);
     if (retryAt === null) return;
+
     const wait = Math.max(RETRY_MIN_MS, retryAt * 1000 - Date.now() + RETRY_LATE_MS);
     ui.retryTimer = setTimeout(() => {
       ui.retryTimer = null;
@@ -199,6 +209,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
 
   async function fetchUsage({ force = false, allowStale = false, manual = false } = {}) {
     if (!ui.started) return;
+
     const now = Date.now();
     const settled = ui.view && !ui.view.scanning && !ui.view.polling;
     const freshWindow = hasErrorQuota() ? ERROR_FRESH_MS : FRESH_MS;
@@ -209,6 +220,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
       if (ui.inFlight || ui.pollTimer !== null) return;
       if (now - ui.lastForceAtMs < AUTO_REFRESH_COOLDOWN_MS) return;
     }
+
     const token = ++ui.asked;
     ui.inFlight = true;
     if (force) {
@@ -217,11 +229,13 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
       ui.lastForceAtMs = now;
       ui.polls = 0;
     }
+
     const base = force ? "api/usage/refresh" : "api/usage";
     const init = force ? { method: "POST" } : undefined;
     try {
       const view = await request(usageUrl(base, "project", "7d"), init);
       if (token !== ui.asked) return;
+
       ui.inFlight = false;
       applyView(view);
     } catch {
@@ -255,11 +269,13 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     );
     const shouldHide = active.length === 0;
     if (key === ui.stripKey && stripEl.hidden === shouldHide) return;
+
     ui.stripKey = key;
 
     if (shouldHide) {
       stripEl.hidden = true;
       stripEl.replaceChildren();
+
       return;
     }
 
@@ -274,6 +290,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
       else if (!text) ring.append(ringSvg(0));
       ring.append(agentLogoIcon(agent.name) ?? el("span", "", agent.name[0]));
       ring.title = `${agent.name} · ${text || unknownSays(agent)}`;
+
       return ring;
     });
 
@@ -301,9 +318,11 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     const tightest = tightestQuotaWindow(quota);
     const text = tightestQuotaText(quota);
     if (!text) return null;
+
     const badge = el("span", "menu-quota");
     if (tightest) badge.append(meter(tightest));
     badge.append(el("span", "menu-quota-text", text));
+
     return badge;
   }
 
@@ -313,6 +332,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     const fill = el("span", `quota-mini-fill tone-${win.tone}`);
     fill.style.width = `${win.usedPercent}%`;
     track.append(fill);
+
     return track;
   }
 
@@ -332,10 +352,13 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     },
     syncView(view) {
       if (!view) return;
+
       if (view.scope === "project" && view.range === "7d") {
         applyView(view, { fromDialog: true });
+
         return;
       }
+
       // Dialog is showing all-projects or another range: merge only account-wide quota data
       // without overwriting the sidebar's project/7d summary or sessionStorage cache.
       if (ui.view) {
@@ -353,6 +376,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
       } else {
         ui.view = { ...view, scope: "project", range: "7d", summary: null };
       }
+
       updateWarnDot(highestQuotaTone(ui.view.agents));
       renderStrip();
     },
@@ -360,10 +384,13 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
       ui.settings = settings;
       renderStrip();
       if (!ui.started || ui.inFlight || ui.pollTimer !== null) return;
+
       if (!ui.view) {
         fetchUsage({ force: false, allowStale: true });
+
         return;
       }
+
       const missing = (settings?.enabledAgents ?? []).some(
         (name) => !ui.view.agents?.some((a) => a.name === name),
       );

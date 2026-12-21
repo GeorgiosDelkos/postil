@@ -107,6 +107,7 @@ test("a check that failed after an update was found is a failed check, not a fai
   assert.equal(screen.action, "retry");
   assert.equal(screen.link, offer.url);
   assert.equal(screen.notes, "");
+
   // The same words from an install are the install's.
   const install = updateScreen({ ...state, during: "installing" });
   assert.equal(install.lines.at(-1), "The update was not installed: GitHub is unreachable");

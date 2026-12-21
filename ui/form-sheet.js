@@ -52,12 +52,16 @@ export function openFormSheet({
   // Closes, after asking once when something typed would be lost.
   const close = () => {
     if (busy) return false;
+
     if (isDraft() && !warned) {
       warned = true;
       say("Close again to throw this away.");
+
       return false;
     }
+
     dialog.close();
+
     return true;
   };
   head.append(heading, tabs, closeButton(close));
@@ -79,6 +83,7 @@ export function openFormSheet({
         say(sent);
         return;
       }
+
       setBusy(true);
       await sent;
       busy = false;
@@ -98,6 +103,7 @@ export function openFormSheet({
     warned = false;
     say("");
   });
+
   // Properties, not listeners: the dialog is kept, and each form replaces the one before.
   dialog.onkeydown = (event) => {
     if (isComposing(event)) {
@@ -131,9 +137,11 @@ export function formField(tag, { label, placeholder = "", value = "", rows = nul
     field.type = "text";
     field.autocomplete = "off";
   }
+
   if (rows) field.rows = rows;
   field.placeholder = placeholder;
   field.value = value;
   field.setAttribute("aria-label", label);
+
   return field;
 }

@@ -19,6 +19,7 @@ export function insertion(text, range, partial) {
   const start = Math.max(0, Math.min(text.length, range.start));
   const end = Math.max(start, Math.min(text.length, range.end));
   const insert = partial ?? "";
+
   return {
     text: text.slice(0, start) + insert + text.slice(end),
     range: { start, end: start + insert.length },
@@ -30,6 +31,7 @@ export function insertion(text, range, partial) {
 // the newly spoken suffix after `committed`.
 export function sliceDelta(transcript, committed) {
   if (!committed) return transcript;
+
   if (transcript.startsWith(committed)) {
     const rest = transcript.slice(committed.length);
     // Require a word boundary after `committed` so "test" does not match inside "testing".
@@ -37,6 +39,7 @@ export function sliceDelta(transcript, committed) {
       return rest.replace(/^[\s.,!?;:]+/, "");
     }
   }
+
   const cWords = committed.trim().split(/\s+/).filter(Boolean);
   const tWords = transcript.trim().split(/\s+/).filter(Boolean);
   let matched = 0;
@@ -44,8 +47,10 @@ export function sliceDelta(transcript, committed) {
     const cw = normalizeWord(cWords[matched]);
     const tw = normalizeWord(tWords[matched]);
     if (!cw || cw !== tw) break;
+
     matched += 1;
   }
+
   return tWords.slice(matched).join(" ");
 }
 
@@ -77,7 +82,9 @@ let pendingStart = null;
 export function startDictationFor(input, options) {
   const widget = input ? attached.get(input) : null;
   if (!widget) return false;
+
   widget.start(options);
+
   return true;
 }
 
@@ -85,7 +92,9 @@ export function startDictationFor(input, options) {
 export function stopActiveDictation() {
   pendingStart = null;
   if (!active) return false;
+
   active.stop();
+
   return true;
 }
 
@@ -116,6 +125,7 @@ export function attachDictation(input, { onError = showError } = {}) {
   let writing = false;
   let composing = false;
   let pendingEvent = null;
+
   // Preserved across `cleanup()` if `isFinal` + `state: "idle"` arrive during IME composition.
   let deferredFinal = null;
   let finalInterceptor = null;
@@ -135,6 +145,7 @@ export function attachDictation(input, { onError = showError } = {}) {
 
   function commitAtCurrentCaret() {
     if (!range || composing) return;
+
     committedPrefix = lastTranscript;
     const pos = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? pos;
@@ -149,28 +160,36 @@ export function attachDictation(input, { onError = showError } = {}) {
     input.setSelectionRange(next.range.end, next.range.end);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     writing = false;
+
     return next.range;
   }
 
   function applyTranscript(text, isFinal) {
     if (!input.isConnected) {
       cancel();
+
       return;
     }
+
     if (composing) {
       pendingEvent = { text, isFinal, committed: committedPrefix };
+
       return;
     }
+
     if (isFinal && finalInterceptor && finalInterceptor(text)) {
       if (range && hasPartial && range.end > range.start) {
         writeInsertion(range, "");
       }
+
       range = null;
       hasPartial = false;
       lastTranscript = "";
       committedPrefix = "";
+
       return;
     }
+
     // Detect caret movement mid-drag or during key repeat before overwriting the old range.
     if (range && hasPartial) {
       const pos = input.selectionStart;
@@ -179,6 +198,7 @@ export function attachDictation(input, { onError = showError } = {}) {
         commitAtCurrentCaret();
       }
     }
+
     lastTranscript = text;
     const delta = sliceDelta(text, committedPrefix);
     if (!range) {
@@ -187,6 +207,7 @@ export function attachDictation(input, { onError = showError } = {}) {
       range = { start: pos, end };
       hasPartial = false;
     }
+
     // Do not erase a fresh user selection when an update only revises the committed prefix.
     if (!hasPartial && delta === "" && range.end > range.start) {
       if (isFinal) {
@@ -194,8 +215,10 @@ export function attachDictation(input, { onError = showError } = {}) {
         lastTranscript = "";
         committedPrefix = "";
       }
+
       return;
     }
+
     range = writeInsertion(range, delta);
     hasPartial = delta.length > 0;
     if (isFinal) {
@@ -214,21 +237,26 @@ export function attachDictation(input, { onError = showError } = {}) {
       cancelAnimationFrame(levelRaf);
       levelRaf = null;
     }
+
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
     }
+
     if (dialogCleanup) {
       dialogCleanup();
       dialogCleanup = null;
     }
+
     if (observer) {
       observer.disconnect();
       observer = null;
     }
+
     if (composing && pendingEvent?.isFinal) {
       deferredFinal = pendingEvent;
     }
+
     const wasActive = active === controller;
     if (wasActive) active = null;
     range = null;
@@ -283,14 +311,18 @@ export function attachDictation(input, { onError = showError } = {}) {
     const bridge = window.postil?.dictation;
     if (!bridge) {
       onError("Dictation is not available.");
+
       return;
     }
+
     if (active === controller) return;
     if (!input.isConnected) return;
+
     if (active) {
       // Hand off cleanly: wait for the active box to reach `idle` before starting this one.
       pendingStart = { controller, options };
       active.stop();
+
       return;
     }
 
@@ -331,6 +363,7 @@ export function attachDictation(input, { onError = showError } = {}) {
   function stop() {
     if (active !== controller) return;
     if (state === "stopping") return;
+
     setVisual("stopping");
     window.postil?.dictation?.stop();
   }
@@ -338,6 +371,7 @@ export function attachDictation(input, { onError = showError } = {}) {
   function cancel() {
     if (pendingStart?.controller === controller) pendingStart = null;
     if (active !== controller) return;
+
     // Drop any uncommitted partial when the box is removed or cancelled, even if detached,
     // so synced JS state (`composer.text`, question `values`) reverts too.
     if (range && hasPartial && range.end > range.start) {
@@ -347,9 +381,11 @@ export function attachDictation(input, { onError = showError } = {}) {
       if (input.isConnected) {
         input.setSelectionRange(dropped.range.start, dropped.range.start);
       }
+
       input.dispatchEvent(new Event("input", { bubbles: true }));
       writing = false;
     }
+
     pendingStart = null;
     cleanup();
     window.postil?.dictation?.cancel();
@@ -366,6 +402,7 @@ export function attachDictation(input, { onError = showError } = {}) {
   // and continue at the new caret.
   function checkCaretMoved() {
     if (writing || composing || active !== controller || !range) return;
+
     const pos = input.selectionStart;
     const end = input.selectionEnd;
     if (pos !== range.end || end !== range.end) {
@@ -391,6 +428,7 @@ export function attachDictation(input, { onError = showError } = {}) {
         const end = input.selectionEnd ?? pos;
         writeInsertion({ start: pos, end }, delta);
       }
+
       return;
     }
     if (pendingEvent && active === controller) {
@@ -408,6 +446,7 @@ export function attachDictation(input, { onError = showError } = {}) {
 
   const controller = { button, start, stop, cancel };
   attached.set(input, controller);
+
   return controller;
 }
 
@@ -415,6 +454,7 @@ function buildMicIcon() {
   if (typeof document.createElementNS !== "function") {
     return el("span", "dictation-icon", "Mic");
   }
+
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", "dictation-icon");
@@ -436,5 +476,6 @@ function buildMicIcon() {
   const arc = document.createElementNS(ns, "path");
   arc.setAttribute("d", "M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2M5.75 14.2h4.5");
   svg.append(capsule, arc);
+
   return svg;
 }

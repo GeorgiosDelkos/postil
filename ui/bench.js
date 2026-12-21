@@ -83,6 +83,7 @@ async function benchDiagram() {
   const started = performance.now();
   layoutDiagram(diagram, window.dagre, new Map());
   const layoutMs = Math.round(performance.now() - started);
+
   return {
     nodes: nodes.length,
     edges: edges.length,

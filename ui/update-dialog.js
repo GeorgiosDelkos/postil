@@ -34,6 +34,7 @@ export function updateDialog(dialogEl, { blocked, quit }) {
       const failed = screen.failed && index === screen.lines.length - 1;
       const say = el("p", failed ? "update-say is-failed" : "update-say", line);
       if (failed) say.setAttribute("role", "alert");
+
       return say;
     });
     frame.body.replaceChildren(...says);
@@ -41,6 +42,7 @@ export function updateDialog(dialogEl, { blocked, quit }) {
     if (screen.notes) {
       frame.body.append(markdownView(screen.notes, "update-notes", { files: false }));
     }
+
     const foot = [];
     if (webUrl(screen.link)) {
       // An https link opens in the browser (src/shell.rs, the navigation handler).
@@ -49,19 +51,23 @@ export function updateDialog(dialogEl, { blocked, quit }) {
       link.rel = "noopener noreferrer";
       foot.push(link);
     }
+
     if (screen.action === "retry") foot.push(pill("Try again", () => void check(), { main: true }));
     if (screen.action === "install") {
       foot.push(pill("Install", () => void install(), { main: true, icon: "download" }));
     }
+
     if (screen.action === "relaunch") {
       foot.push(pill("Relaunch", () => void relaunch(), { main: true, icon: "refresh" }));
     }
+
     frame.foot.replaceChildren(...foot);
   }
 
   // One request at a time: `phase` is "idle" between them.
   async function run(phase, route) {
     if (ui.phase !== "idle") return;
+
     Object.assign(ui, { phase, error: "", during: "" });
     draw();
     try {
@@ -69,6 +75,7 @@ export function updateDialog(dialogEl, { blocked, quit }) {
     } catch (error) {
       Object.assign(ui, { error: error.message ?? String(error), during: phase });
     }
+
     ui.phase = "idle";
     draw();
     follow();
@@ -82,11 +89,13 @@ export function updateDialog(dialogEl, { blocked, quit }) {
     setTimeout(async () => {
       ui.following = false;
       if (ui.phase !== "idle") return;
+
       try {
         ui.view = await ask("api/update", "GET");
       } catch {
         // The app could not be asked: what was known stands, and it is asked again.
       }
+
       if (frame.isOpen()) draw();
       follow();
     }, FOLLOW_EVERY);
@@ -110,13 +119,16 @@ export function updateDialog(dialogEl, { blocked, quit }) {
   async function relaunch() {
     // Asked before the app is set to reopen: it reopens only when the quit follows at once.
     if (blocked()) return;
+
     try {
       await ask("api/update/relaunch");
     } catch (error) {
       Object.assign(ui, { error: error.message ?? String(error) });
       showToast(ui.error, "fail");
+
       return;
     }
+
     frame.close();
     quit();
   }
@@ -129,12 +141,14 @@ export function updateDialog(dialogEl, { blocked, quit }) {
     try {
       const view = await ask("api/update/check?background=1");
       if (ui.phase !== "idle") return;
+
       ui.view = view;
       const notice = updateNotice(view, ui.told);
       if (notice) {
         ui.told = view.update.version;
         showToast(notice, "you");
       }
+
       if (frame.isOpen()) draw();
       follow();
     } catch {

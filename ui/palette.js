@@ -15,6 +15,7 @@ const SHOWN = 9;
 export function matchEntries(query, entries, limit = SHOWN) {
   const { text, line } = splitLine(query);
   if (line === null) return matchQuery(query, entries, limit);
+
   const files = matchQuery(
     text,
     entries.filter((entry) => entry.atLine),
@@ -28,11 +29,13 @@ export function matchEntries(query, entries, limit = SHOWN) {
   }));
   const shown = new Set(files);
   const whole = matchQuery(query, entries, limit).filter((entry) => !shown.has(entry));
+
   return [...atLine, ...whole].slice(0, limit);
 }
 
 function matchQuery(query, entries, limit) {
   if (!query.trim()) return entries.filter((entry) => !entry.quiet).slice(0, limit);
+
   const byText = new Map();
   for (const entry of entries) {
     // A name shared by two entries keeps both: the second is told apart by a trailing space,
@@ -41,7 +44,9 @@ function matchQuery(query, entries, limit) {
     while (byText.has(text)) text += " ";
     byText.set(text, entry);
   }
+
   const found = rank(query, [...byText.keys()], limit).map((match) => byText.get(match.path));
+
   // The extra words are not on screen, so letters scattered over them would read as a mistake:
   // they match as typed, after every name.
   const typed = query.trim().toLowerCase();
@@ -49,6 +54,7 @@ function matchQuery(query, entries, limit) {
   const worded = entries.filter(
     (entry) => !named.has(entry) && entry.words?.toLowerCase().includes(typed),
   );
+
   return [...found, ...worded].slice(0, limit);
 }
 
@@ -102,6 +108,7 @@ export function palette({
         if (at !== index) mark(index);
       });
       row.addEventListener("click", () => run(index));
+
       return row;
     });
     list.replaceChildren(...rows);
@@ -116,6 +123,7 @@ export function palette({
   function run(index) {
     const entry = found[index];
     if (!entry) return;
+
     entry.pick?.();
     dialogEl.close();
     Promise.resolve()
@@ -148,6 +156,7 @@ export function palette({
     // `label` names the box this time, and `first` is the row marked as it opens.
     open({ label: named = label, first = 0 } = {}) {
       if (dialogEl.open) return;
+
       dialogEl.setAttribute("aria-label", named);
       input.placeholder = named;
       input.setAttribute("aria-label", named);

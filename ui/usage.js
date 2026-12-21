@@ -5,23 +5,30 @@
 export function formatTokens(count) {
   if (!Number.isFinite(count) || count <= 0) return "0";
   if (count < 1000) return String(Math.round(count));
+
   if (count < 1_000_000) {
     const k = count / 1000;
+
     return `${k >= 100 ? Math.round(k) : Math.round(k * 10) / 10}k`;
   }
+
   const m = count / 1_000_000;
+
   return `${m >= 100 ? Math.round(m) : Math.round(m * 100) / 100}M`;
 }
 
 // Compact duration: 0s, 45s, 4m 12s, 1h 05m.
 export function formatDuration(secs) {
   if (!Number.isFinite(secs) || secs <= 0) return "0s";
+
   const total = Math.round(secs);
   if (total < 60) return `${total}s`;
+
   const hours = Math.floor(total / 3600);
   const mins = Math.floor((total % 3600) / 60);
   const rem = total % 60;
   if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+
   return `${mins}m ${String(rem).padStart(2, "0")}s`;
 }
 
@@ -38,10 +45,12 @@ export function formatCost(amount, currency) {
 // Clamps and formats a quota utilization percentage.
 export function formatPercent(value) {
   if (!Number.isFinite(value)) return "0%";
+
   const clamped = Math.max(0, Math.min(100, value));
   if (clamped >= 10 || Math.abs(clamped - Math.round(clamped)) < 0.05) {
     return `${Math.round(clamped)}%`;
   }
+
   return `${clamped.toFixed(1)}%`;
 }
 
@@ -50,23 +59,29 @@ export function quotaTone(usedPercent) {
   if (!Number.isFinite(usedPercent)) return "normal";
   if (usedPercent >= 95) return "critical";
   if (usedPercent >= 80) return "warn";
+
   return "normal";
 }
 
 // Human-readable countdown until `resetsAt` (Unix seconds), relative to `nowSecs`.
 export function formatReset(resetsAt, nowSecs) {
   if (!Number.isFinite(resetsAt)) return "";
+
   const delta = Math.round(resetsAt - nowSecs);
   if (delta <= 60) return "resets soon";
+
   const mins = Math.floor(delta / 60);
   if (mins < 60) return `resets in ${mins}m`;
+
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
   if (hours < 24) {
     return remMins > 0 ? `resets in ${hours}h ${remMins}m` : `resets in ${hours}h`;
   }
+
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
+
   return remHours > 0 ? `resets in ${days}d ${remHours}h` : `resets in ${days}d`;
 }
 
@@ -74,8 +89,10 @@ export function formatReset(resetsAt, nowSecs) {
 // the provider's "retrying in ~N min" was worked out when it failed, and goes stale (#346).
 export function formatRetry(retryAt, nowSecs) {
   if (!Number.isFinite(retryAt)) return "";
+
   const delta = Math.round(retryAt - nowSecs);
   if (delta <= 60) return "checked again within a minute";
+
   return `checked again in ${Math.ceil(delta / 60)}m`;
 }
 
@@ -83,15 +100,19 @@ export function formatRetry(retryAt, nowSecs) {
 export function formatCredits(credits) {
   if (!credits) return "";
   if (credits.unlimited) return "Unlimited";
+
   if (credits.used != null && credits.limit != null) {
     const currency = credits.currency ?? "USD";
+
     return `${formatCost(credits.used, currency)} / ${formatCost(credits.limit, currency)}`;
   }
+
   if (credits.remaining != null) {
     return credits.currency
       ? `${formatCost(credits.remaining, credits.currency)} left`
       : `${Number(credits.remaining.toFixed(2))} left`;
   }
+
   return "";
 }
 
@@ -106,6 +127,7 @@ export function hasQuotaData(quota) {
 // "critical" (>= 95%), "warn" (>= 90%), or null.
 export function highestQuotaTone(agents) {
   if (!Array.isArray(agents)) return null;
+
   let tone = null;
   for (const agent of agents) {
     if (!hasQuotaData(agent.quota)) continue;
@@ -114,6 +136,7 @@ export function highestQuotaTone(agents) {
       if (win.usedPercent >= 90) tone = "warn";
     }
   }
+
   return tone;
 }
 
@@ -129,9 +152,11 @@ export function summaryItems(summary) {
       value: formatCost(summary.cost.amount, summary.cost.currency),
     });
   }
+
   if (summary.durationSecs > 0) {
     items.push({ label: "active", value: formatDuration(summary.durationSecs) });
   }
+
   return items;
 }
 
@@ -148,7 +173,9 @@ export function tokenBreakdownTitle(row) {
   if (row.cachedWriteTokens > 0) {
     parts.push(`Cache writes: ${row.cachedWriteTokens.toLocaleString()}`);
   }
+
   if (row.thoughtTokens > 0) parts.push(`Thought: ${row.thoughtTokens.toLocaleString()}`);
+
   return parts.join(" · ");
 }
 
@@ -163,8 +190,10 @@ export function compactQuotaWindows(quota) {
   ) {
     return [];
   }
+
   const tagged = quota.windows.filter((win) => win.shortLabel);
   const chosen = tagged.length > 0 ? tagged : quota.windows.slice(0, 2);
+
   return chosen.map((win) => {
     const usedPercent = Number.isFinite(win.usedPercent)
       ? Math.max(0, Math.min(100, win.usedPercent))
@@ -185,6 +214,7 @@ function inferShortLabel(label) {
   if (lower.includes("week") || lower.includes("7-day")) return "wk";
   if (lower.includes("day") || lower.includes("daily") || lower.includes("24h")) return "1d";
   if (lower.includes("month")) return "mo";
+
   return "lim";
 }
 
@@ -204,9 +234,11 @@ export function tightestQuotaWindow(quota) {
 export function tightestQuotaText(quota) {
   const tightest = tightestQuotaWindow(quota);
   if (tightest) return `${tightest.label} ${formatPercent(tightest.usedPercent)}`;
+
   if (quota && quota.status !== "unavailable" && quota.credits) {
     return formatCredits(quota.credits);
   }
+
   return "";
 }
 
@@ -214,6 +246,7 @@ export function tightestQuotaText(quota) {
 // quotas are never lost while a scan/probe is in flight or after a transient probe error.
 export function mergeUsageView(previousView, nextView) {
   if (!nextView) return previousView ?? null;
+
   const prevAgents = previousView?.agents;
   if (!Array.isArray(prevAgents) || prevAgents.length === 0) return nextView;
 
@@ -225,8 +258,10 @@ export function mergeUsageView(previousView, nextView) {
   const agents = nextView.agents.map((agent) => {
     const quota = agent.quota;
     if (hasQuotaData(quota) || quota?.status === "unavailable") return agent;
+
     const prevQuota = prevByName.get(agent.name)?.quota;
     if (!hasQuotaData(prevQuota)) return agent;
+
     return {
       ...agent,
       quota: {
@@ -237,6 +272,7 @@ export function mergeUsageView(previousView, nextView) {
       },
     };
   });
+
   return { ...nextView, agents };
 }
 
@@ -264,11 +300,13 @@ export function nextQuotaRetry(agents) {
 // any are enabled, else installed built-in agents.
 export function visibleQuotaAgents(agents, enabledNames) {
   if (!Array.isArray(agents)) return [];
+
   const enabledSet = new Set(Array.isArray(enabledNames) ? enabledNames : []);
   const builtIns = agents.filter((agent) => agent.builtIn && agent.found);
   if (enabledSet.size > 0) {
     const enabledBuiltIns = builtIns.filter((agent) => enabledSet.has(agent.name));
     if (enabledBuiltIns.length > 0) return enabledBuiltIns;
   }
+
   return builtIns;
 }

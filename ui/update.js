@@ -13,15 +13,18 @@ export function updateScreen({ phase, view = null, error = "", during = "" }) {
   if (phase === "checking") {
     return { ...screen, lines: ["Asking GitHub for the latest release…"], busy: true };
   }
+
   // The app's own word counts too: an install another load of the page began.
   if (phase === "installing" || view?.installing) {
     const which = offer ? ` ${offer.version}` : "";
+
     return {
       ...screen,
       lines: [`Downloading Postil${which} and checking its signature…`],
       busy: true,
     };
   }
+
   if (view?.installed) {
     return {
       ...screen,
@@ -29,6 +32,7 @@ export function updateScreen({ phase, view = null, error = "", during = "" }) {
       action: "relaunch",
     };
   }
+
   // A check that failed is a failed check, whatever an earlier one found: its release may
   // be offered again once GitHub answers.
   if (error && (!offer || during === "checking")) {
@@ -40,10 +44,13 @@ export function updateScreen({ phase, view = null, error = "", during = "" }) {
       action: "retry",
     };
   }
+
   if (!offer) {
     const lines = view ? [`Postil ${view.current} is the latest version.`] : [];
+
     return { ...screen, lines };
   }
+
   const lines = [`Postil ${offer.version} is available. You have ${view.current}.`];
   if (error) {
     // Refused or failed: the installed app is as it was, and the page is another way.
@@ -51,6 +58,7 @@ export function updateScreen({ phase, view = null, error = "", during = "" }) {
   } else if (!offer.canInstall) {
     lines.push(`${offer.why ?? "This copy of Postil cannot install it."} Download it instead.`);
   }
+
   return {
     ...screen,
     lines,

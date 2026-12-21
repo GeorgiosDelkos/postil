@@ -147,6 +147,7 @@ test("a live run of another thread is followed while there is no latest run, as 
 
   await store.started();
   assert.equal(store.byId("R1").status, "running");
+
   // The nudge of its next entry: the list is not stale, and still the run is read again.
   await store.sync();
   assert.equal(store.byId("R1").status, "ended");
@@ -169,6 +170,7 @@ test("a pass that fails as a send starts another thread leaves the earlier run l
     if (url === "api/run?after=1") return new Response(JSON.stringify({ ...r2, entries: [] }));
     if (url === "api/run") return new Response(JSON.stringify(r2));
     if (url.startsWith("api/run?id=R1") && r1Fails) return new Response("down", { status: 502 });
+
     return new Response(JSON.stringify(r1));
   });
   const errors = [];
@@ -183,6 +185,7 @@ test("a pass that fails as a send starts another thread leaves the earlier run l
     store.liveRuns().map((run) => run.id),
     ["R1"],
   );
+
   // The pass that finds R2 the latest fails as it follows R1: R1 is the latest again, once.
   live = [
     { id: "R1", thread: "R1" },
@@ -221,6 +224,7 @@ test("a live run that ended after forget() is read final and reported", async (t
 
   await store.started();
   assert.equal(store.byId("R1").status, "running");
+
   // The window's focus forgets what may have changed; R1 ends, and the list no longer names it.
   store.forget();
   live = [];
@@ -457,11 +461,13 @@ test("a draw that needs more runs than the cache holds reads each once, not in a
   await settle();
   await settle();
   assert.equal(fetched.length, 50);
+
   // Drawn again, as each reply asks: the evicted ten are not read again.
   draw();
   draw();
   await settle();
   assert.equal(fetched.length, 50, "evicted runs wait for the next refresh");
+
   // Unless the engineer opens one: that one is read again, once.
   store.want("R1");
   store.want("R1");
@@ -472,6 +478,7 @@ test("a draw that needs more runs than the cache holds reads each once, not in a
   assert.equal(fetched.length, 51, "R50 is still held, R1 read again");
   assert.equal(store.byId("R1")?.id, "R1");
   fetched.length = 50;
+
   // The page's refresh lets them be read once more.
   store.forget();
   draw();
@@ -534,17 +541,23 @@ function fakeServer(t, { threads = {}, failing = new Set() } = {}) {
     if (init?.method === "POST") {
       posts.push({ url, body: JSON.parse(init.body) });
       if (failing.has(url)) return new Response("refused", { status: 409 });
+
       return new Response("{}");
     }
+
     reads.push(url);
     if (url.startsWith("api/thread?id=")) {
       const id = decodeURIComponent(url.slice("api/thread?id=".length));
       if (!(id in threads)) return new Response("no such thread", { status: 404 });
+
       return new Response(JSON.stringify(threads[id]));
     }
+
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+
     return new Response("null");
   });
+
   return { posts, reads };
 }
 
@@ -594,9 +607,11 @@ test("a run's older read that answers after a newer one is dropped", async (t) =
   t.mock.method(globalThis, "fetch", async (url) => {
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R1"] }));
     if (!url.startsWith("api/run?id=")) return new Response("null");
+
     reads += 1;
     const status = reads === 1 ? "running" : "ended";
     if (reads === 1) await held;
+
     return new Response(JSON.stringify({ id: "R1", status }));
   });
   const { store } = quietStore();
@@ -619,11 +634,14 @@ test("a run's older read that answers after a newer one is dropped", async (t) =
   t.mock.method(globalThis, "fetch", async (url) => {
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R2"] }));
     if (!url.startsWith("api/run?id=")) return new Response("null");
+
     reads += 1;
     if (reads === 1) {
       await failing;
+
       return new Response("gone", { status: 404 });
     }
+
     return new Response(JSON.stringify({ id: "R2", status: "ended" }));
   });
   store.byId("R2");
@@ -644,9 +662,11 @@ test("a thread's older read that answers after a newer one is dropped", async (t
   let reads = 0;
   t.mock.method(globalThis, "fetch", async (url) => {
     if (!url.startsWith("api/thread")) return new Response("null");
+
     reads += 1;
     const state = reads === 1 ? "open" : "ended";
     if (reads === 1) await held;
+
     return new Response(JSON.stringify({ id: "R1", state }));
   });
   const { store } = quietStore();
@@ -668,12 +688,15 @@ test("a thread's read from before it changed here is dropped, though none was as
     if (init?.method === "POST") return new Response("{}");
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
     if (!url.startsWith("api/thread")) return new Response("null");
+
     await new Promise((resolve) => held.push(resolve));
+
     return new Response(JSON.stringify({ id: "R1", state: "open" }));
   });
   const { store, renders } = quietStore();
   store.thread("R1");
   await settle();
+
   // Applied while that read, started before, is on its way: what it answers is older.
   assert.equal(await store.endThread("R1", "apply"), true);
   held.shift()();
@@ -810,10 +833,12 @@ test("a sync asked for during another resolves only once the server was read aga
   let status = "running";
   t.mock.method(globalThis, "fetch", async (url) => {
     asked.push(url);
+
     // What the server says as it is asked, though the first answer arrives later.
     const reply =
       url === "api/runs" ? { runs: ["R1"] } : { id: "R1", status, total: 0, entries: [] };
     if (asked.length === 1) await held;
+
     return new Response(JSON.stringify(reply));
   });
   const store = runStore({
@@ -824,6 +849,7 @@ test("a sync asked for during another resolves only once the server was read aga
   });
 
   const first = store.sync();
+
   // The server changes while the first read is under way; a caller asks to see it.
   status = "ended";
   const second = store.sync();
@@ -843,6 +869,7 @@ test("a thread changed by a pull request action is read again", async (t) => {
   store.thread("R1");
   await settle();
   assert.equal(store.thread("R1")?.pr.state, "OPEN");
+
   // Merged elsewhere (`api/thread/pr/merge`): the record held says open until read again.
   state = "ended";
   const before = renders();
@@ -896,6 +923,7 @@ test("a run deleted since the list named it is not asked for, and one listed aga
       asked.push(url);
       const id = new URL(url, "http://x/").searchParams.get("id");
       if (!runs.includes(id)) return new Response("gone", { status: 404 });
+
       return new Response(JSON.stringify({ id, status: "ended", entries: [] }));
     }
     return new Response("null");
@@ -942,6 +970,7 @@ test("runs a delete named are not asked for while the list is read again", async
       asked.push(url);
       const id = new URL(url, "http://x/").searchParams.get("id");
       if (!runs.includes(id)) return new Response("gone", { status: 404 });
+
       return new Response(JSON.stringify({ id, status: "ended", entries: [] }));
     }
     return new Response("null");
@@ -961,6 +990,7 @@ test("runs a delete named are not asked for while the list is read again", async
   runs = ["R3"];
   store.deleted(["R1", "R2"]);
   const reading = store.reload();
+
   // Drawn before the list is read again.
   assert.equal(store.byId("R1"), null);
   assert.equal(store.byId("R2"), null);
@@ -991,6 +1021,7 @@ test("a thread's context fill is read again on every pass, and goes with its age
 
   await store.sync();
   assert.deepEqual(store.contextOf("R1"), { run: "R1", used: 62, size: 100 });
+
   // The run is the same, ended: only the contexts say its agent went.
   contexts = [];
   await store.sync();
@@ -998,6 +1029,7 @@ test("a thread's context fill is read again on every pass, and goes with its age
   contexts = [{ thread: "R1", run: "R1", used: 90, size: 100 }];
   await store.sync();
   assert.equal(store.contextOf("R1").used, 90);
+
   // A failed read shows none, and fails nothing else.
   contexts = null;
   await store.sync();

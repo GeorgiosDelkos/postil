@@ -31,17 +31,21 @@ export function utf8Length(text) {
 export function checkMemoryDraft({ summary, body, scope, memoryRepo }) {
   if (!summary.trim()) return "Write a summary.";
   if (!body.trim()) return "Write the memory.";
+
   const summaryBytes = utf8Length(summary);
   if (summaryBytes > MEMORY_SUMMARY_LIMIT) {
     return `The summary is ${summaryBytes} bytes; at most ${MEMORY_SUMMARY_LIMIT} are sent.`;
   }
+
   const bodyBytes = utf8Length(body);
   if (bodyBytes > MEMORY_WRITE_LIMIT) {
     return `The memory is ${bodyBytes} bytes; at most ${MEMORY_WRITE_LIMIT} (16 KiB) are sent.`;
   }
+
   if (scope === "repo" && !memoryRepo) {
     return "This repository has no origin remote, which names it in team memory: save it for the whole team.";
   }
+
   return null;
 }
 
@@ -69,9 +73,11 @@ export function partitionPointers(pointers) {
 export function cutBody(text, limit = MEMORY_BODY_LIMIT) {
   const bytes = new TextEncoder().encode(text);
   if (bytes.length <= limit) return { text, cut: false };
+
   // A UTF-8 continuation byte is 10xxxxxx: back up to the start of the character it is in.
   let end = limit;
   while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+
   return { text: new TextDecoder().decode(bytes.subarray(0, end)), cut: true };
 }
 
@@ -81,8 +87,10 @@ export function memoryAge(updatedMs, nowMs) {
   const minutes = Math.floor(Math.max(0, nowMs - updatedMs) / 60_000);
   if (minutes < 1) return "now";
   if (minutes < 60) return `${minutes}m`;
+
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h`;
+
   return `${Math.floor(hours / 24)}d`;
 }
 
@@ -104,10 +112,13 @@ export function anchorWords(anchor) {
 export function replyProblem(reply) {
   if (reply.state === "failed") return reply.error;
   if (reply.state === "unavailable") return reply.message;
+
   if (reply.state === "incompatible") {
     const missing = reply.missing.join(", ");
+
     return `This hippius-mem (${reply.serverVersion}) does not match Postil ${reply.postilVersion}: it lacks ${missing}.`;
   }
+
   return null;
 }
 
@@ -144,14 +155,18 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
   };
   const schedule = () => {
     if (stopped) return;
+
     if (Date.now() - startedAt >= MEMORY_POLL_TIMEOUT_MS) {
       stopped = true;
       detachVisibility();
       const minutes = MEMORY_POLL_TIMEOUT_MS / 60_000;
       onReply({ state: "failed", error: `hippius-mem did not answer in ${minutes} minutes.` });
+
       return;
     }
+
     if (hasVisibility && document.hidden) return;
+
     timer = setTimeout(ask, delay);
     delay = Math.min(delay * 2, MEMORY_POLL_MAX_MS);
   };
@@ -166,6 +181,7 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
   if (hasVisibility) {
     document.addEventListener("visibilitychange", onVisible);
   }
+
   async function ask() {
     timer = null;
     inFlight = true;
@@ -182,8 +198,10 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     } catch (error) {
       reply = { state: "failed", error: String(error) };
     }
+
     inFlight = false;
     if (stopped) return;
+
     const pending = reply?.state === "pending";
     if (!pending) detachVisibility();
     try {
@@ -194,6 +212,7 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     }
   }
   void ask();
+
   return () => {
     stopped = true;
     clearTimeout(timer);

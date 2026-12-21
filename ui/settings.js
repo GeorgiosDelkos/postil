@@ -24,8 +24,10 @@ export function codeMetrics(fontSize) {
 // font size, tab width) and the start-up choice changed, which the send bar and the Hub draw.
 export function settingsEffects(before, after) {
   if (!before) return { analyzer: true, workflow: true };
+
   const differs = (keys) => keys.some((key) => !sameJson(before[key], after[key]));
   const look = ["theme", "codeFontSize", "tabWidth", "reopenLastProject", "checkForUpdates"];
+
   return {
     analyzer: differs(["agent", "analyzer", "enabledAgents", "customAgents"]),
     workflow: differs(
@@ -80,6 +82,7 @@ export function usage(settings, name) {
   if (settings.agent?.name === name) return "notes are sent to it";
   if (settings.analyzer?.name === name) return "it analyzes the repository";
   if (settings.reviewers.some((slot) => slot.name === name)) return "it reviews the agent's work";
+
   const tiers = tiersOf(settings);
   for (const [tier, label] of [
     ["frontier", "Frontier"],
@@ -90,6 +93,7 @@ export function usage(settings, name) {
       return `it is one of the ${label} models`;
     }
   }
+
   return null;
 }
 
@@ -97,8 +101,10 @@ export function usage(settings, name) {
 // agent's reply of api/agents/models, offers it; else the id. The agent's default names none.
 export function formatSlot(slot, report) {
   if (slot.model === null) return slot.name;
+
   const offered = report?.status === "ready" ? report.options : [];
   const option = offered.find((each) => each.value === slot.model);
+
   return `${slot.name} · ${option?.name ?? slot.model}`;
 }
 
@@ -115,6 +121,7 @@ export function reviewCandidates(reviewers, enabled) {
       slot: { name, model: null },
       picked: false,
     }));
+
   return [...chosen, ...others].map((candidate) => ({
     ...candidate,
     label: formatSlot(candidate.slot),
@@ -148,6 +155,7 @@ export function agentState(agent) {
   if (agent.found) return { kind: "installed", label: "Installed" };
   if (agent.pendingCheck) return { kind: "unchecked", label: "Checked on PATH when saved" };
   if (agent.enabled) return { kind: "missing", label: "Not found on PATH" };
+
   return { kind: "absent", label: "Not installed" };
 }
 
@@ -156,12 +164,16 @@ export function agentState(agent) {
 export function setEnabled(settings, name, enabled) {
   const listed = settings.enabledAgents.includes(name);
   if (enabled === listed) return { settings };
+
   if (!enabled) {
     const used = usage(settings, name);
     if (used) return { error: `${name} cannot be turned off while ${used}: choose another first.` };
+
     const enabledAgents = settings.enabledAgents.filter((each) => each !== name);
+
     return { settings: { ...settings, enabledAgents } };
   }
+
   return { settings: { ...settings, enabledAgents: [...settings.enabledAgents, name] } };
 }
 
@@ -172,9 +184,11 @@ export function saveCustomAgent(settings, agent, previous, builtInNames) {
   const name = agent.name.trim();
   const command = agent.command.trim();
   if (!name) return { error: "Give the agent a name." };
+
   if ([...name].length > MAX_NAME) {
     return { error: `A name can be at most ${MAX_NAME} characters.` };
   }
+
   const others = [
     ...builtInNames,
     ...settings.customAgents.map((each) => each.name).filter((each) => each !== previous),
@@ -182,11 +196,14 @@ export function saveCustomAgent(settings, agent, previous, builtInNames) {
   if (others.some((each) => each.toLowerCase() === name.toLowerCase())) {
     return { error: `There is already an agent called ${name}.` };
   }
+
   if (!command) return { error: "Give the command that starts the agent." };
+
   const program = command.split(/\s+/)[0];
   if (program.includes("/") && !program.startsWith("/")) {
     return { error: `The program must be on PATH or an absolute path, not ${program}.` };
   }
+
   if (/["'\\]/.test(command)) {
     return { error: "The command is split on spaces as it is: it cannot hold quotes or \\." };
   }
@@ -201,12 +218,14 @@ export function saveCustomAgent(settings, agent, previous, builtInNames) {
       },
     };
   }
+
   const rename = (each) => (each === previous ? name : each);
   // The model stays: the agent is the same one under another name.
   const renameSlot = (slot) => ({ ...slot, name: rename(slot.name) });
   const modelTiers = settings.modelTiers
     ? mapTierSlots(settings.modelTiers, (slots) => slots.map(renameSlot))
     : undefined;
+
   return {
     settings: {
       ...settings,
@@ -239,7 +258,9 @@ export function removeCustomAgent(settings, name) {
 export function setAgent(settings, name) {
   if (name === null) return { settings: { ...settings, agent: null } };
   if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
+
   const model = settings.agent?.name === name ? settings.agent.model : null;
+
   return { settings: { ...settings, agent: { name, model } } };
 }
 
@@ -255,7 +276,9 @@ export function setAgentModel(settings, model) {
 export function setAnalyzer(settings, name) {
   if (name === null) return { settings: { ...settings, analyzer: null } };
   if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
+
   const model = settings.analyzer?.name === name ? settings.analyzer.model : null;
+
   return { settings: { ...settings, analyzer: { name, model } } };
 }
 
@@ -289,8 +312,10 @@ export function removeReviewer(settings, index) {
 export function moveReviewer(settings, index, step) {
   const target = index + step;
   if (target < 0 || target >= settings.reviewers.length) return { settings };
+
   const reviewers = [...settings.reviewers];
   [reviewers[index], reviewers[target]] = [reviewers[target], reviewers[index]];
+
   return { settings: { ...settings, reviewers } };
 }
 
@@ -301,11 +326,15 @@ export function memoryState(memory, agentMemory) {
   const state = memory.state;
   if (state === null) return { kind: "unchecked", label: "Checking hippius-mem…" };
   if (state.kind === "ready") return { kind: "installed", label: "Ready" };
+
   if (state.kind === "unconfigured") {
     if (canSetUp(state)) return { kind: "unchecked", label: "Installed, not set up" };
+
     return { kind: "missing", label: "Installed, doctor did not pass" };
   }
+
   if (agentMemory) return { kind: "missing", label: "Not found on PATH" };
+
   return { kind: "absent", label: "Not installed" };
 }
 
@@ -333,8 +362,10 @@ export function setAgentMemory(settings, enabled, state) {
 // Adds an enabled agent to a capability tier ("fast" | "standard" | "frontier").
 export function addTierSlot(settings, tier, name, model = null) {
   if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
+
   const tiers = tiersOf(settings);
   const next = [...(tiers[tier] ?? []), { name, model }];
+
   return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
 }
 

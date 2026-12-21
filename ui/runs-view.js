@@ -138,27 +138,33 @@ export function readyState(
   commits = isAhead(record ?? {}) ? "push" : "none",
 ) {
   if (!record) return null;
+
   const pr = record.pullRequest;
   const at = (title, tone, icon) => ({ title, tone, icon });
   if (pr?.state === "merged") return at("Merged", "done", "gitMerge");
   if (pr?.state === "closed") return at("Pull request closed", "rest", "close");
+
   if (pr) {
     if (commits === "outdated") {
       return at("Out of date: the pull request moved on after this fix", "rest", "alertCircle");
     }
+
     if (commits === "push") return at("New commits to push", "you", "pr");
     if (pr.isDraft !== false) return at("Draft pull request is open", "you", "prDraft");
     if (standing === "conflicts") return at("Conflicts with the base", "fail", "alertCircle");
     if (standing === "failing") return at("Checks are failing", "fail", "alertCircle");
     if (standing === "action") return at("A check waits for someone", "you", "alertCircle");
     if (standing === "running") return at("Waiting for its checks", "work", "activity");
+
     return standing === "clear"
       ? at("Ready to merge", "you", "gitMerge")
       : at("Pull request is open", "you", "pr");
   }
+
   if (record.state === "applied") return at("Applied to your files", "done", "check");
   if (record.state === "discarded") return at("Discarded", "rest", "close");
   if (record.mode === "read") return null;
+
   return at("Ready for you", "you", "check");
 }
 
@@ -264,6 +270,7 @@ export function runsView({
         body: JSON.stringify({ id }),
       });
       if (!response.ok) throw new Error(await response.text());
+
       const report = await response.json();
       runs.deleted(report?.deletedRuns);
       if (
@@ -275,6 +282,7 @@ export function runsView({
       ) {
         ui.selectedKey = null;
       }
+
       ui.detailDigest = null;
       pruneWorkItemUi(id);
       await Promise.all([runs.reload(), pipelineGate.sync()]);
@@ -298,6 +306,7 @@ export function runsView({
         body: "{}",
       });
       if (!response.ok) throw new Error(await response.text());
+
       const report = await response.json();
       runs.deleted(report?.deletedRuns);
       ui.detailDigest = null;
@@ -319,6 +328,7 @@ export function runsView({
     });
     button.classList.add("runs-delete-btn");
     button.dataset.deleteWorkId = id;
+
     return button;
   }
 
@@ -396,7 +406,9 @@ export function runsView({
       button.setAttribute("aria-expanded", String(open));
       all.push(button);
     }
+
     dom.tools.replaceChildren(...all);
+
     // Nothing to do here, or nothing that leads: the next thing that waits.
     const withNext = acts.length === 0 || next;
     ui.next = withNext ? nextKey(dockPlace()) : null;
@@ -424,6 +436,7 @@ export function runsView({
       threadOf: (id) => runs.thread(id),
       everything,
     });
+
     return { pipelines, liveRuns, knownViews, runIndex, notes, tree };
   }
 
@@ -432,8 +445,10 @@ export function runsView({
   // the root node so pipeline follow-ups and `thread-run` intermediate turns are always loaded.
   function loadRunsForSelection(tree, key) {
     if (!key) return;
+
     const node = findTreeNode(tree, key);
     if (!node) return;
+
     const want = (id) => {
       if (!id) return;
       runs.want(id);
@@ -477,17 +492,21 @@ export function runsView({
       if (notes.some((n) => n.id === noteId)) return ui.selectedKey;
       if (tree.openNotes) return "open-notes";
     }
+
     if (ui.selectedKey && findTreeNode(tree, ui.selectedKey)) {
       return ui.selectedKey;
     }
+
     // A remembered part of the item that is gone falls back to the item, never to another one.
     if (ui.embeddedRootKey && findTreeNode(tree, ui.embeddedRootKey)) return ui.embeddedRootKey;
+
     return null;
   }
 
   function render({ notifyInbox = true } = {}) {
     cachedBadgeSnapshot = null;
     if (!isRendered()) return;
+
     ensureShell();
     const { pipelines, liveRuns, knownViews, notes, tree } = gatherData({ everything: true });
     forgetGoneExtras(pipelines, tree);
@@ -507,6 +526,7 @@ export function runsView({
 
     const moved = ui.selectedKey !== ui.shownKey;
     ui.shownKey = ui.selectedKey;
+
     // Another thread or part: what was armed in the one left is not armed here.
     if (moved) forgetArmed();
     keepFocus(ui.embeddedHost, () =>
@@ -520,16 +540,20 @@ export function runsView({
   function showSentTurn() {
     const sent = ui.followSent;
     if (!sent) return;
+
     if (sent.key !== ui.selectedKey) {
       ui.followSent = null;
+
       return;
     }
+
     // By its number: a thread draws its newest turn first, and a lane its own last.
     const numberOf = (id) => Number(id.slice(1));
     const turn = [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")].find(
       (section) => numberOf(section.dataset.run) > numberOf(sent.after),
     );
     if (!turn) return;
+
     ui.followSent = null;
     turn.scrollIntoView({ block: "start" });
   }
@@ -543,6 +567,7 @@ export function runsView({
     if (!ui.clock) {
       ui.clock = setInterval(() => {
         if (!isRendered() || document.hidden) return;
+
         const timeEl = ui.dom?.detailHeader.querySelector(".runs-live-elapsed");
         if (timeEl) {
           const startedAt = Number(timeEl.dataset.startedAt);
@@ -550,6 +575,7 @@ export function runsView({
             timeEl.textContent = elapsed(Date.now() / 1000 - startedAt);
           }
         }
+
         const stopBtn = ui.dom?.acts.querySelector("button.stop[data-run-id]");
         if (stopBtn) {
           const id = stopBtn.dataset.runId;
@@ -575,8 +601,10 @@ export function runsView({
     if (!key) {
       breadcrumbs.hidden = true;
       breadcrumbs.replaceChildren();
+
       return;
     }
+
     let trail = [];
     if (key.startsWith("note:")) {
       const noteId = key.slice(5);
@@ -598,11 +626,14 @@ export function runsView({
         trail = nodes.map((n) => ({ key: n.key, label: n.label }));
       }
     }
+
     if (trail.length <= 1) {
       breadcrumbs.hidden = true;
       breadcrumbs.replaceChildren();
+
       return;
     }
+
     breadcrumbs.hidden = false;
     const items = [];
     trail.forEach((crumb, idx) => {
@@ -627,21 +658,25 @@ export function runsView({
     if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey(dockPlace()))) {
       ui.detailDigest = null;
     }
+
     const links = linksKey(dockLinks());
     if (ui.links !== links) {
       ui.links = links;
       ui.detailDigest = null;
     }
+
     const key = ui.selectedKey;
     renderBreadcrumbs(tree, key);
 
     if (!key) {
       if (ui.detailDigest === "empty") return;
+
       ui.detailDigest = "empty";
       ui.streamed = [];
       drawFrame(hero({ tone: "rest", icon: "check", title: "Nothing left here" }));
       ui.dom.drawFind();
       detailBody.replaceChildren();
+
       return;
     }
 
@@ -650,17 +685,21 @@ export function runsView({
       const noteId = key.slice(5);
       const note = notes.find((n) => n.id === noteId);
       if (!note) return;
+
       const info = notesView.noteSignature(note);
       if (info.sig === ui.detailDigest) {
         notesView.updateStream(note);
+
         return;
       }
+
       ui.detailDigest = info.sig;
       ui.streamed = [];
       const built = notesView.buildNote(note, info);
       drawFrame(built.head, built);
       ui.dom.drawFind();
       detailBody.replaceChildren(...built.sections);
+
       return;
     }
 
@@ -670,12 +709,14 @@ export function runsView({
     if (node.kind === "open-notes") {
       const sig = notesView.listSignature();
       if (sig === ui.detailDigest) return;
+
       ui.detailDigest = sig;
       ui.streamed = [];
       const built = notesView.buildList();
       drawFrame(built.head, built);
       ui.dom.drawFind();
       detailBody.replaceChildren(...built.sections);
+
       return;
     }
 
@@ -684,23 +725,31 @@ export function runsView({
     if (node.kind === "pipeline") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelineDetail(pipeline, knownViews);
+
       return;
     }
+
     if (node.kind === "pipeline-plan") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelinePlanDetail(pipeline);
+
       return;
     }
+
     if (node.kind === "pipeline-run") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelineRunDetail(pipeline, knownViews);
+
       return;
     }
+
     if (node.kind === "pipeline-review") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelineReviewDetail(pipeline, knownViews);
+
       return;
     }
+
     if (
       node.kind === "stage" ||
       node.kind === "pipeline-turn" ||
@@ -708,16 +757,21 @@ export function runsView({
       node.kind === "review-stage"
     ) {
       renderSingleRunDetail(node, liveRuns);
+
       return;
     }
+
     if (node.kind === "thread-review") {
       renderPeerReviewDetail(node.meta.threadId, knownViews);
+
       return;
     }
+
     if (node.kind === "thread" || node.kind === "thread-run") {
       const view = runs.byId(node.meta.threadId);
       if (!view) {
         renderLoadingRun(node.meta.threadId);
+
         return;
       }
       renderThreadDetail(view, liveRuns, knownViews, { turnsOnly: node.kind === "thread-run" });
@@ -728,6 +782,7 @@ export function runsView({
     const failure = runs.failure(runId);
     const loadSig = `loading:${runId}:${failure ?? ""}`;
     if (ui.detailDigest === loadSig) return;
+
     ui.detailDigest = loadSig;
     ui.streamed = [];
     const tone = failure ? "fail" : "rest";
@@ -761,21 +816,26 @@ export function runsView({
       };
       ui.gateState.set(pipeline.id, st);
     }
+
     return st;
   }
 
   async function postGate(route, body) {
     if (ui.gateBusy) return false;
+
     ui.gateBusy = true;
     ui.detailDigest = null;
     render();
     try {
       const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
       if (!response.ok) throw new Error(await response.text());
+
       await Promise.all([runs.sync(), pipelineGate.sync()]);
+
       return true;
     } catch (error) {
       onError(String(error?.message ?? error));
+
       return false;
     } finally {
       ui.gateBusy = false;
@@ -806,11 +866,13 @@ export function runsView({
       if (stage.error && stage !== failed) {
         row.append(el("div", "hub-roster-error", stage.error));
       }
+
       if (stage.runId) {
         row.addEventListener("click", () =>
           selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
         );
       }
+
       grid.append(row);
     }
     return grid;
@@ -818,6 +880,7 @@ export function runsView({
 
   async function sendFindingsForFix(scopeKey, findings, fixTarget) {
     if (!findings.length || ui.fixingFindings.has(scopeKey)) return;
+
     ui.fixingFindings.add(scopeKey);
     redrawDetail();
     try {
@@ -877,6 +940,7 @@ export function runsView({
           selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
         );
       }
+
       strip.append(button);
     }
     return strip;
@@ -897,8 +961,10 @@ export function runsView({
 
   function liveClock(view) {
     if (!isLive(view) || !view.startedAt) return null;
+
     const node = el("span", "num runs-live-elapsed", elapsed(Date.now() / 1000 - view.startedAt));
     node.dataset.startedAt = String(view.startedAt);
+
     return node;
   }
 
@@ -922,6 +988,7 @@ export function runsView({
     });
     // Why, where the word alone leaves it open: a run cut off says what may have done it.
     if (!live && !ended && text !== word) head.title = text;
+
     return head;
   }
 
@@ -948,6 +1015,7 @@ export function runsView({
     const panel = el("div", "detail-tab-panel");
     panel.setAttribute("role", "tabpanel");
     panel.append(...tabs.find((tab) => tab.key === ui.detailTab.key).draw());
+
     return [
       tabBar(tabs, ui.detailTab.key, (key) => {
         ui.detailTab.key = key;
@@ -997,9 +1065,12 @@ export function runsView({
       const view = runs.byId(st.runId);
       if (view && isLive(view)) return view;
     }
+
     const followUpLive = runs.liveRuns().find((r) => runs.liveThread(r.id) === pipeline.id);
     if (followUpLive) return followUpLive;
+
     const rootView = runs.byId(pipeline.id);
+
     return rootView && isLive(rootView) ? rootView : null;
   }
 
@@ -1026,6 +1097,7 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (sig === ui.detailDigest) return;
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -1034,6 +1106,7 @@ export function runsView({
     if (canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null)) {
       acts.push(retryButton(pipeline));
     }
+
     const tools = [];
     if (!busy && pipeline.status !== "running") {
       tools.push(makeDeleteActionButton(pipeline.id, `PR #${pipeline.number}: ${pipeline.title}`));
@@ -1063,6 +1136,7 @@ export function runsView({
       appendAttentionCards(attn, liveRun);
       if (attn.length) sections.unshift(...attn);
     }
+
     const allActs = [...acts, ...built.acts];
     drawFrame(built.head, {
       tools: [...built.tools, ...tools],
@@ -1070,13 +1144,16 @@ export function runsView({
       more: built.more,
       next: built.next && !allActs.some((act) => act.classList.contains("dock-main")),
     });
+
     // Posted, Post went to the drawer: the focus goes to what now leads.
     if (built.focusMain) {
       const lead = ui.dom.acts.querySelector('.dock-main, [data-focus-key="dock-main"]');
       if (lead) focusUnlessTyping(lead);
     }
+
     if (built.say) ui.dom.drawSay(built.say);
     else ui.dom.drawFind();
+
     detailBody.replaceChildren(...sections);
   }
 
@@ -1084,6 +1161,7 @@ export function runsView({
     const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
     if (isReadOnlyPr) {
       renderReadOnlyPrDetail(pipeline);
+
       return;
     }
 
@@ -1095,6 +1173,7 @@ export function runsView({
       runs.busyThread(pipeline.id) ||
       (pipeline.status === "running" ? "Pipeline is running…" : null);
     const busy = Boolean(busyReason);
+
     // Prefer the implementer stage for follow-ups instead of a review judge stage.
     const tailId = pipelineTailId(pipeline);
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
@@ -1155,13 +1234,16 @@ export function runsView({
     ]);
     if (sig === ui.detailDigest) {
       for (const write of ui.streamed) write();
+
       return;
     }
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
+
       return;
     }
 
@@ -1183,6 +1265,7 @@ export function runsView({
       appendStopButton(acts, liveRun);
       appendAttentionCards(sections, liveRun);
     }
+
     // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again. So
     // is a finished lane whose thread was discarded before it opened a pull request: the issue
     // reads as not started (timeline-model.js `isLaneDiscarded`).
@@ -1216,6 +1299,7 @@ export function runsView({
         });
         if (ui.reviewPick.open) drawer.push(reviewPicker(options));
       }
+
       // On Hard Lane pipelines Stage 0 (`Plan`) is read-only even though the thread itself is
       // writable (`record.mode === "work"`), so pass the thread's own mode.
       thread = threadParts({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
@@ -1237,8 +1321,10 @@ export function runsView({
       } else {
         acts.push(...thread.acts);
       }
+
       more.push(...thread.more);
     }
+
     if (!busy && !going) {
       tools.push(makeDeleteActionButton(pipeline.id, `${kindWord}: ${pipeline.title}`));
     }
@@ -1289,13 +1375,16 @@ export function runsView({
     if (pipeline.status === "needsDecision" && pipeline.decision) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
+
     if (failed?.error) {
       sections.push(el("div", `hub-banner${stopped ? "" : " tone-error"}`, failed.error));
     }
+
     if (canFollowUp) sections.push(...notStartedBanner(latest));
     if (pipeline.stages?.length > 1 || (pipeline.stages?.length && !inlineRun)) {
       sections.push(buildStageStepper(pipeline, pipeline.stages));
     }
+
     if (thread) sections.push(...thread.sections);
     if (postFixReview) sections.push(reviewLink(root.id, postFixReview, "Final review"));
 
@@ -1338,6 +1427,7 @@ export function runsView({
       el("span", "sheet-row-say", outcome.label),
     );
     button.addEventListener("click", () => selectKey(`thread:${threadId}:review`));
+
     return button;
   }
 
@@ -1359,13 +1449,16 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (sig === ui.detailDigest) return;
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
+
       return;
     }
+
     drawFrame(
       hero({
         tone: STAGE_TONE[planStages.at(-1)?.status] ?? "done",
@@ -1390,6 +1483,7 @@ export function runsView({
         fillMarkdown(critiqueEl, pipeline.planJudge.critique);
         judgeCard.append(critiqueEl);
       }
+
       if (pipeline.planJudge.proposals?.length) {
         // Numbered, not by the judge's ids, "P1", "P2", which read as priorities (#297).
         const ul = el("ol", "plan-steps");
@@ -1401,13 +1495,16 @@ export function runsView({
             fillMarkdown(detailEl, prop.detail);
             li.append(detailEl);
           }
+
           ul.append(li);
         }
         judgeCard.append(ul);
       }
+
       judgeSec.append(judgeCard);
       sections.push(judgeSec);
     }
+
     if (planStages.length > 0) sections.push(buildStageStepper(pipeline, planStages));
     detailBody.replaceChildren(...sections);
   }
@@ -1421,12 +1518,14 @@ export function runsView({
       fillMarkdown(reasonEl, decision.reason);
       card.append(reasonEl);
     }
+
     if (decision.questions?.length) {
       card.append(el("div", "plan-verdict", "Questions for you"));
       const qList = el("ul", "plan-steps");
       for (const q of decision.questions) qList.append(el("li", "", q));
       card.append(qList);
     }
+
     const choices = decisionChoices(decision);
     if (choices.length) {
       card.append(el("div", "plan-verdict", "Options"));
@@ -1436,9 +1535,12 @@ export function runsView({
         if (tradeoffs) li.append(el("div", "decision-tradeoffs", tradeoffs));
         oList.append(li);
       }
+
       card.append(oList);
     }
+
     decSec.append(card);
+
     return decSec;
   }
 
@@ -1476,8 +1578,10 @@ export function runsView({
     ]);
     if (sig === ui.detailDigest) {
       for (const write of ui.streamed) write();
+
       return;
     }
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -1485,6 +1589,7 @@ export function runsView({
     if (pipeline.implementRunId) {
       tools.push(changesTool(pipeline.implementRunId, pipelineChangesToId(pipeline, followUps)));
     }
+
     drawFrame(
       hero({
         tone: PIPELINE_TONE[pipeline.status] ?? "rest",
@@ -1509,12 +1614,15 @@ export function runsView({
     if (pipeline.status === "needsDecision" && pipeline.decision) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
+
     if (implStages.length > 0) {
       sections.push(buildStageCards(pipeline, implStages, null));
     }
+
     for (let i = 0; i < followUps.length; i += 1) {
       sections.push(renderTurnSection(followUps[i], i + 1, false, "conversation"));
     }
+
     detailBody.replaceChildren(...sections);
   }
 
@@ -1544,6 +1652,7 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (sig === ui.detailDigest) return;
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -1552,6 +1661,7 @@ export function runsView({
       const toId = pipelineChangesToId(pipeline, tailChain.slice(1));
       tools.push(changesTool(pipeline.implementRunId, toId));
     }
+
     const found = pipeline.findings?.length ?? 0;
     drawFrame(
       hero({
@@ -1597,17 +1707,21 @@ export function runsView({
     const card = el("div", "hub-insp-desc hub-prose");
     if (!pipeline.plan) {
       fillMarkdown(card, pipeline.planReply || "No structured plan captured.");
+
       return card;
     }
+
     const plan = pipeline.plan;
     if (plan.summary) {
       card.append(fillInlineMarkdown(el("p", "plan-summary"), plan.summary));
     }
+
     if (plan.approach) {
       const approachEl = el("div", "hub-prose");
       fillMarkdown(approachEl, plan.approach);
       card.append(approachEl);
     }
+
     if (plan.steps?.length) {
       card.append(el("h4", "", "Steps"));
       const ol = el("ol", "plan-steps");
@@ -1617,21 +1731,26 @@ export function runsView({
         li.append(fillInlineMarkdown(el("span"), step.change));
         ol.append(li);
       }
+
       card.append(ol);
     }
+
     for (const [heading, items] of [
       ["Invariants", plan.invariants],
       ["Risks", plan.risks],
       ["Tests", plan.tests],
     ]) {
       if (!items?.length) continue;
+
       card.append(el("h4", "", heading));
       const ul = el("ul", "plan-steps");
       for (const entry of items) {
         ul.append(fillInlineMarkdown(el("li"), String(entry)));
       }
+
       card.append(ul);
     }
+
     return card;
   }
 
@@ -1726,6 +1845,7 @@ export function runsView({
 
     const prose = (text) => markdownView(text, "hub-prose");
     const sections = [];
+
     // The card on top holds one line of it, and what is approved is read whole.
     const summary = plan?.summary?.trim() ?? "";
     if (summary.length > 72 || summary.includes("\n")) {
@@ -1733,6 +1853,7 @@ export function runsView({
       card.append(prose(summary));
       sections.push(card);
     }
+
     if (steps.length > 0) {
       const list = el("ol", "row-card plan-rows");
       steps.forEach((step, index) => {
@@ -1745,6 +1866,7 @@ export function runsView({
       });
       sections.push(list);
     }
+
     if (proposals.length > 0) {
       const list = el("div", "row-card proposal-list");
       for (const prop of proposals) {
@@ -1792,6 +1914,7 @@ export function runsView({
         }),
       );
     }
+
     const ran = (pipeline.stages ?? []).filter((stage) => stage.runId);
     if (ran.length > 0) sections.push(buildStageStepper(pipeline, ran));
     ui.dom.detailBody.replaceChildren(...sections);
@@ -1804,21 +1927,25 @@ export function runsView({
     if (!runId) {
       const sig = `pending-stage:${node.key}`;
       if (ui.detailDigest === sig) return;
+
       ui.detailDigest = sig;
       ui.streamed = [];
       drawFrame(hero({ tone: "rest", icon: "bolt", title: node.label, sub: "Not started yet" }));
       ui.dom.drawFind();
       ui.dom.detailBody.replaceChildren();
+
       return;
     }
 
     const view = liveRuns.find((r) => r.id === runId) ?? runs.byId(runId);
     if (!view) {
       renderLoadingRun(runId);
+
       return;
     }
 
     ui.activePermissionRunId = isLive(view) ? view.id : null;
+
     // A pipeline stage's run (the Hub's stage embed) has no thread page of its own: its
     // session's fill shows here while a follow-up would go on from this run.
     const fill = contextFill(runs.contextOfRun(view.id));
@@ -1835,8 +1962,10 @@ export function runsView({
     ]);
     if (sig === ui.detailDigest) {
       for (const write of ui.streamed) write();
+
       return;
     }
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -1848,6 +1977,7 @@ export function runsView({
       tools.push(changesTool(view.id, view.id, `diff:${view.id}`));
       if (changeMapState() === "ready") more.push(changeMapAction(view.id, view.id));
     }
+
     const said = [view.id, ...(fill ? [contextMeter(fill)] : [])];
     drawFrame(runHero(view, { who: node.label || view.agent, said }), {
       tools,
@@ -1883,6 +2013,7 @@ export function runsView({
         draw: () => [renderTurnSection(view, view.followUp ? 1 : 0, true, "steps", true)],
       });
     }
+
     if (reportOf(view)?.report?.checks?.length) {
       tabs.push({
         key: "checks",
@@ -1890,6 +2021,7 @@ export function runsView({
         draw: () => [checksList(view, false)].filter(Boolean),
       });
     }
+
     const plan = foldRun(view.entries).plan;
     const hasContext = Boolean(view.notes?.length || plan?.length || view.prompt);
     if (hasContext) {
@@ -1910,6 +2042,7 @@ export function runsView({
         },
       });
     }
+
     return tabs;
   }
 
@@ -1920,8 +2053,10 @@ export function runsView({
     const root = runs.byId(threadId);
     if (!root) {
       renderLoadingRun(threadId);
+
       return;
     }
+
     const thread = threadOf(root.id, knownViews);
     const latest = thread.at(-1) ?? root;
     const review = reviewOf(root.id, knownViews);
@@ -1953,6 +2088,7 @@ export function runsView({
         : null,
     ]);
     if (sig === ui.detailDigest) return;
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -1960,6 +2096,7 @@ export function runsView({
       drawFrame(hero({ tone: "rest", icon: "shieldCheck", title: "Reading the review…" }));
       ui.dom.drawFind();
       detailBody.replaceChildren();
+
       return;
     }
 
@@ -2018,15 +2155,18 @@ export function runsView({
         );
         grid.append(card);
       }
+
       stagesSec.append(grid);
       for (const notice of review.notices ?? []) {
         stagesSec.append(el("div", "hub-banner tone-info", notice));
       }
+
       for (const problem of review.problems ?? []) {
         stagesSec.append(
           el("div", "hub-banner tone-error", `A reviewer's findings could not be read: ${problem}`),
         );
       }
+
       sections.push(stagesSec);
     }
 
@@ -2059,6 +2199,7 @@ export function runsView({
       } else if (!ui.forceAtByRun.has(activeRun.id)) {
         ui.forceAtByRun.set(activeRun.id, Date.now() + (activeRun.forceIn ?? 0));
       }
+
       const canForce = stopping && Date.now() >= (ui.forceAtByRun.get(activeRun.id) ?? 0);
       const stop = () => void runs.stopRun(activeRun.id);
       const key = `stop:${activeRun.id}`;
@@ -2090,6 +2231,7 @@ export function runsView({
         card.classList.add("runs-attention-card");
         sections.push(card);
       }
+
       ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) sections.push(ui.asking.form);
     } else {
@@ -2111,6 +2253,7 @@ export function runsView({
     const review = root.review ? null : reviewOf(root.id, knownViews);
     const record = root.review ? null : runs.thread(root.id);
     const busy = runs.busyThread(root.id);
+
     // The thread's agent session, while it is open (a draft or a review beside it runs on an
     // agent of its own, which shows none).
     const fill = contextFill(runs.contextOf(root.id));
@@ -2154,8 +2297,10 @@ export function runsView({
     ]);
     if (sig === ui.detailDigest) {
       for (const write of ui.streamed) write();
+
       return;
     }
+
     ui.detailDigest = sig;
     ui.streamed = [];
 
@@ -2170,6 +2315,7 @@ export function runsView({
     if (!root.review && !root.analysis && !root.remember) {
       sections.push(...notStartedBanner(latest));
     }
+
     if (hasBeforeSnapshot(root)) {
       tools.push(changesTool(root.id, latest.id, `diff:${root.id}`));
       if (changeMapState() === "ready") more.push(changeMapAction(root.id, latest.id));
@@ -2191,6 +2337,7 @@ export function runsView({
         });
         if (ui.reviewPick.open) drawer.push(reviewPicker(options));
       }
+
       if (record) {
         parts = threadParts(root, latest, record, Boolean(busy), {
           reviewControl,
@@ -2203,8 +2350,10 @@ export function runsView({
       } else if (reviewControl) {
         acts.push(reviewControl);
       }
+
       if (review) sections.push(reviewLink(root.id, review, "Review"));
     }
+
     if (!busy && !isLive(activeRun)) tools.push(makeDeleteActionButton(root.id, root.id));
 
     drawFrame(
@@ -2244,6 +2393,7 @@ export function runsView({
     level.style.width = `${fill.percent}%`;
     bar.append(level);
     meter.append(bar, `Context ${fill.percent}%`);
+
     return meter;
   }
 
@@ -2254,9 +2404,11 @@ export function runsView({
     for (const turn of followUps ?? []) {
       if (turn?.id) candidates.push(turn.id);
     }
+
     for (const stage of pipeline.stages ?? []) {
       if (stage.runId && !stage.readOnly) candidates.push(stage.runId);
     }
+
     if (postFixReview && postFixReview.reviewers > 1) {
       for (const stage of postFixReview.stages ?? []) {
         if (stage?.id && stage.review?.reviewer === postFixReview.reviewers) {
@@ -2264,8 +2416,11 @@ export function runsView({
         }
       }
     }
+
     if (candidates.length === 0) return pipeline.implementRunId;
+
     candidates.sort((a, b) => Number(b.slice(1)) - Number(a.slice(1)));
+
     return candidates[0];
   }
 
@@ -2298,19 +2453,23 @@ export function runsView({
         return { key: `pipeline:${id}:plan` };
       }
     }
+
     const prDraft = prReview.draftHolder(collectPrPipelines(pipelines));
     if (prDraft) {
       return { key: `pipeline:${prDraft.pipelineId}`, prReviewTab: true, ...prDraft };
     }
+
     const noteDraft = notesView.draftHolder();
     if (noteDraft) {
       return { key: `note:${noteDraft.noteId}` };
     }
+
     for (const [id, draft] of ui.followDrafts) {
       if (!draft.trim()) continue;
       if (pipelines.some((p) => p.id === id)) return { key: `pipeline:${id}` };
       if (knownRunIds.has(id)) return { key: `thread:${id}`, runId: id };
     }
+
     return null;
   }
 
@@ -2324,30 +2483,38 @@ export function runsView({
       const busy = st.checksLoading || st.commentsLoading || st.actionBusy;
       if (!live.has(id) && !busy && !knownRunIds.has(id)) ui.prExtras.delete(id);
     }
+
     const pipelineIds = new Set(pipelines.map((p) => p.id));
     for (const id of ui.gateState.keys()) {
       if (!pipelineIds.has(id)) ui.gateState.delete(id);
     }
+
     for (const id of ui.prViewTab.keys()) {
       if (!pipelineIds.has(id)) ui.prViewTab.delete(id);
     }
+
     for (const id of ui.followDrafts.keys()) {
       if (!live.has(id) && !knownRunIds.has(id)) ui.followDrafts.delete(id);
     }
+
     for (const id of ui.applyConflict.keys()) {
       if (!live.has(id) && !knownRunIds.has(id)) ui.applyConflict.delete(id);
     }
+
     // A tree key: `pipeline:R1`, `thread:R2:review`, or a note's, whose drawer may stay known.
     for (const key of ui.threadOverflowOpen) {
       const id = /^(?:pipeline|thread):([^:]+)/.exec(key)?.[1];
       if (id && !live.has(id) && !knownRunIds.has(id)) ui.threadOverflowOpen.delete(key);
     }
+
     for (const id of ui.stepPick.keys()) {
       if (!knownRunIds.has(id)) ui.stepPick.delete(id);
     }
+
     for (const id of ui.forceAtByRun.keys()) {
       if (!knownRunIds.has(id)) ui.forceAtByRun.delete(id);
     }
+
     for (const key of ui.findingSelection.keys()) {
       const pipeMatch = /^pipeline:([^:]+)/.exec(key);
       if (pipeMatch && !pipelineIds.has(pipeMatch[1])) ui.findingSelection.delete(key);
@@ -2428,8 +2595,10 @@ export function runsView({
     if (st.checksOpen) {
       st.checksOpen = false;
       redrawDetail();
+
       return;
     }
+
     st.checksOpen = true;
     st.checksLoading = true;
     st.checksError = null;
@@ -2444,6 +2613,7 @@ export function runsView({
     } catch (error) {
       checksError = String(error?.message ?? error);
     }
+
     if (seq !== st.checksSeq) return;
     if (checksError === null) st.checks = checks;
     st.checksError = checksError;
@@ -2456,8 +2626,10 @@ export function runsView({
     if (st.commentsOpen) {
       st.commentsOpen = false;
       redrawDetail();
+
       return;
     }
+
     st.commentsOpen = true;
     st.commentsLoading = true;
     st.commentsError = null;
@@ -2472,11 +2644,14 @@ export function runsView({
     } catch (error) {
       commentsError = String(error?.message ?? error);
     }
+
     if (seq !== st.commentsSeq) return;
+
     if (commentsError === null) {
       st.comments = comments;
       st.selectedComments = new Set((comments ?? []).map((c) => c.id));
     }
+
     st.commentsError = commentsError;
     st.commentsLoading = false;
     redrawDetail();
@@ -2487,6 +2662,7 @@ export function runsView({
   async function busyWhile(threadId, act, fail = onError) {
     const st = prExtrasFor(threadId);
     if (st.actionBusy) return;
+
     st.actionBusy = true;
     redrawDetail();
     try {
@@ -2508,6 +2684,7 @@ export function runsView({
         if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
           runs.markListStale?.();
         }
+
         runs.refreshThread(threadId);
         await Promise.all([runs.sync(), pipelineGate.sync()]);
       },
@@ -2571,6 +2748,7 @@ export function runsView({
     const prItem = number ? hubPrOf(number) : null;
     const pr = record?.pullRequest ?? null;
     const runAt = (id) => Number(String(id ?? "").slice(1)) || 0;
+
     return reviewStanding({
       postFix: summarizePostFixReview(review),
       lane: [pipeline],
@@ -2622,6 +2800,7 @@ export function runsView({
       name.title = record.branch;
       parts.info.push(name);
     }
+
     const safePrUrl = webUrl(pr?.url);
     if (safePrUrl) {
       const link = el("a", "md-link", prNumber ? `PR #${prNumber}` : "PR");
@@ -2630,6 +2809,7 @@ export function runsView({
       link.title = `${pr.state}${pr.isDraft ? ", draft" : ""} · open on GitHub`;
       parts.info.push(link);
     }
+
     if (infoOnly) return parts;
 
     const isReadOnly = Boolean(root.readOnly || record.mode === "read");
@@ -2700,6 +2880,7 @@ export function runsView({
           ),
         );
       }
+
       const back = confirmPill(
         "Take the merge back",
         () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
@@ -2729,9 +2910,11 @@ export function runsView({
       more.push(isIssuePipeline ? apply(false) : openPr(false), cleanup("Discard"));
     } else if (actionable && pr.state === "open") {
       const ahead = pushableOf(record);
+
       // Made on a head the pull request moved on from: nothing to push, only to read or drop.
       const outdated = outdatedOf(record);
       const isDraft = pr.isDraft !== false;
+
       // While a merge is under way its banner holds the ways on: nothing leads over it, and
       // Push and Mark ready, which the server refuses half merged, are not put forward.
       const merging = Array.isArray(record.mergeUnderWay);
@@ -2739,8 +2922,10 @@ export function runsView({
       // would end the thread, is refused while they are not pushed.
       const next = merging || outdated ? null : prNextStep({ ahead, isDraft, standing });
       const unreviewed = next === "review" || next === "fix";
+
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
+
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl && !unreviewed) (ahead ? acts : more).push(reviewControl);
       const buttons = {
@@ -2779,6 +2964,7 @@ export function runsView({
       for (const [id, button] of Object.entries(buttons)) {
         if (button && id !== next && !(id === "ready" && unreviewed)) more.push(button);
       }
+
       if (unreviewed) {
         // Mark ready stands by the review, asking twice; with no reviewer to start, alone.
         // What a review found is dealt with in its own section: nothing leads over that.
@@ -2793,6 +2979,7 @@ export function runsView({
       } else if (next) {
         acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
       }
+
       tools.push(
         iconButton("shieldCheck", "Checks", () => void toggleThreadChecks(root.id, pr.url), {
           key: `checks:${root.id}`,
@@ -2804,6 +2991,7 @@ export function runsView({
         const options = { key: `comments:${root.id}`, pressed: extras.commentsOpen };
         tools.push(iconButton("ask", "Comments", toggle, options));
       }
+
       more.push(
         apply(false),
         onPr("Refresh", "api/thread/pr/state", { key: `refresh-pr:${root.id}`, icon: "refresh" }),
@@ -2852,6 +3040,7 @@ export function runsView({
       if (record.pullRequestWork.detail) banner.title = record.pullRequestWork.detail;
       sections.push(banner);
     }
+
     if (stepNote) {
       const note = el("div", `hub-banner tone-${stepNote.tone} autopilot-step`, stepNote.text);
       // What the failing command said, when its error, the note's reason, says it in words.
@@ -2860,6 +3049,7 @@ export function runsView({
       }
       sections.push(note);
     }
+
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));
 
@@ -2954,6 +3144,7 @@ export function runsView({
           row.append(cb, infoEl);
           cBox.append(row);
         }
+
         cBox.append(addrBtn);
       }
       sections.push(cBox);
@@ -2992,6 +3183,7 @@ export function runsView({
           ),
       });
     }
+
     const hasChecks = thread.some((turn) => Boolean(reportOf(turn)?.report?.checks?.length));
     if (hasChecks) {
       tabs.push({
@@ -3000,6 +3192,7 @@ export function runsView({
         draw: () => thread.map((turn) => checksList(turn, thread.length > 1)).filter(Boolean),
       });
     }
+
     const hasNotes = Boolean(root.notes?.length);
     const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
     const hasPrompt = Boolean(root.prompt);
@@ -3023,11 +3216,13 @@ export function runsView({
         },
       });
     }
+
     return tabs;
   }
 
   function notesList(root, latest, parentKey) {
     if (!root.notes?.length) return null;
+
     const notesSec = el("section", "runs-detail-section");
     notesSec.append(el("div", "hub-subhead", `Notes (${root.notes.length})`));
     const row = el("div", "runs-notes-row");
@@ -3048,9 +3243,12 @@ export function runsView({
         btn.disabled = true;
         btn.append(el("span", "run-id", id), el("span", "runs-note-place", "Deleted"));
       }
+
       row.append(btn);
     }
+
     notesSec.append(row);
+
     return notesSec;
   }
 
@@ -3090,6 +3288,7 @@ export function runsView({
         busy: Boolean(busy) || sending,
         async run(text) {
           if (ui.followSending.has(root.id)) return;
+
           ui.followSending.add(root.id);
           const key = ui.selectedKey;
           redrawDetail();
@@ -3160,15 +3359,18 @@ export function runsView({
   // stage picked in the Hub's row shows that stage's own view.
   function mountEmbedded(hostEl, selectionKey, { prViewTab = null, atRoot = false } = {}) {
     if (!hostEl) return;
+
     ensureShell(hostEl);
     if (ui.embeddedHost && ui.embeddedRootKey && ui.selectedKey) {
       ui.embeddedSubKeyByRoot.set(ui.embeddedRootKey, ui.selectedKey);
     }
+
     const hostChanged = ui.embeddedHost !== hostEl || ui.dom.shell.parentElement !== hostEl;
     ui.embeddedHost = hostEl;
     if (hostChanged) {
       hostEl.replaceChildren(ui.dom.shell);
     }
+
     const rootChanged = hostChanged || selectionKey !== ui.embeddedRootKey;
     const tabArgChanged = rootChanged || prViewTab !== ui.embeddedPrViewTab;
     ui.embeddedRootKey = selectionKey;
@@ -3182,6 +3384,7 @@ export function runsView({
         tabChanged = true;
       }
     }
+
     if (atRoot) {
       ui.embeddedSubKeyByRoot.delete(selectionKey);
       if (ui.selectedKey !== selectionKey) {
@@ -3189,24 +3392,29 @@ export function runsView({
         ui.detailDigest = null;
       }
     }
+
     if (rootChanged || tabChanged) {
       if (rootChanged) {
         ui.selectedKey = ui.embeddedSubKeyByRoot.get(selectionKey) ?? selectionKey;
       }
       ui.detailDigest = null;
     }
+
     render({ notifyInbox: false });
   }
 
   function unmountEmbedded() {
     if (!ui.embeddedHost) return;
+
     if (ui.embeddedRootKey && ui.selectedKey) {
       ui.embeddedSubKeyByRoot.set(ui.embeddedRootKey, ui.selectedKey);
     }
+
     ui.embeddedHost = null;
     ui.embeddedRootKey = null;
     ui.embeddedPrViewTab = null;
     ui.selectedKey = null;
+
     // Left: a thread come back to is drawn at rest.
     forgetArmed();
     ui.detailDigest = null;
@@ -3229,6 +3437,7 @@ export function runsView({
     showChangesOf(id) {
       const pipeline = pipelineGate.pipelines().find((each) => each.id === id);
       if (!pipeline?.implementRunId) return;
+
       const views = runs.knownViews();
       const turns = views.length ? threadOf(pipelineTailId(pipeline), views).slice(1) : [];
       const to = pipelineChangesToId(pipeline, turns, reviewOf(pipeline.id, views));
@@ -3237,9 +3446,11 @@ export function runsView({
     // Closes what is open over the dock, and whether anything was.
     closeDrawer() {
       if (!ui.embeddedHost || !ui.dom || ui.dom.drawer.hidden) return false;
+
       ui.threadOverflowOpen.delete(ui.selectedKey);
       ui.reviewPick.open = false;
       redrawDetail();
+
       return true;
     },
     inboxData,
@@ -3271,9 +3482,11 @@ export function runsView({
       if (holder.prReviewTab && holder.pipelineId) {
         ui.prViewTab.set(holder.pipelineId, "review");
       }
+
       if (holder.diffOf !== undefined && holder.pipelineId) {
         prReview.openDiffFor(holder.pipelineId, holder.diffOf);
       }
+
       ui.selectedKey = holder.key;
       ui.detailDigest = null;
       if (isRendered()) render();
