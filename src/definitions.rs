@@ -122,6 +122,7 @@ impl Definitions {
             let mut state = shared.lock();
             state.completed = state.requested;
         }
+
         Self { shared }
     }
 
@@ -351,6 +352,7 @@ impl Index {
             gone.insert(path.as_ref());
             names.extend(old_symbols.iter().map(|symbol| &symbol.name));
         }
+
         for name in names {
             let empty = self.by_name.get_mut(name).is_some_and(|list| {
                 list.retain(|def| !gone.contains(def.path.as_ref()));
@@ -360,6 +362,7 @@ impl Index {
                 self.by_name.remove(name);
             }
         }
+
         for path in &delta.updated {
             if let Some(file) = files.get(path) {
                 self.insert(path, &file.symbols);
@@ -381,7 +384,9 @@ impl Index {
             ranked.select_nth_unstable_by(MAX_LISTED, cmp);
             ranked.truncate(MAX_LISTED);
         }
+
         ranked.sort_by(cmp);
+
         let definitions = ranked
             .into_iter()
             .map(|definition| Definition {
@@ -390,6 +395,7 @@ impl Index {
                 kind: definition.kind,
             })
             .collect();
+
         Lookup::Ready {
             definitions,
             total: found.len(),
@@ -450,6 +456,7 @@ fn work(repo: &Repo, shared: &Shared) {
             if state.closed {
                 return;
             }
+
             state.requested
         };
 
@@ -479,6 +486,7 @@ fn work(repo: &Repo, shared: &Shared) {
                 }
             }
         }
+
         {
             let mut state = shared.lock();
             state.completed = target;
@@ -555,7 +563,9 @@ impl<'a> Indexer<'a> {
         let Ok(paths) = self.repo.files() else {
             return Pass::Unchanged;
         };
+
         self.pass_id += 1;
+
         let pass_id = self.pass_id;
         let mut delta = PassDelta::default();
         let mut full = PathBuf::from(self.repo.root());
@@ -564,24 +574,29 @@ impl<'a> Indexer<'a> {
             if closed() {
                 return Pass::Closed;
             }
+
             let Some(grammar) = highlight::tags_grammar(&path) else {
                 continue;
             };
+
             // Reuse a single `PathBuf` across files to avoid a heap allocation per path.
             full.clear();
             full.push(self.repo.root());
             full.push(&path);
+
             // A symlink is followed, wherever it points, as `Repo::read` does: the index then
             // holds what opening the file shows.
             let Some(stamp) = fs::metadata(&full).ok().as_ref().and_then(FileStamp::of) else {
                 continue;
             };
+
             if let Some(existing) = self.files.get_mut(path.as_str())
                 && existing.stamp == stamp
             {
                 existing.seen_pass = pass_id;
                 continue;
             }
+
             to_parse.push((path, full.clone(), stamp, grammar));
         }
 
@@ -591,6 +606,7 @@ impl<'a> Indexer<'a> {
         let Some(parsed) = self.parse_batch(&to_parse, &closed) else {
             return Pass::Closed;
         };
+
         let mut changed = self.apply_parsed(parsed, pass_id, track_delta, &mut delta);
         self.files.retain(|key, file| {
             if file.seen_pass == pass_id {
@@ -605,10 +621,12 @@ impl<'a> Indexer<'a> {
                 false
             }
         });
+
         // Release peak buffer capacity after scanning large files so idle threads stay light.
         if self.read_buf.capacity() > 64 * 1024 {
             self.read_buf.shrink_to(64 * 1024);
         }
+
         if changed {
             Pass::Changed(delta)
         } else {
@@ -647,6 +665,7 @@ impl<'a> Indexer<'a> {
                     .get_mut(&key)
                     .expect("key came from get_key_value");
                 let old_symbols = std::mem::replace(&mut entry.symbols, symbols);
+
                 entry.stamp = stamp;
                 entry.seen_pass = pass_id;
                 if track_delta {
@@ -691,16 +710,20 @@ impl<'a> Indexer<'a> {
                 );
                 out.push((path.clone(), *stamp, syms));
             }
+
             return Some(out);
         }
+
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .min(8)
             .min(to_parse.len());
+
         // Schedule largest files first with a shared atomic cursor so big files never pile up
         // on one worker thread at the end of a pass.
         let mut order: Vec<usize> = (0..to_parse.len()).collect();
         order.sort_unstable_by(|&a, &b| to_parse[b].2.len().cmp(&to_parse[a].2.len()));
+
         let next = std::sync::atomic::AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
         let batches: Vec<Vec<ParsedFile>> = std::thread::scope(|scope| {
@@ -709,6 +732,7 @@ impl<'a> Indexer<'a> {
                     let order_ref = &order;
                     let next_ref = &next;
                     let stopped_ref = &stopped;
+
                     scope.spawn(move || {
                         let mut ctx = TagsContext::new();
                         let mut buf = Vec::new();
@@ -716,12 +740,15 @@ impl<'a> Indexer<'a> {
                         loop {
                             if stopped_ref.load(Ordering::Relaxed) || closed() {
                                 stopped_ref.store(true, Ordering::Relaxed);
+
                                 return out;
                             }
+
                             let idx = next_ref.fetch_add(1, Ordering::Relaxed);
                             let Some(&item_idx) = order_ref.get(idx) else {
                                 return out;
                             };
+
                             let (path, file_path, stamp, grammar) = &to_parse[item_idx];
                             let syms =
                                 parse_symbols(&mut ctx, &mut buf, file_path, *stamp, *grammar);
@@ -735,9 +762,11 @@ impl<'a> Indexer<'a> {
                 .map(|h| h.join().expect("definitions parser worker does not panic"))
                 .collect()
         });
+
         if stopped.load(Ordering::Relaxed) || closed() {
             return None;
         }
+
         Some(batches.into_iter().flatten().collect())
     }
 }
@@ -756,19 +785,23 @@ fn parse_symbols(
     if stamp.len() > limit {
         return Some(Vec::new());
     }
+
     // At most one byte past the limit: the file may have grown since its `stat`.
     read_buf.clear();
     File::open(full)
         .and_then(|file| file.take(limit + 1).read_to_end(read_buf))
         .ok()?;
+
     let Ok(source) = std::str::from_utf8(read_buf) else {
         return Some(Vec::new());
     };
+
     if source.len() > MAX_HIGHLIGHTED {
         return Some(Vec::new());
     }
 
     let configuration = grammar.configuration();
+
     // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or
     // minified files never stall the background definitions indexer indefinitely.
     let cancel = crate::highlight::Cancel::after(std::time::Duration::from_secs(15));
@@ -777,17 +810,20 @@ fn parse_symbols(
     else {
         return Some(Vec::new());
     };
+
     let mut symbols = Vec::new();
     // A tag that fails ends the file's tags: the iterator fails only when cancelled.
     for tag in tags.map_while(Result::ok) {
         if !tag.is_definition {
             continue;
         }
+
         let Some(kind) =
             DefinitionKind::from_capture(configuration.syntax_type_name(tag.syntax_type_id))
         else {
             continue;
         };
+
         let line = u32::try_from(tag.span.start.row + 1)
             .expect("a file of at most MAX_HIGHLIGHTED bytes has fewer lines than u32::MAX");
         symbols.push(FileSymbol {
@@ -796,6 +832,7 @@ fn parse_symbols(
             kind,
         });
     }
+
     Some(symbols)
 }
 
@@ -821,7 +858,9 @@ mod tests {
         for (path, text) in files {
             write(dir.path(), path, text);
         }
+
         let repo = Arc::new(Repo::open(dir.path()).unwrap());
+
         (dir, repo)
     }
 
@@ -900,6 +939,7 @@ mod tests {
                 "{name}"
             );
         }
+
         definitions.close();
     }
 
@@ -913,11 +953,13 @@ mod tests {
             ("src/repo.rs", "fn parse() {}\n".to_owned()),
             ("build.rs", "fn parse() {}\n".to_owned()),
         ];
+
         let many: Vec<String> = (0..MAX_LISTED).map(|n| format!("z/{n:02}.rs")).collect();
         files.extend(
             many.iter()
                 .map(|path| (path.as_str(), "fn parse() {}\n".to_owned())),
         );
+
         let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
         let (_dir, repo) = repo_with("definitions-ranking", &files);
         let definitions = Definitions::new(repo);
@@ -960,12 +1002,14 @@ mod tests {
         write(dir.path(), "edited.rs", "\nfn after() {}\n");
         write(dir.path(), "added.rs", "fn added() {}\n");
         fs::remove_file(dir.path().join("deleted.rs")).unwrap();
+
         // An unchanged file is not read again: made unreadable, which leaves its size and
         // modification time alone, it keeps its definitions. Root reads it anyway.
         if !crate::testing::skip_as_root() {
             let unreadable = fs::Permissions::from_mode(0o000);
             fs::set_permissions(dir.path().join("kept.rs"), unreadable).unwrap();
         }
+
         // Before the refresh, the index is as it was: nothing watches the files.
         assert_eq!(places(&definitions, "before", "").1, 1);
         definitions.refresh();
@@ -1025,6 +1069,7 @@ mod tests {
                 &format!("\n\nfn renamed{n}() {{}}\n"),
             );
         }
+
         fs::remove_file(dir.path().join("m10.rs")).unwrap();
         definitions.refresh();
         definitions.wait();
@@ -1041,6 +1086,7 @@ mod tests {
                 [format!("m{n}.rs:3 Function")]
             );
         }
+
         assert_eq!(places(&definitions, "old10", "").1, 0);
         assert_eq!(places(&definitions, "old11", "").1, 1);
         definitions.close();
@@ -1058,6 +1104,7 @@ mod tests {
             "/".repeat(MAX_HIGHLIGHTED - head.len() - tail.len())
         );
         assert_eq!(at.len(), MAX_HIGHLIGHTED);
+
         let over = format!("{at}/");
         let (dir, repo) = repo_with(
             "definitions-skipped",
@@ -1068,6 +1115,7 @@ mod tests {
             ],
         );
         fs::write(dir.path().join("latin1.py"), b"def bad():\n  x = '\xe9'\n").unwrap();
+
         let definitions = Definitions::new(repo);
         definitions.wait();
 
@@ -1127,8 +1175,10 @@ mod tests {
     fn held(repo: Arc<Repo>) -> Definitions {
         let shared = Shared::new();
         shared.lock().hold = true;
+
         let definitions = Definitions::start(repo, shared);
         wait_for_worker(&definitions, Worker::Held);
+
         definitions
     }
 
@@ -1169,6 +1219,7 @@ mod tests {
         if crate::testing::skip_as_root() {
             return;
         }
+
         let (dir, repo) = repo_with("definitions-unreadable", &[("a.rs", "fn alpha() {}\n")]);
         let definitions = Definitions::new(repo);
         definitions.wait();
@@ -1195,6 +1246,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(init.success());
+
         let rust =
             "pub struct Item;\n\nimpl Item {\n    pub fn get(&self) {}\n}\n\npub fn make() {}\n";
         let js =
@@ -1208,15 +1260,19 @@ mod tests {
             };
             write(dir.path(), &name, text);
         }
+
         let repo = Arc::new(Repo::open(dir.path()).unwrap());
 
         let start = std::time::Instant::now();
         let definitions = Definitions::new(repo);
         definitions.wait();
+
         let first = start.elapsed();
         let start = std::time::Instant::now();
+
         definitions.refresh();
         definitions.wait();
+
         let refresh = start.elapsed();
 
         assert_eq!(places(&definitions, "make", "").1, files / 2);

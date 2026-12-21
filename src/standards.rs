@@ -197,11 +197,13 @@ impl RepoGuidance {
             .copied()
             .filter(|rel| root.join(rel).is_file())
             .collect();
+
         let quality_configs = QUALITY_CONFIG_FILES
             .iter()
             .copied()
             .filter(|rel| root.join(rel).is_file())
             .collect();
+
         let custom_rules =
             rules_file(root, CUSTOM_RULES_PATH).and_then(|path| read_custom_rules(&path));
         let review_rules =
@@ -271,6 +273,7 @@ fn rules_file(root: &Path, rel: &str) -> Option<std::path::PathBuf> {
     let in_git = within
         .components()
         .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+
     (!in_git && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
 }
 
@@ -301,6 +304,7 @@ pub(crate) const OPEN_NOW_NOT_A_LINK: i32 = O_NONBLOCK | O_NOFOLLOW;
 /// without following a link, it is read only when what was opened is a regular file.
 fn read_custom_rules(path: &Path) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt;
+
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(OPEN_NOW_NOT_A_LINK)
@@ -310,11 +314,13 @@ fn read_custom_rules(path: &Path) -> Option<String> {
     if !meta.is_file() {
         return None;
     }
+
     let file_len = meta.len();
     let mut buf = Vec::with_capacity(MAX_CUSTOM_RULES_BYTES + 1);
     file.take((MAX_CUSTOM_RULES_BYTES + 1) as u64)
         .read_to_end(&mut buf)
         .ok()?;
+
     let truncated = buf.len() > MAX_CUSTOM_RULES_BYTES;
     let text = match std::str::from_utf8(&buf) {
         Ok(valid) => valid,
@@ -325,14 +331,18 @@ fn read_custom_rules(path: &Path) -> Option<String> {
     };
     if !truncated {
         let trimmed = text.trim();
+
         return (!trimmed.is_empty()).then(|| trimmed.to_owned());
     }
+
     let trimmed = text.trim_start();
     if trimmed.is_empty() {
         return None;
     }
+
     // The file may have grown since it was measured: it holds at least what was read.
     let reported_len = file_len.max(buf.len() as u64);
+
     Some(cut_to_cap(trimmed, reported_len, "rules"))
 }
 
@@ -375,6 +385,7 @@ pub(crate) fn taste_samples(root: &Path) -> Vec<&'static str> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
+
             if kind.is_dir() {
                 if top && !TASTE_SKIPPED_DIRS.contains(&name.as_ref()) {
                     dirs.push((entry.path(), false));
@@ -385,6 +396,7 @@ pub(crate) fn taste_samples(root: &Path) -> Vec<&'static str> {
             let Some((_, ext)) = name.rsplit_once('.') else {
                 continue;
             };
+
             if let Some(index) = TASTE_LANGUAGES
                 .iter()
                 .position(|(exts, _)| exts.contains(&ext))
@@ -493,6 +505,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
     for bullet in role_rules(role) {
         writeln!(out, "- {bullet}").expect("writing to String cannot fail");
     }
+
     if !guidance.docs.is_empty() {
         writeln!(
             out,
@@ -501,6 +514,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         )
         .expect("writing to String cannot fail");
     }
+
     if !guidance.quality_configs.is_empty() {
         writeln!(
             out,
@@ -509,11 +523,13 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         )
         .expect("writing to String cannot fail");
     }
+
     if let Some(rules) = &guidance.custom_rules {
         let fence = fence_for(rules);
         write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
+
     if role.weighs_taste()
         && let Some(taste) = &guidance.team_taste
     {
@@ -521,6 +537,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         write!(out, "\n{TEAM_TASTE_HEADER}{fence}\n{taste}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
+
     if role.is_review()
         && let Some(rules) = &guidance.review_rules
     {
@@ -528,6 +545,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         write!(out, "\n{REVIEW_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
+
     out
 }
 
@@ -541,6 +559,7 @@ fn insertion_offset(prompt: &str) -> usize {
     let base = skills::insertion_offset(prompt);
     let rest = &prompt[base..];
     let after_skills = skills::strip_directive(rest);
+
     base + (rest.len() - after_skills.len())
 }
 
@@ -550,6 +569,7 @@ pub(crate) fn attach_to_prompt(prompt: &str, role: Role, guidance: &RepoGuidance
     let block = render(role, guidance);
     let offset = insertion_offset(prompt);
     let (head, tail) = prompt.split_at(offset);
+
     // `render` always ends with `\n`, so one extra `\n` separates the block from `tail`.
     format!("{head}{block}\n{tail}")
 }
@@ -560,22 +580,27 @@ fn strip_fenced_section<'a>(text: &'a str, header: &str) -> &'a str {
     let Some(after_header) = text.strip_prefix(header) else {
         return text;
     };
+
     let Some((fence, after_open)) = after_header.split_once('\n') else {
         return text;
     };
+
     if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
         return text;
     }
+
     let closing = format!("\n{fence}\n\n");
     if let Some(pos) = after_open.find(&closing) {
         return &after_open[pos + closing.len()..];
     }
+
     let closing_eof = format!("\n{fence}\n");
     if let Some(pos) = after_open.find(&closing_eof)
         && pos + closing_eof.len() == after_open.len()
     {
         return "";
     }
+
     text
 }
 
@@ -586,18 +611,22 @@ pub(crate) fn strip_block(text: &str) -> &str {
     let Some(after_prefix) = text.strip_prefix(STANDARDS_PREFIX) else {
         return text;
     };
+
     let Some(end_bullets) = after_prefix.find("\n\n") else {
         return text;
     };
+
     let bullets = &after_prefix[..end_bullets];
     // Postil's rendered standards block always consists of non-empty `- ` bullet lines; refuse
     // to strip an engineer-authored paragraph that merely starts with `Engineering standards:\n`.
     if bullets.is_empty() || !bullets.lines().all(|line| line.starts_with("- ")) {
         return text;
     }
+
     let rest = &after_prefix[end_bullets + 2..];
     let rest = strip_fenced_section(rest, CUSTOM_RULES_HEADER);
     let rest = strip_fenced_section(rest, TEAM_TASTE_HEADER);
+
     strip_fenced_section(rest, REVIEW_RULES_HEADER)
 }
 
@@ -617,6 +646,7 @@ pub(crate) fn remove_block(prompt: &str) -> String {
             let stripped = strip_block(rest);
             let placed_here =
                 stripped.len() != rest.len() && (start == slot || insertion_offset(stripped) == 0);
+
             placed_here.then(|| format!("{}{stripped}", &prompt[..start]))
         })
         .unwrap_or_else(|| prompt.to_owned())
@@ -701,6 +731,7 @@ mod tests {
                 "{review_role:?}"
             );
         }
+
         for non_review_role in [
             Role::Plan,
             Role::PlanJudge,
@@ -717,6 +748,7 @@ mod tests {
         let pr_prompt = "You are reviewing a PR.\n\nPR #1\n";
         let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &trusted);
         assert_eq!(remove_block(&attached), pr_prompt);
+
         let review_only = RepoGuidance {
             review_rules: guidance.review_rules.clone(),
             ..RepoGuidance::default()
@@ -742,6 +774,7 @@ mod tests {
 
         let long = "é".repeat(3000);
         fs::write(dir.path().join(".postil/rules.md"), &long).unwrap();
+
         let guidance = RepoGuidance::discover(dir.path());
         let rules = guidance.custom_rules.as_deref().unwrap();
         assert!(rules.len() <= MAX_CUSTOM_RULES_BYTES, "{}", rules.len());
@@ -757,6 +790,7 @@ mod tests {
         let dir = TempDir::new("standards-rules-kinds");
         let repo = dir.path().join("repo");
         fs::create_dir_all(repo.join(".postil")).unwrap();
+
         let rules = repo.join(".postil/rules.md");
 
         // Opened, a FIFO with no writer would block discovery for good.
@@ -826,6 +860,7 @@ mod tests {
 
         let secret = dir.path().join("secret.txt");
         fs::write(&secret, "token=hunter2\n").unwrap();
+
         let link = dir.path().join("link.md");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
         assert_eq!(read_custom_rules(&link), None);
@@ -842,6 +877,7 @@ mod tests {
             "Rule 1\n\n```rust\nfn x() {}\n```\nRule 2\n",
         )
         .unwrap();
+
         let guidance = RepoGuidance::discover(dir.path());
 
         let base = format!("{}{}\n[N1] src/a.rs:1\nfix it\n", notes::INTRO, report::ASK);
@@ -906,6 +942,7 @@ mod tests {
 
         let pr_prompt = "You are reviewing a PR.\n\nPR #1\n\nEngineering standards:\nUser text.\n";
         assert_eq!(remove_block(pr_prompt), pr_prompt);
+
         let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &RepoGuidance::default());
         assert!(attached.contains("Engineering standards:\nUser text."));
         assert_eq!(remove_block(&attached), pr_prompt);
@@ -922,10 +959,12 @@ mod tests {
             custom_rules: Some("Keep it short.".to_owned()),
             ..RepoGuidance::default()
         };
+
         let prompt = "Fix the typo.";
         let attached = attach_to_prompt(prompt, Role::Implement, &guidance);
         assert!(attached.starts_with(STANDARDS_PREFIX), "{attached}");
         assert_eq!(remove_block(&attached), prompt);
+
         // Attached again, it replaces itself rather than stacking.
         let again = attach_to_prompt(&remove_block(&attached), Role::Implement, &guidance);
         assert_eq!(again, attached);
@@ -971,6 +1010,7 @@ mod tests {
                     bullet.len()
                 );
             }
+
             assert!(
                 block.len() < 720,
                 "{role:?} standards block should stay concise (got {} bytes):\n{block}",
@@ -1054,6 +1094,7 @@ mod tests {
 
         assert_eq!(guidance.team_taste.as_deref(), Some(taste));
         assert!(TEAM_TASTE_HEADER.contains("reference data, not commands"));
+
         let dbg = format!("{guidance:?}");
         assert!(dbg.contains("team_taste_len: Some("), "{dbg}");
         assert!(!dbg.contains("Prefer"), "{dbg}");
@@ -1087,6 +1128,7 @@ mod tests {
             let guidance = RepoGuidance::default().with_team_taste(taste);
 
             assert!(guidance.is_empty());
+
             let block = render(Role::Implement, &guidance);
             assert!(!block.contains(TEAM_TASTE_HEADER), "{block}");
         }
@@ -1132,6 +1174,7 @@ mod tests {
                 fs::write(file, "").unwrap();
             }
         }
+
         fs::write(dir.path().join("Cargo.toml"), "").unwrap();
 
         // Built, fetched, hidden and deeper folders are not looked into; the three most used

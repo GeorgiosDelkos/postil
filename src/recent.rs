@@ -52,6 +52,7 @@ pub(crate) fn record(file: &Path, root: &Path) -> Result<()> {
     let Some(root) = root.to_str() else {
         return Ok(());
     };
+
     let mut projects = match load_versioned::<RecentFile>(file, VERSION) {
         Stored::Current(recent) => recent.projects,
         Stored::Nothing => Vec::new(),
@@ -65,6 +66,7 @@ pub(crate) fn record(file: &Path, root: &Path) -> Result<()> {
         version: VERSION,
         projects,
     };
+
     save_json_relaxed(file, &recent).map_err(|source| Error::WriteRecent {
         path: file.to_owned(),
         source,
@@ -83,6 +85,7 @@ pub(crate) fn remove(file: &Path, path: &str) -> Result<()> {
         Stored::Nothing | Stored::Newer => return Ok(()),
     };
     let before = projects.len();
+
     projects.retain(|project| project != path);
     if projects.len() == before {
         return Ok(());
@@ -92,6 +95,7 @@ pub(crate) fn remove(file: &Path, path: &str) -> Result<()> {
         version: VERSION,
         projects,
     };
+
     save_json_relaxed(file, &recent).map_err(|source| Error::WriteRecent {
         path: file.to_owned(),
         source,
@@ -113,6 +117,7 @@ mod tests {
         for index in 0..12 {
             record(&file, Path::new(&format!("/p/{index}"))).unwrap();
         }
+
         record(&file, Path::new("/p/5")).unwrap();
 
         let projects = list(&file);
@@ -192,6 +197,7 @@ mod tests {
         let file = dir.path().join("recent.json");
         record(&file, Path::new("/p/a")).unwrap();
         record(&file, Path::new("/p/b")).unwrap();
+
         let expected =
             "{\n  \"version\": 1,\n  \"projects\": [\n    \"/p/b\",\n    \"/p/a\"\n  ]\n}\n";
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);

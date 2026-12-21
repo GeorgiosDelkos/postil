@@ -120,6 +120,7 @@ fn build() -> muda::Result<Menu> {
             &Command::Quit.item("Quit Postil", command(Code::KeyQ)),
         ],
     )?;
+
     let file = Submenu::with_items(
         "File",
         true,
@@ -131,6 +132,7 @@ fn build() -> muda::Result<Menu> {
             &Command::CloseWindow.item("Close Window", command(Code::KeyW)),
         ],
     )?;
+
     let edit = Submenu::with_items(
         "Edit",
         true,
@@ -144,6 +146,7 @@ fn build() -> muda::Result<Menu> {
             &PredefinedMenuItem::select_all(None),
         ],
     )?;
+
     let view = Submenu::with_items(
         "View",
         true,
@@ -160,6 +163,7 @@ fn build() -> muda::Result<Menu> {
             &PredefinedMenuItem::fullscreen(None),
         ],
     )?;
+
     let window = Submenu::with_items(
         "Window",
         true,
@@ -173,8 +177,10 @@ fn build() -> muda::Result<Menu> {
 
     let menu = Menu::with_items(&[&app, &file, &edit, &view, &window])?;
     menu.init_for_nsapp();
+
     // AppKit lists the open windows in this menu.
     window.set_as_windows_menu_for_nsapp();
+
     Ok(menu)
 }
 
@@ -195,6 +201,7 @@ mod tests {
         for command in Command::ALL {
             assert!(Command::from_id(command.id()).is_some(), "{}", command.id());
         }
+
         assert!(
             Command::from_id("1").is_none(),
             "an id muda made up for a predefined item"

@@ -56,6 +56,7 @@ fn main() -> ExitCode {
         Ok(args) => args,
         Err(problem) => {
             eprintln!("postil: {problem}\n{USAGE}");
+
             return ExitCode::from(2);
         }
     };

@@ -272,6 +272,7 @@ pub(crate) fn resolve_review_stages(
     } else {
         &[]
     };
+
     let tiered = [
         CapabilityTier::Fast,
         CapabilityTier::Standard,
@@ -296,9 +297,11 @@ pub(crate) fn resolve_review_stages(
                 installed,
             );
         }
+
         let avoid: Vec<&AgentChoice> = avoid.iter().copied().chain(authors).collect();
         let (index, diverse) = pick_from_pool(&pool, &avoid);
         let (choice, from) = pool[index].clone();
+
         Ok((choice, from, diverse))
     };
 
@@ -343,6 +346,7 @@ pub(crate) fn resolve_review_stages(
                 0,
                 &[],
             )?;
+
             let rev_tier = if settings.has_tier(CapabilityTier::Standard) {
                 CapabilityTier::Standard
             } else {
@@ -372,6 +376,7 @@ pub(crate) fn resolve_review_stages(
                 0,
                 &[],
             )?;
+
             let judge_tier = if settings.has_tier(CapabilityTier::Frontier) {
                 CapabilityTier::Frontier
             } else {
@@ -395,6 +400,7 @@ pub(crate) fn resolve_review_stages(
                 0,
                 &[&plan.choice],
             )?;
+
             let implement = make(
                 StageKind::Implement,
                 CapabilityTier::Frontier,
@@ -402,6 +408,7 @@ pub(crate) fn resolve_review_stages(
                 0,
                 &[],
             )?;
+
             let rev1_tier = if settings.has_tier(CapabilityTier::Standard) {
                 CapabilityTier::Standard
             } else {
@@ -523,6 +530,7 @@ fn tier_pool(
             }
         }
     }
+
     if pool.is_empty() {
         if let Ok(default) = settings.default_agent() {
             pool.push((default, tier));
@@ -535,11 +543,13 @@ fn tier_pool(
             }
         }
     }
+
     if pool.is_empty() {
         return Err(Error::BadRequest(
             "choose an agent or configure model capability tiers in Settings first".to_owned(),
         ));
     }
+
     Ok(pool)
 }
 
@@ -570,6 +580,7 @@ fn widen_past_authors(
     if pool.iter().any(|(choice, _)| another(choice)) {
         return;
     }
+
     let mut add = |choice: AgentChoice, from: CapabilityTier| {
         if installed(&choice) && !pool.iter().any(|(kept, _)| *kept == choice) {
             pool.push((choice, from));
@@ -580,6 +591,7 @@ fn widen_past_authors(
             add(choice, from);
         }
     }
+
     let others = settings.default_agent().into_iter().chain(
         settings
             .reviewer_choices()
@@ -611,6 +623,7 @@ fn pick_from_pool(pool: &[(AgentChoice, CapabilityTier)], avoid: &[&AgentChoice]
     let Some(checked) = avoid.first() else {
         return (0, false);
     };
+
     let other_agent = |c: &AgentChoice, a: &AgentChoice| c.name != a.name;
     let other_model = |c: &AgentChoice, a: &AgentChoice| c.name != a.name || c.model != a.model;
     let preferences: [&dyn Fn(&AgentChoice) -> bool; 5] = [
@@ -620,6 +633,7 @@ fn pick_from_pool(pool: &[(AgentChoice, CapabilityTier)], avoid: &[&AgentChoice]
         &|c| avoid.iter().all(|a| other_model(c, a)),
         &|c| other_model(c, checked),
     ];
+
     preferences
         .iter()
         .find_map(|prefers| pool.iter().position(|(c, _)| prefers(c)))
@@ -655,13 +669,17 @@ impl EvaluationNote {
         if !self.summary.is_empty() {
             writeln!(body, "Summary: {}", self.summary).expect("writing to String cannot fail");
         }
+
         if !self.considerations.is_empty() {
             body.push_str("Considerations:\n");
         }
+
         for each in &self.considerations {
             writeln!(body, "- {each}").expect("writing to String cannot fail");
         }
+
         let fence = crate::standards::fence_for(&body);
+
         format!("{fence}text\n{body}{fence}\n")
     }
 }
@@ -743,9 +761,11 @@ fn write_revised_plan(text: &mut String, revised: &RevisedPlan) {
             tests: "Tests",
         },
     );
+
     let Some(judge) = &revised.judge else {
         return;
     };
+
     writeln!(
         text,
         "The Plan Judge's verdict on it: {}\n",
@@ -756,8 +776,10 @@ fn write_revised_plan(text: &mut String, revised: &RevisedPlan) {
         text.push_str("The Plan Judge's critique:\n\n");
         write_fenced(text, judge.critique.trim());
     }
+
     if !judge.proposals.is_empty() {
         text.push_str("The Plan Judge's proposals:\n\n");
+
         let mut proposals = String::new();
         for prop in &judge.proposals {
             writeln!(
@@ -767,6 +789,7 @@ fn write_revised_plan(text: &mut String, revised: &RevisedPlan) {
             )
             .expect("writing to String cannot fail");
         }
+
         write_fenced(text, proposals.trim_end());
     }
 }
@@ -804,15 +827,18 @@ pub(crate) fn plan_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     write_pr_diff(&mut text, task);
     write_ci_context(&mut text, inputs.ci_context);
     write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
     write_extra_instructions(&mut text, inputs.extra_instructions);
+
     // The planner is a fresh agent, which never saw the plan the feedback is about: the plan
     // comes first, then what the engineer said of it.
     if let Some(revised) = inputs.revised {
         write_revised_plan(&mut text, revised);
     }
+
     if let Some(feedback) = inputs.revision_feedback {
         writeln!(
             text,
@@ -821,6 +847,7 @@ pub(crate) fn plan_prompt(
         )
         .expect("writing to String cannot fail");
     }
+
     if inputs.revised.is_some() {
         text.push_str(
             "Revise that plan to answer the engineer's feedback: keep what the feedback does \
@@ -828,6 +855,7 @@ pub(crate) fn plan_prompt(
              whole revised plan, not a list of changes to the old one.\n\n",
         );
     }
+
     text.push_str(
         "Inspect the relevant source files thoroughly and design a minimal, well-tested \
          implementation plan that respects all repository invariants and team memories.\n\n\
@@ -836,6 +864,7 @@ pub(crate) fn plan_prompt(
          objects with path and change), invariants (array of strings), risks (array of strings), \
          and tests (array of test descriptions to add or run).\n",
     );
+
     text
 }
 
@@ -874,11 +903,13 @@ fn plan_lines(text: &mut String, doc: &PlanDocument, labels: &PlanLabels) {
         writeln!(text, "{}: {}", labels.approach, doc.approach)
             .expect("writing to String cannot fail");
     }
+
     if !doc.steps.is_empty()
         && let Some(header) = labels.steps
     {
         writeln!(text, "{header}").expect("writing to String cannot fail");
     }
+
     for (idx, step) in doc.steps.iter().enumerate() {
         match &step.path {
             Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
@@ -886,6 +917,7 @@ fn plan_lines(text: &mut String, doc: &PlanDocument, labels: &PlanLabels) {
         }
         .expect("writing to String cannot fail");
     }
+
     for (label, items) in [
         (labels.invariants, &doc.invariants),
         (labels.risks, &doc.risks),
@@ -921,6 +953,7 @@ pub(crate) fn plan_judge_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     write_pr_diff(&mut text, task);
     write_ci_context(&mut text, inputs.ci_context);
     write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
@@ -942,6 +975,7 @@ pub(crate) fn plan_judge_prompt(
     } else {
         write_fenced(&mut text, inputs.plan_text.trim());
     }
+
     text.push_str(
         "Verify the plan against the actual code and team memory. Identify blind spots, edge \
          cases, lock/concurrency/data-format invariants, or simpler alternatives, and provide \
@@ -951,6 +985,7 @@ pub(crate) fn plan_judge_prompt(
          of objects with id like \"P1\", title, detail, and priority: \"must\", \"should\", or \
          \"optional\"). Use an empty proposals array if you have no additions.\n",
     );
+
     text
 }
 
@@ -996,10 +1031,12 @@ pub(crate) fn issue_implement_prompt(
     if inputs.with_team_memory_hint {
         text.push_str(ISSUE_TEAM_MEMORY);
     }
+
     write_task_header(&mut text, task);
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     write_pr_diff(&mut text, task);
     write_implement_inputs(&mut text, inputs);
     if inputs.lane == Lane::Easy {
@@ -1011,6 +1048,7 @@ pub(crate) fn issue_implement_prompt(
              the files you touched, then summarize and finish.\n\n",
         );
     }
+
     if inputs.resolve_conflicts {
         // Postil starts the merge before this stage's agent does (`run/conflicts.rs`), and
         // says where it stopped after everything here: the agent never merges, which a
@@ -1019,6 +1057,7 @@ pub(crate) fn issue_implement_prompt(
             || "the latest commit of the base branch listed above".to_owned(),
             |base_oid| format!("the base branch's latest commit (`{base_oid}`)"),
         );
+
         writeln!(
             text,
             "Merge conflict resolution: this pull request has merge conflicts with its base \
@@ -1073,6 +1112,7 @@ pub(crate) fn issue_implement_prompt(
              open for the engineer to review and merge.\n\n",
         );
     }
+
     text.push_str(IMPLEMENT_LEAVES);
     text.push_str(GITHUB_LEFT_ALONE);
     text.push_str("\n\n");
@@ -1084,7 +1124,9 @@ pub(crate) fn issue_implement_prompt(
              reply, and leave it out when you stop with the needsDecision block.\n\n",
         );
     }
+
     text.push_str(report::ASK);
+
     text
 }
 
@@ -1205,6 +1247,7 @@ pub(crate) fn issue_review_task(task: &TaskContext, inputs: &ImplementInputs<'_>
     write_task_header(&mut text, task);
     write_implement_inputs(&mut text, inputs);
     text.truncate(text.trim_end().len());
+
     text
 }
 
@@ -1226,16 +1269,20 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
             },
         );
     }
+
     if !inputs.accepted_proposals.is_empty() {
         text.push_str("Additional approved proposals from the Plan Judge to incorporate:\n\n");
+
         // The judge's text, quoted as the plan is.
         let mut proposals = String::new();
         for prop in inputs.accepted_proposals {
             writeln!(proposals, "- [{}] {}: {}", prop.id, prop.title, prop.detail)
                 .expect("writing to String cannot fail");
         }
+
         write_fenced(text, proposals.trim_end());
     }
+
     write_ci_context(text, inputs.ci_context);
     write_extra_instructions(text, inputs.extra_instructions);
 }
@@ -1250,6 +1297,7 @@ pub(crate) fn pr_context_prompt(task: &TaskContext, memories: &MemoryBlock) -> S
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     write_pr_diff(&mut text, task);
     text.push_str(
         "Map the architectural impact, invariants touched, and highest-risk areas of this pull \
@@ -1259,6 +1307,7 @@ pub(crate) fn pr_context_prompt(task: &TaskContext, memories: &MemoryBlock) -> S
          hotspots), invariants (array of strings), risks (array of strings), and tests (array of \
          missing or critical test scenarios).\n",
     );
+
     text
 }
 
@@ -1277,6 +1326,7 @@ pub(crate) fn pr_review_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     if let Some(ctx) = context_plan {
         write_plan(
             &mut text,
@@ -1291,6 +1341,7 @@ pub(crate) fn pr_review_prompt(
             },
         );
     }
+
     write_pr_diff(&mut text, task);
     text.push_str(
         "Review this pull request for bugs, edge cases, regressions, security or concurrency \
@@ -1300,12 +1351,14 @@ pub(crate) fn pr_review_prompt(
          or architectural choices that require the engineer's judgment: prefix any finding that \
          requires a human decision with `[Decision] `.\n\n",
     );
+
     let fields = if memories.is_empty() {
         "finding (what is wrong) and fix (what to change)"
     } else {
         "finding (what is wrong), fix (what to change) and memory (the id of the team memory \
          above it is about, such as mem_01ABC, or null)"
     };
+
     writeln!(
         text,
         "End your reply with every finding as a JSON array in one code block fenced as json: one \
@@ -1313,6 +1366,7 @@ pub(crate) fn pr_review_prompt(
          {fields}. An empty array when you find nothing."
     )
     .expect("writing to String cannot fail");
+
     text
 }
 
@@ -1332,6 +1386,7 @@ pub(crate) fn pr_synthesis_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+
     write_pr_diff(&mut text, task);
     text.push_str("Proposed findings from earlier reviewers:\n\n");
     if findings.is_empty() {
@@ -1343,6 +1398,7 @@ pub(crate) fn pr_synthesis_prompt(
         }
         text.push('\n');
     }
+
     text.push_str(
         "Verify each proposed finding against the actual code and diff: drop false positives or \
          nitpicks, deduplicate overlaps, and keep only real, actionable issues. Write one verdict \
@@ -1352,6 +1408,7 @@ pub(crate) fn pr_synthesis_prompt(
          the engineer's judgment (or `None.` if every accepted finding is purely mechanical).\n\
          2. **Overall PR recommendation**: Approve / Request Changes / Comment.\n",
     );
+
     text
 }
 
@@ -1360,6 +1417,7 @@ fn write_task_header(text: &mut String, task: &TaskContext) {
         WorkKind::Issue => "GitHub Issue",
         WorkKind::PullRequest => "GitHub Pull Request",
     };
+
     // The title, labels and branches are whoever opened the item's: one line each.
     let one_line = review::one_line;
     writeln!(text, "{kind} #{}: {}", task.number, one_line(&task.title))
@@ -1367,14 +1425,17 @@ fn write_task_header(text: &mut String, task: &TaskContext) {
     if !task.url.is_empty() {
         writeln!(text, "URL: {}", one_line(&task.url)).expect("writing to String cannot fail");
     }
+
     if !task.labels.is_empty() {
         let labels: Vec<String> = task.labels.iter().map(|label| one_line(label)).collect();
         writeln!(text, "Labels: {}", labels.join(", ")).expect("writing to String cannot fail");
     }
+
     if let (Some(base), Some(head)) = (&task.base_branch, &task.head_branch) {
         writeln!(text, "Branches: {} -> {}", one_line(head), one_line(base))
             .expect("writing to String cannot fail");
     }
+
     if task.body.trim().is_empty() {
         text.push('\n');
     } else {
@@ -1386,6 +1447,7 @@ fn write_task_header(text: &mut String, task: &TaskContext) {
         writeln!(text, "\nDescription:\n{fence}\n{body}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
+
     // After the item's own text, and apart from it: what an agent made of that text is no
     // part of the task, and less to be trusted than it.
     if let Some(note) = &task.evaluation {
@@ -1402,9 +1464,11 @@ fn write_pr_diff(text: &mut String, task: &TaskContext) {
     let Some(diff) = task.diff.as_deref() else {
         return;
     };
+
     if diff.trim().is_empty() {
         return;
     }
+
     let slice = if diff.len() <= MAX_PROMPT_DIFF_BYTES {
         diff.trim_end()
     } else {
@@ -1422,6 +1486,7 @@ fn write_pr_diff(text: &mut String, task: &TaskContext) {
         )
         .expect("writing to String cannot fail");
     }
+
     writeln!(text, "\n{fence}\n").expect("writing to String cannot fail");
 }
 
@@ -1504,29 +1569,34 @@ pub(crate) fn decision_escalation(reply: &str) -> Option<Escalation> {
                 Ok(_) => last,
                 Err(why) => why,
             };
+
             return Some(Escalation::Unreadable(why));
         }
     };
     if !asks_decision(&raw) {
         return None;
     }
+
     let questions = decision_items(&raw.questions, &["question", "text"], &[]);
     let options = decision_items(
         &raw.options,
         &["option", "label", "title", "name", "text"],
         &["tradeoffs", "tradeoff", "description", "details"],
     );
+
     let reason = decision_text(&raw.reason).unwrap_or_default();
     if reason.is_empty() && questions.is_empty() && options.is_empty() {
         return Some(Escalation::Unreadable(
             "its needsDecision block gives no reason, question or option".to_owned(),
         ));
     }
+
     let reason = if reason.is_empty() {
         "The implementer stopped for your decision without saying why.".to_owned()
     } else {
         reason
     };
+
     Some(Escalation::Asked(DecisionRequest {
         reason,
         questions: questions.into_iter().map(|item| item.option).collect(),
@@ -1549,18 +1619,22 @@ fn asks_decision(raw: &RawDecisionRequest) -> bool {
 /// does not parse when it does not.
 fn decision_block(reply: &str) -> Option<std::result::Result<RawDecisionRequest, String>> {
     const FENCE: &str = "```json";
+
     let named = ["\"needsDecision\"", "\"needs_decision\""]
         .iter()
         .filter_map(|key| reply.rfind(key))
         .max()?;
     let fence = reply[..named].rfind(FENCE)?;
     let body = &reply[fence + FENCE.len()..];
+
     if reply[fence + FENCE.len()..named].contains("```") {
         return None;
     }
+
     let read = serde_json::Deserializer::from_str(body)
         .into_iter::<JsonObject<RawDecisionRequest>>()
         .next()?;
+
     Some(
         read.map(|JsonObject(raw)| raw)
             .map_err(|error| format!("its needsDecision block does not parse: {error}")),
@@ -1591,12 +1665,14 @@ fn decision_items(
                     tradeoffs: None,
                 });
             };
+
             let first = |keys: &[&'static str]| {
                 keys.iter().find_map(|&key| {
                     let text = fields.get(key).and_then(decision_text)?;
                     Some((key, text))
                 })
             };
+
             // The text values of the fields but those of `skip`, as `key: value`.
             let rest = |skip: &[&str]| {
                 let rest: Vec<String> = fields
@@ -1606,10 +1682,12 @@ fn decision_items(
                     .collect();
                 (!rest.is_empty()).then(|| rest.join("; "))
             };
+
             let named = first(names);
             let tradeoffs = first(notes)
                 .map(|(_, text)| text)
                 .or_else(|| named.as_ref().and_then(|(key, _)| rest(&[key])));
+
             let option = named.map(|(_, text)| text).or_else(|| rest(notes));
             match (option, tradeoffs) {
                 (Some(option), tradeoffs) => Some(DecisionOption { option, tradeoffs }),
@@ -1701,6 +1779,7 @@ pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, Strin
     if summary.is_empty() {
         return Err("plan JSON is missing a non-empty summary".to_owned());
     }
+
     let clean_list = |items: Vec<String>| -> Vec<String> {
         items
             .into_iter()
@@ -1708,6 +1787,7 @@ pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, Strin
             .filter(|s| !s.is_empty())
             .collect()
     };
+
     let steps = raw
         .steps
         .into_iter()
@@ -1716,13 +1796,16 @@ pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, Strin
             if change.is_empty() {
                 return None;
             }
+
             let path = step
                 .path
                 .map(|p| p.trim().to_owned())
                 .filter(|p| !p.is_empty());
+
             Some(PlanStep { path, change })
         })
         .collect();
+
     Ok(PlanDocument {
         summary,
         approach: raw.approach.trim().to_owned(),
@@ -1746,6 +1829,7 @@ pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResu
             "plan judge verdict {verdict:?} must be \"approve\" or \"revise\""
         ));
     }
+
     let proposals = raw
         .proposals
         .into_iter()
@@ -1756,16 +1840,19 @@ pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResu
             if title.is_empty() && detail.is_empty() {
                 return None;
             }
+
             let id = item
                 .id
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("P{}", idx + 1));
+
             let priority = item
                 .priority
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| matches!(s.as_str(), "must" | "should" | "optional"))
                 .unwrap_or_else(default_priority);
+
             Some(PlanProposal {
                 id,
                 title,
@@ -1774,6 +1861,7 @@ pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResu
             })
         })
         .collect();
+
     Ok(PlanJudgeResult {
         verdict,
         critique: raw.critique.trim().to_owned(),
@@ -1808,6 +1896,7 @@ fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
             seen.insert(proposal.id.clone());
         }
     }
+
     proposals
 }
 
@@ -1837,11 +1926,13 @@ pub(crate) fn parse_verdicts(reply: &str) -> std::collections::HashMap<String, V
         if digits == 0 {
             continue;
         }
+
         let (id, rest) = line.split_at(1 + digits);
         // The id ends there: `F12x` is no finding's.
         if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
             continue;
         }
+
         // The verdict follows the first colon outside optional parenthesized/bracketed location
         // metadata (e.g. `F5 (a.rs:3): rejected`), never a later prose colon.
         let verdict = first_top_level_colon(rest).and_then(|at| {
@@ -1854,6 +1945,7 @@ pub(crate) fn parse_verdicts(reply: &str) -> std::collections::HashMap<String, V
             } else {
                 return None;
             };
+
             Some(Verdict {
                 word,
                 text: text.to_owned(),
@@ -1866,6 +1958,7 @@ pub(crate) fn parse_verdicts(reply: &str) -> std::collections::HashMap<String, V
             verdicts.insert(format!("F{number}"), verdict);
         }
     }
+
     verdicts
 }
 
@@ -1883,6 +1976,7 @@ fn first_top_level_colon(rest: &str) -> Option<usize> {
             _ => {}
         }
     }
+
     None
 }
 

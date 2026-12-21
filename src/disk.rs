@@ -23,6 +23,7 @@ pub(crate) fn available(path: &Path) -> io::Result<u64> {
 
     let url = NSURL::from_file_path(path)
         .ok_or_else(|| io::Error::other(format!("{} cannot be made a file URL", path.display())))?;
+
     // The keys' values are their names (checked with Swift on macOS 27.2): reading the
     // framework's constants takes `unsafe`, which the crate denies outside `clone.rs`
     // and `dictation.rs`.
@@ -33,11 +34,13 @@ pub(crate) fn available(path: &Path) -> io::Result<u64> {
     let values = url
         .resourceValuesForKeys_error(&NSArray::from_retained_slice(&keys))
         .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?;
+
     let mut free = None;
     for key in &keys {
         let Some(value) = values.objectForKey(key) else {
             continue;
         };
+
         let number = value
             .downcast::<NSNumber>()
             .map_err(|_| io::Error::other(format!("{key} is not a number")))?;
@@ -46,6 +49,7 @@ pub(crate) fn available(path: &Path) -> io::Result<u64> {
         let bytes = u64::try_from(number.longLongValue()).unwrap_or(0);
         free = free.max(Some(bytes));
     }
+
     // No value is not the same as 0 bytes free: the volume cannot be measured.
     free.ok_or_else(|| {
         io::Error::other(format!(

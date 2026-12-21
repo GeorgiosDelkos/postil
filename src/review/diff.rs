@@ -48,6 +48,7 @@ pub(crate) fn unified(before: &str, after: &str) -> String {
         counted = hunk.start;
         write_hunk(&mut text, &ops[hunk], (old_before, new_before), &old, &new);
     }
+
     text
 }
 
@@ -64,9 +65,11 @@ fn ops(old: &[&str], new: &[&str]) -> Vec<Op> {
         &old[prefix..old.len() - suffix],
         &new[prefix..new.len() - suffix],
     );
+
     let mut ops = vec![Op::Keep; prefix];
     ops.extend(middle(old_mid, new_mid));
     ops.extend(std::iter::repeat_n(Op::Keep, suffix));
+
     ops
 }
 
@@ -78,8 +81,10 @@ fn middle(old: &[&str], new: &[&str]) -> Vec<Op> {
     if n == 0 || m == 0 || (n + 1).saturating_mul(m + 1) > MAX_CELLS {
         let mut ops = vec![Op::Remove; n];
         ops.extend(std::iter::repeat_n(Op::Add, m));
+
         return ops;
     }
+
     // `table[i * (m + 1) + j]`: the length of the longest common subsequence of `old[i..]`
     // and `new[j..]`.
     let width = m + 1;
@@ -93,6 +98,7 @@ fn middle(old: &[&str], new: &[&str]) -> Vec<Op> {
             };
         }
     }
+
     let mut ops = Vec::with_capacity(n + m);
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
@@ -108,8 +114,10 @@ fn middle(old: &[&str], new: &[&str]) -> Vec<Op> {
             j += 1;
         }
     }
+
     ops.extend(std::iter::repeat_n(Op::Remove, n - i));
     ops.extend(std::iter::repeat_n(Op::Add, m - j));
+
     ops
 }
 
@@ -121,6 +129,7 @@ fn hunks(ops: &[Op]) -> Vec<Range<usize>> {
         if *op == Op::Keep {
             continue;
         }
+
         let start = at.saturating_sub(CONTEXT);
         let end = (at + 1 + CONTEXT).min(ops.len());
         match hunks.last_mut() {
@@ -142,6 +151,7 @@ fn write_hunk(
 ) {
     let old_count = shown.iter().filter(|op| **op != Op::Add).count();
     let new_count = shown.iter().filter(|op| **op != Op::Remove).count();
+
     // As `diff -u` numbers an empty side: the line before it, 0 at the top.
     let first = |before: usize, count: usize| if count == 0 { before } else { before + 1 };
     writeln!(
@@ -151,6 +161,7 @@ fn write_hunk(
         first(new_before, new_count)
     )
     .expect("writing to a String cannot fail");
+
     let (mut i, mut j) = (old_before, new_before);
     for op in shown {
         let (mark, line) = match op {
@@ -205,6 +216,7 @@ mod tests {
         let mut far = lines.clone();
         far[1] = "two".to_owned();
         far[18] = "nineteen".to_owned();
+
         let diff = unified(&before, &(far.join("\n") + "\n"));
         assert_eq!(diff.matches("@@ -").count(), 2, "{diff}");
         assert!(
@@ -212,9 +224,11 @@ mod tests {
             "{diff}"
         );
         assert!(diff.contains("@@ -16,5 +16,5 @@\n"), "{diff}");
+
         let mut near = lines;
         near[1] = "two".to_owned();
         near[7] = "eight".to_owned();
+
         let diff = unified(&before, &(near.join("\n") + "\n"));
         assert_eq!(diff.matches("@@ -").count(), 1, "{diff}");
         assert!(diff.starts_with("@@ -1,11 +1,11 @@\n"), "{diff}");
@@ -250,6 +264,7 @@ mod tests {
             .map(|n| format!("a{n}\n"))
             .collect::<Vec<_>>()
             .concat();
+
         let after = (0..1_500)
             .map(|n| format!("b{n}\n"))
             .collect::<Vec<_>>()

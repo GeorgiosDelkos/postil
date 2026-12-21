@@ -145,6 +145,7 @@ fn peek_leading_version(bytes: &[u8]) -> Option<u32> {
     rest = trim_json_ws(rest).strip_prefix(b"\"version\"")?;
     rest = trim_json_ws(rest).strip_prefix(b":")?;
     rest = trim_json_ws(rest);
+
     let digit_end = rest
         .iter()
         .position(|b| !b.is_ascii_digit())
@@ -152,10 +153,12 @@ fn peek_leading_version(bytes: &[u8]) -> Option<u32> {
     if digit_end == 0 || (digit_end > 1 && rest[0] == b'0') {
         return None;
     }
+
     let after = trim_json_ws(&rest[digit_end..]);
     if !matches!(after.first(), Some(b',' | b'}')) {
         return None;
     }
+
     std::str::from_utf8(&rest[..digit_end]).ok()?.parse().ok()
 }
 
@@ -189,9 +192,11 @@ fn version_of(json: &[u8]) -> serde_json::Result<u32> {
 /// peeking the leading bytes first so common versioned files are checked in O(1) I/O.
 pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
     use std::io::Read as _;
+
     let Ok(mut handle) = File::open(file) else {
         return false;
     };
+
     let mut head = [0u8; 64];
     let mut n = 0;
     while n < head.len() {
@@ -202,14 +207,17 @@ pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
             Err(_) => return false,
         }
     }
+
     if let Some(stored) = peek_leading_version(&head[..n])
         && stored <= version
     {
         return false;
     }
+
     let Ok(bytes) = fs::read(file) else {
         return false;
     };
+
     version_of(&bytes).is_ok_and(|stored| stored > version)
 }
 
@@ -286,6 +294,7 @@ fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -
     if real == file {
         return written;
     }
+
     written.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", real.display())))
 }
 
@@ -304,13 +313,16 @@ fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<(
     } else {
         dir
     };
+
     let name = file
         .file_name()
         .ok_or_else(|| invalid("a file to write needs a name"))?;
+
     let dir_created = dir != Path::new(".") && !dir.exists();
     if dir_created {
         fs::create_dir_all(dir)?;
     }
+
     let permissions = match fs::metadata(file) {
         Ok(metadata) => Some(metadata.permissions()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -349,16 +361,19 @@ fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<(
         if let Some(permissions) = permissions {
             out.set_permissions(permissions)?;
         }
+
         out.write_all(bytes)?;
         if sync {
             out.sync_all()?;
         }
+
         fs::rename(&temporary, file)
     })();
     if written.is_err() {
         // Best effort: a leftover temporary file is ignored by every reader.
         drop(fs::remove_file(&temporary));
     }
+
     written?;
 
     if sync {
@@ -367,6 +382,7 @@ fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<(
             drop(File::open(parent).and_then(|parent| parent.sync_all()));
         }
     }
+
     Ok(())
 }
 
@@ -430,14 +446,17 @@ pub(crate) fn lock(path: &Path) -> std::result::Result<File, TryLockError> {
     {
         fs::create_dir_all(dir).map_err(TryLockError::Error)?;
     }
+
     let file = File::options()
         .create(true)
         .write(true)
         .truncate(false)
         .open(path)
         .map_err(TryLockError::Error)?;
+
     let deadline = Instant::now() + LOCK_WAIT;
     let mut delay = LOCK_RETRY_MIN;
+
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -482,12 +501,14 @@ pub(crate) fn move_to_trash(file: &Path) -> io::Result<PathBuf> {
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut moved))
         .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?;
+
     let path = moved.and_then(|moved| moved.path()).ok_or_else(|| {
         io::Error::other(format!(
             "{} went to the Trash, which named no place",
             file.display()
         ))
     })?;
+
     Ok(PathBuf::from(path.to_string()))
 }
 
@@ -546,6 +567,7 @@ mod tests {
         fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
         write_atomically(&kept, b"new").unwrap();
         assert_eq!(mode(&kept), 0o640);
+
         let private = dir.path().join("private.json");
         write_private_atomically(&private, b"secret").unwrap();
         assert_eq!(mode(&private), 0o600);
@@ -576,14 +598,17 @@ mod tests {
         if skip_as_root() {
             return;
         }
+
         let dir = TempDir::new("files-blocked-target");
         let target_dir = dir.path().join("dotfiles");
         fs::create_dir(&target_dir).unwrap();
+
         let link = dir.path().join("settings.json");
         std::os::unix::fs::symlink("dotfiles/settings.json", &link).unwrap();
         fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
         let error = write_atomically(&link, b"new").unwrap_err();
+
         fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
         let real = target_dir.join("settings.json");
@@ -616,6 +641,7 @@ mod tests {
     fn leftover_temporaries_with_this_pid_do_not_fail_the_write() {
         let dir = TempDir::new("files-leftover");
         let file = dir.path().join("settings.json");
+
         // Leftovers of a crashed process that had this pid, under the next names this process
         // would use. Tests run in parallel and also take numbers, so a stretch ahead is taken.
         let next = WRITES.load(Ordering::Relaxed);
@@ -644,6 +670,7 @@ mod tests {
         if let Some(contents) = contents {
             fs::write(&file, contents).unwrap();
         }
+
         load_versioned(&file, 2)
     }
 
@@ -693,6 +720,7 @@ mod tests {
             drop(fs::remove_file(unreadable_copy(&file)));
             fs::write(&file, contents).unwrap();
             assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+
             let copy = fs::read_to_string(unreadable_copy(&file)).ok();
             assert_eq!(copy.as_deref(), kept.then_some(contents), "{contents}");
         }
@@ -719,6 +747,7 @@ mod tests {
 
         // Older v1 file migrates into v2 without writing an `.unreadable` backup.
         fs::write(&file, r#"{"version": 1, "oldValue": 42}"#).unwrap();
+
         let migrated = load_versioned_migrating(&file, 2, |ver, raw| {
             if ver != 1 {
                 return None;
@@ -744,6 +773,7 @@ mod tests {
 
         // Newer v3 file is still refused as `Stored::Newer` and never passed to `migrate`.
         fs::write(&file, r#"{"version": 3, "value": 99}"#).unwrap();
+
         let newer = load_versioned_migrating::<Probe, _>(&file, 2, |_, _| {
             panic!("migrate must never run on newer versions");
         });

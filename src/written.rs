@@ -59,6 +59,7 @@ pub(crate) fn parse(reply: &str, mark: &str) -> Option<Written> {
             });
         }
     }
+
     None
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn parse(reply: &str, mark: &str) -> Option<Written> {
 /// does.
 fn written_at(rest: &str, close: &str) -> Option<(String, String, usize)> {
     const BODY_END: &str = "</body>";
+
     let after_title = rest.trim_start().strip_prefix("<title>")?;
     let (title, after) = after_title.split_once("</title>")?;
     let text = after.trim_start().strip_prefix("<body>")?;
@@ -85,15 +87,18 @@ fn written_at(rest: &str, close: &str) -> Option<(String, String, usize)> {
     if title.is_empty() || body.is_empty() {
         return None;
     }
+
     let mut cut: String = body.chars().take(BODY_MAX).collect();
     if cut.len() < body.len() {
         cut.push_str("\n\n_The text was longer than GitHub takes, and is cut here._");
     }
+
     let mut end = rest.len() - text.len() + body_len + BODY_END.len();
     let closed = rest[end..].trim_start();
     if closed.starts_with(close) {
         end = rest.len() - closed.len() + close.len();
     }
+
     Some((title, cut, end))
 }
 
@@ -117,11 +122,13 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
         assert!(written.body.starts_with("## What is wrong"), "{written:?}");
         assert!(written.body.contains("<title>The title</title>"));
         assert!(written.body.ends_with("- [ ] Escaped"), "{written:?}");
+
         // From the mark that opens it to the one that closes it, and no further.
         assert!(reply[..written.span.start].ends_with("`<title>`.\n\n"));
         assert!(reply[written.span.clone()].starts_with("<issue>\n<title>  Book"));
         assert!(reply[written.span.clone()].ends_with("Escaped\n</body>\n</issue>"));
         assert_eq!(&reply[written.span.end..], "\nThat is all.");
+
         // The marks of another kind are not these.
         assert_eq!(parse(reply, PULL_REQUEST), None);
     }
@@ -146,6 +153,7 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
             &reply[written.span],
             "<pull-request><title>T</title><body>B</body>"
         );
+
         // A closing mark only after other words is not its own.
         let late = "<pull-request><title>T</title><body>B</body> x </pull-request>";
         let written = parse(late, PULL_REQUEST).unwrap();
@@ -153,6 +161,7 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
             &late[written.span],
             "<pull-request><title>T</title><body>B</body>"
         );
+
         // Nor is the closing mark of another kind.
         let other = "<pull-request><title>T</title><body>B</body></issue>";
         assert!(!other[parse(other, PULL_REQUEST).unwrap().span].ends_with("</issue>"));
@@ -178,6 +187,7 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
             assert!(told.contains(&format!("`<{mark}>` on a line")), "{told}");
             assert!(told.contains(&format!("`</{mark}>` on a line")), "{told}");
             assert_eq!(parse(&told, mark), None);
+
             let after = format!("{told}\n<{mark}><title>Fee</title><body>Uncapped</body></{mark}>");
             assert_eq!(
                 title_and_body(&after, mark),
@@ -200,8 +210,10 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
             &body[body.len() - 80..]
         );
         assert!(body.chars().count() < 65_536);
+
         let short = "<issue><title>T</title><body>Whole</body></issue>";
         assert_eq!(title_and_body(short, ISSUE).unwrap().1, "Whole");
+
         // Exactly as long as GitHub takes is not cut.
         let whole = format!(
             "<issue><title>T</title><body>{}</body></issue>",

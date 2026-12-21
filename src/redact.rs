@@ -105,6 +105,7 @@ fn masked(text: &str, decode: bool) -> String {
             at += next.len_utf8();
         }
     }
+
     out
 }
 
@@ -114,21 +115,26 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
     if decode && let Some(found) = encoded(text, at) {
         return Some(found);
     }
+
     if let Some(end) = aws_secret(text, at) {
         return Some((end, MASK.to_owned()));
     }
+
     let rest = &text[at..];
     if rest.starts_with("://") {
         return userinfo(text, at + 3).map(|end| (end, format!("://{MASK}@")));
     }
+
     if rest.starts_with("-----BEGIN ") {
         return private_key(text, at);
     }
+
     let bytes = text.as_bytes();
     let starts_word = at == 0 || !word_byte(bytes[at - 1]);
     if !starts_word || (!word_byte(bytes[at]) && bytes[at] != b'-') {
         return None;
     }
+
     for (prefix, least) in PREFIXES {
         if let Some(after) = rest.strip_prefix(prefix) {
             let run = after
@@ -140,11 +146,13 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
             }
         }
     }
+
     if rest.starts_with("-p")
         && let Some(found) = mysql_password(text, at)
     {
         return Some(found);
     }
+
     let name_len = rest
         .bytes()
         .take(MAX_NAME + 1)
@@ -153,6 +161,7 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
     if name_len > MAX_NAME {
         return None;
     }
+
     let name = &rest[..name_len];
     let lower = name.to_ascii_lowercase();
     let after = at + name_len;
@@ -160,12 +169,15 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
         return masked_value(text, after, Blanks::Needed, false)
             .map(|(end, value)| (end, format!("{name}{value}")));
     }
+
     if lower == "-u" || lower == "--user" {
         return user_password(text, at, name_len);
     }
+
     if lower == "password" && matches!(bytes.get(after), Some(b' ' | b'\t')) {
         return netrc(text, at, after);
     }
+
     if let Some(flag) = lower.strip_prefix("--") {
         // `--password-stdin` and `--token-file path` take no secret.
         let names_a_place = [
@@ -176,6 +188,7 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
         if !secret_name(flag) || names_a_place {
             return None;
         }
+
         return match bytes.get(after) {
             Some(b'=') => masked_value(text, after + 1, Blanks::None, false)
                 .map(|(end, value)| (end, format!("{name}={value}"))),
@@ -183,13 +196,16 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
                 .map(|(end, value)| (end, format!("{name}{value}"))),
         };
     }
+
     if name.is_empty() || name.starts_with('-') {
         return None;
     }
+
     // A JSON key's closing quote may stand between the name and its `:`.
     let quote = usize::from(matches!(bytes.get(after), Some(b'"' | b'\'')));
     let separator = bytes.get(after + quote).copied();
     let value_at = after + quote + 1;
+
     match separator {
         Some(b':') if lower == "authorization" => authorization(text, value_at)
             .map(|(end, value)| (end, format!("{}{value}", &text[at..value_at]))),
@@ -215,10 +231,12 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
     if bytes.get(at + 2).is_none_or(u8::is_ascii_whitespace) {
         return None;
     }
+
     let mut from = at.saturating_sub(MYSQL_LOOKBACK);
     while !text.is_char_boundary(from) {
         from += 1;
     }
+
     let before = &text[from..at];
     let command = before
         .bytes()
@@ -227,6 +245,7 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
     if !command.contains("mysql") && !command.contains("mariadb") {
         return None;
     }
+
     let client = command.split_whitespace().any(|word| {
         let word = word.trim_start_matches(['\'', '"']);
         let name = word.rsplit('/').next().unwrap_or(word);
@@ -235,6 +254,7 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
     if !client {
         return None;
     }
+
     masked_value(text, at + 2, Blanks::None, false).map(|(end, value)| (end, format!("-p{value}")))
 }
 
@@ -252,17 +272,21 @@ fn aws_secret(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let left_joined = |byte: u8| base64_byte(byte) || byte == b'.';
     let right_joined = |byte: u8| base64_byte(byte) || matches!(byte, b'.' | b'=');
+
     if at > 0 && left_joined(bytes[at - 1]) {
         return None;
     }
+
     let end = at + AWS_SECRET_LEN;
     let run = bytes.get(at..end)?;
     let mixed = run.iter().any(u8::is_ascii_uppercase)
         && run.iter().any(u8::is_ascii_lowercase)
         && run.iter().any(u8::is_ascii_digit);
+
     let alphabet = run
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+
     (alphabet && mixed && !bytes.get(end).is_some_and(|byte| right_joined(*byte))).then_some(end)
 }
 
@@ -278,9 +302,11 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     {
         return Some((end, MASK.to_owned()));
     }
+
     if previous.is_some_and(|byte| !ends_value(byte)) {
         return None;
     }
+
     let len = text[at..]
         .bytes()
         .take_while(|byte| !ends_value(*byte))
@@ -289,15 +315,18 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     if len > MAX_DECODED || !has_escape(run) {
         return None;
     }
+
     let decoded = percent_decoded(run);
     let replaced = masked(&decoded, false);
     if replaced == decoded {
         return None;
     }
+
     let direct = masked(run, false);
     if direct != run {
         return Some((at + len, direct));
     }
+
     Some((at + len, replaced))
 }
 
@@ -313,6 +342,7 @@ fn base64_run(text: &str, at: usize) -> Option<usize> {
     if !(MIN_BASE64..=MAX_DECODED).contains(&len) {
         return None;
     }
+
     let padding = bytes[at + len..]
         .iter()
         .take(2)
@@ -325,8 +355,10 @@ fn base64_run(text: &str, at: usize) -> Option<usize> {
     {
         return None;
     }
+
     let decoded = base64_decoded(&bytes[at..at + len])?;
     let decoded = String::from_utf8(decoded).ok()?;
+
     (masked(&decoded, false) != decoded).then_some(end)
 }
 
@@ -338,6 +370,7 @@ fn base64_decoded(run: &[u8]) -> Option<Vec<u8>> {
     if (standard && url_safe) || run.len() % 4 == 1 {
         return None;
     }
+
     let value = |byte: u8| -> Option<u32> {
         Some(u32::from(match byte {
             b'A'..=b'Z' => byte - b'A',
@@ -348,16 +381,20 @@ fn base64_decoded(run: &[u8]) -> Option<Vec<u8>> {
             _ => return None,
         }))
     };
+
     let mut out = Vec::with_capacity(run.len() * 3 / 4);
     for chunk in run.chunks(4) {
         let mut bits = 0u32;
         for byte in chunk {
             bits = bits << 6 | value(*byte)?;
         }
+
         bits <<= 6 * (4 - chunk.len());
+
         let [_, first, second, third] = bits.to_be_bytes();
         out.extend_from_slice(&[first, second, third][..chunk.len() - 1]);
     }
+
     Some(out)
 }
 
@@ -387,6 +424,7 @@ fn percent_decoded(run: &str) -> String {
             at += 1;
         }
     }
+
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -407,6 +445,7 @@ fn secret_name(name: &str) -> bool {
 /// line, or to the end of `text` when it has none.
 fn private_key(text: &str, at: usize) -> Option<(usize, String)> {
     const CLOSE: &[u8] = b"PRIVATE KEY-----";
+
     // Its first line, of 80 bytes at most, so that many `-----BEGIN ` are read quickly.
     let window = &text.as_bytes()[at..text.len().min(at + 80)];
     let line = window.split(|byte| *byte == b'\n').next().unwrap_or(window);
@@ -416,6 +455,7 @@ fn private_key(text: &str, at: usize) -> Option<(usize, String)> {
     if text[body..].starts_with(MASK) {
         return None;
     }
+
     let end = match text[body..].find("-----END ") {
         Some(found) => {
             let footer = body + found + "-----END ".len();
@@ -425,6 +465,7 @@ fn private_key(text: &str, at: usize) -> Option<(usize, String)> {
         }
         None => text.len(),
     };
+
     Some((end, format!("{}{MASK}", &text[at..body])))
 }
 
@@ -446,6 +487,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
         }
         start += blanks;
     }
+
     let quote = matches!(bytes.get(start), Some(b'"' | b'\''));
     let value_at = start + usize::from(quote);
     let len = text[value_at..]
@@ -454,13 +496,16 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
         .count();
     let value = &text[value_at..value_at + len];
     let colon = value.find(':')?;
+
     // A user and group (`docker run -u 1000:1000`) is no password.
     let ids = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     if ids(&value[..colon]) && ids(&value[colon + 1..]) {
         return None;
     }
+
     let secret_at = value_at + colon + 1;
     let end = value_at + len;
+
     (end > secret_at).then(|| (end, format!("{}{MASK}", &text[at..secret_at])))
 }
 
@@ -472,11 +517,13 @@ fn netrc(text: &str, at: usize, after: usize) -> Option<(usize, String)> {
     while !text.is_char_boundary(from) {
         from += 1;
     }
+
     let before = &text[from..at];
     let line = before.rsplit('\n').next().unwrap_or(before);
     if !line.split_whitespace().any(|word| word == "login") {
         return None;
     }
+
     masked_value(text, after, Blanks::Needed, false)
         .map(|(end, value)| (end, format!("{}{value}", &text[at..after])))
 }
@@ -519,7 +566,9 @@ fn masked_value(
             return None;
         }
     }
+
     let blanks = &text[at..start];
+
     match bytes.get(start).copied()? {
         quote @ (b'"' | b'\'') => {
             let inner = text[start + 1..].find(char::from(quote))?;
@@ -549,6 +598,7 @@ fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
     while bytes.get(start).is_some_and(|byte| *byte == b' ') {
         start += 1;
     }
+
     let scheme = text[start..]
         .bytes()
         .take_while(u8::is_ascii_alphabetic)
@@ -559,6 +609,7 @@ fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
     {
         return Some((end, format!("{}{value}", &text[at..after_scheme])));
     }
+
     masked_value(text, start, Blanks::None, false)
         .map(|(end, value)| (end, format!("{}{value}", &text[at..start])))
 }
