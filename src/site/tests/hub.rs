@@ -1331,6 +1331,58 @@ fn a_launch_queued_while_paused_waits_through_a_turn_off() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 6);
 }
 
+/// Turning Autopilot off while a drain is working through queued plans stops before the next
+/// plan, leaving it queued on disk rather than launching it (#352).
+#[test]
+fn turning_autopilot_off_mid_drain_leaves_the_rest_queued() {
+    let repo_a = TempRepo::new("autopilot-off-drain-a");
+    repo_a.write("a.txt", "a\n");
+    let repo_b = TempRepo::new("autopilot-off-drain-b");
+    repo_b.write("b.txt", "b\n");
+    repo_b.commit();
+    let (site, _nudges) = run_site(&repo_a, "writes");
+    enable_autopilot(&site, &[]);
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["maxConcurrentPipelines"] = serde_json::json!(2);
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let path_a = repo_a.root.to_string_lossy().into_owned();
+    let path_b = repo_b.root.to_string_lossy().into_owned();
+    let issue_a = sample_auto_issue(&path_a, 11, "Fix the typo A");
+    let issue_b = sample_auto_issue(&path_b, 12, "Fix the typo B");
+    site.hub.seed_snapshot(&path_a, vec![issue_a.clone()]);
+    site.hub.seed_snapshot(&path_b, vec![issue_b.clone()]);
+
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-11", &issue_a)],
+        std::slice::from_ref(&issue_a),
+    );
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-12", &issue_b)],
+        std::slice::from_ref(&issue_b),
+    );
+    let queued = get_json(&site, AUTOPILOT);
+    assert_eq!(queued["pendingCount"], 2, "{queued}");
+
+    pause_autopilot(&site, false);
+    assert!(site.drain_pending_with_hook(|| turn_autopilot(&site, false)));
+
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(
+        launches_of(&site, 11) + launches_of(&site, 12),
+        1,
+        "only the first plan launched before Autopilot was turned off: {view}"
+    );
+    if launches_of(&site, 11) == 1 {
+        wait_until_completed(&site.runner_for_repo(&repo_a.root).unwrap(), 11);
+    } else {
+        wait_until_completed(&site.runner_for_repo(&repo_b.root).unwrap(), 12);
+    }
+}
+
 #[test]
 fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     let repo = TempRepo::new("autopilot-past-the-end");

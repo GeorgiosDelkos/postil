@@ -451,6 +451,15 @@ impl Site {
     }
 
     pub(super) fn drain_pending_autopilot(&self) -> bool {
+        self.drain_pending_each(|| {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_pending_with_hook(&self, mut after_each: impl FnMut()) -> bool {
+        self.drain_pending_each(&mut after_each)
+    }
+
+    fn drain_pending_each(&self, mut after_each: impl FnMut()) -> bool {
         if self.is_closing() {
             return false;
         }
@@ -491,9 +500,12 @@ impl Site {
         let mut room = self.launch_room(ap);
         let mut changed = false;
         for entry in pending {
-            // Closing or paused while this drain launched: what is left stays queued, on disk,
-            // so shutdown never silently drops queued Autopilot work.
-            if self.is_closing() || self.autopilot.is_paused() {
+            // Closing, turned off, or paused while this drain launched: what is left stays
+            // queued, on disk, so shutdown or turning Autopilot off never launches or drops
+            // queued Autopilot work (#352).
+            let settings = self.current_settings();
+            let ap = settings.autopilot();
+            if self.is_closing() || !ap.enabled || self.autopilot.is_paused() {
                 break;
             }
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
@@ -549,6 +561,7 @@ impl Site {
             // one launched, passed over or failed leaves the queue.
             changed |= self.try_launch_queued(&entry, &item, &settings, &mut room);
             self.autopilot.settle_pending(&entry);
+            after_each();
         }
         if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
