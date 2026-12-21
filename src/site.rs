@@ -656,10 +656,12 @@ impl Site {
                     self.plans
                         .retire_for_closed_issues(repo_path, &issues, still_open.as_ref());
             }
+
             if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
                 for pr_num in &prs {
                     runner.retire_for_closed_pr_or_issues(Some(*pr_num), &[]);
                 }
+
                 if !issues.is_empty() {
                     runner.retire_for_closed_pr_or_issues(None, &issues);
                 }
@@ -1846,6 +1848,7 @@ impl Site {
             if index > 0 {
                 out.push(b',');
             }
+
             let item = if started.elapsed() >= HIGHLIGHT_BATCH_BUDGET {
                 // Report null lines so the client does not cache uncolored fallback output.
                 br#"{"lines":null}"#.to_vec()
@@ -2477,6 +2480,7 @@ impl Site {
                     "expected ?text=<a query that is not blank>".to_owned(),
                 ));
             }
+
             self.repo()?;
 
             return Ok(to_json(&self.memory.recall_run(text)?));
@@ -3086,6 +3090,7 @@ impl Site {
                 scope.spawn(move || project.close());
             }
         });
+
         self.plans.clear_all_active_runs();
     }
 }

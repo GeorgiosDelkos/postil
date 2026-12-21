@@ -410,6 +410,7 @@ impl Site {
             if gives_up(since) {
                 continue;
             }
+
             let Some(item) = self.hub.find_item(&repo_path, WorkKind::Issue, number) else {
                 continue;
             };
