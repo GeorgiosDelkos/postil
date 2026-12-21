@@ -46,9 +46,23 @@ const MAX_NAME: usize = 64;
 /// The farthest back a `.netrc`'s `login` is looked for before its `password` ([`netrc`]).
 const NETRC_LOOKBACK: usize = 256;
 
+/// The farthest back a MySQL client's name is looked for before its `-p` ([`mysql_password`]).
+const MYSQL_LOOKBACK: usize = 256;
+
+/// The shortest run of base64 that is decoded to look for a secret in it ([`base64_run`]): the
+/// encoding of the shortest token [`PREFIXES`] counts (`ghp_` and 8 more, 12 bytes).
+const MIN_BASE64: usize = 16;
+
+/// The longest run of base64 or of a URL's escapes decoded ([`encoded`]): a longer one is left
+/// as it is, so that a command of megabytes is not decoded whole.
+const MAX_DECODED: usize = 64 * 1024;
+
+/// The length of an AWS secret access key, which names itself by no prefix ([`aws_secret`]).
+const AWS_SECRET_LEN: usize = 40;
+
 /// The words that make a flag (`--token`), a variable (`GITHUB_TOKEN=`), a header
 /// (`PRIVATE-TOKEN:`) or a JSON key (`"password":`) name a secret, lowercase.
-const SECRET_NAMES: [&str; 12] = [
+const SECRET_NAMES: [&str; 13] = [
     "token",
     "secret",
     "password",
@@ -61,19 +75,28 @@ const SECRET_NAMES: [&str; 12] = [
     "private_key",
     "private-key",
     "credential",
+    "mysql_pwd",
 ];
 
 /// `text`, a command, with what looks like a secret in it replaced by `***`: a token that
 /// names itself ([`PREFIXES`], its prefix kept), what follows `Bearer`, an `Authorization:`
 /// header's credentials (its scheme kept), the value of a flag, a variable, a header or a JSON
 /// key whose name says it is a secret ([`SECRET_NAMES`]: `--token x`, `--password=x`,
-/// `GITHUB_TOKEN=x`, `x-access-token:x`), and a URL's user information
-/// (`https://***@github.com`). The rest stays, so the command still says what ran.
+/// `GITHUB_TOKEN=x`, `x-access-token:x`), a MySQL client's `-px`, an AWS secret access key, a
+/// URL's user information (`https://***@github.com`), and any of these encoded in base64 or in
+/// a URL's escapes ([`encoded`]). The rest stays, so the command still says what ran.
 pub(crate) fn tokens(text: &str) -> String {
+    masked(text, true)
+}
+
+/// `text` with its secrets masked, as [`tokens`] says; those encoded only when `decode`, so
+/// that what is decoded is not decoded again, and a command is read in a time that grows with
+/// its length.
+fn masked(text: &str, decode: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
-        if let Some((end, replaced)) = secret_at(text, at) {
+        if let Some((end, replaced)) = secret_at(text, at, decode) {
             out.push_str(&replaced);
             at = end;
         } else {
@@ -86,8 +109,14 @@ pub(crate) fn tokens(text: &str) -> String {
 }
 
 /// The secret that starts at byte `at` of `text`: where it ends, and what replaces all of
-/// `text[at..end]`.
-fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
+/// `text[at..end]`. One encoded ([`encoded`]) only when `decode`.
+fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
+    if decode && let Some(found) = encoded(text, at) {
+        return Some(found);
+    }
+    if let Some(end) = aws_secret(text, at) {
+        return Some((end, MASK.to_owned()));
+    }
     let rest = &text[at..];
     if rest.starts_with("://") {
         return userinfo(text, at + 3).map(|end| (end, format!("://{MASK}@")));
@@ -110,6 +139,11 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
                 return Some((at + prefix.len() + run, format!("{prefix}{MASK}")));
             }
         }
+    }
+    if rest.starts_with("-p")
+        && let Some(found) = mysql_password(text, at)
+    {
+        return Some(found);
     }
     let name_len = rest
         .bytes()
@@ -170,6 +204,190 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
         }
         _ => None,
     }
+}
+
+/// The password a MySQL or MariaDB client takes joined to its `-p` (`mysql -uroot -phunter2`),
+/// at byte `at` of `text`: the `-p` kept, the rest masked. Only where the command's name, in
+/// the same part of the line, names such a client, as `-p` with a value joined to it is
+/// common elsewhere (`cargo test -ppostil`, `mkdir -pv`).
+fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
+    let bytes = text.as_bytes();
+    if bytes.get(at + 2).is_none_or(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let mut from = at.saturating_sub(MYSQL_LOOKBACK);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let before = &text[from..at];
+    let command = before
+        .bytes()
+        .rposition(|byte| b"\n;|&(`".contains(&byte))
+        .map_or(before, |separator| &before[separator + 1..]);
+    if !command.contains("mysql") && !command.contains("mariadb") {
+        return None;
+    }
+    let client = command.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(['\'', '"']);
+        let name = word.rsplit('/').next().unwrap_or(word);
+        name.starts_with("mysql") || name.starts_with("mariadb")
+    });
+    if !client {
+        return None;
+    }
+    masked_value(text, at + 2, Blanks::None, false).map(|(end, value)| (end, format!("-p{value}")))
+}
+
+/// Whether `byte` may be part of a run of base64, in either alphabet, its padding aside.
+fn base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_')
+}
+
+/// Where the AWS secret access key at byte `at` of `text` ends: a run of exactly
+/// [`AWS_SECRET_LEN`] letters, digits, `+` and `/` with a capital, a small letter and a
+/// digit in it, and nothing such, nor `-`, `_`, `.` or `=`, on either side. A commit's hash
+/// (no capital) is none, nor is a longer run; a path of that length with no dot or dash in it
+/// would be one.
+fn aws_secret(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let left_joined = |byte: u8| base64_byte(byte) || byte == b'.';
+    let right_joined = |byte: u8| base64_byte(byte) || matches!(byte, b'.' | b'=');
+    if at > 0 && left_joined(bytes[at - 1]) {
+        return None;
+    }
+    let end = at + AWS_SECRET_LEN;
+    let run = bytes.get(at..end)?;
+    let mixed = run.iter().any(u8::is_ascii_uppercase)
+        && run.iter().any(u8::is_ascii_lowercase)
+        && run.iter().any(u8::is_ascii_digit);
+    let alphabet = run
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+    (alphabet && mixed && !bytes.get(end).is_some_and(|byte| right_joined(*byte))).then_some(end)
+}
+
+/// A secret encoded at byte `at` of `text`, where a run starts: in base64 ([`base64_run`]),
+/// the whole run masked, or in a URL's escapes (`ghp%5Fabc`, `password%3Dx`), the run
+/// replaced by its decoded text with its secrets masked. Each run is decoded once, and up to
+/// [`MAX_DECODED`] bytes.
+fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
+    let bytes = text.as_bytes();
+    let previous = at.checked_sub(1).map(|before| bytes[before]);
+    if previous.is_none_or(|byte| !base64_byte(byte))
+        && let Some(end) = base64_run(text, at)
+    {
+        return Some((end, MASK.to_owned()));
+    }
+    if previous.is_some_and(|byte| !ends_value(byte)) {
+        return None;
+    }
+    let len = text[at..]
+        .bytes()
+        .take_while(|byte| !ends_value(*byte))
+        .count();
+    let run = &text[at..at + len];
+    if len > MAX_DECODED || !has_escape(run) {
+        return None;
+    }
+    let decoded = percent_decoded(run);
+    let replaced = masked(&decoded, false);
+    if replaced == decoded {
+        return None;
+    }
+    let direct = masked(run, false);
+    if direct != run {
+        return Some((at + len, direct));
+    }
+    Some((at + len, replaced))
+}
+
+/// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
+/// secret: at least [`MIN_BASE64`] characters of one alphabet, standard or URL-safe, whose
+/// decoded bytes are text in which [`masked`] finds a secret.
+fn base64_run(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes[at..]
+        .iter()
+        .take_while(|byte| base64_byte(**byte))
+        .count();
+    if !(MIN_BASE64..=MAX_DECODED).contains(&len) {
+        return None;
+    }
+    let padding = bytes[at + len..]
+        .iter()
+        .take(2)
+        .take_while(|byte| **byte == b'=')
+        .count();
+    let end = at + len + padding;
+    if bytes
+        .get(end)
+        .is_some_and(|byte| base64_byte(*byte) || *byte == b'=')
+    {
+        return None;
+    }
+    let decoded = base64_decoded(&bytes[at..at + len])?;
+    let decoded = String::from_utf8(decoded).ok()?;
+    (masked(&decoded, false) != decoded).then_some(end)
+}
+
+/// The bytes `run` encodes in base64, without its padding: in the standard alphabet or the
+/// URL-safe one, not both; `None` for a run that is neither.
+fn base64_decoded(run: &[u8]) -> Option<Vec<u8>> {
+    let standard = run.iter().any(|byte| matches!(byte, b'+' | b'/'));
+    let url_safe = run.iter().any(|byte| matches!(byte, b'-' | b'_'));
+    if (standard && url_safe) || run.len() % 4 == 1 {
+        return None;
+    }
+    let value = |byte: u8| -> Option<u32> {
+        Some(u32::from(match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        }))
+    };
+    let mut out = Vec::with_capacity(run.len() * 3 / 4);
+    for chunk in run.chunks(4) {
+        let mut bits = 0u32;
+        for byte in chunk {
+            bits = bits << 6 | value(*byte)?;
+        }
+        bits <<= 6 * (4 - chunk.len());
+        let [_, first, second, third] = bits.to_be_bytes();
+        out.extend_from_slice(&[first, second, third][..chunk.len() - 1]);
+    }
+    Some(out)
+}
+
+/// Whether `run` holds a URL's escape: `%` and two hexadecimal digits.
+fn has_escape(run: &str) -> bool {
+    run.as_bytes()
+        .windows(3)
+        .any(|part| part[0] == b'%' && part[1].is_ascii_hexdigit() && part[2].is_ascii_hexdigit())
+}
+
+/// `run` with its URL escapes decoded (`+` left as it is), bytes that are no UTF-8 replaced.
+fn percent_decoded(run: &str) -> String {
+    let bytes = run.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .filter(|digits| bytes[at] == b'%' && digits.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        if let Some(byte) = hex {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Whether `byte` is part of a word: a letter, a digit or `_`.
@@ -494,6 +712,64 @@ mod tests {
         }
     }
 
+    /// Secrets with no telling name or prefix of their own: a MySQL client's `-p`, a bare AWS
+    /// secret access key, and a secret encoded in base64 or in a URL's escapes.
+    #[test]
+    fn secrets_without_a_name_or_encoded_are_masked() {
+        for (command, kept) in [
+            (
+                "mysql -uroot -phunter2 -h db app < dump.sql",
+                "mysql -uroot -p*** -h db app < dump.sql",
+            ),
+            (
+                "/usr/local/bin/mysqldump -p'two words' app > a.sql",
+                "/usr/local/bin/mysqldump -p'***' app > a.sql",
+            ),
+            ("cd x && mariadb -pS3cret! app", "cd x && mariadb -p*** app"),
+            ("MYSQL_PWD=hunter2 mysql app", "MYSQL_PWD=*** mysql app"),
+            (
+                "aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "aws configure set aws_secret_access_key ***",
+            ),
+            (
+                "echo Z2hwX2FiY2RlZmdoaWprbG1ub3AwMTIz | base64 -d > t",
+                "echo *** | base64 -d > t",
+            ),
+            (
+                "curl -d 'data=eyJ0b2tlbiI6InMzY3IzdC12YWx1ZSJ9' https://x.dev",
+                "curl -d 'data=***' https://x.dev",
+            ),
+            (
+                "printf R0lUSFVCX1RPS0VOPWFiYzEyMwo= | base64 -D",
+                "printf *** | base64 -D",
+            ),
+            (
+                "curl 'https://x.dev/login?next=%2Fhome%3Fpassword%3Dhunter2'",
+                "curl 'https://x.dev/login?next=/home?password=***'",
+            ),
+            (
+                "curl https://x.dev/?t=ghp%5Fabcdefghij0123456789",
+                "curl https://x.dev/?t=ghp_***",
+            ),
+            (
+                "git clone https://me%40x.dev:pa%2455@example.com/r.git",
+                "git clone https://***@example.com/r.git",
+            ),
+            (
+                "curl 'https://x.dev/login?password=foo%20bar'",
+                "curl 'https://x.dev/login?password=***'",
+            ),
+            (
+                "curl 'https://x.dev/login?password=a%26b'",
+                "curl 'https://x.dev/login?password=***'",
+            ),
+            ("KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "KEY=***"),
+            ("bash -c 'mysql -phunter2 app'", "bash -c 'mysql -p*** app'"),
+        ] {
+            masks(command, kept);
+        }
+    }
+
     /// Commands with no secret, or with words that only look like one in part, are left as
     /// they are.
     #[test]
@@ -516,6 +792,12 @@ mod tests {
             "sort -u names.txt",
             "git add -u",
             "openssl genpkey -out key.pem && echo -----BEGIN CERTIFICATE-----",
+            "mkdir -pv a/b && cargo test -ppostil",
+            "mysql -p app",
+            "git checkout 0123456789abcdef0123456789abcdef01234567",
+            "echo anVzdCBzb21lIHBsYWluIHRleHQgaGVyZQ== | base64 -d",
+            "curl 'https://x.dev/search?q=a%20b%2Fc'",
+            "ls src/components/Button/index.test.tsx",
         ] {
             assert_eq!(tokens(command), command);
         }
@@ -530,6 +812,10 @@ mod tests {
             "--token ".repeat(50_000),
             "-----BEGIN ".repeat(50_000),
             "password ".repeat(50_000),
+            format!("mysql {}", "-pa ".repeat(50_000)),
+            "%41".repeat(200_000),
+            "QUFB".repeat(100_000),
+            "a/".repeat(200_000),
         ] {
             let started = std::time::Instant::now();
             let _ = tokens(&text);
