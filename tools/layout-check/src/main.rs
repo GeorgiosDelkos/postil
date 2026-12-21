@@ -2,7 +2,8 @@
 //! long function body, one of more than three statements, every return has a blank line above
 //! it. A return is an explicit `return` statement anywhere in the body, unless it is the first
 //! statement of its block, or the body's trailing expression. Comment lines directly above the
-//! return are skipped: the blank line goes above them.
+//! return, `//` or `/* */`, are skipped: the blank line goes above them. They are told from
+//! code by the lines the tokens cover, so a line of a string literal is never taken for one.
 //!
 //! Closures and `async` blocks with a block body count as functions of their own; a closure
 //! with an expression body is never long. A trailing `if`, `match`, loop, block or macro counts
@@ -12,11 +13,13 @@
 //!
 //! Usage: `layout-check [--summary] [--fix] PATH...`. Directories are walked for `*.rs`. The
 //! exit status is 1 when there are findings, a file does not parse or no Rust file is found.
-//! `--fix` inserts the missing blank lines, and nothing else.
+//! `--fix` inserts the missing blank lines, and nothing else, keeping each line's own ending;
+//! it exits 0 once it has fixed them all.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprAsync, ExprClosure, ImplItemFn, ItemFn, ReturnType, Stmt, TraitItemFn};
@@ -36,11 +39,59 @@ struct Finding {
     what: &'static str,
 }
 
-struct Checker<'a> {
-    lines: Vec<&'a str>,
+/// What a line holds, as far as the comments over a return and the blank line above them go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Blank,
+    Comment,
+    Code,
+}
+
+struct Checker {
+    /// One entry per line, the first line's at 0.
+    lines: Vec<Line>,
     findings: Vec<Finding>,
     /// One entry per enclosing function, closure or async block: whether its body is long.
     long: Vec<bool>,
+}
+
+/// Each line of `source`: code when a token covers it, a string literal's lines included, a
+/// comment when it holds only comments, or blank.
+fn line_kinds(source: &str) -> Result<Vec<Line>, proc_macro2::LexError> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut code = vec![false; lines.len() + 2];
+    mark_code(source.parse()?, &mut code);
+
+    let kinds = lines.iter().enumerate().map(|(i, text)| {
+        if code[i + 1] {
+            Line::Code
+        } else if text.trim().is_empty() {
+            Line::Blank
+        } else {
+            Line::Comment
+        }
+    });
+
+    Ok(kinds.collect())
+}
+
+/// Marks the 1-based lines `tokens` cover in `code`. A group marks only its delimiters' lines,
+/// not the comments between them.
+fn mark_code(tokens: TokenStream, code: &mut [bool]) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => {
+                mark_span(group.span_open(), code);
+                mark_span(group.span_close(), code);
+                mark_code(group.stream(), code);
+            }
+            other => mark_span(other.span(), code),
+        }
+    }
+}
+
+fn mark_span(span: Span, code: &mut [bool]) {
+    code[span.start().line..=span.end().line].fill(true);
 }
 
 /// The 1-based line a node starts on.
@@ -65,18 +116,16 @@ fn block_like(expr: &Expr) -> bool {
     )
 }
 
-impl Checker<'_> {
+impl Checker {
     /// The first line of the comments directly above `line`, or `line` itself, and whether the
     /// line above that is blank.
     fn above(&self, line: usize) -> (usize, bool) {
         let mut first = line;
         while first > 1 {
-            let text = self.lines[first - 2].trim();
-            if !text.starts_with("//") {
-                return (first, text.is_empty());
+            match self.lines[first - 2] {
+                Line::Comment => first -= 1,
+                kind => return (first, kind == Line::Blank),
             }
-
-            first -= 1;
         }
 
         (first, true)
@@ -118,7 +167,7 @@ fn returns(output: &ReturnType) -> bool {
     !matches!(output, ReturnType::Default)
 }
 
-impl<'ast> Visit<'ast> for Checker<'_> {
+impl<'ast> Visit<'ast> for Checker {
     fn visit_item_fn(&mut self, i: &'ast ItemFn) {
         let returns = returns(&i.sig.output);
         self.body(&i.block, Some(returns), |c| visit::visit_item_fn(c, i));
@@ -174,7 +223,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
 fn check(source: &str) -> syn::Result<Vec<Finding>> {
     let file = syn::parse_file(source)?;
     let mut checker = Checker {
-        lines: source.lines().collect(),
+        lines: line_kinds(source)?,
         findings: Vec::new(),
         long: Vec::new(),
     };
@@ -187,16 +236,16 @@ fn check(source: &str) -> syn::Result<Vec<Finding>> {
     Ok(findings)
 }
 
-/// `source` with a blank line inserted above each finding's `insert` line.
+/// `source` with a blank line inserted above each finding's `insert` line, ended as that line
+/// is: `\r\n` or `\n`. `findings` are in line order.
 fn fix(source: &str, findings: &[Finding]) -> String {
-    let mut lines: Vec<&str> = source.lines().collect();
-    for finding in findings.iter().rev() {
-        lines.insert(finding.insert - 1, "");
-    }
-
-    let mut text = lines.join("\n");
-    if source.ends_with('\n') {
-        text.push('\n');
+    let mut text = String::with_capacity(source.len() + 2 * findings.len());
+    let mut inserts = findings.iter().map(|f| f.insert).peekable();
+    for (i, line) in source.split_inclusive('\n').enumerate() {
+        if inserts.next_if_eq(&(i + 1)).is_some() {
+            text.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
+        }
+        text.push_str(line);
     }
 
     text
@@ -350,6 +399,55 @@ fn f() -> u8 {
         assert_eq!(findings[0].insert, 5);
         assert!(fix(source, &findings).contains("let c = 3;\n\n    // The sum.\n"));
         assert_eq!(check(&fix(source, &findings)).unwrap(), []);
+    }
+
+    #[test]
+    fn a_string_line_that_looks_like_a_comment_is_code() {
+        let source = "\
+fn f() -> &'static str {
+    let a = 1;
+    let b = a;
+    let s = r\"
+// not a comment\";
+    s
+}
+";
+        let findings = check(source).unwrap();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].insert, 6);
+        assert!(fix(source, &findings).contains("// not a comment\";\n\n    s\n"));
+    }
+
+    #[test]
+    fn a_block_comment_over_a_return_is_skipped() {
+        let blank = "\
+fn f() -> u8 {
+    let a = 1;
+    let b = 2;
+    let c = 3;
+
+    /* The sum,
+     * of all three. */
+    a + b + c
+}
+";
+        let dense = blank.replace("3;\n\n", "3;\n");
+        let findings = check(&dense).unwrap();
+
+        assert_eq!(lines(blank), [0; 0]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].insert, 5);
+        assert_eq!(fix(&dense, &findings), blank);
+    }
+
+    #[test]
+    fn a_fix_keeps_crlf_line_endings() {
+        let source = "fn f() -> u8 {\r\n    let a = 1;\r\n    let b = 2;\r\n    let c = 3;\r\n    \
+                      a + b + c\r\n}\r\n";
+        let fixed = fix(source, &check(source).unwrap());
+
+        assert_eq!(fixed, source.replace("3;\r\n", "3;\r\n\r\n"));
     }
 
     #[test]

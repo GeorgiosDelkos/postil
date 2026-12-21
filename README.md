@@ -378,7 +378,7 @@ Read it before a change of any size.
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |
 | `scripts/install.sh`   | Builds `Postil.app` and installs it in `/Applications`             |
 | `scripts/sign.sh`      | Signs `Postil.app` with a Developer ID, and notarizes it           |
-| `scripts/oxlint-layout.mjs` | The layout rule's blank line before a return, as an oxlint plugin |
+| `scripts/oxlint-layout.mjs` | The layout rule's blank line before a return, for oxlint      |
 | `tools/layout-check/`  | The same check for the Rust, a crate outside Postil's build        |
 
 ## License

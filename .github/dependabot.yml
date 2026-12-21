@@ -31,6 +31,22 @@ updates:
           - "minor"
         patterns:
           - "*"
+  # The layout checker CI builds (tools/layout-check), a workspace with a lockfile of its own,
+  # which deny.yml checks daily.
+  - package-ecosystem: cargo
+    directory: /tools/layout-check
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      layout-check-bump:
+        applies-to: version-updates
+        update-types:
+          - "patch"
+          - "minor"
+        patterns:
+          - "*"
   # Playwright for the page's end-to-end tests (tests/e2e/). Its version picks the WebKit build
   # the tests run in, so an update is a PR of its own that CI runs in the new WebKit.
   - package-ecosystem: npm

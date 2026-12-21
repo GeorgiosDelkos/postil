@@ -31,7 +31,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     name: fmt
-    # A hang ends here, not at GitHub's 6 h: it takes well under a minute.
+    # A hang ends here, not at GitHub's 6 h: it takes well under a minute with the layout
+    # checker's build cached, and a minute or two without it.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
