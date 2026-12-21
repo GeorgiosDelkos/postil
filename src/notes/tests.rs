@@ -10,9 +10,11 @@ fn a_note_in_a_pull_request_s_description_keeps_the_next_out_of_its_code() {
     let closed = "see\n```rust\nlet x;\n```\ndone";
     assert_eq!(closed_fences(closed), closed);
     assert_eq!(closed_fences("``inline`` only"), "``inline`` only");
+
     // Left open: closed with a fence as long, of the same kind.
     assert_eq!(closed_fences("```\nlet x;"), "```\nlet x;\n```");
     assert_eq!(closed_fences("~~~~\na\n~~~"), "~~~~\na\n~~~\n~~~~");
+
     // A fence of the other kind, or with words after it, does not close it.
     assert_eq!(closed_fences("```\n~~~\n``` no"), "```\n~~~\n``` no\n```");
 }
@@ -34,6 +36,7 @@ fn note_ids_read_only_n_and_a_positive_number() {
     ] {
         assert_eq!(parse(bad), None, "{bad}");
     }
+
     assert_eq!(serde_json::to_string(&NoteId(7)).unwrap(), "\"N7\"");
 }
 
@@ -48,6 +51,7 @@ fn debug_output_names_notes_but_never_shows_their_text() {
         target: lines(),
         body: "secret body".to_owned(),
     };
+
     let note = Note {
         id: NoteId(1),
         path: "src/a.rs".to_owned(),
@@ -66,6 +70,7 @@ fn debug_output_names_notes_but_never_shows_their_text() {
         next_id: 2,
         notes: vec![note],
     };
+
     let checked = CheckedNote {
         path: "src/a.rs".to_owned(),
         target: lines(),
@@ -83,7 +88,9 @@ fn debug_output_names_notes_but_never_shows_their_text() {
         assert!(debug.contains("src/a.rs"), "{debug}");
         assert!(!debug.contains("secret"), "{debug}");
     }
+
     assert!(format!("{review:?}").contains("NoteId(1)"));
+
     // The lines show, where the snippet is left out.
     for debug in [format!("{review:?}"), format!("{new:?}")] {
         assert!(debug.contains("Lines { lines: LineRange { start: 1, end: 1 }, .. }"));
@@ -134,11 +141,13 @@ fn a_prompt_quotes_a_note_only_on_a_whole_head_line_of_its_place() {
 
     let file = note("b.rs", Target::Path(PathKind::File));
     let folder = note("src", Target::Path(PathKind::Folder));
+
     assert!(quoted_in(&file, "x\n[N1] b.rs (file)\n"));
     assert!(!quoted_in(&file, "x\n[N1] b.rs (file) more\n"));
     assert!(!quoted_in(&file, "x\n[N1] b.rs/ (folder)\n"));
     assert!(quoted_in(&folder, "x\n[N1] src/ (folder)"));
     assert!(!quoted_in(&folder, "x\n[N1] src (file)"));
+
     // The second head is the note's, though the first is not.
     assert!(quoted_in(
         &file,
@@ -156,6 +165,7 @@ fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
         lines: LineRange { start: 2, end: 3 },
         snippet: "b\nc".to_owned(),
     };
+
     let note = |id, path: &str, target, state| Note {
         id: NoteId(id),
         path: path.to_owned(),
@@ -256,9 +266,11 @@ fn the_engineer_s_words_start_after_what_postil_adds_above_them() {
         let prompt = format!("Do these.\n\n[N1] a.rs:2\n{added}\nRename it.\nAll of it.");
         assert_eq!(words_in(&prompt, "N1"), Some("Rename it.\nAll of it."));
     }
+
     // Their own words may start as Postil's do.
     let own = "Do these.\n\n[N1] a.rs\n(This is odd.)\nRename it.";
     assert_eq!(words_in(own, "N1"), Some("(This is odd.)\nRename it."));
+
     let own = "Do these.\n\n[N1] a.rs\nIt is no longer in the repository.)\nSo?";
     assert_eq!(
         words_in(own, "N1"),

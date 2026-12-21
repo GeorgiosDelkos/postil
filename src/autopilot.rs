@@ -476,14 +476,17 @@ pub(crate) fn review_waits(
     if !settings.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest {
         return None;
     }
+
     if context.fix_coming {
         return Some(ReviewWaits::ForTheFix);
     }
+
     // A draft's checks may never run (a repository's CI often skips drafts), and its review is
     // to be read before it is marked ready, which starts them: it does not wait for them.
     if item.is_draft {
         return None;
     }
+
     let starting = context.settling || item.checks_state.as_deref() == Some("pending");
     let held_over = context
         .held_since
@@ -491,7 +494,9 @@ pub(crate) fn review_waits(
     if !starting || held_over {
         return None;
     }
+
     let ignored = ignored_label_match(item, &settings.ignore_labels);
+
     match evaluate_ci_failed(item, ignored, current_user) {
         RuleMatch::Launch(_) | RuleMatch::Defer { .. } => Some(ReviewWaits::ForItsChecks),
         RuleMatch::Skip { .. } => None,
@@ -767,10 +772,13 @@ impl AutopilotManager {
         for key in persisted.launched_keys {
             record_launched_key(&mut history, key);
         }
+
         for entry in persisted.launch_counts {
             record_launch_count(&mut history, entry.key, entry.count);
         }
+
         seed_dedup_from_entries(&mut history);
+
         Self {
             file,
             state_file,
@@ -798,7 +806,9 @@ impl AutopilotManager {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
         self.merge_state_file(&mut state);
+
         let key = LaunchedKey::of_item(item, rule);
+
         state.launched_keys.contains(&key)
             || state.entries.iter().any(|e| {
                 e.outcome == AutopilotOutcome::Launched
@@ -825,7 +835,9 @@ impl AutopilotManager {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
         self.merge_state_file(&mut state);
+
         let key = LaunchedKey::of_item(item, rule);
+
         state.launched_keys.iter().any(|launched| {
             launched.repo_path == key.repo_path
                 && launched.kind == key.kind
@@ -851,8 +863,10 @@ impl AutopilotManager {
             item.kind == WorkKind::Issue
                 || revision.rsplit_once(':').is_some_and(|(_, h)| h == head)
         };
+
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
+
         state
             .entries
             .iter()
@@ -867,6 +881,7 @@ impl AutopilotManager {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
         self.merge_state_file(&mut state);
+
         state
             .launched_keys
             .contains(&LaunchedKey::of_item(item, rule))
@@ -914,11 +929,13 @@ impl AutopilotManager {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
         self.merge_state_file(&mut state);
+
         let from_entries = state
             .entries
             .iter()
             .filter(|e| e.outcome == AutopilotOutcome::Launched && e.is_of(item, rule))
             .count();
+
         let count_key = CiFixCountKey {
             repo_path: item.repo_path.clone(),
             kind: item.kind,
@@ -926,6 +943,7 @@ impl AutopilotManager {
             rule,
         };
         let from_state = state.launch_counts.get(&count_key).copied().unwrap_or(0);
+
         from_entries.max(from_state)
     }
 
@@ -977,6 +995,7 @@ impl AutopilotManager {
         let launched = {
             let mut state = lock(&self.state);
             self.merge_file(&mut state);
+
             // A step's end is recorded once, whichever window or start tells it.
             let recorded = state.entries.iter().any(|entry| {
                 entry.pipeline_id.as_deref() == Some(pipeline_id)
@@ -986,6 +1005,7 @@ impl AutopilotManager {
             if recorded {
                 return false;
             }
+
             state
                 .entries
                 .iter()
@@ -1013,6 +1033,7 @@ impl AutopilotManager {
     /// Appends the entry `rec` makes about `item`, as [`Self::record`] says.
     fn append(&self, item: &Subject, rec: AutopilotRecord) -> bool {
         let now = now_secs();
+
         // The same deferral again records nothing (`repeats`).
         let newer_file = {
             let state = lock(&self.state);
@@ -1031,6 +1052,7 @@ impl AutopilotManager {
             let held = crate::files::lock(&file.with_extension("lock"));
             (file, held, load_history(file))
         });
+
         let mut state = lock(&self.state);
         // What another process (another window, told of the same change) wrote since is read
         // in first: the deferral it recorded may be this one.
@@ -1041,9 +1063,11 @@ impl AutopilotManager {
             }
             (file, held, newer)
         });
+
         if repeats(&state, item, &rec) {
             return false;
         }
+
         let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
         let entry = AutopilotEntry {
             // The process's id too: two processes write one file, each counting from 1.
@@ -1060,9 +1084,11 @@ impl AutopilotManager {
             detail: rec.detail,
             pipeline_id: rec.pipeline_id,
         };
+
         let was_launched = rec.outcome == AutopilotOutcome::Launched;
         if was_launched {
             record_launched_key(&mut state, LaunchedKey::of_entry(&entry));
+
             let count_key = CiFixCountKey {
                 repo_path: entry.repo_path.clone(),
                 kind: entry.kind,
@@ -1077,6 +1103,7 @@ impl AutopilotManager {
                 .saturating_add(1);
             record_launch_count(&mut state, count_key, next_count);
         }
+
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
         if state.newer_file {
@@ -1084,13 +1111,16 @@ impl AutopilotManager {
             if was_launched {
                 self.persist_state_file();
             }
+
             return true;
         }
+
         let Some((file, held, newer)) = disk else {
             drop(state);
             if was_launched {
                 self.persist_state_file();
             }
+
             return true;
         };
         if newer {
@@ -1099,8 +1129,10 @@ impl AutopilotManager {
             if was_launched {
                 self.persist_state_file();
             }
+
             return true;
         }
+
         // Without the file's lock another process may be writing it, and a write from here
         // could put back what it had before: the entry is kept here, and written with the
         // next one that gets the lock.
@@ -1109,23 +1141,28 @@ impl AutopilotManager {
             if was_launched {
                 self.persist_state_file();
             }
+
             return true;
         };
+
         let stored = HistoryFile {
             version: HISTORY_VERSION,
             entries: state.entries.clone(),
         };
         drop(state);
+
         // Stamped as read only when written: another's write over a save that failed is
         // still to be read in (`merge_file`). Under the file's lock, nothing else wrote it
         // since.
         if save_json_relaxed(file, &stored).is_ok() {
             lock(&self.state).seen = crate::repo::FileStamp::at(file);
         }
+
         drop(held);
         if was_launched {
             self.persist_state_file();
         }
+
         true
     }
 
@@ -1135,18 +1172,23 @@ impl AutopilotManager {
         let Some(file) = &self.file else {
             return;
         };
+
         if state.newer_file {
             return;
         }
+
         let stamp = crate::repo::FileStamp::at(file);
         if stamp.is_none() || stamp == state.seen {
             return;
         }
+
         let (on_disk, newer) = load_history(file);
         if newer {
             state.newer_file = true;
+
             return;
         }
+
         merge_entries(&mut state.entries, on_disk);
         seed_dedup_from_entries(state);
         state.seen = stamp;
@@ -1156,13 +1198,16 @@ impl AutopilotManager {
         let Some(file) = &self.state_file else {
             return;
         };
+
         if state.state_newer_file {
             return;
         }
+
         let stamp = crate::repo::FileStamp::at(file);
         if stamp.is_none() || stamp == state.state_seen {
             return;
         }
+
         let on_disk = match load_state(file) {
             Stored::Current(on_disk) => {
                 state.paused = on_disk.paused;
@@ -1170,6 +1215,7 @@ impl AutopilotManager {
             }
             Stored::Newer => {
                 state.state_newer_file = true;
+
                 return;
             }
             Stored::Nothing => AutopilotStateFile::default(),
@@ -1178,12 +1224,15 @@ impl AutopilotManager {
         for pending in on_disk.pending {
             merge_pending_entry(state, pending);
         }
+
         for key in on_disk.launched_keys {
             record_launched_key(state, key);
         }
+
         for entry in on_disk.launch_counts {
             record_launch_count(state, entry.key, entry.count);
         }
+
         state.state_seen = stamp;
     }
 
@@ -1197,12 +1246,15 @@ impl AutopilotManager {
         let Some(file) = &self.state_file else {
             return;
         };
+
         if lock(&self.state).state_newer_file {
             return;
         }
+
         let Ok(_held) = crate::files::lock(&file.with_extension("lock")) else {
             return;
         };
+
         let stored = load_state(file);
         let mut state = lock(&self.state);
         let on_disk = match stored {
@@ -1212,17 +1264,21 @@ impl AutopilotManager {
             }
             Stored::Newer => {
                 state.state_newer_file = true;
+
                 return;
             }
             Stored::Nothing => AutopilotStateFile::default(),
         };
+
         if let Some(paused) = paused {
             state.paused = paused;
         }
+
         merge_tombstones(&mut state, on_disk.removed_pending);
         for pending in on_disk.pending {
             merge_pending_entry(&mut state, pending);
         }
+
         // Drop tombstones superseded by a newer queued entry for the same key so stale
         // tombstones do not linger on disk after a re-enqueue.
         let HistoryState {
@@ -1239,13 +1295,17 @@ impl AutopilotManager {
                 removed_pending.remove(&key);
             }
         }
+
         for key in on_disk.launched_keys {
             record_launched_key(&mut state, key);
         }
+
         for entry in on_disk.launch_counts {
             record_launch_count(&mut state, entry.key, entry.count);
         }
+
         cap_tombstones(&mut state.removed_pending);
+
         let snapshot = AutopilotStateFile {
             version: STATE_VERSION,
             pending: state.pending.clone(),
@@ -1268,6 +1328,7 @@ impl AutopilotManager {
                 .collect(),
             paused: state.paused,
         };
+
         drop(state);
         if save_json_relaxed(file, &snapshot).is_ok() {
             let mut state = lock(&self.state);
@@ -1285,6 +1346,7 @@ impl AutopilotManager {
     pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) -> bool {
         let mut state = lock(&self.state);
         self.merge_state_file(&mut state);
+
         let key = CiFixCountKey {
             repo_path: item.repo_path.clone(),
             kind: item.kind,
@@ -1311,14 +1373,17 @@ impl AutopilotManager {
             };
             drop(state);
             self.persist_state_file();
+
             return false;
         }
+
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         if let Some(ref d) = dropped {
             state
                 .removed_pending
                 .insert(pending_key(d), d.queued_at.max(now_secs()));
         }
+
         let now = now_secs();
         let queued_at = now.max(prev_tombstone.saturating_add(1));
         state.pending.push(PendingAutopilot {
@@ -1329,6 +1394,7 @@ impl AutopilotManager {
         });
         drop(state);
         self.persist_state_file();
+
         // Recorded, so the history does not end on a deferral that will never launch.
         dropped.is_some_and(|dropped| {
             self.record(
@@ -1421,6 +1487,7 @@ impl AutopilotManager {
         {
             let mut state = lock(&self.state);
             self.merge_state_file(&mut state);
+
             let Some(at) = state
                 .pending
                 .iter()
@@ -1429,11 +1496,14 @@ impl AutopilotManager {
                 return false;
             };
             state.pending.remove(at);
+
             let removed = retried.queued_at.max(now_secs());
             let stamp = state.removed_pending.entry(key).or_insert(0);
             *stamp = (*stamp).max(removed);
         }
+
         self.persist_state_file();
+
         true
     }
 
@@ -1443,6 +1513,7 @@ impl AutopilotManager {
         let taken = {
             let mut state = lock(&self.state);
             self.merge_state_file(&mut state);
+
             let taken = std::mem::take(&mut state.pending);
             let now = now_secs();
             for p in &taken {
@@ -1450,6 +1521,7 @@ impl AutopilotManager {
                     .removed_pending
                     .insert(pending_key(p), p.queued_at.max(now));
             }
+
             taken
         };
         if !taken.is_empty() {
@@ -1464,6 +1536,7 @@ impl AutopilotManager {
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
         let mut state = lock(&self.state);
         self.merge_state_file(&mut state);
+
         let now = now_secs();
         let mut quota_holds: Vec<QuotaHold> = if enabled && !state.paused {
             state
@@ -1476,11 +1549,13 @@ impl AutopilotManager {
             Vec::new()
         };
         quota_holds.sort_by(|a, b| a.agent.cmp(&b.agent));
+
         let disk_hold = if enabled && !state.paused {
             said_disk_hold(&state.disk_holds, now)
         } else {
             None
         };
+
         AutopilotView {
             enabled,
             paused: state.paused,
@@ -1504,6 +1579,7 @@ impl AutopilotManager {
         for name in fine {
             changed |= state.quota_holds.remove(*name).is_some();
         }
+
         for hold in holds {
             let said = state.quota_holds.get(&hold.agent).is_some_and(|was| {
                 now.saturating_sub(was.seen_at) <= QUOTA_HOLD_SAYS_SECS
@@ -1520,6 +1596,7 @@ impl AutopilotManager {
                 },
             );
         }
+
         changed
     }
 
@@ -1530,6 +1607,7 @@ impl AutopilotManager {
         let now = now_secs();
         let mut state = lock(&self.state);
         let before = said_disk_hold(&state.disk_holds, now);
+
         match hold {
             Some(hold) => {
                 state.disk_holds.insert(
@@ -1544,7 +1622,9 @@ impl AutopilotManager {
                 state.disk_holds.remove(repo);
             }
         }
+
         let after = said_disk_hold(&state.disk_holds, now);
+
         before.map(|hold| hold.detail) != after.map(|hold| hold.detail)
     }
 
@@ -1584,6 +1664,7 @@ impl AutopilotManager {
             Some(GhUserCache::Unavailable(at)) if at.elapsed() < GH_USER_RETRY => return None,
             Some(GhUserCache::Found(..) | GhUserCache::Unavailable(_)) | None => {}
         }
+
         let search_path = agents.wait();
         let login = agents::find_program("gh", &search_path)
             .and_then(|gh| github::current_user(&gh, repo_dir, &search_path, host));
@@ -1592,6 +1673,7 @@ impl AutopilotManager {
             None => GhUserCache::Unavailable(std::time::Instant::now()),
         };
         lock(&self.state).gh_users.insert(host.to_owned(), cache);
+
         login
     }
 }
@@ -1628,6 +1710,7 @@ pub(crate) fn evaluate_event(
                     detail: format!("Suppressed by label `{label}`"),
                 });
             }
+
             if item.is_fork {
                 return Some(RuleMatch::Skip {
                     rule: AutopilotRule::ReviewPr,
@@ -1638,6 +1721,7 @@ pub(crate) fn evaluate_event(
                     ),
                 });
             }
+
             let lane = match item.recommended_lane {
                 Lane::Easy => Lane::Easy,
                 Lane::Middle | Lane::Hard | Lane::Custom => Lane::Middle,
@@ -1689,6 +1773,7 @@ fn evaluate_ci_failed(
             detail: format!("Suppressed by label `{label}`"),
         };
     }
+
     if item.is_fork {
         return RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
@@ -1699,6 +1784,7 @@ fn evaluate_ci_failed(
             ),
         };
     }
+
     if let Some(label) = hub::decision_label_match(&item.labels) {
         return RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
@@ -1709,6 +1795,7 @@ fn evaluate_ci_failed(
             ),
         };
     }
+
     if is_conflicting_pr(item) {
         return RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
@@ -1716,6 +1803,7 @@ fn evaluate_ci_failed(
             detail: format!("PR #{} has merge conflicts — resolve manually", item.number),
         };
     }
+
     let plan = AutopilotPlan {
         rule: AutopilotRule::FixFailingCi,
         lane: Lane::Middle,
@@ -1723,6 +1811,7 @@ fn evaluate_ci_failed(
         human_gate: false,
         reason: format!("CI failed on your PR #{}", item.number),
     };
+
     match authorship(item, current_user) {
         Authorship::Mine => RuleMatch::Launch(plan),
         Authorship::Theirs => {
@@ -1776,6 +1865,7 @@ fn evaluate_issue_event(
     if item.is_blocked() {
         return blocked_skip(item, settings);
     }
+
     // Check decision labels on any issue carrying the auto-implement label *before* requiring
     // `Lane::Easy`, since triage downgrades decision-labeled issues out of `Easy`: recording
     // `SkippedNeedsDecision` makes the skip visible in the audit trail.
@@ -1805,6 +1895,7 @@ fn evaluate_issue_event(
                 human_gate: false,
                 reason: format!("Easy issue #{} carries `{target_label}`", item.number),
             };
+
             return Some(match authorship(item, current_user) {
                 Authorship::Mine => RuleMatch::Launch(plan),
                 Authorship::Theirs => {
@@ -1839,6 +1930,7 @@ fn evaluate_issue_event(
                 detail: format!("Suppressed by label `{label}`"),
             });
         }
+
         return Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::PlanIssue,
             lane: Lane::Hard,
@@ -1929,9 +2021,11 @@ pub(crate) fn fetch_ci_failure_excerpt_sync(
     if let Some(kept) = cached_ci_failure_excerpt(hub, item) {
         return Some(kept);
     }
+
     let target = CiTarget::of(item)?;
     let search_path = agents.wait();
     let gh = agents::find_program("gh", &search_path)?;
+
     target.fetch_and_cache(&gh, &search_path, hub)
 }
 
@@ -2041,20 +2135,24 @@ impl CiTarget {
             "{}\0{}\0{}\0{}",
             self.repo_path, self.number, self.head_oid, self.run_id
         );
+
         let (fetching, done) = &*CI_FETCHES;
         {
             let mut under_way = lock(fetching);
             if under_way.contains(&key) {
                 #[cfg(test)]
                 CI_FETCH_WAITERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
                 let (under_way, _) = done
                     .wait_timeout_while(under_way, CI_FETCH_PATIENCE, |under_way| {
                         under_way.contains(&key)
                     })
                     .unwrap_or_else(PoisonError::into_inner);
+
                 #[cfg(test)]
                 CI_FETCH_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 drop(under_way);
+
                 return hub
                     .find_item(&self.repo_path, WorkKind::PullRequest, self.number)
                     .filter(|item| item.head_oid.as_deref() == Some(self.head_oid.as_str()))
@@ -2062,6 +2160,7 @@ impl CiTarget {
             }
             under_way.insert(key.clone());
         }
+
         let _fetched = Fetched(key);
         let raw = github::run_failed_log(gh, Path::new(&self.repo_path), search_path, &self.run_id)
             .ok()?;
@@ -2069,12 +2168,14 @@ impl CiTarget {
         if excerpt.is_empty() {
             return None;
         }
+
         hub.set_ci_failure_excerpt(
             &self.repo_path,
             self.number,
             &self.head_oid,
             excerpt.clone(),
         );
+
         Some(excerpt)
     }
 }
@@ -2086,9 +2187,11 @@ fn compact_ci_excerpt(raw: &str) -> String {
     if joined.len() <= MAX_CI_EXCERPT_BYTES {
         return joined;
     }
+
     // The mark that says the start was cut counts toward the limit too.
     let mark = "…\n";
     let start = joined.ceil_char_boundary(joined.len() - (MAX_CI_EXCERPT_BYTES - mark.len()));
+
     format!("{mark}{}", &joined[start..])
 }
 
@@ -2175,6 +2278,7 @@ fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(St
     if level == NotificationLevel::Off || events.is_empty() {
         return None;
     }
+
     let matching: Vec<&HubEvent> = events
         .iter()
         .filter(|ev| !ev.read)
@@ -2191,6 +2295,7 @@ fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(St
         format!("Postil · {} updates", matching.len())
     };
     let body = format!("{} (#{} {})", first.summary, first.number, first.title);
+
     Some((title, body))
 }
 
@@ -2231,6 +2336,7 @@ fn send_native_notification(_title: &str, _body: &str) {}
 fn merge_entries(entries: &mut Vec<AutopilotEntry>, on_disk: Vec<AutopilotEntry>) {
     let ours: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
     entries.extend(on_disk.into_iter().filter(|e| !ours.contains(&e.id)));
+
     // Newest first; stable, so one second's entries keep their order.
     entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     cap_history(entries);
@@ -2245,6 +2351,7 @@ fn cap_history(entries: &mut Vec<AutopilotEntry>) {
     if excess == 0 {
         return;
     }
+
     let mut kept = vec![true; entries.len()];
     for (index, entry) in entries.iter().enumerate().rev() {
         if excess == 0 {
@@ -2255,8 +2362,10 @@ fn cap_history(entries: &mut Vec<AutopilotEntry>) {
             excess -= 1;
         }
     }
+
     let mut kept = kept.into_iter();
     entries.retain(|_| kept.next().unwrap_or(true));
+
     // Launches only, past the cap: the oldest go.
     entries.truncate(MAX_HISTORY_ENTRIES);
 }
@@ -2295,6 +2404,7 @@ fn load_state(file: &Path) -> Stored<AutopilotStateFile> {
         let drop_count = stored.pending.len() - MAX_PENDING_ENTRIES;
         stored.pending.drain(..drop_count);
     }
+
     loaded
 }
 
@@ -2345,6 +2455,7 @@ fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
     {
         return;
     }
+
     if let Some(existing) = state
         .pending
         .iter_mut()
@@ -2353,8 +2464,10 @@ fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
         if incoming.queued_at > existing.queued_at {
             *existing = incoming;
         }
+
         return;
     }
+
     if state.pending.len() < MAX_PENDING_ENTRIES {
         state.pending.push(incoming);
     }
@@ -2409,6 +2522,7 @@ fn seed_dedup_from_entries(state: &mut HistoryState) {
     for key in launched {
         record_launched_key(state, key);
     }
+
     for (key, count) in entry_counts {
         record_launch_count(state, key, count);
     }
