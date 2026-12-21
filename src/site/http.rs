@@ -318,6 +318,7 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
             if path == "/" {
                 builder = builder.header(CONTENT_SECURITY_POLICY, PAGE_CSP);
             }
+
             builder
                 .body(content)
                 .expect("a status code and static headers always make a valid response")
@@ -335,6 +336,7 @@ fn dev_ui_asset(path: &str) -> Option<Vec<u8>> {
     if rel.contains("..") {
         return None;
     }
+
     std::fs::read(std::path::Path::new(&dir).join(rel)).ok()
 }
 
@@ -429,6 +431,7 @@ pub(super) fn query_value(query: &str, key: &str) -> Option<String> {
             decoded.push(byte);
         }
     }
+
     String::from_utf8(decoded).ok()
 }
 

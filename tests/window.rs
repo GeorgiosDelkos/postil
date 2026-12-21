@@ -24,6 +24,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("postil-window-{name}-{}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).unwrap();
+
     dir
 }
 
@@ -48,6 +49,7 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
         assert!(status.success(), "git {args:?}");
     };
     git(&["init", "--quiet"]);
+
     let lines = (1..=400).fold(String::new(), |mut text, n| {
         text.push_str(&format!("fn f{n}() {{}}\n"));
         text
@@ -67,6 +69,7 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+
     // Both streams are read as the app runs: one that filled its pipe would block the app on
     // its next write, and the bench would never finish.
     let read = |pipe: Option<Box<dyn Read + Send>>| {
@@ -90,6 +93,7 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
+
     // A bench that never finishes (a window that never paints, as one that opens hidden
     // behind others may) fails the test rather than hanging the suite.
     let deadline = Instant::now() + LIMIT;
@@ -103,8 +107,10 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
                 stderr.join().unwrap()
             );
         }
+
         std::thread::sleep(Duration::from_millis(100));
     }
+
     let status = child.wait().unwrap();
     let stdout = stdout.join().unwrap();
     let stderr = stderr.join().unwrap();
