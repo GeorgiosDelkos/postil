@@ -9,9 +9,10 @@
 # and any other code is a broken hook. So every path ends in 0 or 2: a missing tool or a
 # directory that cannot be entered lets Claude stop, with a note, instead of failing the hook.
 #
-# Claude is sent back at most three times in a row. The count is kept per session, outside the
-# working tree, and starts again at the next stop that no Stop hook caused: Claude Code sets
-# `stop_hook_active` while Claude is continuing because of one.
+# The result is kept per state of the code (HEAD, the changes to it, and the new files), outside
+# the working tree: a state that passed is not checked again, so a turn that changed nothing
+# stops at once, and a state that fails sends Claude back at most three times in all, so a
+# failure Claude cannot fix (npx with no network) does not cost three tries on every turn.
 set -uo pipefail
 
 max_blocks=3
@@ -27,8 +28,6 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
-session_id=$(jq -r '.session_id // "unknown"' <<<"$input" 2>/dev/null | tr -cd 'A-Za-z0-9_-')
-stop_hook_active=$(jq -r '.stop_hook_active // false' <<<"$input" 2>/dev/null)
 cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 
 # The repository Claude worked in: the session's directory, which may be a worktree, else the
@@ -77,28 +76,49 @@ for tool in cargo node npx; do
 done
 
 state="${TMPDIR:-/tmp}/postil-stop-hook"
-counter="$state/${session_id:-unknown}"
 if ! mkdir -p "$state"; then
   note "cannot write $state, so the checks were not run"
   exit 0
 fi
+# A day's records are plenty: a state older than that is not coming back.
+find "$state" -type f -mtime +1 -exec rm -f {} + 2>/dev/null
 
-if [ "$stop_hook_active" != "true" ]; then
-  rm -f "$counter"
+# The state of the code: HEAD, the changes to its tracked files, and the new files with their
+# contents, each in the watched paths.
+untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}")
+key=$(
+  {
+    git rev-parse HEAD
+    git diff --binary HEAD -- "${paths[@]}"
+    if [ -n "$untracked" ]; then
+      printf '%s\n' "$untracked"
+      git hash-object --stdin-paths <<<"$untracked"
+    fi
+  } 2>/dev/null | git hash-object --stdin
+)
+if [ -z "$key" ]; then
+  key=unknown
 fi
+passed="$state/$key.passed"
+counter="$state/$key.blocks"
+log="$state/$key.log"
+
+if [ -e "$passed" ]; then
+  exit 0
+fi
+
 blocks=$(cat "$counter" 2>/dev/null || echo 0)
 case "$blocks" in
   '' | *[!0-9]*) blocks=0 ;;
 esac
-
 if [ "$blocks" -ge "$max_blocks" ]; then
-  note "scripts/check.sh fast still fails after $max_blocks tries; stopping anyway"
+  note "scripts/check.sh fast failed $max_blocks times on this state of the code; not again"
   exit 0
 fi
 
-log="$state/${session_id:-unknown}.log"
 if CARGO_TERM_COLOR=never scripts/check.sh fast >"$log" 2>&1; then
   rm -f "$counter" "$log"
+  touch "$passed"
   exit 0
 fi
 

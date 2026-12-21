@@ -21,7 +21,7 @@ The blank lines between logical blocks stay a matter of review.
 
 - **Always open pull requests as drafts (`gh pr create --draft`).**
   GitHub Actions CI (`.github/workflows/check.yml`, `test.yml`, `deny.yml`, `mutants.yml`) intentionally skips draft PRs (`!github.event.pull_request.draft`) so we do not spend CI minutes on unreviewed code.
-  GitHub counts a skipped check as passed, so `check.yml` and `test.yml` each end in a cheap `required` job that posts a commit status, `ci-passed/check` or `ci-passed/test`: `success` only when every job before it succeeded, `failure` otherwise. The ruleset requires those statuses, and one never posted blocks the merge, so a PR whose jobs were all skipped cannot merge. The job skips drafts like the others, so a draft shows no failing check. On a PR from a fork the workflow's token cannot post a status, so the job skips it and the owner merges past the rule.
+  GitHub counts a skipped check as passed, so `check.yml` and `test.yml` each end in a gate job, shown on GitHub as `gate / check` and `gate / test`, that posts a commit status, `ci-passed/check` or `ci-passed/test`: `success` only when every job before it succeeded, `failure` otherwise. The ruleset requires those statuses, posted by the GitHub Actions app, not the gate jobs' own checks, and one never posted blocks the merge, so a PR whose jobs were all skipped cannot merge. The job skips drafts like the others, so a draft shows no failing check. On a PR from a fork the workflow's token cannot post a status, so the job skips it and the owner merges past the rule.
 - **Complete adversarial PR & code review while the PR is still a draft.**
   1. Push the feature branch and open the PR with `--draft`.
   2. Perform an independent adversarial PR/code review and fix all valid findings locally.
@@ -36,11 +36,12 @@ works on it:
 
 - **A Stop hook runs `scripts/check.sh fast` before Claude ends a turn that changed code.** A
   failure sends Claude back to fix it, with the output, so a broken format or lint is caught
-  while the change is fresh rather than in CI. It sends Claude back at most three times in a
-  row, so a check Claude cannot fix does not hold the session forever. It looks at the working
-  tree and at the branch's commits since it left main, since agents here commit, and often
-  push, before they stop. `fast` runs every part even after one fails, so one try shows every
-  failure.
+  while the change is fresh rather than in CI. It sends Claude back at most three times for one
+  state of the code, and does not check a state that passed again, so a failure Claude cannot
+  fix does not hold every turn, and a turn that changed nothing stops at once. It looks at the
+  working tree and at the branch's commits since it left main, since agents here commit, and
+  often push, before they stop. `fast` runs every part even after one fails, so one try shows
+  every failure.
 - **Deny rules block the commands that cannot be taken back**: `git clean`, `git checkout --`,
   `git restore`, dropping or clearing a stash, `git reset --hard`, force pushes and
   `git branch -D`. What they discard, uncommitted work or pushed commits, may have no other

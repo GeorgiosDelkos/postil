@@ -38,7 +38,7 @@ run() {
 every() {
   local name out failed=()
 
-  out=$(mktemp)
+  out=$(mktemp "${TMPDIR:-/tmp}/check.XXXXXX")
   for name in "$@"; do
     if "$self" "$name" >"$out" 2>&1; then
       printf '==> %s: ok\n' "$name" >&2
