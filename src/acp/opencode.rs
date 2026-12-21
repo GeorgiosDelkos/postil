@@ -816,8 +816,8 @@ fn in_repository(path: &Path, top: &Path) -> bool {
 /// repository, or the managed one allows a gated tool or cannot be read (module docs).
 ///
 /// Every agent gets this environment, as a custom agent's command may start OpenCode by
-/// another name; only one started as `opencode` (`opencode`) is refused, the others get
-/// [`fail_closed`]'s content instead.
+/// another name; only one Postil takes for OpenCode (`opencode`, [`launches_opencode`]) is
+/// refused, the others get [`fail_closed`]'s content instead.
 pub(super) fn asking_env(
     sources: &Sources,
     opencode: bool,
@@ -838,6 +838,23 @@ pub(super) fn asking_env(
         env.push(("OPENCODE_PERMISSION", asking_permission_env(theirs)));
     }
     Ok(env)
+}
+
+/// Whether the command `program` `args` may start OpenCode, which is then refused where the
+/// repository's configuration or plugins would run unseen ([`asking_env`]): the program, the
+/// file `found` it was found as once its links are followed, or any of its arguments names
+/// OpenCode in any case. `OpenCode acp` starts the same binary as `opencode acp` on a file
+/// system that ignores case (macOS's), a link of another name (`oc`) to OpenCode's binary or
+/// its package's (`~/.opencode/bin/opencode`, `…/node_modules/opencode-ai/bin/opencode`)
+/// starts it too, and `npx opencode-ai acp`, `bunx opencode-ai@latest acp` or
+/// `pnpm dlx opencode-ai acp` start it from its package (issue #372). It fails closed: a
+/// command that only mentions OpenCode (a folder named so) is taken for it too, which refuses
+/// it only in a repository OpenCode would be refused in. No other agent's program or package
+/// names OpenCode.
+pub(super) fn launches_opencode(program: &str, found: &Path, args: &[&str]) -> bool {
+    let names = |word: &str| word.to_lowercase().contains("opencode");
+    let linked = || fs::canonicalize(found).is_ok_and(|real| names(&real.to_string_lossy()));
+    names(program) || args.iter().any(|arg| names(arg)) || linked()
 }
 
 /// `Err` when `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR` names a path in the repository,

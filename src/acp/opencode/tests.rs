@@ -996,3 +996,80 @@ Md.
         r#"{"permission":{"read":"ask","external_directory":"ask"},"tools":{},"prompt":"Md."}"#
     );
 }
+
+/// OpenCode is known under any name that starts it (issue #372): its program in any case, as
+/// macOS's file system ignores case, and its package run by `npx`, `bunx` or `pnpm dlx`; the
+/// other agents' commands are not taken for it.
+#[test]
+fn opencode_is_known_under_any_name_that_starts_it() {
+    let words = |command: &'static str| {
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap();
+        (program, words.collect::<Vec<_>>())
+    };
+    for command in [
+        "opencode acp",
+        "OpenCode acp",
+        "OPENCODE acp",
+        "/opt/homebrew/bin/OpenCode acp",
+        "npx opencode-ai acp",
+        "npx -y opencode-ai@latest acp",
+        "npx --package=opencode-ai opencode acp",
+        "bunx opencode-ai acp",
+        "bun x OpenCode-AI acp",
+        "pnpm dlx opencode-ai acp",
+        "env OPENCODE_LOG=1 opencode acp",
+    ] {
+        let (program, args) = words(command);
+        assert!(
+            launches_opencode(program, Path::new(program), &args),
+            "{command}"
+        );
+    }
+    for command in [
+        "claude-agent-acp",
+        "npx @zed-industries/claude-code-acp",
+        "codex-acp",
+        "gemini --experimental-acp",
+        "agy acp",
+        "grok agent stdio",
+        "npx @google/gemini-cli --experimental-acp",
+    ] {
+        let (program, args) = words(command);
+        assert!(
+            !launches_opencode(program, Path::new(program), &args),
+            "{command}"
+        );
+    }
+}
+
+/// A link of another name to OpenCode's binary, or to its package's, starts OpenCode, and is
+/// taken for it by where it leads (issue #372); a link to another agent is not.
+#[test]
+fn a_link_of_another_name_to_opencode_is_taken_for_it() {
+    let dir = TempDir::new("oc-link");
+    let made = |path: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        path
+    };
+    let link = |name: &str, to: &Path| {
+        let path = dir.path().join("bin").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, &path).unwrap();
+        path
+    };
+    let binary = made(".opencode/bin/opencode");
+    let package = made("lib/node_modules/opencode-ai/bin/opencode");
+    let claude = made("lib/node_modules/claude-agent-acp/dist/index.js");
+    for (name, to) in [("oc", &binary), ("ai", &package)] {
+        let found = link(name, to);
+        assert!(launches_opencode(name, &found, &["acp"]), "{name}");
+    }
+    let found = link("claude-agent-acp", &claude);
+    assert!(!launches_opencode("claude-agent-acp", &found, &[]));
+    // A program not found where it was looked for is known by its name and arguments alone.
+    let missing = dir.path().join("bin/gone");
+    assert!(!launches_opencode("gone", &missing, &[]));
+}

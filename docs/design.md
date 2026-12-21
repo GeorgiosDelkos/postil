@@ -785,9 +785,16 @@ controls each, and how it was checked on 2026-12-20:
 
 A custom agent is treated by what it reports: a mode select that offers `default`, or Codex's
 three modes, is set as above; a reply whose `_meta` says `grokShell: true` gets Grok's second
-session; the environment variables reach every agent. A custom agent's command that starts
-OpenCode by another name than `opencode` is not refused where OpenCode would be: it gets
-content that asks for every tool instead.
+session; the environment variables reach every agent. OpenCode is known by its command,
+whatever the agent is called: a program or an argument that names `opencode` in any case
+(`OpenCode acp`, which macOS's file system starts as `opencode`; `npx opencode-ai acp`,
+`bunx opencode-ai@latest acp`, `pnpm dlx opencode-ai acp`) is taken for OpenCode, and refused
+where OpenCode would be (issue #372). It fails closed: a command that only mentions OpenCode
+is refused too, in a repository OpenCode would be refused in; no other agent's program or
+package names it. A link of another name (`oc`) is known by where it leads, OpenCode's binary
+or its package's. A command that starts OpenCode under a name that does not mention it (a
+script of another name, or a link to one) is not refused: it gets content that asks for every
+tool instead.
 
 What still passes unseen, as the gates see only what an agent asks for:
 
@@ -893,8 +900,11 @@ the engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` too. The engineer can take 
 out of the repository, or use another agent there; there is no switch that lets a
 repository's plugins run under Postil. Plugins are loaded once per OpenCode process: one an
 agent writes after the first prompt is not loaded by it, and the next OpenCode Postil starts
-in that worktree refuses. A custom agent whose command starts OpenCode by another name is not
-refused, as Postil cannot tell it is OpenCode; it loads the repository's plugins.
+in that worktree refuses. A custom agent whose command names OpenCode in any case, its
+program or its package (`npx opencode-ai`), or whose program is a link to OpenCode's binary,
+is refused as OpenCode is ("Agents that ask"); one that starts it under a name that does not
+mention it (a script of another name) is not, as Postil cannot tell it is OpenCode, and loads
+the repository's plugins.
 
 Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in its
 `OPENCODE_CONFIG_CONTENT`, only what it vetted of the repository's (`vetted_layer`):
@@ -2708,7 +2718,10 @@ engineer turns on one by one.
   (`api/autopilot`'s `diskHold`, `autopilotDiskHoldSays`), said and ended as a quota hold is.
   Meanwhile a thread of its own (one at a time) frees the idle threads' build folders and
   worktrees, this repository's then the other repositories' on the volume, as a run would
-  before giving up, so that the queue's next retry may find room. A launch that waits for a
+  before giving up, so that the queue's next retry may find room. It asks before each step,
+  in this repository and the others, whether Autopilot was paused or turned off meanwhile
+  (or the window closes), and then stops: off means no further automated step (issue #372).
+  A launch that waits for a
   slot says which limit holds it: "a pipeline already runs in this repository" or "N/M
   pipelines run, the most Autopilot runs at once over every repository"; it said "max 1 per
   repo" for both.

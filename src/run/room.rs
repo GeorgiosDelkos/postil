@@ -164,7 +164,8 @@ impl Runner {
         if short() {
             let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
             if let Some(reclaim) = reclaimer {
-                reclaim(self.repo.root());
+                // A run that started goes on making room: nothing stops it.
+                reclaim(self.repo.root(), &|| false);
             }
         }
         match self.free_space(home) {
@@ -179,8 +180,11 @@ impl Runner {
 
     /// Evicts build folders and idle worktrees belonging to this repository on behalf of another
     /// repository on the same volume that dropped below [`FLOOR`]. Returns whether the volume now
-    /// has at least [`FLOOR`] free (or space could not be measured).
-    pub(crate) fn evict_idle_for_space(&self) -> bool {
+    /// has at least [`FLOOR`] free (or space could not be measured). `stop` is asked before each
+    /// thread's build folders and before its worktree are freed, and when it says so nothing
+    /// more is freed and `false` returned: Autopilot paused or turned off takes no further step
+    /// ([`Self::make_room_on_disk`]).
+    pub(crate) fn evict_idle_for_space(&self, stop: &dyn Fn() -> bool) -> bool {
         let Some(home) = self.home.as_deref() else {
             return true;
         };
@@ -200,6 +204,9 @@ impl Runner {
             if !short() {
                 return true;
             }
+            if stop() {
+                return false;
+            }
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
                 let trashed = thread::trash_build_folders(&self.repo, home, &thread);
                 drop(lock);
@@ -207,6 +214,9 @@ impl Runner {
                 if !short() {
                     return true;
                 }
+            }
+            if stop() {
+                return false;
             }
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
                 let evicted = self.evict(home, &thread);
@@ -232,13 +242,17 @@ impl Runner {
     /// Makes room on the worktrees' volume as a run starting now would ([`Self::free_disk`]):
     /// frees this repository's idle threads, their build folders first, then asks the site to
     /// free the other repositories' on the volume. Takes seconds: for a thread of its own.
-    pub(crate) fn make_room_on_disk(&self) {
-        if self.evict_idle_for_space() {
+    ///
+    /// `stop` is asked before each step, here and in the other repositories, and ends the
+    /// cleanup when it says so: Autopilot's, which starts this, says so once Autopilot is
+    /// paused or turned off, when it takes no further step (issue #372).
+    pub(crate) fn make_room_on_disk(&self, stop: &dyn Fn() -> bool) {
+        if self.evict_idle_for_space(stop) || stop() {
             return;
         }
         let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
         if let Some(reclaim) = reclaimer {
-            reclaim(self.repo.root());
+            reclaim(self.repo.root(), stop);
         }
     }
 

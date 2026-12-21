@@ -353,7 +353,9 @@ pub(crate) struct PlanRunRequest {
 }
 
 /// Callback asking sibling pooled repositories to evict idle worktrees when disk space is low.
-pub(crate) type SpaceReclaimer = Arc<dyn Fn(&Path) + Send + Sync>;
+/// Its second argument is asked before each thread is freed, and stops the eviction when it
+/// says so ([`Runner::make_room_on_disk`]).
+pub(crate) type SpaceReclaimer = Arc<dyn Fn(&Path, &dyn Fn() -> bool) + Send + Sync>;
 
 pub(crate) struct Runner {
     repo: Arc<Repo>,
@@ -528,7 +530,7 @@ impl Runner {
 
     /// Wires a Site-level callback invoked when this repository exhausts its own idle worktrees
     /// while the shared volume is still below `room::FLOOR`.
-    pub(crate) fn set_space_reclaimer(&self, reclaimer: Arc<dyn Fn(&Path) + Send + Sync>) {
+    pub(crate) fn set_space_reclaimer(&self, reclaimer: SpaceReclaimer) {
         *lock(&self.space_reclaimer) = Some(reclaimer);
     }
 
