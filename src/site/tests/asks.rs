@@ -77,24 +77,31 @@ fn an_ask_runs_read_only_in_a_thread_of_its_own_and_logs_no_report() {
     assert_eq!(notes.len(), 1, "{review}");
     assert_eq!(notes[0]["id"], "N1", "{review}");
     assert_eq!(notes[0]["intent"], "ask", "{review}");
+
     let run = wait_for(&site, &nudges, "ended");
     assert_eq!(run["readOnly"], true, "{run}");
+
     let words = said(&run);
     assert!(words.contains(&"edit no".to_owned()), "{words:?}");
     assert!(words.contains(&"read once".to_owned()), "{words:?}");
+
     // No snapshot, so no changes view; and no report, though the reply ends with a block that
     // reads as one.
     let kinds = entry_kinds(&run);
     for kind in ["snapshot", "report", "noReport"] {
         assert!(!kinds.contains(&kind.to_owned()), "{kind}: {kinds:?}");
     }
+
     let (status, body) = get(&site, &format!("{RUN}/changes?from=R1"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
     // A thread of its own that only reads, at the commit HEAD names, which nothing moved.
     let record = thread(&site, "R1");
     assert_eq!(record["mode"], "read", "{record}");
+
     // Named from the question, as a thread is from its first note.
     assert_eq!(record["branch"], "postil/r1-why-does-it-return-early");
+
     let worktree = PathBuf::from(record["path"].as_str().unwrap());
     assert_eq!(git_out(&worktree, &["rev-parse", "HEAD"]), record["fork"]);
     assert_eq!(
@@ -114,6 +121,7 @@ fn grok_in_an_ask_is_asked_for_its_calls_and_refused_its_command_and_fetch() {
     let (site, nudges) = run_site(&repo, "grok");
 
     ask(&site, "Why?");
+
     let run = wait_for(&site, &nudges, "ended");
     let said = run.to_string();
     for (call, answer) in [
@@ -128,6 +136,7 @@ fn grok_in_an_ask_is_asked_for_its_calls_and_refused_its_command_and_fetch() {
             "{call}: {said}"
         );
     }
+
     let worktree = PathBuf::from(thread(&site, "R1")["path"].as_str().unwrap());
     assert!(!worktree.join("probe.txt").exists());
 }
@@ -143,6 +152,7 @@ fn grok_that_stops_on_a_refusal_is_asked_to_go_on_and_answers() {
     let (site, nudges) = run_site(&repo, "grok-stops-on-refusal");
 
     ask(&site, "What is the title of example.com?");
+
     let run = wait_for(&site, &nudges, "ended");
     let kinds = entry_kinds(&run);
     let answers: Vec<&serde_json::Value> = run["entries"]
@@ -158,6 +168,7 @@ fn grok_that_stops_on_a_refusal_is_asked_to_go_on_and_answers() {
         1,
         "{kinds:?}"
     );
+
     let ends: Vec<&serde_json::Value> = run["entries"]
         .as_array()
         .unwrap()
@@ -166,6 +177,7 @@ fn grok_that_stops_on_a_refusal_is_asked_to_go_on_and_answers() {
         .collect();
     assert_eq!(ends.len(), 1, "{run}");
     assert_eq!(ends[0]["reason"], "end_turn", "{run}");
+
     let words = said(&run);
     assert!(
         words.contains(&"told: Postil refused your tool call `hippius-mem__taste`".to_owned()),
@@ -187,6 +199,7 @@ fn antigravity_that_ends_its_turn_on_a_refusal_is_asked_to_go_on_and_answers() {
     let (site, nudges) = run_site(&repo, "agy-ends-on-refusal");
 
     ask(&site, "What is GRACE_DAYS?");
+
     let run = wait_for(&site, &nudges, "ended");
     let entries = run["entries"].as_array().unwrap();
     let answers: Vec<&serde_json::Value> = entries
@@ -195,18 +208,21 @@ fn antigravity_that_ends_its_turn_on_a_refusal_is_asked_to_go_on_and_answers() {
         .collect();
     assert_eq!(answers.len(), 1, "{run}");
     assert_eq!(answers[0]["option"], "deny", "{run}");
+
     let kinds = entry_kinds(&run);
     assert_eq!(
         kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
         1,
         "{kinds:?}"
     );
+
     let ends: Vec<&serde_json::Value> = entries
         .iter()
         .filter(|entry| entry["kind"] == "ended")
         .collect();
     assert_eq!(ends.len(), 1, "{run}");
     assert_eq!(ends[0]["reason"], "end_turn", "{run}");
+
     let words = said(&run);
     assert!(
         words.contains(&"told: Postil refused your tool call `git reset --hard HEAD~1`".to_owned()),
@@ -225,9 +241,11 @@ fn grok_s_skills_reload_is_no_unreadable_notice() {
     let (site, nudges) = run_site(&repo, "grok-stops-on-refusal");
 
     ask(&site, "What is the title of example.com?");
+
     let run = wait_for(&site, &nudges, "ended");
     let kinds = entry_kinds(&run);
     assert!(!kinds.iter().any(|kind| kind == "unreadable"), "{run}");
+
     // The fake agent sends it in each of the run's two turns.
     assert!(kinds.iter().any(|kind| kind == "goOnAsked"), "{kinds:?}");
     assert!(
@@ -245,6 +263,7 @@ fn an_agent_that_keeps_stopping_on_refusals_is_asked_to_go_on_a_few_times_only()
     let (site, nudges) = run_site(&repo, "grok-stops-on-every-refusal");
 
     ask(&site, "What is the title of example.com?");
+
     let run = wait_for(&site, &nudges, "ended");
     let kinds = entry_kinds(&run);
     assert_eq!(
@@ -257,6 +276,7 @@ fn an_agent_that_keeps_stopping_on_refusals_is_asked_to_go_on_a_few_times_only()
         crate::run::GO_ON_LIMIT + 1,
         "{kinds:?}"
     );
+
     let last = run["entries"].as_array().unwrap().last().unwrap();
     assert_eq!(last["kind"], "ended", "{run}");
     assert_eq!(last["reason"], "cancelled", "{run}");
@@ -272,6 +292,7 @@ fn an_agent_that_keeps_ending_its_turns_on_refusals_is_asked_to_go_on_a_few_time
     let (site, nudges) = run_site(&repo, "agy-ends-on-every-refusal");
 
     ask(&site, "What is GRACE_DAYS?");
+
     let run = wait_for(&site, &nudges, "ended");
     let kinds = entry_kinds(&run);
     assert_eq!(
@@ -279,6 +300,7 @@ fn an_agent_that_keeps_ending_its_turns_on_refusals_is_asked_to_go_on_a_few_time
         crate::run::GO_ON_LIMIT,
         "{kinds:?}"
     );
+
     let answers: Vec<&serde_json::Value> = run["entries"]
         .as_array()
         .unwrap()
@@ -291,6 +313,7 @@ fn an_agent_that_keeps_ending_its_turns_on_refusals_is_asked_to_go_on_a_few_time
         "{run}"
     );
     assert!(!said(&run).contains(&"reset".to_owned()), "{run}");
+
     let last = run["entries"].as_array().unwrap().last().unwrap();
     assert_eq!(last["kind"], "ended", "{run}");
     assert_eq!(last["reason"], "end_turn", "{run}");
@@ -302,10 +325,12 @@ fn grok_cli_site(repo: &TempRepo) -> (Site, mpsc::Receiver<()>) {
     use std::os::unix::fs::PermissionsExt;
 
     let (site, nudges) = run_site(repo, "plain");
+
     // Inside the git directory, where no file listing sees it and the repository's drop
     // removes it.
     let bin = repo.root.join(".git/test-bin");
     fs::create_dir_all(&bin).unwrap();
+
     let grok = bin.join("grok");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agent.mjs");
     let wrapper = format!(
@@ -314,8 +339,10 @@ fn grok_cli_site(repo: &TempRepo) -> (Site, mpsc::Receiver<()>) {
     );
     fs::write(&grok, wrapper).unwrap();
     fs::set_permissions(&grok, fs::Permissions::from_mode(0o755)).unwrap();
+
     let command = format!("{} agent stdio", grok.display());
     set_agents(&site, &[("Grok CLI", &command)], "Grok CLI");
+
     (site, nudges)
 }
 
@@ -329,6 +356,7 @@ fn grok_in_an_ask_starts_with_web_search_off() {
     let (site, nudges) = grok_cli_site(&repo);
 
     ask(&site, "Why?");
+
     let run = wait_for(&site, &nudges, "ended");
     let words = said(&run);
     assert!(
@@ -338,8 +366,10 @@ fn grok_in_an_ask_starts_with_web_search_off() {
     assert!(words.contains(&"web search off".to_owned()), "{words:?}");
 
     post_note(&site, "a.txt", 1, 1, "one");
+
     let (status, body) = send(&site, &["N2"]);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let run = wait_for_run(&site, &nudges, "R2");
     let words = said(&run);
     assert!(words.contains(&"argv agent stdio".to_owned()), "{words:?}");
@@ -354,6 +384,7 @@ fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder()
     let (site, nudges) = run_site(&repo, "plain");
 
     ask(&site, "Why?");
+
     let lines = got(&wait_for_run(&site, &nudges, "R1"));
     let rules = crate::notes::ASK_RULES;
     assert!(lines.contains(rules), "{lines}");
@@ -363,6 +394,7 @@ fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder()
     );
     assert!(!lines.contains(crate::report::ASK), "no report: {lines}");
     assert!(!lines.contains("Address every note"), "{lines}");
+
     // The file is linked, as a note's is.
     assert!(lines.contains("/a.txt"), "{lines}");
 
@@ -380,6 +412,7 @@ fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder()
         });
         let (status, reply) = post(&site, ASK, &body.to_string());
         assert_eq!(status, StatusCode::OK, "{reply}");
+
         let prompt = got(&wait_for_run(&site, &nudges, id));
         assert!(prompt.contains(rules) && prompt.contains(place), "{prompt}");
     }
@@ -411,6 +444,7 @@ fn a_follow_up_of_an_ask_is_read_only_with_its_kept_agent_and_with_a_fresh_one()
     let (site, nudges) = run_site(&repo, "asks-to-edit");
     ask(&site, "Why?");
     wait_for_run(&site, &nudges, "R1");
+
     let follow = |site: &Site, of: &str| {
         let body = serde_json::json!({ "of": of, "text": "And then?" }).to_string();
         let (status, reply) = post(site, &format!("{RUN}/follow"), &body);
@@ -419,6 +453,7 @@ fn a_follow_up_of_an_ask_is_read_only_with_its_kept_agent_and_with_a_fresh_one()
 
     // The kept agent gets the words alone: no reminder of a report it was never asked for.
     follow(&site, "R1");
+
     let kept = wait_for_run(&site, &nudges, "R2");
     assert_eq!(kept["readOnly"], true, "{kept}");
     assert_eq!(got(&kept), "got And then?");
@@ -434,8 +469,10 @@ fn a_follow_up_of_an_ask_is_read_only_with_its_kept_agent_and_with_a_fresh_one()
     // the rules again.
     let (site, nudges) = run_site(&repo, "asks-to-edit");
     follow(&site, "R2");
+
     let fresh = wait_for_run(&site, &nudges, "R3");
     assert_eq!(fresh["readOnly"], true, "{fresh}");
+
     let prompt = got(&fresh);
     assert!(prompt.contains(crate::notes::ASK_RULES), "{prompt}");
     assert!(!prompt.contains(crate::report::ASK_AGAIN), "{prompt}");
@@ -450,18 +487,22 @@ fn a_follow_up_of_an_ask_is_read_only_with_its_kept_agent_and_with_a_fresh_one()
 fn an_ask_that_edits_is_undone_and_says_so_after_a_restart_too() {
     let repo = TempRepo::new("ask-edits");
     repo.write("a.txt", "a\n");
+
     // Changes a.txt through a command, as an agent that edits without asking does.
     let (site, nudges) = run_site(&repo, "reviewer-writes");
 
     ask(&site, "Why?");
+
     let run = wait_for(&site, &nudges, "ended");
 
     let notice = "the agent changed files, though it may only read: its changes were undone";
     assert_eq!(run["problem"], notice, "not failed, and says so: {run}");
+
     let kinds = entry_kinds(&run);
     let undone = kinds.iter().position(|kind| kind == "undone");
     let ended = kinds.iter().position(|kind| kind == "ended");
     assert!(undone.is_some() && undone < ended, "{kinds:?}");
+
     let record = thread(&site, "R1");
     let worktree = PathBuf::from(record["path"].as_str().unwrap());
     assert_eq!(fs::read_to_string(worktree.join("a.txt")).unwrap(), "a\n");
@@ -526,6 +567,7 @@ fn a_send_and_a_preview_refuse_an_ask() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("note N1 is a question"), "{body}");
     }
+
     assert_eq!(get_json(&site, RUNS)["runs"], serde_json::json!(["R1"]));
 }
 
@@ -555,7 +597,9 @@ fn an_ask_refused_at_the_cap_or_with_no_commit_saves_no_note() {
     let repo = TempRepo::new("ask-no-commit");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "plain");
+
     repo.git(&["checkout", "--quiet", "--orphan", "fresh"]);
+
     let (status, body) = post(&site, ASK, &ask_lines(&site, "a.txt", 1, 1, "Why?"));
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("no commit yet"), "{body}");
@@ -584,14 +628,17 @@ fn an_ask_as_the_project_closes_is_a_conflict_and_saves_no_note() {
 #[test]
 fn an_ask_whose_run_cannot_be_logged_saves_no_note() {
     use std::os::unix::fs::PermissionsExt;
+
     if skip_as_root() {
         return;
     }
+
     let repo = TempRepo::new("ask-no-log");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "plain");
     ask(&site, "First?");
     wait_for(&site, &nudges, "ended");
+
     let runs = site.repo().unwrap().runs_dir();
     fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
 
@@ -599,6 +646,7 @@ fn an_ask_whose_run_cannot_be_logged_saves_no_note() {
 
     fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!status.is_success(), "{status}: {body}");
+
     let notes = get_json(&site, NOTES)["notes"].clone();
     assert_eq!(notes.as_array().unwrap().len(), 1, "{notes}");
     assert_eq!(notes[0]["body"], "First?", "{notes}");
@@ -633,6 +681,7 @@ fn a_bad_ask_is_refused_with_the_note_s_reason_and_saves_nothing() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
         assert!(reply.contains(why), "{reply}");
     }
+
     assert_eq!(get_json(&site, NOTES)["notes"], serde_json::json!([]));
     assert_eq!(get_json(&site, RUNS)["runs"], serde_json::json!([]));
 }
@@ -644,6 +693,7 @@ fn resolving_an_ask_is_refused_while_it_runs_and_frees_its_worktree_once_it_ende
     let (site, nudges) = run_site(&repo, "hang");
     ask(&site, "Why?");
     wait_for(&site, &nudges, "running");
+
     let worktree = PathBuf::from(thread(&site, "R1")["path"].as_str().unwrap());
     let resolve = || post(&site, &format!("{NOTES}/resolve?id=N1"), "");
 
@@ -657,6 +707,7 @@ fn resolving_an_ask_is_refused_while_it_runs_and_frees_its_worktree_once_it_ende
     site.runner().unwrap().backdate_stop();
     stop(&site);
     wait_for(&site, &nudges, "failed");
+
     let (status, body) = resolve();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(states(&site)[0]["kind"], "resolved");
@@ -687,6 +738,7 @@ fn resolving_a_change_note_reads_no_thread_record() {
     repo.write("a.txt", "a\n");
     let site = repo.site();
     post_note(&site, "a.txt", 1, 1, "a change");
+
     // Only an ask has a thread to end first: a broken record is the next send's to report.
     let record = repo.root.join(".git/postil/threads.json");
     fs::write(&record, "{ not json").unwrap();
@@ -706,6 +758,7 @@ fn an_ask_deleted_while_it_runs_takes_its_thread_with_it_when_the_run_ends() {
         let (site, nudges) = run_site(&repo, scenario);
         ask(&site, "Why?");
         wait_for(&site, &nudges, "running");
+
         let worktree = PathBuf::from(thread(&site, "R1")["path"].as_str().unwrap());
         let log = repo.root.join(".git/postil/runs/R1.jsonl");
 
@@ -718,6 +771,7 @@ fn an_ask_deleted_while_it_runs_takes_its_thread_with_it_when_the_run_ends() {
             site.runner().unwrap().backdate_stop();
             stop(&site);
         }
+
         // The run's end deletes its log, and the thread goes with it: no delete follows.
         let deadline = Instant::now() + WAIT;
         let gone = || get(&site, "postil://localhost/api/thread?id=R1").1 == "null";
@@ -726,6 +780,7 @@ fn an_ask_deleted_while_it_runs_takes_its_thread_with_it_when_the_run_ends() {
             let left = deadline.saturating_duration_since(Instant::now());
             nudges.recv_timeout(left).ok();
         }
+
         let (status, body) = get(&site, "postil://localhost/api/thread?id=R1");
         assert_eq!(
             (status, body.as_str()),
@@ -746,7 +801,9 @@ fn an_ask_deleted_while_its_worktree_is_made_takes_its_thread_with_it_when_the_r
         if case == "no-agent" {
             set_agents(&site, &[("Fake", "/nonexistent/agent-bin")], "Fake");
         }
+
         let release = site.runner().unwrap().hold_making();
+
         ask(&site, "Why?");
         let worktree = PathBuf::from(thread(&site, "R1")["path"].as_str().unwrap());
         let log = repo.root.join(".git/postil/runs/R1.jsonl");
@@ -757,6 +814,7 @@ fn an_ask_deleted_while_its_worktree_is_made_takes_its_thread_with_it_when_the_r
         if case == "stopped" {
             assert_eq!(stop(&site).0, StatusCode::OK, "{case}");
         }
+
         drop(release);
 
         let deadline = Instant::now() + WAIT;
@@ -780,6 +838,7 @@ fn an_ask_whose_run_ends_before_its_agent_takes_it_shows_that_run() {
     ] {
         let repo = TempRepo::new(&format!("ask-ends-early-{case}"));
         repo.write("a.txt", "a\n");
+
         let scenario = if case == "stopped" { "plain" } else { case };
         let (site, nudges) = run_site(&repo, scenario);
         let release = (case == "stopped").then(|| site.runner().unwrap().hold_making());
@@ -788,7 +847,9 @@ fn an_ask_whose_run_ends_before_its_agent_takes_it_shows_that_run() {
         if case == "stopped" {
             assert_eq!(stop(&site).0, StatusCode::OK);
         }
+
         drop(release);
+
         let run = wait_for_run(&site, &nudges, "R1");
 
         assert_eq!(run["status"], status, "{case}: {run}");
@@ -816,6 +877,7 @@ fn an_evicted_ask_s_follow_up_after_a_restart_makes_a_read_only_worktree_again()
     site.runner().unwrap().set_test_disk(one_worktree());
     ask(&site, "First?");
     wait_for_run(&site, &nudges, "R1");
+
     // A second ask takes the only worktree there is.
     ask(&site, "Second?");
     wait_for_run(&site, &nudges, "R2");
@@ -825,9 +887,11 @@ fn an_evicted_ask_s_follow_up_after_a_restart_makes_a_read_only_worktree_again()
     // Another window, so a fresh agent: R1's worktree is made again, R2's goes.
     let (site, nudges) = run_site(&repo, "asks-to-edit");
     site.runner().unwrap().set_test_disk(one_worktree());
+
     let body = serde_json::json!({ "of": "R1", "text": "And then?" }).to_string();
     let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let follow = wait_for_run(&site, &nudges, "R3");
 
     assert_eq!(follow["status"], "ended", "{follow}");
@@ -838,8 +902,10 @@ fn an_evicted_ask_s_follow_up_after_a_restart_makes_a_read_only_worktree_again()
     );
     assert!(said(&follow).contains(&"edit no".to_owned()), "{follow}");
     assert!(got(&follow).contains(crate::notes::ASK_RULES), "{follow}");
+
     let record = thread(&site, "R1");
     assert_eq!(record["state"], "open", "{record}");
+
     let worktree = PathBuf::from(record["path"].as_str().unwrap());
     assert!(worktree.join("a.txt").exists() && !worktree.join("target").exists());
     assert_eq!(thread(&site, "R2")["state"], "evicted");
@@ -859,6 +925,7 @@ fn the_uncommitted_changes_say_whether_the_asked_file_is_among_them() {
     let asked = uncommitted("?file=a.txt");
     assert_eq!(asked["uncommitted"], 1, "{asked}");
     assert_eq!(asked["uncommittedNoted"], serde_json::json!(["a.txt"]));
+
     let other = uncommitted("?file=b.txt");
     assert_eq!(other["uncommittedNoted"], serde_json::json!([]), "{other}");
 }

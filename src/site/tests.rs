@@ -56,13 +56,16 @@ impl TempRepo {
     /// `name` must differ between tests: they run in parallel in one process.
     pub(crate) fn new(name: &str) -> Self {
         crate::testing::sweep_leftovers();
+
         let root = std::env::temp_dir().join(format!("postil-{}-{name}", std::process::id()));
         // A leftover of a process that had this pid would hold its files and git history.
         drop(fs::remove_dir_all(&root));
         fs::create_dir_all(root.join("src")).unwrap();
+
         let repo = Self { root };
         drop(fs::remove_dir_all(repo.home()));
         repo.git(&["init", "--quiet", "--initial-branch", "trunk"]);
+
         // Postil commits in a thread's worktree, which shares this config: a machine with no
         // git identity (a CI runner) would fail those commits, and global signing/hooks would
         // leak host config into tests.
@@ -70,6 +73,7 @@ impl TempRepo {
         repo.git(&["config", "user.email", "postil-test@example.invalid"]);
         repo.git(&["config", "commit.gpgsign", "false"]);
         repo.git(&["config", "core.hooksPath", "/dev/null"]);
+
         repo
     }
 
@@ -166,6 +170,7 @@ fn call(site: &Site, method: Method, uri: &str, body: &str) -> (StatusCode, Stri
         .unwrap();
     let reply = site.respond(&request);
     let body = String::from_utf8(reply.body().to_vec()).unwrap();
+
     (reply.status(), body)
 }
 
@@ -216,6 +221,7 @@ pub(crate) fn post_note(
     let request = new_note(path, start, end, &shown[start - 1..end].join("\n"), body);
     let (status, reply) = post(site, NOTES, &request);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     serde_json::from_str(&reply).unwrap()
 }
 
@@ -251,9 +257,11 @@ fn new_note(path: &str, start: usize, end: usize, snippet: &str, body: &str) -> 
 /// A plain folder in the temporary directory, outside any repository.
 pub(crate) fn plain_folder(name: &str) -> PathBuf {
     crate::testing::sweep_leftovers();
+
     let dir = std::env::temp_dir().join(format!("postil-{}-plain-{name}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).unwrap();
+
     dir
 }
 
@@ -314,6 +322,7 @@ fn run_nudges(sender: mpsc::Sender<()>) -> Signals {
 /// as they are first, so a send has a commit to start its thread from.
 fn agent_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     repo.commit();
+
     let path = std::env::var_os("PATH").expect("PATH is set");
     let site = Site::new(
         Some(&repo.config()),
@@ -325,6 +334,7 @@ fn agent_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
     set_agents(&site, &[("Fake", &fake_agent(scenario))], "Fake");
+
     site
 }
 
