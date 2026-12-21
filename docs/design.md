@@ -3377,9 +3377,11 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
   for the test process that started it. A drop cannot remove everything: a run's thread still
   at work after its test returned writes the repository's `.git/postil` again, and a test
   process that is killed drops nothing. So the first test of each process to make one
-  (`testing::sweep_leftovers`) also removes, on a thread of its own, every `postil-` entry
-  whose pid (its first part of digits alone) is no running process's and that was not changed
-  in the last hour, so the temporary directory does not grow with every run (issue #371).
+  (`testing::sweep_leftovers`) also removes, on a thread of its own, every entry named as a
+  test names one (`postil-<pid>-<name>`, or an older name of a kind tests used) whose pid is
+  no running process's and that was not changed in the last hour, so the temporary directory
+  does not grow with every run (issue #371). Another `postil-` entry, a date or a version in
+  its name, is left alone.
 - **App logic** is tested through the site's routes (`Site::respond`) with no window: write a
   note, send, receive updates, resolve.
 - **Note anchoring** is tested with lines inserted and deleted above, inside, and below a note

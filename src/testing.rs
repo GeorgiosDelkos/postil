@@ -36,15 +36,15 @@ impl Drop for TempDir {
 }
 
 /// Removes, once a process and on a thread of its own, what the tests of processes that are
-/// gone left in the temporary directory: each entry named `postil-` whose first part of digits
-/// alone (`postil-<pid>-<name>`, the fake agent's `postil-<pid>-fake-sessions-<hash>.json`, and
-/// older names: `postil-run-across-<pid>`, `postil-quota-<pid>-<seq>`) is the
-/// pid of no running process, and that was not changed in the last hour (issue #371). A drop
-/// guard cannot remove all: a test process killed or ended by a panic in another thread drops
-/// nothing, and a run's thread still at work after its test returned writes the repository's
-/// `.git/postil` again after the drop. The hour keeps a running process's entries should `ps`
-/// not list it (a sandbox that shows a process only its own children); nothing is removed when
-/// the running processes cannot be listed.
+/// gone left in the temporary directory: each entry named as a test names one
+/// ([`leftover_pid`]: `postil-<pid>-<name>`, the fake agent's
+/// `postil-<pid>-fake-sessions-<hash>.json`, and older names such as `postil-run-across-<pid>`
+/// and `postil-quota-<pid>-<seq>`) whose pid is no running process's, and that was not changed
+/// in the last hour (issue #371). A drop guard cannot remove all: a test process killed or
+/// ended by a panic in another thread drops nothing, and a run's thread still at work after its
+/// test returned writes the repository's `.git/postil` again after the drop. The hour keeps a
+/// running process's entries should `ps` not list it (a sandbox that shows a process only its
+/// own children); nothing is removed when the running processes cannot be listed.
 pub(crate) fn sweep_leftovers() {
     static SWEPT: std::sync::Once = std::sync::Once::new();
     SWEPT.call_once(|| {
@@ -91,15 +91,36 @@ fn remove_leftovers(dir: &Path, running: &std::collections::HashSet<u32>) {
 /// How long a leftover stays unchanged before [`sweep_leftovers`] removes it.
 const LEFTOVER_AGE: Duration = Duration::from_hours(1);
 
-/// The pid in the name of an entry a test made in the temporary directory, `postil-` then
-/// parts joined by `-`: the first part of digits alone, of at most seven.
+/// The pid in the name of an entry a test made in the temporary directory; `None` for any other
+/// name, which the sweep leaves alone (a date, a version, another program's `postil-` folder).
+/// Two shapes are a test's: `postil-<pid>-<name>`, whose name does not start with a digit
+/// (`postil-2026-12-21.log` is not one), and the older `postil-<kind>-…`, of the kinds tests
+/// named so, whose pid is the first part of digits alone. A pid has at most seven digits.
 fn leftover_pid(name: &str) -> Option<u32> {
-    name.strip_prefix("postil-")?
-        .split('-')
-        .find(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        .filter(|part| part.len() <= 7)
-        .and_then(|part| part.parse().ok())
+    let pid = |part: &str| {
+        (!part.is_empty() && part.len() <= 7 && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let rest = name.strip_prefix("postil-")?;
+    let (first, after) = rest.split_once('-')?;
+    if let Some(pid) = pid(first) {
+        return after
+            .bytes()
+            .next()
+            .is_some_and(|byte| !byte.is_ascii_digit())
+            .then_some(pid);
+    }
+    if !LEFTOVER_KINDS.contains(&first) {
+        return None;
+    }
+    after.split('-').find_map(pid)
 }
+
+/// The kinds of the older names tests gave their entries, `postil-<kind>-…` with the pid
+/// further on: the run-log tests', the notes tests', the CLI and window tests', and the model
+/// and quota probes' that tests start.
+const LEFTOVER_KINDS: [&str; 6] = ["run", "notes", "cli", "window", "models", "quota"];
 
 /// The pids of the running processes, this one's among them; `None` when `ps` fails.
 fn running_pids() -> Option<std::collections::HashSet<u32>> {
@@ -175,7 +196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_leftover_s_pid_is_its_first_part_of_digits_alone() {
+    fn a_leftover_s_pid_is_read_only_from_a_name_a_test_gives() {
         assert_eq!(leftover_pid("postil-123-lane-discard"), Some(123));
         assert_eq!(leftover_pid("postil-123-tmp-run-across"), Some(123));
         assert_eq!(leftover_pid("postil-123-e2e-1"), Some(123));
@@ -192,6 +213,13 @@ mod tests {
         assert_eq!(leftover_pid("postil-no-such-folder"), None);
         assert_eq!(leftover_pid("postil-12345678-x"), None);
         assert_eq!(leftover_pid("other-123-x"), None);
+        // Another program's, or the engineer's, `postil-` entry with digits in its name.
+        assert_eq!(leftover_pid("postil-2026-12-21.log"), None);
+        assert_eq!(leftover_pid("postil-backup-2024"), None);
+        assert_eq!(leftover_pid("postil-v1-2-3"), None);
+        assert_eq!(leftover_pid("postil-123"), None);
+        assert_eq!(leftover_pid("postil-123-"), None);
+        assert_eq!(leftover_pid("postil-models-77-0"), Some(77));
     }
 
     /// What a test process that is gone left, unchanged for an hour, is removed; what a
@@ -221,6 +249,7 @@ mod tests {
         make("postil-11-lately", true, false);
         make("main-00015c", true, true);
         make("postil-no-pid", true, true);
+        make("postil-backup-11", true, true);
         // A link of a gone process's name, made now: kept, as what it points at.
         let target = dir.join("kept-target");
         fs::create_dir(&target).unwrap();
@@ -242,6 +271,7 @@ mod tests {
                 "postil-11-lately",
                 "postil-11-link",
                 "postil-22-lane-discard",
+                "postil-backup-11",
                 "postil-no-pid",
             ]
         );
