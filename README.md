@@ -77,7 +77,7 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - macOS (the app uses the system WebKit through [wry](https://github.com/tauri-apps/wry)), in
   a logged-in desktop session: started over SSH, or anywhere else without a display, it says
   so and exits 1.
-- [Rust](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` (1.100.0);
+- [Rust](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` (1.100.1);
   rustup installs it on the first build.
 - git, on the `PATH`.
 - macOS 15 or later for `scripts/install.sh`, which moves an older copy to the Trash with
