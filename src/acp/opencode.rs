@@ -640,6 +640,9 @@ pub(super) struct Sources {
     managed: Vec<PathBuf>,
     /// The managed preferences profiles OpenCode may read, in its order ([`managed_profiles`]).
     profiles: Vec<PathBuf>,
+    /// Whether `profiles` names a known user's own profile first, so [`managed`] stops at the
+    /// first profile that exists; when `false`, every existing profile is checked.
+    profiles_known_user: bool,
     /// `OPENCODE_PERMISSION`.
     permission: Option<String>,
 }
@@ -672,7 +675,9 @@ impl Sources {
             .unwrap_or_else(|| cwd.to_owned());
         let managed = set("OPENCODE_TEST_MANAGED_CONFIG_DIR")
             .map_or_else(|| PathBuf::from(MANAGED_DIR), PathBuf::from);
-        let profiles = managed_profiles(Path::new(MANAGED_PREFERENCES), user_name().as_deref());
+        let user = user_name();
+        let profiles = managed_profiles(Path::new(MANAGED_PREFERENCES), user.as_deref());
+        let profiles_known_user = user.is_some();
         Self {
             global,
             home,
@@ -692,6 +697,7 @@ impl Sources {
                 managed.join("opencode.jsonc"),
             ],
             profiles,
+            profiles_known_user,
             permission: set("OPENCODE_PERMISSION").and_then(|text| text.into_string().ok()),
         }
     }
@@ -890,7 +896,11 @@ fn managed(sources: &Sources) -> Result<(), String> {
             .filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
             .and_then(|text| parse_jsonc(&text));
-        return check(path, value);
+        let checked = check(path, value);
+        if sources.profiles_known_user {
+            return checked;
+        }
+        checked?;
     }
     Ok(())
 }

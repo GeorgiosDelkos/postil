@@ -228,6 +228,7 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
         return None;
     }
     let client = command.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(['\'', '"']);
         let name = word.rsplit('/').next().unwrap_or(word);
         name.starts_with("mysql") || name.starts_with("mariadb")
     });
@@ -249,8 +250,9 @@ fn base64_byte(byte: u8) -> bool {
 /// would be one.
 fn aws_secret(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let joined = |byte: u8| base64_byte(byte) || matches!(byte, b'.' | b'=');
-    if at > 0 && joined(bytes[at - 1]) {
+    let left_joined = |byte: u8| base64_byte(byte) || byte == b'.';
+    let right_joined = |byte: u8| base64_byte(byte) || matches!(byte, b'.' | b'=');
+    if at > 0 && left_joined(bytes[at - 1]) {
         return None;
     }
     let end = at + AWS_SECRET_LEN;
@@ -261,7 +263,7 @@ fn aws_secret(text: &str, at: usize) -> Option<usize> {
     let alphabet = run
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
-    (alphabet && mixed && !bytes.get(end).is_some_and(|byte| joined(*byte))).then_some(end)
+    (alphabet && mixed && !bytes.get(end).is_some_and(|byte| right_joined(*byte))).then_some(end)
 }
 
 /// A secret encoded at byte `at` of `text`, where a run starts: in base64 ([`base64_run`]),
@@ -289,7 +291,14 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     }
     let decoded = percent_decoded(run);
     let replaced = masked(&decoded, false);
-    (replaced != decoded).then_some((at + len, replaced))
+    if replaced == decoded {
+        return None;
+    }
+    let direct = masked(run, false);
+    if direct != run {
+        return Some((at + len, direct));
+    }
+    Some((at + len, replaced))
 }
 
 /// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
@@ -746,6 +755,16 @@ mod tests {
                 "git clone https://me%40x.dev:pa%2455@example.com/r.git",
                 "git clone https://***@example.com/r.git",
             ),
+            (
+                "curl 'https://x.dev/login?password=foo%20bar'",
+                "curl 'https://x.dev/login?password=***'",
+            ),
+            (
+                "curl 'https://x.dev/login?password=a%26b'",
+                "curl 'https://x.dev/login?password=***'",
+            ),
+            ("KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "KEY=***"),
+            ("bash -c 'mysql -phunter2 app'", "bash -c 'mysql -p*** app'"),
         ] {
             masks(command, kept);
         }

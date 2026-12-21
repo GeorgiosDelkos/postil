@@ -21,6 +21,7 @@ fn layout(dir: &TempDir, files: &[(&str, &str)], content: Option<&str>) -> Sourc
         claude_md: true,
         managed: vec![root.join("managed/opencode.json")],
         profiles: Vec::new(),
+        profiles_known_user: true,
         permission: None,
     }
 }
@@ -749,6 +750,16 @@ fn only_the_managed_profiles_opencode_reads_are_read() {
     let why = asking_env(&sources, true).unwrap_err();
     assert!(
         why.contains("me/ai.opencode.managed.plist cannot be read"),
+        "{why}"
+    );
+
+    // When the user is unknown, a benign profile in front does not hide an allowing one later.
+    fs::write(profile("me"), asks.as_str()).unwrap();
+    sources.profiles = vec![profile("me"), preferences.join(MANAGED_PROFILE)];
+    sources.profiles_known_user = false;
+    let why = asking_env(&sources, true).unwrap_err();
+    assert!(
+        why.contains("Managed Preferences/ai.opencode.managed.plist allows"),
         "{why}"
     );
 }
