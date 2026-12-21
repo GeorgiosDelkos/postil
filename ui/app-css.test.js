@@ -29,6 +29,7 @@ function block(opening, closing) {
   assert.notEqual(start, -1, `app.css has no ${opening}`);
   const end = css.indexOf(`\n${closing}\n`, start);
   assert.notEqual(end, -1, `app.css does not close ${opening}`);
+
   return { start, end: end + closing.length + 2, text: css.slice(start, end) };
 }
 
@@ -47,6 +48,7 @@ test("every colour in the rules is a palette variable", () => {
 
 test("the light palette sets every colour the dark one sets", () => {
   const paper = declared(light.text);
+
   // A declaration's value may run over several lines, as a shadow list does.
   const colors = [...dark.text.matchAll(/(--[\w-]+):([^;]*);/g)]
     .filter(([, , value]) => COLOR.test(value))
@@ -93,6 +95,7 @@ test("no two roles share a colour, and selected differs from hovered, in either 
       assert.equal(seen.get(color), undefined, `${name}: ${role} is ${seen.get(color)}'s ${color}`);
       seen.set(color, role);
     }
+
     assert.notEqual(value("--pill-active"), value("--hover"), `${name}: selected is not hovered`);
   }
 });
@@ -184,6 +187,7 @@ test("a project's place gives way before its name, which is cut only once it has
     assert.match(rule(part), /min-width: 0;/);
     assert.match(rule(part), /text-overflow: ellipsis;/);
   }
+
   assert.match(rule(".welcome.is-first #open-folder"), /display: grid;/);
 });
 

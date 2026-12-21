@@ -71,25 +71,34 @@ export function changesView({
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
+
   // The diff once read: `{ files, cutShort, newFilesLeftOut, sinceNow }`, and `paths`, its
   // files' paths, once `notesKey` asked for them.
   let read = null;
+
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
   let eyesFirst = false;
+
   // "unified" or "split" (side-by-side) diff rendering.
   let diffMode = "unified";
+
   // Paths marked "Viewed" by the engineer in the current diff session.
   let viewedFiles = new Set();
+
   // Active inline note composer inside the diff: `{ path, line, node } | null`.
   let inlineComposer = null;
+
   // The folded hunks a click opened, kept while the view shows the same changes.
   let opened = new Set();
+
   // The lines "Show more" added to a file (`file:<path>`), a step (`step:<number>`) or the
   // hunks no step names (`rest`), kept through a redraw while the view shows the same changes.
   let grown = new Map();
+
   // The index of the current step among the drawn `.changes-step` sections.
   let current = 0;
+
   // The memories the findings name: patch matching memory-link elements in place as each
   // summary settles instead of rebuilding the entire diff DOM.
   const cited = findingMemories({
@@ -103,10 +112,12 @@ export function changesView({
       }
     },
   });
+
   // The `match(file, hunk)` of the latest `focusOn`, which says whether a hunk is wanted (`hunk`
   // null for a file with none): kept while these changes show, so every draw of them, a
   // memory's summary read or another order, draws the wanted hunks whole.
   let focus = null;
+
   // While `focusOn`'s draw runs, the first element drawn for a wanted hunk, which it scrolls
   // to; `aiming` keeps a later draw from scrolling.
   let aiming = false;
@@ -127,16 +138,21 @@ export function changesView({
       // A review that ended since brings its findings.
       const runChanged = shown.run !== run;
       shown.run = run;
+
       // A run whose report is no longer known (its cache let it go) has no steps to walk.
       if (order === "walkthrough" && !hasSteps()) {
         order = "files";
         current = 0;
       }
+
       if (take) viewEl.focus();
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
+
       return;
     }
+
     if (holdDraft("showing other changes")) return;
+
     const kept =
       !take && shown?.from === from && shown.to === to
         ? { viewed: viewedFiles, order, scroll: viewEl.scrollTop, files: fileTexts(read) }
@@ -165,13 +181,17 @@ export function changesView({
     } catch (error) {
       reply = { problem: String(error.message ?? error) };
     }
+
     // A newer show, or a close, while this was in flight.
     if (asked !== request || !shown) return;
+
     if (reply.problem) {
       viewEl.replaceChildren(el("div", "empty", reply.problem));
       onError(reply.problem);
+
       return;
     }
+
     read = { ...readDiff(reply), sinceNow: reply.after === null };
     if (kept) {
       const now = fileTexts(read);
@@ -179,6 +199,7 @@ export function changesView({
         if (now.has(path) && now.get(path) === kept.files.get(path)) viewedFiles.add(path);
       }
     }
+
     focusOn(match);
     if (kept) viewEl.scrollTop = kept.scroll;
   }
@@ -199,12 +220,14 @@ export function changesView({
       for (const file of read.files)
         for (const hunk of file.hunks) if (match(file, hunk)) opened.add(hunk);
     }
+
     aiming = true;
     draw();
     aiming = false;
     const scrollTarget = target;
     target = null;
     if (!scrollTarget) return;
+
     // `n` and `p` go on from what was scrolled to: its step, or in Files order its hunk.
     const step = scrollTarget.closest(".changes-step");
     if (step) {
@@ -215,6 +238,7 @@ export function changesView({
       const blocks = [...viewEl.querySelectorAll(".changes-hunk-block")];
       if (block) current = blocks.indexOf(block);
     }
+
     requestAnimationFrame(() => {
       if (!scrollTarget.isConnected) return;
       const top =
@@ -250,8 +274,10 @@ export function changesView({
   function hasPlacedMarks(entries, marks) {
     return entries.some(({ file, hunk }) => {
       if (!hunk) return false;
+
       const fileMarks = marks.get(file);
       if (!fileMarks) return false;
+
       return hunk.lines.some(
         (line) =>
           line.new !== null &&
@@ -301,6 +327,7 @@ export function changesView({
         ),
       );
     }
+
     if (newFilesLeftOut) parts.push(el("div", "changes-notice", NEW_FILES_LEFT_OUT));
     // The server stopped reading a diff of hundreds of megabytes: what it had read is here.
     if (cutShort) {
@@ -312,6 +339,7 @@ export function changesView({
         ),
       );
     }
+
     if (files.length === 0) parts.push(el("div", "empty", "No file changed."));
     const marks = marksOf(files);
     const guide = guideOf(files);
@@ -338,6 +366,7 @@ export function changesView({
                 : 0) + grownBy(`file:${file.path}`);
         const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
         parts.push(fileView(file, marks, risks, limit));
+
         // A file ticked Viewed draws none of its lines, so it leaves them to the files below.
         const viewed = viewedFiles.has(file.path);
         if (!focused && !viewed && budget > 0) {
@@ -345,6 +374,7 @@ export function changesView({
         }
       }
     }
+
     const typing = inlineComposer?.node.contains(document.activeElement) ?? false;
     const findOpen = Boolean(diffFindBar && !diffFindBar.hidden);
     viewEl.replaceChildren(...(findOpen ? [diffFindBar, ...parts] : parts));
@@ -383,6 +413,7 @@ export function changesView({
   function placeComposer(typing) {
     const draft = inlineComposer;
     if (!draft) return;
+
     const number = [...viewEl.querySelectorAll("[data-path][data-line]")].find(
       (button) => button.dataset.path === draft.path && Number(button.dataset.line) === draft.line,
     );
@@ -431,6 +462,7 @@ export function changesView({
         items.push(riskControl);
       }
     }
+
     const modeControl = segmented(
       "changes-mode",
       [
@@ -441,6 +473,7 @@ export function changesView({
       choose((value) => (diffMode = value)),
     );
     items.push(modeControl);
+
     return items;
   }
 
@@ -463,6 +496,7 @@ export function changesView({
     ) {
       return cachedMarks.value;
     }
+
     const value = new Map(
       files.map((file) => [
         file,
@@ -473,6 +507,7 @@ export function changesView({
       ]),
     );
     cachedMarks = { files, notes: all, findings, value };
+
     return value;
   }
 
@@ -480,11 +515,14 @@ export function changesView({
   function guideOf(files) {
     const steps = shown.run?.report?.steps ?? null;
     if (!steps) return null;
+
     if (cachedGuide && cachedGuide.files === files && cachedGuide.steps === steps) {
       return cachedGuide.value;
     }
+
     const value = walkthrough(files, steps);
     cachedGuide = { files, steps, value };
+
     return value;
   }
 
@@ -493,9 +531,11 @@ export function changesView({
   function risksOf(guide) {
     const risks = new Map();
     if (!guide) return risks;
+
     for (const group of guide.groups)
       for (const { hunk } of group.entries) if (hunk) risks.set(hunk, group.step.risk);
     for (const { hunk } of guide.rest) if (hunk) risks.set(hunk, "eyes");
+
     return risks;
   }
 
@@ -507,12 +547,15 @@ export function changesView({
     const restFindings = [];
     for (const finding of shown.run.findings ?? []) {
       if (!finding.path) continue;
+
       const file = files.find((f) => f.path === finding.path);
       if (file && marks.get(file).findings.placed.has(finding.line)) continue;
+
       const group = groups.find((g) => g.step.path === finding.path);
       if (group) looseFindings.get(group).push(finding);
       else restFindings.push(finding);
     }
+
     const named = groups.filter((group) => group.entries.length || group.shownIn.length);
     const empty = groups.filter((group) => !group.entries.length && !group.shownIn.length);
     const isEyes = (group) =>
@@ -528,11 +571,13 @@ export function changesView({
     let budget = INITIAL_LINE_BUDGET;
     const takeLimit = (entries, key) => {
       if (holdsFocus(entries)) return Infinity;
+
       const marked = hasPlacedMarks(entries, marks);
       const limit =
         (marked ? LINES_SHOWN : budget > 0 ? Math.min(LINES_SHOWN, budget) : 0) + grownBy(key);
       const total = entries.reduce((sum, entry) => sum + (entry.hunk?.lines.length ?? 0), 0);
       if (budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
+
       return limit;
     };
     const parts = ordered.map((group) =>
@@ -546,8 +591,10 @@ export function changesView({
     if (rest.length || restFindings.length) {
       parts.push(restView(rest, marks, restFindings, takeLimit(rest, "rest")));
     }
+
     // A step that names no changed line is listed last, so a wrong report is visible.
     for (const group of empty) parts.push(stepView(group, groups.length, { marks, findings: [] }));
+
     return parts;
   }
 
@@ -570,6 +617,7 @@ export function changesView({
     } else if (!group.entries.length) {
       part.append(el("div", "changes-notice", "Names no changed lines."));
     }
+
     if (findings.length) part.append(findingCards(findings));
     const risks = new Map(group.entries.map(({ hunk }) => [hunk, step.risk]));
     const more = () => {
@@ -577,6 +625,7 @@ export function changesView({
       redraw(part, stepView(group, total, { marks, findings }, limit + LINES_SHOWN));
     };
     part.append(...entriesView(group.entries, { marks, risks, limit, more }));
+
     return part;
   }
 
@@ -594,6 +643,7 @@ export function changesView({
       redraw(part, restView(entries, marks, findings, limit + LINES_SHOWN));
     };
     part.append(...entriesView(entries, { marks, risks, limit, more }));
+
     return part;
   }
 
@@ -609,6 +659,7 @@ export function changesView({
     for (const entry of entries) {
       total += entry.hunk?.lines.length ?? 0;
       if (drawn >= limit && entry.hunk) continue;
+
       if (entry.file !== file) {
         file = entry.file;
         const box = el("div", "changes-file");
@@ -617,11 +668,13 @@ export function changesView({
         box.append(rows);
         nodes.push(box);
       }
+
       if (!entry.hunk) {
         rows.append(noHunks(file));
         aim(rows.parentElement, file, null);
         continue;
       }
+
       const risk = risks.get(entry.hunk) ?? null;
       const view = hunkView(file, entry.hunk, {
         risk,
@@ -632,9 +685,11 @@ export function changesView({
       accounted += view.accounted;
       rows.append(view.node);
     }
+
     if (accounted < total) {
       nodes.push(moreButton(total - accounted, more, { collapsed: drawn === 0 }));
     }
+
     return nodes;
   }
 
@@ -653,21 +708,26 @@ export function changesView({
     if (file.binary || file.hunks.length === 0) {
       part.append(noHunks(file));
       aim(part, file, null);
+
       return part;
     }
+
     if (viewedFiles.has(file.path)) return part;
+
     const rows = el("div", "changes-rows");
     let drawn = 0;
     let accounted = 0;
     const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
     for (const hunk of file.hunks) {
       if (drawn >= limit) break;
+
       const risk = risks.get(hunk) ?? null;
       const view = hunkView(file, hunk, { risk, marks: marks.get(file), limit: limit - drawn });
       drawn += view.drawn;
       accounted += view.accounted;
       rows.append(view.node);
     }
+
     part.append(rows);
     if (accounted < total) {
       part.append(
@@ -681,6 +741,7 @@ export function changesView({
         ),
       );
     }
+
     return part;
   }
 
@@ -692,6 +753,7 @@ export function changesView({
     head.append(el("span", "changes-stats", `+${file.added} -${file.removed}`));
     // Files order alone folds a file ticked Viewed: Walkthrough order draws steps, not files.
     if (order !== "files") return head;
+
     const viewedLabel = el("label", "changes-viewed");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
@@ -717,6 +779,7 @@ export function changesView({
     });
     viewedLabel.append(checkbox, el("span", "", "Viewed"));
     head.append(viewedLabel);
+
     return head;
   }
 
@@ -740,6 +803,7 @@ export function changesView({
     const button = el("button", "button changes-more", label);
     button.type = "button";
     button.addEventListener("click", more);
+
     return button;
   }
 
@@ -773,8 +837,10 @@ export function changesView({
         redraw(block, hunkView(file, hunk, { risk, marks, limit: Infinity }).node);
       });
       block.append(fold);
+
       return { node: block, drawn: 1, accounted: hunk.lines.length };
     }
+
     const head = el("div", "changes-hunk");
     head.append(el("span", "changes-hunk-header", hunk.header));
     if (shownRisk) head.append(riskLabel(shownRisk));
@@ -786,12 +852,14 @@ export function changesView({
       const pairs = intralinePairs(hunk.lines, limit);
       for (let i = 0; i < hunk.lines.length; i += 1) {
         if (used >= limit) break;
+
         const line = hunk.lines[i];
         used += 1;
         block.append(lineRow(file, line, pairs.get(i) ?? null));
         appendMarks(block, marks, line.new);
       }
     }
+
     return { node: block, drawn: used, accounted: used };
   }
 
@@ -819,16 +887,19 @@ export function changesView({
         consumed += 1;
         continue;
       }
+
       const dels = [];
       const adds = [];
       while (i < lines.length && lines[i].kind === "del") {
         dels.push(lines[i]);
         i += 1;
       }
+
       while (i < lines.length && lines[i].kind === "add") {
         adds.push(lines[i]);
         i += 1;
       }
+
       const rows = Math.max(dels.length, adds.length);
       for (let k = 0; k < rows && consumed < limit; k += 1) {
         const d = dels[k] ?? null;
@@ -844,6 +915,7 @@ export function changesView({
         consumed += (d ? 1 : 0) + (a ? 1 : 0);
       }
     }
+
     return consumed;
   }
 
@@ -851,9 +923,11 @@ export function changesView({
   // its row in `block`; nothing for a line with none, or with no new side (`number` null).
   function appendMarks(block, marks, number) {
     if (number === null) return;
+
     const placedNotes = marks.notes.get(number);
     const placedFindings = marks.findings.placed.get(number);
     if (!placedNotes && !placedFindings) return;
+
     const cards = el("div", "changes-notes");
     for (const note of placedNotes ?? []) cards.append(noteCard(note));
     for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
@@ -862,13 +936,16 @@ export function changesView({
 
   function splitCell(file, line, side, range) {
     if (!line) return el("div", "changes-split-cell empty");
+
     const cell = el("div", `changes-split-cell ${line.kind}`);
     if (side === "new" && line.new !== null) cell.append(noteNumber(file, line));
     else {
       const n = side === "old" ? line.old : line.new;
       cell.append(el("span", "changes-number", n === null ? "" : String(n)));
     }
+
     cell.append(renderDiffText(line.text, range, languageForPath(file.path)));
+
     return cell;
   }
 
@@ -901,6 +978,7 @@ export function changesView({
       link.dataset.memoryId = finding.memory;
       card.append(link);
     }
+
     return card;
   }
 
@@ -914,6 +992,7 @@ export function changesView({
       el("span", "changes-sign", sign),
       renderDiffText(line.text, range, languageForPath(file.path)),
     );
+
     return row;
   }
 
@@ -926,6 +1005,7 @@ export function changesView({
     button.dataset.path = file.path;
     button.dataset.line = String(line.new);
     button.dataset.snippet = line.text;
+
     return button;
   }
 
@@ -935,6 +1015,7 @@ export function changesView({
   function redraw(old, node) {
     const held = inlineComposer && old.contains(inlineComposer.node);
     old.replaceWith(node);
+
     // The note being written was in the part replaced: it goes under its line in the new one.
     if (held) placeComposer(false);
     const activeList = order === "walkthrough" ? steps() : hunks();
@@ -976,6 +1057,7 @@ export function changesView({
 
   function ensureDiffFindBar() {
     if (diffFindBar) return diffFindBar;
+
     diffFindBar = el("div", "code-find-bar changes-find-bar");
     diffFindBar.hidden = true;
     diffFindInput = el("input", "field code-find-input");
@@ -1009,6 +1091,7 @@ export function changesView({
     nextBtn.addEventListener("click", () => stepDiffFind(1));
     closeBtn.addEventListener("click", () => closeFind());
     diffFindBar.append(diffFindInput, diffFindCount, prevBtn, nextBtn, closeBtn);
+
     return diffFindBar;
   }
 
@@ -1026,8 +1109,10 @@ export function changesView({
     const raw = diffFindInput?.value ?? "";
     if (!raw) {
       if (diffFindCount) diffFindCount.textContent = "";
+
       return;
     }
+
     const needle = raw.toLowerCase();
     for (const span of viewEl.querySelectorAll(".changes-text")) {
       const text = (span.dataset.rawText ?? span.textContent ?? "").toLowerCase();
@@ -1037,10 +1122,13 @@ export function changesView({
         diffFindHits.push(row);
       }
     }
+
     if (diffFindHits.length === 0) {
       if (diffFindCount) diffFindCount.textContent = "0 matches";
+
       return;
     }
+
     diffFindIdx = Math.min(prevIdx, diffFindHits.length - 1);
     const target = diffFindHits[diffFindIdx];
     target.classList.add("current");
@@ -1050,6 +1138,7 @@ export function changesView({
 
   function stepDiffFind(delta) {
     if (diffFindHits.length === 0) return;
+
     diffFindHits[diffFindIdx]?.classList.remove("current");
     diffFindIdx = (diffFindIdx + delta + diffFindHits.length) % diffFindHits.length;
     const target = diffFindHits[diffFindIdx];
@@ -1060,6 +1149,7 @@ export function changesView({
 
   function openFind() {
     if (!shown) return;
+
     const bar = ensureDiffFindBar();
     if (!bar.isConnected) viewEl.prepend(bar);
     bar.hidden = false;
@@ -1070,10 +1160,12 @@ export function changesView({
 
   function closeFind() {
     if (!diffFindBar || diffFindBar.hidden) return false;
+
     diffFindBar.hidden = true;
     clearDiffFindMarks();
     diffFindHits = [];
     viewEl.focus({ preventScroll: true });
+
     return true;
   }
 
@@ -1088,6 +1180,7 @@ export function changesView({
   function close() {
     if (!shown) return true;
     if (holdDraft("leaving the changes")) return false;
+
     closeInlineComposer();
     if (diffFindBar) diffFindBar.hidden = true;
     diffFindHits = [];
@@ -1102,6 +1195,7 @@ export function changesView({
     viewEl.hidden = true;
     viewEl.replaceChildren();
     onClose();
+
     return true;
   }
 
@@ -1114,12 +1208,14 @@ export function changesView({
   // `action`, and returns true; else false.
   function holdDraft(action) {
     if (!hasDraft()) return false;
+
     const label = inlineComposer.node.querySelector(".composer-label");
     label.textContent = `Save or discard this note before ${action}.`;
     label.classList.add("failed");
     const area = inlineComposer.node.querySelector("textarea");
     area.scrollIntoView({ block: "nearest" });
     area.focus();
+
     return true;
   }
 
@@ -1132,13 +1228,16 @@ export function changesView({
 
   function openInlineComposer(anchorEl, path, line, snippet) {
     if (holdDraft("writing another")) return;
+
     closeInlineComposer();
     const row = anchorEl.closest(".changes-line, .changes-split-row");
     if (!row || !saveInlineNote) {
       close();
       addNote(path, line);
+
       return;
     }
+
     const box = el("div", "changes-inline-composer");
     const label = el("div", "composer-label", `Note on ${path}:${line}`);
     const area = el("textarea", "field");
@@ -1150,6 +1249,7 @@ export function changesView({
     // The text written so far goes with the note to the file.
     jumpBtn.addEventListener("click", () => {
       if (saving) return;
+
       const text = area.value;
       closeInlineComposer();
       close();
@@ -1162,6 +1262,7 @@ export function changesView({
     });
     const saveBtn = el("button", "button primary", "Save note");
     saveBtn.type = "button";
+
     // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
     // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.
     let saving = false;
@@ -1172,6 +1273,7 @@ export function changesView({
     async function save() {
       const body = area.value.trim();
       if (!body || saving) return;
+
       busy(true);
       let err;
       try {
@@ -1181,15 +1283,20 @@ export function changesView({
       } finally {
         busy(false);
       }
+
       if (err) {
         onError(err);
+
         return;
       }
+
       // The view may have closed, or another composer opened, while the note was saved: this
       // box is then gone, and what replaced it is not this save's to close.
       if (inlineComposer?.node !== box) return;
+
       closeInlineComposer();
       if (!shown || !read) return;
+
       cachedMarks = null;
       draw();
       onDraftLetGo();
@@ -1230,20 +1337,27 @@ export function changesView({
   viewEl.addEventListener("keydown", (event) => {
     // Keys typed into a field are its own; a ticked box takes no text.
     if (event.target.closest('textarea, input:not([type="checkbox"])')) return;
+
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       if (closeFind()) return;
+
       // Pressed outside a note with text, it shows the note, where it discards it.
       if (inlineComposer) {
         if (!holdDraft("closing it")) discardInlineComposer();
+
         return;
       }
+
       close();
+
       return;
     }
+
     const held = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
     if (held || !read) return;
+
     if (event.key === "n" || event.key === "p") {
       event.preventDefault();
       step(event.key === "n" ? 1 : -1);
@@ -1254,36 +1368,45 @@ export function changesView({
   // whether it moved: nothing at either end.
   function step(by) {
     if (!shown || !read) return false;
+
     if (order === "walkthrough") {
       const all = steps();
       const next = current + by;
       if (next < 0 || next >= all.length) return false;
+
       // Read layout before mutating `aria-current` so the browser does not force a reflow.
       const top = all[next].offsetTop - paddingTop();
       current = next;
       markCurrent();
       scrollSmoothly(viewEl, top);
+
       return true;
     }
+
     const blocks = hunks();
     if (blocks.length === 0) return false;
+
     const next = Math.max(0, Math.min(blocks.length - 1, current + by));
     if (next === current && by !== 0) return false;
+
     current = next;
     markCurrent();
     scrollSmoothly(viewEl, blocks[next].offsetTop - paddingTop());
+
     return true;
   }
 
   // Returns `{ path, line }` for the first new-side line of the current walkthrough step or hunk.
   function currentTarget() {
     if (!shown) return null;
+
     const scope =
       order === "walkthrough"
         ? (steps()[current] ?? viewEl)
         : ([...viewEl.querySelectorAll(".changes-hunk-block")][current] ?? viewEl);
     const number = scope.querySelector(".changes-number.new");
     if (!number) return null;
+
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
@@ -1291,6 +1414,7 @@ export function changesView({
   // Changes view.
   function showRawDiff(title, diff) {
     if (holdDraft("showing other changes")) return;
+
     closeInlineComposer();
     request += 1;
     shown = { from: "", to: "", run: null, rawTitle: title };

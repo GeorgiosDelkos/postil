@@ -204,6 +204,7 @@ test("a link or a mark not yet closed, as a reply streams it, is read in no time
     const long = mark.repeat(20000);
     assert.equal(plainText(inline(long)), long);
   }
+
   markdownBlocks("> ".repeat(5000) + "deep");
   markdownBlocks(Array.from({ length: 400 }, (_, depth) => `${" ".repeat(depth)}- x`).join("\n"));
   assert.ok(performance.now() - before < 2000, "unclosed marks must not hang the page");
@@ -299,9 +300,11 @@ test("a place in a file as agents write it, and the file of the repository it na
   for (const written of ["src/a.rs:12", "src/a.rs:12-20", "src/a.rs:12:5", "src/a.rs#L12-L20"]) {
     assert.deepEqual(fileTarget(written), { path: "src/a.rs", line: 12 }, written);
   }
+
   for (const written of ["https://a.io", "mailto:a@b.io", "#top", "two words.rs", "a.rs:x", ""]) {
     assert.equal(fileTarget(written), null, written);
   }
+
   // A link's address may hold a space; a line break still ends it.
   assert.deepEqual(fileTarget("my notes.md:4", { spaces: true }), { path: "my notes.md", line: 4 });
   assert.equal(fileTarget("my\nnotes.md", { spaces: true }), null);
@@ -362,6 +365,7 @@ class FakeNode {
   }
   remove() {
     if (!this.parentNode) return;
+
     const idx = this.parentNode.childNodes.indexOf(this);
     if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
     this.parentNode = null;
@@ -587,6 +591,7 @@ test("a code block is colored once it has settled, and at once the next time", a
     assert.deepEqual(asked, ['api/highlight {"language":"rust","text":"fn a"}'], "asked once");
     assert.equal(outline(pre(first)), "pre.run-code(span.k(fn) a)");
     assert.equal(outline(pre(second)), "pre.run-code(span.k(fn) a)");
+
     // A block drawn and replaced before it settled (a reply still streaming) is not asked for.
     const streaming = new FakeNode("div");
     streaming.onPage = true;
@@ -662,6 +667,7 @@ test("review of PR #143: a link's label holds no button, and other repositories 
         outline(hub.childNodes[0]),
         "p(span.md-ref(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and code(src/math.rs))",
       );
+
       // The repository's files changed: the same text is drawn again, for the files there are.
       setFileLinks({ resolve: () => null, open() {} });
       fillMarkdown(view, text);
@@ -803,6 +809,7 @@ test("markdown document helpers: path detection, heading slugs, and relative pat
   assert.equal(headingSlug("Overview", seen), "overview");
   assert.equal(headingSlug("Overview", seen), "overview-1");
   assert.equal(headingSlug("Overview", seen), "overview-2");
+
   // Avoid colliding with a literal heading whose slug already took `-1`.
   const collide = new Map();
   assert.equal(headingSlug("Setup 1", collide), "setup-1");
@@ -911,6 +918,7 @@ test("fillMarkdown document mode: real h1-h6 levels, anchors, relative links, an
         ["src/a.rs", 12, null],
         ["README.md", null, null],
       ]);
+
       // Images stay external links and never emit <img> tags.
       const imageLink = para.childNodes.find((n) => n.tag === "a");
       assert.equal(imageLink.href, "https://example.com/a.png");
@@ -988,6 +996,7 @@ test("a file's front matter is a table of its keys, and its text when it is more
       paragraph(text("Text")),
     ]);
   }
+
   // A file that is only front matter, and one whose front matter is empty.
   assert.deepEqual(fileBlocks("---\ntitle: Guide\n---"), [
     { type: "frontmatter", entries: [["title", "Guide"]] },
@@ -1039,6 +1048,7 @@ test("fillMarkdown draws front matter as text, never as elements of its own", ()
     assert.equal(view.childNodes[0].childNodes[0].childNodes[0].childNodes[0].attrs.scope, "row");
     fillMarkdown(view, "---\na:\n  - b\n---", { document: true });
     assert.equal(outline(view), "div(pre.md-frontmatter.md-frontmatter-text(a:\n  - b))");
+
     // A blank line before it: no front matter.
     fillMarkdown(view, "\n---\ntitle: Guide\n---", { document: true });
     assert.equal(view.childNodes[0].tag, "hr");
@@ -1060,6 +1070,7 @@ test("<details> over several blocks: tags on the text's lines, Markdown inside, 
     assert.deepEqual(details.blocks[3].summary, [text("Inner")]);
     assert.deepEqual(types(details.blocks[3].blocks), ["heading"]);
   }
+
   // All of it on one line.
   assert.deepEqual(markdownBlocks("<details><summary>One</summary>line</details>"), [
     { type: "details", open: false, summary: [text("One")], blocks: [paragraph(text("line"))] },
@@ -1075,6 +1086,7 @@ test("<details> never closed, or written to do harm, is read as text", () =>
       assert.deepEqual(types(blocks), ["paragraph", "paragraph", "paragraph", "heading"]);
       assert.deepEqual(blocks[0], paragraph(text("<details><summary>More</summary>")));
     }
+
     // Attributes are read for `open` alone, and none is put on an element.
     const hostile =
       '<details open ontoggle="alert(1)" onclick=alert(2) style="position:fixed" id=app>\n' +
@@ -1084,6 +1096,7 @@ test("<details> never closed, or written to do harm, is read as text", () =>
       const view = new FakeNode("div");
       fillMarkdown(view, hostile, { document });
       const [details] = view.childNodes;
+
       // The `<img>` names no image of the repository: its tag in a reply, its label in a file.
       const image = document ? "span.md-ref(image)" : "<img src=x onerror=alert(4)>";
       assert.equal(
@@ -1098,6 +1111,7 @@ test("<details> never closed, or written to do harm, is read as text", () =>
         assert.deepEqual(node.style, {});
       }
     }
+
     // Many that open and none that closes: read once, not once for each.
     const started = Date.now();
     markdownBlocks("<details>\n".repeat(20_000));
@@ -1127,6 +1141,7 @@ test("a file's images: one of the repository is drawn, and any other is its labe
       assert.equal(pic.width, undefined);
       assert.equal(logo.src, "api/image?path=art%2Flogo.SVG");
       assert.equal(logo.alt, "");
+
       // One the app will not serve becomes the label it would have been, which opens the file.
       pic.listeners.error();
       assert.equal(outline(para), "p(button.md-file(A pic) and img.md-image())");
@@ -1195,6 +1210,7 @@ test("a file's images: one of the repository is drawn, and any other is its labe
     } finally {
       setFileLinks(null);
     }
+
     // With no project there is no file to draw.
     const view = new FakeNode("div");
     fillMarkdown(view, "![x](pic.png)", { document: true, basePath: "docs/guide.md" });
@@ -1248,6 +1264,7 @@ test("a file's footnotes: cited by number in the order of the text, and listed a
       { refs: 1, blocks: [paragraph(text("Last."))] },
     ],
   });
+
   // A note holds blocks of its own, and what follows it unindented is the text's.
   const held = fileBlocks(
     "A[^a]\n\n[^a]: First.\n\n    - item\n\n    ```sh\n    ls\n    ```\n\nAfter.",
@@ -1260,6 +1277,7 @@ test("a file's footnotes: cited by number in the order of the text, and listed a
     paragraph(text("A[^a]")),
     paragraph(text("[^a]: Note.")),
   ]);
+
   // A label is only a name: markup in one is never read, and a name of the object's own
   // names no note.
   const marked = fileBlocks("A[^<b>x</b>] B[^__proto__] C[^constructor]\n\n[^<b>x</b>]: Note.");
@@ -1324,6 +1342,7 @@ test("fillMarkdown draws footnotes as jumps between the text and the notes, with
       all(view).some((node) => node.id !== undefined || "id" in node.attrs),
       false,
     );
+
     // A note that ends in text has its way back at the end of that line.
     fillMarkdown(view, "T[^a]\n\n[^a]: Note.", { document: true });
     assert.equal(
@@ -1360,6 +1379,7 @@ test("a sentence about <details> is a sentence: only GitHub's forms of the tags 
       ]) {
         assert.equal(types(read(source)).includes("details"), false, source);
       }
+
       // A `</summary>` in code does not end the summary, on its line or over several.
       for (const source of [
         "<details><summary>The `</summary>` tag</summary>\n\nBody `</details>` here.\n\n</details>",
@@ -1376,11 +1396,13 @@ test("a sentence about <details> is a sentence: only GitHub's forms of the tags 
           },
         ]);
       }
+
       // A summary never closed is no summary: all of it is the body.
       const [unsummed] = read("<details>\n<summary>Never closed\n\nBody\n</details>");
       assert.deepEqual(unsummed.summary, [text("Details")]);
       assert.deepEqual(types(unsummed.blocks), ["paragraph", "paragraph"]);
     }
+
     // As a reply streams, the sentence stays paragraphs, also once a later line holds the
     // closing tag in its prose.
     const stream = `${about}\n\nClose with </details> always.\n\n</details> is the tag.`;
@@ -1392,6 +1414,7 @@ test("a sentence about <details> is a sentence: only GitHub's forms of the tags 
       const drawn = JSON.stringify(serialize(streamed));
       assert.equal(drawn.includes('"details"'), false, stream.slice(0, end));
     }
+
     assert.deepEqual(serialize(streamed), serialize(whole));
     assert.equal(whole.childNodes.length, 6);
   }));
@@ -1415,12 +1438,14 @@ test("<details> that never close, or close out of step, are read in no time", ()
     const [took] = timed(source);
     assert.ok(took < 5000, `${took} ms for ${source.slice(0, 40)}`);
   }
+
   // Two open and one closes, sixty thousand times: each inner one folds, and each outer
   // one, which nothing closes, is text.
   const [took, blocks] = timed("<details>\n<details>\nx\n</details>\n".repeat(60_000));
   assert.ok(took < 10_000, `${took} ms`);
   assert.equal(blocks.filter((block) => block.type === "details").length, 60_000);
   assert.equal(blocks.filter((block) => block.type === "paragraph").length, 60_000);
+
   // What a block's closing tag left on its line is a line of its own, and the pairs found
   // before it still hold for the lines after it.
   const mixed = markdownBlocks(
@@ -1480,6 +1505,7 @@ test("a file's code spans, setext headings and rules", () => {
 test("a file's footnotes: where a note ends, tables in reading order, and a link's label", () =>
   withDocument(() => {
     const cite = (number, ref) => ({ type: "footnote", number, ref });
+
     // What is not indented after a note's indented block is the text's, with no blank line
     // between them either.
     const ended = fileBlocks(
@@ -1494,6 +1520,7 @@ test("a file's footnotes: where a note ends, tables in reading order, and a link
         notes: [{ refs: 1, blocks: [paragraph(text("First goes on.")), paragraph(text("More."))] }],
       },
     ]);
+
     // A table's header is read before its rows.
     const table = fileBlocks("| h[^b] | x |\n|---|---|\n| r[^a] | r[^b] |\n\n[^a]: A\n[^b]: B");
     assert.deepEqual(table[0].header[0], [text("h"), cite(1, 1)]);
@@ -1505,6 +1532,7 @@ test("a file's footnotes: where a note ends, tables in reading order, and a link
       { refs: 2, blocks: [paragraph(text("B"))] },
       { refs: 1, blocks: [paragraph(text("A"))] },
     ]);
+
     // Cited in a link's label, the note is listed, and its number there is no button.
     const view = new FakeNode("div");
     fillMarkdown(view, "[see[^a]](https://a.example)\n\n[^a]: A", { document: true });
@@ -1544,6 +1572,7 @@ test("a file's images as they are commonly written, and none in a view that draw
         assert.equal(image.src, `api/image?path=${path}`, written);
         assert.equal(image.draggable, false);
       }
+
       // Still only a file the repository's index knows, by a path that stays inside it.
       for (const written of [
         "![x](%2e%2e/%2e%2e/etc/pic.png)",
@@ -1558,6 +1587,7 @@ test("a file's images as they are commonly written, and none in a view that draw
       ]) {
         assert.notEqual(draw(written).tag, "img", written);
       }
+
       // A view told to draw no files asks for none.
       const off = draw('![x](pic.png) <img src="pic.png">', { files: false });
       assert.equal(outline(off.parentNode), "p(span.md-ref(x) span.md-ref(image))");
@@ -1577,6 +1607,7 @@ test("a file's footnote definitions: none inside a comment or <pre>, and blocks 
   const pre = fileBlocks("<pre>\n[^1]: in pre\n</pre>\n\nafter");
   assert.deepEqual(types(pre), ["code", "paragraph"]);
   assert.equal(pre[0].text, "[^1]: in pre");
+
   // Nor does a note's paragraph go on over a line that closes a comment or a tag.
   const closing = fileBlocks("A[^n]\n\n[^n]: note\n-->\n</div>");
   assert.deepEqual(closing.at(-1).notes[0].blocks, [paragraph(text("note"))]);
@@ -1589,6 +1620,7 @@ test("a file's footnote definitions: none inside a comment or <pre>, and blocks 
     [2, 1],
   );
   assert.deepEqual(types(fileBlocks("> quote\n[^1]: n\n> more")), ["quote", "quote"]);
+
   // Cited, each note is still listed.
   const cited = fileBlocks("Para[^1]\n[^1]: n\n---");
   assert.deepEqual(types(cited), ["paragraph", "hr", "footnotes"]);

@@ -134,6 +134,7 @@ test("a file that cannot be shown is named by its place in the repository", () =
     whyNotShown("pic.png", binary, where),
     "pic.png is not text: there is nothing to show.",
   );
+
   // Another reason is the server's own, without the folder the repository is in.
   const large = { status: 422, body: "/home/me/repo/big.bin is 30 MB, too large to show" };
   assert.equal(whyNotShown("big.bin", large, where), "big.bin is 30 MB, too large to show");

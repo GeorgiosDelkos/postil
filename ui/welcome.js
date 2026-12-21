@@ -42,11 +42,13 @@ export function welcomeScreen({
   let quoteLoadedOnce = false;
   let quoteBusy = false;
   let recentProjects = [];
+
   // Whether the list was read: empty before that says nothing.
   let recentKnown = false;
   let recentGen = 0;
   const removing = new Set();
   let arriving = null;
+
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -79,25 +81,32 @@ export function welcomeScreen({
     let response;
     try {
       await settledOrLate(beforeSwitch());
+
       // The page answered while the save was waited for: a note begun meanwhile would be lost
       // by the reload, so it is asked about again before the open goes out.
       if (guardDraft("opening another project")) {
         settleSwitch();
+
         return false;
       }
+
       const body = JSON.stringify({ path, stop, keepBackground });
       response = await fetch(route, { method: "POST", body });
     } catch (error) {
       settleSwitch();
       showWelcome();
       showWelcomeError(path, `cannot open ${path}: ${error}`);
+
       return false;
     }
+
     if (response.ok) {
       window.ipc?.postMessage("maximize");
       location.reload();
+
       return true;
     }
+
     // Read while this open still holds the switch: another begun meanwhile would have this
     // one's answer drawn over its own.
     const why =
@@ -120,14 +129,17 @@ export function welcomeScreen({
           run: () => requestProject(route, path, { stop: true, answer: true }),
         },
       ]);
+
       return "conflict";
     }
+
     // 422: the folder is not in a repository, which `git init` can fix in place.
     const init = {
       label: "Make it a git repository",
       run: () => requestProject("api/init", path, { answer: true }),
     };
     showWelcomeError(path, why, response.status === 422 ? [init] : []);
+
     return false;
   }
 
@@ -187,15 +199,18 @@ export function welcomeScreen({
             }
           }
         }
+
         return outcome;
       };
       // Return held down from what asked (a project's line) must not answer as well.
       button.addEventListener("keydown", (event) => {
         if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
       });
+
       return button;
     });
     $("welcome-error-actions").replaceChildren(...buttons);
+
     // The answer most asked for is one Return away.
     buttons[0]?.focus();
   }
@@ -214,6 +229,7 @@ export function welcomeScreen({
   function drawQuote() {
     const words = `${currentQuote.quote}\n${currentQuote.author}`;
     if (quoteDrawn === words) return;
+
     quoteDrawn = words;
     const by = el("span", "welcome-quote-by");
     by.append(
@@ -232,6 +248,7 @@ export function welcomeScreen({
     for (const each of ["morning", "afternoon", "evening", "night"]) {
       welcomeEl.classList.remove(`at-${each}`);
     }
+
     welcomeEl.classList.add(`at-${part}`);
     $("welcome-day").textContent = dayLine(now);
   }
@@ -239,6 +256,7 @@ export function welcomeScreen({
   // Reads the day's quote, or with `fresh` another; one of the page's own without an answer.
   async function refreshQuote({ fresh = false } = {}) {
     if (quoteBusy) return;
+
     quoteBusy = true;
     let data = null;
     try {
@@ -247,10 +265,12 @@ export function welcomeScreen({
     } catch {
       // The page has quotes of its own.
     }
+
     quoteBusy = false;
     if (data?.userName) userName = data.userName;
     if (data?.quote && data?.author) currentQuote = { quote: data.quote, author: data.author };
     else if (fresh) currentQuote = nextFallbackQuote(currentQuote.quote);
+
     drawGreeting();
   }
 
@@ -259,6 +279,7 @@ export function welcomeScreen({
     document.body.classList.add("welcome-mode");
     const wasHidden = welcomeEl.hidden;
     welcomeEl.hidden = false;
+
     // A question hidden with the screen (a draft to save first) still stands.
     if (asking !== null) $("welcome-error").hidden = false;
     // The parts come in one after another, once: what is drawn again later stands still, as
@@ -269,6 +290,7 @@ export function welcomeScreen({
       arriving = setTimeout(() => welcomeEl.classList.remove("is-arriving"), ARRIVE_MS);
       arriving.unref?.();
     }
+
     drawDay();
     drawGreeting();
     if (loadQuote && !quoteLoadedOnce) void refreshQuote();
@@ -286,6 +308,7 @@ export function welcomeScreen({
   // Hub's waiting launch already let go (`onQuestionDropped`).
   function dropQuestion() {
     if (asking === null) return;
+
     const path = asking;
     asking = null;
     $("welcome-error").hidden = true;
@@ -305,6 +328,7 @@ export function welcomeScreen({
     welcomeEl.hidden = true;
     $("welcome-error").hidden = true;
     if (!wasShown) return;
+
     onToggle();
     codeEl.focus();
   }
@@ -337,6 +361,7 @@ export function welcomeScreen({
       el("span", "project-where", where),
     );
     node.addEventListener("click", run);
+
     return node;
   }
 
@@ -349,30 +374,38 @@ export function welcomeScreen({
   // up the contents. Returns whether the key was one of them.
   function key(event) {
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
+
     // A key typed into a field is the field's.
     const target = event.target;
     if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) {
       return false;
     }
+
     const entries = [...$("recent").children];
     if (/^[1-9]$/.test(event.key)) {
       // A key held down opens once, and nothing opens over a project that is opening.
       if (event.repeat || state.switching) return false;
+
       const node = tileOf(entries[Number(event.key) - 1]);
       // The last line is Open a folder, which has no number.
       if (!node || node === entries.at(-1) || node.disabled) return false;
+
       event.preventDefault?.();
       node.click();
+
       return true;
     }
+
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step || entries.length === 0) return false;
+
     event.preventDefault?.();
     const at = entries.findIndex(
       (entry) => entry === document.activeElement || entry.contains?.(document.activeElement),
     );
     const next = at < 0 ? (step > 0 ? 0 : entries.length - 1) : at + step;
     focusTile(entries[Math.max(0, Math.min(entries.length - 1, next))]);
+
     return true;
   }
 
@@ -390,6 +423,7 @@ export function welcomeScreen({
 
   async function removeRecent(path, button) {
     if (removing.has(path)) return;
+
     const recentEl = $("recent");
     const slot = button.parentElement;
     const active = document.activeElement;
@@ -407,8 +441,10 @@ export function welcomeScreen({
         removing.delete(path);
         showToast(why || "Could not remove project.", "fail");
         drawProjects(focusAt);
+
         return;
       }
+
       const next = await response.json();
       removing.delete(path);
       if (gen === recentGen && removing.size === 0) {
@@ -416,6 +452,7 @@ export function welcomeScreen({
       } else {
         recentProjects = recentProjects.filter((project) => project.path !== path);
       }
+
       drawGreeting();
       drawProjects(focusAt);
       if (gen !== recentGen && removing.size === 0) void loadRecent();
@@ -433,6 +470,7 @@ export function welcomeScreen({
     const here = state.projectOpen ? state.repo : null;
     const isHere = ({ path }) => path === here?.root;
     const others = recentProjects.filter((project) => !isHere(project)).slice(0, here ? 10 : 11);
+
     // The open project takes the first number.
     const numberAt = (index) => (index < NUMBERED ? String(index + 1) : "");
     const tiles = others.map((project, index) => {
@@ -456,18 +494,21 @@ export function welcomeScreen({
       remove.append(uiIcon("close"));
       remove.addEventListener("click", () => void removeRecent(project.path, remove));
       slot.append(node, remove);
+
       return slot;
     });
     if (here) {
       const { tone, text } = projectState();
       const title = [homeShort(here.root ?? ""), text].filter(Boolean).join("\n");
       const run = () => hideWelcome();
+
       // "Open now" says the tile is the project open, not what opening it does (#364).
       const where = text ? `Open now · ${text}` : "Open now";
       const node = tile({ icon: "folder", tone, number: "1", name: here.name, where, title, run });
       node.setAttribute("aria-current", "true");
       tiles.unshift(node);
     }
+
     const open = tile({
       icon: "plus",
       name: "Open a folder…",
@@ -484,6 +525,7 @@ export function welcomeScreen({
     const first = recentKnown && tiles.length === 1;
     if (first) welcomeEl.classList.add("is-first");
     else welcomeEl.classList.remove("is-first");
+
     $("welcome-label").textContent = first ? "Begin" : "Projects";
     $("welcome-keys").replaceChildren(...keyHints(first, Boolean(here)));
     if (at >= 0) {
@@ -504,8 +546,10 @@ export function welcomeScreen({
       return node;
     };
     if (first) return [hint(["⌘O"], "or drop a folder anywhere on the window")];
+
     const hints = [hint(["1–9"], "open"), hint(["↑", "↓"], "move")];
     if (open) hints.push(hint(["esc"], "back"));
+
     return hints;
   }
 
@@ -513,11 +557,13 @@ export function welcomeScreen({
     const gen = ++recentGen;
     const response = await fetch("api/recent");
     if (gen !== recentGen || removing.size > 0) return;
+
     recentProjects = response.ok ? await response.json() : [];
     const waited = !recentKnown && !state.projectOpen;
     recentKnown = response.ok;
     drawGreeting();
     drawProjects();
+
     // Nothing was drawn to take the focus as the screen showed.
     if (waited && !welcomeEl.hidden) focusTile($("recent").firstElementChild);
   }

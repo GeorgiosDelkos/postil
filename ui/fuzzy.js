@@ -30,11 +30,13 @@ export function preparePaths(paths) {
 export function lowerAligned(path) {
   const lower = path.toLowerCase();
   if (lower.length === path.length) return lower;
+
   let aligned = "";
   for (const char of path) {
     const one = char.toLowerCase();
     aligned += one.length === char.length ? one : char;
   }
+
   return aligned;
 }
 
@@ -44,6 +46,7 @@ export function splitLine(query) {
   const trimmed = query.trim();
   const match = trimmed.match(/^(.*):(\d+)$/);
   if (match && match[1]) return { text: match[1], line: Number(match[2]) };
+
   return { text: trimmed, line: null };
 }
 
@@ -67,6 +70,7 @@ export function rank(query, paths, limit) {
     // Score without allocating a `positions` array; only compute positions for the final top list.
     const scored = scorePath(needle, path, lower, nameStart);
     if (scored === null) continue;
+
     const { score, from } = scored;
     if (top.length < limit) {
       const entry = { path, lower, from, score };
@@ -84,6 +88,7 @@ export function rank(query, paths, limit) {
       }
     }
   }
+
   return top.map(({ path, lower, from }) => ({
     path,
     positions: positionsFrom(needle, lower, from),
@@ -95,10 +100,12 @@ export function rank(query, paths, limit) {
 function scorePath(needle, path, lower, nameStart) {
   const inName = scoreFrom(needle, path, lower, nameStart);
   if (inName !== null) return { score: inName + IN_FILE_NAME, from: nameStart };
+
   if (nameStart > 0) {
     const inPath = scoreFrom(needle, path, lower, 0);
     if (inPath !== null) return { score: inPath, from: 0 };
   }
+
   return null;
 }
 
@@ -120,6 +127,7 @@ function scoreFrom(needle, path, lower, from) {
     prev = found;
     at = found + 1;
   }
+
   return score;
 }
 
@@ -132,6 +140,7 @@ function positionsFrom(needle, lower, from) {
     positions.push(found);
     at = found + 1;
   }
+
   return positions;
 }
 
@@ -139,14 +148,18 @@ function positionsFrom(needle, lower, from) {
 // letter (the `B` of `fooBar`). Uses ASCII char codes on the hot path to avoid string allocations.
 function isWordStart(path, index) {
   if (index === 0) return true;
+
   const prev = path.charCodeAt(index - 1);
   // '/', '_', '-', '.', ' '
   if (prev === 47 || prev === 95 || prev === 45 || prev === 46 || prev === 32) return true;
+
   const curr = path.charCodeAt(index);
   if (curr < 128 && prev < 128) {
     return curr >= 65 && curr <= 90 && (prev < 65 || prev > 90);
   }
+
   const previous = path[index - 1];
   const current = path[index];
+
   return current !== current.toLowerCase() && previous === previous.toLowerCase();
 }

@@ -24,15 +24,19 @@ export function nameAt(text, offset) {
     if (!NAME_PART.test(before)) break;
     start -= before.length;
   }
+
   let end = offset;
   while (end < text.length) {
     const at = String.fromCodePoint(text.codePointAt(end));
     if (!NAME_PART.test(at)) break;
     end += at.length;
   }
+
   if (start === end) return null;
+
   const name = text.slice(start, end);
   if (!NAME_START.test(String.fromCodePoint(name.codePointAt(0)))) return null;
+
   return { start, end, name };
 }
 
@@ -41,6 +45,7 @@ function charBefore(text, index) {
   const low = text.charCodeAt(index - 1);
   const high = index >= 2 ? text.charCodeAt(index - 2) : 0;
   const pair = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+
   return text.slice(pair ? index - 2 : index - 1, index);
 }
 
@@ -72,6 +77,7 @@ export function jumpHistory(max = MAX_PLACES) {
     // a place was shown.
     async step(direction, current, show) {
       if (index < 0) return false;
+
       // Away from the current place, in a file opened another way since, back goes to that
       // place first.
       const away = current?.path !== places[index].path;
@@ -81,15 +87,20 @@ export function jumpHistory(max = MAX_PLACES) {
         const shown = await show(places[next]);
         if (shown === "shown") {
           index = next;
+
           return true;
         }
+
         if (shown === "superseded") return false;
+
         places.splice(next, 1);
         if (next <= index) index -= 1;
         // Going forward, the next place has moved into the slot of the one dropped.
         if (direction < 0) next -= 1;
       }
+
       if (places.length > 0) index = Math.max(index, 0);
+
       return false;
     },
   };

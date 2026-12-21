@@ -14,7 +14,9 @@ function svgEl(tag, attrs = {}, text = "") {
   for (const [k, v] of Object.entries(attrs)) {
     if (v !== undefined && v !== null) node.setAttribute(k, String(v));
   }
+
   if (text) node.textContent = text;
+
   return node;
 }
 
@@ -22,6 +24,7 @@ export function loadDagre() {
   if (typeof window === "undefined") return Promise.resolve(null);
   if (window.dagre) return Promise.resolve(window.dagre);
   if (dagrePromise) return dagrePromise;
+
   dagrePromise = new Promise((resolve) => {
     const onLoad = (scriptEl) => () => {
       if (window.dagre) {
@@ -44,8 +47,10 @@ export function loadDagre() {
         },
         { once: true },
       );
+
       return;
     }
+
     const script = document.createElement("script");
     script.src = DAGRE_SRC;
     script.addEventListener("load", onLoad(script), { once: true });
@@ -56,6 +61,7 @@ export function loadDagre() {
     });
     document.head.append(script);
   });
+
   return dagrePromise;
 }
 
@@ -73,14 +79,18 @@ export function parseMermaid(source) {
   if (flowHeader) {
     const rawDir = (flowHeader[1] || "TB").toUpperCase();
     const direction = rawDir === "TD" ? "TB" : rawDir;
+
     return parseFlowchart(lines.slice(1), direction);
   }
+
   if (/^sequenceDiagram\b/i.test(first)) {
     return parseSequence(lines.slice(1));
   }
+
   if (/^stateDiagram(?:-v2)?\b/i.test(first)) {
     return parseStateDiagram(lines.slice(1));
   }
+
   return null;
 }
 
@@ -99,8 +109,10 @@ function cleanLabel(raw) {
 function parseNodeToken(token) {
   const trimmed = token.trim();
   if (!trimmed) return null;
+
   const idMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\s*(.*)$/);
   if (!idMatch) return null;
+
   const id = idMatch[1];
   const rest = idMatch[2].trim();
   if (!rest) return { id, label: null, shape: null };
@@ -122,6 +134,7 @@ function parseNodeToken(token) {
     const m = rest.match(regex);
     if (m) return { id, label: cleanLabel(m[1]), shape };
   }
+
   return { id, label: null, shape: null };
 }
 
@@ -150,31 +163,39 @@ function splitFlowChain(line) {
       inQuote = !inQuote;
       continue;
     }
+
     if (inQuote) continue;
+
     if (ch === "(") {
       parenDepth += 1;
       continue;
     }
+
     if (ch === ")" && parenDepth > 0) {
       parenDepth -= 1;
       continue;
     }
+
     if (ch === "[") {
       bracketDepth += 1;
       continue;
     }
+
     if (ch === "]" && bracketDepth > 0) {
       bracketDepth -= 1;
       continue;
     }
+
     if (ch === "{") {
       braceDepth += 1;
       continue;
     }
+
     if (ch === "}" && braceDepth > 0) {
       braceDepth -= 1;
       continue;
     }
+
     if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
     // Within a run of blanks only its first can start a connector, every pattern taking the
     // run whole: tried at each, a long run is read again from each, which grows as its square.
@@ -203,6 +224,7 @@ function splitFlowChain(line) {
           arrow: labeled[6].endsWith(">") ? "end" : "none",
         });
       }
+
       i += labeled[0].length - 1;
       segStart = i + 1;
       continue;
@@ -222,7 +244,9 @@ function splitFlowChain(line) {
       segStart = i + 1;
     }
   }
+
   segments.push(line.slice(segStart).trim());
+
   return { segments, connectors };
 }
 
@@ -234,6 +258,7 @@ function parseFlowchart(lines, direction) {
 
   const ensureNode = (spec) => {
     if (!spec) return null;
+
     const existing = nodes.get(spec.id);
     if (existing) {
       if (spec.label !== null) existing.label = spec.label;
@@ -245,9 +270,11 @@ function parseFlowchart(lines, direction) {
         shape: spec.shape ?? "rect",
       });
     }
+
     if (sgStack.length > 0) {
       sgStack[sgStack.length - 1].nodes.add(spec.id);
     }
+
     return spec.id;
   };
 
@@ -266,12 +293,14 @@ function parseFlowchart(lines, direction) {
         cur += ch;
       }
     }
+
     if (cur.trim()) statements.push(cur.trim());
   }
 
   for (const stmt of statements) {
     // A keyword is a whole word: `click-handler --> x` is an edge from a node so named.
     if (/^(?:classDef|class|style|linkStyle|click)\b(?!-)/i.test(stmt)) continue;
+
     const dirMatch = stmt.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dirMatch) {
       if (sgStack.length === 0) {
@@ -279,6 +308,7 @@ function parseFlowchart(lines, direction) {
       }
       continue;
     }
+
     const sgMatch = stmt.match(/^subgraph\s+(.*)$/i);
     if (sgMatch) {
       const rest = sgMatch[1].trim();
@@ -292,6 +322,7 @@ function parseFlowchart(lines, direction) {
       sgStack.push(sg);
       continue;
     }
+
     if (/^end$/i.test(stmt)) {
       sgStack.pop();
       continue;
@@ -303,6 +334,7 @@ function parseFlowchart(lines, direction) {
       if (spec) ensureNode(spec);
       continue;
     }
+
     const groups = segments.map((seg) =>
       seg
         .split(/\s+&\s+/)
@@ -321,6 +353,7 @@ function parseFlowchart(lines, direction) {
   }
 
   if (nodes.size === 0) return null;
+
   return { kind: "flowchart", direction, nodes, edges, subgraphs };
 }
 
@@ -338,8 +371,10 @@ function parseStateDiagram(lines) {
         nodes.set(id, { id, label: "", shape: "dot" });
         return id;
       }
+
       const id = `__end_${(endCount += 1)}`;
       nodes.set(id, { id, label: "", shape: "endDot" });
+
       return id;
     }
     if (!nodes.has(rawId)) {
@@ -355,17 +390,21 @@ function parseStateDiagram(lines) {
       if (/^end\s+note$/i.test(line)) inNote = false;
       continue;
     }
+
     // Keywords are whole words: `Notify --> Sent` and `StyleCheck --> Done` are states.
     if (/^note\b(?!-)/i.test(line)) {
       if (!line.includes(":")) inNote = true;
       continue;
     }
+
     if (/^(?:classDef|class|style)\b(?!-)|^[{}]/i.test(line)) continue;
+
     const dir = line.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dir) {
       direction = dir[1].toUpperCase() === "TD" ? "TB" : dir[1].toUpperCase();
       continue;
     }
+
     const stateAlias = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.-]+)$/i);
     if (stateAlias) {
       nodes.set(stateAlias[2], {
@@ -375,6 +414,7 @@ function parseStateDiagram(lines) {
       });
       continue;
     }
+
     const trans = line.match(
       /^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/,
     );
@@ -390,6 +430,7 @@ function parseStateDiagram(lines) {
       });
       continue;
     }
+
     const desc = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
     if (desc) {
       const existing = nodes.get(desc[1]);
@@ -399,6 +440,7 @@ function parseStateDiagram(lines) {
   }
 
   if (nodes.size === 0) return null;
+
   return { kind: "flowchart", direction, nodes, edges, subgraphs: [] };
 }
 
@@ -412,16 +454,20 @@ function parseSequence(lines) {
     if (existing) {
       if (label) existing.label = label;
       if (actor) existing.actor = true;
+
       return existing;
     }
+
     const p = { id, label: label || id, actor };
     participantMap.set(id, p);
     participants.push(p);
+
     return p;
   };
 
   for (const line of lines) {
     if (/^(?:autonumber|activate|deactivate|title|box|end\s+box)\b(?!-)/i.test(line)) continue;
+
     const decl = line.match(/^(participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i);
     if (decl) {
       ensureParticipant(
@@ -431,6 +477,7 @@ function parseSequence(lines) {
       );
       continue;
     }
+
     // The names' class holds the blanks before the colon: a `\s*` after it had a long run of
     // blanks with no colon read once from each of its blanks, which grows as its square.
     const note = line.match(
@@ -442,6 +489,7 @@ function parseSequence(lines) {
         .map((s) => s.trim())
         .filter(Boolean);
       if (targets.length === 0) continue;
+
       for (const t of targets) ensureParticipant(t);
       events.push({
         type: "note",
@@ -451,6 +499,7 @@ function parseSequence(lines) {
       });
       continue;
     }
+
     // A frame's keyword is a word of its own: `Parser->>DB: query` is a message from Parser,
     // and `Android->>Server: hi` one from Android.
     const frameStart = line.match(/^(loop|alt|opt|par|critical|break)(?:\s+(.*))?$/i);
@@ -462,15 +511,18 @@ function parseSequence(lines) {
       });
       continue;
     }
+
     const frameElse = line.match(/^(else|and)(?:\s+(.*))?$/i);
     if (frameElse) {
       events.push({ type: "frameElse", label: cleanLabel(frameElse[2] ?? "") });
       continue;
     }
+
     if (/^end$/i.test(line)) {
       events.push({ type: "frameEnd" });
       continue;
     }
+
     const msg = line.match(
       /^([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*)\s*(-->>|->>|-->|->|--x|-x|--\)|-\))([+-])?\s*([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*)\s*:\s*(.*)$/,
     );
@@ -489,6 +541,7 @@ function parseSequence(lines) {
   }
 
   if (participants.length === 0 || events.length === 0) return null;
+
   return { kind: "sequence", participants, events };
 }
 
@@ -508,6 +561,7 @@ function longest(lines) {
 function measureNode(node) {
   if (node.shape === "dot") return { width: 18, height: 18 };
   if (node.shape === "endDot") return { width: 22, height: 22 };
+
   const lines = node.label.split("\n");
   const maxChars = Math.max(4, longest(lines));
   let width = Math.max(76, Math.min(240, Math.ceil(maxChars * 7.4 + 28)));
@@ -522,6 +576,7 @@ function measureNode(node) {
   } else if (node.shape === "cylinder") {
     height += 12;
   }
+
   return { width, height };
 }
 
@@ -552,6 +607,7 @@ function layoutFlowchart(parsed, dagre) {
         marginy: 20,
       });
       g.setDefaultEdgeLabel(() => ({}));
+
       // Map every raw node id to an opaque index key (`n0`, `n1`, ...) before passing it to
       // dagre's graphlib: vendored graphlib stores node/edge maps on plain `{}` objects, so raw
       // ids like `__proto__`, `constructor`, or `toString` can pollute `Object.prototype`.
@@ -568,6 +624,7 @@ function layoutFlowchart(parsed, dagre) {
         const size = sizes.get(node.id);
         g.setNode(dagreId(node.id), { width: size.width, height: size.height });
       }
+
       parsed.edges.forEach((edge, i) => {
         const labelLines = edge.label ? edge.label.split("\n") : [];
         const lw = edge.label ? longest(labelLines) * 6.6 + 16 : 0;
@@ -591,6 +648,7 @@ function layoutFlowchart(parsed, dagre) {
           cy: pos.y,
         });
       }
+
       parsed.edges.forEach((edge, i) => {
         const data = g.edge({ v: dagreId(edge.from), w: dagreId(edge.to), name: `e${i}` });
         routes.push({
@@ -600,6 +658,7 @@ function layoutFlowchart(parsed, dagre) {
           labelY: data?.y,
         });
       });
+
       return { boxes, routes };
     } catch {
       // Fall through to simple grid layout if dagre rejects an unusual graph shape.
@@ -623,10 +682,12 @@ function layoutFlowchart(parsed, dagre) {
     });
     cursor += (horizontal ? size.width : size.height) + 44;
   }
+
   for (const edge of parsed.edges) {
     const a = boxes.get(edge.from);
     const b = boxes.get(edge.to);
     if (!a || !b) continue;
+
     routes.push({
       edge,
       points: [
@@ -637,23 +698,28 @@ function layoutFlowchart(parsed, dagre) {
       labelY: (a.cy + b.cy) / 2,
     });
   }
+
   return { boxes, routes };
 }
 
 function smoothPath(points) {
   if (points.length === 0) return "";
   if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+
   if (points.length === 2) {
     return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
   }
+
   let d = `M ${points[0].x} ${points[0].y}`;
   for (let i = 1; i < points.length - 1; i += 1) {
     const mx = (points[i].x + points[i + 1].x) / 2;
     const my = (points[i].y + points[i + 1].y) / 2;
     d += ` Q ${points[i].x} ${points[i].y} ${mx} ${my}`;
   }
+
   const last = points[points.length - 1];
   d += ` L ${last.x} ${last.y}`;
+
   return d;
 }
 
@@ -677,9 +743,11 @@ function renderFlowchartSvg(parsed, dagre) {
     expand(b.x, b.y);
     expand(b.x + b.width, b.y + b.height);
   }
+
   for (const r of routes) {
     for (const pt of r.points) expand(pt.x, pt.y);
   }
+
   if (!Number.isFinite(minX)) return null;
 
   const sgRects = [];
@@ -691,11 +759,13 @@ function renderFlowchartSvg(parsed, dagre) {
     for (const id of sg.nodes) {
       const b = boxes.get(id);
       if (!b) continue;
+
       sx0 = Math.min(sx0, b.x);
       sy0 = Math.min(sy0, b.y);
       sx1 = Math.max(sx1, b.x + b.width);
       sy1 = Math.max(sy1, b.y + b.height);
     }
+
     if (sx0 < Infinity) {
       const rect = {
         title: sg.title,
@@ -768,6 +838,7 @@ function renderFlowchartSvg(parsed, dagre) {
   // 2. Edges
   for (const r of routes) {
     if (r.points.length < 2) continue;
+
     const cls =
       r.edge.style === "dotted"
         ? "md-mermaid-edge dotted"
@@ -778,9 +849,11 @@ function renderFlowchartSvg(parsed, dagre) {
     if (r.edge.arrow === "end" || r.edge.arrow === "both") {
       attrs["marker-end"] = `url(#${markerId})`;
     }
+
     if (r.edge.arrow === "both") {
       attrs["marker-start"] = `url(#${startMarkerId})`;
     }
+
     svg.append(svgEl("path", attrs));
 
     if (r.edge.label) {
@@ -809,6 +882,7 @@ function renderFlowchartSvg(parsed, dagre) {
   for (const node of parsed.nodes.values()) {
     const b = boxes.get(node.id);
     if (!b) continue;
+
     const g = svgEl("g", { class: `md-mermaid-node shape-${node.shape}` });
     if (node.shape === "dot") {
       g.append(svgEl("circle", { cx: b.cx, cy: b.cy, r: 7, class: "md-mermaid-dot" }));
@@ -847,9 +921,11 @@ function renderFlowchartSvg(parsed, dagre) {
         );
       }
     }
+
     if (node.label) {
       appendCenteredText(g, node.label.split("\n"), b.cx, b.cy, "md-mermaid-label", 15);
     }
+
     svg.append(g);
   }
 
@@ -928,6 +1004,7 @@ function renderSequenceSvg(parsed) {
       curY += textH + (selfLoop ? 42 : 28);
     }
   }
+
   while (openFrames.length > 0) {
     const done = openFrames.pop();
     done.y1 = curY;
@@ -993,6 +1070,7 @@ function renderSequenceSvg(parsed) {
         );
       }
     }
+
     svg.append(fg);
   }
 
@@ -1076,6 +1154,7 @@ function renderSequenceSvg(parsed) {
           }),
         );
       }
+
       if (ev.text) {
         const midX = (x1 + x2) / 2;
         appendCenteredText(svg, ev.text.split("\n"), midX, ev.y - 10, "md-mermaid-edge-text", 13);
@@ -1127,5 +1206,6 @@ export function renderMermaidBlock(source) {
   }
 
   wrap.append(bar, stage, pre);
+
   return wrap;
 }

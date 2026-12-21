@@ -275,8 +275,10 @@ async function openAtLine(path, line, anchor = null) {
   if (line && line >= 1) {
     return code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
   }
+
   const opened = await code.openFile(path);
   if (opened && anchor) code.scrollToAnchor(anchor);
+
   return opened;
 }
 
@@ -293,6 +295,7 @@ setFileLinks({
   resolve: (path) => (state.projectOpen ? (fileNamed?.(path) ?? null) : null),
   open: async (path, line, anchor) => {
     if (guardDraft("opening the file", { views: false })) return;
+
     closeDialogs();
     hideViews();
     await openAtLine(path, line, anchor);
@@ -303,7 +306,9 @@ setFileLinks({
 // `match(file, hunk)` holds when given (changes-view.js, `show`).
 function showChangesAt(from, to, match) {
   if (composerHolds("showing the changes")) return;
+
   tray.closeSend();
+
   // A window too narrow for both panes gives this one to the code, where the changes show.
   showCode();
   changes.show(from, to, walkOf(from, to), { match });
@@ -322,13 +327,17 @@ let changesThread = null;
 // no text yet, holds it where it is until the note is saved or discarded.
 function followChangesThread() {
   if (!changesThread) return;
+
   const range = changes.range();
   if (range?.from !== changesThread.from || range.to !== changesThread.to) {
     changesThread = null;
+
     return;
   }
+
   const next = followTip(changesThread, runs.knownViews());
   if (!next || changes.composing()) return;
+
   changesThread = next;
   void changes.show(next.from, next.to, walkOf(next.from, next.to), { focus: false });
 }
@@ -442,6 +451,7 @@ const changes = changesView({
     if (!outcome.ok) return outcome.text;
     if (outcome.taken) redrawNotes();
     showToast(`Saved note on ${path}:${line}`);
+
     return null;
   },
   onError: showError,
@@ -470,7 +480,9 @@ function restoreHeader() {
 let diffAsked = 0;
 async function openDiff(url, title, nothing) {
   if (guardDraft("showing other changes")) return;
+
   const mine = ++diffAsked;
+
   // Another file or view opened meanwhile: the diff is not wanted over it.
   const place = () => JSON.stringify([state.file?.path, inWorkspace(), isMapAlone()]);
   const from = place();
@@ -479,14 +491,19 @@ async function openDiff(url, title, nothing) {
     const response = await fetch(url);
     if (isLate()) return;
     if (!response.ok) throw new Error(await response.text());
+
     const diff = await response.json();
     if (isLate()) return;
+
     if (!diff.patch.trim()) {
       if (diff.newFilesLeftOut) showError(NEW_FILES_LEFT_OUT);
       else showToast(nothing);
+
       return;
     }
+
     if (guardDraft("showing other changes") || composerHolds("showing other changes")) return;
+
     tray.closeSend();
     showCode();
     changes.showRawDiff(title, diff);
@@ -550,6 +567,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   openMemory: (id) => memoryDetail.open(id),
   createIssue: async (note) => {
     if (!state.repo?.root) return false;
+
     const loc =
       note.target === "lines" && note.lines
         ? `${note.path}:${note.lines.start}-${note.lines.end}`
@@ -559,9 +577,11 @@ const noteDetail = noteDialog($("note-dialog"), {
     try {
       await hub.writeIssue({ repo: state.repo.root, context });
       showToast("An agent is writing the issue. It opens on GitHub once written.");
+
       return true;
     } catch (error) {
       showError(error?.message ?? error);
+
       return false;
     }
   },
@@ -626,6 +646,7 @@ const map = diagramView({
   showAnchor: (anchor) => {
     const alone = isMapAlone();
     showCode();
+
     // The map went, and the focus with it: the code has it next.
     if (alone) codeEl.focus();
     if (anchor.target === "folder") {
@@ -669,7 +690,9 @@ const welcome = welcomeScreen({
     if (planActivity.active) return { tone: "work", text: "A plan at work" };
     // The Hub's items, of every repository it follows: never a bare "47 open" (#364).
     if (hubOpenCount === 0) return { tone: "work", text: "" };
+
     const items = hubOpenCount === 1 ? "issue or PR" : "issues and PRs";
+
     return { tone: "work", text: `${hubOpenCount} ${items}` };
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
@@ -703,6 +726,7 @@ async function startLaneInCurrentRepo(payload) {
   const { path, body } = laneRoute(payload);
   const response = await fetch(path, { method: "POST", body: JSON.stringify(body) });
   if (!response.ok) throw new Error(await response.text());
+
   const answer = await response.json();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
@@ -714,8 +738,10 @@ async function startLaneInCurrentRepo(payload) {
     // Said of the merge, not of an agent: one that stops on nothing needs none, and is
     // committed as it is.
     showToast(`Merging the base branch into #${body.number}: an agent resolves what conflicts`);
+
     return;
   }
+
   const started = answer;
   hub.selectWorkKey(`pipeline:${started.id}`);
   showToast(startedLaneSays(started.lane, started.number));
@@ -739,6 +765,7 @@ function updateHubBadge(openCount) {
 
 function updateHubActivityDot() {
   if (!hubBadgeDotEl) return;
+
   const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
   const hasAttention = (state.projectOpen && attentionCount > 0) || planActivity.attention;
   const hasLive =
@@ -755,10 +782,13 @@ function updateHubActivityDot() {
 async function launchLaneForRepo(payload) {
   const { repoPath, ...lanePayload } = payload;
   if (welcome.refuseWhileOpening()) return;
+
   if (state.projectOpen && sameRepoPath(state.repo?.root, repoPath)) {
     await startLaneInCurrentRepo(lanePayload);
+
     return;
   }
+
   const { path, body } = laneRoute(lanePayload);
   await startInBackground(repoPath, path, body);
 }
@@ -772,6 +802,7 @@ async function startInBackground(repoPath, route, body) {
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(await response.text());
+
   const answer = await response.json();
   hub.changed();
   const started = startedWorkOf(route, answer);
@@ -779,6 +810,7 @@ async function startInBackground(repoPath, route, body) {
     ? { label: "Open", run: () => void openPipelineInRepo({ repoPath, ...started, runId: null }) }
     : null;
   showToast(backgroundStartSays(route, body, answer, repoNameOf(repoPath)), "work", open);
+
   return answer;
 }
 
@@ -787,12 +819,16 @@ async function startInBackground(repoPath, route, body) {
 // reloads into.
 async function openPipelineInRepo({ repoPath, pipelineId, runId, threadId = null }) {
   if (welcome.refuseWhileOpening()) return;
+
   if (state.projectOpen && sameRepoPath(state.repo?.root, repoPath)) {
     await focusPipelineInCurrentRepo(pipelineId, runId, threadId);
+
     return;
   }
+
   // A draft refuses the open before the question standing is dropped for it.
   if (guardDraft("opening another project")) return;
+
   welcome.dropQuestion();
   sessionStorage.setItem(
     PENDING_PIPELINE_KEY,
@@ -811,9 +847,11 @@ const plan = planView({
   getMonitoredRepos: () => {
     const monitored = hub.monitoredRepos();
     if (monitored.length) return monitored;
+
     if (state.projectOpen && state.repo?.root) {
       return [{ path: state.repo.root, name: state.repo.name, exists: true }];
     }
+
     return [];
   },
   ensureMonitoredRepos: () => hub.ensureLoaded(),
@@ -888,13 +926,17 @@ const hub = hubView({
   },
   openRepo: (path) => {
     if (welcome.refuseWhileOpening()) return;
+
     if (state.projectOpen && state.repo?.root === path) {
       hideHub();
       setFilesOpen(true);
       showCode();
+
       return;
     }
+
     if (guardDraft("opening another project")) return;
+
     hideHub({ persist: false });
     void welcome.requestProject("api/open", path);
   },
@@ -1018,6 +1060,7 @@ async function saveNoteForFinding(finding) {
       // A note on the file below.
     }
   }
+
   if (snippet !== null) {
     try {
       const save = await noteChange(() =>
@@ -1036,8 +1079,10 @@ async function saveNoteForFinding(finding) {
     } catch (error) {
       return { err: `The note may not have been saved: ${error?.message ?? error}`, id: null };
     }
+
     return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
   }
+
   const targetPath = finding.path || state.file?.path || state.repo?.files?.[0] || null;
   if (!targetPath) {
     return {
@@ -1045,6 +1090,7 @@ async function saveNoteForFinding(finding) {
       id: null,
     };
   }
+
   const targetKind = "file";
   const prefix = finding.path
     ? finding.line
@@ -1052,6 +1098,7 @@ async function saveNoteForFinding(finding) {
       : ""
     : "Whole-change finding: ";
   const err = await addPathNote(targetPath, targetKind, `${prefix}${noteBody}`);
+
   return { err, id: err ? null : newestId(), place: finding.path || "whole change" };
 }
 
@@ -1065,23 +1112,28 @@ async function fixFindingsWithNewRun(findings) {
   if (!findings?.length) return "No findings selected.";
   if (!state.projectOpen) return "Open the project to send findings for a fix.";
   if (runs.full()) return "All run slots are busy right now. Wait for a run to finish.";
+
   const createdIds = [];
   for (const finding of findings) {
     const { err, id } = await saveNoteForFinding(finding);
     if (err) return err;
     if (id) createdIds.push(id);
   }
+
   if (createdIds.length === 0) return "Could not create notes for the selected findings.";
+
   try {
     await runs.post("api/run", { notes: createdIds });
   } catch (error) {
     return String(error?.message ?? error);
   }
+
   showToast(
     createdIds.length === 1
       ? "Started fix run for 1 finding."
       : `Started fix run for ${createdIds.length} findings.`,
   );
+
   return null;
 }
 
@@ -1241,9 +1293,11 @@ function inWorkspace() {
 // After Hub hid: with the Code workspace back in view, press Code (and Map while open).
 function pressWorkspace({ persist = true } = {}) {
   if (!inWorkspace()) return;
+
   syncModeNav("reader");
   if (persist) saveMode("reader");
   if (!state.projectOpen) return;
+
   pressViews();
   dock.draw();
 }
@@ -1252,6 +1306,7 @@ function pressWorkspace({ persist = true } = {}) {
 function pressViews() {
   const projects = document.body.classList.contains("welcome-mode");
   const there = inWorkspace() && state.projectOpen && !projects;
+
   // With no project open there is no code and no map to go to from the projects.
   for (const id of ["toggle-files", "toggle-map"]) $(id).disabled = projects && !state.projectOpen;
   $("toggle-files").setAttribute("aria-pressed", String(there && !isMapAlone()));
@@ -1284,7 +1339,9 @@ function hideHub({ persist = true } = {}) {
 function composerHolds(action) {
   if (!state.composer) return false;
   if (state.composer.text.trim()) return guardDraft(action, { views: false });
+
   void code.closeComposer({ save: false });
+
   return false;
 }
 
@@ -1297,6 +1354,7 @@ async function openWorkspaceFromHub({ openMap = false } = {}) {
   // Refused while a project opens, as the Hub's other requests are: the views it shows read
   // from a server that may have opened the next project by then.
   if (welcome.refuseWhileOpening()) return;
+
   if (state.projectOpen) {
     hideHub({ persist: false });
     pressWorkspace({ persist: true });
@@ -1305,15 +1363,19 @@ async function openWorkspaceFromHub({ openMap = false } = {}) {
       setFilesOpen(true);
       showCode();
     }
+
     return;
   }
+
   let repoPath = hub.preferredRepoPath();
   if (!repoPath) {
     await hub.ensureLoaded();
     repoPath = hub.preferredRepoPath();
   }
+
   if (repoPath) {
     if (guardDraft("opening another project")) return;
+
     welcome.dropQuestion();
     const pending = openMap ? "map" : "code";
     sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
@@ -1350,6 +1412,7 @@ async function fetchNotes() {
   const number = ++notesAsked;
   const response = await fetch("api/notes");
   const body = response.ok ? (await response.json()).notes : await response.text();
+
   return { ok: response.ok, body, number };
 }
 
@@ -1357,9 +1420,11 @@ async function fetchNotes() {
 // `state.notesError`, which the tray shows until a read succeeds; `state.notes` stays.
 function applyNotes(reply) {
   if (reply.number < notesShown) return false;
+
   notesShown = reply.number;
   if (reply.ok) state.notes = reply.body;
   state.notesError = reply.ok ? null : reply.body;
+
   return reply.ok;
 }
 
@@ -1378,8 +1443,10 @@ async function loadNotes() {
 async function noteChange(send) {
   const response = await send();
   if (!response.ok) return { ok: false, text: await response.text() };
+
   const { notes } = await response.json();
   const number = ++notesAsked;
+
   return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
 }
 
@@ -1404,6 +1471,7 @@ function indexNotes() {
   for (const note of state.notes) {
     state.noteCountByPath.set(note.path, (state.noteCountByPath.get(note.path) ?? 0) + 1);
   }
+
   state.noteMarkByLine = noteMarks(state.notes, state.file?.path, code.lineCount());
   state.noteByLine = new Map();
   for (const [line, mark] of state.noteMarkByLine) {
@@ -1427,6 +1495,7 @@ async function addPathNote(path, target, body) {
   );
   if (!outcome.ok) return outcome.text;
   if (outcome.taken) redrawNotes();
+
   return null;
 }
 
@@ -1443,6 +1512,7 @@ async function askAboutPath(path, target, body) {
   if (!outcome.ok) return outcome.text;
   if (outcome.taken) redrawNotes();
   await runs.sync();
+
   return null;
 }
 
@@ -1460,6 +1530,7 @@ async function makeNote(ask) {
   );
   if (!outcome.ok) return outcome.text;
   if (outcome.taken) redrawNotes();
+
   return null;
 }
 
@@ -1490,9 +1561,12 @@ async function editNote(note, body) {
   );
   if (!outcome.ok) {
     showError(outcome.text);
+
     return false;
   }
+
   if (outcome.taken) redrawNotes();
+
   return true;
 }
 
@@ -1505,8 +1579,10 @@ async function changeNote(action, note) {
   if (!outcome.ok) {
     showError(outcome.text);
     await loadNotes();
+
     return;
   }
+
   if (outcome.taken) redrawNotes();
   // Resolving an ask ended its thread (src/run.rs, `Runner::end_ask`): the thread the run
   // dialog holds is read again, or it would offer Discard on a thread already ended.
@@ -1527,15 +1603,19 @@ function beforeSend() {
   setTrayOpen(true);
   if (runs.full()) {
     showToast("Three agents are already working: wait for one to end, or stop one.");
+
     return false;
   }
+
   // The notes to send are beside the code, which the map alone covers.
   showCode();
+
   // The prompt covers the code, and with it a note being written.
   if (guardDraft("sending", { views: false })) return false;
   if (state.composer) code.closeComposer({ save: false });
   menu.close();
   changes.close();
+
   return true;
 }
 
@@ -1560,9 +1640,12 @@ function followRun(run, previous, { liveEnded } = {}) {
     editRefreshTimer = null;
     if (state.tab === "run") tray.showTab("notes");
     if (liveEnded) refresh().catch((error) => showError(error));
+
     return;
   }
+
   const fresh = previous?.id !== run.id;
+
   // A run that needs the engineer comes to the front. One that starts does not: the send
   // step shows it (`sendNotes`), and a note sent alone from its card is followed on the card.
   if (run.status === "waiting" && previous?.status !== "waiting") {
@@ -1571,6 +1654,7 @@ function followRun(run, previous, { liveEnded } = {}) {
     setTrayOpen(true);
     tray.showTab("run");
   }
+
   // The agent edits files, and the notes are marked sent once it has the prompt: both are
   // read again when the run moves on and when an edit finishes. There is no file watcher
   // (docs/design.md, "Working with the repository").
@@ -1606,6 +1690,7 @@ function followRun(run, previous, { liveEnded } = {}) {
         notesPolling = false;
       });
   }
+
   tray.render();
 }
 
@@ -1635,60 +1720,80 @@ window.addEventListener("keydown", (event) => {
   // alone, so each shortcut is defined once. A dialog and the welcome screen cover the panes: their
   // keys must not act on what cannot be seen. Each dialog handles its own keys (Escape closes it).
   if (document.querySelector("dialog[open]")) return;
+
   if (event.metaKey && event.key === "1") {
     event.preventDefault();
     goToTimeline();
+
     return;
   }
+
   if (event.metaKey && event.key === "2") {
     event.preventDefault();
     goToCode();
+
     return;
   }
+
   if (event.metaKey && event.key === "3") {
     event.preventDefault();
     goToMap();
+
     return;
   }
+
   if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "k") {
     event.preventDefault();
     finder.open();
+
     return;
   }
+
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
     event.preventDefault();
     hideViews();
     welcome.hide();
     showFiles();
     files.openSearch();
+
     return;
   }
+
   if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "e" && state.projectOpen) {
     event.preventDefault();
     mru.open();
+
     return;
   }
+
   if (welcome.isShown()) {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
     else welcome.key(event);
+
     return;
   }
+
   if (event.metaKey && event.altKey && event.code === "KeyB") {
     event.preventDefault();
     if (inWorkspace() && state.projectOpen) {
       leaveFocus();
       setTrayOpen(!trayOpen);
     }
+
     return;
   }
+
   if (hub.isShown()) {
     const typing = event.target.matches("input, textarea, select, [contenteditable]");
     if (typing) {
       // Out of the box first; what is typed in it stays.
       if (event.key === "Escape") event.target.blur();
+
       return;
     }
+
     if (runsMain.isEmbedded() && runs.keydown(event)) return;
+
     if (event.key === "Escape" && (plan.closeDrawer() || runsMain.closeDrawer() || hub.back())) {
       event.preventDefault();
     } else if (
@@ -1698,6 +1803,7 @@ window.addEventListener("keydown", (event) => {
       event.preventDefault();
       hub.openNext();
     }
+
     return;
   }
 
@@ -1708,13 +1814,17 @@ window.addEventListener("keydown", (event) => {
   if (event.metaKey && !event.shiftKey && find !== undefined && isMapAlone()) {
     event.preventDefault();
     if (find === "") map.openFind();
+
     return;
   }
+
   if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !prompting) {
     event.preventDefault();
     changes.openFind();
+
     return;
   }
+
   if (
     event.metaKey &&
     !event.shiftKey &&
@@ -1725,6 +1835,7 @@ window.addEventListener("keydown", (event) => {
   ) {
     event.preventDefault();
     code.openFind(find);
+
     return;
   }
 
@@ -1735,6 +1846,7 @@ window.addEventListener("keydown", (event) => {
       setTrayOpen(true, { animate: false });
       tray.openSend();
     }
+
     return;
   }
 
@@ -1746,26 +1858,34 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (!typing && !prompting && !changes.isOpen() && !isMapAlone())
       code.stepHistory(event.key === "[" ? -1 : 1);
+
     return;
   }
+
   // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
   const runShown = state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
   if (runShown && !typing && !state.composer && runs.keydown(event)) return;
+
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
       event.preventDefault();
+
       return;
     }
+
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
+
     // Behind the map alone, a note being written or a diff is not closed unseen: it comes back.
     if (isMapAlone() && !typing && !map.showsChangeMap() && (state.composer || changes.isOpen())) {
       event.preventDefault();
       showCode();
       if (state.composer) state.composer.node.querySelector("textarea").focus();
       else codeEl.focus();
+
       return;
     }
+
     // In another text box (the map's search) Escape is that box's: a note being written is
     // not thrown away by it. An empty composer may close from anywhere.
     const composerHeld =
@@ -1860,6 +1980,7 @@ function currentVoiceContext() {
       ? Boolean(changes.currentTarget())
       : Boolean(state.selection && !state.composer)
     : false;
+
   return {
     projectOpen,
     dialogOpen,
@@ -1877,15 +1998,20 @@ function currentVoiceContext() {
 async function runVoiceCommand(transcript) {
   const trimmed = transcript.trim();
   if (!trimmed) return;
+
   const cmd = voiceCommand(trimmed, currentVoiceContext());
   if (!cmd) {
     showToast(`Not a command: "${trimmed}"`);
+
     return;
   }
+
   if (cmd.type === "noop") {
     showToast(cmd.reason);
+
     return;
   }
+
   showToast(cmd.label);
   switch (cmd.type) {
     case "next":
@@ -1901,10 +2027,13 @@ async function runVoiceCommand(transcript) {
         const target = changes.currentTarget();
         if (!target) {
           showToast("Nothing selected.");
+
           return;
         }
+
         if (!changes.close()) return;
         if (state.file?.path !== target.path && !(await code.openFile(target.path))) return;
+
         const line = Math.max(0, target.line - 1);
         code.openComposer({ start: line, end: line }, { intent, text: cmd.text });
       } else {
@@ -1931,6 +2060,7 @@ async function runVoiceCommand(transcript) {
     }
     case "goto":
       if (!changes.close()) break;
+
       tray.closeSend();
       showCode();
       await code.jumpToName(cmd.name);
@@ -1940,6 +2070,7 @@ async function runVoiceCommand(transcript) {
       break;
     case "show-code":
       if (!changes.close()) break;
+
       tray.closeSend();
       showCode();
       break;
@@ -1968,17 +2099,20 @@ function finishVoiceCommandSession({ execute = true } = {}) {
     voiceUnsub();
     voiceUnsub = null;
   }
+
   if (holdMode === "command") holdMode = null;
   if (execute && !voiceHandled && voiceTranscript.trim()) {
     voiceHandled = true;
     void runVoiceCommand(voiceTranscript);
   }
+
   voiceTranscript = "";
 }
 
 function startVoiceCommandSession() {
   const bridge = window.postil?.dictation;
   if (!bridge) return;
+
   if (voiceUnsub) {
     // Cleanly cancel any previous stopping session before starting a new one so listeners never
     // leak.
@@ -1986,6 +2120,7 @@ function startVoiceCommandSession() {
     voiceUnsub = null;
     bridge.cancel();
   }
+
   voiceSessionId += 1;
   const session = voiceSessionId;
   voiceTranscript = "";
@@ -2023,7 +2158,9 @@ function endHoldToTalk() {
     clearTimeout(holdTimer);
     holdTimer = null;
   }
+
   if (!holdMode) return;
+
   const mode = holdMode;
   holdMode = null;
   if (mode === "box") {
@@ -2048,8 +2185,10 @@ window.addEventListener("keydown", (event) => {
           ? {
               onFinal: (text) => {
                 if (normalizeVoice(text) !== "save") return false;
+
                 showToast("Save");
                 code.closeComposer({ save: true });
+
                 return true;
               },
             }
@@ -2057,8 +2196,10 @@ window.addEventListener("keydown", (event) => {
         if (startDictationFor(focused, options)) {
           holdMode = "box";
         }
+
         return;
       }
+
       if (!isBoxDictating()) {
         holdMode = "command";
         startVoiceCommandSession();
@@ -2091,6 +2232,7 @@ function guardDraft(action, { views = true } = {}) {
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
     return true;
   }
+
   if (views && plan.hasDraft()) {
     closeDialogs();
     welcome.hide({ keepQuestion: true });
@@ -2099,8 +2241,10 @@ function guardDraft(action, { views = true } = {}) {
     if (draftPlanId) hub.selectPlan(draftPlanId);
     plan.revealDraft();
     showToast(`Save or clear your draft in Hub before ${action}.`, "you");
+
     return true;
   }
+
   if (views && runsMain.hasDraft()) {
     closeDialogs();
     welcome.hide({ keepQuestion: true });
@@ -2109,26 +2253,34 @@ function guardDraft(action, { views = true } = {}) {
     if (holder?.key) {
       hub.selectWorkKey(holder.key, { prViewTab: holder.prReviewTab ? "review" : null });
     }
+
     runsMain.revealDraft();
     showToast(`Save or clear your draft in Hub before ${action}.`, "you");
+
     return true;
   }
+
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
   // takes the focus last: `welcome.hide` gives it to the code, which would blur the box.
   if (map.hasDraft()) {
     uncoverWorkspace();
     showMap();
     map.holdDraft(action);
+
     return true;
   }
+
   // A note being written in the changes view: the view must be in view to save or discard it.
   if (changes.hasDraft()) {
     uncoverWorkspace();
     showCode();
     changes.holdDraft(action);
+
     return true;
   }
+
   if (!state.composer?.text.trim()) return false;
+
   // The note must be in view to be saved or discarded.
   uncoverWorkspace();
   showCode();
@@ -2138,6 +2290,7 @@ function guardDraft(action, { views = true } = {}) {
   label.textContent = `${draft} before ${action}.`;
   label.classList.add("failed");
   state.composer.node.querySelector("textarea").focus();
+
   return true;
 }
 
@@ -2172,16 +2325,22 @@ async function refresh() {
   // A project being opened replaces this page: what a refresh drew would be thrown away,
   // and its requests would already reach the new project.
   if (state.switching) return;
+
   runs.forget();
+
   // The welcome screen is what is on screen, whether or not a project is open behind it.
   if (welcome.isShown()) {
     await welcome.loadRecent();
+
     return;
   }
+
   if (!state.projectOpen) return;
+
   // The definitions index looks at the files again on its own thread (src/definitions.rs);
   // nothing here waits for it. Even with the composer open: the index moves no line.
   void fetch("api/definitions/refresh", { method: "POST" });
+
   // Another window may have analyzed the repository, or the code under a node moved. With the
   // composer open the file is not read again, but the map is.
   if (state.composer) {
@@ -2190,10 +2349,13 @@ async function refresh() {
       .load()
       .then(() => map.check())
       .catch((error) => showError(error));
+
     return;
   }
+
   refreshOwed = false;
   const path = state.wanted;
+
   // A later refresh may answer first, as a run's edits come one after another: only the
   // latest refresh draws, or an older file would be painted over a newer one.
   const generation = ++refreshes;
@@ -2211,14 +2373,18 @@ async function refresh() {
     .applyAnalysis(analysis)
     .then(() => map.check())
     .catch((error) => showError(error));
+
   // A later refresh draws what it read.
   if (generation !== refreshes) return;
+
   // A note begun while the replies were in flight: the refresh waits for it, as one asked for
   // with the composer open does.
   if (state.composer) {
     refreshOwed = true;
+
     return;
   }
+
   // Another file asked for meanwhile wins the pane: this one's text is dropped. The file list
   // and the notes are drawn all the same, or they would stay as they were until the next focus.
   const moved = state.wanted !== path;
@@ -2226,6 +2392,7 @@ async function refresh() {
   const prevFiles = state.repo?.files ?? null;
   const prevStatus = state.repo?.fileStatus ?? {};
   const prevCounts = state.noteCountByPath;
+
   // A file edited outside, though listed already, changes its git status: the Changed count,
   // the file's letter and the Diff button are drawn from it.
   const filesChanged = repo
@@ -2239,9 +2406,11 @@ async function refresh() {
     indexNotes();
     code.redecorate();
   }
+
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
   changes.notesChanged();
+
   // The Runs view lists each thread's notes, with their text and state.
   drawViews();
   if (filesChanged || countsChanged) files.render();
@@ -2303,6 +2472,7 @@ function showRepo(repo) {
   const prevFiles = state.repo?.files ?? null;
   const prevRoot = state.repo?.root ?? null;
   state.repo = repo;
+
   // The buttons that act on a second click name it in what arms them (confirm-keys.js).
   armIn(repo.root);
   const filesChanged = !sameStrings(prevFiles, repo.files);
@@ -2311,12 +2481,14 @@ function showRepo(repo) {
     fileNamed = fileIndex(repo.files, repo.root);
     fileLinksChanged();
   }
+
   const repoTitle = `${repo.root}\nSwitch project (⇧⌘O)`;
   $("repo-name").textContent = repo.name;
   $("repo-name").title = repoTitle;
   const repoPill = document.querySelector(".repo-pill");
   if (repoPill) repoPill.title = repoTitle;
   $("repo-branch").textContent = repo.branch || "detached HEAD";
+
   // Set once by the Rust process when the recent projects could not be updated. It does
   // not stop anything, so it is a line under the branch, not a dialog.
   const warning = $("repo-warning");
@@ -2336,9 +2508,11 @@ setDictationContext(() => {
     const base = state.file.path.split("/").at(-1);
     if (base) words.add(base);
   }
+
   for (const label of map.nodeLabels()) {
     if (label) words.add(label);
   }
+
   return [...words];
 });
 const dictationListeners = new Set();
@@ -2346,6 +2520,7 @@ window.postil = {
   openFolder: (path) => {
     menu.close();
     if (welcome.refuseWhileOpening()) return;
+
     hideViews();
     welcome.requestProject("api/open", path);
   },
@@ -2424,14 +2599,18 @@ window.postil = {
 // goes through `leaveFocus`.
 function toggleFocus() {
   if (welcome.isShown() || !inWorkspace() || !state.projectOpen) return;
+
   if (inFocus()) {
     leaveFocus();
+
     return;
   }
+
   // The send step's ticks live in the tray, which focus mode hides: it closes first.
   tray.closeSend();
   movePanes(() => document.body.classList.add("focus-mode"));
   drawMapMode();
+
   // A control in a hidden pane would keep the keys.
   codeEl.focus();
 }
@@ -2472,11 +2651,13 @@ function setTrayOpen(open, { animate = true, persist = true } = {}) {
       btn.setAttribute("aria-pressed", String(open));
       btn.setAttribute("aria-label", open ? "Hide review sidebar" : "Show review sidebar");
     }
+
     layout.setTrayOpen(open);
     tray.render();
   };
   if (animate && prev !== open) movePanes(apply);
   else apply();
+
   if (persist) writeStorage(READER_TRAY_STORAGE_KEY, String(open));
   if (!open && $("tray").contains(document.activeElement)) codeEl.focus();
 }
@@ -2489,11 +2670,14 @@ $("toggle-tray")?.addEventListener("click", () => {
 
 function setFilesOpen(open, { animate = true } = {}) {
   if (filesOpen === open) return;
+
   filesOpen = open;
+
   // The rail keeps its width: it shows the inbox in place of the file list.
   const apply = () => document.body.classList.toggle("files-collapsed", !open);
   if (animate) movePanes(apply);
   else apply();
+
   if (!open && $("sidebar").contains(document.activeElement)) codeEl.focus();
 }
 
@@ -2513,29 +2697,39 @@ function backToWorkspace(openMap) {
     if (!state.projectOpen) return true;
     if (openMap) goToMap();
     else goToCode();
+
     return true;
   }
+
   if (hub.isShown()) {
     void openWorkspaceFromHub({ openMap });
+
     return true;
   }
+
   if (!state.projectOpen) {
     welcome.show();
+
     return true;
   }
+
   return false;
 }
 
 function toggleFiles() {
   if (backToWorkspace(false)) return;
+
   const hidden = inFocus();
   leaveFocus();
+
   // From the map alone, Code is where the code is.
   if (isMapAlone()) {
     showCode();
     codeEl.focus();
+
     return;
   }
+
   if (hidden) setFilesOpen(true);
   else setFilesOpen(!filesOpen);
 }
@@ -2549,6 +2743,7 @@ $("toggle-files").addEventListener("click", toggleFiles);
 // so it gives way, and an open map shows again rather than closing unseen.
 function toggleMap() {
   if (backToWorkspace(true)) return;
+
   const hidden = inFocus();
   // Out of focus mode onto the map, which is what was asked for, in a narrow window too.
   if (hidden) mapMode.shows = "map";
@@ -2566,6 +2761,7 @@ function toggleMap() {
 function setMapOpen(open) {
   mapMode.open = open;
   mapMode.shows = "map";
+
   // The panes are fitted again for the map, and draw the mode through `drawMapMode`.
   layout.setMapOpen(open);
   if (open) map.focus();
@@ -2668,10 +2864,13 @@ function showCode() {
 async function writeOnAnchor(anchor, intent) {
   if (anchor.target !== "lines") {
     pathNote.open(anchor.path, anchor.target, { intent });
+
     return;
   }
+
   showCode();
   if (!(await code.bringFile(anchor.path))) return;
+
   const range = { start: anchor.lines.start - 1, end: anchor.lines.end - 1 };
   code.openComposer(range, { intent });
 }
@@ -2704,12 +2903,15 @@ function applySettings(settings) {
   root.setProperty("--line-height", `${metrics.lineHeight}px`);
   root.setProperty("--tab-width", String(settings.tabWidth));
   code.setLineHeight(metrics.lineHeight);
+
   // The notes beside the lines go with them.
   tray.render();
+
   // The first settings are the ones the window started with.
   if (appliedTheme !== null && settings.theme !== appliedTheme) {
     window.ipc.postMessage(`theme:${settings.theme}`);
   }
+
   appliedTheme = settings.theme;
   liveQuotas.setSettings(settings);
   showMemoryState();
@@ -2718,6 +2920,7 @@ function applySettings(settings) {
     hub.invalidateStages();
     plan.invalidateModels();
   }
+
   // Another Analyzer may start the forced update a missing one held back.
   if (effects.analyzer && state.projectOpen) {
     void map.check().catch((error) => showError(error));
@@ -2787,6 +2990,7 @@ $("open-usage").addEventListener("click", () => {
 async function start() {
   // The icons load beside the repository, not before it: the tree can draw without them.
   loadIcons();
+
   // Fetch settings, layout, and repo info in parallel to eliminate the startup waterfall.
   const [settingsView, , response] = await Promise.all([
     settings.load().catch(() => null),
@@ -2798,8 +3002,10 @@ async function start() {
     // In the part for it: the pane's hints stay for the file list to come.
     $("code-empty").classList.add("has-problem");
     $("code-empty").querySelector(".problem").textContent = await response.text();
+
     return;
   }
+
   const repo = await response.json();
   if (repo === null) {
     // Keep the repository pill visible and clickable even before any project is open so it stays
@@ -2822,11 +3028,14 @@ async function start() {
       sessionStorage.setItem("postil.greeted", "1");
       welcome.show();
     }
+
     return;
   }
+
   state.projectOpen = true;
   setTrayOpen(trayOpen, { animate: false, persist: false });
   showRepo(repo);
+
   // Load open folders, notes, analysis, latest run, and pipeline gate in parallel, then render
   // `#files` once.
   const runsSync = runs.sync();
@@ -2846,6 +3055,7 @@ async function start() {
     applyNotes(notes);
     indexNotes();
   }
+
   files.render();
   tray.render();
   updateHubActivityDot();
@@ -2854,6 +3064,7 @@ async function start() {
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showError(error));
   }
+
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
 
@@ -2870,6 +3081,7 @@ async function start() {
       // Not JSON: dropped, as the repository it was for is unknown.
     }
   }
+
   if (pendingView) {
     if (pendingView === "map") {
       syncModeNav("reader");
@@ -2918,11 +3130,15 @@ async function start() {
 
   if (state.repo.bench) {
     await runBench(state.repo.bench, { code, codeEl });
+
     return;
   }
+
   liveQuotas.start();
+
   // Not in a benchmark, above: it measures the window, and asks no one anything.
   updates.watch();
+
   // Commits made while Postil was closed are checked once it opens.
   void map.check().catch((error) => showError(error));
   if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });

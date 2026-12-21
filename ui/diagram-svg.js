@@ -6,6 +6,7 @@ export function svgEl(tag, className, attributes = {}) {
   const node = document.createElementNS(SVG, tag);
   if (className) node.setAttribute("class", className);
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+
   return node;
 }
 
@@ -35,6 +36,7 @@ export function arrowMarkers() {
     marker.append(svgEl("path", cls, { d: "M 1.5 1.8 L 8.5 5 L 1.5 8.2 L 3.4 5 z" }));
     defs.append(marker);
   }
+
   return defs;
 }
 
@@ -47,14 +49,19 @@ export function edgePath(points) {
     const dy = b.y - a.y;
     if (Math.abs(dy) >= Math.abs(dx)) {
       const bend = Math.min(Math.abs(dy) * 0.45, 72) * (dy >= 0 ? 1 : -1);
+
       return `M${a.x} ${a.y} C${a.x} ${a.y + bend} ${b.x} ${b.y - bend} ${b.x} ${b.y}`;
     }
+
     const bend = Math.min(Math.abs(dx) * 0.45, 72) * (dx >= 0 ? 1 : -1);
+
     return `M${a.x} ${a.y} C${a.x + bend} ${a.y} ${b.x - bend} ${b.y} ${b.x} ${b.y}`;
   }
+
   if (points.length < 2) {
     return points.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
   }
+
   const parts = [`M${points[0].x} ${points[0].y}`];
   for (let index = 1; index < points.length - 1; index += 1) {
     const current = points[index];
@@ -63,8 +70,10 @@ export function edgePath(points) {
     const midY = (current.y + next.y) / 2;
     parts.push(`Q${current.x} ${current.y} ${midX} ${midY}`);
   }
+
   const last = points[points.length - 1];
   parts.push(`L${last.x} ${last.y}`);
+
   return parts.join(" ");
 }
 

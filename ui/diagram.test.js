@@ -95,11 +95,13 @@ test("a boundary with children is drawn around them, and one without is a card",
   );
   const group = laid.byId.get("D1.1");
   assert.ok(inside(laid.byId.get("D1.2"), group) && inside(laid.byId.get("D1.3"), group));
+
   // dagre gives a childless compound node no size: it must be a card here.
   const lone = laid.byId.get("D1.4");
   assert.ok(laid.nodes.includes(lone));
   assert.equal(lone.width, NODE_WIDTH);
   assert.ok(finite(lone));
+
   // The edge to the boundary is drawn too, from the card's border to the boundary's.
   const toGroup = laid.edges.find(({ edge }) => edge.to === "D1.1");
   assert.equal(toGroup.points.length, 2);
@@ -112,6 +114,7 @@ test("a straight edge's label goes where no card is over the line", () => {
     { x: 0, y: 480 },
   ];
   const half = { x: 40, y: 10 };
+
   // A card over the middle of the line: the longer free stretch is under it.
   const card = { x: -50, y: 100, width: 100, height: 100 };
   const spot = clearSpot(line, [card], half);
@@ -156,6 +159,7 @@ test("200 nodes and 260 edges lay out, with edges across boundaries drawn straig
     if (index % 10 !== 0) nodes[index].group = `D1.${index - (index % 10) + 1}`;
     else nodes[index].kind = "boundary";
   }
+
   const leaves = nodes.filter((each) => each.kind !== "boundary").map((each) => each.id);
   const edges = Array.from({ length: 260 }, (_, index) =>
     edge(leaves[index % leaves.length], leaves[(index * 7 + 3) % leaves.length]),
@@ -168,6 +172,7 @@ test("200 nodes and 260 edges lay out, with edges across boundaries drawn straig
   assert.ok([...laid.nodes, ...laid.groups].every(finite));
   assert.equal(laid.edges.length, edges.length);
   assert.ok(laid.edges.every(({ points }) => points.length >= 2));
+
   // An edge across boundaries is drawn straight; one inside a boundary follows dagre's route,
   // which starts and ends on the cards' borders with points between.
   const group = new Map(nodes.map((each) => [each.id, each.group]));
@@ -322,6 +327,7 @@ test("zoom stays within 25% and 200%, and no pan loses every node", () => {
       assert.ok(shown, `${scale} at ${x}, ${y}`);
     }
   }
+
   // A pan that keeps a node in view is left alone.
   const fitted = fitTransform(laid, viewport);
   assert.deepEqual(clampTransform(laid, viewport, fitted), fitted);
@@ -523,6 +529,7 @@ function markedAnalysis() {
     kind: "flow",
     title: "Load",
   };
+
   return { diagrams: [arch, userFlow, flow] };
 }
 
@@ -578,6 +585,7 @@ test("an outer node whose first line an inner one wins has its chip where it fir
 
 test("of equal ranges, the node of the diagram deeper under the top shows", () => {
   const analysis = markedAnalysis();
+
   // A diagram under Server, whose one node cites exactly Server's lines.
   const child = {
     ...diagram([node("D4.1", { label: "Inside", anchors: [cite(1, 8)] })]),
@@ -701,6 +709,7 @@ test("a node is touched when a hunk's old side overlaps its lines, not one line 
   assert.equal(at(7, 3), false, "ends the line before");
   assert.equal(at(13, 2), false, "starts the line after");
   assert.equal(at(11, 0), false, "an old side of no lines overlaps nothing");
+
   // The anchor was placed against the old side: a hunk whose new side alone lands on the
   // anchor's lines touches nothing.
   const shifted = changed("src/a.rs", "modified", [[30, 2]]);
@@ -776,6 +785,7 @@ test("a deleted file touches every node citing it, with hunks or none", () => {
       node("D1.3", { anchors: [{ path: "src/a.rs", state: "unverified" }] }),
     ]),
   );
+
   // A hunk deleting lines 1 to 3 of a file whose cited lines were further down.
   const deleted = changed("src/a.rs", "deleted", [[1, 3]]);
   deleted.hunks[0].newCount = 0;
@@ -818,7 +828,9 @@ test("touched matches a line-by-line model, and near never holds a touched node"
         const path = paths[next(paths.length)];
         const state = ["found", "found", "outdated", "unverified"][next(4)];
         if (next(4) === 0) return whole(path, "file", state);
+
         const start = 1 + next(20);
+
         return lines(path, start, start + next(4), state);
       });
       return node(`D1.${index + 1}`, { anchors });
@@ -845,9 +857,11 @@ test("touched matches a line-by-line model, and near never holds a touched node"
       if (file.status === "added" || anchor.state !== "found") return false;
       if (anchor.target === "file") return true;
       if (!hunk) return false;
+
       for (let line = hunk.oldStart; line < hunk.oldStart + hunk.oldCount; line += 1) {
         if (anchor.lines.start <= line && line <= anchor.lines.end) return true;
       }
+
       return false;
     };
     const hits = (each) =>
@@ -869,6 +883,7 @@ test("touched matches a line-by-line model, and near never holds a touched node"
       );
       assert.ok(linked, `seed ${seed}: ${id} is near no touched node`);
     }
+
     for (const each of edges) {
       for (const [one, other] of [
         [each.from, each.to],
@@ -927,6 +942,7 @@ function random(seed) {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+
     return ((t ^ (t >>> 14)) >>> 0) % below;
   };
 }

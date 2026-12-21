@@ -57,6 +57,7 @@ export function layoutDiagram(diagram, dagre, cache) {
     byId.set(node.id, placed);
     (parents.has(node.id) ? groups : nodes).push(placed);
   }
+
   // An edge dagre did not route is drawn straight, under the cards between its ends: its
   // label goes where none of them is over the line. Kept with the geometry, as it is as dear.
   geometry.spots ??= new Map();
@@ -70,8 +71,10 @@ export function layoutDiagram(diagram, dagre, cache) {
       }
       labelPos = geometry.spots.get(index);
     }
+
     return { edge, points, labelPos };
   });
+
   return { width: geometry.width, height: geometry.height, nodes, groups, edges, byId };
 }
 
@@ -101,6 +104,7 @@ function layoutWith(diagram, dagre) {
     if (!childrenOf.has(parent)) childrenOf.set(parent, []);
     childrenOf.get(parent).push(node);
   }
+
   const card = (id) => !parents.has(id);
 
   // Precompute each node's ancestor path from the root (`null`) down so edges and flow steps
@@ -110,10 +114,12 @@ function layoutWith(diagram, dagre) {
   const getChain = (id) => {
     let chain = chainOf.get(id);
     if (chain) return chain;
+
     chain = [];
     for (let at = id; at != null; at = group.get(at) ?? null) chain.push(at);
     chain.reverse();
     chainOf.set(id, chain);
+
     return chain;
   };
   const lcaStep = (fromId, toId) => {
@@ -123,6 +129,7 @@ function layoutWith(diagram, dagre) {
     let k = 0;
     while (k < len && a[k] === b[k]) k += 1;
     if (k >= a.length || k >= b.length) return null;
+
     return { container: k === 0 ? null : a[k - 1], from: a[k], to: b[k] };
   };
 
@@ -130,11 +137,13 @@ function layoutWith(diagram, dagre) {
   diagram.edges.forEach((edge, index) => {
     const hit = lcaStep(edge.from, edge.to);
     if (!hit) return;
+
     let bucket = edgesByContainer.get(hit.container);
     if (!bucket) {
       bucket = [];
       edgesByContainer.set(hit.container, bucket);
     }
+
     bucket.push({ edge, index, from: hit.from, to: hit.to });
   });
 
@@ -144,11 +153,13 @@ function layoutWith(diagram, dagre) {
     for (let index = 1; index < allCards.length; index += 1) {
       const hit = lcaStep(allCards[index - 1].id, allCards[index].id);
       if (!hit) continue;
+
       let bucket = stepsByContainer.get(hit.container);
       if (!bucket) {
         bucket = [];
         stepsByContainer.set(hit.container, bucket);
       }
+
       bucket.push(hit);
     }
   }
@@ -267,12 +278,14 @@ function layoutWith(diagram, dagre) {
             height: childBox.height,
           });
         }
+
         for (const [edgeIndex, pts] of sub.routed) {
           routed.set(
             edgeIndex,
             pts.map((pt) => ({ x: pt.x + ox, y: pt.y + oy })),
           );
         }
+
         for (const [edgeIndex, pos] of sub.labelPositions) {
           labelPositions.set(edgeIndex, { x: pos.x + ox, y: pos.y + oy });
         }
@@ -289,12 +302,14 @@ function layoutWith(diagram, dagre) {
     }
 
     const { width, height } = graph.graph();
+
     return { width, height, boxes, routed, labelPositions };
   }
 
   const root = layoutLevel(null);
   const points = diagram.edges.map((_, index) => root.routed.get(index) ?? null);
   const labelPos = diagram.edges.map((_, index) => root.labelPositions.get(index) ?? null);
+
   return { width: root.width, height: root.height, boxes: root.boxes, points, labelPos };
 }
 
@@ -319,6 +334,7 @@ export function wrapLines(text, maxChars, maxLines = 2) {
     .trim()
     .replace(/\s+/g, " ");
   if (!clean) return [];
+
   const words = clean.split(" ");
   const lines = [];
   let line = "";
@@ -329,11 +345,14 @@ export function wrapLines(text, maxChars, maxLines = 2) {
       line = next;
       continue;
     }
+
     if (lines.length === maxLines - 1) {
       const rest = line ? `${line} ${words.slice(i).join(" ")}` : words.slice(i).join(" ");
       lines.push(rest.length > maxChars ? `${cutAt(rest, maxChars - 1).trimEnd()}…` : rest);
+
       return lines;
     }
+
     if (line) {
       lines.push(line);
       // A word longer than a line is cut, and says so, wherever it falls.
@@ -343,7 +362,9 @@ export function wrapLines(text, maxChars, maxLines = 2) {
       line = "";
     }
   }
+
   if (line) lines.push(line);
+
   return lines;
 }
 
@@ -352,6 +373,7 @@ function straight(from, to) {
   const centre = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
   const a = centre(from);
   const b = centre(to);
+
   return [border(from, a, b), border(to, b, a)];
 }
 
@@ -381,6 +403,7 @@ export function clearSpot([a, b], boxes, half) {
       from = null;
     }
   }
+
   return best ? at(best.from + (best.length - 1) / 2) : null;
 }
 
@@ -389,9 +412,11 @@ function border(box, inside, toward) {
   const dx = toward.x - inside.x;
   const dy = toward.y - inside.y;
   if (dx === 0 && dy === 0) return inside;
+
   const sx = dx === 0 ? Infinity : box.width / 2 / Math.abs(dx);
   const sy = dy === 0 ? Infinity : box.height / 2 / Math.abs(dy);
   const s = Math.min(sx, sy, 1);
+
   return { x: inside.x + dx * s, y: inside.y + dy * s };
 }
 
@@ -421,9 +446,11 @@ export const MAX_UPDATE_FILES = 200;
 export function checkFlowQuestion(text) {
   const length = [...text.trim()].length;
   if (length === 0) return "Ask a question: how does something happen?";
+
   if (length > MAX_FLOW_QUESTION) {
     return `A trace's question is at most ${MAX_FLOW_QUESTION} characters, not ${length}.`;
   }
+
   return null;
 }
 
@@ -445,6 +472,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 // 3 texts shortened; the reply was cut", or null when it is absent or all zero.
 export function droppedText(dropped) {
   if (!dropped) return null;
+
   const left = [
     dropped.nodes && plural(dropped.nodes, "node"),
     dropped.edges && plural(dropped.edges, "edge"),
@@ -455,6 +483,7 @@ export function droppedText(dropped) {
   if (left.length) parts.push(`Left out ${left.join(", ").replace(/, ([^,]*)$/, " and $1")}`);
   if (dropped.shortened) parts.push(`${plural(dropped.shortened, "text")} shortened`);
   if (dropped.replyCut) parts.push("the reply was cut to its last 2 MiB");
+
   return parts.length ? parts.join("; ") : null;
 }
 
@@ -464,6 +493,7 @@ export function droppedText(dropped) {
 export function searchNodes(diagram, query) {
   const wanted = query.trim().toLowerCase();
   if (!wanted) return [];
+
   const ranked = [[], [], []];
   for (const node of diagram.nodes) {
     const label = node.label.toLowerCase();
@@ -471,6 +501,7 @@ export function searchNodes(diagram, query) {
     else if (label.includes(wanted)) ranked[1].push(node.id);
     else if (node.summary.toLowerCase().includes(wanted)) ranked[2].push(node.id);
   }
+
   return ranked.flat();
 }
 
@@ -488,6 +519,7 @@ export function breadcrumb(analysis, diagram) {
     seen.add(at.id);
     trail.unshift({ id: at.id, title: at.title });
   }
+
   return trail;
 }
 
@@ -525,6 +557,7 @@ export function clampTransform(positioned, viewport, transform) {
       const dx = clamp(cx, 0, viewport.width) - cx;
       const dy = clamp(cy, 0, viewport.height) - cy;
       if (dx === 0 && dy === 0) return true;
+
       const distSq = dx * dx + dy * dy;
       if (distSq < bestDistSq) {
         bestDistSq = distSq;
@@ -534,6 +567,7 @@ export function clampTransform(positioned, viewport, transform) {
     return false;
   };
   if (check(positioned.nodes) || check(positioned.groups) || !best) return { ...transform, scale };
+
   return { x: transform.x + best.dx, y: transform.y + best.dy, scale };
 }
 
@@ -559,7 +593,9 @@ export function centreOn(box, viewport, transform) {
 export function anchorPlace(anchor) {
   if (anchor.target === "folder") return `${anchor.path}/`;
   if (anchor.target !== "lines") return anchor.path;
+
   const { start, end } = anchor.lines;
+
   return `${anchor.path}:${start === end ? start : `${start}-${end}`}`;
 }
 
@@ -574,8 +610,10 @@ export function notesOn(notes, anchors) {
     if (note.target === "folder") return within(anchor.path, note.path);
     if (note.path !== anchor.path) return false;
     if (anchor.target !== "lines" || note.target !== "lines") return true;
+
     return note.lines.start <= anchor.lines.end && anchor.lines.start <= note.lines.end;
   };
+
   return notes.filter((note) => placed.some((anchor) => touches(note, anchor)));
 }
 
@@ -595,7 +633,9 @@ function anchorTouchesHunk(anchor, file, hunk) {
   if (anchor.state !== "found") return false;
   if (anchor.target === "file") return true;
   if (!hunk || hunk.oldCount === 0) return false;
+
   const last = hunk.oldStart + hunk.oldCount - 1;
+
   return anchor.lines.start <= last && hunk.oldStart <= anchor.lines.end;
 }
 
@@ -618,6 +658,7 @@ function nodeTouchesFile(node, file) {
 // out: the change map is drawn on the Architecture.
 export function touched(analysis, files) {
   const diagrams = (analysis?.diagrams ?? []).filter((diagram) => diagram.kind === "architecture");
+
   // Map path -> File[] so git type-changes (deleted + added at the same path) keep both entries.
   const filesByPath = new Map();
   for (const file of files) {
@@ -628,6 +669,7 @@ export function touched(analysis, files) {
     }
     list.push(file);
   }
+
   const nodes = new Set();
   for (const diagram of diagrams) {
     for (const node of diagram.nodes) {
@@ -639,6 +681,7 @@ export function touched(analysis, files) {
       if (hit) nodes.add(node.id);
     }
   }
+
   const near = new Set();
   for (const diagram of diagrams) {
     for (const { from, to } of diagram.edges) {
@@ -646,6 +689,7 @@ export function touched(analysis, files) {
       if (nodes.has(to) && !nodes.has(from)) near.add(from);
     }
   }
+
   const coveredFiles = new Set();
   const folderPrefixes = [];
   for (const diagram of diagrams) {
@@ -657,6 +701,7 @@ export function touched(analysis, files) {
       }
     }
   }
+
   const unmapped = files
     .filter(
       (file) =>
@@ -665,6 +710,7 @@ export function touched(analysis, files) {
           !folderPrefixes.some((prefix) => file.path.startsWith(prefix))),
     )
     .map((file) => file.path);
+
   return { nodes, near, unmapped };
 }
 
@@ -681,8 +727,10 @@ export function innermost(anchors, line) {
   let best = null;
   for (const anchor of anchors) {
     if (anchor.target !== "lines" || !placed(anchor)) continue;
+
     const { start, end } = anchor.lines;
     if (line < start || end < line) continue;
+
     const span = end - start;
     const depth = anchor.depth ?? 0;
     if (!best || span < best.span || (span === best.span && depth > best.depth)) {
@@ -721,6 +769,7 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
       seen.add(at.id);
       depth += 1;
     }
+
     return depth - 1;
   };
 
@@ -742,11 +791,13 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
         if (anchor.path !== path || anchor.target !== "lines" || !placed(anchor)) continue;
         // Past the end of a file that shrank: nothing to draw, and no step to number.
         if (anchor.lines.start > lineCount) continue;
+
         if (open && first && !parents.has(node.id)) {
           steps.set(anchor.lines.start - 1, step);
           points.add(anchor.lines.start);
           points.add(anchor.lines.start + 1);
         }
+
         first = false;
         const start = anchor.lines.start;
         const end = Math.min(anchor.lines.end, lineCount);
@@ -756,6 +807,7 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
       }
     }
   }
+
   if (intervals.length === 0) return marks;
 
   // The references that won a line already: each is chipped the first time it wins one, which
@@ -775,6 +827,7 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
         if (iv.cited.diagram.kind === "architecture") architecture.push(iv.cited);
       }
     }
+
     if (cited.length === 0) continue;
 
     const winner = innermost(architecture, segStart) ?? innermost(cited, segStart);
@@ -785,6 +838,7 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
     const chip = opens ? chipOf(winner, cited, segStart) : null;
     const step = steps.get(segStart - 1) ?? null;
     const outdated = winner.state === "outdated";
+
     // A chip with no other diagram behind it is told from no chip: a row that keeps its node
     // but gains or loses the chip (an inner node now wins the lines above) is drawn again.
     const others = chip ? `+${chip.others.map((other) => other.nodeId).join(",")}` : "";
@@ -817,6 +871,7 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
       }
     }
   }
+
   return marks;
 }
 
@@ -827,6 +882,7 @@ function chipOf(winner, cited, line) {
   const seen = new Set([winner.diagram.id]);
   for (const { diagram } of cited) {
     if (seen.has(diagram.id)) continue;
+
     seen.add(diagram.id);
     const inner = innermost(
       cited.filter((each) => each.diagram === diagram),
@@ -839,6 +895,7 @@ function chipOf(winner, cited, line) {
       label: inner.node.label,
     });
   }
+
   return { diagramId: winner.diagram.id, nodeId: winner.node.id, label: winner.node.label, others };
 }
 
@@ -871,9 +928,12 @@ function anchorsForPath(diagram, path) {
 export function nodeAtLine(diagram, path, line) {
   const cited = anchorsForPath(diagram, path);
   if (cited.length === 0) return null;
+
   const inner = innermost(cited, line);
   if (inner) return inner.node.id;
+
   const whole = cited.find((anchor) => anchor.target === "file" && placed(anchor));
+
   return whole?.node.id ?? null;
 }
 
@@ -891,20 +951,25 @@ const DIRECTIONS = {
 export function nearestNode(boxes, fromId, key) {
   const direction = DIRECTIONS[key];
   if (!direction) return null;
+
   const from = boxes.find((box) => box.id === fromId);
   if (!from) return boxes[0]?.id ?? null;
+
   const centre = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
   const origin = centre(from);
   let best = null;
   for (const box of boxes) {
     if (box === from) continue;
+
     const at = centre(box);
     const along = (at.x - origin.x) * direction.x + (at.y - origin.y) * direction.y;
     if (along <= 0) continue;
+
     const aside = Math.abs((at.x - origin.x) * direction.y + (at.y - origin.y) * direction.x);
     const cost = along + 2 * aside;
     if (!best || cost < best.cost) best = { id: box.id, cost };
   }
+
   return best?.id ?? null;
 }
 
@@ -921,6 +986,8 @@ export function arrowTarget(positioned, fromId, key) {
 export function runProblem(run) {
   if (run.problem) return run.problem;
   if (run.status !== "failed") return null;
+
   const failed = run.entries.findLast((entry) => entry.kind === "failed");
+
   return failed?.error ?? "The analysis run failed.";
 }

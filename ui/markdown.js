@@ -57,8 +57,10 @@ const COMMENT_OPEN = /^\s*<!--/;
 function fenceOpen(line) {
   const match = line.match(FENCE);
   if (!match) return null;
+
   const [, marks, lang, rest] = match;
   if (marks[0] === "`" && (lang + rest).includes("`")) return null;
+
   return {
     close: new RegExp(`^\\s*${marks[0]}{${marks.length},}\\s*$`),
     lang,
@@ -88,6 +90,7 @@ function outdent(line, columns) {
     else break;
     at += 1;
   }
+
   return line.slice(at);
 }
 
@@ -95,9 +98,12 @@ function itemOf(line) {
   const match = line.match(ITEM);
   if (!match || RULE.test(line)) return null;
   if (match[5] === undefined && match[3]?.length > 3) return null;
+
   const indent = indentOf(match[1]);
+
   // More than four spaces after the marker are the text's own (an indented block): one counts.
   const gap = match[4] === undefined || match[4].length > 4 ? 1 : match[4].length;
+
   return {
     indent,
     content: indent + match[2].length + gap,
@@ -143,6 +149,7 @@ let file = null;
 export function markdownBlocks(text, { document = false } = {}) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (!document) return blocksOf(lines, 0);
+
   const front = frontMatter(lines);
   const { rest, notes } = footnotes(front ? lines.slice(front.next) : lines);
   file = { notes, cited: [] };
@@ -154,10 +161,12 @@ export function markdownBlocks(text, { document = false } = {}) {
     for (let index = 0; index < file.cited.length; index += 1) {
       read.push(blocksOf(file.cited[index].lines, 1));
     }
+
     if (read.length > 0) {
       const cited = file.cited.map((note, index) => ({ refs: note.refs, blocks: read[index] }));
       blocks.push({ type: "footnotes", notes: cited });
     }
+
     return blocks;
   } finally {
     file = null;
@@ -177,6 +186,7 @@ function footnotes(lines) {
   const notes = new Map();
   const rest = [];
   let fence = null;
+
   // The tag that ends the comment or `<pre>` a line is inside, or null.
   let ends = null;
   for (let index = 0; index < lines.length; index += 1) {
@@ -190,14 +200,17 @@ function footnotes(lines) {
       fence = fenceOpen(line);
       ends = fence ? null : textEnds(line);
     }
+
     const defined = inside || fence || ends ? null : line.match(FOOTNOTE);
     if (!defined) {
       rest.push(line);
       continue;
     }
+
     rest.push(NOTE_GAP);
     const own = [defined[2]];
     let next = index + 1;
+
     // Only its first paragraph goes on unindented: after a blank line, what is not indented
     // is the text's again, also right under an indented block.
     let lazy = true;
@@ -206,16 +219,20 @@ function footnotes(lines) {
         own.push(outdent(lines[next], 4));
         next += 1;
       }
+
       lazy = false;
       let ahead = next;
       while (ahead < lines.length && lines[ahead].trim() === "") ahead += 1;
       if (ahead === next || ahead >= lines.length || indentOf(lines[ahead]) < 4) break;
+
       for (; next < ahead; next += 1) own.push("");
     }
+
     index = next - 1;
     const label = defined[1].toLowerCase();
     if (!notes.has(label)) notes.set(label, { lines: own, number: 0, refs: 0 });
   }
+
   return { rest, notes };
 }
 
@@ -242,11 +259,14 @@ function citedAt(text, index) {
   const cited = at(FOOTNOTE_REF, text, index);
   const note = cited ? file.notes.get(cited[1].toLowerCase()) : undefined;
   if (!note) return null;
+
   if (note.number === 0) {
     file.cited.push(note);
     note.number = file.cited.length;
   }
+
   note.refs += 1;
+
   return {
     part: { type: "footnote", number: note.number, ref: note.refs },
     next: index + cited[0].length,
@@ -264,6 +284,7 @@ const FRONT_MATTER_ENTRY = /^([A-Za-z_][\w.-]*):[ \t]+(\S.*)$/;
 // names a key, and the lines are the document's; nor does a `---` inside fenced code close it.
 function frontMatter(lines) {
   if (!/^---[ \t]*$/.test(lines[0]) || (lines[1] ?? "").trim() === "") return null;
+
   let end = -1;
   let fence = null;
   for (let index = 1; index < lines.length && end === -1; index += 1) {
@@ -272,26 +293,33 @@ function frontMatter(lines) {
     } else if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[index])) end = index;
     else fence = fenceOpen(lines[index]);
   }
+
   if (end === -1) return null;
+
   const written = lines.slice(1, end);
   if (!written.some((line) => FRONT_MATTER_KEY.test(line))) return null;
+
   const entries = [];
   let plain = true;
   for (const line of written) {
     if (line.trim() === "" || /^\s*#/.test(line)) continue;
+
     const entry = line.match(FRONT_MATTER_ENTRY);
     // `key: |` and `key: >` start a block of text on the lines below.
     if (!entry || /^[|>][+-]?$/.test(entry[2].trim())) {
       plain = false;
       break;
     }
+
     const value = entry[2].trim();
     const quoted = value.match(/^(["'])(.*)\1$/);
     entries.push([entry[1], quoted ? quoted[2] : value]);
   }
+
   const block = plain
     ? { type: "frontmatter", entries }
     : { type: "frontmatter", text: written.join("\n").trim() };
+
   return { block, next: end + 1 };
 }
 
@@ -308,6 +336,7 @@ function unwrapped(lines) {
       const bare = line.trimEnd();
       if (index === lines.length - 1) return bare;
       if (/(?:^|[^\\])(?:\\\\)*\\$/.test(bare)) return `${bare}\n`;
+
       return line.length - bare.length >= 2 ? `${bare}  \n` : `${bare} `;
     })
     .join("");
@@ -316,10 +345,13 @@ function unwrapped(lines) {
 function blocksOf(inputLines, depth) {
   if (depth > MAX_DEPTH) {
     const rest = inputLines.join("\n").trim();
+
     return rest ? [{ type: "paragraph", inline: inline(rest) }] : [];
   }
+
   const lines = [...inputLines];
   const unclosedHtml = new Set();
+
   // Which line closes the `<details>` each line opens, found once for all of them and only
   // when one opens, and the closing lines none of them took (`free`, the next at `freeAt`);
   // `added` counts the lines put in since the start, and `addedAt` those before the pairs
@@ -333,6 +365,7 @@ function blocksOf(inputLines, depth) {
   // Puts what followed a block's closing tag on its line back as the line after `at`.
   const putBack = (at, text) => {
     if (!text?.trim()) return;
+
     lines.splice(at + 1, 0, text);
     added += 1;
     addedLine = at + 1;
@@ -352,6 +385,7 @@ function blocksOf(inputLines, depth) {
       flush();
       continue;
     }
+
     const fence = fenceOpen(line);
     if (fence) {
       flush();
@@ -359,9 +393,11 @@ function blocksOf(inputLines, depth) {
       for (index += 1; index < lines.length && !fence.close.test(lines[index]); index += 1) {
         code.push(outdent(lines[index], fence.indent));
       }
+
       blocks.push({ type: "code", lang: fence.lang, text: code.join("\n") });
       continue;
     }
+
     const under = file && paragraph.length > 0 ? line.match(SETEXT) : null;
     if (under) {
       // Before a rule is looked for: `---` under a file's text is its heading's line.
@@ -370,6 +406,7 @@ function blocksOf(inputLines, depth) {
       paragraph = [];
       continue;
     }
+
     if (COMMENT_OPEN.test(line)) {
       // A comment, to the line that closes it, or to the end while a reply still streams it.
       let end = index;
@@ -378,17 +415,21 @@ function blocksOf(inputLines, depth) {
         end += 1;
         from = 0;
       }
+
       if (end >= lines.length) break;
+
       const after = lines[end].slice(lines[end].indexOf("-->", from) + 3);
       index = end;
       if (after.trim() !== "") paragraph.push(after.trim());
       continue;
     }
+
     if (RULE.test(line) || HTML_HR.test(line)) {
       flush();
       blocks.push({ type: "hr" });
       continue;
     }
+
     const opening = detailsOpening(line);
     if (opening) {
       let close = index;
@@ -398,6 +439,7 @@ function blocksOf(inputLines, depth) {
           addedAt = added;
           addedLine = -1;
         }
+
         const moved = added - addedAt;
         let found;
         if (index === addedLine) {
@@ -418,6 +460,7 @@ function blocksOf(inputLines, depth) {
         continue;
       }
     }
+
     if (HTML_HEADING_OPEN.test(line)) {
       const parsed = htmlHeadingBlock(lines, index, unclosedHtml);
       if (parsed) {
@@ -428,6 +471,7 @@ function blocksOf(inputLines, depth) {
         continue;
       }
     }
+
     if (HTML_PRE_OPEN.test(line)) {
       const parsed = htmlPreBlock(lines, index, unclosedHtml);
       if (parsed) {
@@ -438,6 +482,7 @@ function blocksOf(inputLines, depth) {
         continue;
       }
     }
+
     const htmlBlockOpen = line.match(HTML_BLOCK_OPEN);
     if (htmlBlockOpen) {
       const parsed = htmlContainerBlock(
@@ -456,12 +501,14 @@ function blocksOf(inputLines, depth) {
         continue;
       }
     }
+
     if (index + 1 < lines.length && line.includes("|") && isTableSeparator(lines[index + 1])) {
       const headerCells = splitTableRow(line);
       const sepCells = splitTableRow(lines[index + 1]);
       if (headerCells.length > 0 && headerCells.length === sepCells.length) {
         flush();
         const align = sepCells.map(tableCellAlign);
+
         // Read before the rows, as it is written before them: a file's footnotes are
         // numbered in the order they are read.
         const header = headerCells.map(inline);
@@ -470,16 +517,19 @@ function blocksOf(inputLines, depth) {
         while (index + 1 < lines.length) {
           const next = lines[index + 1];
           if (next.trim() === "" || !next.includes("|") || startsBlock(next)) break;
+
           index += 1;
           const cells = splitTableRow(next);
           const row = [];
           for (let col = 0; col < align.length; col += 1) row.push(inline(cells[col] ?? ""));
           rows.push(row);
         }
+
         blocks.push({ type: "table", align, header, rows });
         continue;
       }
     }
+
     const quote = line.match(QUOTE);
     if (quote) {
       flush();
@@ -497,8 +547,10 @@ function blocksOf(inputLines, depth) {
         )
           quoted.push(next);
         else break;
+
         index += 1;
       }
+
       const alert = quoted[0].match(ALERT);
       const block = {
         type: "quote",
@@ -508,12 +560,14 @@ function blocksOf(inputLines, depth) {
       blocks.push(block);
       continue;
     }
+
     const heading = line.match(HEADING);
     if (heading) {
       flush();
       blocks.push({ type: "heading", level: heading[1].length, inline: inline(heading[2]) });
       continue;
     }
+
     const item = itemOf(line);
     // Inside a paragraph only a list that starts at 1 begins: "in\n1986. It was" is prose.
     if (item && (paragraph.length === 0 || !item.ordered || item.number === 1)) {
@@ -523,6 +577,7 @@ function blocksOf(inputLines, depth) {
       index = parsed.next - 1;
       continue;
     }
+
     if (line.trim() === "") {
       flush();
     } else if (paragraph.length === 0 && indentOf(line) >= 4) {
@@ -537,13 +592,16 @@ function blocksOf(inputLines, depth) {
           end = at;
         } else break;
       }
+
       blocks.push({ type: "code", lang: "", text: code.slice(0, end - index + 1).join("\n") });
       index = end;
     } else {
       paragraph.push(proseLine(line));
     }
   }
+
   flush();
+
   return blocks;
 }
 
@@ -559,6 +617,7 @@ function listBlock(lines, start, first, depth) {
   while (index < lines.length) {
     const item = itemOf(lines[index]);
     if (!item || item.ordered !== first.ordered) break;
+
     const own = [item.text];
     let fence = fenceOpen(item.text);
     // Whether the item's last line is a paragraph's, which an unindented line may carry on.
@@ -573,13 +632,16 @@ function listBlock(lines, start, first, depth) {
         index += 1;
         continue;
       }
+
       if (line.trim() === "") {
         let ahead = index + 1;
         while (ahead < lines.length && lines[ahead].trim() === "") ahead += 1;
         if (ahead >= lines.length || indentOf(lines[ahead]) <= item.indent) break;
+
         for (; index < ahead; index += 1) own.push("");
         continue;
       }
+
       if (indentOf(line) > item.indent) {
         const inner = outdent(line, item.content);
         own.push(inner);
@@ -590,24 +652,31 @@ function listBlock(lines, start, first, depth) {
       } else {
         own.push(proseLine(line));
       }
+
       index += 1;
     }
+
     const task = own[0].match(TASK);
     if (task) own[0] = task[2];
     const blocks = blocksOf(own, depth + 1);
     if (blocks.filter((block) => block.type === "paragraph").length > 1) loose = true;
     items.push({ task: task ? task[1] !== " " : null, blocks });
+
     // Blank lines, then another item of this list: the list goes on, with room between.
     let ahead = index;
     while (ahead < lines.length && lines[ahead].trim() === "") ahead += 1;
     if (ahead === index) continue;
+
     const next = ahead < lines.length ? itemOf(lines[ahead]) : null;
     if (!next || next.ordered !== first.ordered) break;
+
     loose = true;
     index = ahead;
   }
+
   const block = { type: "list", ordered: first.ordered, loose, items };
   if (first.ordered) block.start = first.number;
+
   return { block, next: index };
 }
 
@@ -627,23 +696,29 @@ function splitTableRow(line) {
       i += 1;
       continue;
     }
+
     if (ch === "`") {
       let run = 1;
       while (raw[i + run] === "`") run += 1;
       current += raw.slice(i, i + run);
       if (ticks === 0) ticks = run;
       else if (ticks === run) ticks = 0;
+
       i += run - 1;
       continue;
     }
+
     if (ch === "|" && ticks === 0) {
       cells.push(current.trim());
       current = "";
       continue;
     }
+
     current += ch;
   }
+
   cells.push(current.trim());
+
   return cells;
 }
 
@@ -659,6 +734,7 @@ function tableCellAlign(cell) {
   if (left && right) return "center";
   if (right) return "right";
   if (left) return "left";
+
   return null;
 }
 
@@ -686,6 +762,7 @@ function parseHtmlAttrs(raw) {
     const val = m[2] ?? m[3] ?? m[4] ?? "";
     attrs[key] = decodeEntities(val);
   }
+
   return attrs;
 }
 
@@ -695,11 +772,13 @@ function parseHtmlAttrs(raw) {
 function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
   const key = tag.toLowerCase();
   if (unclosedHtml?.has(key)) return null;
+
   const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
   const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
   const firstLine = lines[startIndex];
   const firstOpen = new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i").exec(firstLine);
   if (!firstOpen || firstOpen[0].endsWith("/>")) return null;
+
   let depth = 1;
   let sawClose = false;
   let fence = null;
@@ -720,6 +799,7 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
         continue;
       }
     }
+
     // Scan opens and closes in order on this line.
     const tokens = [];
     openRe.lastIndex = 0;
@@ -730,10 +810,12 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
         tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
       }
     }
+
     while ((m = closeRe.exec(text)) !== null) {
       sawClose = true;
       tokens.push({ idx: m.index, end: m.index + m[0].length, open: false });
     }
+
     tokens.sort((a, b) => a.idx - b.idx);
     for (const tok of tokens) {
       if (tok.open) {
@@ -742,22 +824,28 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
         depth -= 1;
         if (depth === 0) {
           parts.push(text.slice(0, tok.idx));
+
           return { inner: parts.join("\n"), endIndex: i, trailing: text.slice(tok.end) };
         }
       }
     }
+
     parts.push(text);
   }
+
   if (!sawClose) unclosedHtml?.add(key);
+
   return null;
 }
 
 function htmlHeadingBlock(lines, startIndex, unclosedHtml) {
   const m = lines[startIndex].match(HTML_HEADING_OPEN);
   if (!m) return null;
+
   const level = Number(m[1]);
   const collected = collectHtmlTag(lines, startIndex, `h${level}`, unclosedHtml);
   if (!collected) return null;
+
   return {
     endIndex: collected.endIndex,
     trailing: collected.trailing,
@@ -768,6 +856,7 @@ function htmlHeadingBlock(lines, startIndex, unclosedHtml) {
 function htmlPreBlock(lines, startIndex, unclosedHtml) {
   const collected = collectHtmlTag(lines, startIndex, "pre", unclosedHtml);
   if (!collected) return null;
+
   let raw = collected.inner;
   let lang = "";
   const codeMatch = raw.match(/^\s*<code(?:\s+([^>]*))?>([\s\S]*?)<\/code>\s*$/i);
@@ -778,7 +867,9 @@ function htmlPreBlock(lines, startIndex, unclosedHtml) {
     if (langMatch) lang = langMatch[1];
     raw = codeMatch[2];
   }
+
   const text = decodeEntities(raw.replace(/^\n/, "").replace(/\n$/, ""));
+
   return {
     endIndex: collected.endIndex,
     trailing: collected.trailing,
@@ -795,6 +886,7 @@ function extractDirectTags(html, tag) {
     openRe.lastIndex = pos;
     const open = openRe.exec(html);
     if (!open) break;
+
     const start = open.index + open[0].length;
     let depth = 1;
     let scan = start;
@@ -807,6 +899,7 @@ function extractDirectTags(html, tag) {
         scan = html.length;
         break;
       }
+
       if (nextOpen && nextOpen.index < nextClose.index) {
         depth += 1;
         scan = nextOpen.index + nextOpen[0].length;
@@ -821,8 +914,10 @@ function extractDirectTags(html, tag) {
         scan = nextClose.index + nextClose[0].length;
       }
     }
+
     pos = scan;
   }
+
   return results;
 }
 
@@ -834,14 +929,17 @@ function htmlListBlock(tag, attrs, inner, depth) {
     return { task: null, blocks: blocksOf(rawLines, depth + 1) };
   });
   if (items.length === 0) return null;
+
   const block = { type: "list", ordered, loose: false, items };
   if (ordered) block.start = Number.isFinite(startNum) && startNum > 0 ? startNum : 1;
+
   return block;
 }
 
 function htmlTableBlock(inner) {
   const trList = extractDirectTags(inner, "tr");
   if (trList.length === 0) return null;
+
   const parsedRows = trList
     .map((tr) => {
       const cells = [];
@@ -854,10 +952,12 @@ function htmlTableBlock(inner) {
           : null;
         cells.push({ isHeader: m[1].toLowerCase() === "th", align, inline: inline(m[3].trim()) });
       }
+
       return cells;
     })
     .filter((row) => row.length > 0);
   if (parsedRows.length === 0) return null;
+
   const cols = Math.max(...parsedRows.map((r) => r.length));
   const first = parsedRows[0];
   const hasHeader = first.some((c) => c.isHeader);
@@ -868,12 +968,14 @@ function htmlTableBlock(inner) {
     Array.from({ length: cols }, (_, i) => row[i]?.inline ?? []),
   );
   const align = Array.from({ length: cols }, (_, i) => first[i]?.align ?? null);
+
   return { type: "table", align, header, rows: bodyRows };
 }
 
 function htmlContainerBlock(lines, startIndex, tag, attrs, depth, unclosedHtml) {
   const collected = collectHtmlTag(lines, startIndex, tag, unclosedHtml);
   if (!collected) return null;
+
   if (tag === "blockquote") {
     return {
       endIndex: collected.endIndex,
@@ -881,20 +983,26 @@ function htmlContainerBlock(lines, startIndex, tag, attrs, depth, unclosedHtml) 
       blocks: [{ type: "quote", blocks: blocksOf(collected.inner.trim().split("\n"), depth + 1) }],
     };
   }
+
   if (tag === "ul" || tag === "ol") {
     const list = htmlListBlock(tag, attrs, collected.inner, depth);
+
     return list
       ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [list] }
       : null;
   }
+
   if (tag === "table") {
     const table = htmlTableBlock(collected.inner);
+
     return table
       ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [table] }
       : null;
   }
+
   // Container tags (`p`, `div`, `section`, `center`, etc.): unwrap and render inner Markdown/HTML.
   const innerLines = collected.inner.trim().split("\n");
+
   return {
     endIndex: collected.endIndex,
     trailing: collected.trailing,
@@ -930,9 +1038,11 @@ function tagOutsideCode(text, pattern, from) {
 function detailsOpening(line) {
   const match = line.match(DETAILS_OPEN);
   if (!match) return null;
+
   const from = match[1].length;
   const close = tagOutsideCode(line, DETAILS_CLOSE_TAG, from);
   if (close && line.slice(close.end).trim() !== "") return null;
+
   return { open: Object.hasOwn(parseHtmlAttrs(match[2] ?? ""), "open"), from, close };
 }
 
@@ -948,10 +1058,13 @@ function detailsPairs(lines) {
   lines.forEach((line, index) => {
     if (fence) {
       if (fence.close.test(line)) fence = null;
+
       return;
     }
+
     fence = fenceOpen(line);
     if (fence) return;
+
     if (DETAILS_CLOSE.test(line)) {
       if (open.length > 0) pairs.set(open.pop(), index);
       else free.push(index);
@@ -959,6 +1072,7 @@ function detailsPairs(lines) {
       open.push(index);
     }
   });
+
   return { pairs, free };
 }
 
@@ -981,6 +1095,7 @@ function detailsBlock(lines, start, close, opening, depth) {
       .trim();
     body = inner.slice(ends.end);
   }
+
   return {
     type: "details",
     open: opening.open,
@@ -1024,7 +1139,9 @@ export function stableMarkdownBoundary(text) {
         htmlDepth = Math.max(0, htmlDepth + opens - closes);
       }
     }
+
     const nextOffset = offset + line.length + 1;
+
     // Only after a blank line whose next line is whole (`i + 2 < lines.length`) and starts
     // an independent block: a list's next item (`"2"` then `". item"`), what is indented
     // under an item, a quote, a table or `</details>` stay with what is above them.
@@ -1043,8 +1160,10 @@ export function stableMarkdownBoundary(text) {
         boundary = nextOffset;
       }
     }
+
     offset = nextOffset;
   }
+
   return boundary;
 }
 
@@ -1083,6 +1202,7 @@ const INLINE_HTML_OPEN =
 function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
   const open = at(INLINE_HTML_OPEN, text, index);
   if (!open) return null;
+
   const tag = open[1].toLowerCase();
   const attrs = parseHtmlAttrs(open[2] ?? "");
   const selfClosing = open[3] === "/";
@@ -1095,18 +1215,24 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
       for (const side of ["width", "height"]) {
         if (/^[1-9]\d{0,3}$/.test(attrs[side] ?? "")) part[side] = Number(attrs[side]);
       }
+
       return { part, next: afterOpen };
     }
+
     if (inLink) return null;
+
     const alt = attrs.alt?.trim() || "image";
     if (!isWeb(src)) return null;
+
     return {
       part: { type: "link", href: src, parts: [{ type: "text", text: alt }] },
       next: afterOpen,
     };
   }
+
   if (selfClosing) return null;
   if (tag === "a" && inLink) return null;
+
   const unclosedKey = `<${tag}>`;
   if (unclosed.has(unclosedKey)) return null;
 
@@ -1124,8 +1250,10 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
     const nextClose = closeRe.exec(text);
     if (!nextClose) {
       unclosed.add(unclosedKey);
+
       return null;
     }
+
     if (nextOpen && nextOpen.index < nextClose.index) {
       nested += 1;
       scan = nextOpen.index + nextOpen[0].length;
@@ -1138,27 +1266,34 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
       scan = nextClose.index + nextClose[0].length;
     }
   }
+
   if (closeStart === -1) {
     unclosed.add(unclosedKey);
+
     return null;
   }
+
   const inner = text.slice(afterOpen, closeStart);
 
   if (tag === "code") {
     return { part: { type: "code", text: decodeEntities(inner) }, next: closeEnd };
   }
+
   if (tag === "a") {
     const href = attrs.href?.trim() ?? "";
     const parts = inner
       ? inline(inner, { depth: depth + 1, inLink: true })
       : [{ type: "text", text: href }];
+
     return {
       part: { type: isWeb(href) ? "link" : "ref", href, parts },
       next: closeEnd,
     };
   }
+
   const mapped = SAFE_INLINE_MAP[tag];
   if (!mapped) return null;
+
   return {
     part: { type: mapped, parts: inline(inner, { depth: depth + 1, inLink }) },
     next: closeEnd,
@@ -1209,6 +1344,7 @@ function flanking(text, index, size) {
   const left = !isSpace(after) && (!isPunct(after) || isSpace(before) || isPunct(before));
   const right = !isSpace(before) && (!isPunct(before) || isSpace(after) || isPunct(after));
   const inWord = text[index] === "_" || size === 1;
+
   return {
     opens: left && !(inWord && before !== undefined && WORD.test(before)),
     closes: right && !(inWord && after !== undefined && WORD.test(after)),
@@ -1242,6 +1378,7 @@ function closer(text, from, mark, size) {
       const run = runOf(text, index);
       const fits = size === 1 ? run % 2 === 1 : run >= size;
       if (fits && index > from && flanking(text, index, run).closes) return index + run - size;
+
       index += run;
     } else {
       index += 1;
@@ -1274,11 +1411,15 @@ function linkAt(text, index) {
       nested -= 1;
     }
   }
+
   if (end === -1) return closes || last < text.length ? null : false;
   if (text[end + 1] !== "(") return null;
+
   const match = at(DESTINATION, text, end + 1);
   if (!match) return null;
+
   const href = match[1].startsWith("<") ? match[1].slice(1, -1) : match[1];
+
   return { label: text.slice(index + 1, end), href, next: end + 1 + match[0].length };
 }
 
@@ -1297,6 +1438,7 @@ function trimUrl(url) {
     if (ch === "(") unopened -= 1;
     else if (ch === ")") unopened += 1;
   }
+
   let end = url.length;
   for (;;) {
     const last = url[end - 1];
@@ -1306,6 +1448,7 @@ function trimUrl(url) {
       end -= 1;
     } else break;
   }
+
   return url.slice(0, end);
 }
 
@@ -1316,9 +1459,12 @@ function trimUrl(url) {
 // the window opens in the browser (src/shell.rs): any other is a `ref`, shown as its label.
 export function inline(text, { depth = 0, inLink = false } = {}) {
   if (depth >= MAX_DEPTH) return text ? [{ type: "text", text }] : [];
+
   const parts = [];
+
   // Marks no later run closes, so a line of unclosed ones is not searched again for each.
   const unclosed = new Set();
+
   // Before this index the line holds no `]`: a line of unclosed `[` is scanned once.
   let noLabelBefore = 0;
   let plain = "";
@@ -1405,6 +1551,7 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
         const lineEnd = text.indexOf("\n", open);
         noLabelBefore = lineEnd === -1 ? text.length : lineEnd;
       }
+
       if (cited) {
         push(cited.part);
         index = cited.next;
@@ -1440,11 +1587,13 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
       for (let size = most; size >= 1 && !made; size -= 1) {
         const open = index + run - size;
         if (unclosed.has(ch + size) || !flanking(text, open, size).opens) continue;
+
         const close = closer(text, open + size, ch, size);
         if (close === -1) {
           unclosed.add(ch + size);
           continue;
         }
+
         const inner = inline(text.slice(open + size, close), { depth: depth + 1, inLink });
         const part =
           size === 1
@@ -1452,6 +1601,7 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
             : { type: "strong", parts: size === 3 ? [{ type: "em", parts: inner }] : inner };
         made = { part, lead: run - size, next: close + size };
       }
+
       if (made) {
         plain += ch.repeat(made.lead);
         push(made.part);
@@ -1488,6 +1638,7 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
       } else if (name && Object.hasOwn(ENTITIES, name)) {
         decoded = ENTITIES[name];
       }
+
       plain += decoded ?? ch;
       index += decoded === undefined ? 1 : entity[0].length;
     } else {
@@ -1495,7 +1646,9 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
       index += 1;
     }
   }
+
   push(null);
+
   return parts;
 }
 
@@ -1511,7 +1664,9 @@ const SPACED_FILE_TARGET =
 export function fileTarget(written, { spaces = false } = {}) {
   const match = written.match(spaces ? SPACED_FILE_TARGET : FILE_TARGET);
   if (!match) return null;
+
   const line = match[2] ?? match[3];
+
   return { path: match[1], line: line === undefined ? null : Number(line) };
 }
 
@@ -1542,14 +1697,17 @@ export function headingSlug(text, seen = null) {
     .replace(/ /g, "-");
   if (!base) return "";
   if (!seen) return base;
+
   let slug = base;
   let suffix = seen.get(base) ?? 0;
   while (seen.has(slug)) {
     suffix += 1;
     slug = `${base}-${suffix}`;
   }
+
   seen.set(base, suffix);
   seen.set(slug, 0);
+
   return slug;
 }
 
@@ -1572,7 +1730,9 @@ function normalizeSegments(segments) {
 export function resolveRelativePath(basePath, targetPath) {
   if (!basePath || !targetPath) return null;
   if (targetPath.startsWith("/")) return normalizeSegments(targetPath.slice(1).split("/"));
+
   const dir = basePath.includes("/") ? basePath.slice(0, basePath.lastIndexOf("/")).split("/") : [];
+
   return normalizeSegments([...dir, ...targetPath.split("/")]);
 }
 
@@ -1589,15 +1749,18 @@ export function fileIndex(files, root = null) {
     if (same) same.push(file);
     else byName.set(name, [file]);
   }
+
   return (written) => {
     let path = written.replace(/^\.\//, "");
     if (root && path.startsWith(`${root}/`)) path = path.slice(root.length + 1);
     if (known.has(path)) return path;
     if (path.startsWith("/") || path.startsWith("..")) return null;
+
     const ending = `/${path}`;
     const found = (byName.get(path.slice(path.lastIndexOf("/") + 1)) ?? []).filter((file) =>
       file.endsWith(ending),
     );
+
     return found.length === 1 ? found[0] : null;
   };
 }

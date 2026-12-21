@@ -41,6 +41,7 @@ const statusOf = (note) => {
   if (note.state === "resolved") return { kind: "resolved", label: "Resolved", tone: "done" };
   if (note.state === "working") return { kind: "working", label: "Working", tone: "busy" };
   if (note.state === "done") return { kind: "addressed", label: "Addressed in R1", tone: "done" };
+
   return { kind: "open", label: "Open", tone: "idle" };
 };
 
@@ -49,6 +50,7 @@ test("fitReviewsPanes, dragReviewsPane, stepReviewsPane, and resetReviewsPane st
   assert.deepEqual(fitReviewsPanes({ list: 900 }, 1200), { list: REVIEWS_PANE_LIMITS.list[1] });
   // 760 less the 10 px gap and the detail's least 420.
   assert.deepEqual(fitReviewsPanes({ list: 500 }, 760), { list: 330 });
+
   // The pointer holds the gap's centre, 5 px right of the list.
   const dragged = dragReviewsPane({ list: 360 }, 405, 1200);
   assert.equal(dragged.list, 400);
@@ -356,6 +358,7 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
       next: true,
     });
   }
+
   // A run to answer, commits to push or work to see: no Mark ready, as in the stage's dock.
   for (const next of ["respond", "work", "push"]) {
     assert.deepEqual(prReviewDock({ posted: true, ready: { next } }), {
@@ -365,6 +368,7 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
     });
     assert.deepEqual(prReviewDock({ ready: { next } }), { post: "main", ready: null, next: false });
   }
+
   // A ready pull request offers no Mark ready; once posted, nothing here leads but Next.
   assert.deepEqual(prReviewDock({}), { post: "main", ready: null, next: false });
   assert.deepEqual(prReviewDock({ posted: true }), { post: "more", ready: null, next: true });

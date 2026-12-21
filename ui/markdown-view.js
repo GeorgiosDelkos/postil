@@ -41,12 +41,15 @@ function decodeAnchor(raw) {
 export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
   const slug = decodeAnchor(rawAnchor);
   if (!slug || !view?.querySelectorAll) return false;
+
   for (const heading of view.querySelectorAll("[data-md-anchor]")) {
     if (heading.getAttribute("data-md-anchor") !== slug) continue;
+
     // One inside a closed `<details>` has no place on the page until that is open.
     for (let above = heading.parentNode; above && above !== view; above = above.parentNode) {
       if (above.tagName === "DETAILS") above.open = true;
     }
+
     if (scroller) {
       const targetTop =
         scroller.scrollTop +
@@ -58,8 +61,10 @@ export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
       const reduce = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
       heading.scrollIntoView?.({ behavior: reduce ? "auto" : "smooth", block: "start" });
     }
+
     return true;
   }
+
   return false;
 }
 
@@ -124,12 +129,14 @@ export function fillMarkdown(
       same += 1;
     }
   }
+
   // What the blocks drawn again built before, for them to take back.
   const spare = new Map();
   for (const stale of before.slice(frozen + same)) {
     for (const node of stale.nodes) node.remove();
     for (const [source, nodes] of stale.built) spare.set(source, nodes);
   }
+
   const drawn = before.slice(0, frozen + same);
   const headingSlugs = isDocument ? new Map() : null;
   for (let index = same; index < blocks.length; index += 1) {
@@ -175,6 +182,7 @@ export function fillMarkdown(
       }
     }
   }
+
   drawnBlocks.set(view, next);
 }
 
@@ -202,6 +210,7 @@ export function fillInlineMarkdown(node, text, { files = true, links = true } = 
   const classes = node.className.split(" ").filter(Boolean);
   if (!classes.includes("md-inline")) node.className = [...classes, "md-inline"].join(" ");
   appendInline(node, inline(text), files, links);
+
   return node;
 }
 
@@ -213,8 +222,10 @@ export function markdownStream(view, shown, read) {
   return () => {
     const now = read();
     if (now === null || now === shown) return;
+
     shown = now;
     if (frame !== null) return;
+
     frame = requestAnimationFrame(() => {
       frame = null;
       if (view.isConnected) fillMarkdown(view, shown);
@@ -252,6 +263,7 @@ export function fileLinksChanged() {
 // a space written as itself (`[a](<my notes.md>)`) is part of the name.
 function fileNamed(written, basePath = null, { link = false } = {}) {
   if (!fileLinks) return null;
+
   let candidate = written;
   let anchor = null;
   const hash = written.indexOf("#");
@@ -259,8 +271,10 @@ function fileNamed(written, basePath = null, { link = false } = {}) {
     candidate = written.slice(0, hash);
     anchor = written.slice(hash + 1) || null;
   }
+
   const target = fileTarget(candidate, { spaces: link });
   if (!target) return null;
+
   // Decoded only once the line is read off, so `%3A` and `%23` are part of the name, never
   // a line number.
   let name = target.path;
@@ -271,7 +285,9 @@ function fileNamed(written, basePath = null, { link = false } = {}) {
       // Not percent-encoded after all: the name as written.
     }
   }
+
   const path = pathNamed(name, basePath);
+
   return path ? { path, line: target.line, anchor } : null;
 }
 
@@ -281,9 +297,11 @@ function pathNamed(written, basePath) {
     const rel = resolveRelativePath(basePath, written);
     if (rel && fileLinks.resolve(rel) === rel) return rel;
   }
+
   const found = fileLinks.resolve(written);
   const explicit = /^(?:\.{1,2}\/|\/)/.test(written);
   const whole = written.startsWith("/") && found && written.endsWith(`/${found}`);
+
   return !basePath || !explicit || whole ? found : null;
 }
 
@@ -301,6 +319,7 @@ function fileButton(file) {
     if (file.anchor) fileLinks?.open(file.path, file.line, file.anchor);
     else fileLinks?.open(file.path, file.line);
   });
+
   return button;
 }
 
@@ -316,6 +335,7 @@ function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
     if (ctx.onAnchor) ctx.onAnchor(anchor);
     else scrollToMarkdownAnchor(ctx.view, anchor);
   });
+
   return button;
 }
 
@@ -335,8 +355,11 @@ function imageFile(href, basePath) {
   } catch {
     // Not percent-encoded after all: the name as written.
   }
+
   if (!written || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(written)) return null;
+
   const path = pathNamed(written, basePath);
+
   return path && IMAGE_FILE.test(path) ? path : null;
 }
 
@@ -353,6 +376,7 @@ function imageNode(part, ctx, links) {
   };
   const path = ctx.images && fileLinks ? imageFile(part.href, ctx.basePath) : null;
   if (!path) return label();
+
   const image = el("img", "md-image");
   image.alt = part.alt;
   image.loading = "lazy";
@@ -363,6 +387,7 @@ function imageNode(part, ctx, links) {
   if (part.height) image.height = part.height;
   image.addEventListener("error", () => image.replaceWith(label()), { once: true });
   image.src = `api/image?path=${encodeURIComponent(path)}`;
+
   return image;
 }
 
@@ -421,9 +446,11 @@ function takeHighlightChunk() {
     const next = batchQueue[0];
     const nextBytes = new TextEncoder().encode(next.text).length;
     if (chunk.length > 0 && bytes + nextBytes > BATCH_MAX_BYTES) break;
+
     chunk.push(batchQueue.shift());
     bytes += nextBytes;
   }
+
   return chunk;
 }
 
@@ -453,11 +480,14 @@ function flushHighlightBatch() {
             item.resolve(null);
             return;
           }
+
           const { lines } = await response.json();
           if (lines) rememberColored(item.key, lines, item.text.length);
           item.resolve(lines ?? null);
+
           return;
         }
+
         const response = await fetch("api/highlight/batch", {
           method: "POST",
           body: JSON.stringify({
@@ -468,6 +498,7 @@ function flushHighlightBatch() {
           for (const item of chunk) item.resolve(null);
           return;
         }
+
         const { results } = await response.json();
         chunk.forEach((item, index) => {
           const lines = results?.[index]?.lines ?? null;
@@ -491,8 +522,10 @@ async function coloredLines(key, language, text) {
     // Used now: the last to go.
     colored.delete(key);
     colored.set(key, known);
+
     return known.lines;
   }
+
   let asked = coloring.get(key);
   if (!asked) {
     asked = new Promise((resolve) => {
@@ -509,6 +542,7 @@ async function coloredLines(key, language, text) {
     });
     coloring.set(key, asked);
   }
+
   return asked;
 }
 
@@ -529,9 +563,12 @@ function colorCode(pre, language, text) {
   const known = colored.get(key);
   if (known) {
     paintLines(pre, known.lines);
+
     return;
   }
+
   if (text.length > COLORED_LONGEST) return;
+
   setTimeout(async () => {
     if (!pre.isConnected) return;
     const lines = await coloredLines(key, language, text);
@@ -577,6 +614,7 @@ function codeBlock(block) {
     pre.textContent = block.text;
     if (!PLAIN.has(language)) colorCode(pre, language, block.text);
   }
+
   const bar = el("div", "md-code-bar");
   if (block.lang) bar.append(el("span", "md-code-lang", block.lang));
   const copy = el("button", "button small md-code-copy", "Copy");
@@ -590,6 +628,7 @@ function codeBlock(block) {
   });
   bar.append(copy);
   wrap.append(bar, pre);
+
   return wrap;
 }
 
@@ -615,6 +654,7 @@ function codeNode(block, reuse) {
   const same = reuse.built.get(source);
   if (same) same.push(node);
   else reuse.built.set(source, [node]);
+
   return node;
 }
 
@@ -642,7 +682,9 @@ function tableBlock(block, reuse) {
     }
     table.append(tbody);
   }
+
   wrap.append(table);
+
   return wrap;
 }
 
@@ -661,6 +703,7 @@ function listBlock(block, reuse) {
       body = el("div", "md-task-body");
       li.append(box, body);
     }
+
     const [first, ...others] = item.blocks;
     if (!block.loose && first?.type === "paragraph") {
       appendInline(body, first.inline, reuse);
@@ -668,8 +711,10 @@ function listBlock(block, reuse) {
     } else {
       appendBlocks(body, item.blocks, reuse);
     }
+
     list.append(li);
   }
+
   return list;
 }
 
@@ -677,6 +722,7 @@ function listBlock(block, reuse) {
 // keys and values, or its text as written when it holds more than such lines.
 function frontMatterBlock(block) {
   if (block.text !== undefined) return el("pre", "md-frontmatter md-frontmatter-text", block.text);
+
   const table = el("table", "md-frontmatter");
   const body = el("tbody");
   for (const [key, value] of block.entries) {
@@ -686,7 +732,9 @@ function frontMatterBlock(block) {
     row.append(name, el("td", "", value));
     body.append(row);
   }
+
   table.append(body);
+
   return table;
 }
 
@@ -703,11 +751,14 @@ function footnoteRef(part, ctx, links) {
   mark.setAttribute("data-md-anchor", citeAnchor(part.number, part.ref));
   if (!links) {
     mark.textContent = String(part.number);
+
     return mark;
   }
+
   const jump = anchorButton(`#${noteAnchor(part.number)}`, ctx, `Footnote ${part.number}`);
   jump.textContent = String(part.number);
   mark.append(jump);
+
   return mark;
 }
 
@@ -722,6 +773,7 @@ function footnotesBlock(block, reuse) {
     const item = el("li");
     item.setAttribute("data-md-anchor", noteAnchor(number));
     appendBlocks(item, note.blocks, reuse);
+
     // At the end of the note's last line, when it ends in one.
     const inLine = note.blocks.at(-1)?.type === "paragraph";
     const ends = inLine ? item.childNodes[item.childNodes.length - 1] : item;
@@ -733,9 +785,11 @@ function footnotesBlock(block, reuse) {
       back.setAttribute("aria-label", `Back to citation ${ref} of footnote ${number}`);
       ends.append(" ", back);
     }
+
     list.append(item);
   });
   section.append(list);
+
   return section;
 }
 
@@ -753,6 +807,7 @@ function appendBlocks(view, blocks, reuse) {
       if (block.alert) {
         bq.append(el("div", "md-alert-title", ALERT_TITLES[block.alert] ?? block.alert));
       }
+
       appendBlocks(bq, block.blocks, reuse);
       view.append(bq);
     } else if (block.type === "details") {
@@ -859,5 +914,6 @@ function appendInline(node, parts, context, links = true) {
       node.append(appendInline(el(part.type), part.parts, ctx, links));
     }
   }
+
   return node;
 }

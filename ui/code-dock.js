@@ -25,6 +25,7 @@ export function codeDock({ view, actions, findButton, nextButton, nextKey }) {
         tool("preview", "eye", "What the agent receives", { pressed: now.preview }),
       ];
     }
+
     // Alone though it is to stand beside the code: the window has no room for both.
     const tight = now.map && now.beside;
     const besideLabel = now.map ? "Beside the code" : "The map in a view of its own";
@@ -43,6 +44,7 @@ export function codeDock({ view, actions, findButton, nextButton, nextKey }) {
         beside(),
       ];
     }
+
     return [
       tool("note", "note", "Note on these lines, or on the file (C)", { disabled: !now.file }),
       tool("ask", "ask", "Ask about these lines, or the file (Q)", { disabled: !now.file }),
@@ -60,9 +62,11 @@ export function codeDock({ view, actions, findButton, nextButton, nextKey }) {
       drawnTools = key;
       keepFocus(dockEl, () => toolsEl.replaceChildren(...tools(now)));
     }
+
     // Send has the place while there is something to send.
     const next = $("send-bar").hidden ? JSON.stringify(nextKey()) : null;
     if (next === drawnNext) return;
+
     drawnNext = next;
     nextEl.hidden = next === null;
     keepFocus(dockEl, () => nextEl.replaceChildren(...(next === null ? [] : [nextButton()])));
