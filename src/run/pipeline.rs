@@ -3614,7 +3614,6 @@ impl Runner {
                     .map(|(title, body)| PullText { title, body }),
             )
         };
-
         let writable_follow_up = is_follow_up && !is_read_only;
 
         // Read before the pipelines are locked for good.
@@ -3708,7 +3707,6 @@ impl Runner {
             self.persist_pipelines(&mut map);
             step
         };
-
         self.carry_on(thread_id, step);
     }
 
