@@ -1,11 +1,13 @@
 # Derived from rust-style/templates/ci/check.yml (jonhoo/rust-ci-conf @ de512da1e85b with house
 # additions), adapted for an application that ships on macOS only:
-# - fmt: rustfmt; needs no build, so it runs on Linux.
+# - fmt: rustfmt, the comment width and the layout check (house addition, tools/layout-check),
+#   which needs no build of Postil, so it runs on Linux.
 # - clippy: no warnings, blocking. On macOS, because wry builds against GTK on Linux. Then
 #   rustdoc, warnings denied, in the same job so it reuses the build: Cargo.toml denies broken
 #   intra-doc links, and clippy does not run rustdoc, so without it a broken link merges green.
 # - page: oxlint and oxfmt over the page's JavaScript in ui/, its end-to-end tests in
-#   tests/e2e/ and the fake ACP agent in tests/fake-agent.mjs (house addition).
+#   tests/e2e/, the fake ACP agent in tests/fake-agent.mjs and the layout rule's oxlint plugin
+#   (house addition).
 # - workflows: shellcheck, actionlint and zizmor over scripts/ and .github/workflows (house
 #   addition).
 # Dropped from the template: semver and msrv (libraries only), hack (clippy checks both
@@ -43,6 +45,26 @@ jobs:
       # What rustfmt and oxfmt leave to us: comments, kept to their 100 columns.
       - name: comment width
         run: scripts/comment-width.sh
+      # What a tool can decide of the layout rule (AGENTS.md, "Code Layout"): a blank line
+      # before every return in a long function. The checker is a crate of its own, outside
+      # Postil's build; its build is kept between runs, written by main only, as in clippy's job.
+      # It is built once, in release, for its tests and its run.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          workspaces: tools/layout-check -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: layout check, its own fmt and clippy
+        run: |
+          cargo fmt --check --manifest-path tools/layout-check/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path tools/layout-check/Cargo.toml
+        env:
+          CARGO_BUILD_WARNINGS: deny
+      - name: layout check, its tests
+        run: cargo test --locked --release --manifest-path tools/layout-check/Cargo.toml
+      - name: layout check
+        run: >-
+          cargo run --locked --release --manifest-path tools/layout-check/Cargo.toml --
+          src tests tools/layout-check/src
   clippy:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
@@ -95,11 +117,11 @@ jobs:
       - name: oxlint
         env:
           npm_config_ignore_scripts: "true"
-        run: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+        run: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
       - name: oxfmt --check
         env:
           npm_config_ignore_scripts: "true"
-        run: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
+        run: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
   # The shell scripts and the workflows, which hold the release path and its secrets: a
   # quoting or injection mistake there would otherwise merge with every other check green.
   # The versions are the ones the README's Development section names.

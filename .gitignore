@@ -8,3 +8,4 @@
 *.keychain
 *.keychain-db
 /tests/e2e/node_modules
+/tools/layout-check/target

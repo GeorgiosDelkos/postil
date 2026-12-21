@@ -260,14 +260,15 @@ default).
 ```sh
 cargo fmt --check
 scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
+cargo run --locked --release --manifest-path tools/layout-check/Cargo.toml -- src tests tools/layout-check/src
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --no-default-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
 cargo test --locked --no-default-features --test cli_errors
 node --test ui/*.test.js             # the page's tests alone
-npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
-npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
+npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs scripts/oxlint-layout.mjs
+npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs scripts/oxlint-layout.mjs
 shellcheck scripts/*.sh              # 0.11.0
 actionlint                           # 1.7.12
 zizmor --offline .github/workflows   # 1.29.0
@@ -277,7 +278,7 @@ These are CI's commands, at the versions CI pins. In debug builds you can also s
 `POSTIL_UI_DIR=ui` to load frontend HTML/CSS/JS directly from disk without recompiling.
 
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
-runs CI's lints (rustfmt, comment width, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
+runs CI's lints (rustfmt, comment width, layout check, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
 every commit from
 `.pre-commit-config.yaml`, once `prek install` has been run in the clone.
 
@@ -377,6 +378,8 @@ Read it before a change of any size.
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |
 | `scripts/install.sh`   | Builds `Postil.app` and installs it in `/Applications`             |
 | `scripts/sign.sh`      | Signs `Postil.app` with a Developer ID, and notarizes it           |
+| `scripts/oxlint-layout.mjs` | The layout rule's blank line before a return, as an oxlint plugin |
+| `tools/layout-check/`  | The same check for the Rust, a crate outside Postil's build        |
 
 ## License
 

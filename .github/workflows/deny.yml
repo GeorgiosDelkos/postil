@@ -48,3 +48,7 @@ jobs:
           tool: cargo-deny@0.19.0
       - name: cargo deny check
         run: cargo deny --locked check
+      # The layout checker CI builds (tools/layout-check), a workspace of its own, against the
+      # same policy. It warns that Postil's license exception goes unused there.
+      - name: cargo deny check (tools/layout-check)
+        run: cargo deny --locked --manifest-path tools/layout-check/Cargo.toml check

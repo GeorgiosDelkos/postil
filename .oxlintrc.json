@@ -1,12 +1,14 @@
 {
   "plugins": ["eslint", "unicorn", "oxc", "import"],
+  "jsPlugins": ["./scripts/oxlint-layout.mjs"],
   "env": { "browser": true, "es2024": true },
   "ignorePatterns": ["ui/vendor/**"],
   "rules": {
     "no-undef": "error",
     "import/named": "error",
     "import/namespace": "error",
-    "import/no-cycle": "error"
+    "import/no-cycle": "error",
+    "layout/blank-before-return": "error"
   },
   "overrides": [{ "files": ["ui/*.test.js", "tests/e2e/**/*.js", "tests/*.mjs"], "env": { "node": true } }]
 }

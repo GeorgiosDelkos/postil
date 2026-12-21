@@ -1,0 +1,22 @@
+# The checker for the part of the layout rule (AGENTS.md, "Code Layout") a tool can decide: a
+# blank line before every return in a long function. A tool, not part of Postil: its own
+# workspace and Cargo.lock keep syn out of Postil's build and dependency graph. CI runs it in
+# check.yml's fmt job.
+[package]
+name = "layout-check"
+version = "0.1.0"
+edition = "2024"
+# The toolchain the repository's rust-toolchain.toml pins.
+rust-version = "1.100"
+publish = false
+license = "MIT"
+
+[dependencies]
+# `span-locations` gives each token its line, read on stable outside a proc macro.
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+syn = { version = "2.0.119", features = ["full", "visit"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[workspace]
