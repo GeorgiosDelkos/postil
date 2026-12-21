@@ -1838,8 +1838,9 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
 }
 
 /// A catch-up when Autopilot is turned on launches nothing while the disk is short, and
-/// records nothing, as for the quota; the sheet says why, and the catch-up takes the issue up
-/// once there is room.
+/// records nothing, as for the quota; the sheet says why, and lists what the catch-up holds
+/// for as long as it holds it (issue #381), and the catch-up takes the issue up once there is
+/// room.
 #[test]
 fn low_disk_holds_a_catch_up_too() {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1869,10 +1870,31 @@ fn low_disk_holds_a_catch_up_too() {
         "2 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
         "{view}"
     );
+    let held = view["catchUpHeld"]
+        .as_array()
+        .expect("the held launch is listed");
+    assert_eq!(held.len(), 1, "{view}");
+    assert_eq!(held[0]["number"], 8, "{view}");
+    assert_eq!(held[0]["title"], "Fix the typo", "{view}");
+    assert_eq!(held[0]["rule"], "implementEasyIssue", "{view}");
+
+    // Paused, nothing is tried, and nothing is said held.
+    site.autopilot.set_paused(true);
+    assert!(get_json(&site, AUTOPILOT).get("catchUpHeld").is_none());
+    site.autopilot.set_paused(false);
+
+    // Held on, it is still listed at the next pass.
+    assert!(site.catch_up_autopilot(), "#8 is left for the next tick");
+    assert_eq!(get_json(&site, AUTOPILOT)["catchUpHeld"][0]["number"], 8);
 
     free.store(30_000_000_000, Ordering::SeqCst);
     site.catch_up_autopilot();
     assert_eq!(launches_of(&site, 8), 1, "{}", get_json(&site, AUTOPILOT));
+    let view = get_json(&site, AUTOPILOT);
+    assert!(
+        view.get("catchUpHeld").is_none(),
+        "launched, it is held no more: {view}"
+    );
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 8);
 }
@@ -4993,6 +5015,64 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(said_of(&site, 24).len(), 2, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
+}
+
+/// An event of a labelled issue its triage put in the middle lane, with no evaluation of it as
+/// it is (a change of its labels drops the one it had), asks for its evaluation: else none
+/// may come while the Hub does not show the issue, and Autopilot waits on (issue #381). With
+/// only the rule that builds labelled issues on, an issue without the label asks for none:
+/// no evaluation could make a rule take it, and eight such asks would fill the urgent queue,
+/// refusing a labelled issue's.
+#[test]
+fn an_awaited_evaluation_is_asked_for() {
+    // An agent that never ends its turn: an evaluation stays on its way while this runs.
+    let repo = TempRepo::new("autopilot-evaluation-asked");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "hang");
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut labelled = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    labelled.labels = vec!["postil:auto".to_owned()];
+    labelled.recommended_lane = crate::lane::Lane::Middle;
+    let unlabelled = crate::hub::HubItem {
+        number: 25,
+        labels: Vec::new(),
+        ..labelled.clone()
+    };
+    // Another issue's evaluation keeps the evaluator busy, before the others are seen: what
+    // is asked for then waits in the urgent queue, and the background evaluator takes nothing
+    // up, so what waits there below was asked for by the events.
+    let busy = sample_auto_issue(&path, 26, "Name the fee cap");
+    site.hub.seed_snapshot(&path, vec![busy.clone()]);
+    assert!(site.request_issue_evaluation(&busy, None));
+    let deadline = Instant::now() + WAIT;
+    while !site.issue_eval.evaluates(&path, 26) {
+        assert!(Instant::now() < deadline, "#26 is evaluated");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    site.hub.seed_snapshot(
+        &path,
+        vec![labelled.clone(), unlabelled.clone(), busy.clone()],
+    );
+
+    site.process_autopilot_events(
+        &[
+            sample_opened_event("ev-24", &labelled),
+            sample_opened_event("ev-25", &unlabelled),
+        ],
+        &[labelled, unlabelled],
+    );
+
+    assert_eq!(said_of(&site, 24), [], "not easy: no rule takes it");
+    assert!(
+        site.issue_eval.queues_urgently(&path, 24),
+        "its evaluation is asked for"
+    );
+    assert!(
+        !site.issue_eval.queues_urgently(&path, 25),
+        "no rule could take it: no evaluation is asked for"
+    );
 }
 
 /// The window's evaluation worker tells Autopilot of an evaluated issue on its own thread, and

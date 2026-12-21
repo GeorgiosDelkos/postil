@@ -2528,10 +2528,16 @@ engineer turns on one by one.
   with no evaluation of it while a rule that takes up issues was on, within 30 minutes (at
   most 256 such issues are awaited at once): the background evaluator evaluates every stale
   issue in turn, whether Autopilot is on or not, and taking each up would catch up on the
-  backlog unasked. Such an issue is considered as it stands, an entry of the rule at its
-  revision, or a skip it recorded at any, being nothing new. Its launch is taken up as its
-  event's would be: launched, or, while Autopilot is paused or has no room, queued and
-  recorded, so that it shows in the sheet, outlasts a restart and launches at Resume or once
+  backlog unasked. The event asks for that evaluation when it first awaits it, pushing out of
+  the urgent queue none another asked for (one the full queue refuses is left to the
+  background evaluator), and only when the evaluation may make a rule take the issue: with
+  only the rule that builds labelled issues on, an issue without the label asks none. A
+  change of the issue's labels drops the evaluation it had, and nothing else asks for one
+  while the Hub does not show the issue (issue #381). Such an issue is considered as it
+  stands, an entry of the rule at its revision, or a skip it recorded at any, being nothing
+  new. Its launch is taken up as its event's would be: launched, or, while Autopilot is paused
+  or has no room, queued and recorded, so that it shows in the sheet, outlasts a restart and
+  launches at Resume or once
   a slot frees up. What else waits is not recorded: it, and an issue whose evaluation landed
   while a launch held Autopilot's lock (the evaluation's thread does not wait for it), is
   looked at again at the scheduler's ticks, for 15 minutes at most. The
@@ -2740,7 +2746,14 @@ engineer turns on one by one.
   queue for good, as each queued plan did, one after another. It is queued as `deferredDisk`
   ("Deferred: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free"), a
   catch-up launches nothing then, and the sheet says why while Autopilot runs
-  (`api/autopilot`'s `diskHold`, `autopilotDiskHoldSays`), said and ended as a quota hold is.
+  (`api/autopilot`'s `diskHold`, `autopilotDiskHoldSays`), said and ended as a quota hold is;
+  "They start once there is room" only while a plan is queued. As a catch-up queues and
+  records nothing, the sheet also lists what it would launch first in each repository the
+  disk holds (`catchUpHeld`, `autopilotCatchUpHeldSays`): "Catching up on what was open when
+  Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled
+  issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot
+  runs." It is listed until a pass of the catch-up over that repository holds it no more,
+  or the catch-up ends (issue #381).
   Meanwhile a thread of its own (one at a time) frees the idle threads' build folders and
   worktrees, this repository's then the other repositories' on the volume, as a run would
   before giving up, so that the queue's next retry may find room. It asks before each step,

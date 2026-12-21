@@ -5000,6 +5000,44 @@ test("the Autopilot sheet says the disk holds its launches back", async (t) => {
   assert.equal(await outcome.first().textContent(), "Waiting for disk space");
 });
 
+test("the Autopilot sheet lists what its catch-up holds for the disk, queued nowhere", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // The disk hold seen last is no longer said, but the catch-up still holds its launch.
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: false,
+        activeCount: 0,
+        pendingCount: 0,
+        pending: [],
+        quotaHolds: [],
+        catchUpHeld: [
+          {
+            repoPath: "/r",
+            repoName: "api",
+            kind: "issue",
+            number: 21,
+            title: "Fix the typo",
+            url: "https://github.com/o/api/issues/21",
+            rule: "implementEasyIssue",
+          },
+        ],
+        entries: [],
+      },
+    }),
+  );
+  await openHubView(page);
+  await page.locator(".hub-autopilot-btn").click();
+  const note = page.locator("#hub-autopilot .hub-ap-catch-up-note");
+  await note.waitFor();
+  assert.equal(
+    await note.textContent(),
+    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
+  );
+  assert.equal(await page.locator("#hub-autopilot .hub-ap-disk-note").count(), 0);
+});
+
 test("OpenCode's logo shows wherever the page names it, and a custom agent has none", async (t) => {
   const { page, api } = await openProject(t, null, "new-opencode");
   const logo = 'svg.agent-logo use[href="#agent-opencode"]';

@@ -313,11 +313,31 @@ export function autopilotQuotaHoldSays(ap, nowSecs = Date.now() / 1000) {
 
 // Why launches are held for the disk, while Autopilot runs: under the space Postil keeps
 // free, each would fail making its worktree, so they wait queued (#368); a catch-up records
-// nothing then, so this is where it is said.
+// nothing then, so this is where it is said. With none queued, none is said to start.
 export function autopilotDiskHoldSays(ap) {
   if (!ap?.enabled || ap.paused || !ap.diskHold?.detail) return null;
   const why = ap.diskHold.detail.replace(/[.\s]+$/, "");
+  if (!(ap.pendingCount > 0)) return `Launches are held: ${why}. Ending threads frees some.`;
+
   return `Launches are held: ${why}. They start once there is room; ending threads frees some.`;
+}
+
+// What the catch-up of the rules turned on would launch first in each repository, held for
+// the disk, while Autopilot runs: a catch-up queues and records nothing, so this is where it
+// is said, for as long as the hold lasts, and that it is tried again (#381). The scheduler
+// tries it at each retry of the queue, every 30 seconds (`PENDING_RETRY`).
+export function autopilotCatchUpHeldSays(ap) {
+  if (!ap?.enabled || ap.paused) return [];
+  const held = Array.isArray(ap.catchUpHeld) ? ap.catchUpHeld : [];
+  return held.map((launch) => {
+    const item = [launch.repoName, launch.number ? `#${launch.number}` : ""]
+      .filter(Boolean)
+      .join(" ");
+    const what = [item, launch.title].filter(Boolean).join(" · ");
+    const rule = autopilotRule(launch.rule);
+    const by = rule ? ` (${rule})` : "";
+    return `Catching up on what was open when Autopilot was turned on waits for disk space, from ${what}${by}. Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.`;
+  });
 }
 
 // One launch that waits in the queue: the item, then the rule and why it would launch, then
@@ -380,6 +400,9 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (paused) rows.push(el("p", "hub-ap-note hub-ap-paused-note", paused));
   const disk = autopilotDiskHoldSays(ap);
   if (disk) rows.push(el("p", "hub-ap-note hub-ap-disk-note tone-you", disk));
+  for (const held of autopilotCatchUpHeldSays(ap)) {
+    rows.push(el("p", "hub-ap-note hub-ap-catch-up-note tone-you", held));
+  }
   for (const held of autopilotQuotaHoldSays(ap)) {
     rows.push(el("p", "hub-ap-note hub-ap-quota-note tone-you", held));
   }

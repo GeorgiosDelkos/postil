@@ -875,6 +875,24 @@ impl IssueEvaluator {
         lock(&self.state).urgent.len() >= MAX_URGENT_QUEUE
     }
 
+    /// Whether issue `number` of the repository at `repo_path` waits in the urgent queue.
+    #[cfg(test)]
+    pub(crate) fn queues_urgently(&self, repo_path: &str, number: u64) -> bool {
+        lock(&self.state).urgent.iter().any(|job| {
+            job.item.repo_path == repo_path
+                && job.item.kind == WorkKind::Issue
+                && job.item.number == number
+        })
+    }
+
+    /// Whether issue `number` of the repository at `repo_path` is being evaluated.
+    #[cfg(test)]
+    pub(crate) fn evaluates(&self, repo_path: &str, number: u64) -> bool {
+        let key = (repo_path.to_owned(), WorkKind::Issue, number);
+
+        lock(&self.state).running.as_ref() == Some(&key)
+    }
+
     /// True while any evaluation is running or queued.
     pub(crate) fn has_active(&self) -> bool {
         let state = lock(&self.state);
