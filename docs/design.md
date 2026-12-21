@@ -1220,7 +1220,8 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   that is gone, which every page load would ask for and get 404. Notes left naming a run whose
   log is gone (deleted before #363, or by hand) are mended as a runner starts
   (`notes::forget_gone_runs`, issue #375): each is resolved with no run, an ask too, its text
-  kept, as nothing the engineer asked for was deleted then. It runs under `runs/active.lock`,
+  kept, as nothing the engineer asked for was deleted then; a mended ask stays resolved, not
+  reopened (owner, 2026-12-21). It runs under `runs/active.lock`,
   only when no other window holds it, as an ask is saved under its run's number before that
   run's log is made; only an id Postil gives (`R4`) whose log is surely missing counts.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
@@ -1272,8 +1273,8 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   it can wait then, nor a thread's read, which reads the threads file when no runner is live,
   nor a thread's discard or pull request step, or the list of runs, which reach only a live
   runner and are refused (400) in a repository with none, saying to open it or switch to it
-  (issues #345, #364). Whether such a step should start the runner instead, as a start does,
-  waits for the owner. A pipeline's thread ended in any runner tells the Hub, so another
+  (issues #345, #364). Unlike a start, such a step starts no runner, as the owner decided on
+  2026-12-21. A pipeline's thread ended in any runner tells the Hub, so another
   repository's lane offers Retry no more once its thread was discarded (issue #376). Every
   other route that changes something acts only on the open project: given `?repo=` naming
   another repository, it is refused, 403 as above or 400 for a followed one
