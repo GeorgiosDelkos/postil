@@ -308,6 +308,7 @@ fn a_cancelled_run_is_recorded_as_cancelled_once() {
 
     let file = temp.path().join("usage.jsonl");
     let run = create_with_ledger(&runs, &file);
+
     run.record(Entry::Ended {
         reason: StopReason::Cancelled,
     });
@@ -334,6 +335,7 @@ fn a_usage_record_that_cannot_be_written_becomes_the_run_s_problem() {
     fs::create_dir_all(&file).unwrap();
 
     let run = create_with_ledger(&runs, &file);
+
     run.record(Entry::Failed {
         error: "agent exited".to_owned(),
     });
