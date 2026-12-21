@@ -2569,7 +2569,11 @@ export function hubView({
     const showEndedBefore = () =>
       show(
         buildEndedBeforeCard({ ...selected, pipeline: pipe }, stage, endedBefore, {
-          onJump: jumpToStage,
+          // Plan opens on the lane's side, where its Retry is, not on an attached plan.
+          onJump: (id) => {
+            if (id === "plan") ui.planSubModeByItem.set(selected.id, "gate");
+            jumpToStage(id);
+          },
         }),
       );
 

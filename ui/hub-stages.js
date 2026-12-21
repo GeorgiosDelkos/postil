@@ -1208,9 +1208,12 @@ export function endedStageElsewhere(item) {
 // nothing runs there, and its card says so (`buildEndedElsewhereCard`). A Hard lane that ended
 // while it built keeps its Plan stage, which it passed, as it was. One that ended while it
 // planned says so on its Plan stage over an attached plan too, which the stage's Plan side
-// still shows (`hasDualPlanModes`).
+// still shows (`hasDualPlanModes`), while Retry can run it again: once its thread has ended (a
+// plan discarded at its gate), the attached plan is the stage again, to start over from.
 export function endedElsewhere(item, stage) {
-  return Boolean(stage?.id) && stage.id === endedStageElsewhere(item);
+  if (!stage?.id || stage.id !== endedStageElsewhere(item)) return false;
+  const pipe = item.pipeline;
+  return stage.id !== "plan" || !item.plan || canRetryPipeline(pipe, pipe.threadState ?? null);
 }
 
 // The stages of an issue's lane after the one where it ended (`endedStageElsewhere`).
@@ -1228,20 +1231,23 @@ const STAGE_NAMES = { plan: "Plan", implement: "Build" };
 
 // A stage of `item`, an issue of another repository, after stage `at` where its pipeline
 // stopped or failed (`endedBeforeElsewhere`): nothing reached it, and the way back leads to
-// that stage (`onJump(at)`), whose Retry runs the pipeline again there (issue #359).
+// that stage (`onJump(at)`), whose Retry runs the pipeline again there (issue #359). One whose
+// thread has ended since cannot be retried: the way is then to Triage, for a new lane.
 export function buildEndedBeforeCard(item, stage, at, { onJump = null } = {}) {
   const pipe = item.pipeline;
   const ended = pipe.status === "failed" ? "failed" : "stopped";
   const name = STAGE_NAMES[at];
-  const then = canRetryPipeline(pipe, pipe.threadState ?? null)
+  const retries = canRetryPipeline(pipe, pipe.threadState ?? null);
+  const then = retries
     ? `Retry it from ${name}.`
     : "Its thread has ended: pick a lane in Triage to start the issue again.";
+  const to = retries ? at : "triage";
   return buildStageFallbackCard({
     icon: stage?.id === "open_pr" ? "pr" : "bolt",
     title: stage?.id === "open_pr" ? "No pull request yet" : "Nothing built yet",
     hint: `Pipeline ${pipe.id} ${ended} in ${item.repoName} at ${name}, before this stage. ${then}`,
-    primaryLabel: onJump ? name : null,
-    onPrimary: onJump ? () => onJump(at) : null,
+    primaryLabel: onJump ? (retries ? name : "Pick a lane") : null,
+    onPrimary: onJump ? () => onJump(to) : null,
   });
 }
 

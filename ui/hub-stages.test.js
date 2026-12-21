@@ -1895,6 +1895,13 @@ test("stages after another repository's ended lane say nothing reached them", ()
     const gone = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement");
     assert.doesNotMatch(gone.nodes[0].title, /Retry/);
     assert.deepEqual(gone.acts, []);
+    // Its way back is then to Triage, as its hint says, not to the stage without a Retry.
+    const goneBack = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement", {
+      onJump: (id) => jumps.push(id),
+    });
+    assert.deepEqual(dockOf(goneBack.acts), ["Pick a lane!"]);
+    click(goneBack.acts[0]);
+    assert.deepEqual(jumps, ["implement", "plan", "triage"]);
   });
 });
 
@@ -1959,6 +1966,13 @@ test("a lane stopped while it planned leads its Plan stage over an attached plan
   assert.equal(resolveEmbeddedTarget(issue, plan), null);
   assert.equal(hasDualPlanModes(issue, plan), true);
   assert.equal(resolveEmbeddedTarget(issue, plan, { planSubMode: "plan" })?.key, "P7");
+  // Its plan discarded at the gate, nothing is left to retry: the attached plan is the stage.
+  const discarded = { ...issue, pipeline: { ...issue.pipeline, threadState: "discarded" } };
+  assert.equal(endedElsewhere(discarded, plan), false);
+  assert.equal(hasDualPlanModes(discarded, plan), false);
+  assert.equal(resolveEmbeddedTarget(discarded, plan)?.key, "P7");
+  // Without an attached plan, the stage still says where it ended.
+  assert.equal(endedElsewhere({ ...discarded, plan: null }, plan), true);
   // Past its plan, the attached plan is the stage again.
   const building = { ...issue, pipeline: { ...issue.pipeline, currentStage: 2 } };
   assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P7");

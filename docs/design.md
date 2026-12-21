@@ -2805,11 +2805,14 @@ engineer turns on one by one.
   main button and "Switch to api" beside it (issue #337); one whose thread has ended since
   offers a new lane in Triage instead. A Hard lane that ended while it planned says so on its
   Plan stage over a Planning Mode plan attached to the issue, which the Lane / Plan toggle
-  still shows. A pull request's fix that stopped or failed there says so on its Fix stage, and
+  still shows, until its thread ends (its plan discarded at the gate): the attached plan is
+  then the stage again. A pull request's fix that stopped or failed there, a Hard fix while it
+  planned too, says so on its Fix stage, and
   its Retry is the same `POST /api/lane/retry?repo=<path>`, as a fix is a lane pipeline of the
   pull request (issue #360). The stages after the one where it ended say nothing reached them
   ("Nothing built yet", "No pull request yet"; Build reads "Not reached: planning stopped")
-  and lead back to that stage, never that a draft is ready or that it runs there; Open PR says
+  and lead back to that stage (to Triage once its thread has ended), never that a draft is
+  ready or that it runs there; Open PR says
   "Ready for a pull request in api" only for a pipeline completed there (issue #359). The
   Triage stage's last-run row keeps its Retry too. The
   signal
