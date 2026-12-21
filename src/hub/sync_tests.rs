@@ -728,19 +728,19 @@ fn at_most_four_syncs_run_at_once_however_they_were_started() {
     assert_eq!(*lock(&slots.taken), 0, "every slot given back");
 }
 
-/// Waits until `fake`'s repository is synced and no sync is under way.
+/// Waits until `fake`'s repository is synced, no sync is under way, and the sync's cache is
+/// written: a sync marks itself done before it writes the cache, under `cache_writes`, which
+/// it holds from before the mark, so taking that lock once waits for the write.
 fn synced(fake: &Fake) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        {
-            let inner = lock(&fake.hub.inner);
-            if inner
-                .by_path
-                .get(&fake.repo)
-                .is_some_and(|s| !s.syncing && s.has_synced_once)
-            {
-                return;
-            }
+        let done = lock(&fake.hub.inner)
+            .by_path
+            .get(&fake.repo)
+            .is_some_and(|s| !s.syncing && s.has_synced_once);
+        if done {
+            drop(lock(&fake.hub.cache_writes));
+            return;
         }
         assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
         std::thread::sleep(std::time::Duration::from_millis(20));

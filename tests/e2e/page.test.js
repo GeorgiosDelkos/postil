@@ -9333,9 +9333,10 @@ async function recordFailures(page) {
   });
 }
 
-// #358, #363: the Work Tree's Delete and Clear on finished asks. Each says what it removed, with
-// no error, and no note is left naming a deleted run, which a page load would ask for.
-test("the Work Tree deletes a finished ask and clears the rest, and no load asks for their runs", async (t) => {
+// #358, #363: the Work Tree's Delete and Clear on finished asks. Each says what it did, with no
+// error, and no note is left naming a deleted run, which a page load would ask for. An ask's
+// thread stays open until the ask is resolved, so Clear keeps the other two with their notes.
+test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no load asks for a deleted run", async (t) => {
   const { page, api } = await openProject(t, "plain");
   for (const [body, run] of [
     ["ask one?", "R1"],
@@ -9396,14 +9397,12 @@ test("the Work Tree deletes a finished ask and clears the rest, and no load asks
     response.url().endsWith("/api/work/clear-done"),
   );
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
-  const gone = (await (await cleared).json()).deletedRuns;
-  await toast.getByText(/^(Cleared |No done items|No safe done)/).waitFor();
-  const left = await notes();
-  assert.deepEqual(
-    left.filter(([, run]) => gone.includes(run)),
-    [],
-    "a note still names a cleared run",
-  );
+  assert.deepEqual((await (await cleared).json()).deletedRuns, []);
+  await toast.getByText("No done items to clear.").waitFor();
+  assert.deepEqual(await notes(), [
+    ["ask one?", "R1"],
+    ["ask two?", "R2"],
+  ]);
   assert.deepEqual(await page.evaluate(() => window.failures), [], "an error was shown");
 
   // Read again, the page asks for no run that was deleted.

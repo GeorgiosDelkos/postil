@@ -2518,11 +2518,14 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
         note("N3", r#"{"kind":"resolved","run":"R1"}"#, "change"),
         note("N4", r#"{"kind":"sent","run":"R2"}"#, "ask"),
         note("N5", r#"{"kind":"sent","run":"R3"}"#, "change"),
+        // Never sent, and sent in a run whose id starts as a deleted one's: both stay.
+        note("N6", r#"{"kind":"open"}"#, "change"),
+        note("N7", r#"{"kind":"sent","run":"R10"}"#, "ask"),
     ];
     fs::write(
         runner.repo.review_file(),
         format!(
-            "{{\"version\":8,\"nextId\":6,\"notes\":[{}]}}",
+            "{{\"version\":8,\"nextId\":8,\"notes\":[{}]}}",
             notes.join(",")
         ),
     )
@@ -2543,6 +2546,8 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
             .collect::<Vec<_>>()
     };
     let resolved = serde_json::json!({ "kind": "resolved" });
+    let open = serde_json::json!({ "kind": "open" });
+    let sent_r10 = serde_json::json!({ "kind": "sent", "run": "R10" });
 
     // The ask sent in the deleted run goes with it; the other notes that named it are
     // resolved with no run, and the rest stay as they were.
@@ -2561,6 +2566,8 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
                 "N5".to_owned(),
                 serde_json::json!({ "kind": "sent", "run": "R3" })
             ),
+            ("N6".to_owned(), open.clone()),
+            ("N7".to_owned(), sent_r10.clone()),
         ]
     );
 
@@ -2573,6 +2580,8 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
             ("N2".to_owned(), resolved.clone()),
             ("N3".to_owned(), resolved.clone()),
             ("N5".to_owned(), resolved),
+            ("N6".to_owned(), open),
+            ("N7".to_owned(), sent_r10),
         ]
     );
 }

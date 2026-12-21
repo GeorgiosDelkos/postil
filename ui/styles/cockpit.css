@@ -1371,8 +1371,6 @@ button.sheet-row:hover {
   font-size: var(--fs-sm);
 }
 
-/* An Activity summary can quote a long command (#339): it shrinks and is cut, up to a cap that
-   leaves the item's name room beside it, and the age after it keeps its width. */
 /* The item a row of Activity is about (#362): its title gives way first, then its repository's
    name, cut with an ellipsis; its number keeps its width. */
 .sheet-row-text.hub-event-item {
@@ -1400,6 +1398,8 @@ button.sheet-row:hover {
   white-space: pre;
 }
 
+/* An Activity summary can quote a long command (#339): it shrinks and is cut, up to a cap that
+   leaves the item's name room beside it, and the age after it keeps its width. */
 .sheet-row-say.hub-event-say {
   flex: 0 1 auto;
   min-width: 0;

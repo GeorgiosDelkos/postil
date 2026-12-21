@@ -1157,10 +1157,10 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
 - **A note lets go of a deleted run.** When Delete or Clear in the Work Tree removes finished
-  work, an ask sent in one of its runs goes with it, as an ask's status is its run's; any
-  other note that named one of those runs is resolved with no run (`notes::forget_runs`,
-  issue #363). No note is left naming a run that is gone, which every page load would ask for
-  and get 404.
+  work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
+  goes with it, as an ask's status is its run's; any other note that named one of those runs
+  is resolved with no run (`notes::forget_runs`, issue #363). No note is left naming a run
+  that is gone, which every page load would ask for and get 404.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
