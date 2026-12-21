@@ -1061,10 +1061,13 @@ comments) is told to write it in its final form from the first edit (issue #377)
 the repository's documented conventions and the surrounding layout, with blank lines between
 a function's logical blocks and, in long functions, before every return or trailing return
 expression, short functions of two or three statements staying compact; the formatter and
-linter only confirm. Reviewers (the proposing reviewer and a pull request's synthesis judge)
-count code that breaks the repository's stated layout rules as a finding, not as something CI
-enforces, within their cap of five style nits. Postil's own repository states the rule in
-`AGENTS.md` and `.postil/rules.md`.
+linter only confirm. Each such role is also told to list, before any block or marks its reply
+must end with, every command it ran exactly, with its result (passed, or failed with the
+failing output), and what it deliberately left out of scope, so the report, the pull
+request's marks and the judge's verdict lines still read. Reviewers (the proposing reviewer
+and a pull request's synthesis judge) count code that breaks the repository's stated layout
+rules as a finding, not as something CI enforces, within their cap of five style nits.
+Postil's own repository states the rule in `AGENTS.md` and `.postil/rules.md`.
 
 When team memory is on (or unset) and hippius-mem is Ready, a prompt of a role that writes or
 judges code also carries the team's coding taste: Postil names the repository's main

@@ -438,6 +438,13 @@ const WRITE_IN_FINAL_FORM: &str = "Write code in its final form from the first e
      logical blocks, and in long functions before every return or trailing return expression \
      (functions of two or three statements stay compact). The formatter and linter only confirm.";
 
+/// The bullet every role that writes code ends on: the evidence of its checks and its scope,
+/// in words before whatever block or marks its prompt wants last, so no reader of those blocks
+/// takes it for one.
+const REPORT_EVIDENCE: &str = "Before any block or marks your reply must end with, list each \
+     command you ran, exactly, with its result (passed, or failed with the failing output), and \
+     what you deliberately left out of scope.";
+
 /// Returns the core, role-specific engineering bullets for `role`.
 ///
 /// Kept concise and concrete: modern frontier models (Claude, Antigravity, Grok) perform worse
@@ -463,6 +470,7 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             WRITE_IN_FINAL_FORM,
             "Add or update proving tests (and E2E coverage for UI or end-to-end changes), and \
              run the repository's relevant tests, linter, and formatter before finishing.",
+            REPORT_EVIDENCE,
         ],
         Role::ReviewPropose => &[
             "Report concrete correctness, regression, security, or missing-test issues backed by \
@@ -476,6 +484,7 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             WRITE_IN_FINAL_FORM,
             "Add or update proving tests for accepted fixes and re-run the repository's relevant \
              tests, linter, and formatter after your final edit.",
+            REPORT_EVIDENCE,
         ],
         Role::PrContext => &[
             "Map data-model changes, concurrency or security invariants, regression hotspots, \
@@ -490,11 +499,13 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             "Fix the underlying cause of each CI failure without silencing lints or weakening \
              tests, and verify the relevant checks pass locally.",
             WRITE_IN_FINAL_FORM,
+            REPORT_EVIDENCE,
         ],
         Role::AddressComments => &[
             "Apply valid feedback with minimal root-cause fixes (or explain clearly if a \
              suggestion would break invariants), and verify relevant tests and lints pass.",
             WRITE_IN_FINAL_FORM,
+            REPORT_EVIDENCE,
         ],
     }
 }
@@ -1001,8 +1012,13 @@ mod tests {
                 "{role:?} should not use ALL-CAPS directives:\n{block}"
             );
 
-            // Three bullets at most, each a sentence or two.
-            assert!(role_rules(role).len() <= 3, "{role:?}:\n{block}");
+            // Three bullets of its own at most, each a sentence or two, besides the evidence
+            // every code-writing role ends on.
+            let own = role_rules(role)
+                .iter()
+                .filter(|&&bullet| bullet != REPORT_EVIDENCE)
+                .count();
+            assert!(own <= 3, "{role:?}:\n{block}");
             for bullet in role_rules(role) {
                 assert!(
                     bullet.len() <= 340,
@@ -1011,8 +1027,13 @@ mod tests {
                 );
             }
 
+            let cap = if role.writes_code() {
+                720 + REPORT_EVIDENCE.len()
+            } else {
+                720
+            };
             assert!(
-                block.len() < 720,
+                block.len() < cap,
                 "{role:?} standards block should stay concise (got {} bytes):\n{block}",
                 block.len()
             );
@@ -1061,6 +1082,62 @@ mod tests {
         ] {
             assert!(WRITE_IN_FINAL_FORM.contains(wanted), "{wanted}");
         }
+    }
+
+    /// Every role that writes code ends its rules on the evidence: the commands it ran with
+    /// their results, and what it left out of scope, in words before the block or marks its
+    /// prompt wants last, which this sentence must not displace. No other role is asked.
+    #[test]
+    fn code_writing_roles_report_their_commands_results_and_scope_before_any_closing_block() {
+        for role in ALL_ROLES {
+            let block = render(role, &RepoGuidance::default());
+            let last = role_rules(role).last().copied();
+
+            assert_eq!(
+                last == Some(REPORT_EVIDENCE),
+                role.writes_code(),
+                "{role:?}:\n{block}"
+            );
+            assert_eq!(
+                block.matches(REPORT_EVIDENCE).count(),
+                usize::from(role.writes_code()),
+                "{role:?}:\n{block}"
+            );
+        }
+
+        for wanted in [
+            "Before any block or marks your reply must end with",
+            "each command you ran, exactly",
+            "passed, or failed with the failing output",
+            "deliberately left out of scope",
+        ] {
+            assert!(REPORT_EVIDENCE.contains(wanted), "{wanted}");
+        }
+    }
+
+    /// A reply that lists its evidence as asked, failing output in a fence of its own, still
+    /// reads as before: the pull request between its marks, the report last, and no decision.
+    #[test]
+    fn evidence_before_the_closing_blocks_leaves_the_pull_request_and_report_readable() {
+        let dir = TempDir::new("standards-evidence");
+        let reply = "Done.\n\n\
+             - `cargo test --lib` passed\n\
+             - `cargo clippy` failed:\n\
+             ```text\nerror: unused variable `x`\n```\n\
+             - Out of scope: the old parser in `src/b.rs`.\n\n\
+             <pull-request>\n<title>Fix the fee</title>\n<body>\nCaps the fee.\n</body>\n\
+             </pull-request>\n\n\
+             ```json\n{\"steps\": [], \"checks\": [{\"command\": \"cargo test --lib\", \
+             \"result\": \"passed\"}]}\n```\n";
+
+        let report = report::read(reply, dir.path()).expect("the report reads");
+        let pull = crate::written::parse(reply, crate::written::PULL_REQUEST)
+            .expect("the pull request reads");
+
+        assert_eq!(report.checks.len(), 1, "{report:?}");
+        assert_eq!(pull.title, "Fix the fee");
+        assert_eq!(pull.body, "Caps the fee.");
+        assert!(crate::lane::parse_decision_request(reply).is_none());
     }
 
     /// Reviewers count a breach of the repository's stated layout rules as a finding, inside
