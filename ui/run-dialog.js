@@ -48,6 +48,7 @@ import {
 import {
   freshAgent,
   isStep,
+  notStartedWarning,
   noteStatus,
   planProgress,
   replyShown,
@@ -1075,7 +1076,8 @@ export function runDialog({
         button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
         button.disabled = busy !== "" || sending;
         // The held message wins: it says why the page did not end, which the engineer asked for.
-        why.textContent = held || busy;
+        // An agent not started here only warns: the engineer may fix why (issue #381).
+        why.textContent = held || busy || (notStartedWarning(next) ?? "");
         why.classList.toggle("failed", held !== "");
       };
       const written = () => input.value.trim() !== "";

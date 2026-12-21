@@ -80,6 +80,7 @@ import {
 import {
   liveRunActivity,
   noteStatus,
+  notStartedWarning,
   prLiveRunKey,
   reportOf,
   reviewKey,
@@ -1132,6 +1133,7 @@ export function runsView({
       inlineRun ? threadKey([inlineRun]) : null,
       ui.detailTab.scope === inlineScopeKey ? ui.detailTab.key : null,
       latest?.id ?? null,
+      notStartedWarning(latest),
       followUpTurns.length ? threadKey(followUpTurns) : null,
       reviewKey(postFixReview),
       reviewers(),
@@ -1290,6 +1292,7 @@ export function runsView({
     if (failed?.error) {
       sections.push(el("div", `hub-banner${stopped ? "" : " tone-error"}`, failed.error));
     }
+    if (canFollowUp) sections.push(...notStartedBanner(latest));
     if (pipeline.stages?.length > 1 || (pipeline.stages?.length && !inlineRun)) {
       sections.push(buildStageStepper(pipeline, pipeline.stages));
     }
@@ -1468,6 +1471,7 @@ export function runsView({
       followUps.length ? threadKey(followUps) : null,
       busyReason,
       ui.followSending.has(pipeline.id),
+      notStartedWarning(latest),
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (sig === ui.detailDigest) {
@@ -1501,7 +1505,7 @@ export function runsView({
     if (canFollowUp) drawFollowUp(root, latest, busyReason);
     else ui.dom.drawFind();
 
-    const sections = [];
+    const sections = canFollowUp ? notStartedBanner(latest) : [];
     if (pipeline.status === "needsDecision" && pipeline.decision) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
@@ -1534,6 +1538,7 @@ export function runsView({
       record?.state ?? null,
       record?.mode ?? null,
       latest?.id ?? null,
+      notStartedWarning(latest),
       busy,
       ui.fixingFindings.has(`pipeline:${pipeline.id}`),
       ui.threadOverflowOpen.has(ui.selectedKey),
@@ -1569,6 +1574,8 @@ export function runsView({
       (record.state === "open" || record.state === "evicted") &&
       (pipeline.status === "completed" || pipeline.status === "needsDecision"),
     );
+    // Fixing the findings is a follow-up to the thread's latest run.
+    if (canFollowUp) sections.push(...notStartedBanner(latest));
     sections.push(
       buildFindingsSection(pipeline.findings ?? [], {
         scopeKey: `pipeline:${pipeline.id}`,
@@ -1928,6 +1935,7 @@ export function runsView({
       "thread-review",
       root.id,
       latest.id,
+      notStartedWarning(latest),
       reviewKey(review),
       (review?.findings ?? []).map((f) => f.verdict?.text ?? null),
       record?.state ?? null,
@@ -2025,6 +2033,8 @@ export function runsView({
     const canFollowUp = Boolean(
       record && record.mode !== "read" && (record.state === "open" || record.state === "evicted"),
     );
+    // Fixing the findings is a follow-up to the thread's latest run.
+    if (canFollowUp) sections.push(...notStartedBanner(latest));
     sections.push(
       buildFindingsSection(review.findings ?? [], {
         scopeKey: `thread:${root.id}:review:${review.stages?.[0]?.id ?? ""}`,
@@ -2115,6 +2125,7 @@ export function runsView({
       scopeKey,
       root.id,
       threadKey(thread),
+      notStartedWarning(latest),
       live?.id ?? null,
       live?.status ?? null,
       noteSig,
@@ -2156,6 +2167,9 @@ export function runsView({
     appendStopButton(acts, activeRun);
     appendAttentionCards(sections, live);
     if (latest.problem) sections.push(el("div", "hub-banner tone-error", latest.problem));
+    if (!root.review && !root.analysis && !root.remember) {
+      sections.push(...notStartedBanner(latest));
+    }
     if (hasBeforeSnapshot(root)) {
       tools.push(changesTool(root.id, latest.id, `diff:${root.id}`));
       if (changeMapState() === "ready") more.push(changeMapAction(root.id, latest.id));
@@ -3050,6 +3064,13 @@ export function runsView({
 
   function renderTurnSection(turn, index, summed, tab, bare = false) {
     return buildTurnSection({ turn, index, summed, tab, runs, streamed: ui.streamed, bare });
+  }
+
+  // The warning over a follow-up to `latest` while its agent is not started in its repository,
+  // as the run dialog's box says it (`notStartedWarning`): none otherwise.
+  function notStartedBanner(latest) {
+    const warning = notStartedWarning(latest);
+    return warning ? [el("div", "hub-banner", warning)] : [];
   }
 
   // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null or

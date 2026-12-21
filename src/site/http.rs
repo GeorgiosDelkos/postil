@@ -216,6 +216,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::AgentExited { .. }
         | Error::AgentRefused { .. }
         | Error::AgentProtocol(_)
+        | Error::AgentNotStarted { .. }
         | Error::ModelNotOffered { .. }
         | Error::ModelNotChoosable { .. }
         | Error::NoGh
