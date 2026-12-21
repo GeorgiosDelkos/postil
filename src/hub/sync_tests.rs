@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::mpsc;
 
 use super::*;
-use crate::testing::TempDir;
+use crate::testing::{TempDir, wait_while_in_stub};
 
 const FAKE_GH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -25,7 +25,7 @@ case "$1 $2" in
 esac
 if [ -f "$dir/$key.hold" ]; then
   : > "$dir/$key.started"
-  while [ -f "$dir/$key.hold" ]; do sleep 0.01; done
+  @hold@
 fi
 cat "$dir/$key.out" 2>/dev/null
 cat "$dir/$key.err" >&2 2>/dev/null
@@ -54,7 +54,8 @@ impl Fake {
         let dir = TempDir::new(name);
         let bin = dir.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::write(bin.join("gh"), FAKE_GH).unwrap();
+        let hold = wait_while_in_stub(r#"[ -f "$dir/$key.hold" ]"#);
+        fs::write(bin.join("gh"), FAKE_GH.replace("@hold@", &hold)).unwrap();
         fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
         if let Some(body) = memory {
             let program = bin.join(crate::memory::PROGRAM);

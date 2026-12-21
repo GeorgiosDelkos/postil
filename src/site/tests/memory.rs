@@ -9,7 +9,7 @@ use super::*;
 use crate::memory::{self, Memory, State};
 use crate::notes;
 use crate::settings::TeamMemory;
-use crate::testing::{TempDir, signal_in_stub, wait_in_stub};
+use crate::testing::{TempDir, signal_in_stub, wait_in_stub, wait_while_in_stub};
 
 const CHECK: &str = "postil://localhost/api/memory/check";
 const SETUP: &str = "postil://localhost/api/memory/setup";
@@ -1037,8 +1037,8 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
     let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
         "doctor) exit 0 ;;",
         &format!(
-            "doctor) while [ ! -f {} ]; do /bin/sleep 0.05; done; exit 0 ;;",
-            gate.display()
+            "doctor) {}; exit 0 ;;",
+            wait_while_in_stub(&format!("[ ! -f {} ]", gate.display()))
         ),
     );
     program(&bin, &script);
@@ -2038,14 +2038,13 @@ fn unready_or_removed_memory_starts_runs_without_it_and_warns_once() {
     );
 }
 
-/// The fake server whose `doctor` and `quickstart` wait until the file `gate` exists.
-/// The fake's `doctor` and `quickstart` wait for `gate`, at most 30 s: one the test leaves
-/// behind (its temporary folder, gate and all, gone) must not spin forever.
+/// The fake server whose `doctor` and `quickstart` wait until the file `gate` exists: one the
+/// test leaves behind (its temporary folder, gate and all, gone) gives up, as
+/// [`wait_while_in_stub`] does, rather than spin forever.
 fn gated(agents: &Agents, gate: &Path) -> String {
     format!(
-        "case \"$*\" in\ndoctor|'quickstart --no-wire') n=0; while [ ! -e {} ] && \
-         [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done ;;\nesac\n{}",
-        gate.display(),
+        "case \"$*\" in\ndoctor|'quickstart --no-wire') {} ;;\nesac\n{}",
+        wait_while_in_stub(&format!("[ ! -e {} ]", gate.display())),
         agents.serving()
     )
 }
@@ -3215,13 +3214,13 @@ fn recalling_arms(gate: &Path) -> String {
     let gone = r#"{"content":[{"type":"text","text":"note mem_01GONE not found"}],"isError":true}"#;
     format!(
         r#"  *'check it'*'"name":"recall"'*)
-    n=0; while [ ! -e {gate} ] && [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done
+    {wait}
     text "$id" '{prompt}' ;;
   *'"text":"a.txt"}}'*'"name":"recall"'*) text "$id" '{a}' ;;
   *'"text":"b.txt"}}'*'"name":"recall"'*) text "$id" '{b}' ;;
   *'"id":"mem_01GONE"'*'"name":"get"'*) reply "$id" '{gone}' ;;
   *'"id":"mem_01C"'*'"name":"get"'*) text "$id" '{note_c}' ;;"#,
-        gate = gate.display(),
+        wait = wait_while_in_stub(&format!("[ ! -e {} ]", gate.display())),
         prompt = recalled(&[("mem_01A", false), ("mem_01B", true)]),
         a = recalled(&[("mem_01GONE", false), ("mem_01A", false)]),
         b = recalled(&[("mem_01C", false)]),
@@ -3618,9 +3617,9 @@ fn a_slow_recall_is_kept_for_the_next_review() {
 fn held_arms(gate: &Path) -> String {
     format!(
         r#"  *'"name":"recall"'*)
-    n=0; while [ ! -e {gate} ] && [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done
+    {wait}
     text "$id" '{found}' ;;"#,
-        gate = gate.display(),
+        wait = wait_while_in_stub(&format!("[ ! -e {} ]", gate.display())),
         found = recalled(&[("mem_01A", false)]),
     )
 }

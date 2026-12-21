@@ -11,11 +11,12 @@ use super::pipeline::in_repo;
 use super::threads::{end, thread};
 use super::*;
 use crate::agents::find_program;
+use crate::testing::wait_while_in_stub;
 
 const FAKE_GH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 echo "$*" >> "$dir/calls"
-while [ -f "$dir/hold" ]; do sleep 0.02; done
+@hold@
 if [ -f "$dir/fail" ]; then
   echo "gh: not logged in to github.com" >&2
   exit 1
@@ -28,7 +29,7 @@ fi
 case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view")
-  while [ -f "$dir/hold-view" ]; do sleep 0.02; done
+  @hold-view@
   cat "$dir/state" 2>/dev/null || echo OPEN
   touch "$dir/viewed" ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
@@ -40,6 +41,16 @@ case "$1 $2" in
 esac
 "#;
 
+/// [`FAKE_GH`], its waits on `hold` and `hold-view` given up once this test process is gone.
+fn fake_gh() -> String {
+    FAKE_GH
+        .replace("@hold@", &wait_while_in_stub(r#"[ -f "$dir/hold" ]"#))
+        .replace(
+            "@hold-view@",
+            &wait_while_in_stub(r#"[ -f "$dir/hold-view" ]"#),
+        )
+}
+
 /// A repository whose `origin` is a bare repository beside it, with `trunk` pushed, and a site
 /// whose agent writes `a.txt` and whose search path finds the fake `gh` first. Returns the
 /// folder of the fake `gh`, and the bare repository.
@@ -50,7 +61,7 @@ fn published(name: &str) -> (TempRepo, Site, mpsc::Receiver<()>, PathBuf, PathBu
     // In the site's home folder, which the repository's drop removes.
     let gh = repo.home().join("test-gh");
     fs::create_dir_all(&gh).unwrap();
-    fs::write(gh.join("gh"), FAKE_GH).unwrap();
+    fs::write(gh.join("gh"), fake_gh()).unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
 
     let bare = repo.home().join("remote.git");

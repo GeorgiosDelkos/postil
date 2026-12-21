@@ -525,9 +525,9 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\necho x >> '{}'\nwhile [ -f '{}' ]; do sleep 0.02; done\necho boom\n",
+            "#!/bin/sh\necho x >> '{}'\n{}\necho boom\n",
             calls.display(),
-            hold.display()
+            crate::testing::wait_while_in_stub(&format!("[ -f '{}' ]", hold.display()))
         ),
     )
     .unwrap();

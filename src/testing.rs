@@ -182,38 +182,64 @@ pub(crate) fn read_fifo(path: &Path, wait: Duration) -> String {
 /// Shell text, for a stub script a test writes, that writes `text` into the named pipe at
 /// `fifo`, as `echo text > fifo` does: the test's [`read_fifo`] learns from it that the stub got
 /// there. The stub gives up, and exits, when this test process is gone or after
-/// [`STUB_PATIENCE_TICKS`] ([`bounded_in_stub`]).
+/// [`STUB_PATIENCE_SECS`] ([`bounded_in_stub`]).
 pub(crate) fn signal_in_stub(fifo: &Path, text: &str) -> String {
-    bounded_in_stub(&format!("echo {text} > {}", fifo.display()))
+    bounded_in_stub(
+        &format!("echo {text} > {}", fifo.display()),
+        std::process::id(),
+    )
 }
 
 /// Shell text, for a stub script a test writes, that waits until the test writes the named pipe
 /// at `fifo` and closes it, a gate the test opens when it is ready. The stub gives up, and
-/// exits, when this test process is gone or after [`STUB_PATIENCE_TICKS`] ([`bounded_in_stub`]).
+/// exits, when this test process is gone or after [`STUB_PATIENCE_SECS`] ([`bounded_in_stub`]).
 pub(crate) fn wait_in_stub(fifo: &Path) -> String {
-    bounded_in_stub(&format!("/bin/cat {} > /dev/null", fifo.display()))
+    bounded_in_stub(
+        &format!("/bin/cat {} > /dev/null", fifo.display()),
+        std::process::id(),
+    )
 }
 
-/// How many tenths of a second a stub waits at a named pipe at most: a minute, far longer than
-/// any test waits for it.
-const STUB_PATIENCE_TICKS: u32 = 600;
+/// Shell text, for a stub script a test writes, that waits while the shell test `condition`
+/// holds, such as `[ -f "$dir/hold" ]` for a file the test removes when it is ready, asking
+/// again every 20 ms. The stub gives up, and exits, when this test process is gone or after
+/// [`STUB_PATIENCE_SECS`]: the test's temporary folder outlives a killed test process, and a
+/// stub waiting on a file in it would wait for good (issue #409).
+pub(crate) fn wait_while_in_stub(condition: &str) -> String {
+    wait_while_for(condition, std::process::id())
+}
+
+/// [`wait_while_in_stub`] for the test process `test`.
+fn wait_while_for(condition: &str, test: u32) -> String {
+    let ticks = STUB_PATIENCE_SECS * 50;
+    format!(
+        "postil_n=0; while {condition}; do \
+         if [ $postil_n -ge {ticks} ] || ! kill -0 {test} 2> /dev/null; then exit 1; fi; \
+         /bin/sleep 0.02; postil_n=$((postil_n + 1)); done"
+    )
+}
+
+/// How long a stub waits for its test at most: a minute, far longer than any test waits for it.
+const STUB_PATIENCE_SECS: u32 = 60;
 
 /// Shell text that runs `operation`, an open of a named pipe that blocks until the test opens
 /// the other end, in the background, with a watcher that kills it once this test process is
-/// gone or after [`STUB_PATIENCE_TICKS`]; the stub exits then. Waiting itself, a stub killed with
+/// gone or after [`STUB_PATIENCE_SECS`]; the stub exits then. Waiting itself, a stub killed with
 /// its test process would wait for good (issue #409): Postil kills a stub's process group when
 /// it is done with it, but a test process killed (Ctrl-C, a timeout) kills nothing, and the
-/// stub, never reading its standard input again, never sees it end. The pid is the test
-/// process's: the script is written by the test that starts it. The watcher holds none of the
-/// stub's output open, and the stub goes on as soon as the pipe opens.
-fn bounded_in_stub(operation: &str) -> String {
-    let test = std::process::id();
-
+/// stub, never reading its standard input again, never sees it end. `test` is the test
+/// process's pid: the script is written by the test that starts it. The watcher holds none of the
+/// stub's output open, and the stub goes on as soon as the pipe opens. Both are stopped with
+/// SIGPIPE, the one signal bash, which is macOS's `/bin/sh`, does not report a background job
+/// killed by on the stub's standard error ("Terminated: 15"); a `trap` in the watcher would come
+/// too late when it is stopped right after it started.
+fn bounded_in_stub(operation: &str, test: u32) -> String {
+    let ticks = STUB_PATIENCE_SECS * 10;
     format!(
         "{{ {operation} & postil_op=$!; \
-         ( n=0; while [ $n -lt {STUB_PATIENCE_TICKS} ] && kill -0 {test} 2> /dev/null; do \
-         /bin/sleep 0.1; n=$((n + 1)); done; kill $postil_op ) < /dev/null > /dev/null 2>&1 & \
-         postil_watch=$!; wait $postil_op; postil_done=$?; kill $postil_watch 2> /dev/null; \
+         ( n=0; while [ $n -lt {ticks} ] && kill -0 {test} 2> /dev/null; do /bin/sleep 0.1; \
+         n=$((n + 1)); done; kill -PIPE $postil_op ) < /dev/null > /dev/null 2>&1 & \
+         postil_watch=$!; wait $postil_op; postil_done=$?; kill -PIPE $postil_watch 2> /dev/null; \
          [ $postil_done -eq 0 ] || exit 1; }}"
     )
 }
@@ -246,6 +272,127 @@ pub(crate) fn lock_when_free(file: &std::fs::File) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shells a stub may run under that are installed: macOS's `/bin/sh` is bash.
+    fn shells() -> Vec<&'static str> {
+        ["/bin/sh", "/bin/bash", "/bin/dash"]
+            .into_iter()
+            .filter(|shell| Path::new(shell).exists())
+            .collect()
+    }
+
+    /// A pid no process has: a child's, once it was reaped.
+    fn gone_pid() -> u32 {
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    /// Runs `script` under `shell`, and returns its exit code, standard output and standard
+    /// error once it ends.
+    fn run_stub(shell: &str, script: &str) -> (Option<i32>, String, String) {
+        let output = Command::new(shell).args(["-c", script]).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    /// A stub goes on once its test signalled and opened the gate, and says nothing on standard
+    /// error: bash reports a killed background job at the next program it runs.
+    #[test]
+    fn a_stub_goes_on_past_its_signal_and_gate_quietly() {
+        let dir = TempDir::new("testing-stub-gate");
+        for shell in shells() {
+            let entered = dir.path().join("entered");
+            let gate = dir.path().join("gate");
+            make_fifo(&entered);
+            make_fifo(&gate);
+
+            let script = format!(
+                "{}; {}; /usr/bin/true; echo went on",
+                signal_in_stub(&entered, "in"),
+                wait_in_stub(&gate)
+            );
+            let stub = thread::spawn({
+                let shell = shell.to_owned();
+                move || run_stub(&shell, &script)
+            });
+            assert_eq!(read_fifo(&entered, Duration::from_secs(20)), "in\n");
+            fs::write(&gate, "go").unwrap();
+
+            let (code, stdout, stderr) = stub.join().unwrap();
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (Some(0), "went on\n", ""),
+                "{shell}"
+            );
+
+            fs::remove_file(&entered).unwrap();
+            fs::remove_file(&gate).unwrap();
+        }
+    }
+
+    /// A stub whose test process is gone gives up at a pipe no one opens, and exits, quietly.
+    #[test]
+    fn a_stub_whose_test_is_gone_gives_up_at_its_gate() {
+        let dir = TempDir::new("testing-stub-gone");
+        let gate = dir.path().join("gate");
+        make_fifo(&gate);
+
+        let gone = gone_pid();
+        let wait = bounded_in_stub(&format!("/bin/cat {} > /dev/null", gate.display()), gone);
+        let started = std::time::Instant::now();
+        for shell in shells() {
+            let (code, stdout, stderr) = run_stub(shell, &format!("{wait}; echo went on"));
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (Some(1), "", ""),
+                "{shell}"
+            );
+        }
+
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A stub waits while its file is there and goes on once it is gone; with its test process
+    /// gone, it gives up and exits.
+    #[test]
+    fn a_stub_waits_while_a_file_is_there_unless_its_test_is_gone() {
+        let dir = TempDir::new("testing-stub-hold");
+        let hold = dir.path().join("hold");
+        let condition = format!("[ -f {} ]", hold.display());
+        for shell in shells() {
+            fs::write(&hold, "").unwrap();
+            let script = format!("{}; echo went on", wait_while_in_stub(&condition));
+            let stub = thread::spawn({
+                let shell = shell.to_owned();
+                move || run_stub(&shell, &script)
+            });
+            thread::sleep(Duration::from_millis(100));
+            assert!(!stub.is_finished(), "{shell} waits while the file is there");
+
+            fs::remove_file(&hold).unwrap();
+            let (code, stdout, stderr) = stub.join().unwrap();
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (Some(0), "went on\n", ""),
+                "{shell}"
+            );
+        }
+
+        fs::write(&hold, "").unwrap();
+        let script = format!("{}; echo went on", wait_while_for(&condition, gone_pid()));
+        for shell in shells() {
+            let (code, stdout, _) = run_stub(shell, &script);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{shell}");
+        }
+    }
 
     #[test]
     fn a_leftover_s_pid_is_read_only_from_a_name_a_test_gives() {
