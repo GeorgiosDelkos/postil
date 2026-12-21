@@ -41,7 +41,6 @@ impl Drop for TempDir {
                 std::fs::Permissions::from_mode(0o755),
             ));
         }
-
         drop(std::fs::remove_dir_all(&self.path));
     }
 }
