@@ -1248,6 +1248,14 @@ impl Run {
                     cost,
                 }) => {
                     state.usage.record_turn(usage, cost);
+                    // A turn Postil or the engineer asked to stop was stopped, whatever its
+                    // agent answers: one that ends it as done after the cancel would read as
+                    // Done, as a stage stopped for an unanswered question did (issue #380).
+                    let reason = if reason == StopReason::EndTurn && state.cancel_requested {
+                        StopReason::Cancelled
+                    } else {
+                        reason
+                    };
                     Entry::Ended { reason }
                 }
                 Event::TurnEnded(TurnEnd::Failed(error)) => Entry::Failed { error },

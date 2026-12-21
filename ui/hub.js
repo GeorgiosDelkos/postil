@@ -876,6 +876,12 @@ export function backgroundStartSays(path, body, answer, repoName) {
   return startedLaneSays(answer?.lane ?? body.lane, body.number, repoName);
 }
 
+// What the page says once it switched to the repository `repoName` to show pipeline or thread
+// `target` of it, as Open Pipeline on another repository's item does: never silently (#364).
+export function switchedToShowSays(repoName, target) {
+  return `Switched to ${repoName} to show ${target}`;
+}
+
 // Where work started in the background goes on, to open with Open: a start's or a retry's
 // pipeline (`{ pipelineId }`), a conflict resolution's thread when that thread was asked
 // (`{ threadId }`, a thread's id and no pipeline's), or the pipeline of its one stage; or null.

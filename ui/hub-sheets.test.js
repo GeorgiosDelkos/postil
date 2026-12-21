@@ -12,6 +12,7 @@ import {
   autopilotOutcome,
   autopilotReasonIsMarkdown,
   autopilotRule,
+  eventDotTone,
   eventIsAlert,
   autopilotTurnOnSays,
   autopilotWaiting,
@@ -103,7 +104,18 @@ test("an agent that waits for the engineer, or was stopped for want of an answer
     assert.equal(eventIsAlert({ eventKind, priority: "P2" }), true, eventKind);
   }
   assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P2" }), false);
-  assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P0" }), true);
+});
+
+// #364: an entry's words are red for what it says, not for its item's priority or lane.
+test("an issue opened or updated is no alert, even of a P0 item, whose dot alone marks it", () => {
+  for (const eventKind of ["issueOpened", "issueUpdated", "prUpdated"]) {
+    const event = { eventKind, priority: "P0", read: false };
+    assert.equal(eventIsAlert(event), false, eventKind);
+    assert.equal(eventDotTone(event), "fail", eventKind);
+    assert.equal(eventDotTone({ ...event, priority: "P2" }), "work", eventKind);
+    assert.equal(eventDotTone({ ...event, read: true }), "rest", eventKind);
+  }
+  assert.equal(eventDotTone({ eventKind: "agentWaits", priority: "P3", read: false }), "fail");
 });
 
 test("an agent that ran a gated call without asking is an alert, read or not", () => {

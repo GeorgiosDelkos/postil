@@ -162,15 +162,35 @@ test("an Activity summary is cut inside its row, and leaves the item's name room
   assert.match(rule(".sheet-row-text"), /min-width: 0;/);
 });
 
+// A squeezed title keeps room for its ` · …`, so it never reads as a lone dot (#374).
 test("an Activity row cuts the item's title, then its repository, never its number (#362)", () => {
   assert.match(rule(".sheet-row-text.hub-event-item"), /display: flex;/);
   assert.match(rule(".hub-event-number"), /flex: none;/);
-  for (const [part, flex] of [
-    [".hub-event-repo", "0 1 auto"],
-    [".hub-event-title", "0 100000 auto"],
+  for (const [part, flex, min] of [
+    [".hub-event-repo", "0 1 auto", "0"],
+    [".hub-event-title", "0 100000 auto", "4ch"],
   ]) {
     assert.match(rule(part), new RegExp(`flex: ${flex};`));
+    assert.match(rule(part), new RegExp(`min-width: ${min};`));
+    assert.match(rule(part), /text-overflow: ellipsis;/);
+  }
+});
+
+test("a project's place gives way before its name, which is cut only once it has none (#364)", () => {
+  assert.match(rule(".project-tile"), /display: flex;/);
+  assert.match(rule(".project-tile .tile-name"), /flex: 0 1 auto;/);
+  assert.match(rule(".project-where"), /flex: 0 100000 auto;/);
+  for (const part of [".project-tile .tile-name", ".project-where"]) {
     assert.match(rule(part), /min-width: 0;/);
     assert.match(rule(part), /text-overflow: ellipsis;/);
   }
+  assert.match(rule(".welcome.is-first #open-folder"), /display: grid;/);
+});
+
+test("the dock's Find says only Find when too narrow for its words (#376)", () => {
+  assert.match(rule(".dock-find"), /container: find \/ inline-size;/);
+  assert.match(rule(".dock-find > .dock-find-short"), /display: none;/);
+  const narrow = block("@container find (width < 200px) {", "}").text;
+  assert.match(narrow, /\.dock-find > \.dock-find-long \{\n\s*display: none;/);
+  assert.match(narrow, /\.dock-find > \.dock-find-short \{\n\s*display: inline;/);
 });

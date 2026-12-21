@@ -32,6 +32,10 @@ pub(crate) struct HubPipelineStageSummary {
     pub(crate) started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_at: Option<u64>,
+    /// Why it failed, as [`pipeline::PipelineStageRecord`] says: another repository's item
+    /// shows it where it lands, not a bare "Failed" (issue #380).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
 }
 
 /// Compact summary of the PR attached to a pipeline's thread, if one has been opened.
@@ -154,6 +158,7 @@ impl PipelineBrief {
                     run_id: s.run_id.clone(),
                     started_at: s.started_at,
                     ended_at: s.ended_at,
+                    error: s.error.clone(),
                 })
                 .collect(),
             active_run_id,
@@ -669,6 +674,29 @@ mod tests {
         let json = serde_json::to_value(&summary).unwrap();
         assert_eq!(json["stages"][0]["kind"], "plan");
         assert_eq!(json["stages"][1]["kind"], "planJudge");
+    }
+
+    /// A stage that failed says why in the summary, so another repository's item can show it
+    /// where Next lands (issue #380); one that did not fail says nothing.
+    #[test]
+    fn a_pipeline_summary_says_why_its_stage_failed() {
+        let mut run = pipe("R20", PipelineStatus::Failed, 100, "R20");
+        run.stages[0].status = StageStatus::Failed;
+        run.stages[0].error = Some("needs you: nobody answered its agent's question".to_owned());
+        let brief = PipelineBrief::from_run(&run);
+        let summary = summarize_pipeline(&brief, &HashMap::new(), (None, None));
+        let json = serde_json::to_value(&summary).unwrap();
+
+        assert_eq!(
+            json["stages"][0]["error"],
+            "needs you: nobody answered its agent's question"
+        );
+
+        let running = pipe("R21", PipelineStatus::Running, 100, "R21");
+        let brief = PipelineBrief::from_run(&running);
+        let json = serde_json::to_value(summarize_pipeline(&brief, &HashMap::new(), (None, None)))
+            .unwrap();
+        assert!(json["stages"][0].get("error").is_none());
     }
 
     /// Only a pipeline another process runs is marked for the page to read again on a timer:

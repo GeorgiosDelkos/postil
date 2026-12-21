@@ -8,6 +8,7 @@ import {
   buildPlanBridgeStage,
   buildEndedBeforeCard,
   buildEndedElsewhereCard,
+  endedStageError,
   buildRunsElsewhereCard,
   buildWaitsElsewhereCard,
   endedBeforeElsewhere,
@@ -1533,6 +1534,32 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
       onTriage: () => pressed.push("triage"),
     });
     assert.deepEqual(dockOf(ended.acts), ["Pick a lane!"]);
+  });
+});
+
+// #380: another repository's stage stopped as nobody answered says so where Next lands.
+test("a lane that failed in another repository says why on its card", () => {
+  const error =
+    "needs you: nobody answered its agent's question \u201cWhich colour?\u201d within 30 min, so the stage was stopped.\nRetry runs it again";
+  const pipeline = {
+    id: "R20",
+    lane: "easy",
+    status: "failed",
+    threadState: "open",
+    currentStage: 0,
+    stages: [{ kind: "implement", label: "Implementer", status: "failed", error }],
+  };
+  const item = { kind: "issue", repoName: "api", isActiveRepo: false, pipeline };
+  assert.equal(endedStageError(pipeline), error);
+  assert.equal(endedStageError({ ...pipeline, currentStage: 3 }), error);
+  assert.equal(endedStageError({ ...pipeline, stages: [{ kind: "implement" }] }), null);
+  withPage(() => {
+    const card = buildEndedElsewhereCard(item, { onRetry: () => {} });
+    const why = card.nodes[1];
+    assert.equal(why.textContent, error.split("\n")[0]);
+    assert.equal(why.title, error);
+    const quiet = buildEndedElsewhereCard({ ...item, pipeline: { ...pipeline, stages: [] } }, {});
+    assert.equal(quiet.nodes.length, 1);
   });
 });
 

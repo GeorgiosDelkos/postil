@@ -1977,7 +1977,12 @@ export function hubView({
     button.type = "button";
     button.title = "Find or do anything (⌘K)";
     button.dataset.focusKey = "dock-find";
-    button.append(el("span", "", "Find or do anything"), el("kbd", "", "⌘K"));
+    // Too narrow for its words, it says only Find, never a cut "Find …" (#376).
+    button.append(
+      el("span", "dock-find-long", "Find or do anything"),
+      el("span", "dock-find-short", "Find"),
+      el("kbd", "", "⌘K"),
+    );
     button.addEventListener("click", () => openPalette());
     return button;
   }

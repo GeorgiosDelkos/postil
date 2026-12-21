@@ -462,7 +462,8 @@ export function welcomeScreen({
       const { tone, text } = projectState();
       const title = [homeShort(here.root ?? ""), text].filter(Boolean).join("\n");
       const run = () => hideWelcome();
-      const where = text ? `Open · ${text}` : "Open";
+      // "Open now" says the tile is the project open, not what opening it does (#364).
+      const where = text ? `Open now · ${text}` : "Open now";
       const node = tile({ icon: "folder", tone, number: "1", name: here.name, where, title, run });
       node.setAttribute("aria-current", "true");
       tiles.unshift(node);

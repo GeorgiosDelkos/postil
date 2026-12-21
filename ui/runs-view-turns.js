@@ -30,16 +30,28 @@ export function formatClearDoneToast(report) {
   const freed = formatFreedBytes(report?.freedBytes ?? 0);
   const kept = report?.keptUnapplied ?? 0;
   const keptSuffix = kept > 0 ? ` · ${kept} with unapplied changes kept` : "";
+  // A finished ask stays, to ask on, until it is deleted: Clear says so, never that there was
+  // nothing to clear (issue #364).
+  const asks = report?.keptAsks ?? 0;
+  const asksSay =
+    asks === 1
+      ? "1 finished ask stays until you delete it"
+      : `${asks} finished asks stay until you delete them`;
+  const asksSuffix = asks > 0 ? ` · ${asksSay}` : "";
+
   if (items === 0 && runsRemoved === 0) {
-    return kept > 0
-      ? `No safe done items to clear · ${kept} with unapplied changes kept.`
-      : "No done items to clear.";
+    if (kept > 0) return `No safe done items to clear${keptSuffix}${asksSuffix}.`;
+    if (asks > 0) return `Nothing cleared: ${asksSay}.`;
+
+    return "No done items to clear.";
   }
+
   const what =
     items > 0
       ? `${items} done ${items === 1 ? "item" : "items"}`
       : `${runsRemoved} finished ${runsRemoved === 1 ? "log" : "logs"}`;
-  return `Cleared ${what}${freed ? ` (${freed} freed)` : ""}${keptSuffix}.`;
+
+  return `Cleared ${what}${freed ? ` (${freed} freed)` : ""}${keptSuffix}${asksSuffix}.`;
 }
 
 export function buildPlanList(latest) {

@@ -2050,11 +2050,13 @@ export function runsView({
         ui.forceAtByRun.set(activeRun.id, Date.now() + (activeRun.forceIn ?? 0));
       }
       const canForce = stopping && Date.now() >= (ui.forceAtByRun.get(activeRun.id) ?? 0);
-      const stopBtn = pill(
-        stopping ? (canForce ? "Force stop" : "Stopping…") : "Stop",
-        () => void runs.stopRun(activeRun.id),
-        { key: `stop:${activeRun.id}`, disabled: stopping && !canForce },
-      );
+      const stop = () => void runs.stopRun(activeRun.id);
+      const key = `stop:${activeRun.id}`;
+      // Stop asks once more, as another repository's does (issue #364); Force stop comes only
+      // after a Stop was asked, and the run did not stop.
+      const stopBtn = stopping
+        ? pill(canForce ? "Force stop" : "Stopping…", stop, { key, disabled: !canForce })
+        : confirmPill("Stop", stop, { key, ...confirmOf.runStop(null, activeRun.id) });
       stopBtn.classList.add("stop", "tone-fail", "dock-main");
       stopBtn.dataset.runId = activeRun.id;
       acts.push(stopBtn);

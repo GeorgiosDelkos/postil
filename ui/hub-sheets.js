@@ -435,9 +435,17 @@ const ALERTS = new Set([
   "agentUnasked",
 ]);
 
-// Whether Activity's `event` is drawn as one the engineer must act on.
+// Whether Activity's `event` says something the engineer must act on: its words are drawn
+// red. That follows the entry, never its item: "Issue updated" of a P0 item is no alarm (#364).
 export function eventIsAlert(event) {
-  return ALERTS.has(event.eventKind) || event.priority === "P0";
+  return ALERTS.has(event.eventKind);
+}
+
+// The tone of the dot of Activity's `event`: read, at rest; an alert, or an entry of a P0
+// item, which the dot alone marks, failed; else at work.
+export function eventDotTone(event) {
+  if (event.read) return "rest";
+  return eventIsAlert(event) || event.priority === "P0" ? "fail" : "work";
 }
 
 export function fillEvents(sheet, { events, openEvent, markAllRead }) {
@@ -466,7 +474,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
     );
     say.title = event.summary;
     row.append(
-      dot(event.read ? "rest" : alert ? "fail" : "work"),
+      dot(eventDotTone(event)),
       text,
       say,
       el("span", "sheet-row-say num", formatAge(event.timestamp ?? event.createdAt)),

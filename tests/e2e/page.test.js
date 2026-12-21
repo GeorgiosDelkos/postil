@@ -283,6 +283,16 @@ function stageOf(page, id) {
   return page.locator(`#hub .spine-stage[data-stage-id="${id}"]`);
 }
 
+// Stops the run `view`, the Hub's workbench, shows: its Stop asks once more, and a second
+// click past the wait of a double click answers (issue #364).
+async function stopTwice(page, view) {
+  const stop = view.locator("button.stop");
+  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  assert.equal((await stop.textContent()).trim(), "Confirm stop");
+  await page.waitForTimeout(450);
+  await stop.click();
+}
+
 test("one click on Stop stops a run that streams (JS1)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
@@ -328,7 +338,7 @@ test("the Hub workbench detail has header, body, and bottom follow-up composer",
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, "thread:");
-  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, view);
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
   // The box sits below the body, so status and output lead while the body scrolls.
@@ -1171,7 +1181,7 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   await openWorkView(page);
   await openLane(page, "thread:");
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, view);
   const box = view.locator(".runs-followup-input:enabled");
   // Long as a review of nine findings is: the new turn is drawn below what is in view.
   await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
@@ -2677,11 +2687,15 @@ test("with two repositories, the stages of a lane ended in the one not open say 
   const pane = hub.locator(".hub-stage-workbench");
   const dock = hub.locator(".hub-stage-workbench > .dock");
 
-  // The failed Easy lane: Build says it failed; Open PR, after it, that no pull request is.
+  // The failed Easy lane: Build says it failed, and why (#380); Open PR, after it, that no
+  // pull request is, its stage line too (#376).
   await openLane(page, "issue:/web::17");
   await pane.getByText("Failed in web").waitFor();
+  await pane.locator(".ended-why", { hasText: "exit 1" }).waitFor();
   await stageOf(page, "open_pr").click();
   await pane.getByText("No pull request yet").waitFor();
+  await hub.locator(".spine-say", { hasText: "Not reached: the lane failed" }).waitFor();
+  assert.equal(await hub.getByText("Open draft PR when code is ready").count(), 0);
   assert.equal(await pane.getByText(/Ready for a pull request/).count(), 0);
   const said = await pane.locator(".hero").getAttribute("title");
   assert.match(said, /R12 failed in web at Build/);
@@ -9632,7 +9646,8 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
   );
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   assert.deepEqual((await (await cleared).json()).deletedRuns, []);
-  await toast.getByText("No done items to clear.").waitFor();
+  // The asks stay, and Clear says why it removed nothing (issue #364).
+  await toast.getByText("Nothing cleared: 2 finished asks stay until you delete them.").waitFor();
   assert.deepEqual(await notes(), [
     ["ask one?", "R1"],
     ["ask two?", "R2"],
