@@ -1001,7 +1001,9 @@ export function buildReviewStage(
     }
     if (id === "ready") {
       const checksRan = readiness.checksRan;
-      const armKey = markReadyArmKey(prHub);
+      // Until the Hub reads the pull request, the thread names it: the same key, so a redraw
+      // between the two clicks, the Hub's read of it among them, still asks (issue #399).
+      const armKey = markReadyArmKey(prHub ?? (number && { repoPath: item.repoPath, number }));
       const run = () => onMarkReady(button);
       const button = markReadyPill({ standing, main, checksRan, armKey, run });
       return button;

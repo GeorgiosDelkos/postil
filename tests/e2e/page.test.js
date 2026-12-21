@@ -10743,8 +10743,9 @@ test("opening a pull request takes an issue from its build to its review, where 
   };
   let found = [];
 
-  // Whether the Hub has read the pull request from GitHub.
-  let onGitHub = true;
+  // Whether the Hub has read the pull request from GitHub: not until the test says, so that no
+  // read of its own, between the two clicks of Mark ready, comes first (issue #399).
+  let onGitHub = false;
 
   // What was asked of GitHub and of the reviewers, in order.
   const asked = [];
@@ -10871,6 +10872,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   asked.length = 1;
 
   // GitHub's side of it comes with the Hub's next read, as the server tells of it.
+  onGitHub = true;
   await page.evaluate(() => window.postil.hubChanged());
   await body.locator('button[data-focus-key="review-row:pr"]').waitFor();
   assert.deepEqual(await texts(), ["Changes", "PR #81", "Checks"]);

@@ -1056,6 +1056,33 @@ test("Mark ready drawn again between its two clicks still asks, and its second c
   forgetArmed();
 });
 
+test("the Review stage's Mark ready still asks, drawn again while the Hub reads its pull request", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  withPage(() => {
+    const ran = [];
+    const can = { onMarkReady: () => ran.push("ready") };
+    const readyOf = (item) => {
+      const built = buildReviewStage(item, reviewStageOf(item), can);
+      return built.acts.find((act) => act.names.has("mark-ready"));
+    };
+    const byThread = (repoPath = "/r") => issue9({ repoPath, linkedPrItem: null });
+    const read = issue9({ repoPath: "/r", linkedPrItem: { ...draft9, repoPath: "/r" } });
+
+    // Asked while only the thread knows of the pull request, it is drawn again as it was, then
+    // as the Hub reads it: the same question of the same pull request, still asked.
+    click(readyOf(byThread()));
+    assert.ok(readyOf(byThread()).names.has("is-armed"), "drawn again, it still asks");
+    assert.ok(!readyOf(byThread("/s")).names.has("is-armed"), "not another repository's");
+    const answered = readyOf(read);
+    assert.ok(answered.names.has("is-armed"), "read by the Hub, it still asks");
+    t.mock.timers.tick(CONFIRM_AFTER_MS);
+    click(answered);
+    assert.deepEqual(ran, ["ready"]);
+  });
+  forgetArmed();
+});
+
 test("the Review stage shows the pull request as it stands, and leads with what is next", () => {
   withPage(() => {
     const calls = [];
