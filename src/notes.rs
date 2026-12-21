@@ -529,6 +529,38 @@ pub(crate) fn forget_runs(repo: &Repo, deleted: &[String]) -> Result<()> {
     review.save(&file)
 }
 
+/// Lets go of the runs whose logs are gone, as `is_gone` says of a run (`R4`): each note that
+/// names one is resolved with no run, an ask too, its text kept. Notes left naming a run
+/// deleted before [`forget_runs`] came (issue #375), or a log removed by hand, are so mended:
+/// no page asks for a run that does not exist on every load. Unlike [`forget_runs`], it
+/// deletes no ask, as nothing the engineer asked for was deleted here. Reads the file first,
+/// and takes the lock and writes only when a note names a run that is gone. Returns whether
+/// it wrote.
+///
+/// # Errors
+///
+/// As [`forget_runs`].
+pub(crate) fn forget_gone_runs(repo: &Repo, is_gone: impl Fn(&str) -> bool) -> Result<bool> {
+    let file = repo.review_file();
+    let names_gone = |note: &Note| match &note.state {
+        NoteState::Sent { run } | NoteState::Resolved { run: Some(run) } => is_gone(run),
+        NoteState::Open {} | NoteState::Resolved { run: None } => false,
+    };
+    if !Review::load(&file)?.notes.iter().any(names_gone) {
+        return Ok(false);
+    }
+
+    let _lock = lock(&file)?;
+    let mut review = Review::load(&file)?;
+    for note in review.notes.iter_mut().filter(|note| names_gone(note)) {
+        note.state = NoteState::Resolved { run: None };
+    }
+    review.relocate(repo, HashMap::new());
+    review.save(&file)?;
+
+    Ok(true)
+}
+
 /// Replaces the text of note `id` with `body`, saves, and returns all notes. Its state stays,
 /// and its lines and snippet are where it is found now, as every write saves them: a run it
 /// was sent in got the text it had then, which the run's prompt keeps.

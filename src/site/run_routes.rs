@@ -189,8 +189,14 @@ impl Site {
 
     /// The reply to `GET /api/runs`: every run's id, the live ones with their threads, and a
     /// lightweight summary `index` for building the sidebar's Work Tree without fetching full logs.
-    pub(super) fn runs(&self) -> Result<Vec<u8>> {
-        let runner = self.runner()?;
+    /// With `?repo=<path>`, of that repository's live runner, open or in the background, as
+    /// `GET /api/run` reads one: only a repository [`Site::watched_repo`] accepts, and never
+    /// the open project's runs in its place (issue #376).
+    pub(super) fn runs(&self, query: &str) -> Result<Vec<u8>> {
+        let runner = match super::http::query_param(query, "repo")? {
+            Some(path) => self.live_watched_runner(&path, "its runs")?,
+            None => self.runner()?,
+        };
         let index = runner.index()?;
         let ids: Vec<&str> = index.iter().map(|entry| entry.id.as_str()).collect();
         let live: Vec<_> = runner
@@ -397,19 +403,31 @@ impl Site {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         let runner = match super::http::query_param(query, "repo")? {
             Some(path) => {
-                let repo = self.watched_repo(&path)?;
-                self.live_runner_at(repo.root()).ok_or_else(|| {
-                    Error::BadRequest(format!(
-                        "thread {} is not open in this window: {} has no runner here",
-                        request.thread,
-                        repo.root().display()
-                    ))
-                })?
+                self.live_watched_runner(&path, &format!("its thread {}", request.thread))?
             }
             None => self.runner()?,
         };
         act(&runner, &request.thread)?;
         Ok(b"{}".to_vec())
+    }
+
+    /// The live runner, open or in the background, of the repository at `path`, which
+    /// [`Site::watched_repo`] accepts. None is made: a read or an act there never starts a
+    /// runner as a side effect (issue #345).
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::watched_repo`], and [`Error::BadRequest`] with none live, saying that `what`
+    /// of it is reached once it is opened or switched to (issue #364).
+    fn live_watched_runner(&self, path: &str, what: &str) -> Result<Arc<Runner>> {
+        let repo = self.watched_repo(path)?;
+        self.live_runner_at(repo.root()).ok_or_else(|| {
+            Error::BadRequest(format!(
+                "{} is not open in this window and runs nothing in the background: open it, \
+                 or switch to it, to reach {what}",
+                repo.root().display()
+            ))
+        })
     }
 
     /// The reply to `POST /api/thread/pr/merge`: merges the thread's pull request on GitHub, in

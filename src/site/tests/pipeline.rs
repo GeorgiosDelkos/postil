@@ -2815,9 +2815,14 @@ fn an_answer_to_a_waiting_stage_nudges_the_hub() {
 /// repository and its id, without opening it: the bare id, and the open project named, reach
 /// the open project's runner, which holds no such thread, and the open project stays. A
 /// followed repository with no live runner holds no thread this window could end: nothing is
-/// discarded there and no runner is made (issue #345).
+/// discarded there and no runner is made (issue #345), and the refusal says to open it or
+/// switch to it (issue #364). `GET /api/runs?repo=` lists that runner's runs, never the open
+/// project's in their place, and the discard nudges the Hub, whose lane of the item offers
+/// Retry no more (issue #376).
 #[test]
 fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let repo = TempRepo::new("thread-discard-in-place");
     let other = TempRepo::new("thread-discard-in-place-other");
     let idle = TempRepo::new("thread-discard-in-place-idle");
@@ -2827,7 +2832,16 @@ fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none(
         each.write(file, "x\n");
         each.commit();
     }
-    let (site, nudges) = run_site(&repo, "cancel");
+    let (sender, nudges) = mpsc::channel();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..run_nudges(sender)
+    };
+    let site = agent_site(&repo, "cancel", signals);
     site.hub.add_repo(&repo.root, false).unwrap();
     site.hub.add_repo(&idle.root, false).unwrap();
     let id = start(&site, &issue("easy", 45, false));
@@ -2863,6 +2877,7 @@ fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none(
     let (status, body) = post(&site, &in_repo(&uri, &idle.root), &discard);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("not open in this window"), "{body}");
+    assert!(body.contains("open it, or switch to it"), "{body}");
     assert_eq!(
         lock(&site.background_projects).len(),
         pooled,
@@ -2870,7 +2885,19 @@ fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none(
     );
     assert_eq!(thread_record(&repo, &id)["state"], "open");
 
-    // The stopped run lets the thread go once its agent has ended it.
+    // Its runs are read in its own runner; the open project's are not given in their place.
+    assert_runs_read_in_place(&site, &run_id, [&root, &opened, &idle.root, &stranger.root]);
+    assert_eq!(lock(&site.background_projects).len(), pooled);
+
+    // The stopped run lets the thread go once its agent has ended it; what its end told the
+    // Hub is told by then.
+    let deadline = Instant::now() + WAIT;
+    while !background.live().is_empty() {
+        assert!(Instant::now() < deadline, "{:?}", background.live());
+        let _ = nudges.recv_timeout(Duration::from_millis(100)).ok();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let hubs_before = hubs.load(Ordering::SeqCst);
     let deadline = Instant::now() + WAIT;
     loop {
         let (status, body) = post(&site, &in_repo(&uri, &root), &discard);
@@ -2881,10 +2908,45 @@ fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none(
         let _ = nudges.recv_timeout(Duration::from_millis(100)).ok();
     }
     assert_eq!(thread_record(&repo, &id)["state"], "discarded");
+    assert!(
+        hubs.load(Ordering::SeqCst) > hubs_before,
+        "the discard nudged the Hub"
+    );
     assert_eq!(open_root(&site), opened, "the open project stays");
     assert!(Arc::ptr_eq(&open_runner, &site.runner().unwrap()));
     assert_eq!(lock(&site.background_projects).len(), pooled);
     site.shutdown();
+}
+
+/// `GET /api/runs?repo=` lists the runs of the runner of the repository it names, here
+/// `background`, which holds run `run_id`, and never the `open` project's in their place; a
+/// followed repository with no live runner (`idle`) is refused, saying what to do, and one
+/// neither open nor followed (`stranger`) is refused before anything is looked up (issue #376).
+fn assert_runs_read_in_place(
+    site: &Site,
+    run_id: &str,
+    [background, open, idle, stranger]: [&Path; 4],
+) {
+    let runs_of = |uri: &str| {
+        let (status, body) = get(site, uri);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let runs: serde_json::Value = serde_json::from_str(&body).unwrap();
+        runs["runs"].clone()
+    };
+    assert!(
+        runs_of(&in_repo(RUNS, background))
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(run_id))
+    );
+    assert_eq!(runs_of(RUNS), serde_json::json!([]));
+    assert_eq!(runs_of(&in_repo(RUNS, open)), serde_json::json!([]));
+
+    let (status, body) = get(site, &in_repo(RUNS, idle));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("open it, or switch to it"), "{body}");
+    let (status, body) = get(site, &in_repo(RUNS, stranger));
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 /// A route that changes something only in the open project refuses `?repo=` naming another

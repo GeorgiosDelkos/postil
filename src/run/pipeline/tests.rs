@@ -2586,6 +2586,82 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
     );
 }
 
+/// Notes left naming runs whose logs are gone, as deletes before #363 left them, are mended as
+/// a runner starts: each is resolved with no run, an ask too, its text kept; a note of a run
+/// whose log is there, or of no run Postil gives, stays. Another window creating a run holds
+/// `runs/active.lock`, and nothing is mended meanwhile (issue #375).
+#[test]
+fn a_runner_resolves_notes_naming_a_run_whose_log_is_gone_and_keeps_their_text() {
+    let dir = TempDir::new("notes-gone-runs");
+    let first = runner(&dir);
+    let runs_dir = first.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let line = "{\"version\":10,\"id\":\"R1\",\"agent\":\"Fake\",\"notes\":[\"N1\"],\
+                \"prompt\":\"work\",\"startedAt\":1}\n";
+    fs::write(runs_dir.join("R1.jsonl"), line).unwrap();
+    let note = |id: &str, state: &str, intent: &str| {
+        format!(
+            "{{\"id\":\"{id}\",\"path\":\"a.txt\",\"target\":\"file\",\"body\":\"Why {id}?\",\
+             \"state\":{state},\"intent\":\"{intent}\"}}"
+        )
+    };
+    let notes = [
+        note("N1", r#"{"kind":"sent","run":"R1"}"#, "change"),
+        note("N2", r#"{"kind":"sent","run":"R21"}"#, "ask"),
+        note("N3", r#"{"kind":"sent","run":"R22"}"#, "change"),
+        note("N4", r#"{"kind":"resolved","run":"R23"}"#, "change"),
+        note("N5", r#"{"kind":"open"}"#, "change"),
+        note("N6", r#"{"kind":"sent","run":"x9"}"#, "change"),
+    ];
+    fs::write(
+        first.repo.review_file(),
+        format!(
+            "{{\"version\":8,\"nextId\":7,\"notes\":[{}]}}",
+            notes.join(",")
+        ),
+    )
+    .unwrap();
+    let notes = || {
+        let review: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(first.repo.review_file()).unwrap()).unwrap();
+        review["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| {
+                (
+                    note["id"].as_str().unwrap().to_owned(),
+                    note["body"].as_str().unwrap().to_owned(),
+                    note["state"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = notes();
+
+    // A run being created in another window holds the lock: nothing is mended yet.
+    let held = crate::run::log::try_run_lock(&runs_dir).unwrap();
+    drop(runner(&dir));
+    assert_eq!(notes(), before);
+    drop(held);
+
+    drop(runner(&dir));
+
+    let resolved = serde_json::json!({ "kind": "resolved" });
+    let kept = |id: &str, state: serde_json::Value| (id.to_owned(), format!("Why {id}?"), state);
+    assert_eq!(
+        notes(),
+        [
+            kept("N1", serde_json::json!({ "kind": "sent", "run": "R1" })),
+            kept("N2", resolved.clone()),
+            kept("N3", resolved.clone()),
+            kept("N4", resolved),
+            kept("N5", serde_json::json!({ "kind": "open" })),
+            kept("N6", serde_json::json!({ "kind": "sent", "run": "x9" })),
+        ]
+    );
+}
+
 fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bool) {
     let fork = "1111111111111111111111111111111111111111";
     let tip = "2222222222222222222222222222222222222222";

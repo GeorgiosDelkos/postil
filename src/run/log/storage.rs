@@ -52,6 +52,21 @@ pub(super) fn hold_run_lock(dir: &Path) -> Result<File> {
     Ok(active)
 }
 
+/// [`hold_run_lock`]'s lock on `runs/active.lock` in the runs directory `dir`, taken only
+/// when nothing holds it now, else `None`: for work that a later open can do as well, which
+/// must not wait on a run another window is creating. Makes the lock file, never `dir`.
+pub(in crate::run) fn try_run_lock(dir: &Path) -> Option<File> {
+    let active = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("active.lock"))
+        .ok()?;
+    active.try_lock().ok()?;
+    Some(active)
+}
+
 /// Opens the lock file of thread `id`, `threads/<id>.lock` beside the runs directory `dir`,
 /// making both when missing, and takes its exclusive lock, held until the returned file is
 /// dropped. A live run holds it ([`Run::create`]); ending or forgetting the thread holds it so

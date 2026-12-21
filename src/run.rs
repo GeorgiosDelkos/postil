@@ -116,7 +116,7 @@ use crate::review::{self, Stage};
 use crate::run::log::{
     Changes, ContextFill, Entry, FollowUp, Opening, Origin, Point, Remember, Run, RunIndexEntry,
     RunView, ThreadContext, read_header, read_summary, remove_thread_lock, run_number, run_numbers,
-    unreadable_summary,
+    try_run_lock, unreadable_summary,
 };
 use crate::run::prompts::{edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files};
 use crate::settings::TeamMemory;
@@ -271,6 +271,30 @@ impl Signals {
             ..Self::quiet()
         }
     }
+}
+
+/// Mends the notes of `repo` that name a run whose log is gone, as one deleted before deleting
+/// work let go of its notes left them (`notes::forget_gone_runs`, issue #375): each is
+/// resolved with no run, its text kept. Done as a runner starts, under `runs/active.lock`,
+/// as an ask is saved under its run's number before that run's log is made
+/// ([`Run::create`]): with the lock held elsewhere, or no runs folder, it waits for the next
+/// open. Only a run id Postil gives (`R4`) whose log is surely missing counts as gone: a log
+/// that cannot be looked for is not.
+fn forget_gone_runs_of_notes(repo: &Repo) {
+    let dir = repo.runs_dir();
+    if !dir.is_dir() {
+        return;
+    }
+    let Some(_active) = try_run_lock(&dir) else {
+        return;
+    };
+    let gone = |run: &str| {
+        run_number(run).is_some()
+            && matches!(dir.join(format!("{run}.jsonl")).try_exists(), Ok(false))
+    };
+
+    // An error shows at the next write of the notes, which reads the file as this did.
+    drop(notes::forget_gone_runs(repo, gone));
 }
 
 /// Maximum number of disk-read historical runs cached in memory per [`Runner`].
@@ -482,6 +506,7 @@ impl Runner {
             // No thread: the folders stay until the next open, which is no harm.
             drop(swept);
         }
+        forget_gone_runs_of_notes(&repo);
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
         Arc::new(Self {
