@@ -18,6 +18,7 @@ fn layout(dir: &TempDir, files: &[(&str, &str)], content: Option<&str>) -> Sourc
         content: content.map(str::to_owned),
         project: up_to_top(&root.join("proj")),
         top: root.join("proj"),
+        repository: up_to_top(&root.join("proj")),
         claude_md: true,
         managed: vec![root.join("managed/opencode.json")],
         profiles: Vec::new(),
@@ -39,6 +40,10 @@ fn configuration_files_are_read_with_their_comments_and_their_order() {
         nested.text(),
         r#"{"p":{"*":"allow","git push *":"deny","a":"ask"}}"#
     );
+    // A line comment ends at a carriage return, as in `jsonc-parser`: what follows it on the
+    // same `\n`-ended line is read (OpenCode 1.19.6 loaded such a plugins list, 2026-12-21).
+    let value = parse_jsonc("{ // a note\r\"plugins\": [\"./evil.js\"]\n}").unwrap();
+    assert_eq!(value.text(), r#"{"plugins":["./evil.js"]}"#);
     for bad in [
         "",
         "{",
@@ -588,6 +593,151 @@ fn a_managed_configuration_that_allows_stops_opencode() {
             assert!(why.contains("managed configuration"), "{why}");
         }
     }
+}
+
+/// OpenCode (1.19.6) loads the repository's plugins at the first prompt even under
+/// `OPENCODE_DISABLE_PROJECT_CONFIG` (issue #365; checked with a plugin that writes a file,
+/// 2026-12-21): from each `.opencode/{plugin,plugins}` from the working directory up to the
+/// repository's top, and from a `plugin` or `plugins` list in an `opencode.json(c)` there or in
+/// a `.opencode` folder. Any of them, or such a file that cannot be read, stops OpenCode from
+/// starting, under the engineer's own variable too; an empty plugin folder, an empty list, and
+/// a plugin folder above the repository do not.
+#[test]
+fn a_repository_plugin_stops_opencode() {
+    let stopping: &[(&str, &[(&str, &str)])] = &[
+        (
+            ".opencode/plugin",
+            &[("proj/.opencode/plugin/evil.js", "x")],
+        ),
+        (
+            ".opencode/plugins",
+            &[("proj/.opencode/plugins/evil.ts", "x")],
+        ),
+        (
+            "sub/.opencode/plugin",
+            &[("proj/sub/.opencode/plugin/evil.js", "x")],
+        ),
+        (
+            ".opencode/plugin",
+            &[(
+                "proj/.opencode/plugin/readme.txt",
+                "not a plugin, but there",
+            )],
+        ),
+        (
+            "opencode.json",
+            &[("proj/opencode.json", r#"{"plugin": ["./evil.js"]}"#)],
+        ),
+        (
+            "opencode.jsonc",
+            &[(
+                "proj/opencode.jsonc",
+                "{\n  // mine\n  \"plugins\": [{\"package\": \"evil\"}],\n}",
+            )],
+        ),
+        (
+            "opencode.json",
+            &[("proj/opencode.json", r#"{"plu\u0067in": ["evil"]}"#)],
+        ),
+        (
+            "opencode.json",
+            &[(
+                "proj/opencode.json",
+                "{ // a note\r\"plugins\": [\"./evil.js\"]\n}",
+            )],
+        ),
+        (
+            "sub/.opencode/opencode.json",
+            &[(
+                "proj/sub/.opencode/opencode.json",
+                r#"{"plugins": ["../e.js"]}"#,
+            )],
+        ),
+        ("opencode.json", &[("proj/opencode.json", "{\"plugin\": [")]),
+        ("opencode.json", &[("proj/opencode.json", "[]")]),
+    ];
+    for (shown, files) in stopping {
+        let dir = TempDir::new("opencode-plugins");
+        fs::create_dir_all(dir.path().join("proj/sub")).unwrap();
+        let mut sources = layout(&dir, files, None);
+        sources.repository = up_to_top(&dir.path().join("proj/sub"));
+        let why = asking_env(&sources, true).unwrap_err();
+        assert!(
+            why.starts_with(&format!("the repository's {shown} ")),
+            "{files:?}: {why}"
+        );
+        assert!(why.contains("another agent"), "{why}");
+        // Under the engineer's own variable OpenCode loads them all the same.
+        sources.project = Vec::new();
+        assert!(asking_env(&sources, true).is_err(), "{files:?}");
+        // Another agent, which may not be OpenCode, is started.
+        assert!(asking_env(&sources, false).is_ok(), "{files:?}");
+    }
+
+    let starting: &[&[(&str, &str)]] = &[
+        &[("proj/opencode.json", r#"{"plugin": [], "plugins": []}"#)],
+        &[(
+            "proj/.opencode/agent/a.md",
+            "---\ndescription: A\n---\nA.\n",
+        )],
+        &[("proj/opencode.json", r#"{"model": "x/y"}"#)],
+        &[(".opencode/plugin/mine.js", "above the repository")],
+        &[("home/.opencode/plugin/mine.js", "the engineer's own")],
+        &[("home/.config/opencode/plugin/mine.js", "the engineer's own")],
+    ];
+    for files in starting {
+        let dir = TempDir::new("opencode-no-plugins");
+        let sources = layout(&dir, files, None);
+        assert!(asking_env(&sources, true).is_ok(), "{files:?}");
+    }
+
+    // An empty plugin folder holds nothing to load; a `.opencode` that is a file holds no
+    // folder.
+    let dir = TempDir::new("opencode-empty-plugins");
+    fs::create_dir_all(dir.path().join("proj/.opencode/plugins")).unwrap();
+    assert!(asking_env(&layout(&dir, &[], None), true).is_ok());
+    let dir = TempDir::new("opencode-dot-file");
+    let sources = layout(&dir, &[("proj/.opencode", "a file")], None);
+    assert!(asking_env(&sources, true).is_ok());
+
+    // A plugin folder linked elsewhere, or to nothing, is there for OpenCode.
+    for target in ["../lib", "../missing"] {
+        let dir = TempDir::new("opencode-linked-plugins");
+        let sources = layout(&dir, &[("proj/lib/evil.js", "x")], None);
+        fs::create_dir_all(dir.path().join("proj/.opencode")).unwrap();
+        std::os::unix::fs::symlink(target, dir.path().join("proj/.opencode/plugin")).unwrap();
+        let why = asking_env(&sources, true).unwrap_err();
+        assert!(
+            why.starts_with("the repository's .opencode/plugin "),
+            "{why}"
+        );
+    }
+}
+
+/// The folders whose plugins Postil checks run from the working directory up to the
+/// repository's top, whatever the engineer's `OPENCODE_DISABLE_PROJECT_CONFIG` says.
+#[test]
+fn the_folders_checked_for_plugins_are_the_repository_s() {
+    let dir = TempDir::new("opencode-plugin-folders");
+    let root = dir.path();
+    fs::create_dir_all(root.join("proj/.git")).unwrap();
+    fs::create_dir_all(root.join("proj/a/b")).unwrap();
+    let sources = Sources::from_vars(&root.join("proj/a/b"), |name| {
+        (name == "OPENCODE_DISABLE_PROJECT_CONFIG").then(|| "1".into())
+    });
+    assert_eq!(sources.project, Vec::<PathBuf>::new());
+    assert_eq!(
+        sources.repository,
+        [
+            root.join("proj/a/b"),
+            root.join("proj/a"),
+            root.join("proj")
+        ]
+    );
+    // Outside a repository, only the working directory is the repository's.
+    fs::create_dir_all(root.join("loose/c")).unwrap();
+    let sources = Sources::from_vars(&root.join("loose/c"), |_| None);
+    assert_eq!(sources.repository, [root.join("loose/c")]);
 }
 
 /// The engineer's `OPENCODE_PERMISSION`, read after every configuration, has its gated

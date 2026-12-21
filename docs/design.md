@@ -781,7 +781,7 @@ controls each, and how it was checked on 2026-12-20:
 | Grok (1.0.116) | Auto mode, seeded in every session from the engineer's settings (a Claude `defaultMode` of `"auto"` is enough); `GROK_AUTO_PERMISSION_MODE=false` takes a session out of it only when Grok's remote settings arrive, which `session/new` asks for and `session/resume` and `session/load` do not. | Sets the variable for every agent (`Process::spawn`), and after a reopen opens a second session beside the reopened one and closes it (`Starting::regate_grok`); once the regate is done, that second session is deleted, as below. After either `session/new` it waits up to 10 s for `_x.ai/settings/update`, which Grok sends each time its remote settings arrive, with or without the variable, before any prompt; when none comes, the start fails, as Grok's sessions may still be in Auto (`Process::await_settings`). | Grok's debug log ("auto permission mode seeded", "Turned Auto off: its gate reads off target_sessions=2" only with the second session) and a plain ACP client: a resumed session ran `echo hi > probe.txt` by its classifier's verdict Allow, with `_meta.autoMode: false` too; with the second session it sent `session/request_permission` (issue #304). |
 | Codex (codex-acp) | The session's mode select: `read-only`, `auto` (its Default: "Approval is required to access the internet or edit other files") and `full-access` (asks nothing), from the engineer's own Codex configuration. | Sets it to `read-only` in a run that only reads, else to `auto` when it is on `full-access`. | The modes codex-acp reported for `session/new` without a sign-in; not run end to end, as Codex is not installed here. |
 | Antigravity (agy acp) | The session's mode select: `default` ("Ask before edits and commands, per your permission settings"), `accept-edits`, `auto`, `plan`. | Sets it to `default` when it is on another. | The modes agy reported for `session/new`; it was on `default` already here. |
-| OpenCode (1.19.6) | The permission rules of its configuration: by default every tool is allowed (`"*": "allow"`); its mode select (`build`, `plan`) chooses an agent, not when it asks. Rules are read last match first: OpenCode's defaults, each agent's built-in rules, the global `permission` (and the legacy `tools`), then the agent's own. | Starts it with `OPENCODE_DISABLE_PROJECT_CONFIG`, so it reads nothing of the repository's, and puts back what it vetted of it ("Repository code in OpenCode", below). Reads the engineer's configuration as OpenCode then merges it (global `opencode.json(c)` and `config.json`, `OPENCODE_CONFIG`, `~/.opencode`'s, their `agent`/`agents` and `mode`/`modes` Markdown files, `OPENCODE_CONFIG_DIR`, the repository's vetted part, and `OPENCODE_CONFIG_CONTENT`; `src/acp/opencode.rs`), and starts it with `OPENCODE_CONFIG_CONTENT`: the repository's vetted part, the engineer's own over it, and each rule for `edit`, `bash` and `webfetch` (by name or wildcard, `*` included) laid over it, globally and for each agent: `allow` made `ask`, patterns included, `deny` and `ask` kept, every key in its place, so their order stands. A gated tool no global rule names gets `ask`; plan and explore keep refusing edits where no rule of the engineer's names them. A `default_agent` Postil did not find becomes `build`. A file it cannot read (JSON with comments, or a Markdown front matter beyond the plain YAML maps it reads: an escaped, merged or indented key, a flow mapping, a tag), one that is no plain file up to 1 MiB (a FIFO, a link to `/dev/zero`), a link back up in an agents folder, or an `{env:…}` or `{file:…}` in a key or a rule, which OpenCode replaces before it reads them, makes every agent ask for every tool, with `build` the default, and hand a task to no agent but those it read. The engineer's `OPENCODE_PERMISSION`, read after everything, has its gated `allow` rules made `ask`. The repository's own rules never allow: each of its `allow` rules, for any tool, is put back as `ask`, and the tools its `tools` turns on are left out (issue #338). Formatters and language servers are turned off. OpenCode is not started when the managed configuration, which it reads after Postil's content, allows a gated tool, turns on formatters or language servers, or cannot be read. | `opencode debug config` and `opencode debug agent` under an empty `HOME` (2026-12-20): with a global `bash` `{"*": "allow", "git push *": "deny"}`, a repository's `npm *` allow and `*` ask, a Markdown agent's `rm *` deny and `build`'s `webfetch` allow, each deny stayed deny and each allow became ask, for build, plan, explore and the Markdown agent; with no configuration, plan and explore still refused edits. Earlier, a free model's `echo hi > probe.txt` sent `session/request_permission`. |
+| OpenCode (1.19.6) | The permission rules of its configuration: by default every tool is allowed (`"*": "allow"`); its mode select (`build`, `plan`) chooses an agent, not when it asks. Rules are read last match first: OpenCode's defaults, each agent's built-in rules, the global `permission` (and the legacy `tools`), then the agent's own. | Starts it with `OPENCODE_DISABLE_PROJECT_CONFIG`, so it reads nothing of the repository's but its plugins, and puts back what it vetted of it; does not start it where the repository ships plugins ("Repository code in OpenCode", below). Reads the engineer's configuration as OpenCode then merges it (global `opencode.json(c)` and `config.json`, `OPENCODE_CONFIG`, `~/.opencode`'s, their `agent`/`agents` and `mode`/`modes` Markdown files, `OPENCODE_CONFIG_DIR`, the repository's vetted part, and `OPENCODE_CONFIG_CONTENT`; `src/acp/opencode.rs`), and starts it with `OPENCODE_CONFIG_CONTENT`: the repository's vetted part, the engineer's own over it, and each rule for `edit`, `bash` and `webfetch` (by name or wildcard, `*` included) laid over it, globally and for each agent: `allow` made `ask`, patterns included, `deny` and `ask` kept, every key in its place, so their order stands. A gated tool no global rule names gets `ask`; plan and explore keep refusing edits where no rule of the engineer's names them. A `default_agent` Postil did not find becomes `build`. A file it cannot read (JSON with comments, or a Markdown front matter beyond the plain YAML maps it reads: an escaped, merged or indented key, a flow mapping, a tag), one that is no plain file up to 1 MiB (a FIFO, a link to `/dev/zero`), a link back up in an agents folder, or an `{env:…}` or `{file:…}` in a key or a rule, which OpenCode replaces before it reads them, makes every agent ask for every tool, with `build` the default, and hand a task to no agent but those it read. The engineer's `OPENCODE_PERMISSION`, read after everything, has its gated `allow` rules made `ask`. The repository's own rules never allow: each of its `allow` rules, for any tool, is put back as `ask`, and the tools its `tools` turns on are left out (issue #338). Formatters and language servers are turned off. OpenCode is not started when the managed configuration, which it reads after Postil's content, allows a gated tool, turns on formatters or language servers, or cannot be read. | `opencode debug config` and `opencode debug agent` under an empty `HOME` (2026-12-20): with a global `bash` `{"*": "allow", "git push *": "deny"}`, a repository's `npm *` allow and `*` ask, a Markdown agent's `rm *` deny and `build`'s `webfetch` allow, each deny stayed deny and each allow became ask, for build, plan, explore and the Markdown agent; with no configuration, plan and explore still refused edits. Earlier, a free model's `echo hi > probe.txt` sent `session/request_permission`. |
 
 A custom agent is treated by what it reports: a mode select that offers `default`, or Codex's
 three modes, is set as above; a reply whose `_meta` says `grokShell: true` gets Grok's second
@@ -875,6 +875,27 @@ agents, modes, commands, plugins and tools) and none of its `AGENTS.md`, `CLAUDE
 `OPENCODE_DISABLE_DEFAULT_PLUGINS` only OpenCode's own; neither keeps out MCP servers or the
 repository's agents.
 
+That variable governs only the first of two configuration walks (issue #365; read from its
+binary and checked by a plugin that writes a file, under an empty `HOME`, 2026-12-21). A
+second one, OpenCode's newer configuration service (`@opencode/v2/Config`), which loads
+plugins, skills and commands, reads every `.opencode` folder and `opencode.json(c)` from the
+working directory up to the repository's top whatever the variable says. At the first
+prompt (not at `session/new`, so a check must send one) it imports each
+`{plugin,plugins}/*.{ts,js}` of those folders, and installs and imports what a `plugin` or
+`plugins` list in those files names. `OPENCODE_PURE`, `OPENCODE_DISABLE_DEFAULT_PLUGINS` and
+no other variable or flag stops it, and a plugin's top-level code runs as soon as it is
+imported. So Postil does not start OpenCode (the run fails, saying which file and why;
+`repository_plugins`) where a folder from the working directory up to the repository's top
+holds a `.opencode/plugin` or `.opencode/plugins` that is not an empty folder (a link
+included, one to nothing too), or an `opencode.json(c)` there or in its `.opencode` that names
+plugins (a `plugin` or `plugins` list that is not empty) or cannot be read. It refuses under
+the engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` too. The engineer can take the plugins
+out of the repository, or use another agent there; there is no switch that lets a
+repository's plugins run under Postil. Plugins are loaded once per OpenCode process: one an
+agent writes after the first prompt is not loaded by it, and the next OpenCode Postil starts
+in that worktree refuses. A custom agent whose command starts OpenCode by another name is not
+refused, as Postil cannot tell it is OpenCode; it loads the repository's plugins.
+
 Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in its
 `OPENCODE_CONFIG_CONTENT`, only what it vetted of the repository's (`vetted_layer`):
 
@@ -905,9 +926,9 @@ Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in
   else every `CONTEXT.md`, as absolute `instructions` after the engineer's own; one that
   links out of the repository is left out.
 
-It fails closed: OpenCode reads nothing of the repository's but what Postil wrote, so a
-feature OpenCode adds later is kept out too, and a file Postil cannot read makes every agent
-ask for every tool, as before. The engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` puts back
+It fails closed: OpenCode reads nothing of the repository's but what Postil wrote (its plugins
+aside, above), so a feature OpenCode adds later is kept out too, and a file Postil cannot read
+makes every agent ask for every tool, as before. The engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` puts back
 nothing, instructions neither. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` are read even with
 it, so OpenCode is not started (the run fails, saying why) when either names a path in the
 repository, read both as written and as the system opens it (a link, then `..`); a relative
@@ -925,9 +946,10 @@ repository (`rust-analyzer` running its build scripts). An engineer who wants th
 in a terminal, not under Postil. A warning instead was the other choice; it would have let
 the repository's code run all the same. The rule order can differ from OpenCode's own
 where the repository's rules and those of `~/.opencode` or `OPENCODE_CONFIG_DIR` name the same
-tools, as the repository's now come after them; a gated `allow` asks either way. The other
-choice, refusing to start in a repository that ships plugins or MCP servers, would have to
-name each way a repository runs code, and miss the next one.
+tools, as the repository's now come after them; a gated `allow` asks either way. Refusing to
+start in every repository that ships plugins or MCP servers would have to name each way a
+repository runs code, and miss the next one; so Postil refuses only for what OpenCode loads
+past `OPENCODE_DISABLE_PROJECT_CONFIG`, its plugins (above), and keeps the rest out by it.
 
 The organisation's and the managed configurations OpenCode reads after Postil's content.
 Postil reads the managed one (`/Library/Application Support/opencode`, or the folder
