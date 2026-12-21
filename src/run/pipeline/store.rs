@@ -70,9 +70,11 @@ pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
     struct StageId {
         run_id: Option<String>,
     }
+
     let Stored::Current(stored) = load_pipelines_file::<Ids>(file) else {
         return HashMap::new();
     };
+
     let mut owners = HashMap::new();
     for pipeline in stored.pipelines {
         let stages = pipeline.stages.into_iter().filter_map(|stage| stage.run_id);
@@ -81,6 +83,7 @@ pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
         }
         owners.entry(pipeline.id.clone()).or_insert(pipeline.id);
     }
+
     owners
 }
 
@@ -121,10 +124,12 @@ pub(in crate::run) fn hold_owner_lock(
     file: &Path,
 ) -> std::result::Result<OwnerLock, OwnerLockFailure> {
     use std::os::unix::fs::MetadataExt;
+
     let path = owner_lock_file(file, std::process::id());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|_| OwnerLockFailure::Io)?;
     }
+
     // Another window that finds the file unlocked takes its owner for gone and removes it
     // ([`other_owner_alive`]): between this open and the lock, it may remove the very file
     // opened here, and a lock on a file no longer at `path` would read as no owner at all. So
@@ -147,9 +152,11 @@ pub(in crate::run) fn hold_owner_lock(
             Err(fs::TryLockError::Error(_)) => {
                 // Unlocked, the file would only say an owner is gone.
                 drop(fs::remove_file(&path));
+
                 return Err(OwnerLockFailure::Unavailable);
             }
         }
+
         let (Ok(locked), Ok(named)) = (held.metadata(), fs::metadata(&path)) else {
             continue;
         };
@@ -157,6 +164,7 @@ pub(in crate::run) fn hold_owner_lock(
             return Ok(OwnerLock { path, _held: held });
         }
     }
+
     Err(OwnerLockFailure::Busy)
 }
 
@@ -168,6 +176,7 @@ pub(in crate::run) fn shared_owner_lock(
     file: &Path,
 ) -> std::result::Result<Arc<OwnerLock>, OwnerLockFailure> {
     static HELD: Mutex<Vec<(PathBuf, std::sync::Weak<OwnerLock>)>> = Mutex::new(Vec::new());
+
     let path = owner_lock_file(file, std::process::id());
     let mut held = lock(&HELD);
     // One pass finds this repository's lock and forgets the ones every runner let go of.
@@ -184,8 +193,10 @@ pub(in crate::run) fn shared_owner_lock(
     if let Some(found) = found {
         return Ok(found);
     }
+
     let shared = Arc::new(hold_owner_lock(file)?);
     held.push((path, Arc::downgrade(&shared)));
+
     Ok(shared)
 }
 
@@ -210,9 +221,11 @@ impl Drop for OwnerLock {
 /// crashed owner's, and its file is removed.
 pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
+
     if pid == 0 || pid == std::process::id() {
         return false;
     }
+
     let path = owner_lock_file(file, pid);
     // A file found unlocked may be one its owner let go of and removed after it was opened
     // here, with a new one made at `path` since (the owner's next runner): only a file `path`
@@ -226,15 +239,18 @@ pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
             Err(fs::TryLockError::Error(_)) => return false,
             Ok(()) => {}
         }
+
         let (Ok(locked), Ok(named)) = (found.metadata(), fs::metadata(&path)) else {
             // Nothing at `path` now: no owner holds it.
             return false;
         };
         if (locked.dev(), locked.ino()) == (named.dev(), named.ino()) {
             drop(fs::remove_file(&path));
+
             return false;
         }
     }
+
     // A new file each time it was looked at: an owner making them is alive.
     true
 }
@@ -286,6 +302,7 @@ pub(super) fn remember_reviewed_heads(file: &Path, gone: &[&PipelineRun]) {
     if reviewed.is_empty() {
         return;
     }
+
     let heads_file = reviewed_heads_file(file);
     let mut stored = match load_versioned::<ReviewedHeadsFile>(&heads_file, REVIEWED_HEADS_VERSION)
     {
@@ -298,6 +315,7 @@ pub(super) fn remember_reviewed_heads(file: &Path, gone: &[&PipelineRun]) {
             stored.heads.push(head);
         }
     }
+
     let over = stored.heads.len().saturating_sub(MAX_REVIEWED_HEADS);
     stored.heads.drain(..over);
     stored.version = REVIEWED_HEADS_VERSION;
@@ -372,6 +390,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
             "the pipelines file is busy: try discarding pipeline {pipeline_id} again"
         ))
     })?;
+
     let mut map = match load_pipelines_file::<PipelinesFile>(file) {
         Stored::Current(stored) => stored
             .pipelines
@@ -400,6 +419,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
             "pipeline {pipeline_id} is not awaiting plan approval"
         )));
     }
+
     // Another live Postil process holds this gate in memory, and its next save would put the
     // gate back: the discard is its to make.
     if pipeline
@@ -410,7 +430,9 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
             "pipeline {pipeline_id} is open in another Postil window: discard it there"
         )));
     }
+
     pipeline.status = PipelineStatus::Stopped;
+
     // Kept for a planner that plans again, and none will.
     pipeline.revised_plan = None;
     if !save_pipelines_unlocked(file, &mut map) {
@@ -418,6 +440,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
             "could not save pipelines.json while discarding {pipeline_id}"
         )));
     }
+
     Ok(())
 }
 
@@ -513,9 +536,11 @@ pub(in crate::run) fn load_pipelines_with_stamp(
                 changed |= end_if_interrupted(file, &mut p);
                 map.insert(p.id.clone(), p);
             }
+
             if changed {
                 save_pipelines_unlocked(file, &mut map);
             }
+
             let stamp = guard
                 .as_ref()
                 .and_then(|_| crate::repo::FileStamp::at(file));
@@ -549,6 +574,7 @@ pub(super) fn save_pipelines_stamped(
     let saved =
         save_pipelines_dropping_with_stamp(file, map, &[], Some(last_stamp), guard.is_some());
     drop(guard);
+
     saved
 }
 
@@ -594,6 +620,7 @@ fn theirs_on_disk(
         Stored::Nothing => return Some(Vec::new()),
         Stored::Newer => return None,
     };
+
     let ours = std::process::id();
     let keep = stored
         .pipelines
@@ -614,6 +641,7 @@ fn theirs_on_disk(
             if passed_over {
                 return None;
             }
+
             let print = fingerprint(&theirs);
             let kept = mine.is_none_or(|mine| {
                 mine.seen != Some(print)
@@ -621,9 +649,11 @@ fn theirs_on_disk(
                         .owner_pid
                         .is_some_and(|pid| other_owner_alive(file, pid))
             });
+
             kept.then_some((theirs, print))
         })
         .collect();
+
     Some(keep)
 }
 
@@ -644,8 +674,10 @@ impl<H: std::hash::Hasher> std::io::Write for HashWriter<'_, H> {
 /// this process read or wrote it ([`PipelineRun::seen`]). Within one process only.
 pub(super) fn fingerprint(pipeline: &PipelineRun) -> u64 {
     use std::hash::Hasher;
+
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     drop(serde_json::to_writer(HashWriter(&mut hasher), pipeline));
+
     hasher.finish()
 }
 
@@ -677,6 +709,7 @@ fn save_pipelines_dropping_with_stamp(
         version: u32,
         pipelines: Vec<&'a PipelineRun>,
     }
+
     let my_pid = std::process::id();
     let has_foreign_owner = map
         .values()
@@ -702,6 +735,7 @@ fn save_pipelines_dropping_with_stamp(
         .chain(on_disk.iter().map(|(p, _)| p))
         .collect();
     pipelines.sort_by(|a, b| newest_first(a, b));
+
     // Newest first: every active pipeline is kept, and the newest finished ones up to the cap.
     // So is each pull request's newest review not yet posted, beside the cap: pruned, its
     // findings would go unread, with no word. An older one of the same pull request is
@@ -715,6 +749,7 @@ fn save_pipelines_dropping_with_stamp(
         if p.status.is_active() {
             return true;
         }
+
         let unposted_review = p.kind == WorkKind::PullRequest
             && !p.writable_pr
             && p.status == PipelineStatus::Completed
@@ -722,20 +757,25 @@ fn save_pipelines_dropping_with_stamp(
         if unposted_review && unposted_reviews.insert(p.number) {
             return true;
         }
+
         if p.status == PipelineStatus::NeedsDecision && pending_decisions.insert((p.kind, p.number))
         {
             return true;
         }
+
         finished += 1;
         let kept = finished <= MAX_FINISHED_PIPELINES;
         if !kept {
             pruned.push(p.id.clone());
             pruned_runs.push(*p);
         }
+
         kept
     });
+
     // Only the pipelines kept get a diff file: one pruned here would be written to be removed.
     write_missing_pr_diffs(file, &pipelines);
+
     let has_external_on_disk = on_disk.iter().any(|(p, _)| !map.contains_key(&p.id));
     let stored = Written {
         version: PIPELINES_VERSION,
@@ -754,12 +794,14 @@ fn save_pipelines_dropping_with_stamp(
                 None
             };
         }
+
         // Gone from memory as from the file, diff and all: a long day of reviews must not keep
         // every one, nor write it again at each save.
         for id in &pruned {
             drop(fs::remove_file(pipeline_diff_file(file, id)));
             map.remove(id);
         }
+
         // In the file now, as `map` holds them: a later change made elsewhere is newer.
         for pipeline in map.values_mut() {
             if !on_disk_ids.contains(pipeline.id.as_str()) {
@@ -769,12 +811,14 @@ fn save_pipelines_dropping_with_stamp(
     } else if !locked && let Some(stamp_slot) = last_stamp {
         *stamp_slot = None;
     }
+
     // The file's copy, preferred to `map`'s, is the one to go by here too: a pipeline another
     // window finished must not stay running in this one's checks until it reopens. The diff
     // is not in the file, and is the same for both.
     for (mut theirs, print) in on_disk {
         if let Some(mine) = map.get_mut(&theirs.id) {
             let diff = mine.pr_diff.take();
+
             theirs.seen = Some(print);
             *mine = theirs;
             if mine.pr_diff.is_none() {
@@ -782,6 +826,7 @@ fn save_pipelines_dropping_with_stamp(
             }
         }
     }
+
     saved
 }
 
