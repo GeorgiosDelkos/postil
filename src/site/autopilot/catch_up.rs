@@ -134,6 +134,7 @@ impl Site {
         if turned_on.is_empty() {
             return;
         }
+
         let mut catch_up = lock(&self.autopilot_catch_up);
         catch_up.rules.extend(turned_on);
         catch_up.done.clear();
@@ -157,9 +158,11 @@ impl Site {
     /// whether any is left.
     pub(in crate::site) fn catch_up_autopilot(&self) -> bool {
         let rechecks_left = self.recheck_evaluated_issues();
+
         if self.is_closing() {
             return false;
         }
+
         let settings = self.current_settings();
         let on = rules_on(settings.autopilot());
         let (rules, round, since, done) = {
@@ -176,6 +179,7 @@ impl Site {
 
                 return rechecks_left;
             }
+
             catch_up.pass += 1;
             (
                 catch_up.rules.clone(),
@@ -184,27 +188,33 @@ impl Site {
                 catch_up.done.clone(),
             )
         };
+
         // Resumed, what was left is taken then.
         if self.autopilot.is_paused() {
             return true;
         }
+
         let room = self.launch_room(settings.autopilot());
         if room.running >= room.max {
             return true;
         }
+
         let mut left = false;
         for (path, ready) in self.hub.watched_repos() {
             if done.contains(&path) {
                 continue;
             }
+
             if self.is_closing() {
                 return false;
             }
+
             let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
             if !ready || room.running_repos.contains(&root) {
                 left = true;
                 continue;
             }
+
             let items = self.hub.items_of(&path);
             let events = crate::hub::standing_events(&items, STANDING);
             let batch = Batch::CatchUp {
@@ -217,6 +227,7 @@ impl Site {
             if considered != Considered::Busy {
                 self.forget_held_before(&path);
             }
+
             if considered == Considered::All {
                 let mut catch_up = lock(&self.autopilot_catch_up);
                 if catch_up.round == round {
@@ -226,6 +237,7 @@ impl Site {
                 left = true;
             }
         }
+
         if !left {
             let mut catch_up = lock(&self.autopilot_catch_up);
             if catch_up.round == round {
@@ -269,6 +281,7 @@ impl Site {
             .held_for_disk
             .get(&item.repo_path)
             .is_none_or(|(was, _)| *was != held);
+
         catch_up
             .held_for_disk
             .insert(item.repo_path.clone(), (held, pass));
@@ -316,6 +329,7 @@ impl Site {
         {
             return;
         }
+
         let now = now_secs();
         let mut catch_up = lock(&self.autopilot_catch_up);
         let awaited = &mut catch_up.awaited;
@@ -328,10 +342,12 @@ impl Site {
         {
             awaited.remove(&oldest);
         }
+
         let key = (item.repo_path.clone(), item.number);
         if awaited.contains_key(&key) {
             return;
         }
+
         awaited.insert(key, now);
         drop(catch_up);
 
@@ -394,6 +410,7 @@ impl Site {
             if gives_up(since) {
                 continue;
             }
+
             let Some(item) = self.hub.find_item(&repo_path, WorkKind::Issue, number) else {
                 continue;
             };
@@ -401,8 +418,10 @@ impl Site {
                 left.push((repo_path, number, since));
             }
         }
+
         let any = !left.is_empty();
         lock(&self.autopilot_catch_up).evaluated.extend(left);
+
         any
     }
 
@@ -414,10 +433,13 @@ impl Site {
         if lock(&self.autopilot_catch_up).asked.contains(&key) {
             return true;
         }
+
         if self.ask_issue_evaluation(item, None, false) {
             lock(&self.autopilot_catch_up).asked.insert(key);
+
             return true;
         }
+
         self.issue_eval.urgent_is_full()
     }
 
@@ -443,18 +465,22 @@ impl Site {
             RuleMatch::Defer { .. } => return Taken::Waits,
             RuleMatch::Launch(plan) => plan,
         };
+
         if self.autopilot.is_paused() {
             return Taken::NoRoom;
         }
+
         // Room first: what has none asks for nothing (an evaluation, say) it would not use.
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| std::path::PathBuf::from(&item.repo_path));
         if room.running_repos.contains(&repo_root) || room.running >= room.max {
             return Taken::NoRoom;
         }
+
         if plan.human_gate && room.gated_repos.contains(&repo_root) {
             return Taken::Waits;
         }
+
         if plan.rule == AutopilotRule::ReviewPr
             && self
                 .review_waits(item, settings.autopilot(), Some(since))
@@ -462,11 +488,13 @@ impl Site {
         {
             return Taken::Waits;
         }
+
         match self.issue_behind_evaluation(item, &plan, Some(since)) {
             Some(IssueWaits::AsADuplicateOf(_)) => return Taken::Recorded(false),
             Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
             None => {}
         }
+
         // Low on disk, nothing launches: what is left waits for room, and the sheet lists
         // what would launch first.
         if self.autopilot_disk_block(item).is_some() {
@@ -474,12 +502,14 @@ impl Site {
 
             return Taken::NoRoom;
         }
+
         if self
             .autopilot_quota_block(item, &plan, settings)
             .is_some_and(|(outcome, _)| outcome == AutopilotOutcome::DeferredQuota)
         {
             return Taken::NoRoom;
         }
+
         match self.launch_autopilot(item, &plan, settings, room, false, None) {
             Some(recorded) => Taken::Recorded(recorded),
             None => Taken::Waits,

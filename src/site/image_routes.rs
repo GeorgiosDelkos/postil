@@ -115,6 +115,7 @@ fn is_svg(bytes: &[u8]) -> bool {
             None => return false,
         }
     }
+
     rest.strip_prefix("<svg")
         .and_then(|after| after.chars().next())
         .is_some_and(|next| next.is_whitespace() || next == '>' || next == '/')
@@ -183,9 +184,11 @@ impl Site {
         if !meta.is_file() {
             return Err(not_an_image(real, "not a regular file"));
         }
+
         if too_large(meta.len()) {
             return Err(not_an_image(real, "larger than the largest image shown"));
         }
+
         // A file that grew past the limit since its size was asked is refused too.
         let Some(bytes) = read_within(opened, MAX_IMAGE).map_err(read_error)? else {
             return Err(not_an_image(
@@ -196,6 +199,7 @@ impl Site {
         if Kind::sniffed(&bytes) != Some(named) {
             return Err(not_an_image(real, "not an image of the kind it is named"));
         }
+
         Ok((named, bytes))
     }
 }
@@ -222,7 +226,9 @@ fn inside_root(repo: &Repo, path: &str) -> Result<PathBuf> {
         path: repo.root().to_path_buf(),
         source,
     })?;
+
     let real = fs::canonicalize(&full).map_err(|source| Error::Read { path: full, source })?;
+
     if real.starts_with(&root) {
         Ok(real)
     } else {

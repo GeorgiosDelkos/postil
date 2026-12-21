@@ -162,10 +162,12 @@ impl Site {
         let layout: RawLayout = serde_json::from_slice(body)
             .map_err(|error| Error::BadRequest(format!("unreadable layout: {error}")))?;
         let file = self.layout_file.as_deref().ok_or(Error::NoHome)?;
+
         // Checked here, not by serde: a serde error would carry a line and column and the
         // "unreadable layout" prefix, and the page shows this message as it is.
         let layout = Layout::try_from(layout).map_err(Error::BadRequest)?;
         layout::save(file, &layout)?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -204,6 +206,7 @@ impl Site {
             .into_iter()
             .map(|(id, thread)| serde_json::json!({ "id": id, "thread": thread }))
             .collect();
+
         Ok(to_json(&serde_json::json!({
             "runs": ids,
             "live": live,
@@ -242,6 +245,7 @@ impl Site {
             None => self.runner()?,
         };
         runner.cancel(&request.run)?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -265,6 +269,7 @@ impl Site {
         };
         self.runner()?
             .send(agent, &request.notes, settings.team_memory())?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -278,6 +283,7 @@ impl Site {
         let review = self
             .runner()?
             .ask(agent, request.note, settings.team_memory())?;
+
         Ok(to_json(&review))
     }
 
@@ -303,11 +309,13 @@ impl Site {
             .and_then(|name| settings.chosen_agent(name).ok())
             .or_else(|| settings.default_agent().ok())
             .map(|choice| choice.name);
+
         // One project's runner and repository: the prompt's files are looked up in the tree
         // they were read from, even if the project is switched meanwhile.
         let (repo, runner) = self.repo_and_runner()?;
         let prompt = runner.preview(&ids, memory, agent.as_deref())?;
         let uncommitted = uncommitted_among(&repo, &prompt.files);
+
         Ok(to_json(&PreviewView {
             prompt: prompt.text,
             files: prompt.files,
@@ -330,6 +338,7 @@ impl Site {
     /// the settings' when it picks none, in order, and answers `{}`.
     fn review_run(&self, body: &[u8]) -> Result<Vec<u8>> {
         let review: ReviewRun = parse_body(body, Error::BadRequest)?;
+
         // Loaded once, so every reviewer is checked against the same revision of the file.
         let settings = self.current_settings();
         let reviewers = match &review.reviewers {
@@ -341,6 +350,7 @@ impl Site {
         };
         self.runner()?
             .review(&review.of, reviewers, settings.team_memory())?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -353,6 +363,7 @@ impl Site {
         let settings = self.current_settings();
         let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
         runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -408,6 +419,7 @@ impl Site {
             None => self.runner()?,
         };
         act(&runner, &request.thread)?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -450,6 +462,7 @@ impl Site {
         let settings = self.current_settings();
         self.runner()?
             .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -464,6 +477,7 @@ impl Site {
             None,
             &settings,
         )?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -472,6 +486,7 @@ impl Site {
         let settings = self.current_settings();
         self.runner()?
             .address_pr_comments(&request.latest_run, &request.comments, &settings)?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -520,6 +535,7 @@ fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
         .filter(|file| is_uncommitted(file))
         .cloned()
         .collect();
+
     UncommittedView {
         uncommitted: entries.as_ref().map(Vec::len),
         uncommitted_noted,

@@ -55,6 +55,7 @@ impl HighlightCache {
         let entry = self.entries.remove(index);
         let json = Arc::clone(&entry.json);
         self.entries.push(entry);
+
         Some(json)
     }
 
@@ -66,6 +67,7 @@ impl HighlightCache {
         if weight > HIGHLIGHT_CACHE_MAX_ENTRY_BYTES {
             return;
         }
+
         if let Some(index) = self
             .entries
             .iter()
@@ -75,6 +77,7 @@ impl HighlightCache {
             let old_w = old.language.len() + old.text.len() + old.json.len();
             self.total_bytes = self.total_bytes.saturating_sub(old_w);
         }
+
         while !self.entries.is_empty()
             && (self.entries.len() >= HIGHLIGHT_CACHE_CAP
                 || self.total_bytes.saturating_add(weight) > HIGHLIGHT_CACHE_MAX_BYTES)
@@ -83,6 +86,7 @@ impl HighlightCache {
             let old_w = evicted.language.len() + evicted.text.len() + evicted.json.len();
             self.total_bytes = self.total_bytes.saturating_sub(old_w);
         }
+
         self.total_bytes = self.total_bytes.saturating_add(weight);
         self.entries.push(CachedHighlight {
             language,
@@ -124,6 +128,7 @@ impl FileCache {
         let entry = self.entries.remove(index);
         let json = Arc::clone(&entry.json);
         self.entries.push(entry);
+
         Some(json)
     }
 
@@ -131,10 +136,12 @@ impl FileCache {
         if json.len() > FILE_CACHE_MAX_ENTRY_BYTES {
             return;
         }
+
         if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
             let old = self.entries.remove(index);
             self.total_bytes = self.total_bytes.saturating_sub(old.json.len());
         }
+
         while !self.entries.is_empty()
             && (self.entries.len() >= FILE_CACHE_CAP
                 || self.total_bytes.saturating_add(json.len()) > FILE_CACHE_MAX_BYTES)
@@ -142,6 +149,7 @@ impl FileCache {
             let evicted = self.entries.remove(0);
             self.total_bytes = self.total_bytes.saturating_sub(evicted.json.len());
         }
+
         self.total_bytes = self.total_bytes.saturating_add(json.len());
         self.entries.push(CachedFile { path, stamp, json });
     }
@@ -195,6 +203,7 @@ impl NotesCache {
                 path_stamps.push((path.to_owned(), PathStamp::Kind(kind)));
             }
         }
+
         path_stamps
     }
 }

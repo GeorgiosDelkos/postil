@@ -89,11 +89,13 @@ pub(crate) fn start_site(
     let settings = config.as_ref().map_or_else(Settings::default, |dir| {
         settings::load(&dir.join(SETTINGS_FILE)).settings
     });
+
     // A benchmark measures the window, so it does not spend a core asking the login shell.
     let agents = match bench {
         Some(_) => Scanner::new(OsString::new),
         None => Scanner::new(agents::search_path),
     };
+
     let user_home = std::env::var_os("HOME")
         // An empty HOME would put the worktrees in the current folder.
         .filter(|home| !home.is_empty())
@@ -111,11 +113,13 @@ pub(crate) fn start_site(
     let site = Site::new(config.as_deref(), home.as_deref(), bench, agents, signals)
         .with_session_scanner(sessions);
     open_at_start(&site, dir, &settings)?;
+
     // A benchmark of a file that cannot be read would time an empty pane and report it as a
     // result. Fail here instead, before the window opens.
     if let Some(file) = bench {
         site.repo()?.read(file)?;
     }
+
     Ok((site, settings))
 }
 
@@ -148,11 +152,14 @@ fn startup_repo(
     if let Some(dir) = dir {
         return Repo::open(dir).map(Some);
     }
+
     if !settings.reopen_last_project() {
         return Ok(None);
     }
+
     let recent = recent_file.map_or_else(Vec::new, recent::list);
     let last = recent.first();
+
     Ok(last.and_then(|root| Repo::open(Path::new(root)).ok()))
 }
 
@@ -207,12 +214,14 @@ fn evict_when_full<T>(
     if pool.len() < BACKGROUND_POOL {
         return None;
     }
+
     let mut order: Vec<(&PathBuf, &T)> = pool.iter().collect();
     order.sort_by_key(|(_, entry)| used(entry));
     let key = order
         .into_iter()
         .find(|(_, entry)| idle(entry))
         .map(|(key, _)| key.clone())?;
+
     pool.remove(&key)
 }
 
@@ -240,13 +249,16 @@ fn resolve_user_first_name() -> Option<String> {
             return Some(first.to_owned());
         }
     }
+
     let raw = std::env::var("USER").ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
+
     let mut chars = trimmed.chars();
     let first = chars.next()?;
+
     Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
 }
 
@@ -423,13 +435,16 @@ impl Site {
             memory.clone(),
             Arc::clone(&signals.hub),
         );
+
         let plans = Arc::new(PlanManager::new(config.map(|dir| dir.join("plans.json"))));
         let autopilot = AutopilotManager::new(config.map(|dir| dir.join("autopilot-history.json")));
+
         // A test's site reaches neither GitHub nor the machine's code signing.
         #[cfg(not(test))]
         let tools = Box::new(crate::update::System::default());
         #[cfg(test)]
         let tools = Box::new(crate::update::NoTools);
+
         Self {
             updater: Updater::new(tools, config.map(|dir| dir.join("update.json"))),
             project: RwLock::new(None),
@@ -479,12 +494,14 @@ impl Site {
     /// Uses weak references to `self` so dropping `Site` on quit is never blocked.
     pub(crate) fn start_background_services(self: &Arc<Self>) {
         drop(self.self_weak.set(Arc::downgrade(self)));
+
         // Wire cross-repo space reclamation onto any project already opened before
         // `start_background_services` ran (such as the initial startup repository).
         self.attach_space_reclaimer_to_existing();
         if self.bench.is_some() {
             return;
         }
+
         let weak_events = Arc::downgrade(self);
         self.hub.set_event_listener(Arc::new(move |events, items| {
             let Some(site) = weak_events.upgrade() else {
@@ -492,6 +509,7 @@ impl Site {
             };
             site.handle_hub_events(events, items);
         }));
+
         let weak_items = Arc::downgrade(self);
         self.hub
             .set_items_listener(Arc::new(move |repo_path, items, read_at| {
@@ -499,12 +517,14 @@ impl Site {
                     site.follow_pull_drafts(repo_path, items, read_at);
                 }
             }));
+
         let weak_evaluated = Arc::downgrade(self);
         self.hub.set_evaluated_listener(Arc::new(move |item| {
             if let Some(site) = weak_evaluated.upgrade() {
                 site.consider_evaluated_issue(item);
             }
         }));
+
         let weak_pace = Arc::downgrade(self);
         let weak_mem = Arc::downgrade(self);
         let weak_tick = Arc::downgrade(self);
@@ -526,9 +546,11 @@ impl Site {
             Arc::new(move || {
                 weak_tick.upgrade().is_some_and(|site| {
                     let pending_ap = site.drain_pending_autopilot();
+
                     // After the queue: what events planned takes the room first.
                     let catching_up = site.catch_up_autopilot();
                     let active_eval = site.tick_issue_evaluations();
+
                     catching_up || pending_ap || active_eval
                 })
             }),
@@ -540,11 +562,14 @@ impl Site {
         if self.is_closing() {
             return;
         }
+
         // Retire idle work items & linked plans for PRs/issues closed or merged on GitHub,
         // regardless of whether Autopilot is enabled.
         self.retire_closed_work(events);
+
         let settings = self.current_settings();
         crate::autopilot::notify_events(events, settings.autopilot().notifications);
+
         // Run Autopilot first so any CI log fetched synchronously is already cached before the
         // background prefetch runs, avoiding duplicate `gh run view --log-failed` spawns.
         self.process_autopilot_events(events, items);
@@ -554,6 +579,7 @@ impl Site {
             events,
             items,
         );
+
         // Trigger a background issue evaluation check regardless of Autopilot state.
         if self.tick_issue_evaluations() {
             self.hub.wake_scheduler();
@@ -580,10 +606,12 @@ impl Site {
         if drafts.is_empty() {
             return;
         }
+
         let read = self.hub.cached_repo(repo_path);
         if let Some(repo) = &read {
             drop(crate::thread::follow_drafts(repo, &drafts, Some(read_at)));
         }
+
         if let Ok(open) = self.repo()
             && read
                 .as_ref()
@@ -619,6 +647,7 @@ impl Site {
                 _ => {}
             }
         }
+
         let mut retired_plans = 0;
         for (repo_path, (prs, issues)) in by_repo {
             if !issues.is_empty() {
@@ -627,15 +656,18 @@ impl Site {
                     self.plans
                         .retire_for_closed_issues(repo_path, &issues, still_open.as_ref());
             }
+
             if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
                 for pr_num in &prs {
                     runner.retire_for_closed_pr_or_issues(Some(*pr_num), &[]);
                 }
+
                 if !issues.is_empty() {
                     runner.retire_for_closed_pr_or_issues(None, &issues);
                 }
             }
         }
+
         if retired_plans > 0 {
             (self.signals.hub)();
         }
@@ -741,34 +773,41 @@ impl Site {
         if self.is_closing() {
             return false;
         }
+
         let settings = self.current_settings();
         if !settings.lanes().auto_triage {
             return false;
         }
+
         // If startup PATH discovery is still in flight, keep the short Hub scheduler cadence so
         // open issues don't sleep for the full 5-minute sync interval before their first check.
         if self.agents.path().is_none() {
             return self.hub.has_open_issue_without_linked_pr();
         }
+
         let Some(agent) = self.issue_eval_agent(&settings) else {
             return false;
         };
         if self.issue_eval_over_quota(&settings, &agent.name) {
             return false;
         }
+
         let mut items = self.hub.open_issues_for_eval();
         self.attach_hub_pipelines(&mut items);
         items.retain(|item| !crate::hub::eval::issue_has_pr_or_active_work(item));
         if items.is_empty() {
             return self.issue_eval.has_active();
         }
+
         let mut repo_heads = std::collections::HashMap::new();
         for item in &items {
             repo_heads
                 .entry(item.repo_path.clone())
                 .or_insert_with(|| self.repo_head_for(&item.repo_path));
         }
+
         let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
+
         self.issue_eval.enqueue_background_if_idle(
             &items,
             &repo_heads,
@@ -827,6 +866,7 @@ impl Site {
         if self.is_closing() {
             return false;
         }
+
         let force = forced_agent.is_some();
         let agent = if let Some(agent) = forced_agent {
             agent
@@ -834,6 +874,7 @@ impl Site {
             if item.kind != crate::lane::WorkKind::Issue {
                 return false;
             }
+
             let settings = self.current_settings();
             let Some(agent) = self.issue_eval_agent(&settings) else {
                 return false;
@@ -841,6 +882,7 @@ impl Site {
             if !settings.lanes().auto_triage || self.issue_eval_over_quota(&settings, &agent.name) {
                 return false;
             }
+
             let head = self.repo_head_for(&item.repo_path);
             let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
             if !crate::hub::eval::is_evaluation_stale(
@@ -851,6 +893,7 @@ impl Site {
             ) {
                 return false;
             }
+
             agent
         };
         let ctx = crate::hub::eval::EvalContext {
@@ -859,6 +902,7 @@ impl Site {
             agents: self.agents.clone(),
             notify: Arc::clone(&self.signals.hub),
         };
+
         if evicts {
             self.issue_eval.enqueue_urgent(item.clone(), ctx, force)
         } else {
@@ -871,11 +915,13 @@ impl Site {
     pub(crate) fn runner_for_repo(&self, path: &Path) -> Result<Arc<Runner>> {
         let repo = Repo::open(path)?;
         let root = repo.root().to_path_buf();
+
         // Hold the open lock for the whole lookup-or-create: `open_with_settings` checks the
         // background pool and then commits a fresh runner, so without it a runner made here
         // in between would land in the pool while the open project got a second one, and
         // two runners would drive the same repository.
         let _opening = lock(&self.open_lock);
+
         if let Some(open) = self
             .project
             .read()
@@ -885,16 +931,20 @@ impl Site {
         {
             return Ok(Arc::clone(&open.runner));
         }
+
         if let Some(existing) = lock(&self.background_projects).get_mut(&root) {
             self.touch(existing);
+
             return Ok(Arc::clone(&existing.runner));
         }
+
         // Made with the pool's lock released: its runner reads the pipelines file under that
         // file's lock, which another window can hold for up to `files::LOCK_WAIT`, and the
         // Hub's and Autopilot's views read the pool. `open_lock`, held, keeps any other
         // project for the repository from being made meanwhile.
         let mut project = self.new_project(repo, None);
         self.touch(&mut project);
+
         let runner = Arc::clone(&project.runner);
         let evicted = {
             let mut bg = lock(&self.background_projects);
@@ -904,8 +954,10 @@ impl Site {
             if self.is_closing() {
                 drop(bg);
                 project.close();
+
                 return Err(Error::Closing("the window"));
             }
+
             let evicted = evict_idle_when_full(&mut bg);
             bg.insert(root, project);
             evicted
@@ -913,6 +965,7 @@ impl Site {
         if let Some(old) = evicted {
             old.close();
         }
+
         Ok(runner)
     }
 
@@ -960,6 +1013,7 @@ impl Site {
                 path: given.to_path_buf(),
             });
         }
+
         let repo = Repo::open(given)?;
         // The root too, not only the folder given: a subdirectory is refused unless its
         // repository's root is followed.
@@ -969,6 +1023,7 @@ impl Site {
                 path: given.to_path_buf(),
             });
         }
+
         Ok(repo)
     }
 
@@ -983,7 +1038,9 @@ impl Site {
                 not_allowed("GET")
             });
         }
+
         let refused = self.refuse_elsewhere(uri.path(), method, uri.query().unwrap_or(""));
+
         refused.err().map(|error| json_or_error(Err(error)))
     }
 
@@ -1000,6 +1057,7 @@ impl Site {
         if *method == Method::GET || REPO_ROUTES.contains(&path) || !path.starts_with("/api/") {
             return Ok(());
         }
+
         let Some(named) = query_param(query, "repo")? else {
             return Ok(());
         };
@@ -1010,6 +1068,7 @@ impl Site {
         if same {
             return Ok(());
         }
+
         Err(Error::BadRequest(format!(
             "{path} acts only on the open project, not on {}",
             repo.root().display()
@@ -1035,9 +1094,11 @@ impl Site {
         let open = project
             .iter()
             .map(|project| (project.repo.root().to_path_buf(), &project.runner));
+
         let pooled = bg
             .iter()
             .map(|(root, project)| (root.clone(), &project.runner));
+
         open.chain(pooled)
             .map(|(root, runner)| (root, Arc::clone(runner)))
             .collect()
@@ -1057,6 +1118,7 @@ impl Site {
                 running_repos.insert(root);
             }
         }
+
         (total, running_repos)
     }
 
@@ -1075,6 +1137,7 @@ impl Site {
     #[cfg(test)]
     pub(crate) fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = memory;
+
         let open = self
             .project
             .write()
@@ -1086,6 +1149,7 @@ impl Site {
             self.open(repo, LiveRun::Stop)
                 .expect("no project is open, so none refuses");
         }
+
         self
     }
 
@@ -1153,6 +1217,7 @@ impl Site {
             {
                 return Err(Error::RunInOpenProject);
             }
+
             same
         };
         if same {
@@ -1160,9 +1225,11 @@ impl Site {
             let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
             if let Some(open) = project.as_mut() {
                 open.warning = warning;
+
                 return Ok(());
             }
         }
+
         let team_memory = settings.map_or_else(
             || self.current_settings().team_memory(),
             Settings::team_memory,
@@ -1177,6 +1244,7 @@ impl Site {
                 open.warning = warning;
             }
         }
+
         Ok(())
     }
 
@@ -1203,6 +1271,7 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
+
         let hub_for_change = self.hub.clone();
         runner.set_pr_changed_callback(Arc::new(move |repo_root, url, change| {
             let root = repo_root.to_string_lossy();
@@ -1211,6 +1280,7 @@ impl Site {
                 PrChange::Pushed(commit) => hub_for_change.follow_pr(&root, url, Some(commit)),
             }
         }));
+
         let (history, hub_changed) = (self.autopilot.clone(), Arc::clone(&self.signals.hub));
         runner.set_autopilot_ended_callback(Arc::new(move |repo_root, pipeline| {
             if let Some((outcome, detail)) = autopilot::step_outcome(pipeline)
@@ -1219,6 +1289,7 @@ impl Site {
                 (hub_changed)();
             }
         }));
+
         // Read from the file at each step, which is rare: Autopilot turned off since its launch
         // takes no step. Paused, it is still on: a pause holds launches back, not the step of
         // a pipeline already launched.
@@ -1228,6 +1299,7 @@ impl Site {
                 .as_deref()
                 .is_some_and(|file| settings::load(file).settings.autopilot().enabled)
         }));
+
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);
@@ -1260,6 +1332,7 @@ impl Site {
                 let _ = hub_for_open.record_opened_pr(repo_root, &opened);
             }));
         }
+
         Project {
             repo,
             runner,
@@ -1282,6 +1355,7 @@ impl Site {
                 }
             }) as crate::run::SpaceReclaimer
         };
+
         let make_merge_cb = || {
             let weak_site = Arc::downgrade(self);
             Arc::new(
@@ -1295,6 +1369,7 @@ impl Site {
                 },
             ) as crate::run::PrMergedCallback
         };
+
         let make_open_cb = || {
             let weak_site = Arc::downgrade(self);
             Arc::new(
@@ -1305,6 +1380,7 @@ impl Site {
                 },
             ) as crate::run::PrOpenedCallback
         };
+
         let make_request_cb = || {
             let weak_site = Arc::downgrade(self);
             Arc::new(move |repo_root: &Path, request: &crate::run::RunRequest| {
@@ -1324,6 +1400,7 @@ impl Site {
             project.runner.set_pr_opened_callback(make_open_cb());
             project.runner.set_request_callback(make_request_cb());
         }
+
         for project in lock(&self.background_projects).values() {
             project.runner.set_space_reclaimer(make_cb());
             project.runner.set_pr_merged_callback(make_merge_cb());
@@ -1345,11 +1422,14 @@ impl Site {
         let Some((kind, summary)) = crate::autopilot::request_summary(request) else {
             self.hub
                 .close_request(&root, &request.run_id, request.request.number);
+
             return;
         };
+
         if self.is_closing() {
             return;
         }
+
         let level = self.current_settings().autopilot().notifications;
         let raised = self
             .hub
@@ -1407,22 +1487,27 @@ impl Site {
         let pooled = lock(&self.background_projects).contains_key(&root);
         let mut fresh = (!pooled).then(|| self.new_project(repo, None));
         let switched = self.switch_project(&root, &mut fresh, live);
+
         // Made for a switch that was refused: closed with no lock held.
         if let Some(unused) = fresh {
             unused.close();
         }
+
         let (repo_arc, restored_defs, to_close) = switched?;
         if let Some(defs) = restored_defs {
             defs.refresh();
         }
+
         // Switch `Memory` and close retired projects strictly outside both locks.
         self.memory.open_project(&repo_arc);
         if team_memory.enabled() {
             drop(self.memory.state());
         }
+
         for retired in to_close {
             retired.close();
         }
+
         Ok(repo_arc)
     }
 
@@ -1440,18 +1525,23 @@ impl Site {
         // from both collections during a switch, and check `self.is_closing()` under those locks
         // so a concurrent `Site::shutdown()` can neither race `bg` nor leave an orphaned runner.
         let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+
         if self.is_closing() {
             return Err(Error::Closing("the window"));
         }
+
         if matches!(live, LiveRun::Refuse)
             && project.as_ref().is_some_and(|open| open.runner.busy())
         {
             return Err(Error::RunInOpenProject);
         }
+
         let mut bg = lock(&self.background_projects);
+
         if self.is_closing() {
             return Err(Error::Closing("the window"));
         }
+
         // Neither only once a shutdown drained the pool, which the check above answered.
         let mut next = bg
             .remove(root)
@@ -1459,16 +1549,19 @@ impl Site {
             .ok_or(Error::Closing("the window"))?;
         next.warning = None;
         let repo_arc = Arc::clone(&next.repo);
+
         // An index kept from an earlier time in the window looks at the files again, in the
         // caller; a project new to the window starts building its index at once.
         let restored_defs = next.definitions.get().cloned();
         if restored_defs.is_none() {
             drop(next.definitions());
         }
+
         let to_close = match project.replace(next) {
             Some(old) => self.retire(old, live, &mut bg),
             None => Vec::new(),
         };
+
         Ok((repo_arc, restored_defs, to_close))
     }
 
@@ -1490,10 +1583,13 @@ impl Site {
         if close {
             return vec![old];
         }
+
         old.forget_replies();
         self.touch(&mut old);
+
         let evicted = evict_idle_when_full(bg);
         bg.insert(old.repo.root().to_path_buf(), old);
+
         evicted.into_iter().collect()
     }
 
@@ -1504,10 +1600,12 @@ impl Site {
         if let Some(reply) = self.answer_before_routes(request) {
             return reply;
         }
+
         let uri = request.uri();
         let method = request.method();
         let query = uri.query().unwrap_or("");
         let body = request.body();
+
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
             "/api/recent" => self.respond_recent(method, query),
@@ -1614,6 +1712,7 @@ impl Site {
             let files_and_status = files_handle
                 .join()
                 .expect("repo.files_and_statuses worker does not panic");
+
             (branch, memory_repo, files_and_status)
         });
         let (files, file_status) = files_and_status?;
@@ -1628,6 +1727,7 @@ impl Site {
             memory_repo,
             file_status,
         };
+
         Ok(to_json(&info))
     }
 
@@ -1669,12 +1769,14 @@ impl Site {
         let q = query_value(query, "q")
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?q=<search-query>".to_owned()))?;
+
         // A filter that cannot be read is refused: dropping it would search what was not asked.
         let case_sensitive = matches!(query_param(query, "case")?.as_deref(), Some("1" | "true"));
         let regex = matches!(query_param(query, "regex")?.as_deref(), Some("1" | "true"));
         let path_glob = query_param(query, "path")?;
         let repo = self.repo()?;
         let matches = repo.grep(&q, case_sensitive, regex, path_glob.as_deref())?;
+
         Ok(to_json(&serde_json::json!({ "matches": matches })))
     }
 
@@ -1709,9 +1811,11 @@ impl Site {
         if let Some(cached) = lock(&self.highlight_cache).get(&language, &text) {
             return Ok(cached.to_vec());
         }
+
         let lines = self.highlighter.block(&language, &text)?;
         let json = to_json(&HighlightView { lines });
         lock(&self.highlight_cache).insert(language, text, Arc::from(json.as_slice()));
+
         Ok(json)
     }
 
@@ -1729,12 +1833,14 @@ impl Site {
                 request.blocks.len()
             )));
         }
+
         let total_bytes: usize = request.blocks.iter().map(|b| b.text.len()).sum();
         if total_bytes > MAX_HIGHLIGHT_BATCH_BYTES {
             return Err(Error::BadRequest(format!(
                 "highlight batch is {total_bytes} bytes (at most {MAX_HIGHLIGHT_BATCH_BYTES})"
             )));
         }
+
         let started = std::time::Instant::now();
         let mut out = Vec::with_capacity(request.blocks.len() * 256 + 16);
         out.extend_from_slice(br#"{"results":["#);
@@ -1742,6 +1848,7 @@ impl Site {
             if index > 0 {
                 out.push(b',');
             }
+
             let item = if started.elapsed() >= HIGHLIGHT_BATCH_BUDGET {
                 // Report null lines so the client does not cache uncolored fallback output.
                 br#"{"lines":null}"#.to_vec()
@@ -1750,7 +1857,9 @@ impl Site {
             };
             out.extend_from_slice(&item);
         }
+
         out.extend_from_slice(b"]}");
+
         Ok(out)
     }
 
@@ -1764,6 +1873,7 @@ impl Site {
         let canonical_root = std::fs::canonicalize(repo.root()).map_err(|error| {
             Error::BadRequest(format!("cannot resolve repository root: {error}"))
         })?;
+
         let full = std::fs::canonicalize(&named)
             .map_err(|_| Error::BadRequest(format!("file not found: {rel}")))?;
         if !full.starts_with(&canonical_root) || !full.is_file() {
@@ -1771,6 +1881,7 @@ impl Site {
                 "path escapes repository or is not a regular file: {rel}"
             )));
         }
+
         let search_path = self.agents.wait();
         let target_arg = match request.line.filter(|&l| l >= 1) {
             Some(line) => format!("{}:{line}", full.display()),
@@ -1802,6 +1913,7 @@ impl Site {
         let _reaper = std::thread::Builder::new()
             .name("editor-reaper".to_owned())
             .spawn(move || child.wait());
+
         Ok(b"{}".to_vec())
     }
 
@@ -1896,8 +2008,10 @@ impl Site {
                 }
             }
         }
+
         self.open(open_repo(&request.path)?, live)?;
         self.watch_open_project();
+
         Ok(b"{}".to_vec())
     }
 
@@ -1930,6 +2044,7 @@ impl Site {
         {
             return Ok(cached.to_vec());
         }
+
         let (text, stamp) = Repo::read_inside_with_stamp(full.clone())?;
         let lines = self.highlighter.lines(path, &text)?;
         let view = FileView {
@@ -1937,11 +2052,13 @@ impl Site {
             definitions: highlight::tags_grammar(path).is_some(),
             lines,
         };
+
         let mut out = Vec::with_capacity(text.len().saturating_mul(2).saturating_add(256));
         serde_json::to_writer(&mut out, &view).expect(
             "the reply types are plain structs of strings, numbers, and sequences, which always \
              serialize",
         );
+
         // Only cache when the stamp is unchanged after reading so concurrent edits never
         // populate the cache under a stale stamp.
         if let Some(stamp) = stamp
@@ -1950,6 +2067,7 @@ impl Site {
         {
             lock(&file_cache).insert(path.to_owned(), stamp, Arc::from(out.as_slice()));
         }
+
         Ok(out)
     }
 
@@ -1962,8 +2080,10 @@ impl Site {
             .ok_or_else(|| {
                 Error::BadRequest("expected ?name=<percent-encoded name>&from=<path>".to_owned())
             })?;
+
         let from = query_value(query, "from").unwrap_or_default();
         let definitions = self.open_project(Project::definitions)?;
+
         Ok(to_json(&definitions.lookup(&name, &from)))
     }
 
@@ -1987,12 +2107,14 @@ impl Site {
         {
             return Ok(cached.json.to_vec());
         }
+
         // Every stamp is taken before what it stamps is read, so a change made meanwhile leaves
         // the cache older than the disk, to be replaced on the next read, never newer.
         let review_stamp = FileStamp::at(&repo.review_file());
         let (review, path_stamps) =
             notes::current_with(&repo, |review| NotesCache::path_stamps(&repo, review))?;
         let json = to_json(&review);
+
         // A review file replaced while the notes were placed (or an existing file that failed
         // to open, e.g. `chmod 000`) is not cached, so a permission fix takes effect at once.
         let cacheable = FileStamp::at(&repo.review_file()) == review_stamp
@@ -2005,6 +2127,7 @@ impl Site {
             })
         });
         *lock(&notes_cache) = entry;
+
         Ok(json)
     }
 
@@ -2018,7 +2141,9 @@ impl Site {
         if let Some(commit) = http::query_param(query, "at")? {
             return Ok(to_json(&analysis::at(&repo, &commit)?));
         }
+
         let analysis = analysis::current(&repo)?.map(|analysis| analysis::view(&repo, analysis));
+
         Ok(to_json(&analysis))
     }
 
@@ -2048,6 +2173,7 @@ impl Site {
         let settings = self.current_settings();
         let agent = settings.analyzer()?;
         let run = self.runner()?.analyze(agent, job, settings.team_memory())?;
+
         Ok(to_json(&serde_json::json!({ "run": run })))
     }
 
@@ -2122,7 +2248,9 @@ impl Site {
                 "an analysis of this window is under way: wait for it, or stop it".to_owned(),
             ));
         }
+
         let trashed = analysis::start_over(&repo)?;
+
         Ok(to_json(&serde_json::json!({ "trashed": trashed })))
     }
 
@@ -2134,6 +2262,7 @@ impl Site {
             .ok_or_else(|| Error::BadRequest("expected ?diagram=<diagram id>".to_owned()))?;
         let repo = self.repo()?;
         let left = analysis::delete(&repo, &id)?;
+
         Ok(to_json(&analysis::view(&repo, left)))
     }
 
@@ -2154,7 +2283,9 @@ impl Site {
         if save.root != repo.root().to_string_lossy() {
             return Err(Error::ProjectChanged);
         }
+
         folders::save(&repo.folders_file(), save.folders())?;
+
         Ok(b"{}".to_vec())
     }
 
@@ -2171,9 +2302,11 @@ impl Site {
     fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
         let (repo, runner) = self.repo_and_runner()?;
         let review = notes::delete(&repo, id)?;
+
         // A run goes with its last note (docs/design.md, "Runs"). The note is deleted by now:
         // a log that cannot be removed is reported, and tried again at the next delete.
         runner.delete_runs_without_notes()?;
+
         Ok(to_json(&review))
     }
 
@@ -2347,22 +2480,29 @@ impl Site {
                     "expected ?text=<a query that is not blank>".to_owned(),
                 ));
             }
+
             self.repo()?;
+
             return Ok(to_json(&self.memory.recall_run(text)?));
         }
+
         if let Some(run) = query_value(query, "run") {
             // The runner holds no lock once this returns: memory is never waited on with a
             // run's lock held.
             let text = self.runner()?.recall_query(&run)?;
+
             return Ok(to_json(&self.memory.recall_run(text)?));
         }
+
         let path = query_value(query, "path").ok_or_else(|| {
             Error::BadRequest(
                 "expected ?path=<percent-encoded path>, ?run=<run id> or ?text=<query>".to_owned(),
             )
         })?;
         self.repo()?.check_path(&path)?;
+
         let node = http::query_param(query, "node")?.filter(|label| !label.is_empty());
+
         Ok(to_json(&self.memory.recall_file(&path, node.as_deref())?))
     }
 
@@ -2398,6 +2538,7 @@ impl Site {
             .current_settings()
             .chosen_agent(&runner.agent_of(&of)?)?;
         let run = runner.draft(&of, agent, &source.quoted)?;
+
         Ok(to_json(&DraftReply::Run {
             run,
             fallback: source.body,
@@ -2410,6 +2551,7 @@ impl Site {
         let request: RememberRequest = parse_body(body, Error::BadRequest)?;
         let repo = self.repo()?;
         let job = request.into_job(&repo)?;
+
         Ok(to_json(&self.memory.remember(job, again)?))
     }
 
@@ -2444,7 +2586,9 @@ impl Site {
                 return cached.loaded.clone();
             }
         }
+
         let loaded = settings::load(file);
+
         // Re-check the FileStamp after reading so a concurrent save or creation between metadata
         // and load never poisons `settings_cache` with a mismatched stamp.
         let post_stamp = match std::fs::metadata(file) {
@@ -2462,6 +2606,7 @@ impl Site {
         } else if loaded.problem.is_some() {
             *lock(&self.settings_cache) = None;
         }
+
         loaded
     }
 
@@ -2497,6 +2642,7 @@ impl Site {
                 None,
             ),
         };
+
         let search_path = self.agents.path();
         let agents = search_path
             .as_deref()
@@ -2504,10 +2650,12 @@ impl Site {
         let tools = search_path
             .as_deref()
             .map(|path| tools_view(&self.agents, path));
+
         let memory_status = self.memory.status();
         let memory_ready = matches!(memory_status.state, Some(memory::State::Ready { .. }));
         let agent_memory_auto = loaded.settings.team_memory() == TeamMemory::Auto;
         let resolved_settings = loaded.settings.with_resolved_memory(memory_ready);
+
         to_json(&SettingsView {
             settings: &resolved_settings,
             agent_memory_auto,
@@ -2529,9 +2677,11 @@ impl Site {
         let _saving = lock(&self.settings_lock);
         let request: SaveSettings = parse_body(body, Error::InvalidSettings)?;
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
+
         // Checked here, not by serde, for the same reason as `save_layout`.
         let settings = Settings::try_from(request.settings).map_err(Error::InvalidSettings)?;
         let before = self.current_settings();
+
         // Only turning it on is refused, so a hippius-mem removed later does not block every
         // other change. The state is the latest check's, never waited for: a check can take
         // seconds, and the dialog offers the switch only once it is ready.
@@ -2543,16 +2693,19 @@ impl Site {
                 return Err(Error::MemoryNotReady(problem));
             }
         }
+
         // Read again whatever came of it: a save refused as changed or locked found the file
         // other than the cache had it.
         let saved = settings::save(file, &settings, &request.revision);
         self.invalidate_settings_cache();
         saved?;
+
         // What it turned on considers every watched item as it stands, at the scheduler's tick
         // this wakes.
         self.end_pause_at_switch(before.autopilot(), settings.autopilot());
         self.start_autopilot_catch_up(before.autopilot(), settings.autopilot());
         self.hub.wake_scheduler();
+
         Ok(self.settings())
     }
 
@@ -2567,8 +2720,10 @@ impl Site {
         self.invalidate_settings_cache();
         reset?;
         self.end_pause_at_switch(before.autopilot(), self.current_settings().autopilot());
+
         // The defaults may change Autopilot's schedule, as a save may.
         self.hub.wake_scheduler();
+
         Ok(self.settings())
     }
 
@@ -2602,6 +2757,7 @@ impl Site {
                 models.insert(name, report);
                 continue;
             }
+
             let draft = request
                 .custom_agents
                 .iter()
@@ -2614,12 +2770,14 @@ impl Site {
             settings::check_agent_command(&name, &command).map_err(Error::BadRequest)?;
             probed.push((name, command));
         }
+
         let commands: Vec<&str> = probed.iter().map(|(_, command)| command.as_str()).collect();
         let reports = self.models.query(&commands);
         models.extend(probed.into_iter().map(|(name, _)| name).zip(reports));
         let loading = models
             .values()
             .any(|report| matches!(report, ModelReport::Loading));
+
         Ok(to_json(&ModelsView { loading, models }))
     }
 
@@ -2646,6 +2804,7 @@ impl Site {
         } else {
             Scope::All
         };
+
         let range = match http::query_param(query, "range")? {
             Some(value) => Range::parse(&value).ok_or_else(|| {
                 Error::BadRequest(format!("range={value:?}: expected 24h, 7d, 30d or all"))
@@ -2662,6 +2821,7 @@ impl Site {
                 })?,
             None => Arc::from([]),
         };
+
         let settings = self.current_settings();
         let (cli_records, scanning_sessions) = self.sessions.query(fetch);
         let only_repo = match scope {
@@ -2674,6 +2834,7 @@ impl Site {
             range,
             now_secs(),
         );
+
         let ledger_file = self
             .usage_file
             .as_ref()
@@ -2689,6 +2850,7 @@ impl Site {
                 .iter()
                 .flatten()
                 .any(|agent| agent.quota.status == QuotaStatus::Loading);
+
         Ok(to_json(&UsageView {
             scope,
             has_project,
@@ -2707,10 +2869,12 @@ impl Site {
     /// history without duplicating records or skipping partial lines.
     fn read_ledger_cached(&self, file: &Path) -> std::io::Result<Arc<[ledger::LedgerRecord]>> {
         use std::os::unix::fs::MetadataExt;
+
         let meta = match std::fs::metadata(file) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 *lock(&self.ledger_cache) = None;
+
                 return Ok(Arc::from([]));
             }
             Err(error) => return Err(error),
@@ -2744,6 +2908,7 @@ impl Site {
                 Ok(chunk) => chunk.map(|c| (prev, c)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     *lock(&self.ledger_cache) = None;
+
                     return Ok(Arc::from([]));
                 }
                 Err(error) => return Err(error),
@@ -2757,6 +2922,7 @@ impl Site {
                 Ok(chunk) => (Arc::from([]), chunk),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     *lock(&self.ledger_cache) = None;
+
                     return Ok(Arc::from([]));
                 }
                 Err(error) => return Err(error),
@@ -2780,6 +2946,7 @@ impl Site {
             ino: chunk.ino,
             records: Arc::clone(&records),
         });
+
         Ok(records)
     }
 
@@ -2794,6 +2961,7 @@ impl Site {
             find_cached_program(&self.agents, program, search_path)
                 .map(|path| path.to_string_lossy().into_owned())
         };
+
         let mut entries: Vec<(String, bool, Option<String>)> = Vec::new();
         for agent in BUILT_IN {
             let found = find(agent.program);
@@ -2801,12 +2969,14 @@ impl Site {
                 entries.push((agent.name.to_owned(), true, found));
             }
         }
+
         for agent in settings.custom_agents() {
             let found = agents::program_of(&agent.command).and_then(find);
             if found.is_some() || activities.contains_key(&agent.name) {
                 entries.push((agent.name.clone(), false, found));
             }
         }
+
         // Any historical agent removed from settings that still has activity in this window.
         for name in activities.keys() {
             if !entries.iter().any(|(existing, _, _)| existing == name) {
@@ -2831,7 +3001,9 @@ impl Site {
                     None if built_in => QuotaReport::unavailable("Not installed on PATH"),
                     None => QuotaReport::unavailable("Custom agent — no provider quota source"),
                 };
+
                 let activity = activities.remove(&name).unwrap_or_default();
+
                 UsageAgentView {
                     name,
                     built_in,
@@ -2888,21 +3060,26 @@ impl Site {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+
         // First, and before anything slow: an install's swap is waited for, and none begins
         // after, so the app never exits with its bundle half replaced.
         self.updater.close();
         self.hub.stop_scheduler();
+
         // Taken first, so the write lock is not held while the runner stops its agents.
         let open = self
             .project
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+
         let mut projects: Vec<Project> = Vec::new();
         if let Some(project) = open {
             projects.push(project);
         }
+
         projects.extend(lock(&self.background_projects).drain().map(|(_, p)| p));
+
         // Close projects, model probes, and the memory server in parallel so slow git snapshots
         // on one project never exhaust `QUIT_WAIT` before other processes are reaped.
         std::thread::scope(|scope| {
@@ -2913,6 +3090,7 @@ impl Site {
                 scope.spawn(move || project.close());
             }
         });
+
         self.plans.clear_all_active_runs();
     }
 }
@@ -2961,6 +3139,7 @@ fn agent_views<'a>(
         built_in: false,
         found: found(agents::program_of(&agent.command)),
     });
+
     built_in.chain(custom).collect()
 }
 
