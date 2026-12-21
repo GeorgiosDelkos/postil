@@ -5145,6 +5145,43 @@ test("a question from OpenCode shows its logo on the card that asks for an answe
   await page.locator("#run .run-card.needs").locator(logo).waitFor({ state: "attached" });
 });
 
+test("OpenCode refused in the repository says why once and offers no follow-up (#381)", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new-opencode");
+  // A repository that ships OpenCode plugins, which OpenCode would load whatever Postil sets.
+  const { root } = await api("api/repo");
+  mkdirSync(join(root, ".opencode/plugin"), { recursive: true });
+  writeFileSync(join(root, ".opencode/plugin/p.js"), "export default {};\n");
+  execFileSync("git", ["-C", root, "add", "-A"]);
+  execFileSync("git", ["-C", root, "commit", "-q", "-m", "Add a plugin"]);
+
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  await until(page, async () => {
+    const response = await fetch("api/run?id=R1");
+    return response.ok && (await response.json()).status === "failed";
+  });
+  const detail = await openRunDetail(page, page.locator("#run .run-entry", { hasText: "R1" }));
+
+  const failure = detail.locator(".run-notice", { hasText: "is not started in this repository" });
+  await failure.first().waitFor();
+  assert.match(
+    await failure.first().textContent(),
+    /^OpenCode is not started in this repository: /,
+  );
+  assert.equal(await detail.getByText("the agent cannot be used").count(), 0);
+  const why = detail.locator(".follow-up .note-dialog-why");
+  await why
+    .filter({
+      hasText: "OpenCode is not started in this repository, so a follow-up would be refused too",
+    })
+    .waitFor();
+  const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to OpenCode/ });
+  assert.ok(await send.isDisabled(), "a follow-up would be refused");
+  await detail.locator(".follow-up-input").fill("Try again.");
+  assert.ok(await send.isDisabled(), "a draft sends nothing either");
+});
+
 test("Enter in a question's number field sends nothing: the answer goes on Cmd-Enter", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
   const note = await addNote(api, "Count them.");

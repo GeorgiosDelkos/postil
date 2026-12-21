@@ -98,6 +98,11 @@ impl Runner {
                 let runner = Arc::clone(&runner);
                 move |error: &Error| {
                     let msg = error_chain(error);
+                    // Before the failure, which ends the log: the page then offers no
+                    // follow-up, which would be refused too.
+                    if matches!(error, Error::AgentNotStarted { .. }) {
+                        run.record(Entry::AgentNotStarted);
+                    }
                     run.record(Entry::Failed { error: msg.clone() });
                     runner.fail_pipeline_run(&id, &run_id, msg);
                 }

@@ -15,6 +15,7 @@ import {
   noteDialogKey,
   noteHistory,
   noteStatus,
+  notStartedHere,
   pipelineSummary,
   planProgress,
   prLiveRunKey,
@@ -554,6 +555,19 @@ test("a review reads a stage's log anew when the log grows", () => {
   assert.equal(refused.findings[0].verdict.word, "not judged", "a stage that did not end its turn");
   // Asked twice of one log, as each draw does.
   assert.deepEqual(reviewOf("R1", [stage("R2", 1, "ended", found)]), waiting);
+});
+
+test("a run whose agent is not started in its repository takes no follow-up, unlike another failure", () => {
+  // The server logs `agentNotStarted` just before `failed` (src/run/start.rs).
+  const why = "OpenCode is not started in this repository: the repository's .opencode/plugin";
+  const refused = run("R1", "failed", [
+    { kind: "agentNotStarted" },
+    { kind: "failed", error: why },
+  ]);
+  const exited = run("R2", "failed", [{ kind: "failed", error: "the agent exited: bye" }]);
+  assert.equal(notStartedHere(refused), true);
+  assert.equal(notStartedHere(exited), false);
+  assert.equal(notStartedHere(run("R3", "ended")), false);
 });
 
 test("an undone edit redraws the run dialog with its notice", () => {

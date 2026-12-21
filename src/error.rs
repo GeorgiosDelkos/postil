@@ -253,6 +253,15 @@ pub enum Error {
     /// An agent speaks another protocol version or replied in a shape the app cannot read;
     /// the text says which.
     AgentProtocol(String),
+    /// An agent Postil does not start in this repository: it could not be made to ask for its
+    /// tool calls there, or to keep the repository's code out. A follow-up would be refused
+    /// as the run was: the run's log says so (`run/start.rs`), and its dialog offers none.
+    AgentNotStarted {
+        /// The agent's name.
+        agent: &'static str,
+        /// Why it is not started, and what the engineer can do.
+        why: String,
+    },
     /// The settings choose a model the agent does not offer (any more): an agent update can
     /// drop a model id, and running another model instead would go unnoticed.
     ModelNotOffered {
@@ -696,6 +705,9 @@ impl fmt::Display for Error {
                 message,
             } => write!(f, "the agent refused {step}: {message} ({code})"),
             Self::AgentProtocol(problem) => write!(f, "the agent cannot be used: {problem}"),
+            Self::AgentNotStarted { agent, why } => {
+                write!(f, "{agent} is not started in this repository: {why}")
+            }
             Self::ModelNotOffered { model, offered } => {
                 write!(
                     f,
@@ -977,6 +989,7 @@ impl std::error::Error for Error {
             | Self::AgentExited { .. }
             | Self::AgentRefused { .. }
             | Self::AgentProtocol(_)
+            | Self::AgentNotStarted { .. }
             | Self::ModelNotOffered { .. }
             | Self::ModelNotChoosable { .. }
             | Self::TurnRunning
@@ -1045,6 +1058,22 @@ mod tests {
             "{error}"
         );
         assert!(std::error::Error::source(&error).is_none());
+    }
+
+    /// The refusal says once that the agent is not started, as the run shows it whole
+    /// ([`error_chain`]): no "the agent cannot be used" before it (issue #381).
+    #[test]
+    fn an_agent_not_started_here_says_so_once_and_why() {
+        let error = Error::AgentNotStarted {
+            agent: "OpenCode",
+            why: "the repository's .opencode/plugin holds OpenCode plugins".to_owned(),
+        };
+
+        assert_eq!(
+            error_chain(&error),
+            "OpenCode is not started in this repository: the repository's .opencode/plugin \
+             holds OpenCode plugins"
+        );
     }
 
     #[test]

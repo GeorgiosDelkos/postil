@@ -1498,7 +1498,7 @@ impl State {
 ///
 /// # Errors
 ///
-/// [`Error::AgentProtocol`] for OpenCode where it cannot be made to ask, or to keep the
+/// [`Error::AgentNotStarted`] for OpenCode where it cannot be made to ask, or to keep the
 /// repository's code out ([`opencode::asking_env`]).
 fn asking_env(
     cwd: &Path,
@@ -1516,7 +1516,10 @@ fn asking_env(
     // sent `session/request_permission`).
     let mut env =
         opencode::asking_env(&opencode::Sources::from_env(cwd), opencode).map_err(|why| {
-            Error::AgentProtocol(format!("OpenCode is not started in this repository: {why}"))
+            Error::AgentNotStarted {
+                agent: "OpenCode",
+                why,
+            }
         })?;
     // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a Claude
     // `defaultMode` of "auto" is enough), and then decides each tool call by its own

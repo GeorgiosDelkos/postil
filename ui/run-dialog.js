@@ -48,6 +48,7 @@ import {
 import {
   freshAgent,
   isStep,
+  notStartedHere,
   noteStatus,
   planProgress,
   replyShown,
@@ -1073,14 +1074,19 @@ export function runDialog({
           ? `Ask ${next.agent} a follow-up`
           : `Ask ${next.agent} for more, or to change what it did in ${next.id}`;
         button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
-        button.disabled = busy !== "" || sending;
+        // An agent refused in this repository would refuse the follow-up too (issue #381).
+        const refused = notStartedHere(next)
+          ? `${next.agent} is not started in this repository, so a follow-up would be refused too. Start a new run with another agent.`
+          : "";
+        button.disabled = busy !== "" || sending || refused !== "";
         // The held message wins: it says why the page did not end, which the engineer asked for.
-        why.textContent = held || busy;
+        why.textContent = held || busy || refused;
         why.classList.toggle("failed", held !== "");
       };
       const written = () => input.value.trim() !== "";
-      // A draft of a thread that ended can never be sent: it holds nothing.
-      const hasDraft = () => written() && !ended(store.thread(root.id));
+      // A draft of a thread that ended, or for an agent not started here, can never be sent:
+      // it holds nothing.
+      const hasDraft = () => written() && !ended(store.thread(root.id)) && !notStartedHere(target);
       const hold = (action) => {
         held = `Send or clear this follow-up before ${action}.`;
         update(target);

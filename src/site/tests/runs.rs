@@ -1940,6 +1940,40 @@ fn an_agent_that_fails_to_start_fails_the_run_and_leaves_the_notes_open() {
     );
 }
 
+/// OpenCode refused in a repository that ships its plugins fails the run with its reason
+/// once, not under "the agent cannot be used", and the run says the agent is not started
+/// here, so the page offers no follow-up (issue #381); another agent's failure says nothing
+/// of the kind.
+#[test]
+fn opencode_refused_in_the_repository_fails_the_run_and_marks_it_not_started_here() {
+    let repo = TempRepo::new("run-opencode-refused");
+    repo.write("a.txt", "a\n");
+    repo.write(".opencode/plugin/p.js", "export default {};\n");
+    let (site, nudges) = run_site(&repo, "exit-on-start");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let failed = wait_for(&site, &nudges, "failed");
+    assert_eq!(kinds(&failed), ["failed"], "{failed}");
+
+    // Any argument that names OpenCode makes the command OpenCode's.
+    let opencode = format!("{} opencode", fake_agent("plain"));
+    set_agents(&site, &[("Fake", &opencode)], "Fake");
+    send(&site, &["N1"]);
+    let failed = wait_for(&site, &nudges, "failed");
+    assert_eq!(failed["id"], "R2");
+    assert_eq!(kinds(&failed), ["agentNotStarted", "failed"], "{failed}");
+    let error = entries(&failed)[1]["error"].as_str().unwrap().to_owned();
+    assert!(
+        error.starts_with("OpenCode is not started in this repository: the repository's "),
+        "{error}"
+    );
+    assert!(error.contains("holds OpenCode plugins"), "{error}");
+
+    // On disk too, so the page still offers none after a restart.
+    let log = fs::read_to_string(repo.root.join(".git/postil/runs/R2.jsonl")).unwrap();
+    assert!(log.contains(r#""kind":"agentNotStarted""#), "{log}");
+}
+
 #[test]
 fn an_agent_that_exits_mid_run_fails_it_and_is_started_again_next_time() {
     let repo = TempRepo::new("run-exit");

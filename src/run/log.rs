@@ -520,6 +520,10 @@ pub(crate) enum Entry {
     CancelRequested,
     /// The turn ended.
     Ended { reason: StopReason },
+    /// The agent is not started in this repository ([`Error::AgentNotStarted`]), logged just
+    /// before the run's [`Entry::Failed`]: a follow-up would be refused too, and the page
+    /// offers none.
+    AgentNotStarted,
     /// The run failed: the agent did not start, refused the prompt, or exited.
     Failed { error: String },
     /// A proposing reviewer's findings, read from its reply when its turn ended
@@ -1958,6 +1962,7 @@ impl RunState {
                 Entry::Unreadable { .. }
                 | Entry::Started
                 | Entry::SessionNotice { .. }
+                | Entry::AgentNotStarted
                 | Entry::Plan { .. }
                 | Entry::Answer { .. }
                 | Entry::Reply { .. }
@@ -2376,6 +2381,7 @@ impl RunState {
             | Entry::ReportAsked { .. }
             | Entry::GoOnAsked { .. }
             | Entry::PullText { .. }
+            | Entry::AgentNotStarted
             | Entry::Snapshot { .. } => {}
         }
         None

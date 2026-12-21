@@ -371,6 +371,12 @@ export function runFailure(run) {
   return run.entries.findLast((entry) => entry.kind === "failed")?.error ?? null;
 }
 
+// Whether the run's agent is not started in its repository (OpenCode where it would run the
+// repository's code): a follow-up would be refused as the run was (src/run/start.rs).
+export function notStartedHere(run) {
+  return run.entries.some((entry) => entry.kind === "agentNotStarted");
+}
+
 // A short human-readable explanation when a reviewer stage did not finish cleanly, or null.
 export function stageReason(stage) {
   if (!stage || isLive(stage)) return null;
