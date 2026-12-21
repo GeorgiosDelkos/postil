@@ -3919,16 +3919,16 @@ impl Runner {
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
         };
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        let memory = if pipeline.use_memory {
+            TeamMemory::On
+        } else {
+            TeamMemory::Off
+        };
         // A PR pipeline runs inside a checkout of `pull/<n>/head`: keep trusted inline rules from
         // `self.repo.root()`, but never direct the agent to read the PR's own `AGENTS.md` or
         // `CLAUDE.md`.
-        let guidance = if pipeline.kind == WorkKind::PullRequest {
-            guidance.without_worktree_docs()
-        } else {
-            guidance
-        };
-        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        let guidance = self.guidance(role, pipeline.kind == WorkKind::PullRequest, memory);
         let with_standards = standards::attach_to_prompt(&base, role, &guidance);
         let (skill_task, access) =
             skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);

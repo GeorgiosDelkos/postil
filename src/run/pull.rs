@@ -37,7 +37,7 @@ use crate::repo::{PushTarget, Repo};
 use crate::run::conflicts::Prepared;
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
-use crate::settings::Settings;
+use crate::settings::{Settings, TeamMemory};
 use crate::standards;
 use crate::sync::lock;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
@@ -855,7 +855,8 @@ impl Runner {
         let latest = latest_run_id.to_owned();
         self.spawn_pull_work(thread_id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            let prompt = runner.fix_ci_prompt(&program, search_path, &pull.url, untrusted)?;
+            let prompt =
+                runner.fix_ci_prompt(&program, search_path, &pull.url, (untrusted, memory))?;
             runner.follow_up(&latest, agent, &prompt, memory)
         });
         Ok(())
@@ -944,7 +945,7 @@ impl Runner {
             match prepared {
                 Prepared::Conflicts { paths, started } => {
                     let mut prompt =
-                        runner.conflict_prompt(&base, &oid, (&paths, started), untrusted);
+                        runner.conflict_prompt(&base, &oid, (&paths, started), (untrusted, memory));
                     prompt.push_str(&said);
                     let sent = runner.follow_up(&latest, agent, &prompt, memory);
                     if sent.is_err()
@@ -972,7 +973,7 @@ impl Runner {
         program: &Path,
         search_path: &OsStr,
         url: &str,
-        untrusted: bool,
+        (untrusted, memory): (bool, TeamMemory),
     ) -> Result<String> {
         let checks = github::pr_checks(program, self.repo.root(), search_path, url)?;
         let failing: Vec<_> = checks
@@ -1020,10 +1021,8 @@ impl Runner {
             "\nDiagnose and fix every CI failure above, verify locally with the relevant tests/lints, \
              and summarize what you fixed.",
         );
-        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
-        if untrusted {
-            guidance = guidance.without_worktree_docs();
-        }
+        let guidance = self.guidance(standards::Role::FixCi, untrusted, memory);
+
         Ok(standards::attach_to_prompt(
             &prompt,
             standards::Role::FixCi,
@@ -1095,12 +1094,9 @@ impl Runner {
         }
         let untrusted = thread.as_ref().is_some_and(|t| self.is_pr_thread(t));
         self.refuse_during_pull_work(&thread_id)?;
-        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
-        if untrusted {
-            guidance = guidance.without_worktree_docs();
-        }
-        let prompt =
-            standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);
+        let role = standards::Role::AddressComments;
+        let guidance = self.guidance(role, untrusted, settings.team_memory());
+        let prompt = standards::attach_to_prompt(&prompt, role, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }

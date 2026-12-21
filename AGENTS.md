@@ -1,5 +1,17 @@
 # Postil Agent Guidelines
 
+## Code Layout
+
+Write code in its final form from the first edit, matching the surrounding code; the formatters
+and linters only confirm it, they do not lay it out for you. `.postil/rules.md` states the same
+rule for the agents Postil itself runs on this repository.
+
+- **Separate logical blocks inside a function with blank lines.**
+- **In long functions, put a blank line before every return**: an explicit `return`, or a Rust
+  trailing return expression.
+- **Short functions of two or three statements stay compact**, with no extra blank line before
+  their return.
+
 ## Pull Request & CI Workflow
 
 - **Always open pull requests as drafts (`gh pr create --draft`).**

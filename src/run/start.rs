@@ -502,10 +502,11 @@ impl Runner {
             chain.work.clone()
         };
         let base = review::propose_prompt(&work);
-        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
-        if pending.untrusted_checkout {
-            guidance = guidance.without_worktree_docs();
-        }
+        let guidance = self.guidance(
+            standards::Role::ReviewPropose,
+            pending.untrusted_checkout,
+            pending.memory,
+        );
         let with_standards =
             standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
         pending.prompt.text = skills::apply_to_prompt(

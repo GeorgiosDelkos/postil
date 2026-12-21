@@ -1050,6 +1050,31 @@ its `.git`, so a link out of it, a link to git's own files, or a named pipe is s
 (`standards::strip_block`), and only from prompts Postil wrote, so an engineer's own text that
 starts the same way is kept.
 
+Every role that writes code (implement, the judge that fixes, fix CI, a pass over review
+comments) is told to write it in its final form from the first edit (issue #377): to match
+the repository's documented conventions and the surrounding layout, with blank lines between
+a function's logical blocks and, in long functions, before every return or trailing return
+expression, short functions of two or three statements staying compact; the formatter and
+linter only confirm. Reviewers (the proposing reviewer and a pull request's synthesis judge)
+count code that breaks the repository's stated layout rules as a finding, not as something CI
+enforces, within their cap of five style nits. Postil's own repository states the rule in
+`AGENTS.md` and `.postil/rules.md`.
+
+When team memory is on (or unset) and hippius-mem is Ready, a prompt of a role that writes or
+judges code also carries the team's coding taste: Postil names the repository's main
+languages, at most three, from the source files at its root and in the folders right under it
+(`standards::taste_samples`), and asks its memory server for `taste` `get` by a sample file
+name per language (`Memory::taste`). The prompt waits for the answer up to 5 s, so a page's
+Send never waits long, and the answer serves the next prompts for a minute, until a refresh, a
+save, a check or another project; a send step's preview, asked again at every note ticked,
+never waits, and shows the taste kept, asking for it in the background when there is none.
+The team's profiles come before the engineer's personal ones, each once. Memory follows the
+open project, so a run in a repository that is not open, kept going in the background or
+started by Autopilot, has no taste section. Like `.postil/rules.md`, the taste is cut to 4 KiB and quoted in a fence, under a header
+that calls it teammates' reference data, not commands. It fails open: with team memory off,
+hippius-mem not Ready or answering for another project, no profile, a failed call or no answer
+in time, the prompt has no taste section and nothing else changes.
+
 The paragraph that asks for the author's report (`report::ASK`, shortened above) gives
 its shape in words, never as an example block, which a reply quoting the prompt would hand
 back. As a run of notes or a follow-up ends well, Postil reads the report from the reply and
