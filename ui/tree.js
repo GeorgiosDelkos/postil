@@ -19,6 +19,7 @@ function compareNatural(a, b) {
     let ca = a.charCodeAt(ia);
     let cb = b.charCodeAt(ib);
     if (ca >= 128 || cb >= 128) return collator.compare(a, b);
+
     const da = ca >= 48 && ca <= 57;
     const db = cb >= 48 && cb <= 57;
     if (da && db) {
@@ -32,6 +33,7 @@ function compareNatural(a, b) {
         if (d < 48 || d > 57) break;
         ea += 1;
       }
+
       let sb = ib;
       while (sb < lenB && b.charCodeAt(sb) === 48) sb += 1;
       let eb = sb;
@@ -40,18 +42,22 @@ function compareNatural(a, b) {
         if (d < 48 || d > 57) break;
         eb += 1;
       }
+
       const sigA = ea - sa;
       const sigB = eb - sb;
       if (sigA !== sigB) return sigA < sigB ? -1 : 1;
+
       for (let k = 0; k < sigA; k += 1) {
         const dA = a.charCodeAt(sa + k);
         const dB = b.charCodeAt(sb + k);
         if (dA !== dB) return dA < dB ? -1 : 1;
       }
+
       ia = ea;
       ib = eb;
       continue;
     }
+
     if (ca >= 65 && ca <= 90) ca += 32;
     if (cb >= 65 && cb <= 90) cb += 32;
     if (ca !== cb) {
@@ -60,13 +66,17 @@ function compareNatural(a, b) {
       const aAlnum = (ca >= 97 && ca <= 122) || da;
       const bAlnum = (cb >= 97 && cb <= 122) || db;
       if (aAlnum && bAlnum) return ca < cb ? -1 : 1;
+
       return collator.compare(a, b);
     }
+
     ia += 1;
     ib += 1;
   }
+
   if (ia < lenA) return a.charCodeAt(ia) >= 128 ? collator.compare(a, b) : 1;
   if (ib < lenB) return b.charCodeAt(ib) >= 128 ? collator.compare(a, b) : -1;
+
   return 0;
 }
 
@@ -90,10 +100,12 @@ export function buildTree(paths) {
         child = newFolder(name, path.slice(0, slash));
         folder.folders.set(name, child);
       }
+
       folder = child;
       start = slash + 1;
       slash = path.indexOf("/", start);
     }
+
     folder.files.push({ name: start === 0 ? path : path.slice(start), path });
   }
   return sortTree(root);
@@ -129,6 +141,7 @@ export function visibleRows(root, expanded) {
     }
   };
   visit(root, 0);
+
   return rows;
 }
 
@@ -151,11 +164,14 @@ export function whyNotShown(path, { status, body }, { root, deleted }) {
       ? `${path} is deleted, and that is not committed yet.`
       : `${path} is not there any more.`;
   }
+
   const words = String(body ?? "");
   if (status === 422 && /as text: .*utf-?8/i.test(words)) {
     return `${path} is not text: there is nothing to show.`;
   }
+
   const said = root ? words.replaceAll(`${root}/`, "") : words;
+
   return said || `${path} cannot be shown.`;
 }
 

@@ -140,22 +140,28 @@ export function diagramView({
     // restored on leaving it.
     beforeChange: null,
   };
+
   // Every change map asked for is numbered, and a reply to an older one, or to one left since,
   // is dropped.
   let changeAsked = 0;
+
   // A node to centre once its diagram is drawn: `revealNode` asked for it while the layout
   // library or the analysis was still loading.
   let pendingCentre = null;
+
   // Every read of the analysis is numbered as it is asked for, and one older than a reply
   // already applied is dropped, as the notes are (app.js, `fetchNotes`).
   let analysisAsked = 0;
   let analysisShown = 0;
   let lastAnalysisRaw = null;
+
   // Every check of HEAD is numbered too, and a reply older than one applied is dropped.
   let checkAsked = 0;
   let checkShown = 0;
+
   // Layouts by diagram id and run, for the session (diagram.js, `layoutDiagram`).
   const layouts = new Map();
+
   // The drawn diagram: its layout, the SVG's viewport group, and the node elements by id.
   let drawn = null;
   let hoveredNode = null;
@@ -182,6 +188,7 @@ export function diagramView({
     button.type = "button";
     button.addEventListener("click", () => showKind(kind));
     kindsGroup.append(button);
+
     return [kind, button];
   });
   const searchInput = el("input", "field map-search");
@@ -198,6 +205,7 @@ export function diagramView({
       event.preventDefault();
       const diagram = drawn?.diagram ?? current();
       if (!diagram) return;
+
       const [first] = searchNodes(diagram, view.search);
       if (first) select(first, { show: false });
     } else if (event.key === "Escape" && searchInput.value) {
@@ -253,9 +261,12 @@ export function diagramView({
   function ensureDagre() {
     if (window.dagre) {
       view.dagre = "ready";
+
       return Promise.resolve();
     }
+
     if (loading) return loading;
+
     view.dagre = "loading";
     loading = loadDagre().then((dagre) => {
       view.dagre = dagre ? "ready" : "failed";
@@ -263,6 +274,7 @@ export function diagramView({
       render();
     });
     render();
+
     return loading;
   }
 
@@ -289,7 +301,9 @@ export function diagramView({
         analysis: { status: "error", data: null, error: await response.text() },
       };
     }
+
     const raw = await response.text();
+
     return { number, raw, analysis: null };
   }
 
@@ -297,15 +311,19 @@ export function diagramView({
   // hidden, and draws it when the map shows.
   async function applyAnalysis(reply) {
     if (reply.number < analysisShown) return;
+
     analysisShown = reply.number;
+
     // Reuse the existing `view.analysis` object reference when the payload is unchanged so
     // `drawn.diagram === diagram` stays true and `drawDiagram()` avoids rebuilding the SVG.
     if (reply.raw !== null && reply.raw === lastAnalysisRaw) {
       if (!view.shown) return;
       if (view.analysis.status !== "ready") await loadUncommitted();
       render();
+
       return;
     }
+
     if (reply.analysis) {
       lastAnalysisRaw = null;
       view.analysis = reply.analysis;
@@ -314,10 +332,12 @@ export function diagramView({
       lastAnalysisRaw = reply.raw;
       view.analysis = { status: data ? "ready" : "none", data, error: null };
     }
+
     const keptIds = new Set((view.analysis.data?.diagrams ?? []).map((diagram) => diagram.id));
     for (const key of layouts.keys()) {
       if (!keptIds.has(key)) layouts.delete(key);
     }
+
     onChange();
     if (!view.shown) return;
     if (view.analysis.status !== "ready") await loadUncommitted();
@@ -330,18 +350,23 @@ export function diagramView({
   // surprise Analyzer LLM spend.
   async function check() {
     if (!view.shown) return;
+
     if (view.analysis.status !== "ready") {
       view.check = null;
+
       return;
     }
+
     const number = ++checkAsked;
     const response = await fetch("api/analysis/check", { method: "POST" });
     if (!response.ok) {
       const problem = await response.text();
       // An analysis that cannot be read says so in the pane already.
       if (view.analysis.status !== "error") onError(problem);
+
       return;
     }
+
     const reply = await response.json();
     // A run that started is followed whatever the order of the replies: no later reply names it.
     if (reply.state === "updated") {
@@ -352,9 +377,12 @@ export function diagramView({
       view.check = null;
       await runs.started();
       render();
+
       return;
     }
+
     if (number < checkShown) return;
+
     checkShown = number;
     view.check = reply.state === "diverged" || reply.state === "blocked" ? reply : null;
     render();
@@ -389,14 +417,18 @@ export function diagramView({
   // for when it is: the code's stripes ask for the open diagram meanwhile (`openDiagramId`).
   function current() {
     if (view.change && !view.change.analysis) return null;
+
     const allowed = (diagram) => !view.change || diagram.kind === "architecture";
     const chosen = diagrams().find((diagram) => diagram.id === view.diagramId && allowed(diagram));
     if (chosen) {
       view.kind = chosen.kind;
+
       return chosen;
     }
+
     const shown = topOf(view.kind)[0] ?? null;
     view.diagramId = shown?.id ?? null;
+
     return shown;
   }
 
@@ -409,12 +441,14 @@ export function diagramView({
       view.focusFlow = false;
       flowDictation.cancel();
     }
+
     openDiagram(topOf(kind)[0]?.id ?? null);
   }
 
   function openDiagram(id) {
     view.diagramId = id;
     view.selected = null;
+
     // A node `revealNode` asked for is not in the diagram chosen instead.
     pendingCentre = null;
     render();
@@ -425,6 +459,7 @@ export function diagramView({
 
   function render() {
     if (!view.shown) return;
+
     const ready = (view.change ?? view.analysis).status === "ready";
     const diagram = ready ? current() : null;
     const counts = diagram ? diagramCounts(diagram) : null;
@@ -443,13 +478,16 @@ export function diagramView({
       return showCard(el("div", "map-card", "Loading…"));
     } else if (view.analysis.status === "error") return showCard(errorCard());
     else if (!diagram) return showCard(view.kind === "flow" ? noFlowCard() : emptyCard());
+
     if (view.dagre === "failed") return showCard(dagreCard());
     if (view.dagre !== "ready") return showCard(el("div", "map-card", "Loading the map…"));
+
     drawDiagram(diagram);
   }
 
   function renderHeader(diagram, counts) {
     const crumbs = el("div", "crumbs map-crumbs");
+
     // The way back is the header's first item, outside the crumbs: they clip what overflows
     // them, and a long trail in a narrow map would hide a button among them.
     const first = [];
@@ -461,6 +499,7 @@ export function diagramView({
       crumbs.append(el("b", "map-change-label", `Change map · ${run}`));
       if (diagram) crumbs.append(el("span", "map-crumb-sep", "›"));
     }
+
     if (diagram) {
       const trail = breadcrumb(shownAnalysis(), diagram);
       trail.forEach((step, index) => {
@@ -474,6 +513,7 @@ export function diagramView({
         }
       });
     } else if (!view.change) crumbs.append(el("b", "", "Map"));
+
     const meta = el("div", "meta map-counts");
     if (diagram) {
       const words = [`${counts.total} node${counts.total === 1 ? "" : "s"}`];
@@ -483,12 +523,14 @@ export function diagramView({
         const marked = diagram.nodes.filter((node) => view.change.touched.nodes.has(node.id));
         words.push(`${marked.length} touched`);
       }
+
       meta.textContent = words.join(" · ");
       if (counts.dropped) {
         meta.title = counts.dropped;
         meta.append(el("span", "map-dropped", " · some left out"));
       }
     }
+
     // Drawn again on every render (a refresh on the window's focus, a check): the button the
     // keyboard was on keeps the focus.
     keepFocus(header, () => header.replaceChildren(...first, crumbs, meta), { byLook: true });
@@ -516,6 +558,7 @@ export function diagramView({
     } else {
       updateButton.remove();
     }
+
     if (showReanalyze) {
       reanalyzeButton.disabled = Boolean(liveRun());
       if (!reanalyzeButton.isConnected) tools.append(reanalyzeButton);
@@ -528,28 +571,35 @@ export function diagramView({
   function refreshState() {
     const diagram = view.shown && view.analysis.status === "ready" ? current() : null;
     if (!diagram || view.change || divergedShown()) return null;
+
     const stale = diagramCounts(diagram).outdated > 0 || unmappedOf(diagram);
+
     return { label: stale ? "Update the map" : "Draw the map again", disabled: Boolean(liveRun()) };
   }
 
   function renderTools(diagram, counts) {
     tools.hidden = !view.change && !usable();
     if (tools.hidden) return;
+
     for (const [kind, button] of kindButtons) {
       // A change map is none of the repository's kinds: each goes back to that map.
       button.setAttribute("aria-pressed", String(!view.change && view.kind === kind));
     }
+
     if (!diagram) {
       if (topPickerEl) {
         topPickerEl.remove();
         topPickerEl = null;
         topPickerKey = null;
       }
+
       searchInput.hidden = true;
       updateButton.remove();
       reanalyzeButton.remove();
+
       return;
     }
+
     // Analyze deeper of a path no node covers adds an Architecture at the top: there may be
     // several. The Flows list chooses among flows.
     const tops = topOf(view.kind);
@@ -561,6 +611,7 @@ export function diagramView({
         const nextPicker = topPicker(tops, top);
         if (topPickerEl) topPickerEl.replaceWith(nextPicker);
         else searchInput.before(nextPicker);
+
         topPickerEl = nextPicker;
       }
     } else if (topPickerEl) {
@@ -585,7 +636,9 @@ export function diagramView({
       option.selected = each.id === top;
       picker.append(option);
     }
+
     picker.addEventListener("change", () => openDiagram(picker.value));
+
     return picker;
   }
 
@@ -597,8 +650,10 @@ export function diagramView({
     flows.hidden = !usable() || view.kind !== "flow";
     if (flows.hidden) {
       flowDictation.cancel();
+
       return;
     }
+
     flowFrom.hidden = !view.flowOf;
     flowFromLabel.textContent = view.flowOf ? `From ${view.flowOf.label}` : "";
     flowFromLabel.title = flowFromLabel.textContent;
@@ -609,6 +664,7 @@ export function diagramView({
     const list = topOf("flow");
     const key = JSON.stringify([list.map((flow) => [flow.id, flow.title]), view.diagramId]);
     if (key === flowRows) return;
+
     flowRows = key;
     flowList.replaceChildren(...list.map(flowRow));
   }
@@ -638,6 +694,7 @@ export function diagramView({
       act: () => deleteDiagram(flow.id).catch((error) => onError(String(error))),
     });
     row.append(open, remove);
+
     return row;
   }
 
@@ -649,8 +706,10 @@ export function diagramView({
     view.flowProblem = checkFlowQuestion(flowInput.value);
     if (view.flowProblem) {
       renderFlows();
+
       return;
     }
+
     const sent = flowInput.value;
     const from = view.flowOf;
     const request = { kind: "flow", question: sent.trim() };
@@ -682,8 +741,10 @@ export function diagramView({
     const reply = await readAnalysis(fetch(route, { method: "DELETE" }));
     if (reply.analysis?.status === "error") {
       onError(reply.analysis.error);
+
       return;
     }
+
     layouts.delete(id);
     await applyAnalysis(reply);
   }
@@ -713,8 +774,10 @@ export function diagramView({
   // says so and takes the focus, as a note's draft holds the page (app.js, `guardDraft`).
   function holdDraft(action) {
     if (!hasDraft()) return false;
+
     view.flowProblem = `Trace or clear this question before ${action}.`;
     openFlowBox();
+
     return true;
   }
 
@@ -746,10 +809,12 @@ export function diagramView({
   function renderUnmapped(diagram) {
     const off = diagram && unmappedOf(diagram);
     unmapped.hidden = !off;
+
     // A change map's buttons show its run's changes: another run's, of the same files, are
     // built again.
     const key = off && JSON.stringify([off, view.change?.from, view.change?.to]);
     if (!off || key === unmappedShown) return;
+
     unmappedShown = key;
     const summary = el("summary", "map-unmapped-title", `Not on the map · ${off.total}`);
     summary.title = off.change
@@ -759,6 +824,7 @@ export function diagramView({
     for (const path of off.files) {
       const file = el("button", "map-unmapped-file", path);
       file.type = "button";
+
       // A changed file shows in the run's changes: one the run added may not be in the
       // checkout until the thread is applied.
       const { from, to } = view.change ?? {};
@@ -768,12 +834,14 @@ export function diagramView({
       file.addEventListener("click", show);
       list.append(file);
     }
+
     const parts = [summary, list];
     const more = off.total - off.files.length;
     if (more > 0) parts.push(el("p", "map-unmapped-more", `and ${more} more`));
     if (!off.change && off.total > MAX_UPDATE_FILES) {
       parts.push(el("p", "map-unmapped-note", `Update sends at most ${MAX_UPDATE_FILES} paths.`));
     }
+
     unmapped.replaceChildren(...parts);
   }
 
@@ -796,6 +864,7 @@ export function diagramView({
     over.disabled = Boolean(liveRun());
     over.addEventListener("click", () => startOver().catch((error) => onError(String(error))));
     card.append(over);
+
     return card;
   }
 
@@ -849,16 +918,19 @@ export function diagramView({
         ),
       );
     }
+
     const count = view.uncommitted?.uncommitted;
     if (count) {
       const changes = count === 1 ? "1 uncommitted change" : `${count} uncommitted changes`;
       card.append(el("p", "map-empty-note", `It does not see your ${changes}.`));
     }
+
     const analyze = el("button", "button primary map-analyze", "Analyze");
     analyze.type = "button";
     analyze.disabled = Boolean(liveRun());
     analyze.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
     card.append(analyze);
+
     return card;
   }
 
@@ -884,6 +956,7 @@ export function diagramView({
     retry.type = "button";
     retry.addEventListener("click", () => ensureDagre());
     card.append(retry);
+
     return card;
   }
 
@@ -933,9 +1006,12 @@ export function diagramView({
     const response = await fetch(route, { method: "POST", body: JSON.stringify(request) });
     if (!response.ok) {
       onError(await response.text());
+
       return false;
     }
+
     const { run } = await response.json();
+
     // A check sent before the start answers for the commit before: its reply is dropped.
     checkShown = ++checkAsked;
     view.check = null;
@@ -943,12 +1019,15 @@ export function diagramView({
     if (run === null) {
       await load();
       render();
+
       return true;
     }
+
     view.runId = run;
     view.retry = { route, request };
     await runs.started();
     render();
+
     return true;
   }
 
@@ -977,6 +1056,7 @@ export function diagramView({
             ? `ended:${ended.id}:${problem}:${Boolean(view.retry)}`
             : "empty";
     if (stripSig === nextSig) return;
+
     stripSig = nextSig;
     const parts = [];
     if (live) {
@@ -1004,6 +1084,7 @@ export function diagramView({
         parts.push(stripButton("Retry", () => startRun(route, request)));
       }
     }
+
     strip.hidden = parts.length === 0;
     strip.replaceChildren(...parts);
   }
@@ -1012,6 +1093,7 @@ export function diagramView({
     const button = el("button", "button", text);
     button.type = "button";
     button.addEventListener("click", act);
+
     return button;
   }
 
@@ -1040,12 +1122,14 @@ export function diagramView({
   // stripes and chips. Then HEAD is checked again: commits may have landed while it ran.
   function runChanged() {
     syncLive();
+
     // Adopt an already-live analysis run after a page reload only when no run is tracked yet,
     // so its completion reloads the map and re-enables map action buttons.
     if (!view.runId) {
       const active = liveRun();
       if (active) view.runId = active.id;
     }
+
     const tracked = view.runId && runs.byId(view.runId);
     if (tracked && !isLive(tracked) && view.settled !== tracked.id) {
       view.settled = tracked.id;
@@ -1055,10 +1139,14 @@ export function diagramView({
           return check();
         })
         .catch((error) => onError(String(error)));
+
       return;
     }
+
     if (!view.shown) return;
+
     renderStrip();
+
     // Trace waits while a run is under way; the box and the rows are kept as they are.
     renderFlows();
   }
@@ -1067,9 +1155,11 @@ export function diagramView({
   // Analyze and Update change what is drawn already.
   function openMade(run) {
     if (run.analysis?.kind !== "deeper" && run.analysis?.kind !== "flow") return;
+
     // In the checkout's analysis, which a change map placed earlier does not hold.
     const made = (view.analysis.data?.diagrams ?? []).find((diagram) => diagram.run === run.id);
     if (!made) return;
+
     leaveChange();
     openDiagram(made.id);
   }
@@ -1089,8 +1179,10 @@ export function diagramView({
   // one edge away outlined, and the changed files no node covers under "Not on the map".
   async function showChangeMap(from, to) {
     const asked = ++changeAsked;
+
     // A glide under way pans the diagram this replaces.
     stopGlide();
+
     // The repository's diagram open before, which leaving the change map goes back to: the
     // change map draws Architecture only, and choosing among them moves `view.diagramId`.
     if (!view.change) view.beforeChange = { kind: view.kind, diagramId: view.diagramId };
@@ -1112,7 +1204,9 @@ export function diagramView({
     } catch (error) {
       read = { status: "error", error: String(error.message ?? error) };
     }
+
     if (asked !== changeAsked) return;
+
     // `render` draws the diagram chosen while it is an Architecture, else the first one.
     view.change = { ...view.change, ...read };
     render();
@@ -1125,12 +1219,16 @@ export function diagramView({
     const query = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
     const changes = await fetch(`api/run/changes?${query}`);
     if (!changes.ok) return { status: "error", error: await changes.text() };
+
     const { before, patch } = await changes.json();
     const placed = await fetch(`api/analysis?at=${encodeURIComponent(before)}`);
     if (!placed.ok) return { status: "error", error: await placed.text() };
+
     const analysis = await placed.json();
     if (!analysis) return { status: "error", error: "There is no analysis to draw the change on." };
+
     const files = parsePatch(patch);
+
     return { status: "ready", error: null, analysis, touched: touched(analysis, files) };
   }
 
@@ -1138,6 +1236,7 @@ export function diagramView({
   // whether a change map was shown.
   function leaveChange() {
     if (!view.change) return false;
+
     view.change = null;
     changeAsked += 1;
     if (view.beforeChange) {
@@ -1145,6 +1244,7 @@ export function diagramView({
       view.beforeChange = null;
       view.selected = null;
     }
+
     return true;
   }
 
@@ -1170,6 +1270,7 @@ export function diagramView({
     const marks = view.change?.touched;
     if (marks?.nodes.has(id)) return "touched";
     if (marks?.near.has(id)) return "near";
+
     return null;
   }
 
@@ -1191,18 +1292,22 @@ export function diagramView({
       for (const [each, card] of drawn.cards) {
         card.classList.toggle("selected", each === view.selected);
       }
+
       syncFocus();
       syncTabStop();
       syncRings();
       centrePending();
+
       return;
     }
+
     // A glide under way is towards a node of the diagram drawn before: it would pan this one.
     stopGlide();
     if (transformRaf !== null) {
       cancelAnimationFrame(transformRaf);
       transformRaf = null;
     }
+
     let positioned;
     try {
       positioned = layoutDiagram(diagram, window.dagre, layouts);
@@ -1211,8 +1316,10 @@ export function diagramView({
       // pane says so, and the rest of the page goes on.
       const card = el("div", "map-card map-error");
       card.append(el("p", "", `The map could not lay out ${diagram.title}: ${error.message}`));
+
       return showCard(card);
     }
+
     if (positioned.byId.has(view.selected) === false) view.selected = null;
     hoveredNode = null;
     hoveredEdge = null;
@@ -1223,11 +1330,13 @@ export function diagramView({
     svg.append(arrowMarkers());
     const pane = document.createElementNS(SVG, "g");
     pane.classList.add("map-viewport");
+
     // Precompute parent node IDs once so `nodeCard` checks deeper-diagram existence in O(1).
     const parentIds = new Set();
     for (const each of shownAnalysis()?.diagrams ?? []) {
       if (each.parent) parentIds.add(each.parent);
     }
+
     // The cards, and the boundaries' labels, which select and open a boundary as a card does.
     const cards = new Map();
     const groupsLayer = svgEl("g", "map-groups");
@@ -1236,6 +1345,7 @@ export function diagramView({
       cards.set(group.id, head);
       groupsLayer.append(box);
     }
+
     const edgesLayer = svgEl("g", "map-edges");
     const edgeEls = [];
     for (const item of positioned.edges) {
@@ -1243,6 +1353,7 @@ export function diagramView({
       edgeEls.push(built);
       edgesLayer.append(built.el);
     }
+
     // A flow's cards are its steps, in order, numbered as the code's gutter numbers them
     // (diagram.js, `fileMarks`).
     const nodesLayer = svgEl("g", "map-nodes");
@@ -1252,10 +1363,12 @@ export function diagramView({
       cards.set(box.id, card);
       nodesLayer.append(card);
     }
+
     pane.append(groupsLayer, edgesLayer, nodesLayer);
     svg.append(pane);
     const zoom = zoomControls();
     const legend = mapLegend(positioned);
+
     // A card that had the focus goes with the old SVG, and the focus with it to the page's
     // body: the selected card takes it back, as an analysis read again redraws under the
     // keyboard.
@@ -1278,9 +1391,11 @@ export function diagramView({
     if (body.clientWidth > 0 && body.clientHeight > 0) {
       cachedViewport = { width: body.clientWidth, height: body.clientHeight };
     }
+
     if (!view.transforms.has(diagram.id) && viewport().width > 0) {
       view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
     }
+
     applyTransform();
     const placed = checkoutDiagram(diagram);
     view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
@@ -1316,11 +1431,13 @@ export function diagramView({
         items.push(item);
       }
     }
+
     if (positioned.groups.length > 0) {
       const item = el("span", "map-legend-item kind-boundary");
       item.append(el("span", "map-legend-swatch"), el("span", "", "Boundary"));
       items.push(item);
     }
+
     if (view.change) {
       const touchedItem = el("span", "map-legend-item kind-touched");
       touchedItem.append(el("span", "map-legend-swatch"), el("span", "", "Touched"));
@@ -1328,10 +1445,13 @@ export function diagramView({
       nearItem.append(el("span", "map-legend-swatch"), el("span", "", "Adjacent"));
       items.push(touchedItem, nearItem);
     }
+
     if (items.length <= 1) return null;
+
     const bar = el("div", "map-legend");
     bar.setAttribute("aria-hidden", "true");
     bar.append(...items);
+
     return bar;
   }
 
@@ -1342,6 +1462,7 @@ export function diagramView({
     bar.setAttribute("aria-label", "Zoom");
     const zoomBy = (factor) => {
       if (!drawn) return;
+
       stopGlide();
       const { width, height } = viewport();
       setTransform(zoomAt(transform(), factor, { x: width / 2, y: height / 2 }));
@@ -1365,6 +1486,7 @@ export function diagramView({
     zoomIn.setAttribute("aria-label", "Zoom in");
     zoomIn.addEventListener("click", () => zoomBy(1.25));
     bar.append(out, readout, zoomIn);
+
     return { bar, readout };
   }
 
@@ -1372,6 +1494,7 @@ export function diagramView({
   function centrePending() {
     const box = pendingCentre && drawn?.positioned.byId.get(pendingCentre);
     if (!box || viewport().width === 0) return;
+
     pendingCentre = null;
     setTransform(centreOn(box, viewport(), transform()));
     drawn.cards.get(box.id)?.focus({ preventScroll: true });
@@ -1417,6 +1540,7 @@ export function diagramView({
       }),
       head,
     );
+
     return { box: group, head };
   }
 
@@ -1454,6 +1578,7 @@ export function diagramView({
       );
       line.append(pill);
     }
+
     return { el: line, from: edge.from, to: edge.to, path };
   }
 
@@ -1542,7 +1667,9 @@ export function diagramView({
         svgText("map-node-deeper", box.width - 19.5, headerY + 13, "›"),
       );
     }
+
     card.classList.toggle("selected", node.id === view.selected);
+
     return card;
   }
 
@@ -1551,6 +1678,7 @@ export function diagramView({
     const paths = new Set(runs.liveRuns().flatMap((run) => changedPaths(run)));
     const lit = new Set();
     if (paths.size === 0 || view.change) return lit;
+
     for (const node of drawn?.diagram.nodes ?? current()?.nodes ?? []) {
       const here = node.anchors.some(
         ({ path, state, target }) =>
@@ -1558,6 +1686,7 @@ export function diagramView({
       );
       if (here) lit.add(node.id);
     }
+
     return lit;
   }
 
@@ -1574,6 +1703,7 @@ export function diagramView({
   // Rings the nodes the search matches and the node of the code pane's line.
   function syncRings() {
     if (!drawn) return;
+
     const matches = new Set(view.search ? searchNodes(drawn.diagram, view.search) : []);
     drawn.svg.classList.toggle("map-searching", matches.size > 0);
     for (const [id, card] of drawn.cards) {
@@ -1593,6 +1723,7 @@ export function diagramView({
   // or the hovered edge, so dense diagrams stay easy to trace.
   function syncFocus() {
     if (!drawn) return;
+
     const { edgeEls, cards } = drawn;
     if (hoveredEdge) {
       for (const edge of edgeEls) {
@@ -1602,6 +1733,7 @@ export function diagramView({
         edge.el.classList.toggle("dimmed", !hit);
         setEdgeMarker(edge, hit ? "url(#map-arrow-accent)" : "url(#map-arrow)");
       }
+
       const from = hoveredEdge.dataset.from;
       const to = hoveredEdge.dataset.to;
       for (const [id, card] of cards) {
@@ -1609,6 +1741,7 @@ export function diagramView({
         card.classList.toggle("neighbor", peer);
         card.classList.toggle("dimmed", !peer);
       }
+
       return;
     }
 
@@ -1622,6 +1755,7 @@ export function diagramView({
       for (const card of cards.values()) {
         card.classList.remove("neighbor", "dimmed");
       }
+
       return;
     }
 
@@ -1632,6 +1766,7 @@ export function diagramView({
         neighbors.add(edge.from);
         neighbors.add(edge.to);
       }
+
       edge.el.classList.toggle("connected", connected);
       edge.el.classList.toggle("connected-selected", connected && !fromHover);
       edge.el.classList.toggle("dimmed", !connected);
@@ -1644,6 +1779,7 @@ export function diagramView({
           : "url(#map-arrow)",
       );
     }
+
     for (const [id, card] of cards) {
       const related = neighbors.has(id);
       card.classList.toggle("neighbor", related && id !== active);
@@ -1663,6 +1799,7 @@ export function diagramView({
     transformRaf = requestAnimationFrame(() => {
       transformRaf = null;
       if (!drawn) return;
+
       view.transforms.set(
         drawn.diagram.id,
         clampTransform(drawn.positioned, viewport(), transform()),
@@ -1683,6 +1820,7 @@ export function diagramView({
 
   function applyTransform() {
     if (!drawn) return;
+
     const { x, y, scale } = transform();
     drawn.pane.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
     if (drawn.zoomReadout) {
@@ -1704,6 +1842,7 @@ export function diagramView({
   function glideTo(target) {
     stopGlide();
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setTransform(target);
+
     const from = transform();
     const started = performance.now();
     const frame = (now) => {
@@ -1731,12 +1870,14 @@ export function diagramView({
     "wheel",
     (event) => {
       if (!drawn) return;
+
       event.preventDefault();
       stopGlide();
       const now = transform();
       if (event.ctrlKey) {
         // The gesture events below zoom a pinch already: a second zoom here would double it.
         if (gesturing) return;
+
         // A trackpad pinch arrives as a wheel with the control key (WebKit).
         const bounds = body.getBoundingClientRect();
         const at = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
@@ -1762,6 +1903,7 @@ export function diagramView({
   });
   body.addEventListener("gesturechange", (event) => {
     if (!drawn) return;
+
     event.preventDefault();
     stopGlide();
     const bounds = gestureBounds ?? body.getBoundingClientRect();
@@ -1775,6 +1917,7 @@ export function diagramView({
   let panning = null;
   body.addEventListener("pointerdown", (event) => {
     if (!drawn || event.button !== 0 || event.target.closest("[data-node-id], .map-zoom")) return;
+
     stopGlide();
     body.setPointerCapture(event.pointerId);
     panning = { x: event.clientX, y: event.clientY, from: transform(), id: drawn.diagram.id };
@@ -1804,9 +1947,11 @@ export function diagramView({
     const rect = entries[0]?.contentRect;
     if (rect) cachedViewport = { width: rect.width, height: rect.height };
     if (!drawn || viewport().width === 0) return;
+
     if (!view.transforms.has(drawn.diagram.id)) {
       view.transforms.set(drawn.diagram.id, fitTransform(drawn.positioned, viewport()));
     }
+
     setTransform(transform(), { immediate: true });
     centrePending();
   }).observe(body);
@@ -1819,6 +1964,7 @@ export function diagramView({
   // its first hunk instead.
   function select(id, { show }) {
     if (!drawn) return;
+
     view.selected = id;
     for (const [each, card] of drawn.cards) card.classList.toggle("selected", each === id);
     syncFocus();
@@ -1827,11 +1973,14 @@ export function diagramView({
     glideTo(centreOn(box, viewport(), transform()));
     drawn.cards.get(id)?.focus({ preventScroll: true });
     if (!show) return;
+
     if (view.change?.touched.nodes.has(id)) {
       const { from, to } = view.change;
       showChangesAt(from, to, (file, hunk) => nodeTouchesHunk(box.node, file, hunk));
+
       return;
     }
+
     const node = checkoutNode(box.node);
     const anchor = firstFound(node);
     if (anchor) showAnchor(anchor);
@@ -1862,6 +2011,7 @@ export function diagramView({
       const entry = drawn.positioned.byId.get(lastCardClick.id);
       lastCardClick = null;
       if (entry && !dialogEl.open) openNode(entry.node);
+
       return;
     }
     if (card) {
@@ -1880,16 +2030,19 @@ export function diagramView({
   // read.
   body.addEventListener("pointerover", (event) => {
     if (!drawn || panning) return;
+
     const card = event.target.closest("[data-node-id]");
     const nextNode = card ? card.dataset.nodeId : null;
     const nextEdge = nextNode ? null : event.target.closest(".map-edge");
     if (nextNode === hoveredNode && nextEdge === hoveredEdge) return;
+
     hoveredNode = nextNode;
     hoveredEdge = nextEdge;
     syncFocus();
   });
   body.addEventListener("pointerleave", () => {
     if (!hoveredNode && !hoveredEdge) return;
+
     hoveredNode = null;
     hoveredEdge = null;
     syncFocus();
@@ -1902,8 +2055,10 @@ export function diagramView({
     const left = leaveChange();
     if (!left && drawn?.diagram.id === diagramId && drawn.cards.has(nodeId)) {
       select(nodeId, { show: false });
+
       return;
     }
+
     const switched = view.diagramId !== diagramId;
     view.diagramId = diagramId;
     view.selected = nodeId;
@@ -1926,14 +2081,18 @@ export function diagramView({
     ) {
       return;
     }
+
     view.code = nextCode;
     if (!view.shown || !drawn) return;
+
     codeSynced = drawn;
     const next = view.code && nodeAtLine(checkoutDiagram(drawn.diagram), path, line);
     if (next === view.codeNode) return;
+
     view.codeNode = next;
     syncRings();
     if (next === null || panning || viewport().width === 0) return;
+
     // The checkout's node may be one a change map does not draw.
     const box = drawn.positioned.byId.get(next);
     if (box) glideIfOff(box);
@@ -1969,9 +2128,11 @@ export function diagramView({
   body.addEventListener("contextmenu", (event) => {
     const card = event.target.closest("[data-node-id]");
     if (!card || !drawn) return;
+
     event.preventDefault();
     const { node } = drawn.positioned.byId.get(card.dataset.nodeId);
     select(node.id, { show: false });
+
     // The context-menu key gives no pointer position: the menu opens at the card.
     const box = card.getBoundingClientRect();
     menu.open(event.clientX || box.left + 24, event.clientY || box.bottom, [
@@ -1994,17 +2155,23 @@ export function diagramView({
 
   mapEl.addEventListener("keydown", (event) => {
     if (event.target.matches("input, select") || event.metaKey || event.ctrlKey) return;
+
     if (event.key === "/") {
       event.preventDefault();
       if (!searchInput.hidden) searchInput.focus();
+
       return;
     }
+
     if (!drawn) return;
+
     if (event.key === "0") {
       event.preventDefault();
       glideTo(fitTransform(drawn.positioned, viewport()));
+
       return;
     }
+
     const card = event.target.closest?.("[data-node-id]");
     if (!card) {
       // From the pane itself, an arrow goes to the selected card, else the first.
@@ -2015,8 +2182,10 @@ export function diagramView({
           : drawn.cards.keys().next().value;
         if (first !== undefined) select(first, { show: false });
       }
+
       return;
     }
+
     const id = card.dataset.nodeId;
     if (event.key === " ") {
       event.preventDefault();
@@ -2067,6 +2236,7 @@ export function diagramView({
       fillMarkdown(detail, node.detail);
       main.append(section("Detail", detail));
     }
+
     main.append(section("Code", anchorList(node.anchors)));
     const links = edgeList(node);
     if (links) main.append(links);
@@ -2076,6 +2246,7 @@ export function diagramView({
       for (const note of noted) cards.append(noteCard(note));
       main.append(section(noted.length === 1 ? "Note" : `Notes · ${noted.length}`, cards));
     }
+
     const child = childDiagram(shownAnalysis(), node.id);
     if (child) {
       const deeper = el("button", "button node-deeper", `Open ${child.title}`);
@@ -2086,7 +2257,9 @@ export function diagramView({
       });
       main.append(deeper);
     }
+
     main.append(nodeActions(node));
+
     return main;
   }
 
@@ -2102,6 +2275,7 @@ export function diagramView({
         act();
       });
       actions.append(button);
+
       return button;
     };
     const deeper = action("Analyze deeper", "node-analyze-deeper", () => analyzeDeeper(node.id));
@@ -2109,7 +2283,9 @@ export function diagramView({
     if (view.analysis.data && childDiagram(view.analysis.data, node.id)) {
       deeper.title = "Draws its inside again, in place of the diagram it has";
     }
+
     action("Trace from here", "node-trace", () => traceFrom({ of: node.id, label: node.label }));
+
     return actions;
   }
 
@@ -2127,6 +2303,7 @@ export function diagramView({
           el("span", "node-anchor-state", anchor.reason ? `${why}: ${anchor.reason}` : why),
         );
       }
+
       row.disabled = anchor.state === "unverified";
       row.addEventListener("click", () => {
         dialogEl.close();
@@ -2134,6 +2311,7 @@ export function diagramView({
       });
       list.append(row);
     }
+
     return list;
   }
 
@@ -2143,14 +2321,17 @@ export function diagramView({
     // Each edge's code is shown in the files as they are now.
     const diagram = checkoutDiagram(drawn?.diagram ?? current());
     if (!diagram) return null;
+
     const byId = new Map(diagram.nodes.map((each) => [each.id, each]));
     const touching = diagram.edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     if (!touching.length) return null;
+
     const list = el("div", "node-edges");
     for (const edge of touching) {
       const out = edge.from === node.id;
       const other = byId.get(out ? edge.to : edge.from);
       if (!other) continue;
+
       const row = el("div", "node-edge");
       const go = el("button", "node-edge-node", `${out ? "→" : "←"} ${other.label}`);
       go.type = "button";
@@ -2165,8 +2346,10 @@ export function diagramView({
         });
         row.append(code);
       }
+
       list.append(row);
     }
+
     return section("Connections", list);
   }
 
@@ -2190,9 +2373,11 @@ export function diagramView({
         dialogEl.close();
         writeNote(found, intent);
       });
+
       return act;
     };
     foot.append(why, el("span", "spacer"), button("Ask", "ask"), button("Add note", "change"));
+
     return foot;
   }
 
@@ -2208,12 +2393,15 @@ export function diagramView({
     // analysis again.
     setShown(shown) {
       if (view.shown === shown) return;
+
       view.shown = shown;
       onChange();
       if (!shown) {
         flowDictation.cancel();
+
         return;
       }
+
       render();
       ensureDagre();
       load()

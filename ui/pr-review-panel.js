@@ -38,15 +38,19 @@ export function prReviewPanel({
   const prDrafts = new Map();
   const prSubmitting = new Map();
   const prErrors = new Map();
+
   // Pipelines whose review was posted but not recorded by the server: posting again would post
   // it twice, so Post stays off for them until the page reloads.
   const prPostedUnrecorded = new Set();
+
   // Pipelines whose review was just posted from here: once the page reads it back as posted,
   // Post moves to the drawer, and the focus it had goes to what then leads.
   const prFocusAfterPost = new Set();
+
   // Snapshots whose review posted cleanly but whose follow-up Fix PR launch failed: retrying
   // launches only the fix pipeline without posting a duplicate review to GitHub.
   const prPendingFix = new Map();
+
   // Loaded PR diff + manual draft comments keyed by PR number.
   const prDiffs = new Map();
   const parsedDiffCache = new WeakMap();
@@ -106,8 +110,10 @@ export function prReviewPanel({
     const unhighlightedSel = '.changes-text[data-lang]:not([data-highlighted="1"])';
     if (!container.querySelector(unhighlightedSel)) {
       if (!rootEl.querySelector(unhighlightedSel)) view.highlighted = true;
+
       return;
     }
+
     view.highlightPending += 1;
     void highlightDiffContainer(container, {
       isStale: () => !container.isConnected || view.cachedEl !== rootEl,
@@ -132,6 +138,7 @@ export function prReviewPanel({
     for (const diff of prDiffs.values()) {
       pruneStale(diff.views, ids, (view) => view.loading);
     }
+
     pruneStale(prErrors, ids);
     pruneStale(prPendingFix, ids);
   }
@@ -139,11 +146,13 @@ export function prReviewPanel({
   function draftHolder(prPipelines) {
     const posting = prSubmitting.keys().next();
     if (!posting.done) return { pipelineId: posting.value };
+
     const listed = new Set(prPipelines.map((p) => p.id));
     for (const [id, draft] of prDrafts) {
       if (!listed.has(id)) continue;
       if (draft.summary?.trim() || draft.editingFinding !== null) return { pipelineId: id };
     }
+
     for (const [number, diff] of prDiffs) {
       const composer = diff.composer;
       if (composer?.text?.trim() && listed.has(composer.pipeline)) {
@@ -154,6 +163,7 @@ export function prReviewPanel({
         if (match) return { pipelineId: match.id };
       }
     }
+
     return null;
   }
 
@@ -177,14 +187,17 @@ export function prReviewPanel({
     const needDiff = st.open && !st.detail && !st.loading && !st.error;
     const needDrafts = !drafts.draftsLoaded && !drafts.draftsLoading && !drafts.draftsError;
     if (!needDiff && !needDrafts) return;
+
     if (needDiff) {
       st.loading = true;
       st.error = null;
     }
+
     if (needDrafts) {
       drafts.draftsLoading = true;
       drafts.draftsError = null;
     }
+
     onRedraw();
     try {
       const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
@@ -204,6 +217,7 @@ export function prReviewPanel({
           else st.detail = await diffRes.json();
         }
       }
+
       if (needDrafts && !drafts.draftsLoaded && drafts.draftsVersion === draftsVersionBefore) {
         if (draftOutcome.status === "rejected") {
           drafts.draftsError = String(draftOutcome.reason?.message ?? draftOutcome.reason);
@@ -234,8 +248,10 @@ export function prReviewPanel({
       st.open = false;
       clearCachedDiff(st);
       onRedraw();
+
       return;
     }
+
     st.open = true;
     st.error = null;
     if (!drafts.draftsLoaded) drafts.draftsError = null;
@@ -275,6 +291,7 @@ export function prReviewPanel({
     st.draftComments = comments;
     onRedraw();
     st.saving = st.saving.then(() => saveDraftComments(number, st));
+
     return st.saving;
   }
 
@@ -282,6 +299,7 @@ export function prReviewPanel({
     draft.summary = "";
     const diffState = prDiffs.get(number);
     if (!diffState || sent.length === 0) return;
+
     diffState.editingCommentIdx = null;
     diffState.editingCommentText = null;
     void persistPrDraftComments(number, draftsLeftAfterPost(diffState.draftComments, sent));
@@ -312,16 +330,19 @@ export function prReviewPanel({
       const includedCount = findingIds.filter((id) => draft.included.has(id)).length;
       draft.verdict = autoPrVerdict(pr.status, includedCount + manualCount);
     }
+
     return draft;
   }
 
   function parsedDiffFor(detail) {
     if (!detail) return [];
+
     let cached = parsedDiffCache.get(detail);
     if (!cached) {
       cached = parsePatch(detail.diff ?? "");
       parsedDiffCache.set(detail, cached);
     }
+
     return cached;
   }
 
@@ -329,6 +350,7 @@ export function prReviewPanel({
     const findings = [];
     for (const finding of pr.findings ?? []) {
       if (!draft.included.has(finding.id)) continue;
+
       const customText = draft.edits.get(finding.id);
       let body = customText !== undefined ? customText : finding.text;
       if (customText === undefined && finding.fix) body += `\n\nSuggested fix: ${finding.fix}`;
@@ -350,6 +372,7 @@ export function prReviewPanel({
         diffState.draftsLoaded = true;
       }
     }
+
     const sent = [...diffState.draftComments];
     const snapshot = collectValidatedSnapshot(pr, draft, sent);
     const comments = [];
@@ -361,15 +384,18 @@ export function prReviewPanel({
         generalFindings.push(`- **${item.id}**: ${item.body}`);
       }
     }
+
     const firstDraft = comments.length;
     for (const { path, line, side, body, commit } of sent) {
       comments.push({ path, line, side: side || "RIGHT", body, ...(commit ? { commit } : {}) });
     }
+
     let finalBody = snapshot.summary;
     if (generalFindings.length > 0) {
       const section = `### Additional Findings\n${generalFindings.join("\n")}`;
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
+
     const verdict = autoPrVerdict(pr.status, snapshot.findings.length + sent.length);
     draft.verdict = verdict;
 
@@ -388,6 +414,7 @@ export function prReviewPanel({
       const message = await response.text();
       throw new Error(message || `HTTP ${response.status}`);
     }
+
     const outcome = await response.json().catch(() => null);
     const kept = draftsLeftOut(sent, firstDraft, outcome?.leftOut);
     clearPosted(
@@ -399,6 +426,7 @@ export function prReviewPanel({
       prPostedUnrecorded.add(pr.id);
       throw new Error(outcome.notRecorded);
     }
+
     const inlineCount = outcome?.inlinePosted ?? comments.length;
     const foldedCount = outcome?.foldedIntoBody ?? 0;
     const detail =
@@ -415,12 +443,14 @@ export function prReviewPanel({
         ? " Posted as comment on your own PR."
         : "";
     onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).${downgraded}${unposted}`);
+
     return snapshot;
   }
 
   async function launchFixFromSnapshot(pr, snapshot, { headRef = null, baseRef = null } = {}) {
     if (!onPostAndFixPr) return;
     if (snapshot.findings.length + snapshot.manualComments.length === 0) return;
+
     const fixInstructions = formatPrReviewFixInstructions(pr, snapshot);
     await onPostAndFixPr({ pr, fixInstructions, headRef, baseRef });
     prPendingFix.delete(pr.id);
@@ -429,6 +459,7 @@ export function prReviewPanel({
   async function retryPendingFix(pr) {
     const pending = prPendingFix.get(pr.id);
     if (!pending || prSubmitting.has(pr.id)) return;
+
     prSubmitting.set(pr.id, "retryFix");
     prErrors.delete(pr.id);
     onRedraw();
@@ -450,10 +481,12 @@ export function prReviewPanel({
 
   async function startFixOnly(pr, { headRef = null, baseRef = null } = {}) {
     if (prSubmitting.has(pr.id) || !onPostAndFixPr) return;
+
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const snapshot = collectValidatedSnapshot(pr, draft, [...diffState.draftComments]);
     if (snapshot.findings.length + snapshot.manualComments.length === 0) return;
+
     prSubmitting.set(pr.id, "retryFix");
     prErrors.delete(pr.id);
     onRedraw();
@@ -469,6 +502,7 @@ export function prReviewPanel({
 
   async function submitPrReview(pr, { fixAfter = false, headRef = null, baseRef = null } = {}) {
     if (prSubmitting.has(pr.id) || prPostedUnrecorded.has(pr.id)) return;
+
     const draft = prDraftFor(pr);
     prSubmitting.set(pr.id, fixAfter ? "fix" : "post");
     prErrors.delete(pr.id);
@@ -481,8 +515,10 @@ export function prReviewPanel({
       prErrors.set(pr.id, String(error?.message ?? error));
       prSubmitting.delete(pr.id);
       onRedraw();
+
       return;
     }
+
     if (
       fixAfter &&
       onPostAndFixPr &&
@@ -499,6 +535,7 @@ export function prReviewPanel({
         );
       }
     }
+
     prSubmitting.delete(pr.id);
     onRedraw();
   }
@@ -521,6 +558,7 @@ export function prReviewPanel({
       if (!view.highlighted && view.highlightPending === 0) {
         highlightDiffView(view, view.cachedEl, view.cachedEl);
       }
+
       return view.cachedEl;
     }
 
@@ -530,6 +568,7 @@ export function prReviewPanel({
     if (view.detail?.baseRef && view.detail?.headRef) {
       head.append(el("span", "meta", `${view.detail.headRef} → ${view.detail.baseRef}`));
     }
+
     sec.append(head);
 
     const cacheSection = (highlighted) => {
@@ -544,19 +583,24 @@ export function prReviewPanel({
     if (view.loading) {
       sec.append(el("p", "hub-insp-hint", "Loading PR diff from GitHub…"));
       cacheSection(true);
+
       return sec;
     }
+
     if (view.error) {
       sec.append(el("div", "hub-banner tone-error", `Could not load PR diff: ${view.error}`));
       cacheSection(true);
+
       return sec;
     }
+
     const moved = movedSinceReview(view.detail);
     if (moved) sec.append(el("div", "hub-banner tone-warn", moved));
     const files = parsedDiffFor(view.detail);
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
       cacheSection(true);
+
       return sec;
     }
 
@@ -602,10 +646,13 @@ export function prReviewPanel({
               ? "Retry loading saved PR comments before adding a new one."
               : "Waiting for saved PR comments to finish loading…",
           );
+
           return;
         }
+
         const body = (diffState.composer?.text ?? area.value).trim();
         if (!body) return;
+
         const commit = shownCommit(view.detail);
         const next = [
           ...diffState.draftComments,
@@ -625,6 +672,7 @@ export function prReviewPanel({
           event.preventDefault();
           event.stopPropagation();
           if (holdsComment(diffState)) return;
+
           closeComposerInPlace();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
@@ -634,6 +682,7 @@ export function prReviewPanel({
       queueMicrotask(() => focusUnlessTyping(area));
       compActs.append(cancelBtn, addBtn);
       comp.append(area, compActs);
+
       return comp;
     }
 
@@ -653,6 +702,7 @@ export function prReviewPanel({
       } else {
         oldCell = el("span", "changes-number", line.old === null ? "" : String(line.old));
       }
+
       let newCell;
       if (!isDel && line.new !== null) {
         newCell = el("button", "changes-number new", String(line.new));
@@ -664,6 +714,7 @@ export function prReviewPanel({
       } else {
         newCell = el("span", "changes-number", line.new === null ? "" : String(line.new));
       }
+
       const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
       row.append(
         oldCell,
@@ -671,6 +722,7 @@ export function prReviewPanel({
         el("span", "changes-sign", prefix),
         renderDiffText(line.text, null, languageForPath(filePath)),
       );
+
       return { row, lineNum, side };
     }
 
@@ -680,6 +732,7 @@ export function prReviewPanel({
         flat.push({ kind: "hunk", header: hunk.header });
         for (const line of hunk.lines) flat.push({ kind: "line", line });
       }
+
       let drawnLines = 0;
       let idx = startIndex;
       let currentHunk = null;
@@ -694,10 +747,12 @@ export function prReviewPanel({
           fileBox.append(currentHunk);
           continue;
         }
+
         if (!currentHunk) {
           currentHunk = el("div", "changes-hunk-block");
           fileBox.append(currentHunk);
         }
+
         const { row, lineNum, side } = buildLineRow(file.path, entry.line);
         currentHunk.append(row);
         drawnLines += 1;
@@ -712,6 +767,7 @@ export function prReviewPanel({
           currentHunk.append(activeComposerEl);
         }
       }
+
       const hiddenLines = flat.slice(idx).filter((entry) => entry.kind === "line").length;
       if (hiddenLines > 0) {
         const moreBtn = el(
@@ -729,25 +785,31 @@ export function prReviewPanel({
         });
         fileBox.append(moreBtn);
       }
+
       return drawnLines;
     }
 
     sec.addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-comment-path]");
       if (!btn || !sec.contains(btn)) return;
+
       if (!diffState.draftsLoaded) {
         showToast(
           diffState.draftsError
             ? "Retry loading saved PR comments before adding a new one."
             : "Waiting for saved PR comments to finish loading…",
         );
+
         return;
       }
+
       if (holdsComment(diffState)) return;
+
       const path = btn.dataset.commentPath;
       const lineNum = Number(btn.dataset.commentLine);
       const side = btn.dataset.commentSide;
       if (!path || !Number.isFinite(lineNum) || !side) return;
+
       closeComposerInPlace();
       diffState.composer = { pipeline: pr.id, path, line: lineNum, side, text: "" };
       const row = btn.closest(".changes-line");
@@ -793,15 +855,19 @@ export function prReviewPanel({
           remainingBudget = Math.max(0, remainingBudget - drawn);
         }
       }
+
       sec.append(fileBox);
     }
+
     cacheSection(false);
     highlightDiffView(view, sec, sec);
+
     return sec;
   }
 
   function renderManualCommentsSection(pr, diffState, submitting, submitError) {
     if (diffState.draftComments.length === 0 && !diffState.draftsError) return null;
+
     const sec = el("section", "runs-detail-section work-findings-section");
     const draftsHead = el("div", "work-section-head");
     const titleGroup = el("div", "work-section-title-group");
@@ -857,6 +923,7 @@ export function prReviewPanel({
         });
         actions.append(editBtn);
       }
+
       const delBtn = el("button", "button work-finding-btn", "Remove");
       delBtn.type = "button";
       delBtn.disabled = submitting;
@@ -883,6 +950,7 @@ export function prReviewPanel({
         const saveEdit = () => {
           const text = area.value.trim();
           if (!text) return;
+
           diffState.editingCommentIdx = null;
           diffState.editingCommentText = null;
           const next = diffState.draftComments.map((item, i) =>
@@ -926,10 +994,12 @@ export function prReviewPanel({
       } else {
         body.append(markdownView(c.body, "hub-prose"));
       }
+
       card.append(head, body);
       list.append(card);
     });
     sec.append(list);
+
     return sec;
   }
 
@@ -946,6 +1016,7 @@ export function prReviewPanel({
     const diffView = diffViewOf(diffState, pr.id);
     const hubPr = hubPrOf ? hubPrOf(pr.number) : null;
     const effectiveHeadRef = hubPr?.headRef || diffView.detail?.headRef || pr.headBranch || null;
+
     return JSON.stringify([
       "pr-review",
       pr.id,
@@ -981,6 +1052,7 @@ export function prReviewPanel({
       for (const box of fileBoxes) {
         const headerPath = box.querySelector(".changes-path")?.textContent;
         if (headerPath !== path) continue;
+
         if (line) {
           const lineSel = `button.changes-number[data-comment-line="${CSS.escape(String(line))}"]`;
           let lineBtn =
@@ -995,13 +1067,16 @@ export function prReviewPanel({
                 box.querySelector(lineSel);
             }
           }
+
           if (lineBtn) {
             lineBtn.scrollIntoView({ behavior: "smooth", block: "center" });
             lineBtn.focus();
             return;
           }
         }
+
         box.scrollIntoView({ behavior: "smooth", block: "start" });
+
         return;
       }
     }
@@ -1046,8 +1121,10 @@ export function prReviewPanel({
       const tone = { running: "work", failed: "fail", completed: "done" }[pr.status] ?? "rest";
       const title = reviewing ? "Reviewing" : pr.status === "completed" ? "Reviewed" : "Stopped";
       const head = hero({ tone, icon: "shieldCheck", title, sub: agents, busy: reviewing });
+
       return { head, tools, acts: [], more: [], sections: auditSections };
     }
+
     tools.push(
       iconButton("diff", "The diff", () => void togglePrDiff(pr), {
         key: `pr-diff:${pr.id}`,
@@ -1082,6 +1159,7 @@ export function prReviewPanel({
     let postOnlyBtnEl = null;
     let postBtnEl = null;
     let postBtnLabelEl = null;
+
     // What was kept or written when the dock was drawn: once that changes, what leads may too.
     let drawnDrafted = null;
     const syncSubmitState = () => {
@@ -1090,6 +1168,7 @@ export function prReviewPanel({
         drawnDrafted = drafted;
         queueMicrotask(onRedraw);
       }
+
       const nFind = includedFindingsCount();
       includedFindingsPill.textContent = `${nFind} of ${findings.length} included`;
       const total = totalToPostCount();
@@ -1097,6 +1176,7 @@ export function prReviewPanel({
       if (toggleAllBtn) {
         toggleAllBtn.textContent = nFind === findings.length ? "Deselect all" : "Select all";
       }
+
       draft.verdict = autoPrVerdict(pr.status, total);
       const pendingFix = prPendingFix.has(pr.id);
       const vMeta = pendingFix
@@ -1119,6 +1199,7 @@ export function prReviewPanel({
         postOnlyBtnEl.lastChild.textContent = showFixOnly ? "Post again" : "Post only";
         postOnlyBtnEl.disabled = submitting || unrecorded || draftsBusy;
       }
+
       if (postBtnEl && postBtnLabelEl) {
         const emptyNonCompleted =
           !pendingFix && pr.status !== "completed" && total === 0 && !draft.summary.trim();
@@ -1138,6 +1219,7 @@ export function prReviewPanel({
         } else if (pr.status === "completed" && total === 0) {
           postLabel = "Approve";
         }
+
         postBtnLabelEl.textContent = postLabel;
         postBtnEl.disabled = submitting || unrecorded || draftsBusy || emptyNonCompleted;
         postBtnEl.title = draftsBusy
@@ -1177,8 +1259,10 @@ export function prReviewPanel({
         });
         findControls.append(toggleAllBtn);
       }
+
       findHead.append(findControls);
     }
+
     findSec.append(findHead);
 
     if (findings.length === 0) {
@@ -1222,9 +1306,11 @@ export function prReviewPanel({
         } else {
           meta.append(el("span", "work-verdict-pill tone-muted", "Summary comment"));
         }
+
         if (f.memory) {
           meta.append(el("span", "work-verdict-pill tone-muted", f.memory));
         }
+
         if (isEdited) {
           meta.append(el("span", "work-verdict-pill tone-accent", "Edited"));
         }
@@ -1257,8 +1343,10 @@ export function prReviewPanel({
           const commitEdit = () => {
             const val = area.value;
             if (!val.trim()) return;
+
             if (val === originalText) draft.edits.delete(f.id);
             else draft.edits.set(f.id, val);
+
             draft.editingFinding = null;
             draft.editingFindingText = null;
             onRedraw();
@@ -1275,6 +1363,7 @@ export function prReviewPanel({
             });
             editActs.append(resetBtn);
           }
+
           const cancelBtn = el("button", "button", "Cancel");
           cancelBtn.type = "button";
           cancelBtn.addEventListener("click", () => {
@@ -1316,6 +1405,7 @@ export function prReviewPanel({
       }
       findSec.append(list);
     }
+
     sections.push(findSec);
 
     // Always render manual PR diff comments outside the collapsible diff so saved comments are
@@ -1355,16 +1445,21 @@ export function prReviewPanel({
         run: () => ready.markReady(readyBtnEl),
       });
     }
+
     postBtnLabelEl = postBtnEl.lastChild;
     postBtnEl.addEventListener("click", () => {
       if (prPendingFix.has(pr.id)) {
         void retryPendingFix(pr);
+
         return;
       }
+
       if (pr.prReviewSubmitted && canFixPr && totalToPostCount() > 0) {
         void startFixOnly(pr, { headRef: effectiveHeadRef, baseRef: effectiveBaseRef });
+
         return;
       }
+
       const fixAfter = canFixPr && totalToPostCount() > 0 && !prPostedUnrecorded.has(pr.id);
       void submitPrReview(pr, {
         fixAfter,
@@ -1397,6 +1492,7 @@ export function prReviewPanel({
     const more = dock.post === "more" ? [postBtnEl] : [];
     const postedNow = Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id);
     const focusMain = postedNow && prFocusAfterPost.delete(pr.id);
+
     // `next`: nothing here leads, so the dock's Next goes last.
     return { head, tools, acts, more, say, sections, next: dock.next, focusMain };
   }

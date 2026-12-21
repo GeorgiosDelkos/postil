@@ -20,6 +20,7 @@ export function fitReviewsPanes(layout, totalWidth) {
     totalWidth - REVIEWS_DIVIDER_WIDTH - REVIEWS_DETAIL_MIN,
   );
   list = Math.min(list, maxList);
+
   return { list: Math.round(list) };
 }
 
@@ -50,8 +51,10 @@ export function collectReviewRuns({ knownViews = [] }) {
   const items = [];
   for (const root of roots) {
     if (!reviewed.has(root.id)) continue;
+
     const review = reviewOf(root.id, knownViews);
     if (!review) continue;
+
     const latest = latests.get(root.id) ?? root;
     items.push({
       id: root.id,
@@ -61,6 +64,7 @@ export function collectReviewRuns({ knownViews = [] }) {
       findingsCount: review.findings?.length ?? 0,
     });
   }
+
   return items;
 }
 
@@ -71,6 +75,7 @@ export function movedSinceReview(detail) {
   const reviewed = detail?.reviewedOid;
   const now = detail?.headOid;
   if (!reviewed || !now || reviewed === now) return null;
+
   return (
     `The pull request has new commits since this review: this is the diff the review read, ` +
     `at ${reviewed.slice(0, 7)}, and comments are posted on it.`
@@ -129,17 +134,20 @@ export function autoPrVerdict(prStatus, totalComments) {
 // the reason, by what was asked. A record without `requested` says no reason.
 export function postedReviewLine(past) {
   if (!past) return null;
+
   const count = Number(past.commentsCount) || 0;
   const comments =
     count === 0 ? "no line comments" : count === 1 ? "1 line comment" : `${count} line comments`;
   if (past.verdict === "approve") return `Posted as an approval · ${comments}`;
   if (past.verdict === "requestChanges") return `Posted as a request for changes · ${comments}`;
+
   const refused =
     past.requested === "approve"
       ? "GitHub does not let you approve your own pull request"
       : past.requested === "requestChanges"
         ? "GitHub does not let you request changes on your own pull request"
         : null;
+
   return refused
     ? `Posted as a comment (${refused}) · ${comments}`
     : `Posted as a comment · ${comments}`;
@@ -181,6 +189,7 @@ export function prReviewDock({
     (posted || unrecorded || !drafted);
   const post = pendingFix ? "main" : repost ? "more" : readyLeads ? "aside" : "main";
   const readyAt = offered ? (readyLeads ? "main" : "aside") : null;
+
   return { post, ready: readyAt, next: post !== "main" && readyAt !== "main" };
 }
 
@@ -210,6 +219,7 @@ export function formatPrReviewFixInstructions(
     lines.push(`${idx}. [${item.id}] ${where} — ${item.body}`);
     idx += 1;
   }
+
   for (const comment of manualComments) {
     const side = comment.side === "LEFT" ? "Old line" : "New line";
     lines.push(
@@ -217,13 +227,16 @@ export function formatPrReviewFixInstructions(
     );
     idx += 1;
   }
+
   if (summary.trim()) {
     lines.push("", `Reviewer notes: ${summary.trim()}`);
   }
+
   lines.push(
     "",
     "Keep fixes minimal and scoped to these validated items. Run relevant tests before pushing.",
   );
+
   return lines.join("\n");
 }
 
@@ -232,6 +245,7 @@ export function collectReviewSummary({ notes = [], statusOf, reviewRuns = [], pr
   const runFindings = reviewRuns.reduce((sum, item) => sum + item.findingsCount, 0);
   const prFindings = prPipelines.reduce((sum, p) => sum + (p.findings?.length ?? 0), 0);
   const pendingPrCount = prPipelines.filter((p) => !p.prReviewSubmitted).length;
+
   return {
     totalNotes: notes.length,
     openCount: groups.open.length,
@@ -260,19 +274,25 @@ export function filterReviews({
 
   const matchesNote = (note) => {
     if (category === "agent" || category === "prs") return false;
+
     const status = statusOf(note);
     if (noteFilter === "open" && status.kind !== "open") return false;
+
     if (noteFilter === "inRun" && !["starting", "working", "needs"].includes(status.kind)) {
       return false;
     }
+
     if (noteFilter === "resolved" && status.kind !== "resolved") return false;
+
     if (
       noteFilter === "done" &&
       ["open", "starting", "working", "needs", "resolved"].includes(status.kind)
     ) {
       return false;
     }
+
     if (!needle) return true;
+
     const haystack = [
       note.id,
       note.path,
@@ -285,12 +305,14 @@ export function filterReviews({
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+
     return haystack.includes(needle);
   };
 
   const matchesReviewRun = (item) => {
     if (category === "notes" || category === "prs") return false;
     if (!needle) return true;
+
     const haystack = [
       item.id,
       item.root.agent,
@@ -300,12 +322,14 @@ export function filterReviews({
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+
     return haystack.includes(needle);
   };
 
   const matchesPr = (pipeline) => {
     if (category === "notes" || category === "agent") return false;
     if (!needle) return true;
+
     const haystack = [
       pipeline.id,
       `#${pipeline.number}`,
@@ -317,10 +341,12 @@ export function filterReviews({
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+
     return haystack.includes(needle);
   };
 
   const filteredNotes = notes.filter(matchesNote);
+
   return {
     noteGroups: groupNotes(filteredNotes, statusOf),
     notes: filteredNotes,

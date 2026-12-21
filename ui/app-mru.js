@@ -10,8 +10,10 @@ function loadStoredMru() {
   try {
     const raw = localStorage.getItem(MRU_STORAGE_KEY);
     if (!raw) return new Map();
+
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return new Map();
+
     return new Map(Object.entries(parsed).filter(([, list]) => Array.isArray(list)));
   } catch {
     return new Map();
@@ -60,6 +62,7 @@ export function createMruSwitcher({ dialogEl, state, openFile, beforeOpen }) {
   function record(path) {
     const key = repoKey();
     if (!path || !key) return;
+
     const prev = byRepo.get(key) ?? [];
     byRepo.set(key, [path, ...prev.filter((item) => item !== path)].slice(0, MAX_RECENT_FILES));
     saveStoredMru(byRepo);
@@ -67,14 +70,17 @@ export function createMruSwitcher({ dialogEl, state, openFile, beforeOpen }) {
 
   function open() {
     if (!state.projectOpen) return;
+
     const key = repoKey();
     const known = new Set(state.repo?.files ?? []);
     const recentFiles = byRepo.get(key) ?? [];
     shown = recentFiles.filter((path) => known.has(path));
     if (shown.length === 0) {
       showToast("No file opened yet.");
+
       return;
     }
+
     // The first is the file that is open: the one before it is marked.
     list.open({ first: 1 });
   }

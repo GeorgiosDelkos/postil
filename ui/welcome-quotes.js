@@ -134,6 +134,7 @@ export function dailyFallbackQuote(date = new Date()) {
   const start = new Date(date.getFullYear(), 0, 0);
   const diff = date - start;
   const dayOfYear = Math.max(0, Math.floor(diff / 86_400_000));
+
   return CURATED_QUOTES[dayOfYear % CURATED_QUOTES.length];
 }
 
@@ -149,6 +150,7 @@ export function partOfDay(date = new Date()) {
   if (hour >= 5 && hour < 12) return "morning";
   if (hour >= 12 && hour < 18) return "afternoon";
   if (hour >= 18 && hour < 23) return "evening";
+
   return "night";
 }
 
@@ -157,5 +159,6 @@ export function dayLine(date = new Date(), locale = "en") {
   const day = date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
   const part = partOfDay(date);
   const said = part === "night" ? "Late night" : `Good ${part}`;
+
   return `${said} · ${day}`;
 }

@@ -34,7 +34,9 @@ export function parsePatch(patch, tooLarge = []) {
       hunk = null;
       continue;
     }
+
     if (!file) continue;
+
     if (hunk === null) {
       // The lines between `diff --git` and the first hunk say what kind of change it is.
       if (line.startsWith("new file mode")) file.status = "added";
@@ -47,6 +49,7 @@ export function parsePatch(patch, tooLarge = []) {
       else if (line.startsWith("--- ") && file.status === "deleted")
         file.path = sidePath(line.slice(4), "a/");
     }
+
     const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (header) {
       old = Number(header[1]);
@@ -63,7 +66,9 @@ export function parsePatch(patch, tooLarge = []) {
       file.hunks.push(hunk);
       continue;
     }
+
     if (!hunk) continue;
+
     if (line.startsWith("+")) {
       hunk.lines.push({ kind: "add", old: null, new: next++, text: line.slice(1) });
       file.added += 1;
@@ -76,9 +81,11 @@ export function parsePatch(patch, tooLarge = []) {
     // "\ No newline at end of file", and the empty string after the last newline, are not
     // lines of either side.
   }
+
   for (const { file: index, added, removed } of tooLarge) {
     if (files[index]) Object.assign(files[index], { tooLarge: true, added, removed });
   }
+
   return files;
 }
 
@@ -88,10 +95,13 @@ function pathOf(line) {
   const rest = line.slice("diff --git ".length);
   if (rest.startsWith('"')) {
     const second = rest.slice(quotedEnd(rest) + 1).trimStart();
+
     return sidePath(second, "b/");
   }
+
   const quotedB = rest.indexOf(' "b/');
   if (quotedB >= 0) return sidePath(rest.slice(quotedB + 1), "b/");
+
   const half = (rest.length - 1) / 2;
   if (
     Number.isInteger(half) &&
@@ -102,8 +112,10 @@ function pathOf(line) {
   ) {
     return rest.slice(half + 3);
   }
+
   const split = rest.lastIndexOf(" b/");
   if (split >= 0) return rest.slice(split + 3);
+
   return rest;
 }
 
@@ -124,6 +136,7 @@ function quotedEnd(text) {
 // that does not start with a quote is returned as it is.
 export function unquote(text) {
   if (!text.startsWith('"')) return text;
+
   const escapes = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
   const bytes = [];
   const encoder = new TextEncoder();
@@ -137,6 +150,7 @@ export function unquote(text) {
       index += char.length - 1;
       continue;
     }
+
     index += 1;
     const next = text[index];
     if (/[0-7]/.test(next)) {
@@ -144,6 +158,7 @@ export function unquote(text) {
       index += 2;
     } else bytes.push(escapes[next] ?? next.charCodeAt(0));
   }
+
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
@@ -160,13 +175,16 @@ export function notesByLine(file, notes, side = "old") {
   const placed = new Map();
   for (const note of notes) {
     if (!onLines(note) || note.path !== file.path) continue;
+
     const line = noteLine(file, note, side);
     if (line === null) continue;
+
     let list = placed.get(line);
     if (!list) {
       list = [];
       placed.set(line, list);
     }
+
     list.push(note);
   }
   return placed;
@@ -184,10 +202,13 @@ function noteLine(file, note, side) {
   });
   const at = found.get(matching ?? side);
   if (!at) return null;
+
   const { lines } = at.hunk;
   if (lines[at.index].new !== null) return lines[at.index].new;
+
   const after = lines.slice(at.index).find((line) => line.new !== null);
   const before = lines.slice(0, at.index).findLast((line) => line.new !== null);
+
   return (after ?? before)?.new ?? null;
 }
 
@@ -229,6 +250,7 @@ export function walkthrough(files, steps) {
     }
     list.push(group);
   }
+
   const rest = [];
   for (const file of files) {
     const candidates = byPath.get(file.path);
@@ -240,13 +262,16 @@ export function walkthrough(files, steps) {
         rest.push({ file, hunk });
         continue;
       }
+
       const [first, ...later] = matched;
       first.entries.push({ file, hunk });
       for (const group of later)
         if (!group.shownIn.includes(first.number)) group.shownIn.push(first.number);
     }
   }
+
   for (const group of groups) group.shownIn.sort((a, b) => a - b);
+
   return { groups, rest };
 }
 
@@ -256,7 +281,9 @@ export function walkthrough(files, steps) {
 function covers(step, file, hunk) {
   if (step.path !== file.path) return false;
   if (!step.lines || !hunk || hunk.newCount === 0) return true;
+
   const last = hunk.newStart + hunk.newCount - 1;
+
   return step.lines.start <= last && hunk.newStart <= step.lines.end;
 }
 
@@ -279,17 +306,21 @@ export function findingsByLine(file, findings) {
   const unplaced = [];
   for (const finding of findings) {
     if (finding.path !== file.path) continue;
+
     if (finding.line === null || finding.line === undefined || !shown.has(finding.line)) {
       unplaced.push(finding);
       continue;
     }
+
     let list = placed.get(finding.line);
     if (!list) {
       list = [];
       placed.set(finding.line, list);
     }
+
     list.push(finding);
   }
+
   return { placed, unplaced };
 }
 
@@ -319,9 +350,11 @@ export function intralinePair(oldText, newText) {
   ) {
     suf += 1;
   }
+
   if (suf > 0 && isLowSurrogate(oldText.charCodeAt(oldText.length - suf))) suf -= 1;
   const oldEnd = oldText.length - suf;
   const newEnd = newText.length - suf;
+
   return {
     old: pre < oldEnd ? { start: pre, end: oldEnd } : null,
     new: pre < newEnd ? { start: pre, end: newEnd } : null,
@@ -341,6 +374,7 @@ export function intralinePairs(lines, maxLines = lines.length) {
       i += 1;
       continue;
     }
+
     const delStart = i;
     while (i < lines.length && lines[i].kind === "del") i += 1;
     const addStart = i;
@@ -349,11 +383,13 @@ export function intralinePairs(lines, maxLines = lines.length) {
     for (let k = 0; k < pairCount; k += 1) {
       // The removed line comes first, so past it every pair is out of sight too.
       if (delStart + k >= end) break;
+
       const diff = intralinePair(lines[delStart + k].text, lines[addStart + k].text);
       if (diff.old) map.set(delStart + k, diff.old);
       if (diff.new && addStart + k < end) map.set(addStart + k, diff.new);
     }
   }
+
   return map;
 }
 

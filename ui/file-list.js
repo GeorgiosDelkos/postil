@@ -49,6 +49,7 @@ export function fileList({
 }) {
   // The index of the highlighted row while the file filter has text.
   let activeMatch = 0;
+
   // Sidebar mode: "files" | "changed" | "search".
   let sidebarMode = "files";
   let searchSeq = 0;
@@ -96,6 +97,7 @@ export function fileList({
 
   function triggerRepoSearch() {
     clearTimeout(searchTimer);
+
     // Numbered before the empty box returns: a search still in flight must not bring its
     // matches back once the box was cleared.
     const seq = ++searchSeq;
@@ -105,8 +107,10 @@ export function fileList({
       searchBusy = false;
       searchError = null;
       renderFiles();
+
       return;
     }
+
     searchBusy = true;
     searchError = null;
     renderFiles();
@@ -115,8 +119,10 @@ export function fileList({
         const res = await fetch(`api/search?q=${encodeURIComponent(q)}`);
         if (seq !== searchSeq) return;
         if (!res.ok) throw new Error(await res.text());
+
         const data = await res.json();
         if (seq !== searchSeq) return;
+
         searchResults = data.matches ?? [];
         searchError = null;
       } catch (error) {
@@ -145,6 +151,7 @@ export function fileList({
   let treeIndexByPath = new Map();
   let treeWindow = { first: 0, last: 0 };
   let tabStopPath = null;
+
   // The flat list drawn last in Search or Changed mode, `{ mode, key }`: what it was drawn
   // from, to tell a redraw of the same list from another.
   let shownList = null;
@@ -169,14 +176,17 @@ export function fileList({
       if (shownList?.mode === "search" && search.every((part, i) => part === shownList.key[i])) {
         return;
       }
+
       shownList = { mode: "search", key: search };
       leaveTree();
       filesEl.scrollTop = 0;
       renderSearchResults();
+
       return;
     }
 
     const { needle } = parseFilterNeedle(filterEl.value);
+
     // A row with keyboard focus is replaced; focus moves to the new row for the same path.
     const focused = filesEl.contains(document.activeElement)
       ? document.activeElement.dataset.path
@@ -208,10 +218,13 @@ export function fileList({
           filtered.map((path, index) => flatRow(path, path, index)),
         );
       }
+
       filesEl.scrollTop = scroll;
       if (focused) filesEl.querySelector(rowSelector(focused))?.focus({ preventScroll: true });
+
       return;
     }
+
     shownList = null;
 
     if (needle) {
@@ -219,6 +232,7 @@ export function fileList({
       const rows = filteredFileRows(needle);
       if (rows.length === 0) filesEl.replaceChildren(el("div", "empty", "No file by that name."));
       else replaceRows(filesEl, rows);
+
       if (focused) filesEl.querySelector(rowSelector(focused))?.focus();
     } else {
       filesEl.setAttribute("role", "tree");
@@ -231,6 +245,7 @@ export function fileList({
       } else if (!tabStopPath || !treeIndexByPath.has(tabStopPath)) {
         tabStopPath = treeData[0]?.path ?? null;
       }
+
       renderTreeWindow({ force: true, focused });
     }
   }
@@ -248,6 +263,7 @@ export function fileList({
 
   function renderTreeWindow({ force = false, focused = null } = {}) {
     if (filesEl.getAttribute("role") !== "tree") return;
+
     const count = treeData.length;
     if (count === 0) {
       treeWindow = { first: 0, last: 0 };
@@ -255,8 +271,10 @@ export function fileList({
       filesEl.style.paddingTop = "";
       filesEl.style.paddingBottom = "";
       filesEl.replaceChildren();
+
       return;
     }
+
     const viewHeight = filesEl.clientHeight || 600;
     const maxScroll = Math.max(0, count * ROW_HEIGHT + TREE_PADDING_BOTTOM - viewHeight);
     const rawScrollTop = filesEl.scrollTop;
@@ -277,6 +295,7 @@ export function fileList({
     let activePath =
       focused ??
       (filesEl.contains(document.activeElement) ? document.activeElement.dataset.path : null);
+
     // A row not drawn can hold neither Tab's stop nor the focus: both move to the first row
     // in view, or Tab would pass the tree by and the arrow keys would stop with the focus lost.
     const drawn = (path) => {
@@ -292,6 +311,7 @@ export function fileList({
       if (treeData[index].path === tabStopPath) nextTabStopRow = button;
       fragment.append(button);
     }
+
     tabStopRow = nextTabStopRow;
     filesEl.replaceChildren(fragment);
     filesEl.style.paddingTop = `${newFirst * ROW_HEIGHT}px`;
@@ -310,12 +330,14 @@ export function fileList({
     else if (bottom > filesEl.scrollTop + viewHeight) {
       filesEl.scrollTop = bottom - viewHeight;
     }
+
     renderTreeWindow();
   }
 
   function focusTreePath(path) {
     const index = treeIndexByPath.get(path);
     if (index === undefined) return;
+
     tabStopPath = path;
     scrollToIndex(index);
     const row = filesEl.querySelector(rowSelector(path));
@@ -345,8 +367,10 @@ export function fileList({
       preparedSource = state.repo.files;
       preparedFiles = preparePaths(preparedSource);
     }
+
     const matches = rank(needle, preparedFiles, MAX_MATCHES);
     activeMatch = Math.min(activeMatch, Math.max(0, matches.length - 1));
+
     return matches.map(({ path, positions }, index) =>
       flatRow(path, markedPath(path, positions), index),
     );
@@ -358,6 +382,7 @@ export function fileList({
     const row = fileRow(path, label);
     row.prepend(icon(fileIcon(path.split("/").at(-1))));
     row.classList.toggle("active", index === activeMatch);
+
     return row;
   }
 
@@ -374,11 +399,14 @@ export function fileList({
         i += 1;
         end += 1;
       }
+
       label.append(el("mark", "", path.slice(start, end)));
       cursor = end;
       i += 1;
     }
+
     if (cursor < path.length) label.append(path.slice(cursor));
+
     return label;
   }
 
@@ -393,6 +421,7 @@ export function fileList({
     button.tabIndex = row.path === tabStopPath ? 0 : -1;
     button.setAttribute("role", "treeitem");
     button.setAttribute("aria-level", String(row.depth + 1));
+
     return button;
   }
 
@@ -407,9 +436,11 @@ export function fileList({
       icon(folderIcon(row.name, row.open)),
       el("span", "name", row.name),
     );
+
     // Open, its files show their own counts, so it shows only the notes on the folder itself.
     const count = row.open ? state.noteCountByPath.get(row.path) : totals.get(row.path);
     if (count) button.append(el("span", "count", String(count)));
+
     return button;
   }
 
@@ -417,25 +448,34 @@ export function fileList({
     const q = filterEl.value.trim();
     if (!q) {
       filesEl.replaceChildren(el("div", "empty", "Type to search the repository (git grep)."));
+
       return;
     }
+
     if (searchBusy) {
       filesEl.replaceChildren(el("div", "empty", "Searching…"));
+
       return;
     }
+
     if (searchError) {
       filesEl.replaceChildren(el("div", "empty", searchError));
+
       return;
     }
+
     if (searchResults.length === 0) {
       filesEl.replaceChildren(el("div", "empty", "No matches."));
+
       return;
     }
+
     const grouped = new Map();
     for (const m of searchResults) {
       if (!grouped.has(m.path)) grouped.set(m.path, []);
       grouped.get(m.path).push(m);
     }
+
     const frag = document.createDocumentFragment();
     for (const [path, hits] of grouped) {
       const group = el("div", "search-group");
@@ -453,8 +493,10 @@ export function fileList({
         });
         group.append(btn);
       }
+
       frag.append(group);
     }
+
     filesEl.replaceChildren(frag);
   }
 
@@ -482,6 +524,7 @@ export function fileList({
 
     const count = state.noteCountByPath.get(path);
     if (count) row.append(el("span", "count", String(count)));
+
     return row;
   }
 
@@ -522,12 +565,14 @@ export function fileList({
     try {
       const response = await fetch("api/folders", { method: "PUT", body });
       if (response.ok) return;
+
       const why = await response.text();
       if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showError(why);
     } catch (error) {
       showError(error);
     }
   });
+
   // Settles once every save asked for so far is written.
   let foldersSaved = Promise.resolve();
   function sendFolders() {
@@ -566,16 +611,19 @@ export function fileList({
       // read left no open file behind it, and its row would keep the mark.
       for (const marked of filesEl.querySelectorAll(".file.open")) marked.classList.remove("open");
     }
+
     // The tree draws only the rows in view: scrolled to first, the file's row exists.
     const inTree = filesEl.getAttribute("role") === "tree" && treeIndexByPath.has(path);
     if (inTree) {
       if (!rebuilt) tabStopPath = path;
       scrollToIndex(treeIndexByPath.get(path));
     }
+
     const row = filesEl.querySelector(`.file${rowSelector(path)}`);
     if (!inTree) row?.scrollIntoView({ block: "nearest" });
     // A rebuild drew the row as the open file, and chose Tab's stop.
     if (rebuilt || !row) return;
+
     row.classList.add("open");
     // Tab into the tree lands on the open file, as it does after a rebuild.
     if (inTree) setTabStop(row);
@@ -611,8 +659,10 @@ export function fileList({
   filesEl.addEventListener("contextmenu", (event) => {
     const row = event.target.closest(".file, .dir");
     if (!row) return;
+
     event.preventDefault();
     const target = rowTarget(row);
+
     // The context-menu key gives no pointer position: the menu opens at the row.
     const box = row.getBoundingClientRect();
     const x = event.clientX || box.left + 24;
@@ -661,6 +711,7 @@ export function fileList({
     ) {
       return;
     }
+
     const row = event.target.closest(".file, .dir");
     if (!row || filesEl.getAttribute("role") !== "tree") return;
 
@@ -685,10 +736,12 @@ export function fileList({
       const parent = ancestors(path).at(-1);
       if (parent !== undefined) focusTreePath(parent);
     }
+
     event.preventDefault();
   });
 
   let filterFrame = 0;
+
   // The row Enter opens is lit while the filter has the keys (app.css, `.filter-has-keys`).
   // The page says so itself: a window that is not the front one matches no `:focus`.
   filterEl.addEventListener("focus", () => filesEl.classList.add("filter-has-keys"));
@@ -699,16 +752,20 @@ export function fileList({
     activeMatch = 0;
     if (sidebarMode === "search") {
       triggerRepoSearch();
+
       return;
     }
+
     if ((state.repo?.files.length ?? 0) > 5000) {
       if (filterFrame) return;
       filterFrame = requestAnimationFrame(() => {
         filterFrame = 0;
         renderFiles();
       });
+
       return;
     }
+
     renderFiles();
   });
   filterEl.addEventListener("keydown", (event) => {
@@ -718,6 +775,7 @@ export function fileList({
       if (event.key === "Escape") {
         event.stopPropagation();
         filterEl.value = "";
+
         // The whole tree, as before the search: a filter left there would hide it unseen,
         // the focus being in the code already.
         typed.files = "";
@@ -728,11 +786,13 @@ export function fileList({
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+
       // The highlight moves among the rows shown. Ranking every path again on each key took
       // 27 ms in a repository of 50,000 files.
       const rows =
         filterEl.value.trim() || sidebarMode === "changed" ? filesEl.querySelectorAll(".file") : [];
       if (rows.length === 0) return;
+
       rows[activeMatch]?.classList.remove("active");
       const step = event.key === "ArrowDown" ? 1 : -1;
       activeMatch = Math.min(rows.length - 1, Math.max(0, activeMatch + step));
@@ -741,11 +801,13 @@ export function fileList({
     } else if (event.key === "Enter") {
       // With no filter text there is no match.
       if (!filterEl.value.trim() && sidebarMode !== "changed") return;
+
       if (filterFrame) {
         cancelAnimationFrame(filterFrame);
         filterFrame = 0;
         renderFiles();
       }
+
       const active = filesEl.querySelector(".file.active") ?? filesEl.querySelector(".file");
       const { line } = parseFilterNeedle(filterEl.value);
       // Focus moves to the code so the next `c` opens the composer instead of typing a letter.

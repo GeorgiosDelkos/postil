@@ -98,16 +98,20 @@ function setUp(replies) {
   const sent = [];
   globalThis.fetch = async (route, init) => {
     if (route === "api/recent") return { ok: true, json: async () => [] };
+
     sent.push({ route, body: JSON.parse(init.body) });
     const reply = replies.shift();
     if (reply instanceof Error) throw reply;
+
     return { ok: reply.status === 200, status: reply.status, text: async () => reply.text ?? "" };
   };
+
   // The text of a signal, which stands between its icon and its close button.
   const signal = () => elements.get("toast").children[1].textContent;
   let reloaded = 0;
   globalThis.location = { reload: () => (reloaded += 1) };
   globalThis.window = { ipc: { postMessage() {} } };
+
   return {
     sent,
     reloads: () => reloaded,
@@ -284,6 +288,7 @@ test("a question hidden for a draft comes back with the screen, and a failed ans
   await welcome.requestProject("api/open", "/work/other");
   welcome.hide({ keepQuestion: true });
   assert.equal(page.error().shown, false);
+
   // The view with the draft is shown, which hides the screen again: already hidden, it stays.
   welcome.hide();
   welcome.show();
@@ -389,6 +394,7 @@ test("an open the question did not ask for drops it first, and its answers do no
   const asked = welcome.requestProject("api/open", "/work/a");
   saved();
   await asked;
+
   // Another folder, chosen from the recent list: the question about /work/a goes as it
   // starts, not once it fails, so the question is never back meanwhile to be answered.
   const other = welcome.requestProject("api/open", "/work/b");
@@ -402,6 +408,7 @@ test("an open the question did not ask for drops it first, and its answers do no
   assert.deepEqual(dropped, ["/work/a"]);
   assert.equal(page.error().text, "no such folder");
   assert.deepEqual(page.error().actions, [], "the old question's buttons are not back");
+
   // And the Hub drops it before it keeps what to do: nothing is left to drop.
   welcome.dropQuestion();
   assert.deepEqual(dropped, ["/work/a"]);
@@ -449,6 +456,7 @@ test("a refusal whose reason is slow to read holds the switch until it is drawn"
   const state = { projectOpen: true, repo: { name: "here" }, switching: false, whenSettled: [] };
   const welcome = await screen({ state });
   const refused = welcome.requestProject("api/open", "/work/x");
+
   // Let the refusal arrive; its reason is still being read.
   for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
   assert.equal(state.switching, true, "the refused open still holds the switch");
@@ -468,11 +476,14 @@ test("a moved or deleted recent project can be removed from its tile", async () 
   globalThis.fetch = async (route, init = {}) => {
     calls.push({ route, method: init.method ?? "GET" });
     if (route === "api/recent") return { ok: true, json: async () => listed };
+
     if (init.method === "DELETE" && route.startsWith("api/recent?path=")) {
       const target = decodeURIComponent(route.slice("api/recent?path=".length));
       listed = listed.filter((project) => project.path !== target);
+
       return { ok: true, json: async () => listed };
     }
+
     return { ok: false, status: 404, text: async () => "not found" };
   };
   const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
@@ -495,6 +506,7 @@ test("a moved or deleted recent project can be removed from its tile", async () 
     { route: "api/recent?path=%2Fwork%2Fgone", method: "DELETE" },
   ]);
   assert.equal(recent.children.length, 2);
+
   // A line reads: its number, its light, its name, the dots, and the folder it is in.
   const line = recent.children[0].children[0].children;
   assert.deepEqual(
@@ -527,8 +539,10 @@ test("removing a focused recent project restores focus, guards races, and handle
       if (deleteMode === "fail") {
         return { ok: false, status: 500, text: async () => "disk full" };
       }
+
       const target = decodeURIComponent(route.slice("api/recent?path=".length));
       listed = listed.filter((project) => project.path !== target);
+
       return { ok: true, json: async () => listed };
     }
     return { ok: false, status: 404, text: async () => "not found" };

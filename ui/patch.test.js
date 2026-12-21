@@ -106,6 +106,7 @@ test("a file too large to show has its header's path and status, the server's co
     files.map((file) => file.hunks.length),
     [1, 0, 0],
   );
+
   // A file with no hunks is one entry of the walkthrough, and holds no line for a note.
   const { rest } = walkthrough(files, []);
   assert.deepEqual(
@@ -359,6 +360,7 @@ function random(seed) {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+
     return ((t ^ (t >>> 14)) >>> 0) % below;
   };
 }
@@ -369,12 +371,14 @@ test("every hunk is in exactly one step or in the rest, for any steps", () => {
     const paths = ["a", "b", "c", "d"];
     const files = paths.slice(0, 1 + next(4)).map((path) => {
       if (next(6) === 0) return { path, binary: true, hunks: [] };
+
       let at = 1;
       const ranges = Array.from({ length: next(4) }, () => {
         const range = [at + next(5), next(5)];
         at = range[0] + range[1] + 1;
         return range;
       });
+
       return file(path, ...ranges);
     });
     const steps = Array.from({ length: next(6) }, () => {
@@ -456,6 +460,7 @@ test("intralinePairs never cuts an emoji in half", () => {
   const pairs = intralinePairs([line("del", "a😀b"), line("add", "a😁b")]);
   assert.deepEqual(pairs.get(0), { start: 1, end: 3 });
   assert.deepEqual(pairs.get(1), { start: 1, end: 3 });
+
   // A shared low surrogate at the end: "\u{1F600}" vs "\u{2F600}" differ in the high one.
   const tail = intralinePairs([line("del", "x\u{1F600}"), line("add", "x\u{2F600}")]);
   assert.deepEqual(tail.get(0), { start: 1, end: 3 });

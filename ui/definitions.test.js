@@ -55,6 +55,7 @@ test("back and forward return to the places jumped from and to", async () => {
 test("going back restores where the engineer was in the file, not where the jump landed", async () => {
   const history = jumpHistory();
   history.jump(at("a.rs", 3, 0), at("b.rs", 10));
+
   // Scrolled and selected in b.rs since the jump, then jumped on from there.
   const moved = { path: "b.rs", line: 10, scrollTop: 400, selection: { anchor: 40, head: 42 } };
   history.jump(moved, at("c.rs", 1));
@@ -98,6 +99,7 @@ test("back from a file opened another way returns to the newest place first", as
   // c.rs was opened from the file list since the jump.
   assert.equal(await step(history, -1, at("c.rs", 9)), "b.rs:2");
   assert.equal(await step(history, -1, at("b.rs", 2)), "a.rs:1");
+
   // And when that newest place is gone, the one before it.
   const gone = jumpHistory();
   gone.jump(at("a.rs", 1), at("b.rs", 2));
@@ -109,14 +111,17 @@ test("the history keeps the latest places, dropping the oldest", async () => {
   for (let line = 1; line <= MAX_PLACES + 5; line += 1) {
     history.jump(at(`f${line}.rs`, line), at(`f${line + 1}.rs`, line + 1));
   }
+
   let current = at(`f${MAX_PLACES + 6}.rs`, MAX_PLACES + 6);
   let steps = 0;
   for (;;) {
     const shown = await step(history, -1, current);
     if (!shown) break;
+
     steps += 1;
     current = at(...shown.split(":").map((part, i) => (i ? Number(part) : part)));
   }
+
   assert.equal(steps, MAX_PLACES - 1);
   assert.equal(current.path, `f${MAX_PLACES + 6 - (MAX_PLACES - 1)}.rs`);
 });

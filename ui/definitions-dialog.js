@@ -8,6 +8,7 @@ import { palette } from "./palette.js";
 // `dialogEl` is the `<dialog>`.
 export function definitionsDialog(dialogEl) {
   let found = [];
+
   // Resolves the open list's promise; null while none is open.
   let settle = null;
   const list = palette({

@@ -116,6 +116,7 @@ test("a long run of blanks and a large flowchart are read and drawn in time", ()
   let started = performance.now();
   parseMermaid(`flowchart LR\n  A${" ".repeat(40_000)}B`);
   assert.ok(performance.now() - started < 1000, `parsed in ${performance.now() - started} ms`);
+
   // The first blank of a run still starts a connector, however long the run.
   const spaced = parseMermaid(`flowchart LR\n  A${" ".repeat(400)}-->${" ".repeat(400)}B`);
   assert.deepEqual([...spaced.nodes.keys()], ["A", "B"]);
@@ -126,6 +127,7 @@ test("a long run of blanks and a large flowchart are read and drawn in time", ()
     lines.push(`  N${i} --> N${i + 1}`);
     if (i % 3 === 0 && i > 2) lines.push(`  N${i} --> N${Math.floor(i / 2)}`);
   }
+
   const large = parseMermaid(lines.join("\n"));
   assert.ok(large.nodes.size > 600);
   const previous = globalThis.document;
@@ -217,6 +219,7 @@ test("a line of many unclosed labeled links is read in linear time", () => {
   parseMermaid(source);
   const took = performance.now() - started;
   assert.ok(took < 1000, `${took} ms`);
+
   // A label of a few hundred characters is still one.
   const label = "y".repeat(400);
   const parsed = parseMermaid(`flowchart TD\nA -- ${label} --> B\n`);
@@ -227,6 +230,7 @@ test("a note's long run of blanks and a label of many lines are read and drawn",
   // The note's line took seconds: its blanks were read again from each of them.
   const started = performance.now();
   parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over A${" ".repeat(200_000)}!`);
+
   // And when the blanks come before the name, where the pattern's blanks and the names'
   // could each take them.
   parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over${" ".repeat(200_000)}A`);

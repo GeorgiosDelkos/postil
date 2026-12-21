@@ -48,8 +48,10 @@ export function renderTokensWithRange(span, tokens, range) {
       if (cls) span.append(el("span", cls, slice));
       else span.append(slice);
     }
+
     return;
   }
+
   let pos = 0;
   for (const [cls, slice] of tokens) {
     let local = 0;
@@ -71,6 +73,7 @@ export function renderTokensWithRange(span, tokens, range) {
       } else {
         span.append(part);
       }
+
       local = endAbs - pos;
     }
     pos += slice.length;
@@ -87,13 +90,17 @@ export function renderDiffText(text, range = null, lang = null) {
       span.dataset.intraEnd = String(range.end);
     }
   }
+
   if (!range || range.start >= range.end) {
     span.textContent = text;
+
     return span;
   }
+
   if (range.start > 0) span.append(text.slice(0, range.start));
   span.append(el("mark", "changes-intraline", text.slice(range.start, range.end)));
   if (range.end < text.length) span.append(text.slice(range.end));
+
   return span;
 }
 
@@ -105,18 +112,21 @@ export function highlightDiffContainer(container, { isStale, onDone } = {}) {
     ...container.querySelectorAll('.changes-text[data-lang]:not([data-highlighted="1"])'),
   ];
   if (spans.length === 0) return Promise.resolve(false);
+
   const byLang = new Map();
   for (const span of spans) {
     const lang = span.dataset.lang;
     if (!byLang.has(lang)) byLang.set(lang, []);
     byLang.get(lang).push(span);
   }
+
   const groups = [...byLang.entries()];
   const blocks = groups.map(([language, groupSpans]) => ({
     language,
     text: groupSpans.map((s) => s.dataset.rawText ?? "").join("\n"),
   }));
   if (blocks.length === 0 || blocks.length > 64) return Promise.resolve(false);
+
   return fetch("api/highlight/batch", {
     method: "POST",
     body: JSON.stringify({ blocks }),
@@ -124,17 +134,21 @@ export function highlightDiffContainer(container, { isStale, onDone } = {}) {
     .then(async (response) => (response.ok ? response.json() : null))
     .then((payload) => {
       if (!payload?.results || isStale?.()) return false;
+
       groups.forEach(([, groupSpans], groupIdx) => {
         const lines = payload.results[groupIdx]?.lines;
         if (!lines) return;
         groupSpans.forEach((span, idx) => {
           if (!span.isConnected) return;
+
           if (!lines[idx]) {
             // `Lines::finish` omits a trailing blank line after `\n`; mark empty spans done so
             // cached diff views do not re-request highlighting for blank lines on later redraws.
             if ((span.dataset.rawText ?? "") === "") span.dataset.highlighted = "1";
+
             return;
           }
+
           const start = span.dataset.intraStart ? Number(span.dataset.intraStart) : null;
           const end = span.dataset.intraEnd ? Number(span.dataset.intraEnd) : null;
           const range = start !== null && end !== null ? { start, end } : null;
@@ -143,6 +157,7 @@ export function highlightDiffContainer(container, { isStale, onDone } = {}) {
         });
       });
       onDone?.();
+
       return true;
     })
     .catch(() => false);

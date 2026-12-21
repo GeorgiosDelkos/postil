@@ -14,6 +14,7 @@ const GAP = 20;
 export function beadPlaces(times, now, width, gap = GAP) {
   const room = Math.floor(width / gap);
   if (room < 1 || times.length === 0) return [];
+
   const kept = times.slice(-room);
   const span = Math.max(1, now - kept[0]);
   const places = kept.map((time) => ((time - kept[0]) / span) * width);
@@ -22,7 +23,9 @@ export function beadPlaces(times, now, width, gap = GAP) {
     places[index] = Math.min(places[index], most);
     most = places[index] - gap;
   }
+
   let least = 0;
+
   return places.map((place) => {
     const at = Math.max(place, least);
     least = at + gap;
@@ -47,17 +50,22 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
       commits = [];
       draw();
     }
+
     const mine = ++asked;
     if (!path) return;
+
     try {
       const response = await fetch(`api/file/commits?path=${encodeURIComponent(path)}`);
       if (!response.ok) throw new Error(await response.text());
+
       const reply = await response.json();
       if (mine !== asked) return;
+
       commits = reply.commits.toReversed();
       draw();
     } catch (error) {
       if (mine !== asked) return;
+
       commits = [];
       draw();
       onError(`The file's commits: ${error?.message ?? error}`);
@@ -71,6 +79,7 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
     button.setAttribute("aria-label", title.replace("\n", ", "));
     button.style.left = `${x}px`;
     button.addEventListener("click", run);
+
     return button;
   }
 
@@ -80,6 +89,7 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
     const now = Date.now();
     const key = JSON.stringify([path, commits, changed, width, Math.floor(now / 60_000)]);
     if (key === drawn) return;
+
     drawn = key;
     const shown = path;
     const places = beadPlaces(
@@ -99,6 +109,7 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
     if (changed) {
       beads.push(bead("you", "Not committed yet", width, () => openUncommitted(shown)));
     }
+
     hostEl.classList.toggle("is-empty", beads.length === 0);
     hostEl.replaceChildren(...beads);
   }

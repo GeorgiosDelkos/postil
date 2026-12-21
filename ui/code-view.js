@@ -96,15 +96,19 @@ export function codeView({
   let lineHeight = parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue("--line-height"),
   );
+
   // The rendered window of lines: [first, last).
   let rendered = { first: 0, last: 0 };
+
   // Where the composer stands: over the page and beside its line, not among the rows, which are
   // taken out as the code scrolls.
   const hostEl = $("composer-host");
+
   // How far down a card beside the last lines reaches (notes-margin.js), in px of the content.
   let overhang = 0;
 
   let lastFileRaw = null;
+
   // How a Markdown file is shown: "rendered" by default, or "source" for line-anchored work.
   let markdownMode = "source";
 
@@ -143,30 +147,38 @@ export function codeView({
 
   function setMarkdownMode(mode, { resetScroll = true } = {}) {
     if (!isMarkdownFile()) return false;
+
     const next = mode === "rendered" ? "rendered" : "source";
     if (next === markdownMode) return true;
+
     if (next === "rendered") {
       if (state.composer?.text.trim()) {
         state.composer.node.querySelector("textarea").focus();
+
         return false;
       }
+
       if (state.composer) {
         state.composer = null;
         dropComposer();
         onComposerClosed();
       }
+
       state.selection = null;
       visualMode = false;
+
       // No line is the place of a note here: the dock's Note and `c` both write on the file.
       landed = null;
       if (!findBar.hidden) closeFind();
     }
+
     markdownMode = next;
     if (resetScroll) codeEl.scrollTop = 0;
     if (!headerHeld()) renderHeader(state.file.path);
     syncMarkdownView({ forceCode: next === "source" });
     onActiveLine();
     onModeChanged();
+
     return true;
   }
 
@@ -197,22 +209,27 @@ export function codeView({
   async function openFileFor(path, options) {
     const composer = state.composer;
     const outcome = await readAndShow(path, options);
+
     // An empty composer the open let go of closed without `closeComposer`: what waits for the
     // composer to close (a refresh it held back, app.js) is told all the same, or the notes
     // and the file list would stay as they were until the window next took the focus. Not
     // when a note was begun meanwhile: that composer says so when it closes.
     if (composer && !state.composer) onComposerClosed();
+
     return outcome;
   }
 
   async function readAndShow(path, { onlyFound, recordHistory = true }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
+
       return "held";
     }
+
     // The changes view and the send step's prompt cover the code pane: the file opened takes
     // their place, unless a note being written in the changes view holds it.
     if (beforeOpen() === false) return "held";
+
     const seq = ++openSeq;
     state.composer = null;
     dropComposer();
@@ -228,29 +245,38 @@ export function codeView({
       if (state.wanted === path) state.wanted = state.file?.path ?? null;
       renderCode({ force: true });
       showError(`Cannot open ${path}: ${error?.message ?? error}`);
+
       return "failed";
     }
+
     if (seq !== openSeq || state.wanted !== path) return "superseded";
+
     // A note begun on the open file while this one was read holds the pane, as one begun
     // before: drawn over this file, it would be saved on it, at the other's lines.
     if (state.composer) {
       state.wanted = state.file?.path ?? null;
+
       return "held";
     }
+
     if (onlyFound && !reply.ok) {
       state.wanted = state.file?.path ?? null;
       // The file stays; an empty composer closed above, or by an open this one overtook, must
       // go from it too, or its node would stay drawn with no state behind its Save and Discard.
       renderCode({ force: true });
+
       return "missing";
     }
+
     const leftPlace =
       recordHistory && !stepping && state.file && state.file.path !== path ? currentPlace() : null;
     showFile(path, reply, { keepView: false });
     if (leftPlace && state.file) {
       history.jump(leftPlace, { path: state.file.path, line: 1, scrollTop: 0, selection: null });
     }
+
     onFileOpened();
+
     return "shown";
   }
 
@@ -265,6 +291,7 @@ export function codeView({
       state.selection = null;
       visualMode = false;
     }
+
     const unchanged =
       keepView && previous === path && reply.ok && reply.raw != null && reply.raw === lastFileRaw;
     const isMd = reply.ok && isMarkdownPath(path);
@@ -273,11 +300,13 @@ export function codeView({
     } else if (!isMd) {
       markdownMode = "source";
     }
+
     if (reply.ok) {
       state.file = reply.body;
       lastFileRaw = reply.raw ?? null;
       codeEmptyEl.hidden = true;
       codeEmptyEl.classList.remove("has-problem");
+
       // The gutter fits the file's largest line number, and at least three digits so short
       // files keep one width.
       const digits = Math.max(3, String(lines).length);
@@ -297,6 +326,7 @@ export function codeView({
 
     indexNotes();
     indexMarks();
+
     // The changes view and the send step's prompt hold the header while they are open over the
     // file; a refresh of the file under them (on focus, or as a run moves on) leaves it alone.
     if (!headerHeld()) renderHeader(path);
@@ -306,6 +336,7 @@ export function codeView({
       held = null;
       landed = null;
     }
+
     if (isRendered()) {
       if (!findBar.hidden) {
         findBar.hidden = true;
@@ -321,7 +352,9 @@ export function codeView({
         renderCode({ force: true });
       }
     }
+
     onActiveLine();
+
     // The matches found in the lines shown before are another file's, or this one's before
     // its lines moved: found again, and from where the find was when the file is the same.
     if (!findBar.hidden && !isRendered()) findInFile({ keep: keepView && previous === path });
@@ -374,15 +407,18 @@ export function codeView({
   // The lines of the map's node last shown in the code, tinted while that file is open:
   // `{ path, start, end }`, 0-based and inclusive, or null.
   let mapped = null;
+
   // The 0-based line of the open file the map follows in place of the first visible one, set
   // when the map showed its node's lines here, or null. Until the engineer scrolls, clicks or
   // types in the code: the scroll to those lines passes other nodes' lines on its way, and
   // ends with them a third of the way down, and the map must stay on the node clicked.
   let held = null;
+
   // The 0-based line last gone to (a file opened at a line, a definition, a match, a note saved),
   // or null: where the keyboard's line cursor goes on from (`cursorLine`), until a click or a
   // key of the cursor selects lines. The old selection, which a jump keeps, is elsewhere then.
   let landed = null;
+
   // The map follows the first visible line again, at once: a click or a key may move nothing
   // that would tell it.
   function release() {
@@ -393,6 +429,7 @@ export function codeView({
   for (const type of ["wheel", "pointerdown", "keydown"]) {
     codeEl.addEventListener(type, release, { passive: true });
   }
+
   codeEl.addEventListener("pointerdown", () => (landed = null), { passive: true });
 
   // Brings the file at `path` into the pane: opens it, or, when it is the open file already,
@@ -419,6 +456,7 @@ export function codeView({
     landed = held;
     redecorateRows();
     scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
+
     return true;
   }
 
@@ -432,6 +470,7 @@ export function codeView({
     held = null;
     landed = onLines(note) ? note.lines.start - 1 : null;
     onActiveLine();
+
     // A third of the way down reads better than the very top edge.
     const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
     scrollSmoothly(codeEl, top);
@@ -462,6 +501,7 @@ export function codeView({
 
   function renderCode({ force = false } = {}) {
     if (isRendered()) return;
+
     const count = lineCount();
     const viewHeight = viewportHeight || codeEl.clientHeight;
     const visibleFirst = lineAt(codeEl.scrollTop);
@@ -496,6 +536,7 @@ export function codeView({
           drop -= 1;
         }
       }
+
       if (newLast < last) {
         let drop = last - newLast;
         while (drop > 0 && rowsEl.lastElementChild) {
@@ -503,17 +544,21 @@ export function codeView({
           drop -= 1;
         }
       }
+
       if (newFirst < first) {
         const before = document.createDocumentFragment();
         for (let index = newFirst; index < first; index += 1) before.append(lineRow(index));
         rowsEl.prepend(before);
       }
+
       if (newLast > last) {
         const after = document.createDocumentFragment();
         for (let index = last; index < newLast; index += 1) after.append(lineRow(index));
         rowsEl.append(after);
       }
+
       setRowsPadding();
+
       return;
     }
 
@@ -536,6 +581,7 @@ export function codeView({
   function lineRow(index) {
     const row = el("div", "ln");
     row.dataset.line = String(index);
+
     // The + that hovering a line number shows, as in GitHub's and GitLab's diff views. It is
     // out of the Tab order: the keyboard way is a selection and `c`.
     const add = el("button", "add-note", "+");
@@ -547,6 +593,7 @@ export function codeView({
     row.append(appendTokens(el("span", "c"), state.file.lines[index]));
 
     decorateRow(row, index);
+
     return row;
   }
 
@@ -555,18 +602,23 @@ export function codeView({
   function applyFindHighlight(row, index) {
     const codeSpan = row.querySelector(".c");
     if (!codeSpan) return;
+
     const active = !findBar.hidden && findMatcher !== null;
     const isCurrent = active && findMatches[findIndex] === index + 1;
     const key = active ? `${findQueryKey}:${isCurrent ? 1 : 0}` : "";
     if ((codeSpan.dataset.findKey ?? "") === key) return;
+
     codeSpan.dataset.findKey = key;
     const tokens = state.file?.lines[index];
     if (!tokens) return;
+
     codeSpan.replaceChildren();
     if (!active) {
       appendTokens(codeSpan, tokens);
+
       return;
     }
+
     const text = lineText(tokens);
     findMatcher.lastIndex = 0;
     const ranges = [];
@@ -580,10 +632,13 @@ export function codeView({
       ranges.push([m.index, m.index + m[0].length]);
       if (ranges.length >= 200) break;
     }
+
     if (ranges.length === 0) {
       appendTokens(codeSpan, tokens);
+
       return;
     }
+
     let pos = 0;
     let r = 0;
     for (const [cls, slice] of tokens) {
@@ -607,6 +662,7 @@ export function codeView({
         } else {
           codeSpan.append(part);
         }
+
         local = endAbs - pos;
       }
       pos += slice.length;
@@ -639,10 +695,13 @@ export function codeView({
     for (const old of row.querySelectorAll(".map-stripe, .map-step, .map-chip, .map-chip-more")) {
       old.remove();
     }
+
     if (mark === null) {
       delete row.dataset.markKey;
+
       return;
     }
+
     row.dataset.markKey = mark.key;
     const number = row.querySelector(".n");
     const stripe = el("button", "map-stripe");
@@ -663,6 +722,7 @@ export function codeView({
     row.insertBefore(chip, noteChip);
     const { others } = mark.chip;
     if (others.length === 0) return;
+
     const more = el("button", "map-chip-more", `+${others.length}`);
     more.type = "button";
     more.tabIndex = -1;
@@ -678,10 +738,13 @@ export function codeView({
     for (const old of row.querySelectorAll(".note-stripe, .note-chip, .note-chip-more")) {
       old.remove();
     }
+
     if (mark === null) {
       delete row.dataset.noteKey;
+
       return;
     }
+
     row.dataset.noteKey = mark.key;
     const number = row.querySelector(".n");
     const stripe = el("button", "note-stripe");
@@ -701,6 +764,7 @@ export function codeView({
     row.append(chip);
     const { others } = mark.chip;
     if (others.length === 0) return;
+
     const more = el("button", "note-chip-more", `+${others.length}`);
     more.type = "button";
     more.tabIndex = -1;
@@ -727,8 +791,10 @@ export function codeView({
     const count = lineCount();
     if (count === 0) return null;
     if (isRendered()) return { path: state.file.path, line: 1 };
+
     const index =
       state.composer?.start ?? state.selection?.head ?? held ?? lineAt(codeEl.scrollTop);
+
     return { path: state.file.path, line: Math.min(Math.max(index, 0), count - 1) + 1 };
   }
 
@@ -736,13 +802,17 @@ export function codeView({
   // pixels, and the same offset at another line height would show another part of the file.
   function setLineHeight(height) {
     if (height === lineHeight) return;
+
     if (isRendered()) {
       lineHeight = height;
+
       return;
     }
+
     const top = lineAt(codeEl.scrollTop);
     lineHeight = height;
     if (!state.file) return;
+
     // Update the spacer padding for the new line height first so setting `scrollTop` is not
     // clamped to the old document height, then render the visible rows once.
     setRowsPadding();
@@ -776,11 +846,13 @@ export function codeView({
 
   rowsEl.addEventListener("mousedown", (event) => {
     if (event.button !== 0 || !event.target.classList.contains("n")) return;
+
     const line = lineOfEvent(event);
     if (line === null || state.composer) return;
 
     event.preventDefault();
     codeEl.focus();
+
     // A text selection elsewhere would otherwise stay highlighted, and be what Copy copies.
     window.getSelection().removeAllRanges();
     const anchor = event.shiftKey && state.selection ? state.selection.anchor : line;
@@ -794,12 +866,16 @@ export function codeView({
     (event) => {
       // A refresh while dragging can drop the selection (the file shrank below it).
       if (!dragging || !state.selection) return;
+
       if ((event.buttons & 1) === 0) {
         dragging = false;
+
         return;
       }
+
       const line = lineOfEvent(event);
       if (line === null || line === state.selection.head) return;
+
       const prevHead = state.selection.head;
       state.selection.head = line;
       const lo = Math.min(prevHead, line);
@@ -832,18 +908,23 @@ export function codeView({
       )
     ) {
       event.preventDefault();
+
       return;
     }
+
     // Cmd-click on a name jumps to its definition. It starts no drag, so the selection stays
     // as it was: the mouseup below finds no `textDrag`.
     if (event.button === 0 && event.metaKey && event.target.closest(".c")) {
       event.preventDefault();
       jumpFromPoint(event.clientX, event.clientY);
+
       return;
     }
+
     // Gutter click/drag always exits keyboard visual mode.
     visualMode = false;
     if (event.button !== 0 || event.target.classList.contains("n") || state.composer) return;
+
     textDrag = { lines: null, line: lineOfEvent(event) };
   });
 
@@ -897,14 +978,17 @@ export function codeView({
   window.addEventListener("mouseup", (event) => {
     dragging = false;
     if (!textDrag || event.button !== 0) return;
+
     // `selectionchange` is delivered after the event that caused it, so the last change of
     // the drag may not have arrived yet: read the selection once more here.
     const lines = currentDragLines(textDrag.lines);
     const pressed = textDrag.line;
     textDrag = null;
     if (state.composer) return;
+
     visualMode = false;
     state.selection = lines ? { anchor: lines.start, head: lines.end } : null;
+
     // A plain click leaves the cursor on its line with nothing selected: the next `j`, `k`,
     // `c` or `q` starts from there, not from the top of the pane.
     if (!lines) landed = pressed;
@@ -925,6 +1009,7 @@ export function codeView({
   function textSelectionLines() {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+
     const range = selection.getRangeAt(0);
     const lineOf = (node) => {
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
@@ -945,11 +1030,13 @@ export function codeView({
       before.setEnd(range.endContainer, range.endOffset);
       if (before.toString() === "") end -= 1;
     }
+
     return { start, end };
   }
 
   function clearSelection() {
     visualMode = false;
+
     // The cursor stays where it was, with nothing selected.
     landed ??= state.selection?.head ?? null;
     state.selection = null;
@@ -977,15 +1064,19 @@ export function codeView({
     if (!lines || !chosen || lines.start !== chosen.start || lines.end !== chosen.end) {
       return null;
     }
+
     const range = window.getSelection().getRangeAt(0);
     const code = (line) => rowsEl.querySelector(`.ln[data-line="${line}"] .c`);
+
     // How many characters of `cell` come before (container, offset), or null when that
     // position is not inside the cell (it is in the gutter, or on another line).
     const offsetIn = (cell, container, offset) => {
       if (!cell?.contains(container)) return null;
+
       const before = document.createRange();
       before.setStart(cell, 0);
       before.setEnd(container, offset);
+
       return before.toString().length;
     };
 
@@ -993,12 +1084,14 @@ export function codeView({
     const from = offsetIn(code(lines.start), range.startContainer, range.startOffset) ?? 0;
     const lastLine = linesText({ start: lines.end, end: lines.end });
     const to = offsetIn(code(lines.end), range.endContainer, range.endOffset) ?? lastLine.length;
+
     return text.slice(from, text.length - (lastLine.length - to));
   }
 
   rowsEl.addEventListener("copy", (event) => {
     const text = selectedCodeText();
     if (text === null) return;
+
     event.preventDefault();
     event.clipboardData.setData("text/plain", text);
   });
@@ -1008,11 +1101,14 @@ export function codeView({
   // selection, so the whole lines are copied here: returns true.
   function copyLines() {
     if (selectedCodeText() !== null) return false;
+
     // Text selected elsewhere on the page (a run's message, the prompt) is what Cmd-C copies:
     // the lines chosen in the gutter stay chosen while the engineer reads another pane.
     const selection = window.getSelection();
     if (!selection.isCollapsed && !rowsEl.contains(selection.anchorNode)) return false;
+
     copyText(linesText(selectedRange()));
+
     return true;
   }
 
@@ -1029,6 +1125,7 @@ export function codeView({
   rowsEl.addEventListener("contextmenu", (event) => {
     const line = lineOfEvent(event);
     if (line === null || !state.file) return;
+
     event.preventDefault();
 
     const range = selectedRange();
@@ -1037,6 +1134,7 @@ export function codeView({
       state.selection = { anchor: line, head: line };
       redecorateRows();
     }
+
     const name = state.file.definitions ? nameAtPoint(event.clientX, event.clientY) : null;
     menu.open(event.clientX, event.clientY, codeActions(line, name));
   });
@@ -1068,6 +1166,7 @@ export function codeView({
     const first = range.start + 1;
     const last = range.end + 1;
     const reference = `${state.file.path}:${first === last ? first : `${first}-${last}`}`;
+
     // The text selection when there is one inside the code, else the whole selected lines.
     const text = selectedCodeText() ?? linesText(range);
     // `matches` is the action's own key, which works while the menu is open, as it is shown.
@@ -1118,6 +1217,7 @@ export function codeView({
         run: () => goToDefinition(name.name, name.line),
       });
     }
+
     const note = state.noteByLine.get(line);
     if (note) {
       // Require a second click within 5s before deleting from the context menu.
@@ -1137,6 +1237,7 @@ export function codeView({
         },
       });
     }
+
     actions.push({
       label: "Open in Editor",
       icon: uiIcon("externalLink"),
@@ -1149,6 +1250,7 @@ export function codeView({
         if (!res.ok) throw new Error(await res.text());
       },
     });
+
     return actions;
   }
 
@@ -1160,11 +1262,14 @@ export function codeView({
 
   const picker = definitionsDialog($("definitions-dialog"));
   const history = jumpHistory();
+
   // Every ask is numbered; an answer to an older one, or to one cancelled, is dropped.
   let jumpAsked = 0;
   let jumpRetry = null;
+
   // The line the last jump landed on, 0-based, marked until the next jump: { path, index }.
   let jumped = null;
+
   // Set while Cmd-[ or Cmd-] opens a place, so a held key does not start a second step.
   let stepping = false;
 
@@ -1175,10 +1280,12 @@ export function codeView({
     const caret = document.caretRangeFromPoint(x, y);
     const node = caret?.startContainer;
     if (node?.nodeType !== Node.TEXT_NODE) return null;
+
     const token = node.parentElement;
     const cell = token?.closest(".c");
     if (!cell || !rowsEl.contains(cell)) return null;
     if (token !== cell && [...token.classList].some((cls) => NO_DEFINITION.has(cls))) return null;
+
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     let totalOffset = 0;
     let foundNode = false;
@@ -1190,10 +1297,13 @@ export function codeView({
       }
       totalOffset += cur.data.length;
     }
+
     if (!foundNode) return null;
+
     const fullText = cell.textContent ?? "";
     const found = nameAt(fullText, totalOffset);
     if (!found) return null;
+
     // Past a line's end, WebKit puts the caret after its last character: only a point on
     // the name itself counts.
     const range = document.createRange();
@@ -1206,23 +1316,30 @@ export function codeView({
         range.setStart(cur, found.start - pos);
         startSet = true;
       }
+
       if (startSet && found.end <= next) {
         range.setEnd(cur, found.end - pos);
         break;
       }
+
       pos = next;
     }
+
     const box = range.getBoundingClientRect();
     if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
+
     return { name: found.name, line: Number(cell.closest(".ln").dataset.line) };
   }
 
   function jumpFromPoint(x, y) {
     if (!state.file) return;
+
     if (!state.file.definitions) {
       showToast("No definitions for this file type.");
+
       return;
     }
+
     const found = nameAtPoint(x, y);
     if (found) goToDefinition(found.name, found.line);
   }
@@ -1248,36 +1365,49 @@ export function codeView({
   async function askDefinitions(asked, name, from, line) {
     const query = `name=${encodeURIComponent(name)}&from=${encodeURIComponent(from)}`;
     const response = await fetch(`api/definitions?${query}`);
+
     // A newer jump, Escape, or another file opened meanwhile: the answer is not wanted.
     if (asked !== jumpAsked || (state.file?.path ?? "") !== from) return;
+
     if (!response.ok) {
       showError(await response.text());
+
       return;
     }
+
     const reply = await response.json();
+
     // An Escape during the parse: no further ask. A dialog opened while the index made the
     // jump wait drops it too: the list would open over that dialog, or the code under it move.
     if (asked !== jumpAsked || document.querySelector("dialog[open]")) return;
+
     if (reply.state === "building") {
       jumpRetry = setTimeout(() => askDefinitions(asked, name, from, line), DEFINITIONS_POLL_MS);
+
       return;
     }
+
     const { definitions, total } = reply;
     const here = (definition) =>
       line >= 0 && definition.path === from && definition.line === line + 1;
     if (definitions.length === 0) {
       showToast(`No definition found for ${name}.`);
+
       return;
     }
+
     // Taken before the list opens: a refresh while it is open may change the open file.
     const left = state.file ? currentPlace() : null;
     const target =
       definitions.length === 1 ? definitions[0] : await picker.open(name, definitions, total);
     if (!target || asked !== jumpAsked) return;
+
     if (here(target)) {
       showToast("This is the definition.");
+
       return;
     }
+
     const landed = { path: target.path, line: target.line, scrollTop: null, selection: null };
     const shown = await showPlace(landed);
     if (shown === "shown" && left) history.jump(left, landed);
@@ -1306,16 +1436,19 @@ export function codeView({
       if (opened === "held") return "superseded";
       if (opened !== "shown") return opened;
     }
+
     const returning = place.scrollTop !== null;
     if (!returning && isRendered()) {
       setMarkdownMode("source", { resetScroll: false });
     } else if (returning && place.markdownMode && isMarkdownFile()) {
       setMarkdownMode(place.markdownMode, { resetScroll: false });
     }
+
     if (returning && !isRendered()) {
       const fits = place.selection && Math.max(place.selection.anchor, place.selection.head);
       state.selection = fits !== null && fits < lineCount() ? { ...place.selection } : null;
     }
+
     // A place left before is wherever the pane was scrolled to: no line of it is marked.
     jumped = returning || isRendered() ? null : { path: place.path, index: place.line - 1 };
     landed = returning || isRendered() ? null : place.line - 1;
@@ -1323,6 +1456,7 @@ export function codeView({
     redecorateRows();
     if (returning || isRendered()) codeEl.scrollTo({ top: place.scrollTop ?? 0, behavior: "auto" });
     else scrollSmoothly(codeEl, lineTop(place.line - 1) - codeEl.clientHeight / 3);
+
     return "shown";
   }
 
@@ -1340,11 +1474,14 @@ export function codeView({
 
   async function stepHistory(direction) {
     if (stepping || !state.file) return;
+
     // A draft note keeps the pane, and its lines on screen: no step, not even in the file.
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
+
       return;
     }
+
     cancelJump();
     stepping = true;
     try {
@@ -1362,9 +1499,11 @@ export function codeView({
   // engineer reads.
   function landedLine() {
     if (landed === null || landed >= lineCount()) return null;
+
     const top = lineTop(landed);
     const visible =
       top + lineHeight > codeEl.scrollTop && top < codeEl.scrollTop + codeEl.clientHeight;
+
     return visible ? landed : null;
   }
 
@@ -1376,6 +1515,7 @@ export function codeView({
   function moveCursor(targetLine, extend) {
     const max = lineCount() - 1;
     if (max < 0) return;
+
     const clamped = Math.max(0, Math.min(max, targetLine));
     const anchor = extend ? (landedLine() ?? state.selection?.anchor ?? clamped) : clamped;
     state.selection = { anchor, head: clamped };
@@ -1388,6 +1528,7 @@ export function codeView({
     } else if (bottom > codeEl.scrollTop + codeEl.clientHeight - lineHeight) {
       codeEl.scrollTop = bottom - codeEl.clientHeight + lineHeight * 2;
     }
+
     redecorateRows();
     onActiveLine();
   }
@@ -1396,6 +1537,7 @@ export function codeView({
     if (isComposing(event) || state.composer || !state.file || isRendered()) return;
     if (event.target.matches("input, textarea, select, [contenteditable]")) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
+
     const max = lineCount() - 1;
     if (max < 0) return;
     if (event.key !== "g" || event.shiftKey) lastGAt = 0;
@@ -1437,6 +1579,7 @@ export function codeView({
   const findCount = $("code-find-count");
   const findCaseBtn = $("code-find-case");
   const findRegexBtn = $("code-find-regex");
+
   // The 1-based lines that match, and which of them the pane shows.
   let findMatches = [];
   let findIndex = 0;
@@ -1464,8 +1607,10 @@ export function codeView({
     if (!state.file || !raw) {
       findCount.textContent = "";
       redecorateRows();
+
       return;
     }
+
     if (raw.startsWith(":")) {
       const line = Number(raw.slice(1).trim());
       const max = lineCount();
@@ -1475,16 +1620,21 @@ export function codeView({
       } else {
         findCount.textContent = `1–${max}`;
       }
+
       redecorateRows();
+
       return;
     }
+
     try {
       findMatcher = buildFindRegex(raw);
     } catch {
       findCount.textContent = "Invalid regex";
       redecorateRows();
+
       return;
     }
+
     if (!findCaseSensitive && !findUseRegex) {
       const needle = raw.toLowerCase();
       const lines = searchableLines(state.file.lines);
@@ -1497,10 +1647,12 @@ export function codeView({
         if (findMatcher.test(lineText(state.file.lines[index]))) findMatches.push(index + 1);
       }
     }
+
     if (was !== undefined && findMatches.length > 0) {
       const at = findMatches.findIndex((line) => line >= was);
       findIndex = at === -1 ? findMatches.length - 1 : at;
     }
+
     findCount.textContent = findMatches.length
       ? `${findIndex + 1} / ${findMatches.length}`
       : "0 matches";
@@ -1510,10 +1662,12 @@ export function codeView({
   // Shows the match `delta` after the one shown (0 for that one), wrapping round.
   function stepFind(delta) {
     if (!state.file || findMatches.length === 0) return;
+
     findIndex = (findIndex + delta + findMatches.length) % findMatches.length;
     if (!findInput.value.startsWith(":")) {
       findCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
     }
+
     showLine(findMatches[findIndex]);
   }
 
@@ -1531,10 +1685,12 @@ export function codeView({
   // Closes the bar, and returns whether it was open.
   function closeFind() {
     if (findBar.hidden) return false;
+
     findBar.hidden = true;
     findMatcher = null;
     redecorateRows();
     codeEl.focus();
+
     return true;
   }
 
@@ -1614,6 +1770,7 @@ export function codeView({
       textarea.value = text;
       textarea.style.height = `${textarea.scrollHeight}px`;
     }
+
     placeComposer();
     textarea.focus({ preventScroll: true });
     if (intent === "ask") showAskWarning(composer);
@@ -1646,9 +1803,12 @@ export function codeView({
     } catch {
       // A request that never got an answer costs the warning only.
     }
+
     if (!reply || state.composer !== composer) return;
+
     const warning = askWarning(reply);
     if (!warning || state.composer !== composer) return;
+
     composer.node.querySelector("textarea").before(warning);
     placeComposer();
   }
@@ -1658,6 +1818,7 @@ export function codeView({
   async function closeComposer({ save }) {
     const composer = state.composer;
     if (!composer || composer.saving) return;
+
     const saves = save && composer.text.trim() !== "";
     if (saves) {
       composer.saving = true;
@@ -1677,13 +1838,16 @@ export function codeView({
         textarea.readOnly = false;
         if (saveButton) saveButton.disabled = false;
       }
+
       if (failure) {
         const label = composer.node.querySelector(".composer-label");
         label.textContent = failure;
         label.classList.add("failed");
+
         return;
       }
     }
+
     state.composer = null;
     dropComposer();
     state.selection = null;
@@ -1714,6 +1878,7 @@ export function codeView({
     );
     if (!outcome.ok) return outcome.text;
     if (outcome.taken) indexNotes();
+
     return null;
   }
 
@@ -1752,14 +1917,17 @@ export function codeView({
       if (textarea.value.length < lastLength || lines < lastLines) shrunk = true;
       lastLength = textarea.value.length;
       lastLines = lines;
+
       // Defer the resize and the composer's new place into a single animation frame, and
       // skip `height = "auto"` when text grew without overflowing the current height.
       if (resizeRaf !== null) return;
+
       resizeRaf = requestAnimationFrame(() => {
         resizeRaf = null;
         const needsShrink = shrunk;
         shrunk = false;
         if (!textarea.isConnected) return;
+
         if (needsShrink || textarea.scrollHeight > textarea.clientHeight) {
           textarea.style.height = "auto";
           textarea.style.height = `${textarea.scrollHeight}px`;
@@ -1797,6 +1965,7 @@ export function codeView({
   function placeComposer() {
     const composer = state.composer;
     if (!composer) return;
+
     const pane = codeEl.getBoundingClientRect();
     const margin = marginBox();
     const width = margin ? margin.width : Math.min(320, pane.width - 32);
@@ -1826,6 +1995,7 @@ export function codeView({
       menu.close();
       placeComposer();
       if (renderQueued) return;
+
       renderQueued = true;
       requestAnimationFrame(() => {
         renderQueued = false;
