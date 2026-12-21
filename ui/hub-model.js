@@ -40,8 +40,10 @@ export function unifiedItemId(kind, ...parts) {
 
 function repoBaseName(path) {
   if (!path) return "";
+
   const trimmed = String(path).replace(/\/+$/, "");
   const slash = trimmed.lastIndexOf("/");
+
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 }
 
@@ -65,6 +67,7 @@ function reviewTargetOf(run) {
 function collectPipelineRunIds(pipeline, childrenByParent) {
   const ids = new Set();
   if (!pipeline) return ids;
+
   const queue = [];
   const enqueue = (id) => {
     if (id && !ids.has(id)) {
@@ -86,6 +89,7 @@ function collectPipelineRunIds(pipeline, childrenByParent) {
       enqueue(child.id);
     }
   }
+
   return ids;
 }
 
@@ -95,6 +99,7 @@ function collectPipelineRunIds(pipeline, childrenByParent) {
 function pickLatestReadOnlyPrReview(list) {
   const readOnly = (list ?? []).filter((p) => !p.writablePr);
   if (readOnly.length === 0) return null;
+
   const submitted = readOnly.filter((p) => Boolean(p.prReviewSubmitted));
   if (submitted.length > 0) {
     return [...submitted].sort(
@@ -103,6 +108,7 @@ function pickLatestReadOnlyPrReview(list) {
         (b.createdAt ?? 0) - (a.createdAt ?? 0),
     )[0];
   }
+
   return [...readOnly].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
 }
 
@@ -121,6 +127,7 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
       const thread = threads?.[pipe.id] ?? null;
       const pr = thread?.pullRequest ?? null;
       const open = thread && thread.state !== "discarded" && pr?.state === "open";
+
       return { pipe, state: open ? unpushedState(pr, thread.tip, item) : "none" };
     })
     .filter(({ state }) => state !== "none")
@@ -131,8 +138,10 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
         (b.pipe.createdAt ?? 0) - (a.pipe.createdAt ?? 0),
     );
   if (waiting.length === 0) return null;
+
   const { pipe, outdated } = waiting[0];
   const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
+
   return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated };
 }
 
@@ -151,16 +160,20 @@ function pickBestPipeline(list) {
 // entries (via `reviewOf`) and `RunIndexEntry` summaries (which omit `.entries`).
 function resolveThreadReview(rootId, fullRuns, allRuns) {
   if (!rootId) return null;
+
   const fullReview = reviewOf(rootId, fullRuns);
   if (fullReview) return fullReview;
+
   const indexStages = allRuns
     .filter((r) => reviewTargetOf(r) === rootId)
     .sort((a, b) => runNumber(a.id) - runNumber(b.id));
   if (indexStages.length === 0) return null;
+
   const live = indexStages.some((s) => isLive(s));
   const stopped = indexStages.some(
     (s) => (!isLive(s) && s.status !== "ended") || (s.endReason && s.endReason !== "end_turn"),
   );
+
   return {
     stages: indexStages,
     live,
@@ -176,7 +189,9 @@ function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allR
   if (!pipeline) {
     return { liveRun: null, latestRun: null, postFixReview: null, ownedIds: new Set(), workAt: 0 };
   }
+
   const ownedIds = collectPipelineRunIds(pipeline, childrenByParent);
+
   // The number of the last run that could change the work: none of a pipeline that only
   // reads, of a stage that only reads, or of a review. A review before it is of older work.
   const changes = pipeline.kind === "issue" || Boolean(pipeline.writablePr);
@@ -189,16 +204,20 @@ function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allR
   for (const id of ownedIds) {
     const run = runById.get(id);
     if (!run) continue;
+
     if (changes && !reviewTargetOf(run) && !run.readOnly && !readers.has(id)) {
       workAt = Math.max(workAt, runNumber(run.id));
     }
+
     if (!latestRun || runNumber(run.id) > runNumber(latestRun.id)) latestRun = run;
     if (isLive(run) && (!liveRun || runNumber(run.id) > runNumber(liveRun.id))) liveRun = run;
   }
+
   const postFixReview = resolveThreadReview(pipeline.id, fullRuns, allRuns);
   if (!liveRun && postFixReview?.stages?.length) {
     liveRun = postFixReview.stages.find((stage) => isLive(stage)) ?? null;
   }
+
   return { liveRun, latestRun, postFixReview, ownedIds, workAt };
 }
 
@@ -220,6 +239,7 @@ export function waitingRunOf(pipeline) {
 
 function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   if (!plan?.repoPath) return null;
+
   const candidates = [];
   if (plan.sourceIssue?.number != null) candidates.push(plan.sourceIssue.number);
   // Prefer parent/primary issue role over sub-issues (matching `primaryPublishedIssue`).
@@ -230,10 +250,12 @@ function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   for (const pub of published) {
     if (pub?.number != null && !candidates.includes(pub.number)) candidates.push(pub.number);
   }
+
   for (const num of candidates) {
     const issue = openIssuesByRepoNum.get(`${plan.repoPath}::${num}`);
     if (issue) return issue;
   }
+
   return null;
 }
 
@@ -252,6 +274,7 @@ function planIsOver(plan, repo) {
   if (plan.sourceIssue?.number != null) return read > (plan.createdAt ?? Infinity) && listed();
   if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
   if (read <= (plan.updatedAt ?? 0) + PUBLISHED_GRACE_SECS) return false;
+
   return listed();
 }
 
@@ -305,9 +328,11 @@ function standaloneThreadTitle(run) {
 function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null) {
   if (!pipe) return false;
   if (pinnedPipelineIds?.has(pipe.id)) return true;
+
   const prState = thread?.pullRequest?.state ?? null;
   if (prState === "merged" || prState === "closed") return false;
   if (isPipelineActive(pipe)) return true;
+
   if (
     pipe.status === "awaitingGate" ||
     pipe.status === "needsDecision" ||
@@ -315,7 +340,9 @@ function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null)
   ) {
     return true;
   }
+
   if (prState === "open") return true;
+
   if (pipe.status === "completed") {
     if (
       pipe.kind === "pullRequest" &&
@@ -327,6 +354,7 @@ function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null)
     }
     if (thread?.state === "open" || thread?.state === "evicted") return true;
   }
+
   return false;
 }
 
@@ -389,12 +417,14 @@ export function buildUnifiedHubModel({
       pinnedPlanIds.add(key.slice("plan:".length));
     }
   }
+
   const allRuns = runs ?? [];
   const fullRuns = allRuns.filter((r) => Array.isArray(r?.entries));
   const runById = new Map();
   const childrenByParent = new Map();
   for (const run of allRuns) {
     if (!run?.id) continue;
+
     runById.set(run.id, run);
     const parent = followUpParentOf(run);
     if (parent) {
@@ -409,6 +439,7 @@ export function buildUnifiedHubModel({
   const pipelineOwnedRunIds = new Set();
   for (const pipe of pipelines ?? []) {
     if (!pipe?.id) continue;
+
     const key = `${pipe.kind}::${pipe.number}`;
     const list = pipelinesByKey.get(key) ?? [];
     list.push(pipe);
@@ -432,6 +463,7 @@ export function buildUnifiedHubModel({
       rawItems: [],
     });
   }
+
   const hasSynthesizableLocal = (pipelines ?? []).some((pipe) =>
     shouldSynthesizeMissingPipeline(pipe, threads?.[pipe.id] ?? null, pinnedPipelineIds),
   );
@@ -461,9 +493,11 @@ export function buildUnifiedHubModel({
     const existingKeys = new Set(activeRepo.rawItems.map((it) => `${it.kind}::${it.number}`));
     for (const [key, list] of pipelinesByKey.entries()) {
       if (existingKeys.has(key)) continue;
+
       const pipe = pickBestPipeline(list);
       const thread = pipe ? (threads?.[pipe.id] ?? null) : null;
       if (!shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds)) continue;
+
       activeRepo.rawItems.push({
         repoPath: activeRepoPath,
         repoName: activeRepo.name,
@@ -543,8 +577,10 @@ export function buildUnifiedHubModel({
       } else if (isActiveRepo) {
         openPrsByActiveNum.set(hubItem.number, unified);
       }
+
       byId.set(unified.id, unified);
       allUnfilteredItems.push(unified);
+
       return unified;
     };
 
@@ -575,6 +611,7 @@ export function buildUnifiedHubModel({
           // In a repository not open, no thread is read: its pipeline's summary says the same.
           primaryPr.openedBy = parent.pipeline;
         }
+
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         parent.submittedPrReview = primaryPr.submittedPrReview ?? null;
@@ -583,6 +620,7 @@ export function buildUnifiedHubModel({
           if (primaryPr.thread) parent.prThread = primaryPr.thread;
           if (primaryPr.postFixReview) parent.prPostFixReview = primaryPr.postFixReview;
         }
+
         if (!parent.thread && primaryPr.thread) parent.thread = primaryPr.thread;
         if (!parent.liveRun && primaryPr.liveRun) {
           parent.liveRun = primaryPr.liveRun;
@@ -591,6 +629,7 @@ export function buildUnifiedHubModel({
           }
         }
       }
+
       return { item: parent, children };
     });
 
@@ -611,10 +650,12 @@ export function buildUnifiedHubModel({
   const draftPlans = [];
   for (const plan of plans ?? []) {
     if (!plan?.id) continue;
+
     // A plan still planning, or the one whose page is open, stays until its run ends or the
     // page is left, so that a repository taken off the Hub meanwhile strands no agent.
     const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
     if (!kept && !shownOnHub(plan.repoPath, repoMap, activeRepoPath)) continue;
+
     const attachedIssue = planMatchesOpenIssue(plan, openIssuesByRepoNum);
     if (attachedIssue) {
       if (!attachedIssue.plan || (plan.updatedAt ?? 0) > (attachedIssue.plan.updatedAt ?? 0)) {
@@ -622,7 +663,9 @@ export function buildUnifiedHubModel({
       }
       continue;
     }
+
     if (!kept && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
+
     const unified = {
       id: unifiedItemId("plan", plan.id),
       kind: "plan",
@@ -707,6 +750,7 @@ export function buildUnifiedHubModel({
       steps += 1;
       for (const child of childrenByParent.get(cur.id) ?? []) {
         if (seen.has(child.id)) continue;
+
         seen.add(child.id);
         queue.push(child);
         if (runNumber(child.id) > runNumber(latest.id)) latest = child;
@@ -746,6 +790,7 @@ export function buildUnifiedHubModel({
       if (!matchingPr.liveRun && (liveRun || reviewLive)) {
         matchingPr.liveRun = liveRun ?? postFixReview.stages.find((s) => isLive(s)) ?? null;
       }
+
       if (!matchingPr.postFixReview && postFixReview) matchingPr.postFixReview = postFixReview;
       continue;
     }
@@ -793,6 +838,7 @@ export function buildUnifiedHubModel({
     if (item.kind === "plan" || item.plan) counts.plans += 1;
     if (item.kind === "thread" || item.kind === "open-notes") counts.local += 1;
   }
+
   for (const item of topLevelItems) {
     if (item.timeline?.needsAttention) counts.attention += 1;
     if (item.timeline?.isActive) counts.active += 1;
@@ -832,6 +878,7 @@ export function buildUnifiedHubModel({
       for (const child of entry.children) flatItems.push(child);
     }
   }
+
   for (const planItem of visibleDraftPlans) flatItems.push(planItem);
   for (const localItem of visibleLocalWork) flatItems.push(localItem);
 

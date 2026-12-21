@@ -22,13 +22,17 @@ import { endReason, liveRunActivity, reviewOutcome, runFailure } from "./status.
 // Formats an elapsed duration in seconds into a compact human string ("42s", "3m 12s", "1h 04m").
 export function formatElapsed(startedAtSecs, nowMs = Date.now()) {
   if (!Number.isFinite(startedAtSecs) || startedAtSecs <= 0) return "";
+
   const secs = Math.max(0, Math.floor(nowMs / 1000 - startedAtSecs));
   if (secs < 60) return `${secs}s`;
+
   const mins = Math.floor(secs / 60);
   const remSecs = secs % 60;
   if (mins < 60) return remSecs > 0 ? `${mins}m ${remSecs}s` : `${mins}m`;
+
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
+
   return `${hours}h ${String(remMins).padStart(2, "0")}m`;
 }
 
@@ -38,6 +42,7 @@ function truncateText(text, maxChars = 140) {
     .trim();
   if (!clean) return "";
   if (clean.length <= maxChars) return clean;
+
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
@@ -61,6 +66,7 @@ function priorityChipTone(priority) {
   if (priority === "P0") return "bad";
   if (priority === "P1") return "warn";
   if (priority === "P2") return "accent";
+
   return "neutral";
 }
 
@@ -69,6 +75,7 @@ function mapReadinessTone(tone) {
   if (tone === "failed") return "bad";
   if (tone === "attention") return "warn";
   if (tone === "accent") return "accent";
+
   return "neutral";
 }
 
@@ -88,12 +95,14 @@ function isImplementStageEntry(stage) {
 
 function isPlanningPhase(pipeline) {
   if (!pipeline) return false;
+
   const stages = pipeline.stages ?? [];
   const planIdx = stages.findIndex(isPlanStageEntry);
   const judgeIdx = stages.findIndex(isPlanJudgeStageEntry);
   const maxPlanIdx = Math.max(planIdx, judgeIdx);
   if (maxPlanIdx < 0) return false;
   if (pipeline.status === "awaitingGate") return true;
+
   if (
     pipeline.status === "running" ||
     pipeline.status === "failed" ||
@@ -101,6 +110,7 @@ function isPlanningPhase(pipeline) {
   ) {
     return (pipeline.currentStage ?? 0) <= maxPlanIdx;
   }
+
   return false;
 }
 
@@ -114,8 +124,10 @@ function runAgentSubline(run, stage, nowMs) {
     const elapsed = formatElapsed(run.startedAt, nowMs);
     if (elapsed) parts.push(elapsed);
   }
+
   const activity = run ? liveRunActivity(run) : null;
   if (activity) parts.push(activity);
+
   return parts.join(" · ");
 }
 
@@ -125,6 +137,7 @@ function runAttentionReason(run) {
     const { items } = foldRun(run.entries);
     const perm = openPermission(items);
     if (perm) return `Permission needed: ${truncateText(perm.title || "tool call", 60)}`;
+
     const q = openQuestion(items);
     if (q) return `Question: ${truncateText(q.message || "waiting for answer", 60)}`;
   } else if (run.waitingFor) {
@@ -159,6 +172,7 @@ export function summarizePostFixReview(postFixReview) {
       at: 0,
     };
   }
+
   const live = Boolean(postFixReview.live || postFixReview.stages?.some((stage) => isLive(stage)));
   const hasFullStages =
     Array.isArray(postFixReview.stages) &&
@@ -177,6 +191,7 @@ export function summarizePostFixReview(postFixReview) {
     (!outcome &&
       !live &&
       Boolean(postFixReview.stages?.some((s) => s.endReason && s.endReason !== "end_turn")));
+
   return {
     live,
     failed,
@@ -230,9 +245,11 @@ export function reviewStanding({
 } = {}) {
   const read = reader && !reader.writablePr ? reader : null;
   if (postFix?.live) return { state: "live", source: "here", findings: 0, why: null };
+
   if (read?.status === "running" || read?.status === "awaitingGate") {
     return { state: "live", source: "pr", findings: 0, why: null };
   }
+
   const marks = [];
   const mark = (source, state, findings = 0, why = null) => {
     marks.push({ state, source, findings, why: state === "open" ? why : null });
@@ -241,6 +258,7 @@ export function reviewStanding({
     const state = workAt > postFix.at ? "stale" : postFix.findings > 0 ? "open" : "done";
     mark("here", state, postFix.findings, "findings");
   }
+
   const readAt = read
     ? lastRunAt([read.id, ...(read.stages ?? []).map((stage) => stage.runId)])
     : 0;
@@ -255,10 +273,12 @@ export function reviewStanding({
     const found = read.findings?.length ?? 0;
     mark("pr", readStale ? "stale" : found > 0 ? "open" : "done", found, "findings");
   }
+
   if (prItem?.reviewDecision === "APPROVED") mark("github", "done");
   if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
     mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");
   }
+
   if (lane.some(laneReviewed)) {
     mark("lane", "lane");
     // Who reviewed in the lane: the agents of its review stages that completed.
@@ -269,10 +289,12 @@ export function reviewStanding({
       .filter(Boolean);
     marks.at(-1).by = [...new Set(reviewers)];
   }
+
   for (const state of ["open", "done", "stale", "lane"]) {
     const found = marks.find((each) => each.state === state);
     if (found) return found;
   }
+
   return { state: "none", source: null, findings: 0, why: null };
 }
 
@@ -283,6 +305,7 @@ export function prNextStep({ ahead = false, isDraft = false, standing = null } =
   if (ahead) return "push";
   if (!isDraft) return "merge";
   if (standing?.state === "done") return "ready";
+
   return standing?.state === "open" ? "fix" : "review";
 }
 
@@ -308,9 +331,11 @@ export function prMergeKey(item, localPipelineIds = null) {
   const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
   if (pipe?.writablePr) return `pipeline:${pipe.id}`;
   if (isEmbeddablePipeline(item.openedBy, localPipelineIds)) return `pipeline:${item.openedBy.id}`;
+
   const thread = item.thread;
   const works = !thread?.state || ["open", "evicted"].includes(thread.state);
   if (thread?.id && thread.mode !== "read" && works) return `thread:${thread.id}`;
+
   return null;
 }
 
@@ -331,6 +356,7 @@ export function mergesElsewhere(pipeline) {
 // request the stage shows: an issue's pipeline may have opened another one.
 export function elsewhereMergeId(item) {
   if (!item || item.isActiveRepo) return null;
+
   const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
   const writable = (pipe) => (pipe?.writablePr ? pipe : null);
   const candidates =
@@ -344,6 +370,7 @@ export function elsewhereMergeId(item) {
       mergesElsewhere(each) &&
       (!prHub || Number(prNumberOf(each.pullRequest.url)) === prHub.number),
   );
+
   return pipe?.id ?? null;
 }
 
@@ -377,6 +404,7 @@ export function isItemLaneDiscarded(item) {
   const pipeline = item?.pipeline ?? null;
   const thread = item?.thread ?? null;
   const ownPr = Boolean(effectivePullRequest(thread, pipeline));
+
   return isLaneDiscarded(pipeline, effectiveThreadState(thread, pipeline), ownPr);
 }
 
@@ -385,18 +413,23 @@ export function isItemLaneDiscarded(item) {
 // last done > stages[0].
 export function defaultStageForTimeline(stages) {
   if (!Array.isArray(stages) || stages.length === 0) return null;
+
   const byState = (wanted) => stages.find((stage) => stage.state === wanted);
   const urgent = byState("failed") ?? byState("attention") ?? byState("active");
   if (urgent) return urgent.id;
+
   let lastDoneIdx = -1;
   for (let idx = 0; idx < stages.length; idx += 1) {
     if (stages[idx].state === "done") lastDoneIdx = idx;
   }
+
   if (lastDoneIdx >= 0) {
     const nextUpcoming = stages.slice(lastDoneIdx + 1).find((stage) => stage.state === "upcoming");
     if (nextUpcoming) return nextUpcoming.id;
+
     return stages[lastDoneIdx].id;
   }
+
   return stages[0].id;
 }
 
@@ -405,13 +438,16 @@ export function defaultStageForTimeline(stages) {
 export function resolveInspectedStage(timeline, manualStageId = null) {
   const stages = timeline?.stages ?? [];
   if (stages.length === 0) return { stage: null, isManual: false };
+
   if (manualStageId) {
     const manual = stages.find((stage) => stage.id === manualStageId);
     if (manual) {
       return { stage: manual, isManual: manual.id !== timeline.defaultStageId };
     }
   }
+
   const fallback = stages.find((stage) => stage.id === timeline.defaultStageId) ?? stages[0];
+
   return { stage: fallback, isManual: false };
 }
 
@@ -434,6 +470,7 @@ function finalizeTimeline(track, stages, { headline, activity, tone, microBadge 
     null;
   const needsAttention = indexed.some((s) => s.state === "attention" || s.state === "failed");
   const isActive = indexed.some((s) => s.state === "active");
+
   return {
     track,
     tone,
@@ -460,6 +497,7 @@ function buildIssueTriageStage(item, hubItem, hasPipelineOrPr, nowMs) {
     const score = hubItem.priorityScore != null ? ` (${hubItem.priorityScore})` : "";
     chips.push({ label: `${hubItem.priority}${score}`, tone: priorityChipTone(hubItem.priority) });
   }
+
   const relChip = aiRelevanceChip(ai?.relevance);
   if (relChip) chips.push(relChip);
   if (hubItem?.recommendedLane) {
@@ -502,6 +540,7 @@ function buildIssueTriageStage(item, hubItem, hasPipelineOrPr, nowMs) {
     ai?.summary || hubItem?.aiEvalError || hubItem?.priorityReason || "",
     150,
   );
+
   return {
     id: "triage",
     title: "Triage",
@@ -539,6 +578,7 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
       tone: planJudge.verdict === "approve" ? "ok" : "warn",
     });
   }
+
   if (proposalCount > 0) {
     chips.push({
       label: `${proposalCount} ${proposalCount === 1 ? "proposal" : "proposals"}`,
@@ -758,9 +798,11 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
       tone: prMerged ? "ok" : prClosed ? "bad" : prDraft ? "warn" : "ok",
     });
   }
+
   if (prItem?.changedFiles > 0) {
     chips.push({ label: filesLabel(prItem.changedFiles), tone: "neutral" });
   }
+
   if (prItem && (prItem.additions > 0 || prItem.deletions > 0)) {
     chips.push({ label: `+${prItem.additions} -${prItem.deletions}`, tone: "neutral" });
   }
@@ -871,6 +913,7 @@ export function evaluatePostedPrReview({
   const fixSuppressesChangesRequested = Boolean(
     fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
   );
+
   // GitHub takes no request for changes on one's own pull request: Postil posts it as a
   // comment, which asks for the changes all the same (`requested`).
   const askedChanges =
@@ -888,6 +931,7 @@ export function evaluatePostedPrReview({
       ? (reviewSubmitted.commentsCount ?? 0)
       : 0;
   const changesRequestedLocally = Boolean(!fixedAfterReview && askedChanges);
+
   return {
     fixedAfterReview,
     fixSuppressesChangesRequested,
@@ -931,10 +975,12 @@ function buildReviewAndCiStage({
     ((threadMatchesPr && unpushedState(pr, thread?.tip, prItem) === "push") ||
       pr?.hasUnpushedCommits),
   );
+
   // Another pipeline's fix that may still be pushed; one out of date leads nothing.
   const fixToPush = unpushedFix && !unpushedFix.outdated ? unpushedFix : null;
   const readiness = prItem ? summarizePrReadiness(prItem) : null;
   const hasConflicts = isConflictingPr(prItem);
+
   // Just pushed to or marked ready: the checks the Hub holds are of before.
   const settling = Boolean(prItem?.settling);
   const hasFailingCi =
@@ -942,6 +988,7 @@ function buildReviewAndCiStage({
   const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+
   // Most repositories run CI on drafts: once a check ran, marking it ready starts none.
   const draftCiRan = checksRanOn(prItem);
   const readyAsk = draftCiRan
@@ -1002,6 +1049,7 @@ function buildReviewAndCiStage({
   const olderReadOnlyReview = Boolean(
     ownerPipeline?.writablePr && prPipeline && !prPipeline.writablePr && fixNewerThanReview,
   );
+
   // Failing checks or conflicts come before what a review of the pull request left to do (a
   // failed or stopped one to run again, a finished one to post): the fix changes the code
   // that review read. Commits not pushed come first still, as they may be the fix.
@@ -1018,6 +1066,7 @@ function buildReviewAndCiStage({
       fixPipeline && prPipeline && prPipeline !== fixPipeline && fixNewerThanReview,
     ),
   });
+
   // What the review found counts until the work is changed: after that it is of before.
   const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
 
@@ -1051,6 +1100,7 @@ function buildReviewAndCiStage({
       });
     }
   }
+
   if (ahead) chips.push({ label: "Unpushed commits", tone: "warn" });
   if (hasConflicts) chips.push({ label: "Merge conflicts", tone: "bad" });
 
@@ -1059,8 +1109,10 @@ function buildReviewAndCiStage({
   let subline = "";
   let preview = "";
   let actionHint = "";
+
   // Failed for what GitHub says of the pull request, not for a run of Postil's.
   let byChecks = false;
+
   // What the stage waits for, which every dock of the pull request leads with: "respond" to a
   // run that asks, "work" while a run changes it, "wait" for a review or the checks, "push",
   // "review", "fix" for what a review found, "submit" a review, "fix-ci", "checks", "ready"
@@ -1176,6 +1228,7 @@ function buildReviewAndCiStage({
       next = "fix-ci";
       headline = "Merge conflicts & failing CI";
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
+
       // The conflicts alone: fixing the checks is the step after, on the merged branch.
       actionHint = "Resolve Conflicts →";
     } else if (hasConflicts) {
@@ -1311,7 +1364,9 @@ function unreviewedSays(standing) {
   if (standing.state === "lane") return "Reviewed in the lane only";
   if (standing.state !== "open") return "Not reviewed";
   if (standing.why === "changes") return "Changes requested";
+
   const found = standing.findings;
+
   return `${found} ${found === 1 ? "finding" : "findings"} open`;
 }
 
@@ -1360,6 +1415,7 @@ function buildMergeStage({
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`.trim();
+
     // Postil merges only what a thread of its own opened (docs/design.md, "A pull request is
     // merged from the work that opened it"): the words follow the dock's Merge.
     subline =
@@ -1398,12 +1454,14 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const pr = effectivePullRequest(thread, pipeline);
   const hasPr = Boolean(prItem || pr || hubItem?.linkedPr);
   const threadState = effectiveThreadState(thread, pipeline);
+
   // A lane discarded leaves nothing of it to go on with: the issue reads as not started.
   if (isItemLaneDiscarded(item)) {
     return buildIssueTimeline({ ...item, pipeline: null, thread: null, liveRun: null }, nowMs, {
       discarded: pipeline,
     });
   }
+
   const skippedByLocalEnd = !hasPr && (threadState === "applied" || threadState === "discarded");
 
   const triage = buildIssueTriageStage(
@@ -1417,6 +1475,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   if (discarded && isPlanningPhase(discarded) && plan.state === "upcoming") {
     plan.headline = `Plan discarded ${what}`;
   }
+
   const implement = buildIssueImplementStage(
     item,
     pipeline,
@@ -1429,6 +1488,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   if (discarded && !isPlanningPhase(discarded) && implement.state === "upcoming") {
     implement.headline = `Build discarded ${what}`;
   }
+
   const openPr = buildIssueOpenPrStage(
     item,
     pipeline,
@@ -1439,6 +1499,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     nowMs,
   );
   const prThread = item.prThread ?? thread;
+
   // The thread that built the issue speaks for the pull request only when that is the one it
   // opened: the Hub links an issue to any pull request that names it.
   const ownPr = !prItem || (pr && Number(prNumberOf(pr.url)) === prItem.number);
@@ -1500,6 +1561,7 @@ function buildPrTimeline(item, nowMs) {
   if (prItem?.priority) {
     contextChips.push({ label: prItem.priority, tone: priorityChipTone(prItem.priority) });
   }
+
   if (prItem?.isDraft) contextChips.push({ label: "Draft", tone: "warn" });
   if (prItem?.isFork) contextChips.push({ label: "Fork PR", tone: "warn" });
   if (prItem?.changedFiles > 0) {
@@ -1508,6 +1570,7 @@ function buildPrTimeline(item, nowMs) {
       tone: "neutral",
     });
   }
+
   const branches =
     prItem?.headRef && prItem?.baseRef ? `${prItem.headRef} → ${prItem.baseRef}` : "";
   const triageStage = {
@@ -1544,6 +1607,7 @@ function buildPrTimeline(item, nowMs) {
       fixStage.headline = failed ? "Planning failed" : "Planning stopped";
       fixStage.actionHint = failed ? "Inspect & Retry →" : "Retry Stage →";
     }
+
     stages.push(fixStage);
   }
 
@@ -1580,6 +1644,7 @@ function buildPrTimeline(item, nowMs) {
 
   const focusId = defaultStageForTimeline(stages);
   const focus = stages.find((s) => s.id === focusId) ?? stages[0];
+
   return finalizeTimeline("pr", stages, {
     headline: focus.headline,
     activity: focus.subline || focus.actionHint || focus.preview || "",
@@ -1680,6 +1745,7 @@ function buildPlanTimeline(item) {
   const stages = [draftStage, publishStage, launchStage];
   const focusId = defaultStageForTimeline(stages);
   const focus = stages.find((s) => s.id === focusId) ?? stages[0];
+
   return finalizeTimeline("plan", stages, {
     headline: focus.headline,
     activity: focus.subline || focus.actionHint || focus.preview || "",
@@ -1703,6 +1769,7 @@ function buildPlanTimeline(item) {
 function buildThreadTimeline(item, nowMs) {
   const thread = item.thread ?? null;
   const review = summarizePostFixReview(item.postFixReview);
+
   // A reviewer at work is the Review stage's, not the run it reviews come alive again.
   const reviewer =
     item.postFixReview?.stages?.some((stage) => stage.id === item.liveRun?.id) && item.latestRun
@@ -1757,6 +1824,7 @@ function buildThreadTimeline(item, nowMs) {
 
   if (run?.readOnly || thread?.mode === "read") {
     const stages = [runStage];
+
     return finalizeTimeline("thread", stages, {
       headline: runStage.headline,
       activity: runStage.subline || runStage.actionHint || runStage.preview,
@@ -1854,6 +1922,7 @@ function buildThreadTimeline(item, nowMs) {
   const stages = [runStage, peerStage, finishStage];
   const focusId = defaultStageForTimeline(stages);
   const focus = stages.find((s) => s.id === focusId) ?? stages[0];
+
   return finalizeTimeline("thread", stages, {
     headline: focus.headline,
     activity: focus.subline || focus.actionHint || focus.preview || "",
@@ -1893,6 +1962,7 @@ function stageStateToTone(state) {
   if (state === "failed") return "failed";
   if (state === "attention") return "attention";
   if (state === "done") return "done";
+
   return "idle";
 }
 
@@ -1905,34 +1975,46 @@ function issueMicroBadge(stages, hubItem, pipeline, prItem) {
       if ((prItem?.checks ?? []).some(isFailingCheck) || prItem?.checksState === "failing") {
         return { label: "CI failing", tone: "failed" };
       }
+
       return { label: "Review failed", tone: "failed" };
     }
+
     return { label: `${failed.title} failed`, tone: "failed" };
   }
+
   const active = stages.find((s) => s.state === "active");
   if (active) {
     if (active.id === "triage") return { label: "Eval…", tone: "live" };
     if (active.id === "plan") return { label: "Planning…", tone: "live" };
     if (active.id === "implement") return { label: "Working", tone: "live" };
     if (active.id === "review_ci") return { label: "CI / Review", tone: "live" };
+
     return { label: active.title, tone: "live" };
   }
+
   if (byId.get("plan")?.state === "attention") {
     return {
       label: pipeline?.status === "awaitingGate" ? "Plan Gate" : "Plan",
       tone: "attention",
     };
   }
+
   if (byId.get("implement")?.state === "attention")
     return { label: "Needs you", tone: "attention" };
+
   if (byId.get("open_pr")?.state === "attention") return { label: "Open PR", tone: "attention" };
+
   if (byId.get("review_ci")?.state === "attention")
     return { label: "Review PR", tone: "attention" };
+
   if (byId.get("merge")?.state === "attention") return { label: "Merge", tone: "done" };
+
   if (hubItem?.aiEvaluation?.relevance === "possiblyFixed") {
     return { label: "Fixed?", tone: "attention" };
   }
+
   if (hubItem?.priority) return { label: hubItem.priority, tone: "idle" };
+
   return { label: "Open", tone: "idle" };
 }
 
@@ -1942,10 +2024,13 @@ function prMicroBadge(stages, prItem, reviewPipeline) {
     if (failed.id === "fix" || failed.id === "implement") {
       return { label: "Fix failed", tone: "failed" };
     }
+
     if (reviewPipeline?.status === "failed") return { label: "Review failed", tone: "failed" };
     if (isConflictingPr(prItem)) return { label: "Conflicts", tone: "failed" };
+
     return { label: "CI failing", tone: "failed" };
   }
+
   const active = stages.find((s) => s.state === "active");
   if (active) {
     return {
@@ -1953,14 +2038,18 @@ function prMicroBadge(stages, prItem, reviewPipeline) {
       tone: "live",
     };
   }
+
   const byId = new Map(stages.map((s) => [s.id, s]));
   if (byId.get("fix")?.state === "attention" || byId.get("implement")?.state === "attention") {
     return { label: "Needs you", tone: "attention" };
   }
+
   if (byId.get("merge")?.state === "attention") return { label: "Merge", tone: "done" };
+
   if (byId.get("review_ci")?.state === "attention") {
     return { label: prItem?.isDraft ? "Draft" : "Review", tone: "attention" };
   }
+
   return { label: prItem?.isDraft ? "Draft" : "Open PR", tone: "idle" };
 }
 

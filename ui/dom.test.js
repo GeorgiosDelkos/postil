@@ -28,6 +28,7 @@ function setUp({ withArea }) {
     act: () => calls.push("act"),
   });
   const fire = (target, type) => target.dispatchEvent(new Event(type));
+
   return { button, area, calls, fire };
 }
 
@@ -111,6 +112,7 @@ test("an armed button disarms on its own after a while, and acting starts over",
   assert.deepEqual(calls.slice(3), ["act", "arm"]);
   t.mock.timers.tick(ARMED_FOR_MS - 1);
   assert.deepEqual(calls.slice(3), ["act", "arm"]);
+
   // A blur while not armed does nothing.
   t.mock.timers.tick(1);
   fire(button, "blur");
@@ -204,15 +206,18 @@ test("a button drawn again in place of one armed is armed, until the first would
   const first = draw("first");
   click(first);
   t.mock.timers.tick(1000);
+
   // Drawn again: the old one is taken out, and the blur its removal may send disarms nothing.
   const second = draw("second");
   first.isConnected = false;
   first.dispatchEvent(new Event("blur"));
+
   // One of another key is not.
   draw("other", "take-back:R2");
   assert.deepEqual(calls, ["first arm", "second arm"]);
   click(second);
   assert.deepEqual(calls.slice(2), ["second act"]);
+
   // Acted on, the next one drawn is not armed.
   const third = draw("third");
   click(third);
@@ -360,6 +365,7 @@ test("the arrow keys move between a group's radios and choose the one they reach
     node.getAttribute = () => null;
     node.focus = () => log.push(`focus ${name}`);
     node.click = () => log.push(`click ${name}`);
+
     return node;
   };
   const [a, b, c, d] = [radio("a"), radio("b", true), radio("c"), radio("d")];
@@ -369,6 +375,7 @@ test("the arrow keys move between a group's radios and choose the one they reach
     Object.assign(event, { key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false });
     Object.assign(event, mods);
     target.dispatchEvent(event);
+
     return event.defaultPrevented;
   };
   assert.equal(press(a, "ArrowRight"), true);
@@ -382,6 +389,7 @@ test("the arrow keys move between a group's radios and choose the one they reach
   press(c, "Home");
   press(a, "End");
   assert.deepEqual(log.splice(0), ["focus a", "click a", "focus d", "click d"]);
+
   // On the one it is: focused, not chosen again.
   press(a, "Home");
   assert.deepEqual(log.splice(0), ["focus a"]);
@@ -400,6 +408,7 @@ function fakeRadio(checked = false, disabled = false) {
   node.getAttribute = (name) => (name === "aria-checked" ? String(checked) : null);
   node.focus = () => {};
   node.click = () => node.dispatchEvent(new Event("click"));
+
   return node;
 }
 
@@ -464,11 +473,13 @@ function focusPage() {
     getElementsByClassName: (look) =>
       [...inside].filter((node) => node.isConnected && node.getAttribute("class") === look),
   };
+
   // Takes `node` out, as replaceChildren does, which drops its focus.
   const takeOut = (node) => {
     node.isConnected = false;
     if (doc.activeElement === node) doc.activeElement = body;
   };
+
   return { doc, body, box, container, takeOut };
 }
 

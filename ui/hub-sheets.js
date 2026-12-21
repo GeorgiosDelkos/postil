@@ -39,6 +39,7 @@ function repoRow(repo, { count, openRepo, mutate }) {
   const say = repo.error ? "error" : repo.syncing ? "syncing" : repo.selected ? String(count) : "";
   const state = el("span", `sheet-row-say num${repo.error ? " tone-fail" : ""}`, say);
   const branch = repo.branch || (repo.exists ? "detached" : "missing");
+
   return sheetRow({
     lead: toggle,
     title: repo.name,
@@ -83,10 +84,12 @@ export function fillRepos(sheet, { repos, recent, items, openRepo, mutate, choos
       }),
     );
   }
+
   sheet.body.replaceChildren(...rows);
   if (rows.length === 0) {
     sheet.body.append(el("p", "sheet-none", "No repositories yet"));
   }
+
   const add = pill("Add repository", chooseFolder, { main: true, key: "repo-add", icon: "plus" });
   add.classList.add("hub-add-repo");
   sheet.foot.replaceChildren(add);
@@ -97,11 +100,13 @@ export function fillRepos(sheet, { repos, recent, items, openRepo, mutate, choos
 export function autopilotIdle(ap, rules) {
   if (!ap) return "Reading…";
   if (!ap.enabled || !rules) return "Nothing done yet";
+
   const ruled =
     rules.autoReviewPrs ||
     rules.autoPlanHighPriorityIssues ||
     rules.autoFixMyFailingCi ||
     rules.autoImplementLabel;
+
   return ruled
     ? "Nothing done yet. It acts on what is new on GitHub from now on."
     : "No rule is on, so it does nothing. Turn one on under Rules.";
@@ -163,6 +168,7 @@ const OUTCOMES = {
 export function autopilotOutcome(outcome) {
   const known = Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : null;
   if (known) return { words: known[0], tone: known[1] };
+
   const words = plainWords(outcome) || "Noted";
   const tone = /fail|error/i.test(words)
     ? "fail"
@@ -171,6 +177,7 @@ export function autopilotOutcome(outcome) {
       : /skip|drop/i.test(words)
         ? "rest"
         : "work";
+
   return { words, tone };
 }
 
@@ -209,6 +216,7 @@ function autopilotRow(sheet, entry, openItem) {
         : el("span", "hub-ap-detail", entry.detail),
     );
   }
+
   text.append(name, why);
   row.append(
     dot(tone),
@@ -220,6 +228,7 @@ function autopilotRow(sheet, entry, openItem) {
     sheet.close();
     openItem(entry);
   });
+
   return row;
 }
 
@@ -234,6 +243,7 @@ export const AUTOPILOT_OFF_SAYS =
 // settings' own part, or null before they are read.
 export function autopilotTurnOnSays(rules) {
   if (!rules) return null;
+
   const label = rules.autoImplementLabel?.trim();
   const on = [
     rules.autoReviewPrs && RULES.reviewPr,
@@ -241,6 +251,7 @@ export function autopilotTurnOnSays(rules) {
     rules.autoFixMyFailingCi && RULES.fixFailingCi,
     label && `${RULES.implementEasyIssue} (${label})`,
   ].filter(Boolean);
+
   return on.length === 0
     ? "No rule is on: turned on, it would do nothing. Choose them under Rules first."
     : `Turned on, it first takes up what is open now under: ${on.join(", ")}. Change them under Rules first.`;
@@ -265,8 +276,10 @@ export function autopilotDockLabel(ap) {
   const waiting = autopilotWaiting(ap);
   if (state === "active") {
     const inHand = (ap?.activeCount ?? 0) + waiting;
+
     return inHand > 0 ? `Autopilot: ${inHand} in hand` : "Autopilot: active";
   }
+
   return waiting > 0 ? `Autopilot: ${state} · ${waiting} waiting` : `Autopilot: ${state}`;
 }
 
@@ -282,15 +295,18 @@ export function autopilotPausedSays(ap) {
 export function autopilotQueueSays(ap) {
   const waiting = autopilotWaiting(ap);
   if (!ap || waiting === 0) return null;
+
   const launches = waiting === 1 ? "1 launch waits" : `${waiting} launches wait`;
   const checked =
     "each checked first against its item as it then stands, and dropped if it no longer applies";
   if (!ap.enabled) {
     return `${launches} for Autopilot to be turned on. Then ${waiting === 1 ? "it starts" : "they start"}, ${checked}.`;
   }
+
   if (ap.paused) {
     return `${launches} for Resume. Resumed, ${waiting === 1 ? "it starts" : "they start"} within the limits, ${checked}. Turned off, ${waiting === 1 ? "it waits" : "they wait"} until Autopilot is on again.`;
   }
+
   // Running, what waits is tried again for room, quota, its checks or its evaluation; the
   // history says what each waits for.
   return `${launches} to start, tried again until ${waiting === 1 ? "it can" : "they can"}, ${checked}.`;
@@ -316,6 +332,7 @@ export function autopilotQuotaHoldSays(ap, nowSecs = Date.now() / 1000) {
 // nothing then, so this is where it is said. With none queued, none is said to start.
 export function autopilotDiskHoldSays(ap) {
   if (!ap?.enabled || ap.paused || !ap.diskHold?.detail) return null;
+
   const why = ap.diskHold.detail.replace(/[.\s]+$/, "");
   if (!(ap.pendingCount > 0)) return `Launches are held: ${why}. Ending threads frees some.`;
 
@@ -336,6 +353,7 @@ export function autopilotCatchUpHeldSays(ap) {
     const what = [item, launch.title].filter(Boolean).join(" · ");
     const rule = autopilotRule(launch.rule);
     const by = rule ? ` (${rule})` : "";
+
     return `Catching up on what was open when Autopilot was turned on waits for disk space, from ${what}${by}. Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.`;
   });
 }
@@ -366,6 +384,7 @@ function queuedRow(sheet, ap, queued, openItem) {
       }),
     );
   }
+
   text.append(name, why);
   const waits = !ap.enabled ? "Waiting: off" : ap.paused ? "Waiting: paused" : "Waiting to start";
   row.append(
@@ -378,6 +397,7 @@ function queuedRow(sheet, ap, queued, openItem) {
     sheet.close();
     openItem(queued);
   });
+
   return row;
 }
 
@@ -391,6 +411,7 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
       : ap.paused
         ? "Autopilot is paused"
         : "Autopilot is on";
+
   // What turning it on would take up, then what waits in the queue and what becomes of it,
   // over the history of what was done.
   const rows = [];
@@ -403,14 +424,17 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   for (const held of autopilotCatchUpHeldSays(ap)) {
     rows.push(el("p", "hub-ap-note hub-ap-catch-up-note tone-you", held));
   }
+
   for (const held of autopilotQuotaHoldSays(ap)) {
     rows.push(el("p", "hub-ap-note hub-ap-quota-note tone-you", held));
   }
+
   const queue = autopilotQueueSays(ap);
   if (queue) {
     rows.push(el("p", "hub-ap-note hub-ap-queue-note", queue));
     rows.push(...queuedOf(ap).map((queued) => queuedRow(sheet, ap, queued, openItem)));
   }
+
   const entries = (ap?.entries ?? [])
     .slice(0, 12)
     .map((entry) => autopilotRow(sheet, entry, openItem));
@@ -418,6 +442,7 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (entries.length === 0 && !queue) {
     rows.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
   }
+
   sheet.body.replaceChildren(...rows);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];
   if (ap?.enabled) {
@@ -443,6 +468,7 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
       }),
     );
   }
+
   sheet.foot.replaceChildren(...actions);
 }
 
@@ -480,6 +506,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
     row.type = "button";
     const alert = eventIsAlert(event);
     const title = `${event.repoName} #${event.number} · ${event.title}`;
+
     // The item in three parts (#362): the title is cut first, then the repository's name,
     // and never the item's number, which tells rows of one repository apart.
     const text = el("span", "sheet-row-text hub-event-item");
@@ -489,6 +516,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
       el("span", "hub-event-title", ` · ${event.title}`),
     );
     text.title = title;
+
     // A summary may quote an agent's command at length (#339): it is cut inside the row, so
     // the item and the age stay in sight, and given whole on hover.
     const say = el(
@@ -507,6 +535,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
       sheet.close();
       openEvent(event);
     });
+
     return row;
   });
   if (rows.length === 0) rows.push(el("p", "sheet-none", "Nothing new"));

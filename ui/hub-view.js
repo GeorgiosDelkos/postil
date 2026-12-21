@@ -140,8 +140,10 @@ function eased(change) {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (still || !document.startViewTransition) {
     change();
+
     return;
   }
+
   // A newer one takes over from one under way, whose promises then reject.
   const transition = document.startViewTransition(change);
   for (const step of [transition.ready, transition.finished]) step.catch(() => {});
@@ -158,6 +160,7 @@ function hasPlanJudge(lane, stages, baseLane = null) {
   if (lane === "hard") return true;
   if (lane !== "custom") return false;
   if (stages) return stages.some((s) => s.kind === "planJudge");
+
   return baseLane === "hard";
 }
 
@@ -400,6 +403,7 @@ export function hubView({
     const response = await fetch(route, init);
     const text = await response.text();
     if (!response.ok) throw new Error(text);
+
     return text;
   }
 
@@ -408,6 +412,7 @@ export function hubView({
   }
 
   const BG_REFRESH_COOLDOWN_MS = 750;
+
   // How often, and for how long at most, the record of a thread of a repository not open is
   // read while the merge asked from its Merge stage is under way.
   const ELSEWHERE_POLL_MS = 400;
@@ -433,6 +438,7 @@ export function hubView({
         autopilotPromise,
       ]);
       if (seq !== ui.loadSeq) return;
+
       ui.pollFailures = 0;
       const hubUnchanged =
         background && ui.data !== null && hubText === ui.lastHubText && ui.markedReady.size === 0;
@@ -444,8 +450,10 @@ export function hubView({
         ui.recent = recent;
         onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
+
         return;
       }
+
       const hub = JSON.parse(hubText);
       setHub(hub, hubText);
       ui.loadError = null;
@@ -457,6 +465,7 @@ export function hubView({
         ui.lastAutopilotText = autopilotText;
         ui.autopilot = JSON.parse(autopilotText);
       }
+
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
         0,
@@ -466,14 +475,17 @@ export function hubView({
       } else if (ui.lastAutoSyncMs === 0) {
         ui.lastAutoSyncMs = Date.now();
       }
+
       syncPoll();
       render();
     } catch (error) {
       ui.loadError = String(error?.message ?? error);
+
       // A sync the engineer asked for says why it failed, even once newer state is drawn.
       if (!background) onError(String(error.message ?? error));
       // A newer load replaced this one: its own end schedules the next poll.
       if (seq !== ui.loadSeq) return;
+
       // Polling goes on while the last state read says there is something to wait for, less
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
@@ -491,8 +503,10 @@ export function hubView({
   function refreshInBackground() {
     if (ui.refreshing) {
       ui.refreshAgain = true;
+
       return;
     }
+
     const elapsedMs = Date.now() - ui.lastBgRefreshMs;
     if (elapsedMs < BG_REFRESH_COOLDOWN_MS) {
       if (!ui.refreshTimer) {
@@ -501,13 +515,16 @@ export function hubView({
           void runBackgroundRefresh();
         }, BG_REFRESH_COOLDOWN_MS - elapsedMs);
       }
+
       return;
     }
+
     void runBackgroundRefresh();
   }
 
   async function runBackgroundRefresh() {
     if (ui.refreshing) return;
+
     ui.refreshing = true;
     ui.refreshAgain = false;
     ui.lastBgRefreshMs = Date.now();
@@ -532,6 +549,7 @@ export function hubView({
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
+
     // What waits under an open answer sheet may have been answered elsewhere meanwhile.
     answers?.sync(ui.data?.items ?? []);
   }
@@ -542,6 +560,7 @@ export function hubView({
         method: "POST",
         body: JSON.stringify({ id }),
       });
+
       // Newer than any load under way: one landing after would put the old state back. That
       // load's end would have polled again, so this does.
       ++ui.loadSeq;
@@ -567,11 +586,13 @@ export function hubView({
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
+
     // A pipeline this app runs tells of its every change (`hubChanged`); one another Postil
     // runs tells this one nothing, so the Hub is read again for it.
     const runsElsewhere = Boolean(ui.data?.items?.some((item) => item.pipeline?.runsElsewhere));
     const aiEvaluating = Boolean(ui.data?.items?.some((item) => item.aiEvaluating));
     const scanning = Boolean(ui.data?.ghScanning);
+
     // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
     // clock: a slow poll shows them start.
     // Not while the window is hidden: coming back to it loads anyway.
@@ -600,8 +621,10 @@ export function hubView({
 
   function findPrItem(repoPath, number) {
     if (!repoPath || !number) return null;
+
     const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
     const target = norm(repoPath);
+
     return (
       (ui.data?.items ?? []).find(
         (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
@@ -618,6 +641,7 @@ export function hubView({
   function draftReviewStep(repoPath, number) {
     const prHub = findPrItem(repoPath, number);
     if (!prHub?.isDraft) return null;
+
     const model = buildModel();
     const selected = activeUnifiedItem(model);
     const ownId = hubItemToUnifiedId(prHub);
@@ -626,6 +650,7 @@ export function hubView({
     const item = selected?.id === ownId || linked ? selected : model.byId.get(ownId);
     const stage = reviewStageOf(item);
     if (stage?.prState && stage.prState !== "open") return null;
+
     return {
       standing: stage?.review ?? reviewStandingOf(null),
       next: stage?.next ?? null,
@@ -645,6 +670,7 @@ export function hubView({
       setHub(updatedHub);
       syncPoll();
       render();
+
       return true;
     } catch (error) {
       onError(String(error?.message ?? error));
@@ -706,11 +732,15 @@ export function hubView({
       if (!next) return false;
       match = find(next);
     }
+
     if (!match) {
       onError(`#${about.number} is no longer in ${about.repoName}'s list.`);
+
       return true;
     }
+
     revealItem(match);
+
     return true;
   }
 
@@ -718,11 +748,13 @@ export function hubView({
     const known = getRuns?.() ?? [];
     const idx = getRunIndex?.() ?? [];
     if (idx.length === 0) return known;
+
     const seen = new Set(known.map((r) => r?.id).filter(Boolean));
     const merged = [...known];
     for (const entry of idx) {
       if (entry?.id && !seen.has(entry.id)) merged.push(entry);
     }
+
     return merged;
   }
 
@@ -734,12 +766,14 @@ export function hubView({
       const holder = runsMain.draftHolderInfo?.();
       if (holder?.key) pinned.add(holder.key);
     }
+
     if (ui.pinnedWorkKey) pinned.add(ui.pinnedWorkKey);
     // Keep the currently selected synthesized pipeline across transient `forgetThreads()`
     // re-fetches so background thread reloads never unmount an active follow-up box mid-edit.
     if (ui.selectedSynthesizedPipeId && threads?.[ui.selectedSynthesizedPipeId] === undefined) {
       pinned.add(`pipeline:${ui.selectedSynthesizedPipeId}`);
     }
+
     return pinned;
   }
 
@@ -762,9 +796,11 @@ export function hubView({
   function activeUnifiedItem(model) {
     if (!model || model.flatItems.length === 0) return null;
     if (!ui.selectedId) return null;
+
     if (model.flatItems.some((it) => it.id === ui.selectedId)) {
       return model.byId.get(ui.selectedId) ?? null;
     }
+
     // A local thread whose pull request the Hub has read since is that pull request's item now,
     // and a plan just published its issue's (`buildUnifiedHubModel`): its page stays open.
     return (
@@ -782,10 +818,12 @@ export function hubView({
 
   function requestThreadsForItem(item, localPipelineIds = null) {
     if (!item || !item.isActiveRepo || !requestThread) return;
+
     const ids = localPipelineIds ?? getLocalPipelineIds();
     if (item.pipeline?.id && !item.pipeline.runsElsewhere && ids.has(item.pipeline.id)) {
       requestThread(item.pipeline.id);
     }
+
     if (
       item.prReviewPipeline?.id &&
       !item.prReviewPipeline.runsElsewhere &&
@@ -793,6 +831,7 @@ export function hubView({
     ) {
       requestThread(item.prReviewPipeline.id);
     }
+
     if (item.threadId) requestThread(item.threadId);
     // A review known only by its runs' summaries says nothing of what it found: its runs are
     // read, and until then it does not count as done (timeline-model.js, `reviewStanding`).
@@ -822,6 +861,7 @@ export function hubView({
   // held it at, and the side of Review they chose, are of before there was one.
   function followNewPrs(model, localPipelineIds) {
     if (!ui.data || !model?.byId) return;
+
     const threads = getThreads?.() ?? {};
     // A thread forgotten to be read again says nothing of its pull request meanwhile.
     const reading = ({ pipeline }) =>
@@ -836,33 +876,39 @@ export function hubView({
 
   function selectUnifiedItem(unified, { resetStage = true, fromUser = false } = {}) {
     if (!unified) return;
+
     if (fromUser) {
       ui.pendingSelectIssue = null;
       ui.pendingSelectPlan = null;
       ui.pendingSelectWork = null;
       ui.pinnedWorkKey = null;
     }
+
     const prevId = ui.selectedId;
     ui.selectedId = unified.id;
     if (resetStage && prevId !== unified.id) {
       ui.manualStageByItem.delete(unified.id);
     }
+
     if (unified.hubItem) {
       const key = itemKey(unified.hubItem);
       if (ui.selectedKey !== key) {
         choose(unified.hubItem, getSettingsView?.() ?? null);
       }
+
       retryFailedPreview();
       void autoEvaluateIfStale(unified.hubItem);
     } else {
       ui.selectedKey = null;
     }
+
     requestThreadsForItem(unified);
     render();
   }
 
   function linkedOpenIssuesForPr(prItem) {
     if (!prItem || prItem.kind !== "pullRequest") return [];
+
     const closingNums = new Set(prItem.linkedIssues ?? []);
     const out = [];
     for (const each of ui.data?.items ?? []) {
@@ -872,6 +918,7 @@ export function hubView({
         out.push({ issue: each, closes });
       }
     }
+
     return out;
   }
 
@@ -894,8 +941,10 @@ export function hubView({
     ui.selectedKey = key;
     if (ui.choicesFor === key) {
       applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
+
       return;
     }
+
     ui.choicesFor = key;
     const needsFix = Boolean(prQuickFixAction(item));
     applyLaneState(initialLaneState(item.recommendedLane, { needsFix }), { userEdit: true });
@@ -915,15 +964,18 @@ export function hubView({
     if (ui.selectedId !== nextId) {
       ui.manualStageByItem.delete(nextId);
     }
+
     if (stageId) {
       ui.manualStageByItem.set(nextId, stageId);
       ui.headDigest = null;
       ui.wbDigest = null;
     }
+
     ui.selectedId = nextId;
     if (ui.selectedKey !== key) {
       choose(item, getSettingsView?.() ?? null);
     }
+
     retryFailedPreview();
     render();
     void autoEvaluateIfStale(item);
@@ -943,8 +995,10 @@ export function hubView({
     ) {
       return;
     }
+
     const key = itemKey(item);
     if (ui.autoEvaluating.has(key)) return;
+
     ui.autoEvaluating.add(key);
     const seq = ui.loadSeq;
     try {
@@ -970,6 +1024,7 @@ export function hubView({
           ui.lastHubText = null;
         }
       }
+
       syncPoll();
       render();
     } catch {
@@ -982,6 +1037,7 @@ export function hubView({
   async function fetchStagePreview(lane, kind, writablePr = false, item = null) {
     const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
     const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
+
     // A review of a pull request Postil opened prefers agents other than those that wrote it:
     // the server says which, by the pull request's number and address, in its repository.
     const reviewOf = kind === "pullRequest" && !writablePr && item?.number != null ? item : null;
@@ -992,6 +1048,7 @@ export function hubView({
     // keeps the answer, and one that failed is asked for again once its key is cleared
     // (`retryFailedPreview`, `invalidateStages`).
     if (ui.stagePreviewKey === key) return;
+
     const seq = ++ui.stagePreviewSeq;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
@@ -1007,6 +1064,7 @@ export function hubView({
         `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}${extra}`,
       );
       if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
+
       ui.stagePreview = reply;
       render();
     } catch (error) {
@@ -1024,6 +1082,7 @@ export function hubView({
   function editStage(index, patch, recommendedLane = null) {
     const current = activeStages();
     if (!current || index < 0 || index >= current.length) return;
+
     applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane), { userEdit: true });
     render();
   }
@@ -1031,6 +1090,7 @@ export function hubView({
   async function reEvaluate(item) {
     const targetKey = itemKey(item);
     if (ui.evaluatingKey === targetKey) return;
+
     const editSeq = ui.laneEditSeq;
     ui.evaluatingKey = targetKey;
     render();
@@ -1051,6 +1111,7 @@ export function hubView({
           ui.lastHubText = null;
         }
       }
+
       // A load asked before this answer may hold the item as it was scored before: it draws
       // nothing now, and the poll it would have scheduled is scheduled here.
       ui.loadSeq += 1;
@@ -1078,6 +1139,7 @@ export function hubView({
     { writablePr = null, resolveConflicts = null } = {},
   ) {
     if (ui.launching) return;
+
     ui.launching = true;
     render();
     try {
@@ -1105,6 +1167,7 @@ export function hubView({
       if (extraInstructions) {
         payload.extraInstructions = extraInstructions;
       }
+
       if (lane === "custom") {
         payload.baseLane = ui.baseLane ?? "middle";
         if (ui.customStages?.length) {
@@ -1114,6 +1177,7 @@ export function hubView({
           }));
         }
       }
+
       await launchLane(payload);
     } catch (error) {
       onError(String(error.message ?? error));
@@ -1129,6 +1193,7 @@ export function hubView({
    */
   async function resolveConflictsOf(item, lane) {
     if (ui.launching) return;
+
     ui.launching = true;
     render();
     try {
@@ -1154,6 +1219,7 @@ export function hubView({
           repo: item.repoPath,
         }),
       });
+
       // Ready now, though the sync that reads it back is still to come: drawn so at once, so
       // the button does not come back to mark it ready again. A new object, as each item's
       // redraw check is kept by object.
@@ -1163,6 +1229,7 @@ export function hubView({
         onItems?.(ui.data);
         render();
       }
+
       void load({ sync: true });
     } catch (error) {
       onError(String(error?.message ?? error));
@@ -1178,8 +1245,10 @@ export function hubView({
   function openCreateIssueDialog(given = null) {
     const dialog = issueDialogEl;
     if (!dialog) return;
+
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
     if (repos.length === 0) return;
+
     const typed = given ?? ui.unwritten ?? {};
     if (!given) ui.unwritten = null;
 
@@ -1228,6 +1297,7 @@ export function hubView({
     } catch {
       return;
     }
+
     for (const draft of drafts ?? []) {
       if (ui.writing.has(draft.id)) continue;
       ui.writing.set(draft.id, {
@@ -1240,6 +1310,7 @@ export function hubView({
       });
       void followIssue(draft.id);
     }
+
     if (ui.shown && !ui.selectedId) render();
   }
 
@@ -1251,16 +1322,20 @@ export function hubView({
   async function stopIssue(id) {
     const writing = ui.writing.get(id);
     if (!writing) return;
+
     try {
       const { opening } = await forgetIssue(id);
       if (opening) {
         onNotice?.("The issue is written and is being opened on GitHub.");
+
         return;
       }
     } catch (error) {
       onError(String(error?.message ?? error));
+
       return;
     }
+
     ui.writing.delete(id);
     ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
     render();
@@ -1284,8 +1359,10 @@ export function hubView({
         if (misses < 3) continue;
         reply = { state: "failed", error: String(error?.message ?? error) };
       }
+
       // Stopped from its lane while this was asked.
       if (!ui.writing.has(id)) return;
+
       if (reply.state === "writing") {
         if (writing.activity !== reply.activity) {
           writing.activity = reply.activity ?? "";
@@ -1293,7 +1370,9 @@ export function hubView({
         }
         continue;
       }
+
       ui.writing.delete(id);
+
       // The end was seen: the server may forget it. Until then it tells it again.
       forgetIssue(id).catch(() => {});
       if (reply.state === "done") {
@@ -1310,6 +1389,7 @@ export function hubView({
         ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
         onError(`The issue was not opened: ${reply.error}`);
       }
+
       return;
     }
   }
@@ -1347,6 +1427,7 @@ export function hubView({
   function openCloseIssueDialog(item) {
     const dialog = issueDialogEl;
     if (!dialog || !item || item.kind !== "issue") return;
+
     const closedKey = itemKey(item);
     const closedId = hubItemToUnifiedId(item);
     openCloseIssueModal({
@@ -1383,10 +1464,12 @@ export function hubView({
     if (keepKind !== "runs" && runsMain?.isEmbedded?.()) {
       runsMain.unmountEmbedded();
     }
+
     const planMain = getPlanView?.();
     if (keepKind !== "plan" && planMain?.isEmbedded?.()) {
       planMain.unmountEmbedded();
     }
+
     if (!keepKind) {
       ui.embeddedSelectionKey = null;
       if (ui.dom) {
@@ -1443,6 +1526,7 @@ export function hubView({
     const wbFooter = el("footer", "dock");
     wbFooter.hidden = true;
     workbenchCol.append(wbScroll, wbEmbedded, wbFooter);
+
     // Always there, and empty unless a fix waits to be pushed: the item's rows count on it.
     const notice = el("div", "item-notice");
     itemView.append(head, spineHost, notice, workbenchCol);
@@ -1468,6 +1552,7 @@ export function hubView({
       wbEmbedded,
       wbFooter,
     };
+
     return ui.dom;
   }
 
@@ -1498,19 +1583,23 @@ export function hubView({
     if (requestThread) {
       for (const pid of localPipelineIds) requestThread(pid);
     }
+
     const nowMs = Date.now();
     const model = buildModel(nowMs);
     followNewPrs(model, localPipelineIds);
     if (!ui.shown) {
       ui.lanes = currentLanes(model, nowMs);
       onHiddenChange?.();
+
       return;
     }
+
     const dom = ensureShell();
     const settingsView = getSettingsView?.() ?? null;
     if (settingsView?.settings) {
       models.request(settingsView.settings);
     }
+
     pruneItemMaps(model);
     const selected = activeUnifiedItem(model);
     if (selected) {
@@ -1520,12 +1609,14 @@ export function hubView({
         ui.manualStageByItem.delete(selected.id);
       }
     }
+
     // Another item, or none: what was armed in the one left is not armed here.
     const shownItem = selected?.id ?? null;
     if (shownItem !== ui.armedFor) {
       ui.armedFor = shownItem;
       forgetArmed();
     }
+
     if (selected) {
       ui.selectedSynthesizedPipeId =
         selected.hubItem?.synthetic && selected.pipeline?.id ? selected.pipeline.id : null;
@@ -1540,6 +1631,7 @@ export function hubView({
           // only when the engineer has not manually overridden the lane.
           applyLaneState(syncRecommendedLane(ui, selected.hubItem.recommendedLane));
         }
+
         const lane = ui.chosenLane ?? selected.hubItem.recommendedLane;
         if (!isPipelineActive(selected.hubItem.pipeline)) {
           void fetchStagePreview(
@@ -1563,6 +1655,7 @@ export function hubView({
     const minuteBucket = Math.floor(nowMs / 60_000);
     ui.lanes = currentLanes(model, nowMs);
     renderTopBar(dom);
+
     // The item on screen went away under the focus, as one merged from its Merge stage leaves
     // the Hub: the focus is not left on the page's body.
     const focused = document.activeElement;
@@ -1594,6 +1687,7 @@ export function hubView({
   async function mutateAutopilot({ enabled = null, paused = null } = {}) {
     if (ui.autopilotBusy) return;
     if (enabled === null && !ui.autopilot) return;
+
     ui.autopilotBusy = true;
     ui.autopilotSeq += 1;
     ui.lastAutopilotText = null;
@@ -1602,15 +1696,18 @@ export function hubView({
       if (enabled !== null) {
         if (!setAutopilotEnabled) {
           openSettings?.("autopilot");
+
           return;
         }
         const saved = await setAutopilotEnabled(enabled);
         if (!saved) {
           onError("Could not update Autopilot in Settings.");
           openSettings?.("autopilot");
+
           return;
         }
       }
+
       const next = await fetchJson("api/autopilot/pause", {
         method: "POST",
         body: JSON.stringify({ paused: Boolean(paused) }),
@@ -1642,10 +1739,12 @@ export function hubView({
     const opener = sheetOpener;
     sheetOpener = null;
     if (!opener?.isConnected) return;
+
     const active = document.activeElement;
     if (active !== opener && active && active !== document.body) return;
     if (active !== opener) opener.focus();
     if (document.activeElement !== opener) return;
+
     givenBackTo = opener;
     opener.addEventListener(
       "blur",
@@ -1749,6 +1848,7 @@ export function hubView({
       (ui.data?.repos ?? []).map((repo) => [repo.name, repo.selected, repo.error]),
     ]);
     if (digest === ui.topBarDigest) return;
+
     ui.topBarDigest = digest;
 
     dom.syncBtn.closest(".line-ruler")?.classList.toggle("is-reading", syncing);
@@ -1803,6 +1903,7 @@ export function hubView({
       ui.pendingSelectPlan = null;
       ui.pendingSelectWork = null;
       render();
+
       // The lane it was opened from, or the item's own once that one is gone.
       const lanes = [...hubEl.querySelectorAll("[data-unified-id]")];
       const lane =
@@ -1876,9 +1977,11 @@ export function hubView({
       );
       finished = finished.filter((node) => opens.has(idOf(node)));
     }
+
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
     const lanes = writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
+
     // In the order the timeline draws them, which breaks ties in the order Space steps in.
     return manyRepos() ? byRepository(lanes, openRepoName()) : lanes;
   }
@@ -1896,26 +1999,36 @@ export function hubView({
     const choose = () => openSheet("repos");
     if (!ui.data && ui.loadError) {
       const again = { icon: "refresh", label: "Try again", run: () => void load() };
+
       return say("fail", "alertCircle", "Could not read the Hub", ui.loadError, again);
     }
+
     if (!ui.data || ui.data.syncing) {
       return say("work", "refresh", "Reading GitHub…");
     }
+
     if (repos.length === 0) {
       const add = { icon: "plus", label: "Add repository", run: () => chooseFolderForHub() };
       const text = "Its issues and pull requests appear here.";
+
       return say("work", "layers", "Add a repository", text, add);
     }
+
     if (!repos.some((repo) => repo.selected)) {
       const pick = { icon: "layers", label: "Repositories", run: choose };
+
       return say("work", "layers", "No repository is shown", "", pick);
     }
+
     if (broken) {
       const look = { icon: "layers", label: "Repositories", run: choose };
+
       return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
     }
+
     if (ui.data.ghScanning) return say("work", "refresh", "Reading GitHub…");
     if (!ui.data.ghAvailable) return say("fail", "alertCircle", "GitHub could not be read");
+
     return say("work", "check", "All clear", "Nothing needs you.");
   }
 
@@ -1934,6 +2047,7 @@ export function hubView({
       button.addEventListener("click", state.act.run);
       node.append(button);
     }
+
     return node;
   }
 
@@ -1968,6 +2082,7 @@ export function hubView({
     if (onCreatePlan) {
       actions.push({ label: "New plan", icon: uiIcon("plan"), run: () => newPlan() });
     }
+
     // Over the button: the menu is moved up by what it would cross of the window's bottom.
     openMenu(box.left, box.top - 8 - actions.length * 32 - 16, actions);
   }
@@ -1984,6 +2099,7 @@ export function hubView({
       el("kbd", "", "⌘K"),
     );
     button.addEventListener("click", () => openPalette());
+
     return button;
   }
 
@@ -1994,15 +2110,19 @@ export function hubView({
   function ownLane(away = false) {
     const shown = ui.shownStage;
     if (!ui.shown || !shown || shown.id !== ui.selectedId) return null;
+
     const { lane } = shown;
     if (lane.group !== "you") return null;
+
     return lane.stage !== shown.stageId || away ? lane : null;
   }
 
   function nextKey({ away = false } = {}) {
     const own = ownLane(away);
     if (own) return ["own", own.id, own.stage, own.ask, own.tone];
+
     const next = nextLane();
+
     return next ? [next.id, next.ask, next.tone, next.title] : lineState().title;
   }
 
@@ -2013,6 +2133,7 @@ export function hubView({
     const waiting = autopilotWaiting(ap);
     const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, nextKey()]);
     if (digest === dom.homeDock.dataset.digest) return;
+
     dom.homeDock.dataset.digest = digest;
 
     const tools = el("div", "dock-tools");
@@ -2053,9 +2174,12 @@ export function hubView({
       go.append(el("span", "", own.ask), uiIcon("arrowRight"));
       go.title = [own.stageTitle, own.why].filter(Boolean).join(": ");
       go.addEventListener("click", () => selectStageForItem(own.id, own.stage));
+
       return go;
     }
+
     const next = nextLane();
+
     // Seen from Code or the Map, what it opens is in the Hub.
     const here = (act) => () => {
       if (!ui.shown) showSelf();
@@ -2080,6 +2204,7 @@ export function hubView({
       go.append(el("span", "", state?.act?.label ?? state?.title ?? "Nothing else"));
       if (state?.act) go.addEventListener("click", here(state.act.run));
     }
+
     return go;
   }
 
@@ -2088,6 +2213,7 @@ export function hubView({
     const words = [repoName, item?.hubItem?.priority, ...(item?.hubItem?.labels ?? [])];
     words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
     for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
+
     return words.filter((word) => typeof word === "string").join(" ");
   }
 
@@ -2101,6 +2227,7 @@ export function hubView({
       if (!ui.shown) showSelf();
       action();
     };
+
     // A pull request its issue speaks for has no lane, and is found by its own name.
     const held = new Set(lanes.map((lane) => lane.id));
     for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
@@ -2133,13 +2260,16 @@ export function hubView({
       },
       { id: "sync", icon: "refresh", label: "Sync", quiet: true, run: () => load({ sync: true }) },
     ];
+
     return [...work, ...acts.filter(Boolean).map((entry) => ({ ...entry, run: run(entry.run) }))];
   }
 
   function selectStageForItem(unifiedId, stageId) {
     if (!unifiedId) return;
+
     if (stageId) ui.manualStageByItem.set(unifiedId, stageId);
     else ui.manualStageByItem.delete(unifiedId);
+
     ui.stagePickedFor = unifiedId;
     ui.headDigest = null;
     ui.wbDigest = null;
@@ -2179,6 +2309,7 @@ export function hubView({
       localPipelineIds,
     });
     const showPlanToggle = hasDualPlanModes(selected, activeStage, { localPipelineIds });
+
     // An issue's own page shows the pull request its thread opened before the Hub has read it.
     const hasPrForSubToggle =
       selected.kind === "pr" ? Boolean(selected.hubItem) : itemHasPr(selected);
@@ -2196,6 +2327,7 @@ export function hubView({
     });
     renderItemHead(dom, selected, modes);
     dom.itemView.classList.toggle("is-embedded", Boolean(embeddedTarget));
+
     // The work's own card names the pull request, not what marking it ready does and does not.
     const saysMore = activeStage?.id === "review_ci" && Boolean(activeStage.subline);
     dom.itemView.classList.toggle("keeps-say", saysMore);
@@ -2210,6 +2342,7 @@ export function hubView({
         ui.embeddedSelectionKey = `plan:${embeddedTarget.key}`;
         ui.wbDigest = null;
         planMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key);
+
         return;
       }
     }
@@ -2227,6 +2360,7 @@ export function hubView({
           prViewTab: embeddedTarget.prViewTab,
           atRoot: picked,
         });
+
         return;
       }
     }
@@ -2361,24 +2495,28 @@ export function hubView({
         choice(ui.planSubModeByItem, "plan", "Plan", plan === "plan"),
       ];
     }
+
     if (review && reviewOfBuild) {
       return [
         choice(ui.reviewSubModeByItem, "ci", "Review", review === "ci"),
         choice(ui.reviewSubModeByItem, "embedded", "Work", review !== "ci"),
       ];
     }
+
     if (review) {
       return [
         choice(ui.reviewSubModeByItem, "embedded", "Review", review !== "ci"),
         choice(ui.reviewSubModeByItem, "ci", "Checks", review === "ci"),
       ];
     }
+
     if (merge) {
       return [
         choice(ui.mergeSubModeByItem, "checklist", "Merge", merge !== "embedded"),
         choice(ui.mergeSubModeByItem, "embedded", "Work", merge === "embedded"),
       ];
     }
+
     return [];
   }
 
@@ -2392,6 +2530,7 @@ export function hubView({
     const where = [selected.repoName, tag].filter(Boolean).join(" ");
     const digest = JSON.stringify([selected.id, selected.title, where, modes]);
     if (digest === ui.headDigest) return;
+
     ui.headDigest = digest;
     const back = iconButton("chevronLeft", "Timeline (esc)", backToLine);
     back.classList.add("item-back");
@@ -2413,8 +2552,10 @@ export function hubView({
         button.addEventListener("click", mode.pick);
         group.append(button);
       }
+
       end.append(group);
     }
+
     end.append(el("span", "item-tag num", where));
     keepFocus(dom.head, () => dom.head.replaceChildren(back, title, end));
   }
@@ -2424,11 +2565,14 @@ export function hubView({
   function renderFixNotice(dom, selected, fix) {
     const digest = JSON.stringify([selected.id, fix]);
     if (digest === ui.noticeDigest) return;
+
     ui.noticeDigest = digest;
     if (!fix) {
       dom.notice.replaceChildren();
+
       return;
     }
+
     const row = el("button", `sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
     row.type = "button";
     row.dataset.focusKey = "fix-notice";
@@ -2484,6 +2628,7 @@ export function hubView({
           onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
         }),
       );
+
       return;
     }
 
@@ -2495,6 +2640,7 @@ export function hubView({
           hint: stage?.headline || "No inline details available for this item.",
         }),
       );
+
       return;
     }
 
@@ -2519,8 +2665,10 @@ export function hubView({
           stopHere,
         ),
       );
+
       return;
     }
+
     // Another repository's pipeline stopped or failed at this stage: nothing runs there, and it
     // is retried in place (issue #337).
     if (pipe && endedElsewhere({ ...selected, pipeline: pipe }, stage)) {
@@ -2534,6 +2682,7 @@ export function hubView({
           },
         ),
       );
+
       return;
     }
 
@@ -2564,6 +2713,7 @@ export function hubView({
           onStop: stopHere,
         }),
       );
+
       return;
     }
 
@@ -2586,8 +2736,10 @@ export function hubView({
     if (stage?.id === "implement") {
       if (endedBefore) {
         showEndedBefore();
+
         return;
       }
+
       if (pipe && !selected.isActiveRepo) {
         show(
           buildRunsElsewhereCard(
@@ -2599,8 +2751,10 @@ export function hubView({
             },
           ),
         );
+
         return;
       }
+
       if (selected.linkedPrItem || issueHasOpenPr(item)) {
         const prNum = selected.linkedPrItem?.number ?? openPrInfo(item)?.number;
         show(
@@ -2614,8 +2768,10 @@ export function hubView({
             onSecondary: () => jumpToStage("triage"),
           }),
         );
+
         return;
       }
+
       show(
         buildStageFallbackCard({
           icon: "bolt",
@@ -2625,6 +2781,7 @@ export function hubView({
           onPrimary: () => jumpToStage("triage"),
         }),
       );
+
       return;
     }
 
@@ -2650,6 +2807,7 @@ export function hubView({
       // What runs there is stopped in place, as an issue's Implement stage does (issue #340).
       card.acts.unshift(...stopElsewhereActs({ ...selected, pipeline: pipe }, stopHere));
       show(card);
+
       return;
     }
 
@@ -2673,12 +2831,16 @@ export function hubView({
             onSecondary: prHub ? () => revealItem(prHub) : null,
           }),
         );
+
         return;
       }
+
       if (endedBefore) {
         showEndedBefore();
+
         return;
       }
+
       // Only work done there is ready for its draft; work under way leads to Build below.
       const threadState = pipe?.threadState ?? null;
       if (
@@ -2697,8 +2859,10 @@ export function hubView({
             onPrimary: () => onSwitchRepoPipeline(pipe),
           }),
         );
+
         return;
       }
+
       show(
         buildStageFallbackCard({
           icon: "pr",
@@ -2708,6 +2872,7 @@ export function hubView({
           onPrimary: () => jumpToStage(pipe ? "implement" : "triage"),
         }),
       );
+
       return;
     }
 
@@ -2720,8 +2885,10 @@ export function hubView({
         );
         const can = reviewStageActions(selected, stage, lane, onFixCi, settingsView, canWork);
         show(buildReviewStage(selected, stage, can));
+
         return;
       }
+
       if (!prHub) {
         show(
           buildStageFallbackCard({
@@ -2732,8 +2899,10 @@ export function hubView({
             onPrimary: () => jumpToStage("triage"),
           }),
         );
+
         return;
       }
+
       const prPipe = pipe;
       const prActive = isPipelineActive(prPipe);
       const readiness = buildPrReadiness(prHub, {
@@ -2747,6 +2916,7 @@ export function hubView({
       });
       const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
       const launch = launchActs(prHub, prPipe, prActive, lane, options);
+
       // Mark ready leads when the stage's headline says so: the launch then stands by it.
       const lead = readiness.acts.find(
         (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
@@ -2754,6 +2924,7 @@ export function hubView({
       if (lead) {
         for (const act of launch) act.classList.remove("is-main", "dock-main", "tone-cyan");
       }
+
       show({
         nodes: [
           ...readiness.nodes,
@@ -2761,6 +2932,7 @@ export function hubView({
         ],
         acts: [...readiness.acts.filter((act) => act !== lead), ...launch, ...(lead ? [lead] : [])],
       });
+
       return;
     }
 
@@ -2784,6 +2956,7 @@ export function hubView({
           onSwitchRepo: () => onSwitchRepoPipeline(pipe),
         }),
       );
+
       return;
     }
 
@@ -2820,9 +2993,11 @@ export function hubView({
   // marked ready or moved on since, its reason may be gone.
   function stageMerge(selected, key) {
     if (!selected.isActiveRepo) return elsewhereMerge(selected);
+
     const id = threadIdOfKey(key);
     const runsMain = getRunsMain?.() ?? null;
     if (!id || !runsMain?.mergeThread) return null;
+
     const record = threadOfKey(key);
     const refused = (message) => {
       ui.mergeRefusedByItem.set(selected.id, { message, at: mergeStandOf(threadOfKey(key)) });
@@ -2830,6 +3005,7 @@ export function hubView({
     };
     const kept = ui.mergeRefusedByItem.get(selected.id);
     if (kept && kept.at !== mergeStandOf(record)) ui.mergeRefusedByItem.delete(selected.id);
+
     return {
       id,
       record,
@@ -2841,8 +3017,10 @@ export function hubView({
         const open = getActiveRepoPath?.() ?? null;
         if (selected.repoPath && open && selected.repoPath !== open) {
           refused(`${selected.repoName ?? "Its repository"} is no longer the open project`);
+
           return Promise.resolve();
         }
+
         return runsMain.mergeThread(id, refused);
       },
     };
@@ -2870,8 +3048,10 @@ export function hubView({
   function elsewhereMerge(selected) {
     const id = elsewhereMergeId(selected);
     if (!id) return null;
+
     const { repoPath } = selected;
     const at = elsewhereAt(repoPath, id);
+
     // What a refusal hangs on there: the pull request as the pipelines' summaries say it.
     const stand = () =>
       JSON.stringify(
@@ -2881,6 +3061,7 @@ export function hubView({
       );
     const kept = ui.mergeRefusedByItem.get(selected.id);
     if (kept && kept.at !== stand()) ui.mergeRefusedByItem.delete(selected.id);
+
     return {
       id,
       record: ui.elsewhereThreads.get(at) ?? null,
@@ -2902,8 +3083,10 @@ export function hubView({
             at: stand(),
           });
           render();
+
           return;
         }
+
         await followElsewhereThread(repoPath, id);
         refreshInBackground();
       },
@@ -2925,16 +3108,20 @@ export function hubView({
       } catch {
         break;
       }
+
       const work = record?.pullRequestWork ?? null;
       if (work && work.kind !== "failed") {
         ui.elsewhereThreads.set(at, record);
         continue;
       }
+
       if (work) ui.elsewhereThreads.set(at, record);
       else ui.elsewhereThreads.delete(at);
       render();
+
       return;
     }
+
     ui.elsewhereThreads.delete(at);
     render();
   }
@@ -2998,17 +3185,21 @@ export function hubView({
         render();
       });
     };
+
     // Starting holds until the review shows as running: the request returns before its run
     // is known here, and a second click would start a second review.
     if (ui.reviewStarting === selected.id && stage?.review?.state === "live") {
       ui.reviewStarting = null;
     }
+
     const startedOrNot = () => {
       if (ui.reviewStarting !== selected.id) return;
+
       ui.reviewStarting = null;
       ui.wbDigest = null;
       render();
     };
+
     return {
       lane,
       launching: ui.launching,
@@ -3022,6 +3213,7 @@ export function hubView({
       onReview: canReview
         ? () => {
             if (ui.reviewStarting) return;
+
             ui.reviewStarting = selected.id;
             render();
             void Promise.resolve(runsMain.startReview(pipe.id)).then(
@@ -3074,6 +3266,7 @@ export function hubView({
       };
       peeks.push({ key: "memory", icon: "database", label: "What the team remembers", draw });
     }
+
     if (item.affectedComponents?.length) {
       const draw = () => {
         const chips = el("div", "hub-chip-row");
@@ -3082,6 +3275,7 @@ export function hubView({
       };
       peeks.push({ key: "parts", icon: "layers", label: "Parts it touches", draw });
     }
+
     return peeks;
   }
 
@@ -3092,6 +3286,7 @@ export function hubView({
     for (const label of (item.labels ?? []).slice(0, 4)) {
       facts.append(el("span", "hub-label-chip", label));
     }
+
     if (item.kind === "pullRequest") {
       if (item.isFork) facts.append(el("span", "hub-label-chip", "Fork"));
       for (const { issue, closes } of linkedOpenIssuesForPr(item)) {
@@ -3100,10 +3295,12 @@ export function hubView({
         open.title = issue.title;
         facts.append(open);
       }
+
       const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
       const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
       facts.append(el("span", "num", size), el("code", "", branches));
     }
+
     const by = [item.author ? `@${item.author}` : "", formatAge(item.updatedAt)];
     facts.append(el("span", "about-by", by.filter(Boolean).join(" · ")));
     const body = el("div", "hub-insp-desc hub-prose");
@@ -3112,7 +3309,9 @@ export function hubView({
     } else {
       body.append(el("p", "hub-doc-empty", "Nothing written."));
     }
+
     about.append(facts, body);
+
     return about;
   }
 
@@ -3123,6 +3322,7 @@ export function hubView({
       const end = el("span", "row-end");
       end.append(el("span", "num", detail), ...[act ?? []].flat());
       line.append(uiIcon("bolt"), el("span", "row-name", text), end);
+
       return line;
     };
     if (pipe && !activePipe) {
@@ -3155,6 +3355,7 @@ export function hubView({
           goToPipeline(item.repoPath, pipe.id, null);
         }
       };
+
       // A failed or stopped pipeline of another repository is retried in its runner, the
       // open project left as it is (issue #301).
       const retryHere =
@@ -3171,6 +3372,7 @@ export function hubView({
           }),
         );
       }
+
       return row(
         needsDecisionCallout ? "you" : (PIPE_TONE[pipe.status] ?? "rest"),
         summaryText,
@@ -3178,6 +3380,7 @@ export function hubView({
         acts,
       );
     }
+
     if (!pipe && item.kind === "issue" && item.linkedPr) {
       const pr = item.linkedPr;
       const linkedItem = (ui.data?.items ?? []).find(
@@ -3186,6 +3389,7 @@ export function hubView({
           each.repoPath === item.repoPath &&
           each.number === pr.number,
       );
+
       return row(
         "done",
         `PR #${pr.number} is open`,
@@ -3193,6 +3397,7 @@ export function hubView({
         linkedItem ? pill("Open", () => revealItem(linkedItem), { key: "last-run" }) : null,
       );
     }
+
     return null;
   }
 
@@ -3254,6 +3459,7 @@ export function hubView({
       if (aiEval.summary) {
         evalCard.append(el("p", "hub-ai-eval-summary", aiEval.summary));
       }
+
       const repeats = duplicateNote(item, ui.data?.items);
       if (repeats) evalCard.append(el("p", "hub-insp-hint hub-ai-duplicate", repeats));
       if (aiEval.considerations?.length) {
@@ -3263,6 +3469,7 @@ export function hubView({
         }
         evalCard.append(list);
       }
+
       if (
         item.kind === "issue" &&
         (aiEval.relevance === "possiblyFixed" || aiEval.relevance === "irrelevant")
@@ -3289,6 +3496,7 @@ export function hubView({
         evalCard.append(closeBar);
       }
     }
+
     if (item.aiEvaluating) {
       const progress = el("div", "hub-ai-eval-progress");
       progress.append(
@@ -3306,18 +3514,23 @@ export function hubView({
       const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
       evalCard.append(errRow);
     }
+
     triageSec.append(evalCard);
+
     return triageSec;
   }
 
   // The steps of a lane as icons, for its card.
   function lanePath(lane, kind) {
     if (lane === "custom") return ["sliders"];
+
     const check = "shieldCheck";
     if (kind === "pullRequest") {
       return { easy: [check], middle: [check, check], hard: [check, check, "scale"] }[lane];
     }
+
     const hard = ["plan", "scale", "bolt", check, check, "scale"];
+
     return { easy: ["bolt"], middle: ["bolt", check, "scale"], hard }[lane];
   }
 
@@ -3362,6 +3575,7 @@ export function hubView({
           }),
         );
       }
+
       const jump = (kind) => {
         if (item.kind === "pullRequest") return pipe.writablePr ? "fix" : "review_ci";
         return kind === "plan" || kind === "planJudge" ? "plan" : "implement";
@@ -3381,6 +3595,7 @@ export function hubView({
         if (logo) button.prepend(logo);
         stages.append(button);
       }
+
       return [
         hero({
           tone: waits ? "you" : "work",
@@ -3394,8 +3609,10 @@ export function hubView({
         stages,
       ];
     }
+
     if (issuePr) {
       const name = issuePr.number ? `PR #${issuePr.number}` : "A pull request";
+
       return [
         hero({
           tone: "done",
@@ -3405,6 +3622,7 @@ export function hubView({
         }),
       ];
     }
+
     {
       // Compact Factory Execution Strip: PR Mode (if PR) + 1-row icon Lane Bar + inline Stages.
       const factorySec = el("section", "lanes");
@@ -3427,12 +3645,14 @@ export function hubView({
           opt.append(uiIcon(m.icon), el("span", "", m.label));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
+
             applyLaneState(switchPrMode(ui, m.id, item.recommendedLane), { userEdit: true });
             retryFailedPreview();
             render();
           });
           modeGroup.append(opt);
         }
+
         controlsRowTop.append(modeGroup);
       }
 
@@ -3458,6 +3678,7 @@ export function hubView({
           step.append(uiIcon(icon));
           path.append(step);
         }
+
         const name = el("strong", "lane-name", laneLabel(candidate));
         if (rec) name.append(uiIcon("sparkles", "lane-rec"));
         opt.append(path, name, el("span", "lane-says", LANE_SAYS[summaryKind]?.[candidate] ?? ""));
@@ -3471,6 +3692,7 @@ export function hubView({
         });
         laneBar.append(opt);
       }
+
       controlsRowTop.append(laneBar);
       factorySec.append(controlsRowTop);
 
@@ -3506,6 +3728,7 @@ export function hubView({
           bead.addEventListener("click", customize);
           chain.append(bead);
         }
+
         inlineBar.append(chain);
         const author = reviewAuthorNote(item, lane, ui.prMode, ui.stagePreview, ui.customStages);
         if (author) inlineBar.append(el("span", "team-author", author));
@@ -3549,6 +3772,7 @@ export function hubView({
           toggleRosterBtn.setAttribute("aria-expanded", String(showCards));
           inlineRight.append(toggleRosterBtn);
         }
+
         inlineBar.append(inlineRight);
         factorySec.append(inlineBar);
 
@@ -3591,6 +3815,7 @@ export function hubView({
       } else {
         factorySec.append(el("div", "hub-insp-hint", "Loading stages…"));
       }
+
       wbBody.append(factorySec);
     }
 
@@ -3636,6 +3861,7 @@ export function hubView({
           goToActive(item, pipe);
         }
       });
+
       // Another repository's run is stopped in place, as on its Implement stage (issue #340).
       const there = { repoPath: item.repoPath, isActiveRepo, pipeline: pipe };
       acts.push(...stopElsewhereActs(there, (runId) => void stopElsewhere(item, runId)), goBtn);
@@ -3677,6 +3903,7 @@ export function hubView({
         planBtn.addEventListener("click", () => onPlanIssue(item));
         acts.push(planBtn);
       }
+
       // A blocked issue is not recommended to start: its button is no main one, and says it
       // starts anyway, beside a link to what blocks it (#296).
       const blocked = blockerOf(item);
@@ -3693,6 +3920,7 @@ export function hubView({
       if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
       startBtn.type = "button";
       startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
+
       // What is red is named in the prompt, as the quick Fix of the review mode names it.
       const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
       // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
@@ -3707,6 +3935,7 @@ export function hubView({
         startBtn.title =
           fix.kind === "conflicts_and_ci" ? "Resolve Conflicts & Fix CI" : fix.labelBase;
       }
+
       startBtn.addEventListener(
         "click",
         () =>
@@ -3728,8 +3957,10 @@ export function hubView({
       link.href = href;
       link.rel = "noopener noreferrer";
     }
+
     link.title = blocked.title;
     link.append(uiIcon("alertCircle"), el("span", "", blocked.text));
+
     return link;
   }
 
@@ -3755,6 +3986,7 @@ export function hubView({
       code.disabled = repo ? !repo.exists : false;
       links.push(code);
     }
+
     const url = webUrl(item?.url);
     if (url) {
       const link = el("a", "icon-button");
@@ -3765,6 +3997,7 @@ export function hubView({
       link.append(uiIcon("externalLink"));
       links.push(link);
     }
+
     return links;
   }
 
@@ -3774,9 +4007,11 @@ export function hubView({
 
   function resolveRunIdToWorkKey(rawKey) {
     if (!rawKey?.startsWith("thread:")) return { key: rawKey, runId: null };
+
     const parts = rawKey.split(":");
     const id = parts[1];
     if (!id) return { key: rawKey, runId: null };
+
     const pipelines = getPipelines?.() ?? [];
     for (const pipe of pipelines) {
       if (!pipe?.id) continue;
@@ -3785,6 +4020,7 @@ export function hubView({
         return { key: `pipeline:${pipe.id}`, runId: id };
       }
     }
+
     const allRuns = gatherRunsForModel();
     const byId = new Map(allRuns.filter((r) => r?.id).map((r) => [r.id, r]));
     let cur = byId.get(id);
@@ -3797,10 +4033,12 @@ export function hubView({
         cur.entries?.find((e) => e.kind === "prompt")?.followUpOf ??
         null;
       if (!parentId || seen.has(parentId)) break;
+
       seen.add(parentId);
       rootId = parentId;
       cur = byId.get(parentId);
     }
+
     if (rootId !== id) {
       for (const pipe of pipelines) {
         if (!pipe?.id) continue;
@@ -3808,13 +4046,16 @@ export function hubView({
           return { key: `pipeline:${pipe.id}`, runId: id };
         }
       }
+
       return { key: `thread:${rootId}`, runId: id };
     }
+
     return { key: rawKey, runId: null };
   }
 
   function selectPlanInternal(planId, { fromPending = false } = {}) {
     if (!planId) return false;
+
     const model = buildModel();
     // Prefer an attached GitHub Issue item if Hub data has already linked this plan.
     for (const item of model.byId.values()) {
@@ -3823,22 +4064,27 @@ export function hubView({
         ui.planSubModeByItem.set(item.id, "plan");
         selectUnifiedItem(item, { resetStage: false });
         selectStageForItem(item.id, "plan");
+
         return true;
       }
     }
+
     const draftId = unifiedItemId("plan", planId);
     const draft = model.byId.get(draftId);
     if (draft) {
       // If `ui.data` hasn't loaded yet, keep pending so an issue-linked plan re-resolves on load.
       ui.pendingSelectPlan = ui.data ? null : planId;
       selectUnifiedItem(draft);
+
       return true;
     }
+
     if (!fromPending) {
       ui.pendingSelectPlan = planId;
       ui.selectedId = draftId;
       render();
     }
+
     return false;
   }
 
@@ -3847,6 +4093,7 @@ export function hubView({
     { prViewTab = null, runId = null, pin = false, fromPending = false } = {},
   ) {
     if (!key) return false;
+
     const resolved = resolveRunIdToWorkKey(key);
     const effectiveKey = resolved.key;
     const effectiveRunId = runId ?? resolved.runId;
@@ -3921,6 +4168,7 @@ export function hubView({
       if (targetStageId === "plan" && effectiveKey.startsWith("pipeline:")) {
         ui.planSubModeByItem.set(targetItem.id, "gate");
       }
+
       selectUnifiedItem(targetItem, { resetStage: false });
       if (targetStageId) selectStageForItem(targetItem.id, targetStageId);
       // Forward deep sub-node selection (`note:N1`, `pipeline:R10:stage:0`, or `runId`).
@@ -3934,6 +4182,7 @@ export function hubView({
           runsMain.selectKey(effectiveKey);
         }
       }
+
       return true;
     }
 
@@ -3941,6 +4190,7 @@ export function hubView({
       ui.pendingSelectWork = { key: effectiveKey, prViewTab, runId: effectiveRunId, pin };
       render();
     }
+
     return false;
   }
 
@@ -3982,6 +4232,7 @@ export function hubView({
       hubEl.hidden = false;
       render();
       void resumeIssues();
+
       // What is known shows at once and is read again: while the Hub was hidden nothing told of
       // what another Postil's runs did.
       void load({ background: ui.data !== null });
@@ -4032,8 +4283,10 @@ export function hubView({
         const match = repos.find((r) => r.path === selected.repoPath && r.exists);
         if (match) return match.path;
       }
+
       const firstSelected = repos.find((r) => r.selected && r.exists);
       if (firstSelected) return firstSelected.path;
+
       return repos.find((r) => r.exists)?.path ?? null;
     },
     monitoredRepos() {
@@ -4045,8 +4298,10 @@ export function hubView({
     selectIssue(repoPath, number, stageId = null) {
       if (!ui.data) {
         ui.pendingSelectIssue = { repoPath, number, stageId };
+
         return;
       }
+
       const items = ui.data.items ?? [];
       const found = items.find(
         (it) => it.kind === "issue" && it.repoPath === repoPath && it.number === number,

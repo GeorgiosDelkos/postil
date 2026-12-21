@@ -47,6 +47,7 @@ async function fetchJson(url, options) {
     }
     throw new Error(message || `Request failed (${response.status})`);
   }
+
   return text ? JSON.parse(text) : null;
 }
 
@@ -142,6 +143,7 @@ export function planView({
     clearTimeout(ui.pollTimer);
     ui.pollTimer = null;
     if (!isRendered()) return;
+
     if (hasActivePlanRun(ui.plans)) {
       ui.pollTimer = setTimeout(() => void load({ background: true }), PLAN_POLL_MS);
     }
@@ -149,6 +151,7 @@ export function planView({
 
   function upsertPlan(plan) {
     if (!plan?.id) return;
+
     ui.loadEpoch += 1;
     ui.lastJson = null;
     const idx = ui.plans.findIndex((p) => p.id === plan.id);
@@ -162,8 +165,10 @@ export function planView({
   async function load({ background = false } = {}) {
     if (ui.refreshing) {
       ui.refreshAgain = true;
+
       return ui.loadPromise;
     }
+
     ui.refreshing = true;
     const epochAtStart = ui.loadEpoch;
     const promise = (async () => {
@@ -171,15 +176,18 @@ export function planView({
         const response = await fetch("api/plans");
         const text = await response.text();
         if (!response.ok) throw new Error(text || `Failed to load plans (${response.status})`);
+
         // Discard stale poll response if a local mutation happened while this GET was in flight.
         if (ui.loadEpoch !== epochAtStart) {
           syncPoll();
           return;
         }
+
         if (background && text === ui.lastJson) {
           syncPoll();
           return;
         }
+
         ui.lastJson = text;
         const data = JSON.parse(text);
         ui.plans = Array.isArray(data?.plans) ? data.plans : [];
@@ -191,6 +199,7 @@ export function planView({
           if (settingsView?.settings) models.request(settingsView.settings);
           render();
         }
+
         syncPoll();
       } catch (error) {
         if (!background) onError?.(String(error?.message ?? error));
@@ -206,6 +215,7 @@ export function planView({
       }
     })();
     ui.loadPromise = promise;
+
     return promise;
   }
 
@@ -214,14 +224,17 @@ export function planView({
     const chosen = ui.parts.get(plan.id);
     if (chosen !== undefined) return chosen;
     if (plan.activeRunId) return "talk";
+
     // What the last turn came back with: an answer stays to be read, a change is shown.
     const before = ui.turnFrom.get(plan.id);
     if (before && !ui.startingTurn.has(plan.id)) {
       const now = turnState(plan);
       if (now.judge !== before.judge) return "judge";
       if (now.document !== before.document) return "plan";
+
       return now.subIssues !== before.subIssues ? "issues" : "talk";
     }
+
     return plan.document || !plan.turns?.length ? "plan" : "talk";
   }
 
@@ -269,9 +282,11 @@ export function planView({
     const kept = ui.editDrafts.get(plan.id);
     // One nothing was typed in follows the plan, which the planner may have changed since.
     if (kept && (isEditDraftDirty(kept) || !differs(kept.base, now))) return kept;
+
     // `base` is the plan as it was when the draft was begun.
     const draft = { ...now, base: now };
     ui.editDrafts.set(plan.id, draft);
+
     return draft;
   }
 
@@ -295,8 +310,10 @@ export function planView({
     const title = draft.title.trim();
     if (!title) {
       onError?.("Plan title cannot be empty.");
+
       return;
     }
+
     ui.savingEdit.add(plan.id);
     renderMain();
     try {
@@ -351,12 +368,15 @@ export function planView({
       });
       upsertPlan(updated);
       render();
+
       return updated;
     } catch (error) {
       onError?.(String(error?.message ?? error));
+
       // Reconcile native checkboxes/selects back to server state when a PUT fails.
       ui.mainDigest = null;
       render();
+
       return null;
     }
   }
@@ -368,8 +388,10 @@ export function planView({
     const next = prev.then(async () => {
       const latest = ui.plans.find((p) => p.id === planId);
       if (!latest) return null;
+
       const patch = buildPatch(latest);
       if (!patch) return latest;
+
       return updatePlanPatch(planId, patch);
     });
     const settled = next.catch(() => null);
@@ -377,6 +399,7 @@ export function planView({
     void settled.finally(() => {
       if (ui.patchQueues.get(planId) === settled) ui.patchQueues.delete(planId);
     });
+
     return next;
   }
 
@@ -391,6 +414,7 @@ export function planView({
     const text = String(promptText ?? "").trim();
     if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
     if (editsHold(plan)) return;
+
     ui.lastRunKind.set(plan.id, split ? "split" : "turn");
     ui.startingTurn.add(plan.id);
     ui.turnFrom.set(plan.id, turnState(plan));
@@ -408,6 +432,7 @@ export function planView({
           split,
         }),
       });
+
       // A button beside the box sends its own words: what is written there stays.
       if ((ui.promptDrafts.get(plan.id) ?? "").trim() === text) ui.promptDrafts.set(plan.id, "");
       ui.editDrafts.delete(plan.id);
@@ -425,9 +450,12 @@ export function planView({
   async function triggerJudge(plan) {
     if (!plan.document) {
       onError?.("Draft a plan before requesting a Plan Judge critique.");
+
       return;
     }
+
     if (plan.activeRunId || ui.startingTurn.has(plan.id) || editsHold(plan)) return;
+
     ui.lastRunKind.set(plan.id, "judge");
     ui.startingTurn.add(plan.id);
     ui.turnFrom.set(plan.id, turnState(plan));
@@ -492,10 +520,13 @@ export function planView({
     ) {
       return;
     }
+
     if (isEditDraftDirty(ui.editDrafts.get(plan.id))) {
       onError?.("Save your plan edits before exporting to docs/plans/.");
+
       return;
     }
+
     ui.exporting.add(plan.id);
     renderMain();
     try {
@@ -519,6 +550,7 @@ export function planView({
   ) {
     if (ui.publishing.has(plan.id) || ui.launching.has(plan.id) || plan.activeRunId) return;
     if (editsHold(plan)) return;
+
     ui.publishing.add(plan.id);
     renderMain();
     try {
@@ -541,6 +573,7 @@ export function planView({
       } else if (reply?.issues?.[0]) {
         onNotice?.(`Published Issue #${reply.issues[0].number}.`);
       }
+
       render();
       if (launch) {
         const target = primaryPublishedIssue(updated);
@@ -558,6 +591,7 @@ export function planView({
 
   async function launchIssueLane(plan, issue) {
     if (!onLaunchLane || ui.launching.has(plan.id) || editsHold(plan)) return;
+
     ui.launching.add(plan.id);
     renderMain();
     try {
@@ -591,11 +625,13 @@ export function planView({
         const open = () => onOpenHubIssue(plan.repoPath, issue.number);
         end.append(iconButton("arrowRight", `Open #${issue.number} here`, open));
       }
+
       if (webUrl(issue.url)) end.append(linkButton(issue.url, `Open #${issue.number} on GitHub`));
       const name = el("span", "row-name", `#${issue.number} ${issue.title}`);
       row.append(uiIcon("issue"), name, end);
       box.append(row);
     }
+
     for (const sub of plan.subIssues ?? []) box.append(buildSubIssue(plan, sub));
 
     const tools = el("div", "plan-tools");
@@ -612,6 +648,7 @@ export function planView({
     split.title = "One issue per pull request, instead of one for all of it";
     tools.append(add, split);
     box.append(tools);
+
     return box;
   }
 
@@ -622,6 +659,7 @@ export function planView({
     link.title = label;
     link.setAttribute("aria-label", label);
     link.append(uiIcon("externalLink"));
+
     return link;
   }
 
@@ -641,6 +679,7 @@ export function planView({
         dependsOn: [],
         included: true,
       };
+
       return { subIssues: [...latestSubs, added] };
     });
   }
@@ -673,6 +712,7 @@ export function planView({
       const trimmed = title.value.trim();
       ui.subTitleDrafts.delete(draftKey);
       if (!trimmed || trimmed === sub.title) return;
+
       void queuePlanPatch(plan.id, (latest) => ({
         subIssues: (latest.subIssues ?? []).map((s) =>
           s.id === sub.id ? { ...s, title: trimmed } : s,
@@ -697,13 +737,16 @@ export function planView({
       };
       end.append(iconButton("close", `Remove ${sub.title}`, remove));
     }
+
     row.append(check, text, end);
+
     return row;
   }
 
   function pickProposal(plan, proposal, selected, checked) {
     if (checked) selected.add(proposal.id);
     else selected.delete(proposal.id);
+
     const seq = (ui.proposalSeq.get(plan.id) ?? 0) + 1;
     ui.proposalSeq.set(plan.id, seq);
     void queuePlanPatch(plan.id, (latest) => {
@@ -730,6 +773,7 @@ export function planView({
     const mdOpts = mdOptsFor(plan);
     if (judge.critique) box.append(markdownView(judge.critique, "hub-prose", mdOpts));
     if (!judge.proposals?.length) return box;
+
     const selected = proposalSetFor(plan);
     const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
     const apply = pill(
@@ -737,6 +781,7 @@ export function planView({
       () => {
         const chosen = judge.proposals.filter((p) => selected.has(p.id));
         if (!chosen.length) return;
+
         const lines = chosen.map((p) => `- ${p.id} (${p.priority}): ${p.title} — ${p.detail}`);
         const intro = "Incorporate these selected Plan Judge proposals into the Plan Document:";
         void sendTurn(plan, `${intro}\n\n${lines.join("\n")}`);
@@ -762,9 +807,11 @@ export function planView({
       row.append(check, text, el("span", "num", proposal.priority));
       box.append(row);
     }
+
     const tools = el("div", "plan-tools");
     tools.append(apply);
     box.append(tools);
+
     return box;
   }
 
@@ -784,6 +831,7 @@ export function planView({
         draft[key] = input.value;
       });
       wrap.append(input);
+
       return wrap;
     };
     form.append(
@@ -797,6 +845,7 @@ export function planView({
       field("Risks, one per line", "risks", 3, "What could go wrong"),
       field("Tests, one per line", "tests", 3, "cargo test --locked"),
     );
+
     return form;
   }
 
@@ -814,6 +863,7 @@ export function planView({
       path.append(step);
       button.append(path, el("strong", "lane-name", name), el("span", "lane-says", says));
       button.addEventListener("click", run);
+
       return button;
     };
     const ask = (index) => () => void sendTurn(plan, PLAN_QUICK_ACTIONS[index].prompt);
@@ -822,6 +872,7 @@ export function planView({
       card("ask", "Ask me first", "Questions before a plan", ask(1), busy),
       card("note", "Write it", "By hand", () => showPart(plan, "edit"), false),
     );
+
     return cards;
   }
 
@@ -840,6 +891,7 @@ export function planView({
       if (turn.error) bubble.append(el("div", "plan-turn-error", turn.error));
       box.append(bubble);
     }
+
     if (plan.activeRunId) {
       const replyEl = el("div", "run-message hub-prose plan-turn");
       replyEl.hidden = !plan.live?.reply;
@@ -847,6 +899,7 @@ export function planView({
       box.append(replyEl);
       ui.liveRefs.replyEl = replyEl;
     }
+
     if (plan.document && !plan.activeRunId && !ui.startingTurn.has(plan.id)) {
       const asks = el("div", "plan-tools");
       for (const [index, label, icon] of [
@@ -862,7 +915,9 @@ export function planView({
       }
       box.append(asks);
     }
+
     if (!box.firstChild) box.append(el("p", "hub-doc-empty", "Nothing said yet."));
+
     return box;
   }
 
@@ -897,6 +952,7 @@ export function planView({
     const settings = getSettingsView?.()?.settings;
     const enabled = settings?.enabledAgents ?? [];
     const fallback = settings?.modelTiers?.frontier?.[0]?.name ?? settings?.agent?.name;
+
     return { agent: plan.agent || fallback || enabled[0] || "", enabled };
   }
 
@@ -936,19 +992,23 @@ export function planView({
         );
       }
     }
+
     const head = hero({ icon: "plan", ...state, sub, end });
     head.classList.add("runs-detail-title-group");
     if (plan.goal) head.title = plan.goal;
+
     return head;
   }
 
   function sourceLink(source) {
     const words = `for #${source.number}`;
     if (!webUrl(source.url)) return words;
+
     const link = el("a", "md-link", words);
     link.href = webUrl(source.url);
     link.rel = "noopener noreferrer";
     link.title = `${source.title ?? words} · open on GitHub`;
+
     return link;
   }
 
@@ -983,6 +1043,7 @@ export function planView({
       controls.append(agentCell, modelCell);
       nodes.push(controls);
     }
+
     const lanes = el("div", "mode-pills");
     lanes.setAttribute("role", "group");
     lanes.setAttribute("aria-label", "Lane");
@@ -996,6 +1057,7 @@ export function planView({
       button.setAttribute("aria-pressed", String(ui.launchLane === lane));
       lanes.append(button);
     }
+
     const saving = ui.exporting.has(plan.id);
     const save = pill(saving ? "Saving…" : "Save to docs", () => void exportPlanToDocs(plan), {
       disabled: handoffBusy(plan) || !isPlanReadyToPublish(plan),
@@ -1009,6 +1071,7 @@ export function planView({
       ...confirmOf.planDelete(plan.repoPath, plan.id),
     });
     nodes.push(lanes, save, remove);
+
     return nodes;
   }
 
@@ -1032,8 +1095,10 @@ export function planView({
         key: "dock-main",
       });
       stop.classList.add("dock-main", "stop", "tone-fail");
+
       return [stop];
     }
+
     if (partOf(plan) === "edit") {
       const saving = ui.savingEdit.has(plan.id);
       const cancel = () => {
@@ -1041,14 +1106,17 @@ export function planView({
         showPart(plan, "plan");
       };
       const save = () => void saveEditDraft(plan);
+
       return [
         pill("Cancel", cancel, { key: "plan-cancel" }),
         mainAct(saving ? "Saving…" : "Save", "check", save, { disabled: saving }),
       ];
     }
+
     if (!plan.document) {
       const starting = ui.startingTurn.has(plan.id);
       const draft = () => void sendTurn(plan, PLAN_QUICK_ACTIONS[0].prompt);
+
       return [mainAct("Draft it", "sparkles", draft, { disabled: starting })];
     }
 
@@ -1094,12 +1162,14 @@ export function planView({
       { disabled: busy || !ready || (!target && !ui.ghAvailable) },
     );
     start.title = (target && ready ? null : why) ?? `In the ${laneLabel(ui.launchLane)} Lane`;
+
     return [publish, start];
   }
 
   function drawDock(plan) {
     const { dom } = ui;
     const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+
     // Who is at it: the run's role once it has one, and until then the one just asked.
     const asked = plan.activeRunId ? plan.activeRole : ui.lastRunKind.get(plan.id);
     const atIt = asked === "judge" ? "judge" : "planner";
@@ -1136,6 +1206,7 @@ export function planView({
 
   function renderMain() {
     if (!isRendered() || !ui.dom) return;
+
     const { dom } = ui;
     const plan = currentPlan();
     // Another plan, or none: what was armed in the one left is not armed here.
@@ -1143,6 +1214,7 @@ export function planView({
       ui.armedFor = plan?.id ?? null;
       forgetArmed();
     }
+
     if (!plan) {
       ui.mainDigest = null;
       ui.liveRefs = null;
@@ -1153,6 +1225,7 @@ export function planView({
       dom.acts.replaceChildren();
       dom.drawer.hidden = true;
       dom.drawFind();
+
       return;
     }
 
@@ -1178,13 +1251,16 @@ export function planView({
     if (digest === ui.mainDigest) {
       const refs = ui.liveRefs;
       if (refs?.planId !== plan.id) return;
+
       refs.titleEl.textContent = liveTitle(plan);
       if (refs.replyEl && plan.live?.reply) {
         refs.replyEl.hidden = false;
         fillMarkdown(refs.replyEl, plan.live.reply, mdOptsFor(plan));
       }
+
       return;
     }
+
     ui.mainDigest = digest;
     const scroll = ui.lastMainPlanId === plan.id ? dom.detailBody.scrollTop : 0;
     ui.lastMainPlanId = plan.id;
@@ -1200,11 +1276,13 @@ export function planView({
       drawDock(plan);
     });
     dom.detailBody.scrollTop = scroll;
+
     // The talk goes on at its end: a new turn is brought into view.
     const talk = partOf(plan) === "talk" ? `${plan.id}:${plan.turns?.length ?? 0}` : null;
     if (talk && talk !== ui.talkAt) {
       dom.detailBody.querySelector(".plan-turn:last-of-type")?.scrollIntoView({ block: "start" });
     }
+
     ui.talkAt = talk;
   }
 
@@ -1223,6 +1301,7 @@ export function planView({
         onError?.("Add at least one monitored repository in Hub before starting a plan.");
         return;
       }
+
       const currentRoot = getCurrentRepoRoot?.();
       const initialRepo =
         repos.find((r) => r.path === typed.repo)?.path ||
@@ -1262,26 +1341,33 @@ export function planView({
 
   async function openForIssue(item) {
     if (!item?.repoPath) return;
+
     const issueKey = `${item.repoPath}#${item.number}`;
     if (ui.openingIssues.has(issueKey)) return;
+
     ui.openingIssues.add(issueKey);
     try {
       for (let attempt = 0; attempt < 2 && !ui.loaded; attempt += 1) {
         await load({ background: false });
       }
+
       if (!ui.loaded) {
         onError?.(
           "Could not load existing planning sessions. Try again before creating a new plan.",
         );
+
         return;
       }
+
       const existing = ui.plans.find(
         (p) => p.repoPath === item.repoPath && p.sourceIssue?.number === item.number,
       );
       if (existing) {
         render();
+
         return existing;
       }
+
       const created = await fetchJson("api/plans", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1301,9 +1387,11 @@ export function planView({
       });
       upsertPlan(created);
       render();
+
       return created;
     } catch (error) {
       onError?.(String(error?.message ?? error));
+
       return null;
     } finally {
       ui.openingIssues.delete(issueKey);
@@ -1312,6 +1400,7 @@ export function planView({
 
   function mountEmbedded(hostEl, planId) {
     if (!hostEl) return;
+
     const hostChanged = ui.embeddedHost !== hostEl || ui.dom?.shell.parentElement !== hostEl;
     ui.embeddedHost = hostEl;
     if (hostChanged) ui.dom = itemFrame(hostEl, { findButton });
@@ -1319,6 +1408,7 @@ export function planView({
       ui.embeddedPlanId = planId;
       ui.mainDigest = null;
     }
+
     const settingsView = getSettingsView?.();
     if (settingsView?.settings) models.request(settingsView.settings);
     render();
@@ -1334,6 +1424,7 @@ export function planView({
 
   function unmountEmbedded() {
     if (!ui.embeddedHost) return;
+
     // Read and left: the plan opens on itself the next time.
     for (const plan of ui.plans) if (!plan.activeRunId) ui.turnFrom.delete(plan.id);
     ui.embeddedHost = null;
@@ -1360,6 +1451,7 @@ export function planView({
     for (const [key, text] of ui.subTitleDrafts) {
       const sep = key.indexOf(":");
       if (sep < 0) continue;
+
       const planId = key.slice(0, sep);
       const subId = key.slice(sep + 1);
       const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
@@ -1378,8 +1470,10 @@ export function planView({
     // Closes what is open over the dock, and whether anything was.
     closeDrawer() {
       if (!ui.dom || ui.dom.drawer.hidden) return false;
+
       ui.drawerFor = null;
       render();
+
       return true;
     },
     draftTargetPlanId,
@@ -1416,10 +1510,12 @@ export function planView({
     revealDraft() {
       const target = draftTarget();
       if (!target) return;
+
       const { planId, part, subId } = target;
       // Chosen first: a plan not on screen yet opens on it.
       if (part) ui.parts.set(planId, part);
       if (!ui.dom) return;
+
       render();
       const find = {
         edit: ".plan-edit-card input, .plan-edit-card textarea",

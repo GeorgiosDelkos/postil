@@ -94,6 +94,7 @@ export function shortAge(minutes) {
   if (minutes < 1) return "now";
   if (minutes < 60) return `${Math.floor(minutes)}m`;
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+
   return `${Math.floor(minutes / 1440)}d`;
 }
 
@@ -104,6 +105,7 @@ export function clockText(seconds) {
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const tail = `${hours ? two(minutes) : minutes}:${two(total % 60)}`;
+
   return hours ? `${hours}:${tail}` : tail;
 }
 
@@ -111,7 +113,9 @@ export function clockText(seconds) {
 export function secondsOf(value) {
   if (typeof value === "number") return value > 0 ? value : null;
   if (!value) return null;
+
   const ms = Date.parse(value);
+
   return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
 }
 
@@ -120,10 +124,13 @@ export function secondsOf(value) {
 function timelineStageOf(stage, pipeline) {
   const name = `${stage.kind ?? ""} ${stage.label ?? ""}`.toLowerCase();
   if (/\bplan|architect/.test(name)) return "plan";
+
   if (/implement|fix/.test(name) && !/review/.test(name)) {
     return pipeline?.writablePr ? "fix" : "implement";
   }
+
   if (/review|judge/.test(name)) return "review_ci";
+
   return "implement";
 }
 
@@ -151,11 +158,13 @@ export function pastOf(item, runById = new Map()) {
       });
     }
   }
+
   const held = new Set(spans.map((span) => span.runId).filter(Boolean));
   const runs = [item.kind === "thread" ? runById.get(item.threadId) : null];
   runs.push(item.latestRun, item.liveRun, ...(item.postFixReview?.stages ?? []));
   for (const run of runs) {
     if (!run?.id || held.has(run.id)) continue;
+
     held.add(run.id);
     const live = LIVE_RUN.has(run.status);
     add({
@@ -168,13 +177,17 @@ export function pastOf(item, runById = new Map()) {
       runId: run.id,
     });
   }
+
   // The pipeline and the pull request's review may both hold one stage.
   const seen = new Set();
+
   return spans
     .filter((span) => {
       const key = span.runId ?? `${span.stage}:${span.from}`;
       if (seen.has(key)) return false;
+
       seen.add(key);
+
       return true;
     })
     .toSorted((a, b) => a.from - b.from);
@@ -188,6 +201,7 @@ function groupOf(stage, timeline) {
 
 function askOf(item, stage, run) {
   if (run?.status === "waiting") return "Answer";
+
   // The Review stage names what is next (timeline-model.js, `next`), and its headline says it:
   // the button says the same, so a reviewed draft asks to be marked ready, not reviewed again.
   // Commits GitHub does not have are pushed before anything is reviewed or fixed again.
@@ -196,12 +210,16 @@ function askOf(item, stage, run) {
     if (stage.next === "respond" && item.prReviewPipeline?.status === "awaitingGate") {
       return ASK.plan;
     }
+
     return REVIEW_ASK[stage.next];
   }
+
   if (stage.state === "failed") return stage.id === "review_ci" ? "Fix" : "Look";
+
   if (stage.id === "plan" && item.pipeline?.status !== "awaitingGate") {
     return item.kind === "plan" ? "Draft" : "Look";
   }
+
   return ASK[stage.id] ?? "Look";
 }
 
@@ -213,6 +231,7 @@ function awaitsAnswerAt(item, stage, run) {
   if (run?.status === "waiting") return true;
   if (stage.state === "failed") return false;
   if (stage.id === "plan") return item.pipeline?.status === "awaitingGate";
+
   return (
     stage.id === "review_ci" &&
     stage.next === "respond" &&
@@ -239,6 +258,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
         : stage.state === "failed"
           ? "fail"
           : "you";
+
   // A pull request whose checks fail reads as failing while it waits for the engineer,
   // whatever its stage leads with: a review to post, a fix to push.
   const checksFail =
@@ -257,15 +277,18 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     secondsOf(item.thread?.createdAt) ??
     past[0]?.from ??
     null;
+
   // It has waited since the last thing that happened to it.
   const ends = past.map((span) => span.to ?? span.from);
   const since = live?.from ?? (ends.length > 0 ? Math.max(...ends) : born);
   const at = stages.indexOf(stage);
+
   // An issue waiting to start that something blocks says what, linked (#296). A lane pipeline
   // discarded with nothing left of it did not start the issue, as its page says (#336).
   const ownPipeline = item.pipeline && !isItemLaneDiscarded(item);
   const started = ownPipeline || item.linkedPrItem || item.hubItem?.linkedPr;
   const blocked = group === "next" && item.kind === "issue" && !started;
+
   return {
     id: item.id,
     item,
@@ -302,10 +325,12 @@ export function doneLaneOf(node, runById = new Map()) {
   const run = runById.get(id);
   const runs = [run, ...(node.children ?? []).map((child) => runById.get(child.meta?.runId))];
   const ended = Math.max(0, ...runs.map((each) => each?.endedAt ?? each?.startedAt ?? 0));
+
   // "Issue #12 · Discarded": the kind shows as the lane's icon, so the outcome alone is said.
   const why = (node.sub ?? "").split(" · ").slice(1).join(" · ") || node.sub || "Done";
   const tone =
     node.tone === "failed" ? "fail" : /discarded|closed|stopped/i.test(why) ? "rest" : "done";
+
   return {
     id: `done:${node.key}`,
     item: null,
@@ -345,6 +370,7 @@ export function orderLanes(lanes) {
     if (Boolean(a.blocked) !== Boolean(b.blocked)) return a.blocked ? 1 : -1;
     if (waitsForAnswer(a) !== waitsForAnswer(b)) return waitsForAnswer(a) ? -1 : 1;
     if (a.tone !== b.tone) return a.tone === "fail" ? -1 : 1;
+
     return b.score - a.score || (a.since ?? Infinity) - (b.since ?? Infinity);
   };
   return lanes.toSorted(compare);
@@ -404,10 +430,12 @@ function notesBehind(lane, runById) {
   const ofPipeline = id === item.pipeline?.id || id === item.prReviewPipeline?.id;
   const run = id && !ofPipeline ? runById.get(id) : null;
   if (!run || item.parentIssueId || run.review) return null;
+
   const from = run.startedAt ?? null;
   const ended = lane.born ?? run.endedAt ?? from;
   // A thread that took up a pull request already there did not lead to it.
   if (from !== null && ended !== null && from > ended) return null;
+
   return sourceLaneOf(lane, {
     id: run.id,
     kind: "note",
@@ -438,8 +466,10 @@ function planBehind(lane) {
   const plan = item.kind === "issue" ? item.plan : null;
   const published = (plan?.publishedIssues ?? []).some((each) => each?.number === item.number);
   if (!published || plan.sourceIssue?.number === item.number) return null;
+
   const born = secondsOf(plan.createdAt);
   if (born !== null && lane.born !== null && born > lane.born) return null;
+
   return sourceLaneOf(lane, {
     id: plan.id,
     kind: "plan",
@@ -467,12 +497,14 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
   for (const item of model?.flatItems ?? []) {
     const parent = item.parentIssueId ? lanes.get(item.parentIssueId) : null;
     if (!parent) continue;
+
     const spoken = parent.item.linkedPrItem?.number === item.number;
     const lane = lanes.get(item.id);
     if (spoken && parent.group === "work") {
       lanes.delete(item.id);
       continue;
     }
+
     lane.from = parent.id;
     // Not while the issue waits for the engineer and its pull request does not: what the
     // issue asks (an answer, its own work to push) is not the pull request's to ask.
@@ -491,14 +523,18 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
       });
     }
   }
+
   const sources = [];
   for (const lane of lanes.values()) {
     const source = notesBehind(lane, runById) ?? planBehind(lane);
     if (!source) continue;
+
     lane.from = source.id;
     sources.push(source);
   }
+
   const finished = done.map((node) => doneLaneOf(node, runById));
+
   return gathered([...lanes.values(), ...sources]).concat(orderLanes(finished));
 }
 
@@ -514,6 +550,7 @@ function gathered(lanes) {
       firsts.push(lane);
     } else next.set(parent.id, [...(next.get(parent.id) ?? []), lane]);
   }
+
   const families = firsts.map((first) => {
     const members = [];
     const walk = (lane, depth) => {
@@ -523,9 +560,11 @@ function gathered(lanes) {
     walk(first, 0);
     const [lead] = orderLanes(members);
     for (const member of members) member.shelf = lead.group;
+
     return { lead, members };
   });
   const order = new Map(orderLanes(families.map(({ lead }) => lead)).map((lane, at) => [lane, at]));
+
   return families
     .toSorted((a, b) => order.get(a.lead) - order.get(b.lead))
     .flatMap(({ members }) => members);
@@ -556,5 +595,6 @@ export function laneTag(lane) {
   if (lane.kind === "plan") return planTag(lane.item?.plan?.id);
   if (lane.kind === "open-notes") return "Notes";
   if (lane.node) return lane.node.key.split(":")[1] ?? "";
+
   return lane.item?.threadId ?? prNumberOf(lane.item?.hubItem?.url ?? "") ?? "";
 }

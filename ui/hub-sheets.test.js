@@ -56,6 +56,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
   for (const [outcome, words] of Object.entries(said)) {
     assert.equal(autopilotOutcome(outcome).words, words);
   }
+
   assert.equal(autopilotOutcome("launched").tone, "work");
   assert.equal(autopilotOutcome("deferredConcurrency").tone, "you");
   assert.equal(autopilotOutcome("skippedIgnoredLabel").tone, "rest");
