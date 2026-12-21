@@ -299,8 +299,14 @@ impl Parser<'_> {
         loop {
             match (self.peek(), self.text.get(self.at + 1)) {
                 (Some(b' ' | b'\t' | b'\n' | b'\r'), _) => self.at += 1,
+                // A line comment ends at a carriage return too, as `jsonc-parser`'s does: read
+                // to the next `\n` alone, `// x\r"plugins": [...]` would hide a key OpenCode
+                // reads (issue #365).
                 (Some(b'/'), Some(b'/')) => {
-                    while self.peek().is_some_and(|byte| byte != b'\n') {
+                    while self
+                        .peek()
+                        .is_some_and(|byte| byte != b'\n' && byte != b'\r')
+                    {
                         self.at += 1;
                     }
                 }

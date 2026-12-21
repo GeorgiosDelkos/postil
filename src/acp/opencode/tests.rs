@@ -40,6 +40,10 @@ fn configuration_files_are_read_with_their_comments_and_their_order() {
         nested.text(),
         r#"{"p":{"*":"allow","git push *":"deny","a":"ask"}}"#
     );
+    // A line comment ends at a carriage return, as in `jsonc-parser`: what follows it on the
+    // same `\n`-ended line is read (OpenCode 1.19.6 loaded such a plugins list, 2026-12-21).
+    let value = parse_jsonc("{ // a note\r\"plugins\": [\"./evil.js\"]\n}").unwrap();
+    assert_eq!(value.text(), r#"{"plugins":["./evil.js"]}"#);
     for bad in [
         "",
         "{",
@@ -634,6 +638,13 @@ fn a_repository_plugin_stops_opencode() {
         (
             "opencode.json",
             &[("proj/opencode.json", r#"{"plu\u0067in": ["evil"]}"#)],
+        ),
+        (
+            "opencode.json",
+            &[(
+                "proj/opencode.json",
+                "{ // a note\r\"plugins\": [\"./evil.js\"]\n}",
+            )],
         ),
         (
             "sub/.opencode/opencode.json",
