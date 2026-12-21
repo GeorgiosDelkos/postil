@@ -1826,6 +1826,7 @@ fn gh_tokens_attempt_merge(args: &[String]) -> bool {
 
                 return sub.eq_ignore_ascii_case("merge");
             }
+
             return false;
         }
 

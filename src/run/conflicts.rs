@@ -1047,7 +1047,6 @@ impl Runner {
     ) -> String {
         let (paths, started) = prepared;
         let guidance = self.guidance(standards::Role::FixCi, untrusted, memory);
-
         standards::attach_to_prompt(
             &follow_up_prompt(label, base, paths, started),
             standards::Role::FixCi,
