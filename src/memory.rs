@@ -101,6 +101,10 @@
 //! ([`Repo::memory_name`]): a server in a checkout that `hippius-mem init` did not provision
 //! binds none (spike S3).
 //!
+//! The team's coding taste for a prompt's engineering standards ([`Memory::taste`]) is one task
+//! too: a `taste` `get` per language, on the same server. Its caller, the thread building the
+//! prompt, waits for it up to [`TASTE_WAIT`], and goes without it on any failure.
+//!
 //! A review's recall ([`Memory::recall_review`]) is one task too: a recall per query, then a
 //! `get` per memory kept, on the same server, with the same limits and restarts. Its caller,
 //! the first stage's start thread, waits for it up to [`REVIEW_MEMORY_WAIT`] and then starts
@@ -188,6 +192,11 @@ const FIRST_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// recall per query and twelve gets take well under a second each, while a cold server's
 /// warmup ([`FIRST_CALL_TIMEOUT`]) does not fit, and that review says hippius-mem was slow.
 const REVIEW_MEMORY_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a prompt waits for the team's coding taste before it goes without
+/// ([`Memory::taste`]): short, as a page's Send may wait on it. A cold server's warmup does
+/// not fit; the call still runs, and warms the server for the next prompt.
+const TASTE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long `hippius-mem --version` may take. Arbitrary: it prints one line.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -368,6 +377,8 @@ pub(crate) struct Memory {
     unread_limit: Duration,
     /// Always [`REVIEW_MEMORY_WAIT`] outside tests.
     review_wait: Duration,
+    /// Always [`TASTE_WAIT`] outside tests.
+    taste_wait: Duration,
     /// The home the program runs in, in tests of the real program: the engineer's own
     /// configuration and vault are never touched.
     #[cfg(test)]
@@ -461,6 +472,7 @@ impl Memory {
             restart_window: RESTART_WINDOW,
             unread_limit: UNREAD_LIMIT,
             review_wait: REVIEW_MEMORY_WAIT,
+            taste_wait: TASTE_WAIT,
             #[cfg(test)]
             isolation: None,
         }
@@ -1271,6 +1283,52 @@ impl Memory {
         }
     }
 
+    /// The team's coding taste for the languages of `samples`
+    /// ([`crate::standards::taste_samples`]), for the engineering standards of a prompt in the
+    /// repository at `root`: hippius-mem's `taste` profiles, as Markdown. Fails open: `None`
+    /// when hippius-mem is not Ready, cannot be asked, found nothing or failed, when `root` is
+    /// not the open project's (memory follows the open project, as [`Memory::recall_review`]
+    /// says), and when no answer came within [`TASTE_WAIT`]. Never waits for a check.
+    pub(crate) fn taste(&self, root: &Path, samples: &[&str]) -> Option<String> {
+        if samples.is_empty() || !self.is_ready() {
+            return None;
+        }
+
+        let (reply, answer) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let id;
+        {
+            let mut inner = self.lock();
+            let same_project = inner.project.as_ref().is_some_and(|open| open.root == root);
+            if inner.calls.closed || inner.calls.health.problem().is_some() || !same_project {
+                return None;
+            }
+
+            inner.calls.reviews += 1;
+            id = inner.calls.reviews;
+            let task = TasteTask {
+                id,
+                samples: samples.iter().map(|&sample| sample.to_owned()).collect(),
+                reply,
+                cancelled: Arc::clone(&cancelled),
+            };
+            self.queue(&mut inner, Task::Taste(task)).ok()?;
+        }
+
+        let found = answer.recv_timeout(self.taste_wait);
+        if found.is_err() {
+            // No one reads its answer now: a call under way ends its calls, and a queued one
+            // leaves the queue.
+            cancelled.store(true, Ordering::Relaxed);
+            self.lock()
+                .calls
+                .queue
+                .retain(|task| !matches!(task, Task::Taste(taste) if taste.id == id));
+        }
+
+        found.ok().flatten()
+    }
+
     /// Stops the memory thread and its server: the window closes. Does not wait for either.
     /// The tasks queued go, so a review's start thread waiting on one is answered at once.
     pub(crate) fn close(&self) {
@@ -1476,7 +1534,73 @@ impl Memory {
                 });
                 drop(hub.reply.try_send(answer));
             }
+            Task::Taste(taste) => {
+                let found = self.team_taste(server, next, taste);
+                self.lock().calls.running = None;
+                self.shared.changed.notify_all();
+
+                // Fails only when the caller stopped waiting: no one reads the answer then.
+                drop(taste.reply.try_send(found));
+            }
         }
+    }
+
+    /// The team's coding taste for [`Memory::taste`]: a `taste` `get` per sample file name,
+    /// each profile once, the team's before the engineer's own. `None` when nothing was found,
+    /// a call failed, or the caller gave up.
+    fn team_taste(
+        &self,
+        server: &mut Option<Running>,
+        next: &Next,
+        taste: &TasteTask,
+    ) -> Option<String> {
+        let mut team = Vec::new();
+        let mut personal = Vec::new();
+
+        for sample in &taste.samples {
+            if taste.cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+
+            let arguments = TasteArguments {
+                action: "get",
+                file_path: sample,
+                repo: next.project.repo.as_deref(),
+            };
+            let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
+                server.call_tool::<TasteProfiles>("taste", &arguments, deadline)
+            });
+            let found = self.found(done).ok()?;
+
+            team.extend(found.profiles);
+            personal.extend(found.personal_profiles);
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut text = String::new();
+        let profiles = team
+            .iter()
+            .map(|profile| ("team", profile))
+            .chain(personal.iter().map(|profile| ("personal", profile)));
+
+        for (tier, profile) in profiles {
+            let body = profile.body.trim();
+            let key = (tier, profile.topic.clone(), profile.repo.clone());
+            if body.is_empty() || !seen.insert(key) {
+                continue;
+            }
+
+            let topic = review::one_line(&profile.topic);
+            let scope = match profile.repo.as_deref() {
+                Some(repo) if repo != "global" => format!("{tier}, {}", review::one_line(repo)),
+                _ => tier.to_owned(),
+            };
+            text.push_str(&format!("# {topic} ({scope})\n{body}\n\n"));
+        }
+
+        let text = text.trim_end();
+
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     /// Attempts a Hub recall over the already-active stdio MCP worker thread, returning `None`
@@ -2231,6 +2355,7 @@ enum Task {
     Remember(RememberJob),
     Review(ReviewRecall),
     HubRecall(HubRecallTask),
+    Taste(TasteTask),
 }
 
 /// A review's recall ([`Memory::recall_review`]): its queries, each cut, and where its answer
@@ -2253,6 +2378,33 @@ struct HubRecallTask {
     repo: Option<String>,
     limit: usize,
     reply: mpsc::SyncSender<std::result::Result<Vec<HubMemoryHit>, String>>,
+}
+
+/// The team's coding taste for a prompt ([`Memory::taste`]): a sample file name per language,
+/// and where its answer goes. Equal only to itself, by `id`.
+#[derive(Clone)]
+struct TasteTask {
+    id: u64,
+    samples: Vec<String>,
+    reply: mpsc::SyncSender<Option<String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl PartialEq for TasteTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for TasteTask {}
+
+impl fmt::Debug for TasteTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TasteTask")
+            .field("id", &self.id)
+            .field("samples", &self.samples)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for HubRecallTask {
@@ -2436,10 +2588,11 @@ impl Calls {
                 | Task::Refresh
                 | Task::Remember(_)
                 | Task::Review(_)
-                | Task::HubRecall(_) => false,
+                | Task::HubRecall(_)
+                | Task::Taste(_) => false,
             });
             let droppable = |queued: &Task| match queued {
-                Task::Recall(_) | Task::Detail(_) | Task::HubRecall(_) => true,
+                Task::Recall(_) | Task::Detail(_) | Task::HubRecall(_) | Task::Taste(_) => true,
                 Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
             };
             let Some(index) = closed_file.or_else(|| self.queue.iter().position(droppable)) else {
@@ -2606,6 +2759,35 @@ struct RecallArguments<'a> {
     repo: Option<&'a str>,
 }
 
+/// `taste`'s arguments for the team's coding taste of one language, told by a file's name.
+#[derive(Serialize)]
+struct TasteArguments<'a> {
+    action: &'a str,
+    file_path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<&'a str>,
+}
+
+/// What a `taste` `get` found: the team's profiles and the engineer's own.
+#[derive(Deserialize)]
+struct TasteProfiles {
+    #[serde(default)]
+    profiles: Vec<TasteProfile>,
+    #[serde(default)]
+    personal_profiles: Vec<TasteProfile>,
+}
+
+/// One taste profile: its topic (a language or a category such as `structure`), the
+/// repository it overrides for (`global` for the whole team's), and its Markdown rules.
+#[derive(Deserialize)]
+struct TasteProfile {
+    topic: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    body: String,
+}
+
 /// `remember`'s arguments: what the dialog showed, and no `tags`, so nothing the engineer did
 /// not see is sent.
 #[derive(Serialize)]
@@ -2708,6 +2890,12 @@ impl Memory {
     /// Replaces the window within which a second exit halts the server.
     pub(crate) fn with_restart_window(mut self, window: Duration) -> Self {
         self.restart_window = window;
+        self
+    }
+
+    /// Replaces how long a prompt waits for the team's coding taste.
+    pub(crate) fn with_taste_wait(mut self, wait: Duration) -> Self {
+        self.taste_wait = wait;
         self
     }
 

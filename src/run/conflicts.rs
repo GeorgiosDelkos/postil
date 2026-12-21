@@ -32,7 +32,7 @@ use crate::lane::{StageKind, WorkKind};
 use crate::repo::{MergeStart, Repo};
 use crate::review::one_line;
 use crate::run::log::Header;
-use crate::settings::Settings;
+use crate::settings::{Settings, TeamMemory};
 use crate::standards;
 use crate::sync::lock;
 use crate::thread::{self, Mode, PullState, State, Thread};
@@ -1000,13 +1000,11 @@ impl Runner {
         label: &str,
         base: &str,
         prepared: (&[String], bool),
-        untrusted: bool,
+        (untrusted, memory): (bool, TeamMemory),
     ) -> String {
         let (paths, started) = prepared;
-        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
-        if untrusted {
-            guidance = guidance.without_worktree_docs();
-        }
+        let guidance = self.guidance(standards::Role::FixCi, untrusted, memory);
+
         standards::attach_to_prompt(
             &follow_up_prompt(label, base, paths, started),
             standards::Role::FixCi,

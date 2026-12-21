@@ -639,7 +639,12 @@ pub(crate) fn without_team_memory(text: &str) -> String {
 /// As [`current`]; [`Error::BadRequest`] when `ids` is empty, repeats an id, holds
 /// something that is not a note id, or names a resolved note (reopen it first) or an ask
 /// (module docs, "Asks"); [`Error::NoSuchNote`] when no note has one of them.
-pub(crate) fn prompt(repo: &Repo, ids: &[String], memory: TeamMemory) -> Result<Prompt> {
+pub(crate) fn prompt(
+    repo: &Repo,
+    ids: &[String],
+    memory: TeamMemory,
+    guidance: &standards::RepoGuidance,
+) -> Result<Prompt> {
     let wanted = parse_ids(ids)?;
     let mut review = Review::load(&repo.review_file())?;
     review.relocate_only(repo, &wanted);
@@ -668,8 +673,7 @@ pub(crate) fn prompt(repo: &Repo, ids: &[String], memory: TeamMemory) -> Result<
         }
         note.quote(&mut text, &mut files);
     }
-    let guidance = standards::RepoGuidance::discover(repo.root());
-    let text = standards::attach_to_prompt(&text, standards::Role::Implement, &guidance);
+    let text = standards::attach_to_prompt(&text, standards::Role::Implement, guidance);
     Ok(Prompt { text, files })
 }
 

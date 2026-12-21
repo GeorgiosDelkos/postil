@@ -636,7 +636,8 @@ impl Runner {
         memory: TeamMemory,
         agent: Option<&str>,
     ) -> Result<Prompt> {
-        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory))?;
+        let guidance = self.guidance(standards::Role::Implement, false, memory);
+        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory), &guidance)?;
         if let Some(agent_name) = agent {
             prompt.text = skills::apply_to_prompt(
                 &prompt.text,
@@ -647,6 +648,31 @@ impl Runner {
             );
         }
         Ok(prompt)
+    }
+
+    /// The repository's guidance for a prompt of `role`: what [`standards::RepoGuidance::discover`]
+    /// finds, only its trusted inline rules in an `untrusted` checkout, and the team's coding
+    /// taste for the repository's languages when `role` weighs it, `memory` is on (or auto) and
+    /// hippius-mem is Ready ([`Memory::taste`], which never waits for a check and fails open).
+    pub(crate) fn guidance(
+        &self,
+        role: standards::Role,
+        untrusted: bool,
+        memory: TeamMemory,
+    ) -> standards::RepoGuidance {
+        let root = self.repo.root();
+        let mut guidance = standards::RepoGuidance::discover(root);
+        if untrusted {
+            guidance = guidance.without_worktree_docs();
+        }
+
+        if !role.weighs_taste() || !memory.enabled() {
+            return guidance;
+        }
+
+        let taste = self.memory.taste(root, &standards::taste_samples(root));
+
+        guidance.with_team_taste(taste)
     }
 
     /// Whether a prompt of notes has the line about team memory: when `memory` is on (or auto)
@@ -682,7 +708,8 @@ impl Runner {
     ) -> Result<()> {
         // Fast pre-check before disk/git I/O, then drop `slots` so other threads do not stall.
         self.slots().refuse_carried(ids)?;
-        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory))?;
+        let guidance = self.guidance(standards::Role::Implement, false, memory);
+        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory), &guidance)?;
         prompt.text = skills::apply_to_prompt(
             &prompt.text,
             &agent.name,
@@ -1914,10 +1941,7 @@ impl Runner {
             )
         };
         let untrusted_checkout = self.is_pr_thread(&record);
-        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
-        if untrusted_checkout {
-            guidance = guidance.without_worktree_docs();
-        }
+        let guidance = self.guidance(role, untrusted_checkout, chain.memory);
         let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
         let text = skills::apply_to_prompt(
             &with_standards,
