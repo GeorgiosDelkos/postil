@@ -2038,13 +2038,14 @@ impl RunState {
 
     /// The entry that logs the pull request's title and text this run's agent wrote between
     /// marks, read from the last of its messages that holds them whole: a draft of them in
-    /// an earlier message is not the one it ended on. `None` when no message holds them.
+    /// an earlier message is not the one it ended on. `None` when no message holds them. Any
+    /// evidence the agent put in the text stays out of it ([`crate::standards::strip_evidence`]).
     pub(super) fn written_pull_text(&self) -> Option<Entry> {
         self.messages().iter().rev().find_map(|message| {
             let written = crate::written::parse(message, crate::written::PULL_REQUEST)?;
             Some(Entry::PullText {
                 title: written.title,
-                body: written.body,
+                body: crate::standards::strip_evidence(&written.body),
                 block: message[written.span].to_owned(),
             })
         })
