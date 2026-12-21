@@ -4556,18 +4556,19 @@ test("the quota strip shows one bar per agent, the bars in one column", async (t
 
 test("an agent whose quota check failed keeps its ring, and the page asks again when the check is retried", async (t) => {
   const { page } = await openProject(t);
-  const failed = {
+  const failed = () => ({
     status: "error",
     windows: [],
     message: "Claude usage endpoint rate-limited (HTTP 429)",
     retryAt: Math.floor(Date.now() / 1000),
-  };
+  });
   const read = { status: "ok", windows: [{ label: "5-hour", shortLabel: "5h", usedPercent: 40 }] };
-  let asked = 0;
+  // The check fails until the failed ring has been seen: the page may ask more than once
+  // before then (on load and on its own poll), and none of those may see the reading.
+  let failing = true;
   await page.route(/api\/usage\?/, async (route) => {
-    asked += 1;
     const view = await (await route.fetch()).json();
-    const quota = asked === 1 ? failed : read;
+    const quota = failing ? failed() : read;
     const agents = [{ name: "Claude", builtIn: true, found: "/bin/claude", quota }];
     await route.fulfill({ json: { ...view, agents, scanning: false, polling: false } });
   });
@@ -4578,6 +4579,7 @@ test("an agent whose quota check failed keeps its ring, and the page asks again 
     await ring.evaluate((node) => [node.classList.contains("is-unknown"), node.title]),
     [true, "Claude · quota unknown: Claude usage endpoint rate-limited (HTTP 429)"],
   );
+  failing = false;
   // Asked again once the retry is due, with nothing else asking: the reading shows then.
   await page.waitForFunction(
     () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
