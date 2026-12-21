@@ -1034,6 +1034,7 @@ fn record_opened_pr_preserves_existing_pr_and_unsynced_open_issue_state() {
             workflow_name: String::new(),
         }];
     }
+
     mgr.record_opened_pr(dir.path(), &opened);
     let view = mgr.view();
     let pr = view

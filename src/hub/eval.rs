@@ -1090,6 +1090,7 @@ impl IssueEvaluator {
             let _guard = lock(&self.state);
             self.closed.store(true, Ordering::Release);
         }
+
         self.wake.notify_all();
         if let Some(stopper) = lock(&self.active_stopper).take() {
             stopper.stop();
@@ -1490,6 +1491,7 @@ fn handle_eval_event(
                     );
                 }
             }
+
             if let Some(responder) = lock(responder_slot).clone() {
                 let kinds = if reads {
                     [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
