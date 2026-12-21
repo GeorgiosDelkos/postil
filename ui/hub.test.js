@@ -18,6 +18,7 @@ import {
   backgroundStartSays,
   startedLaneSays,
   startedWorkOf,
+  switchedToShowSays,
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
@@ -957,4 +958,9 @@ test("work started in another repository is said, with the pipeline Open leads t
     backgroundStartSays("api/lane/retry", { pipeline: "R5" }, { id: "R5" }, "api"),
     "Retrying R5 in api",
   );
+});
+
+// #364: Open Pipeline on another repository's item switches the project, and says so.
+test("a switch made to show another repository's pipeline is said", () => {
+  assert.equal(switchedToShowSays("api", "R7"), "Switched to api to show R7");
 });

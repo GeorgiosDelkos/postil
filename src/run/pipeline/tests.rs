@@ -2494,6 +2494,47 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
     }
 }
 
+/// A finished ask's thread stays open, to ask on: Clear keeps it, its log and its notes, and
+/// counts it, so its toast says why nothing was removed (issue #364).
+#[test]
+fn clear_done_work_keeps_finished_asks_and_counts_them() {
+    let dir = TempDir::new("work-clear-asks");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let fork = "1111111111111111111111111111111111111111";
+    crate::thread::add(
+        &runner.repo,
+        &crate::thread::Thread {
+            id: "R1".to_owned(),
+            path: dir.path().join("wt").join("R1"),
+            branch: "postil/R1-ask".to_owned(),
+            fork: fork.to_owned(),
+            base: None,
+            tip: fork.to_owned(),
+            last_run: 1,
+            state: crate::thread::State::Open,
+            skipped: Vec::new(),
+            pull_request: None,
+            mode: crate::thread::Mode::Read,
+            untrusted: false,
+            session: None,
+        },
+    )
+    .unwrap();
+    let line = "{\"version\":10,\"id\":\"R1\",\"agent\":\"Fake\",\"notes\":[\"N1\"],\
+                \"prompt\":\"Why?\",\"startedAt\":1}\n";
+    fs::write(runs_dir.join("R1.jsonl"), line).unwrap();
+
+    let report = runner.clear_done_work().unwrap();
+
+    assert_eq!(report.kept_asks, 1);
+    assert_eq!(report.removed_threads, 0);
+    assert_eq!(report.deleted_runs, Vec::<String>::new());
+    assert!(runs_dir.join("R1.jsonl").exists(), "the ask's log kept");
+    assert!(crate::thread::find(&runner.repo, "R1").unwrap().is_some());
+}
+
 #[test]
 fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
     let dir = TempDir::new("work-delete-notes");

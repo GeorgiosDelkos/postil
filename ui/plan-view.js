@@ -1026,8 +1026,12 @@ export function planView({
 
   function buildActs(plan) {
     if (plan.activeRunId) {
-      const stop = mainAct("Stop", null, () => void stopRun(plan), { main: false });
-      stop.classList.add("stop", "tone-fail");
+      // Asks once more, as every Stop of a run does (issue #364).
+      const stop = confirmPill("Stop", () => void stopRun(plan), {
+        ...confirmOf.planStop(plan.repoPath, plan.id),
+        key: "dock-main",
+      });
+      stop.classList.add("dock-main", "stop", "tone-fail");
       return [stop];
     }
     if (partOf(plan) === "edit") {

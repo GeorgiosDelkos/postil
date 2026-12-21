@@ -1273,6 +1273,16 @@ export function buildEndedElsewhereCard(
   head.title = retries
     ? `Pipeline ${pipe.id} ${ended} there and runs no more. Retry runs it again there, this project left open; or switch to ${item.repoName}.`
     : `Pipeline ${pipe.id} ${ended} there, and its thread has ended. Pick a lane in Triage to start the ${item.kind === "pr" ? "pull request" : "issue"} again.`;
+
+  const nodes = [head];
+  // Why it ended, as the stage says it in its own project: Next lands here first (issue #380).
+  const error = endedStageError(pipe);
+  if (error) {
+    const why = el("div", "hub-banner tone-error ended-why", error.split("\n")[0]);
+    why.title = error;
+    nodes.push(why);
+  }
+
   const acts = [];
   if (onSwitchRepo)
     acts.push(pill(`Switch to ${item.repoName}`, onSwitchRepo, { icon: "arrowRight" }));
@@ -1281,7 +1291,17 @@ export function buildEndedElsewhereCard(
   } else if (onTriage) {
     acts.push(mainPill("Pick a lane", "arrowRight", onTriage, "cyan"));
   }
-  return { nodes: [head], acts };
+
+  return { nodes, acts };
+}
+
+// What the stage where pipeline `pipe` ended says of why (`error` of its stage, as
+// src/hub/pipelines.rs sums it up): the stage it is on, else the last that says; or null.
+export function endedStageError(pipe) {
+  const stages = pipe?.stages ?? [];
+  return (
+    stages[pipe?.currentStage]?.error ?? stages.findLast((stage) => stage.error)?.error ?? null
+  );
 }
 
 // The stage of `item`, whose pipeline runs in another repository, where a run of it waits for

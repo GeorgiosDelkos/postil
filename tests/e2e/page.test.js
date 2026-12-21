@@ -283,21 +283,66 @@ function stageOf(page, id) {
   return page.locator(`#hub .spine-stage[data-stage-id="${id}"]`);
 }
 
-test("one click on Stop stops a run that streams (JS1)", async (t) => {
+// Stops the run `view` shows, the Hub's workbench or a run's dialog: its Stop asks once
+// more, and a second click past the wait of a double click answers (issue #364).
+async function stopTwice(page, view) {
+  const stop = view.locator("button.stop");
+  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  assert.equal((await stop.textContent()).trim(), "Confirm stop");
+  await page.waitForTimeout(450);
+  await stop.click();
+}
+
+test("two clicks on Stop stop a run that streams, its node kept while it draws (JS1)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
 
-  // A person's click: the button is held while the run draws again, then released.
-  const stop = await page.locator("#run-header .stop").boundingBox();
+  // Stop asks once more (#364): the first click arms it, which the run's draws keep, and
+  // stops nothing.
+  const header = page.locator("#run-header .stop");
+  const stop = await header.boundingBox();
   await page.mouse.move(stop.x + stop.width / 2, stop.y + stop.height / 2);
   await page.mouse.down();
+  await page.mouse.up();
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
   await draws(page, 3);
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
+  assert.ok(
+    !(await api("api/run")).entries.some((entry) => entry.kind === "cancelRequested"),
+    "the first click stops nothing",
+  );
+
+  // A person's second click, past the wait of a double click: the button is pressed while
+  // the run draws again, then released.
+  await page.waitForTimeout(450);
+  await page.mouse.down();
+  await draws(page, 1);
   await page.mouse.up();
 
   // The header drops Stop once the run ended.
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
   const run = await api("api/run");
   assert.equal(run.status, "ended");
+});
+
+// Every Stop asks once more (owner, 2026-12-21, #364): Escape presses the Run tab's, so the
+// first arms it and stops nothing, and a second Escape stops the run.
+test("Escape asks once more before it stops the run, and a second Escape stops it", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const header = page.locator("#run-header .stop");
+
+  await page.keyboard.press("Escape");
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
+  await draws(page, 3);
+  const run = await api("api/run");
+  assert.ok(isLive(run), `the run goes on: ${run.status}`);
+  assert.ok(!run.entries.some((entry) => entry.kind === "cancelRequested"), "no stop was asked");
+
+  await page.waitForTimeout(450);
+  await page.keyboard.press("Escape");
+  await header.waitFor({ state: "detached" });
+  assert.equal((await api("api/run")).status, "ended");
 });
 
 test("Stop in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
@@ -328,7 +373,7 @@ test("the Hub workbench detail has header, body, and bottom follow-up composer",
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, "thread:");
-  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, view);
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
   // The box sits below the body, so status and output lead while the body scrolls.
@@ -1171,7 +1216,7 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   await openWorkView(page);
   await openLane(page, "thread:");
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, view);
   const box = view.locator(".runs-followup-input:enabled");
   // Long as a review of nine findings is: the new turn is drawn below what is in view.
   await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
@@ -2677,11 +2722,15 @@ test("with two repositories, the stages of a lane ended in the one not open say 
   const pane = hub.locator(".hub-stage-workbench");
   const dock = hub.locator(".hub-stage-workbench > .dock");
 
-  // The failed Easy lane: Build says it failed; Open PR, after it, that no pull request is.
+  // The failed Easy lane: Build says it failed, and why (#380); Open PR, after it, that no
+  // pull request is, its stage line too (#376).
   await openLane(page, "issue:/web::17");
   await pane.getByText("Failed in web").waitFor();
+  await pane.locator(".ended-why", { hasText: "exit 1" }).waitFor();
   await stageOf(page, "open_pr").click();
   await pane.getByText("No pull request yet").waitFor();
+  await hub.locator(".spine-say", { hasText: "Not reached: the lane failed" }).waitFor();
+  assert.equal(await hub.getByText("Open draft PR when code is ready").count(), 0);
   assert.equal(await pane.getByText(/Ready for a pull request/).count(), 0);
   const said = await pane.locator(".hero").getAttribute("title");
   assert.match(said, /R12 failed in web at Build/);
@@ -3568,7 +3617,7 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
   // Stopped, the bar is full; Conversation has the reply, Steps the step.
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   await summary.locator('.run-progress[aria-valuenow="100"]').waitFor();
   await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
   await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
@@ -3658,7 +3707,7 @@ test("Review's picker picks who reviews, and the review runs those", async (t) =
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
   let resolveSent;
@@ -3692,7 +3741,7 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   const detail = await openRunDetail(page);
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   const box = detail.locator(".follow-up-input");
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to/ });
   await page.waitForFunction(
@@ -4715,7 +4764,7 @@ test("two threads run side by side, and each stops from its own dialog", async (
     page,
     page.locator("#run .run-entry").filter({ hasText: "R1" }),
   );
-  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await stopTwice(page, detail);
   // Its Stop goes once the run ended: the dialog is drawn again without it. Seen to time out
   // on CI now and then: the run's state and the dialog's text then say which side lagged.
   await page
@@ -4998,6 +5047,44 @@ test("the Autopilot sheet says the disk holds its launches back", async (t) => {
   );
   const outcome = page.locator("#hub-autopilot .hub-ap-entry:not(.hub-ap-queued) .hub-ap-outcome");
   assert.equal(await outcome.first().textContent(), "Waiting for disk space");
+});
+
+test("the Autopilot sheet lists what its catch-up holds for the disk, queued nowhere", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // The disk hold seen last is no longer said, but the catch-up still holds its launch.
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: false,
+        activeCount: 0,
+        pendingCount: 0,
+        pending: [],
+        quotaHolds: [],
+        catchUpHeld: [
+          {
+            repoPath: "/r",
+            repoName: "api",
+            kind: "issue",
+            number: 21,
+            title: "Fix the typo",
+            url: "https://github.com/o/api/issues/21",
+            rule: "implementEasyIssue",
+          },
+        ],
+        entries: [],
+      },
+    }),
+  );
+  await openHubView(page);
+  await page.locator(".hub-autopilot-btn").click();
+  const note = page.locator("#hub-autopilot .hub-ap-catch-up-note");
+  await note.waitFor();
+  assert.equal(
+    await note.textContent(),
+    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
+  );
+  assert.equal(await page.locator("#hub-autopilot .hub-ap-disk-note").count(), 0);
 });
 
 test("OpenCode's logo shows wherever the page names it, and a custom agent has none", async (t) => {
@@ -9632,7 +9719,8 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
   );
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   assert.deepEqual((await (await cleared).json()).deletedRuns, []);
-  await toast.getByText("No done items to clear.").waitFor();
+  // The asks stay, and Clear says why it removed nothing (issue #364).
+  await toast.getByText("Nothing cleared: 2 finished asks stay until you delete them.").waitFor();
   assert.deepEqual(await notes(), [
     ["ask one?", "R1"],
     ["ask two?", "R2"],

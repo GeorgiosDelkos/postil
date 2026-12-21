@@ -204,7 +204,40 @@ pub(crate) struct AutopilotView {
     /// catch-up records it nowhere else (issue #368).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) disk_hold: Option<DiskHold>,
+    /// What the catch-up of the rules turned on would launch next in each repository, while
+    /// the disk holds it: a catch-up queues and records nothing, so the sheet says it here,
+    /// for as long as the hold lasts (issue #381). Filled in by the site.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) catch_up_held: Vec<CatchUpHeld>,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// A launch Autopilot's catch-up holds for the disk: the item, and the rule that would launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CatchUpHeld {
+    pub(crate) repo_path: String,
+    pub(crate) repo_name: String,
+    pub(crate) kind: WorkKind,
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) rule: AutopilotRule,
+}
+
+impl CatchUpHeld {
+    /// The launch of `rule` on `item`.
+    pub(crate) fn of(item: &HubItem, rule: AutopilotRule) -> Self {
+        Self {
+            repo_path: item.repo_path.clone(),
+            repo_name: item.repo_name.clone(),
+            kind: item.kind,
+            number: item.number,
+            title: item.title.clone(),
+            url: item.url.clone(),
+            rule,
+        }
+    }
 }
 
 /// Autopilot's launches held while the worktrees' disk has less free than Postil keeps.
@@ -1456,6 +1489,7 @@ impl AutopilotManager {
             pending: state.pending.iter().map(PendingLaunchView::of).collect(),
             quota_holds,
             disk_hold,
+            catch_up_held: Vec::new(),
             entries: state.entries.clone(),
         }
     }
@@ -1712,7 +1746,11 @@ fn evaluate_ci_failed(
     }
 }
 
-fn has_implement_label<'a>(item: &HubItem, settings: &'a AutopilotSettings) -> Option<&'a str> {
+/// The label that has Autopilot build an issue, when `item` carries it.
+pub(crate) fn has_implement_label<'a>(
+    item: &HubItem,
+    settings: &'a AutopilotSettings,
+) -> Option<&'a str> {
     let target_label = settings
         .auto_implement_label
         .as_deref()

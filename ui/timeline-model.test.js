@@ -1366,6 +1366,29 @@ test("a lane that ended while it planned leaves its Build stage not reached", ()
     assert.equal(stage("implement").state, "upcoming");
     assert.equal(stage("implement").headline, `Not reached: planning ${status}`);
     assert.doesNotMatch(stage("open_pr").headline, /Ready to open/);
+    assert.equal(stage("open_pr").headline, `Not reached: the lane ${status}`);
+  }
+});
+
+// #376: a lane that ended while it built offers no draft PR "when code is ready".
+test("a lane that ended while it built leaves its Open PR stage not reached", () => {
+  for (const status of ["stopped", "failed"]) {
+    const timeline = buildItemTimeline(
+      issueItem({
+        isActiveRepo: false,
+        pipeline: {
+          id: "R20",
+          lane: "easy",
+          status,
+          threadState: "open",
+          currentStage: 0,
+          stages: [{ kind: "implement", label: "Implementer", status, runId: "R20" }],
+        },
+      }),
+    );
+    const openPr = timeline.stages.find((s) => s.id === "open_pr");
+    assert.equal(openPr.state, "upcoming");
+    assert.equal(openPr.headline, `Not reached: the lane ${status}`);
   }
 });
 

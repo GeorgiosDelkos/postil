@@ -47,6 +47,14 @@ const BUTTONS = {
     lasting: true,
     namesRepo: true,
   },
+  "run dialog's Stop": { make: (repo, thing) => confirmOf.runDialogStop(thing), lasting: true },
+  "Run tab's Stop": { make: (repo, thing) => confirmOf.runTabStop(thing), lasting: true },
+  "map strip's Stop": { make: (repo, thing) => confirmOf.mapRunStop(thing), lasting: true },
+  "Stop of a plan's run": {
+    make: (repo, thing) => confirmOf.planStop(repo, thing),
+    lasting: true,
+    namesRepo: true,
+  },
   "Work view's Delete": { make: (repo, thing) => confirmOf.workDelete(thing), lasting: true },
   "Hub's finished lane delete": {
     make: (repo, thing) => confirmOf.laneClear(thing),

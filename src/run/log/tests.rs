@@ -392,6 +392,47 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
     assert_eq!(asks, 1);
 }
 
+/// A turn asked to stop that its agent ends as done reads as stopped, never as Done: Postil
+/// stopped it, as it stops a stage nobody answered (issue #380).
+#[test]
+fn a_turn_asked_to_stop_is_stopped_whatever_its_agent_answers() {
+    let temp = crate::testing::TempDir::new("run-stop-end-turn");
+    let runs = temp.path().join("runs");
+    fs::create_dir_all(&runs).unwrap();
+    let end = |reason| {
+        Event::TurnEnded(TurnEnd::Stopped {
+            reason,
+            usage: None,
+            cost: None,
+        })
+    };
+    let ended = |run: &Run| {
+        run.state()
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Ended { reason } => Some(*reason),
+                _ => None,
+            })
+    };
+
+    let stopped = create(&runs, "p");
+    stopped.record(Entry::CancelRequested);
+    stopped.record_event(end(StopReason::EndTurn), Vec::new(), None, &runs);
+    assert_eq!(ended(&stopped), Some(StopReason::Cancelled));
+
+    let done = create(&runs, "p");
+    done.record_event(end(StopReason::EndTurn), Vec::new(), None, &runs);
+    assert_eq!(ended(&done), Some(StopReason::EndTurn));
+
+    // Another reason stays what the agent said.
+    let refused = create(&runs, "p");
+    refused.record(Entry::CancelRequested);
+    refused.record_event(end(StopReason::Refusal), Vec::new(), None, &runs);
+    assert_eq!(ended(&refused), Some(StopReason::Refusal));
+}
+
 /// The engineer's Stop, asked or logged, keeps the author from being asked for its report.
 #[test]
 fn a_run_the_engineer_stopped_is_not_asked_for_its_report() {

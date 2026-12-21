@@ -787,6 +787,13 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
   } else if (threadDiscarded) {
     state = "skipped";
     headline = "Worktree discarded";
+  } else if (
+    implState !== "done" &&
+    (pipeline?.status === "stopped" || pipeline?.status === "failed")
+  ) {
+    // A lane that ended before its code was ready opens nothing until it is retried, as its
+    // Build stage says when it ended while it planned (issue #376).
+    headline = `Not reached: the lane ${pipeline.status}`;
   } else if (implState === "done") {
     if (postFix.live) {
       state = "active";
