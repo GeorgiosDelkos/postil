@@ -8,13 +8,15 @@ use std::thread;
 use std::time::Duration;
 
 /// An empty directory in the temporary directory, removed on drop. A leftover of the same
-/// name, from a process with a reused pid, is removed first.
+/// name, from a process with a reused pid, is removed first, and those of test processes that
+/// are gone once a process ([`sweep_leftovers`]).
 #[derive(Debug)]
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     /// `name` must differ between tests: they run in parallel in one process.
     pub(crate) fn new(name: &str) -> Self {
+        sweep_leftovers();
         let dir = std::env::temp_dir().join(format!("postil-{}-tmp-{name}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("the temporary directory is writable");
@@ -31,6 +33,89 @@ impl Drop for TempDir {
         // Best effort: a leftover directory in the temporary directory fails no test.
         drop(fs::remove_dir_all(&self.0));
     }
+}
+
+/// Removes, once a process and on a thread of its own, what the tests of processes that are
+/// gone left in the temporary directory: each entry named `postil-` whose first part of digits
+/// alone (`postil-<pid>-<name>`, the fake agent's `postil-<pid>-fake-sessions-<hash>.json`, and
+/// older names: `postil-run-across-<pid>`, `postil-quota-<pid>-<seq>`) is the
+/// pid of no running process, and that was not changed in the last hour (issue #371). A drop
+/// guard cannot remove all: a test process killed or ended by a panic in another thread drops
+/// nothing, and a run's thread still at work after its test returned writes the repository's
+/// `.git/postil` again after the drop. The hour keeps a running process's entries should `ps`
+/// not list it (a sandbox that shows a process only its own children); nothing is removed when
+/// the running processes cannot be listed.
+pub(crate) fn sweep_leftovers() {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        // Not waited for: the first sweep after many runs takes seconds, and what it does not
+        // finish before the process ends, the next process's sweep does.
+        let sweep = thread::Builder::new().name("sweep-temp".to_owned());
+        drop(sweep.spawn(|| {
+            if let Some(running) = running_pids() {
+                remove_leftovers(&std::env::temp_dir(), &running);
+            }
+        }));
+    });
+}
+
+/// Removes from `dir` what [`sweep_leftovers`] removes, the processes `running` running.
+fn remove_leftovers(dir: &Path, running: &std::collections::HashSet<u32>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // The fake agent's sessions of before they were named for their test process.
+        let unowned = name.starts_with("postil-fake-sessions-");
+        let gone = leftover_pid(name).is_some_and(|pid| !running.contains(&pid));
+        let settled = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > LEFTOVER_AGE));
+        if !(unowned || gone) || !settled {
+            continue;
+        }
+        // A link is removed, never what it points at.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            drop(fs::remove_dir_all(entry.path()));
+        } else {
+            drop(fs::remove_file(entry.path()));
+        }
+    }
+}
+
+/// How long a leftover stays unchanged before [`sweep_leftovers`] removes it.
+const LEFTOVER_AGE: Duration = Duration::from_hours(1);
+
+/// The pid in the name of an entry a test made in the temporary directory, `postil-` then
+/// parts joined by `-`: the first part of digits alone, of at most seven.
+fn leftover_pid(name: &str) -> Option<u32> {
+    name.strip_prefix("postil-")?
+        .split('-')
+        .find(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|part| part.len() <= 7)
+        .and_then(|part| part.parse().ok())
+}
+
+/// The pids of the running processes, this one's among them; `None` when `ps` fails.
+fn running_pids() -> Option<std::collections::HashSet<u32>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut pids: std::collections::HashSet<u32> = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect();
+    pids.insert(std::process::id());
+    Some(pids)
 }
 
 /// Makes a named pipe at `path`, through which a process the test starts tells it something
@@ -83,4 +168,90 @@ pub(crate) fn lock_when_free(file: &std::fs::File) {
         }
     }
     panic!("the lock stayed held for 2 seconds");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leftover_s_pid_is_its_first_part_of_digits_alone() {
+        assert_eq!(leftover_pid("postil-123-lane-discard"), Some(123));
+        assert_eq!(leftover_pid("postil-123-tmp-run-across"), Some(123));
+        assert_eq!(leftover_pid("postil-123-e2e-1"), Some(123));
+        assert_eq!(leftover_pid("postil-run-across-4567"), Some(4567));
+        assert_eq!(leftover_pid("postil-run-refusal-past-failed-89"), Some(89));
+        assert_eq!(leftover_pid("postil-quota-12005-2"), Some(12005));
+        assert_eq!(leftover_pid("postil-cli-10595-3-config"), Some(10595));
+        assert_eq!(leftover_pid("postil-window-repo-77"), Some(77));
+        assert_eq!(leftover_pid("postil-notes-12-bytes"), Some(12));
+        // Not a test's, or no pid in it.
+        assert_eq!(leftover_pid("main-00015c"), None);
+        assert_eq!(leftover_pid("postil-42-fake-sessions-0a1b.json"), Some(42));
+        assert_eq!(leftover_pid("postil-fake-sessions-0a1b.json"), None);
+        assert_eq!(leftover_pid("postil-no-such-folder"), None);
+        assert_eq!(leftover_pid("postil-12345678-x"), None);
+        assert_eq!(leftover_pid("other-123-x"), None);
+    }
+
+    /// What a test process that is gone left, unchanged for an hour, is removed; what a
+    /// running one made, what changed lately, and what no test made are kept.
+    #[test]
+    fn leftovers_of_gone_processes_are_removed_and_nothing_else() {
+        let temp = TempDir::new("sweep");
+        let dir = temp.path();
+        let old = std::time::SystemTime::now() - LEFTOVER_AGE - Duration::from_secs(60);
+        let make = |name: &str, folder: bool, settled: bool| {
+            let path = dir.join(name);
+            if folder {
+                fs::create_dir_all(path.join(".git/postil")).unwrap();
+            } else {
+                fs::write(&path, "{}").unwrap();
+            }
+            if settled {
+                let file = fs::File::open(&path).unwrap();
+                file.set_modified(old).unwrap();
+            }
+        };
+        make("postil-11-lane-discard", true, true);
+        make("postil-run-across-11", true, true);
+        make("postil-11-fake-sessions-ab.json", false, true);
+        make("postil-fake-sessions-cd.json", false, true);
+        make("postil-22-lane-discard", true, true);
+        make("postil-11-lately", true, false);
+        make("main-00015c", true, true);
+        make("postil-no-pid", true, true);
+        // A link of a gone process's name, made now: kept, as what it points at.
+        let target = dir.join("kept-target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("a"), "a").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("postil-11-link")).unwrap();
+
+        remove_leftovers(dir, &std::collections::HashSet::from([22]));
+
+        let mut left: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "kept-target",
+                "main-00015c",
+                "postil-11-lately",
+                "postil-11-link",
+                "postil-22-lane-discard",
+                "postil-no-pid",
+            ]
+        );
+        assert!(target.join("a").is_file());
+    }
+
+    #[test]
+    fn this_process_is_among_the_running_ones() {
+        let running = running_pids().expect("ps runs");
+        assert!(running.contains(&std::process::id()));
+        assert!(running.contains(&1), "launchd runs");
+    }
 }

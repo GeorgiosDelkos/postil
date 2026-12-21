@@ -219,9 +219,8 @@ fn a_whole_file_edit_past_the_cap_keeps_the_change() {
 
 #[test]
 fn debug_output_names_the_run_but_never_shows_its_prompt() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-debug-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-debug");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "secret prompt");
     run.record(Entry::Thought {
@@ -234,14 +233,12 @@ fn debug_output_names_the_run_but_never_shows_its_prompt() {
     );
     assert!(!debug.contains("secret"), "{debug}");
     drop(run);
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 #[test]
 fn after_a_failed_write_the_log_is_not_written_again_and_the_run_says_so() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-log-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-log");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let written = fs::read(&run.file).unwrap();
@@ -269,7 +266,6 @@ fn after_a_failed_write_the_log_is_not_written_again_and_the_run_says_so() {
         "nothing was appended"
     );
     drop(state);
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 /// A run like [`create`]'s whose usage record goes to `ledger`.
@@ -399,9 +395,8 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
 /// The engineer's Stop, asked or logged, keeps the author from being asked for its report.
 #[test]
 fn a_run_the_engineer_stopped_is_not_asked_for_its_report() {
-    let runs = std::env::temp_dir()
-        .join(format!("postil-run-stop-asked-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-stop-asked");
+    let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
     let logged = create(&runs, "p");
     logged.record(Entry::CancelRequested);
@@ -517,9 +512,8 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
 /// reply streams (2026-12-17): the reviewers read "cleanup re", then "viewers".
 #[test]
 fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-across-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-across");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let message = |text: &str, id: &str| Entry::Message {
@@ -568,10 +562,11 @@ fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
 #[test]
 fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
     // A folder of its own for each run: a window keeps only a few live at once.
+    let dirs = std::cell::RefCell::new(Vec::new());
     let fresh = |name: &str| {
-        let dir = std::env::temp_dir()
-            .join(format!("postil-run-refusal-{name}-{}", std::process::id()))
-            .join("runs");
+        let temp = crate::testing::TempDir::new(&format!("run-refusal-{name}"));
+        let dir = temp.path().join("runs");
+        dirs.borrow_mut().push(temp);
         fs::create_dir_all(&dir).unwrap();
         create(&dir, "p")
     };
@@ -648,13 +643,11 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
 #[test]
 fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
     // A folder of its own for each run: a window keeps only a few live at once.
+    let dirs = std::cell::RefCell::new(Vec::new());
     let fresh = |name: &str| {
-        let dir = std::env::temp_dir()
-            .join(format!(
-                "postil-run-refusal-past-{name}-{}",
-                std::process::id()
-            ))
-            .join("runs");
+        let temp = crate::testing::TempDir::new(&format!("run-refusal-past-{name}"));
+        let dir = temp.path().join("runs");
+        dirs.borrow_mut().push(temp);
         fs::create_dir_all(&dir).unwrap();
         create(&dir, "p")
     };
@@ -740,9 +733,8 @@ fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
 /// JSON string. The notice is not the agent's text: the message goes on across it.
 #[test]
 fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-unreadable-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-unreadable");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let message = |text: &str| Entry::Message {
@@ -776,9 +768,8 @@ fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
 /// and one at the start or the end of a run changes nothing, as `foldRun` in ui/run.js folds it.
 #[test]
 fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-unreadable-ids-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-unreadable-ids");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let message = |text: &str, id: &str| Entry::Message {
@@ -804,9 +795,8 @@ fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
 
 #[test]
 fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-work-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-work");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let diff = |after: &str| Output::Diff {
@@ -869,7 +859,6 @@ fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
         "each message trimmed, as the page shows it"
     );
     drop(run);
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 /// The page shows such a change as a call of its own, so the run's diffs hold its edit:
@@ -903,9 +892,8 @@ fn a_change_to_a_call_the_log_never_started_is_a_call_with_its_diffs() {
 
 #[test]
 fn a_snapshot_point_is_recorded_once_and_only_while_the_run_is_live() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-snap-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-snap");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let points = |run: &Run| {
@@ -926,16 +914,14 @@ fn a_snapshot_point_is_recorded_once_and_only_while_the_run_is_live() {
     run.record_snapshot(Point::Before, "b".to_owned());
     assert_eq!(points(&run), 1, "an ended run takes no snapshot");
     drop(run);
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 /// Entries and the run's end carry their times, through the log and its summary, and a log from
 /// before entries had times still reads, without any.
 #[test]
 fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-times-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-times");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let run = create(&dir, "p");
     let before = now_secs();
@@ -974,16 +960,14 @@ fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
     assert_eq!((old.status, old.ended_at), (Status::Ended, None));
     let json = serde_json::to_value(&old).unwrap();
     assert_eq!(json["entries"][0], serde_json::json!({ "kind": "started" }));
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 /// A finding's memory is written only when it names one, and reads back; a log of
 /// another version, older or newer, is refused.
 #[test]
 fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is_refused() {
-    let dir = std::env::temp_dir()
-        .join(format!("postil-run-memory-{}", std::process::id()))
-        .join("runs");
+    let temp = crate::testing::TempDir::new("run-memory");
+    let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
     let finding = |memory: Option<&str>| Finding {
         id: "F1".to_owned(),
@@ -1038,7 +1022,6 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
         let wanted = format!("it is version {version}, and this build of Postil reads version 10");
         assert!(problem.contains(&wanted), "{problem}");
     }
-    drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
 /// An execute call whose output keeps growing records it until [`MAX_CALL_OUTPUT`], then
