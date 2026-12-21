@@ -3415,7 +3415,21 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
   await page.locator(".hub-activity-btn").click();
   const row = page.locator("#hub-events .hub-event-row");
   await row.waitFor();
-  const laid = await row.evaluate((node) => {
+  // A sync can render the row again (#388): measure the row in the page once the fonts are in
+  // and its box has held for two frames, never a row the next render took away.
+  const laid = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const size = (node) => (node?.isConnected ? node.getBoundingClientRect().width : -1);
+    let node = document.querySelector("#hub-events .hub-event-row");
+    let last = size(node);
+    for (let held = 0; held < 2 || last <= 0;) {
+      await frame();
+      node = document.querySelector("#hub-events .hub-event-row");
+      const width = size(node);
+      held = width === last && width > 0 ? held + 1 : 0;
+      last = width;
+    }
     const box = node.getBoundingClientRect();
     const [, text, say, age] = node.children;
     const of = (part) => part.getBoundingClientRect();
