@@ -829,7 +829,9 @@ nothing is undone. As nobody may be watching the run (an Autopilot pipeline leas
 engineer is told at once, in every run, by the path of a run that waits for them (issue
 #271, "A run that waits for the engineer"; decided by the owner on 2026-12-20, issue #316):
 an unread Activity entry of the pipeline's item, drawn red (`agentUnasked`, "An agent ran
-“git push origin HEAD” without asking Postil"), and a macOS notification, which counts as
+“git push origin HEAD” without asking Postil"; its row in the sheet names the item and the
+age as any other does, and a summary quoting a long command is cut with an ellipsis inside the
+row and given whole on hover, issue #339), and a macOS notification, which counts as
 urgent: sent at high signal too, only Off silences it. A run of no item the Hub shows is told
 by the notification alone. No answer closes the entry, so it stays unread until the engineer
 reads it. The kind is new to the events file, so the file is version 3 from then on ("A run
@@ -1161,15 +1163,21 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   is that process's).
 - **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
   `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
-  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, `/api/thread` (GET) and
-  `/api/thread/pr/merge`, and the body's `repo` of
+  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, `/api/thread` (GET),
+  `/api/thread/pr/merge`, the routes whose body is a thread alone (`/api/thread/discard`,
+  `/pr`, `/pr/state`, `/pr/push`, `/pr/ready`, `/take-back-merge`), and the body's `repo` of
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
   retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
   background runner when none is live, as a gate waits in the pipelines file across a restart,
   and so does a merge, which a runner does; an answer or a run's read never does, as no run of
-  it can wait then, nor a thread's read, which reads the threads file when no runner is live. What Postil answers itself or refuses
+  it can wait then, nor a thread's read, which reads the threads file when no runner is live,
+  nor a thread's discard or pull request step, which reach only a live runner and are refused
+  (400) in a repository with none (issue #345). Every other route that changes something acts
+  only on the open project: given `?repo=` naming another repository, it is refused, 403 as
+  above or 400 for a followed one (`Site::refuse_elsewhere`), rather than acting in the open
+  project on whatever it holds by the same id. What Postil answers itself or refuses
   (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
   holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`

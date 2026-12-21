@@ -151,3 +151,13 @@ test("a note card beside its send-step tick shrinks to fit the tray", () => {
   assert.match(rule(".note-item:has(.note-tick)"), /display: flex;/);
   assert.match(rule(".note-item:has(.note-tick) > .note"), /min-width: 0;/);
 });
+
+test("an Activity summary is cut inside its row, and leaves the item's name room (#339)", () => {
+  const say = rule(".sheet-row-say.hub-event-say");
+  assert.match(say, /min-width: 0;/);
+  assert.match(say, /flex: 0 1 auto;/);
+  assert.match(say, /max-width: 55%;/);
+  assert.match(say, /text-overflow: ellipsis;/);
+  assert.match(say, /white-space: nowrap;/);
+  assert.match(rule(".sheet-row-text"), /min-width: 0;/);
+});

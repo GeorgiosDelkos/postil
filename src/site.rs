@@ -161,6 +161,27 @@ fn startup_repo(
 /// one would kill the user's live runs.
 const BACKGROUND_POOL: usize = 8;
 
+/// The routes that change something and read `?repo=<path>` to act in that repository's
+/// runner, open or in the background ([`Site::watched_repo`]). Every other route that changes
+/// something acts only on the open project, and [`Site::refuse_elsewhere`] refuses it another.
+const REPO_ROUTES: &[&str] = &[
+    "/api/lane/start",
+    "/api/lane/resolve-conflicts",
+    "/api/lane/gate/approve",
+    "/api/lane/gate/revise",
+    "/api/lane/retry",
+    "/api/run/permission",
+    "/api/run/question",
+    "/api/run/cancel",
+    "/api/thread/discard",
+    "/api/thread/pr",
+    "/api/thread/pr/state",
+    "/api/thread/pr/push",
+    "/api/thread/pr/ready",
+    "/api/thread/pr/merge",
+    "/api/thread/take-back-merge",
+];
+
 /// Takes the least recently used idle project out of a full background pool, sealed against new
 /// runs ([`Runner::seal_if_idle`]), for the caller to close once the pool's lock is released.
 /// `None` when there is room, or when every project in it is busy.
@@ -947,6 +968,50 @@ impl Site {
         Ok(repo)
     }
 
+    /// The reply to `request` that no route gives: a page file's, or the refusal of another
+    /// repository by [`Site::refuse_elsewhere`]; `None` for a route to answer.
+    fn answer_before_routes(&self, request: &Request<Vec<u8>>) -> Option<Reply> {
+        let (uri, method) = (request.uri(), request.method());
+        if let Some(asset) = page_asset(uri.path()) {
+            return Some(if *method == Method::GET {
+                asset
+            } else {
+                not_allowed("GET")
+            });
+        }
+        let refused = self.refuse_elsewhere(uri.path(), method, uri.query().unwrap_or(""));
+        refused.err().map(|error| json_or_error(Err(error)))
+    }
+
+    /// Refuses a request that changes something and names in `?repo=` a repository other than
+    /// the open project, at a route that acts only on the open project: it would otherwise act
+    /// there, on whatever the open project holds by the same id (issue #345). The routes in
+    /// [`REPO_ROUTES`] read `?repo=` themselves; a `GET` changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotWatched`] as [`Site::watched_repo`] gives it, and [`Error::BadRequest`] for
+    /// a followed repository that is not the open one.
+    fn refuse_elsewhere(&self, path: &str, method: &Method, query: &str) -> Result<()> {
+        if *method == Method::GET || REPO_ROUTES.contains(&path) || !path.starts_with("/api/") {
+            return Ok(());
+        }
+        let Some(named) = query_param(query, "repo")? else {
+            return Ok(());
+        };
+        let repo = self.watched_repo(&named)?;
+        let open = self.repo()?;
+        let same = repo.root() == open.root()
+            || repo.root().canonicalize().ok() == open.root().canonicalize().ok();
+        if same {
+            return Ok(());
+        }
+        Err(Error::BadRequest(format!(
+            "{path} acts only on the open project, not on {}",
+            repo.root().display()
+        )))
+    }
+
     /// The runner of the repository a request's `?repo=` names ([`Site::watched_runner`]), or
     /// the open project's when it names none, as before there were background runners.
     pub(crate) fn runner_in(&self, query: &str, make: bool) -> Result<Arc<Runner>> {
@@ -1431,15 +1496,11 @@ impl Site {
     /// listed once, by its path, and takes the methods its arm lists; any other method gets
     /// 405 with what the route takes.
     pub(crate) fn respond(&self, request: &Request<Vec<u8>>) -> Reply {
+        if let Some(reply) = self.answer_before_routes(request) {
+            return reply;
+        }
         let uri = request.uri();
         let method = request.method();
-        if let Some(asset) = page_asset(uri.path()) {
-            return if *method == Method::GET {
-                asset
-            } else {
-                not_allowed("GET")
-            };
-        }
         let query = uri.query().unwrap_or("");
         let body = request.body();
         match uri.path() {

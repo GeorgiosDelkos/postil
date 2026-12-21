@@ -2810,3 +2810,138 @@ fn an_answer_to_a_waiting_stage_nudges_the_hub() {
     assert_eq!(status, StatusCode::OK, "{body}");
     wait_for(&site, &nudges, "ended");
 }
+
+/// A thread of a repository kept in the background is discarded there over `?repo=`, by its
+/// repository and its id, without opening it: the bare id, and the open project named, reach
+/// the open project's runner, which holds no such thread, and the open project stays. A
+/// followed repository with no live runner holds no thread this window could end: nothing is
+/// discarded there and no runner is made (issue #345).
+#[test]
+fn a_discard_reaches_the_background_runner_that_holds_the_thread_and_makes_none() {
+    let repo = TempRepo::new("thread-discard-in-place");
+    let other = TempRepo::new("thread-discard-in-place-other");
+    let idle = TempRepo::new("thread-discard-in-place-idle");
+    let stranger = TempRepo::new("thread-discard-in-place-stranger");
+    repo.write("a.txt", "a\n");
+    for (each, file) in [(&other, "b.txt"), (&idle, "c.txt"), (&stranger, "d.txt")] {
+        each.write(file, "x\n");
+        each.commit();
+    }
+    let (site, nudges) = run_site(&repo, "cancel");
+    site.hub.add_repo(&repo.root, false).unwrap();
+    site.hub.add_repo(&idle.root, false).unwrap();
+    let id = start(&site, &issue("easy", 45, false));
+    let run = wait_for(&site, &nudges, "waiting");
+    let run_id = run["id"].as_str().unwrap().to_owned();
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = open_root(&site);
+    let open_runner = site.runner().unwrap();
+    let root = PathBuf::from(site_root(&repo.root));
+    let background = site.live_runner_at(&root).expect("kept in the background");
+    background.cancel(&run_id).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while background.pipeline(&id).unwrap().status.is_active() {
+        assert!(Instant::now() < deadline, "{:?}", background.pipeline(&id));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    let pooled = lock(&site.background_projects).len();
+
+    let discard = serde_json::json!({ "thread": id }).to_string();
+    let uri = format!("{THREAD}/discard");
+    // The open project's runner holds no such thread.
+    let (status, body) = post(&site, &uri, &discard);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = post(&site, &in_repo(&uri, &opened), &discard);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // Neither open nor followed: refused before anything is looked up.
+    let (status, body) = post(&site, &in_repo(&uri, &stranger.root), &discard);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // Followed, with no runner live: refused, and none is made to look in.
+    let (status, body) = post(&site, &in_repo(&uri, &idle.root), &discard);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("not open in this window"), "{body}");
+    assert_eq!(
+        lock(&site.background_projects).len(),
+        pooled,
+        "no runner made"
+    );
+    assert_eq!(thread_record(&repo, &id)["state"], "open");
+
+    // The stopped run lets the thread go once its agent has ended it.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let (status, body) = post(&site, &in_repo(&uri, &root), &discard);
+        if status == StatusCode::OK {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}: {body}");
+        let _ = nudges.recv_timeout(Duration::from_millis(100)).ok();
+    }
+    assert_eq!(thread_record(&repo, &id)["state"], "discarded");
+    assert_eq!(open_root(&site), opened, "the open project stays");
+    assert!(Arc::ptr_eq(&open_runner, &site.runner().unwrap()));
+    assert_eq!(lock(&site.background_projects).len(), pooled);
+    site.shutdown();
+}
+
+/// A route that changes something only in the open project refuses `?repo=` naming another
+/// repository, rather than acting in the open project on whatever it holds by the same id:
+/// 403 for one neither open nor followed, 400 for a followed one. Naming the open project is
+/// the same as naming none (issue #345).
+#[test]
+fn an_open_project_route_refuses_another_repository() {
+    let repo = TempRepo::new("open-only-routes");
+    let followed = TempRepo::new("open-only-routes-followed");
+    let stranger = TempRepo::new("open-only-routes-stranger");
+    repo.write("a.txt", "a\n");
+    for each in [&followed, &stranger] {
+        each.write("b.txt", "b\n");
+        each.commit();
+    }
+    let (site, _nudges) = run_site(&repo, "plain");
+    site.hub.add_repo(&followed.root, false).unwrap();
+    let opened = open_root(&site);
+    let thread = serde_json::json!({ "thread": "R1" }).to_string();
+    let fix = serde_json::json!({ "thread": "R1", "latestRun": "R1" }).to_string();
+    let follow = serde_json::json!({ "of": "R1", "text": "again" }).to_string();
+    let routes = [
+        (RUN.to_owned(), r#"{"notes":["N1"]}"#.to_owned()),
+        (format!("{RUN}/follow"), follow),
+        (format!("{RUN}/review"), r#"{"of":"R1"}"#.to_owned()),
+        (format!("{THREAD}/apply"), thread),
+        (format!("{THREAD}/fix-ci"), fix.clone()),
+        (format!("{THREAD}/resolve-conflicts"), fix),
+        (
+            "postil://localhost/api/work/delete".to_owned(),
+            r#"{"id":"R1"}"#.to_owned(),
+        ),
+        (
+            "postil://localhost/api/work/clear-done".to_owned(),
+            String::new(),
+        ),
+    ];
+    for (uri, body) in &routes {
+        let (status, reply) = post(&site, &in_repo(uri, &stranger.root), body);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {reply}");
+        let (status, reply) = post(&site, &in_repo(uri, &followed.root), body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {reply}");
+        assert!(reply.contains("only on the open project"), "{uri}: {reply}");
+    }
+    assert!(
+        get_json(&site, RUNS)["runs"].as_array().unwrap().is_empty(),
+        "nothing ran in the open project"
+    );
+    assert!(lock(&site.background_projects).is_empty(), "no runner made");
+    assert_eq!(open_root(&site), opened);
+    // The open project named is no other repository: the route answers as without it.
+    let (status, reply) = post(
+        &site,
+        &in_repo("postil://localhost/api/work/clear-done", &opened),
+        "",
+    );
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.shutdown();
+}
