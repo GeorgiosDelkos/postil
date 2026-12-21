@@ -64,6 +64,9 @@ pub(crate) enum AutopilotOutcome {
     /// A review waiting for the checks that just started at its pull request's commit, which
     /// may fail and call for a fix first ([`review_waits`]).
     DeferredChecks,
+    /// A launch waiting while the worktrees' disk has less free than Postil keeps
+    /// ([`crate::run::FLOOR`]): started, it would fail making its worktree (issue #368).
+    DeferredDisk,
     SkippedDuplicate,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
@@ -103,6 +106,7 @@ impl AutopilotOutcome {
                 | Self::DeferredEvaluation
                 | Self::DeferredCiFix
                 | Self::DeferredChecks
+                | Self::DeferredDisk
         )
     }
 
@@ -196,7 +200,42 @@ pub(crate) struct AutopilotView {
     /// The agents whose quota holds launches back now, by name: the sheet says why nothing
     /// starts, a hold Autopilot's catch-up records nowhere else (#346).
     pub(crate) quota_holds: Vec<QuotaHold>,
+    /// Why launches are held for the disk now, when they are: the sheet says it, as a
+    /// catch-up records it nowhere else (issue #368).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) disk_hold: Option<DiskHold>,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// Autopilot's launches held while the worktrees' disk has less free than Postil keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiskHold {
+    /// The bytes free on the worktrees' volume.
+    pub(crate) free: u64,
+    /// The bytes Postil keeps free there.
+    pub(crate) floor: u64,
+    /// Why, in the page's words.
+    pub(crate) detail: String,
+    /// When a launch was last held back for it (Unix seconds).
+    #[serde(skip)]
+    pub(crate) seen_at: u64,
+}
+
+impl DiskHold {
+    /// The hold for `free` bytes free, under `floor`.
+    pub(crate) fn new(free: u64, floor: u64) -> Self {
+        Self {
+            free,
+            floor,
+            detail: format!(
+                "{} GB is free on the worktrees' disk, under the {} GB Postil keeps free",
+                free / 1_000_000_000,
+                floor / 1_000_000_000
+            ),
+            seen_at: 0,
+        }
+    }
 }
 
 /// How long a quota hold is said after the last launch it held back: two retries of the
@@ -628,6 +667,9 @@ struct HistoryState {
     /// The agents whose quota holds launches back, by name: as this window's last quota
     /// check of a launch found them. Kept in memory only, as it holds only while checked.
     quota_holds: HashMap<String, QuotaHold>,
+    /// The disk's hold on launches, as this window's last look at a launch found it; in
+    /// memory only, as a quota hold is.
+    disk_hold: Option<DiskHold>,
 }
 
 /// Manages Autopilot's saved pause, deduplication ledger, and persisted audit trail.
@@ -676,6 +718,7 @@ impl AutopilotManager {
             gh_users: HashMap::new(),
             paused,
             quota_holds: HashMap::new(),
+            disk_hold: None,
         };
         for key in persisted.launched_keys {
             record_launched_key(&mut history, key);
@@ -1389,6 +1432,9 @@ impl AutopilotManager {
             Vec::new()
         };
         quota_holds.sort_by(|a, b| a.agent.cmp(&b.agent));
+        let disk_hold = state.disk_hold.clone().filter(|hold| {
+            enabled && !state.paused && now.saturating_sub(hold.seen_at) <= QUOTA_HOLD_SAYS_SECS
+        });
         AutopilotView {
             enabled,
             paused: state.paused,
@@ -1396,6 +1442,7 @@ impl AutopilotManager {
             pending_count: state.pending.len(),
             pending: state.pending.iter().map(PendingLaunchView::of).collect(),
             quota_holds,
+            disk_hold,
             entries: state.entries.clone(),
         }
     }
@@ -1427,6 +1474,25 @@ impl AutopilotManager {
             );
         }
         changed
+    }
+
+    /// Notes that a launch was held back for the disk (`Some`), or found room on it (`None`).
+    /// Returns whether what the sheet says of it changed: held, let go, or held at another
+    /// count of gigabytes.
+    pub(crate) fn note_disk_hold(&self, hold: Option<DiskHold>) -> bool {
+        let now = now_secs();
+        let mut state = lock(&self.state);
+        let Some(hold) = hold else {
+            return state.disk_hold.take().is_some();
+        };
+        let said = state.disk_hold.as_ref().is_some_and(|was| {
+            now.saturating_sub(was.seen_at) <= QUOTA_HOLD_SAYS_SECS && was.detail == hold.detail
+        });
+        state.disk_hold = Some(DiskHold {
+            seen_at: now,
+            ..hold
+        });
+        !said
     }
 
     /// Sets what [`Self::cached_gh_user`] answers for `host`: `login`, or no user, found just

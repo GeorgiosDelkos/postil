@@ -140,6 +140,7 @@ const OUTCOMES = {
   deferredEvaluation: ["Waiting for its evaluation", "you"],
   deferredCiFix: ["Waiting for the fix of its checks", "you"],
   deferredChecks: ["Waiting for its checks", "you"],
+  deferredDisk: ["Waiting for disk space", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
@@ -310,6 +311,15 @@ export function autopilotQuotaHoldSays(ap, nowSecs = Date.now() / 1000) {
   });
 }
 
+// Why launches are held for the disk, while Autopilot runs: under the space Postil keeps
+// free, each would fail making its worktree, so they wait queued (#368); a catch-up records
+// nothing then, so this is where it is said.
+export function autopilotDiskHoldSays(ap) {
+  if (!ap?.enabled || ap.paused || !ap.diskHold?.detail) return null;
+  const why = ap.diskHold.detail.replace(/[.\s]+$/, "");
+  return `Launches are held: ${why}. They start once there is room; ending threads frees some.`;
+}
+
 // One launch that waits in the queue: the item, then the rule and why it would launch, then
 // what it waits for and since when. The row opens its item.
 function queuedRow(sheet, ap, queued, openItem) {
@@ -368,6 +378,8 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (turnOn) rows.push(el("p", "hub-ap-note", turnOn));
   const paused = autopilotPausedSays(ap);
   if (paused) rows.push(el("p", "hub-ap-note hub-ap-paused-note", paused));
+  const disk = autopilotDiskHoldSays(ap);
+  if (disk) rows.push(el("p", "hub-ap-note hub-ap-disk-note tone-you", disk));
   for (const held of autopilotQuotaHoldSays(ap)) {
     rows.push(el("p", "hub-ap-note hub-ap-quota-note tone-you", held));
   }

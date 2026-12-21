@@ -7,6 +7,7 @@ import {
   autopilotIdle,
   autopilotPausedSays,
   autopilotQuotaHoldSays,
+  autopilotDiskHoldSays,
   autopilotQueueSays,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
@@ -34,6 +35,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     deferredEvaluation: "Waiting for its evaluation",
     deferredCiFix: "Waiting for the fix of its checks",
     deferredChecks: "Waiting for its checks",
+    deferredDisk: "Waiting for disk space",
     skippedDuplicate: "Skipped: already covered",
     skippedActivePipeline: "Skipped: already under way",
     skippedIgnoredLabel: "Skipped: label",
@@ -194,6 +196,26 @@ test("the Autopilot sheet says what becomes of the launches that wait", () => {
     autopilotQueueSays({ enabled: true, paused: false, pendingCount: 1 }),
     /^1 launch waits to start, tried again until it can/,
   );
+});
+
+test("the Autopilot sheet says when the disk holds launches back, while it runs (#368)", () => {
+  const ap = {
+    enabled: true,
+    paused: false,
+    diskHold: {
+      free: 5_000_000_000,
+      floor: 20_000_000_000,
+      detail: "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
+    },
+  };
+  assert.equal(
+    autopilotDiskHoldSays(ap),
+    "Launches are held: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free. They start once there is room; ending threads frees some.",
+  );
+  assert.equal(autopilotDiskHoldSays({ ...ap, paused: true }), null);
+  assert.equal(autopilotDiskHoldSays({ ...ap, enabled: false }), null);
+  assert.equal(autopilotDiskHoldSays({ enabled: true }), null, "an older server says none");
+  assert.equal(autopilotDiskHoldSays(null), null);
 });
 
 test("the Autopilot sheet says whose quota holds launches back, while it runs (#346)", () => {

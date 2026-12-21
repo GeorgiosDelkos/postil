@@ -3095,7 +3095,7 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
       issue.title,
       "implementEasyIssue",
       "deferredConcurrency",
-      "Deferred: 1/2 running pipelines (max 1 per repo)",
+      "Deferred: a pipeline already runs in this repository (one at a time in each)",
     ),
     entry(
       "ap-2",
@@ -3140,7 +3140,7 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   assert.deepEqual(said, [
     [
       "playground #13 · Add a format_cents helper",
-      "Build labelled issues · Deferred: 1/2 running pipelines (max 1 per repo)",
+      "Build labelled issues · Deferred: a pipeline already runs in this repository (one at a time in each)",
       "Waiting for a free slot",
     ],
     [
@@ -4939,6 +4939,65 @@ test("the Autopilot sheet says whose quota holds its launches back", async (t) =
     await note.textContent(),
     "Launches that need Claude are held: its quota is unknown: its last check failed: rate-limited (HTTP 429). It is checked again in 10m.",
   );
+});
+
+test("the Autopilot sheet says the disk holds its launches back", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: false,
+        activeCount: 0,
+        pendingCount: 1,
+        pending: [
+          {
+            repoPath: "/r",
+            repoName: "playground",
+            kind: "issue",
+            number: 56,
+            title: "Fix the typo",
+            url: "https://github.com/o/playground/issues/56",
+            rule: "implementEasyIssue",
+            reason: "Labelled postil:auto",
+            queuedAt: Math.floor(Date.now() / 1000) - 60,
+          },
+        ],
+        quotaHolds: [],
+        diskHold: {
+          free: 5_000_000_000,
+          floor: 20_000_000_000,
+          detail: "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
+        },
+        entries: [
+          {
+            id: "ap-1",
+            timestamp: Math.floor(Date.now() / 1000) - 60,
+            repoPath: "/r",
+            repoName: "playground",
+            kind: "issue",
+            number: 56,
+            title: "Fix the typo",
+            revision: "1",
+            rule: "implementEasyIssue",
+            outcome: "deferredDisk",
+            detail:
+              "Deferred: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
+          },
+        ],
+      },
+    }),
+  );
+  await openHubView(page);
+  await page.locator(".hub-autopilot-btn").click();
+  const note = page.locator("#hub-autopilot .hub-ap-disk-note");
+  await note.waitFor();
+  assert.equal(
+    await note.textContent(),
+    "Launches are held: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free. They start once there is room; ending threads frees some.",
+  );
+  const outcome = page.locator("#hub-autopilot .hub-ap-entry:not(.hub-ap-queued) .hub-ap-outcome");
+  assert.equal(await outcome.first().textContent(), "Waiting for disk space");
 });
 
 test("OpenCode's logo shows wherever the page names it, and a custom agent has none", async (t) => {
