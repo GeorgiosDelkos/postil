@@ -124,6 +124,7 @@ pub(crate) fn evaluate_pr(
         head_as_of: None,
         blocked_by: Vec::new(),
     };
+
     re_score_item(base, memories, components)
 }
 
@@ -140,6 +141,7 @@ pub(super) fn re_score_item(
         .char_indices()
         .nth(1200)
         .map_or(item.body.len(), |(at, _)| at);
+
     let labels = item.labels.join(" ");
     let mut haystack = [
         item.title.as_str(),
@@ -150,6 +152,7 @@ pub(super) fn re_score_item(
     ]
     .concat();
     haystack.make_ascii_lowercase();
+
     let labels_lower: Vec<String> = item.labels.iter().map(|l| l.to_ascii_lowercase()).collect();
 
     let mut score: i32 = match item.kind {
@@ -243,6 +246,7 @@ pub(super) fn re_score_item(
     item.lane_reason = lane_reason;
     item.memories = memories;
     item.affected_components = affected_components;
+
     preserve_matching_ai_evaluation(item)
 }
 
@@ -290,6 +294,7 @@ fn starts_a_word(haystack: &str, needle: &str, whole: bool) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
+
     let bytes = haystack.as_bytes();
     let step = needle.chars().next().map_or(1, char::len_utf8);
     let mut start = 0;
@@ -301,8 +306,10 @@ fn starts_a_word(haystack: &str, needle: &str, whole: bool) -> bool {
         if left_ok && right_ok {
             return true;
         }
+
         start = pos + step;
     }
+
     false
 }
 
@@ -413,10 +420,12 @@ fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
         delta += 12;
         reasons.push("CI failing".to_owned());
     }
+
     if item.mergeable.as_deref() == Some("CONFLICTING") {
         delta += 10;
         reasons.push("merge conflict".to_owned());
     }
+
     if item.review_decision.as_deref() == Some("CHANGES_REQUESTED") {
         delta += 10;
         reasons.push("changes requested".to_owned());
@@ -424,6 +433,7 @@ fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
         delta += 6;
         reasons.push("ready for review".to_owned());
     }
+
     delta
 }
 
@@ -485,10 +495,12 @@ fn is_underspecified_issue(item: &HubItem, title_lower: &str) -> bool {
     if item.kind != WorkKind::Issue {
         return false;
     }
+
     let body_non_ws = item.body.chars().filter(|c| !c.is_whitespace()).count();
     if body_non_ws >= 20 {
         return false;
     }
+
     !has_any_word(
         title_lower,
         &["typo", "tooltip", "readme", "comment only", "wording"],
@@ -591,6 +603,7 @@ mod tests {
             "Race condition in worktree eviction lock order",
             &["bug", "critical"],
         );
+
         let memories = vec![
             HubMemoryHit {
                 id: "mem_01K9".to_owned(),
@@ -679,6 +692,7 @@ mod tests {
         issue.body = "Stack trace from the test runner authored by CI. \
                       The dialog bitmap timed out before graceful shutdown."
             .to_owned();
+
         let components = vec!["run".to_owned(), "log".to_owned(), "map".to_owned()];
         let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &components);
         assert_eq!(item.priority, Priority::P2);

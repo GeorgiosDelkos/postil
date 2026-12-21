@@ -82,11 +82,13 @@ fn truncate_bytes(raw: &str, max_bytes: usize, suffix: &str) -> String {
     if raw.len() <= max_bytes {
         return raw.to_owned();
     }
+
     let keep = max_bytes.saturating_sub(suffix.len());
     let cut = raw.floor_char_boundary(keep);
     let mut out = String::with_capacity(cut + suffix.len());
     out.push_str(raw[..cut].trim_end());
     out.push_str(suffix);
+
     out
 }
 
@@ -108,6 +110,7 @@ pub(crate) fn evaluation_note(item: &HubItem) -> Option<EvaluationNote> {
     if eval.issue_revision.is_empty() || eval.issue_revision != item.revision {
         return None;
     }
+
     let line = |text: &str, max| truncate_bytes(review::one_line(text).trim(), max, "…");
     let summary = line(&eval.summary, MAX_NOTE_SUMMARY_BYTES);
     let considerations: Vec<String> = eval
@@ -117,6 +120,7 @@ pub(crate) fn evaluation_note(item: &HubItem) -> Option<EvaluationNote> {
         .filter(|each| !each.is_empty())
         .take(MAX_NOTE_CONSIDERATIONS)
         .collect();
+
     (!summary.is_empty() || !considerations.is_empty()).then_some(EvaluationNote {
         summary,
         considerations,
@@ -182,9 +186,11 @@ pub(crate) fn issue_has_pr_or_active_work(item: &HubItem) -> bool {
     if item.kind != WorkKind::Issue {
         return false;
     }
+
     if item.linked_pr.is_some() {
         return true;
     }
+
     let Some(pipe) = &item.pipeline else {
         return false;
     };
@@ -195,9 +201,11 @@ pub(crate) fn issue_has_pr_or_active_work(item: &HubItem) -> bool {
     {
         return true;
     }
+
     if pipe.status.is_active() {
         return true;
     }
+
     pipe.status == crate::run::pipeline::PipelineStatus::Completed
         && pipe.thread_state == Some(crate::thread::State::Open)
 }
@@ -214,17 +222,20 @@ pub(crate) fn is_evaluation_stale(
     if item.kind != WorkKind::Issue || issue_has_pr_or_active_work(item) {
         return false;
     }
+
     let Some(eval) = &item.ai_evaluation else {
         return true;
     };
     if eval.issue_revision != item.revision {
         return true;
     }
+
     if let Some(head) = current_repo_head
         && eval.repo_head.as_deref() != Some(head)
     {
         return true;
     }
+
     now.saturating_sub(eval.evaluated_at) >= interval_secs
 }
 
@@ -249,19 +260,23 @@ pub(crate) fn pick_next_stale_issue(
             if item.kind != WorkKind::Issue {
                 return false;
             }
+
             let key = (item.repo_path.clone(), item.kind, item.number);
             if search.active_key == Some(&key) {
                 return false;
             }
+
             if search.failed_until.get(&key).is_some_and(|&until| {
                 search.now < until && until.saturating_sub(search.now) <= FAILURE_BACKOFF_SECS
             }) {
                 return false;
             }
+
             let head = search
                 .repo_heads
                 .get(&item.repo_path)
                 .and_then(Option::as_deref);
+
             is_evaluation_stale(item, head, search.interval_secs, search.now)
         })
         .max_by_key(|item| {
@@ -343,6 +358,7 @@ fn strip_ansi_escapes(raw: &str) -> String {
             out.push(ch);
         }
     }
+
     out
 }
 
@@ -381,6 +397,7 @@ fn append_pr_metadata(text: &mut String, item: &HubItem, local_branch: Option<&s
         if item.is_draft { " · Draft" } else { "" },
     )
     .expect("writing to String cannot fail");
+
     let status_parts: Vec<String> = [
         item.checks_state
             .as_deref()
@@ -399,6 +416,7 @@ fn append_pr_metadata(text: &mut String, item: &HubItem, local_branch: Option<&s
         writeln!(text, "Status: {}", status_parts.join(" · "))
             .expect("writing to String cannot fail");
     }
+
     match (local_branch, item.head_ref.as_deref()) {
         (Some(local), Some(pr_head)) if local == pr_head => {
             writeln!(
@@ -491,10 +509,12 @@ pub(crate) fn build_issue_eval_prompt(
     if item.kind == WorkKind::PullRequest {
         append_pr_metadata(&mut text, item, local_branch);
     }
+
     if !item.labels.is_empty() {
         let labels: Vec<String> = item.labels.iter().map(|l| review::one_line(l)).collect();
         writeln!(text, "Labels: {}", labels.join(", ")).expect("writing to String cannot fail");
     }
+
     if !item.created_at.is_empty() || !item.updated_at.is_empty() {
         writeln!(
             text,
@@ -504,6 +524,7 @@ pub(crate) fn build_issue_eval_prompt(
         )
         .expect("writing to String cannot fail");
     }
+
     if !item.body.trim().is_empty() {
         let body = truncate_bytes(item.body.trim(), MAX_PROMPT_BODY_BYTES, "\n...[truncated]");
         let fence = standards::fence_for(&body);
@@ -513,6 +534,7 @@ pub(crate) fn build_issue_eval_prompt(
         )
         .expect("writing to String cannot fail");
     }
+
     if !item.memories.is_empty() {
         writeln!(
             text,
@@ -525,6 +547,7 @@ pub(crate) fn build_issue_eval_prompt(
         }
         text.push('\n');
     }
+
     if !components.is_empty() {
         let list: Vec<String> = components
             .iter()
@@ -534,6 +557,7 @@ pub(crate) fn build_issue_eval_prompt(
         writeln!(text, "Repository components: {}\n", list.join(", "))
             .expect("writing to String cannot fail");
     }
+
     if !recent_commits.is_empty() {
         let joined = recent_commits
             .iter()
@@ -548,10 +572,12 @@ pub(crate) fn build_issue_eval_prompt(
         )
         .expect("writing to String cannot fail");
     }
+
     let asks_duplicate = item.kind == WorkKind::Issue && !other_issues.is_empty();
     if asks_duplicate {
         append_other_issues(&mut text, other_issues);
     }
+
     writeln!(
         text,
         "Inspect the relevant source files in the repository to verify whether this {kind_lower}:"
@@ -561,6 +587,7 @@ pub(crate) fn build_issue_eval_prompt(
     if asks_duplicate {
         text.push_str(DUPLICATE_OF_INSTRUCTION);
     }
+
     text
 }
 
@@ -619,6 +646,7 @@ pub(crate) fn parse_issue_evaluation(
         }
         other => return Err(format!("unknown issue evaluation relevance {other:?}")),
     };
+
     let priority = match raw.priority.trim().to_ascii_uppercase().as_str() {
         "P0" => Priority::P0,
         "P1" => Priority::P1,
@@ -626,16 +654,19 @@ pub(crate) fn parse_issue_evaluation(
         "P3" => Priority::P3,
         other => return Err(format!("unknown priority {other:?}")),
     };
+
     let recommended_lane = match raw.recommended_lane.trim().to_ascii_lowercase().as_str() {
         "easy" => Lane::Easy,
         "middle" => Lane::Middle,
         "hard" => Lane::Hard,
         other => return Err(format!("unknown lane {other:?}")),
     };
+
     let summary = truncate_bytes(raw.summary.trim(), MAX_SUMMARY_BYTES, "…");
     if summary.is_empty() {
         return Err("issue evaluation JSON is missing a non-empty summary".to_owned());
     }
+
     let default_score = match priority {
         Priority::P0 => 90,
         Priority::P1 => 72,
@@ -655,6 +686,7 @@ pub(crate) fn parse_issue_evaluation(
                 s.round().clamp(0.0, 100.0) as u8
             }
         });
+
     let priority_reason = {
         let trimmed = raw.priority_reason.trim();
         if trimmed.is_empty() {
@@ -663,6 +695,7 @@ pub(crate) fn parse_issue_evaluation(
             truncate_bytes(trimmed, MAX_NOTE_BYTES, "…")
         }
     };
+
     let lane_reason = {
         let trimmed = raw.lane_reason.trim();
         if trimmed.is_empty() {
@@ -674,6 +707,7 @@ pub(crate) fn parse_issue_evaluation(
             truncate_bytes(trimmed, MAX_NOTE_BYTES, "…")
         }
     };
+
     let considerations = raw
         .considerations
         .unwrap_or_default()
@@ -682,6 +716,7 @@ pub(crate) fn parse_issue_evaluation(
         .filter(|c| !c.is_empty())
         .take(MAX_CONSIDERATIONS)
         .collect();
+
     Ok(IssueEvaluation {
         evaluated_at,
         repo_head,
@@ -778,6 +813,7 @@ impl IssueEvaluator {
         if items.is_empty() {
             return;
         }
+
         let now = now_secs();
         let state = lock(&self.state);
         let has_errors = !state.errors.is_empty();
@@ -823,6 +859,7 @@ impl IssueEvaluator {
         {
             state.background = None;
         }
+
         state.failed_until.retain(|k, _| !matches_repo(&k.0));
         state.errors.retain(|k, _| !matches_repo(&k.0));
     }
@@ -835,6 +872,7 @@ impl IssueEvaluator {
         let matches = |path: &str, k: WorkKind, n: u64| {
             k == kind && n == number && (path == repo_path || canonical.as_deref() == Some(path))
         };
+
         let mut state = lock(&self.state);
         state
             .urgent
@@ -846,6 +884,7 @@ impl IssueEvaluator {
         {
             state.background = None;
         }
+
         state.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
         state.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
     }
@@ -858,6 +897,7 @@ impl IssueEvaluator {
         if state.errors.is_empty() {
             return None;
         }
+
         let key = (repo_path.to_owned(), kind, number);
         if state
             .failed_until
@@ -866,6 +906,7 @@ impl IssueEvaluator {
         {
             return None;
         }
+
         state.errors.get(&key).cloned()
     }
 
@@ -927,6 +968,7 @@ impl IssueEvaluator {
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
+
         let key = (item.repo_path.clone(), item.kind, item.number);
         let now = now_secs();
         let mut state = lock(&self.state);
@@ -941,6 +983,7 @@ impl IssueEvaluator {
         {
             return false;
         }
+
         if state.running.as_ref() == Some(&key)
             || state.urgent.iter().any(|j| {
                 j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2
@@ -948,19 +991,25 @@ impl IssueEvaluator {
         {
             return true;
         }
+
         if !evicts && state.urgent.len() >= MAX_URGENT_QUEUE {
             return false;
         }
+
         if state.background.as_ref().is_some_and(|j| {
             j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2
         }) {
             state.background = None;
         }
+
         if state.urgent.len() >= MAX_URGENT_QUEUE {
             state.urgent.pop_back();
         }
+
         state.errors.remove(&key);
+
         let notify = Arc::clone(&ctx.notify);
+
         state.urgent.push_front(EvalJob {
             item,
             ctx,
@@ -970,6 +1019,7 @@ impl IssueEvaluator {
         self.ensure_worker();
         self.wake.notify_one();
         notify();
+
         true
     }
 
@@ -986,12 +1036,14 @@ impl IssueEvaluator {
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
+
         let now = now_secs();
         let mut state = lock(&self.state);
         state.prune_expired(now);
         if state.running.is_some() || !state.urgent.is_empty() || state.background.is_some() {
             return true;
         }
+
         let search = StaleSearch {
             repo_heads,
             interval_secs,
@@ -1002,6 +1054,7 @@ impl IssueEvaluator {
         let Some(next) = pick_next_stale_issue(items, &search) else {
             return false;
         };
+
         // Still inside the cooldown window after the previous background evaluation, but another
         // stale issue is waiting: return `true` so the scheduler stays on its short retry tick.
         if state
@@ -1010,9 +1063,12 @@ impl IssueEvaluator {
         {
             return true;
         }
+
         let key = (next.repo_path.clone(), next.kind, next.number);
         state.errors.remove(&key);
+
         let notify = Arc::clone(&ctx.notify);
+
         state.background = Some(EvalJob {
             item: next,
             ctx,
@@ -1022,6 +1078,7 @@ impl IssueEvaluator {
         self.ensure_worker();
         self.wake.notify_one();
         notify();
+
         true
     }
 
@@ -1037,6 +1094,7 @@ impl IssueEvaluator {
         if let Some(stopper) = lock(&self.active_stopper).take() {
             stopper.stop();
         }
+
         if let Some(handle) = lock(&self.worker).take() {
             drop(handle.join());
         }
@@ -1044,9 +1102,11 @@ impl IssueEvaluator {
 
     fn ensure_worker(&self) {
         let mut slot = lock(&self.worker);
+
         if self.closed.load(Ordering::Acquire) {
             return;
         }
+
         if let Some(existing) = slot.as_ref() {
             if !existing.is_finished() {
                 return;
@@ -1055,6 +1115,7 @@ impl IssueEvaluator {
                 drop(dead.join());
             }
         }
+
         let state = Arc::clone(&self.state);
         let wake = Arc::clone(&self.wake);
         let closed = Arc::clone(&self.closed);
@@ -1110,11 +1171,13 @@ fn worker_loop(
         {
             let mut guard = lock(state);
             guard.running = None;
+
             let now = now_secs();
             guard.prune_expired(now);
             if !job.urgent {
                 guard.last_background_finished = Some(std::time::Instant::now());
             }
+
             match outcome {
                 EvalOutcome::Applied | EvalOutcome::SupersededOrMissing => {
                     guard.failed_until.remove(&key);
@@ -1144,6 +1207,7 @@ fn run_single_evaluation(
     if closed.load(Ordering::Acquire) {
         return EvalOutcome::SupersededOrMissing;
     }
+
     let repo = match Repo::open(Path::new(&job.item.repo_path)) {
         Ok(repo) => repo,
         Err(err) => return EvalOutcome::Failed(format!("failed to open repo: {err}")),
@@ -1163,6 +1227,7 @@ fn run_single_evaluation(
     );
 
     let search_path = job.ctx.agents.wait();
+
     if closed.load(Ordering::Acquire) {
         return EvalOutcome::SupersededOrMissing;
     }
@@ -1193,12 +1258,15 @@ fn run_single_evaluation(
         if let Some(stopper) = lock(active_stopper).take() {
             stopper.stop();
         }
+
         return EvalOutcome::SupersededOrMissing;
     }
+
     let opened = match starting.open_session(job.ctx.agent.model.as_deref()) {
         Ok(opened) => opened,
         Err(err) => {
             *lock(active_stopper) = None;
+
             return EvalOutcome::Failed(format!("failed to open session: {err}"));
         }
     };
@@ -1209,11 +1277,14 @@ fn run_single_evaluation(
     if let Err(err) = agent.prompt(&blocks) {
         *lock(active_stopper) = None;
         drop(agent);
+
         return EvalOutcome::Failed(format!("failed to send prompt: {err}"));
     }
+
     lock(&reply_state.0).last_activity = Instant::now();
 
     let turn = wait_for_eval_turn(&reply_state, closed, &agent);
+
     *lock(active_stopper) = None;
     drop(agent);
     if closed.load(Ordering::Acquire) {
@@ -1238,6 +1309,7 @@ fn run_single_evaluation(
         Ok(eval) => eval,
         Err(reason) => return EvalOutcome::Failed(reason),
     };
+
     match job
         .ctx
         .hub
@@ -1352,6 +1424,7 @@ impl TurnCollector {
         if self.go_on {
             return;
         }
+
         self.done = true;
         match end {
             crate::acp::TurnEnd::Stopped {
@@ -1385,6 +1458,7 @@ fn handle_eval_event(
             if !text.trim().is_empty() {
                 state.denied_tool = None;
             }
+
             if state.reply.len() < MAX_REPLY_BYTES {
                 let remaining = MAX_REPLY_BYTES - state.reply.len();
                 let take = text.floor_char_boundary(remaining.min(text.len()));
@@ -1478,6 +1552,7 @@ fn wait_for_eval_turn(
         if closed.load(Ordering::Acquire) {
             drop(state);
             drop(agent.cancel());
+
             return EvalTurnResult {
                 ok: false,
                 reply: String::new(),
@@ -1485,6 +1560,7 @@ fn wait_for_eval_turn(
                 denied_tool: None,
             };
         }
+
         if state.go_on {
             // The refusal stands; the agent is told so and asked to finish without the call
             // (`run::go_on_prompt`). An evaluation only reads.
@@ -1495,11 +1571,14 @@ fn wait_for_eval_turn(
                 Some(BlockedTool::Named(tool)) => format!("`{}`", tool.replace('`', "'")),
                 Some(BlockedTool::Unnamed) | None => "a tool call".to_owned(),
             };
+
             drop(state);
+
             let ask = [ContentBlock::Text {
                 text: crate::run::go_on_prompt(&refused, true),
             }];
             let sent = agent.prompt(&ask);
+
             state = lock(&collector.0);
             if let Err(error) = sent {
                 return EvalTurnResult {
@@ -1512,17 +1591,21 @@ fn wait_for_eval_turn(
                     denied_tool: None,
                 };
             }
+
             state.last_activity = Instant::now();
             continue;
         }
+
         let now = Instant::now();
         let total_remaining = total_deadline.saturating_duration_since(now);
         let idle_remaining =
             (state.last_activity + EVAL_IDLE_TIMEOUT).saturating_duration_since(now);
         if total_remaining.is_zero() || idle_remaining.is_zero() {
             let partial = std::mem::take(&mut state.reply);
+
             drop(state);
             drop(agent.cancel());
+
             let reason = if total_remaining.is_zero() {
                 format!(
                     "evaluation timed out after {}s",
@@ -1534,6 +1617,7 @@ fn wait_for_eval_turn(
                     EVAL_IDLE_TIMEOUT.as_secs()
                 )
             };
+
             return EvalTurnResult {
                 ok: false,
                 reply: partial,
@@ -1541,6 +1625,7 @@ fn wait_for_eval_turn(
                 denied_tool: None,
             };
         }
+
         let step = total_remaining
             .min(idle_remaining)
             .min(Duration::from_millis(500));
@@ -1550,6 +1635,7 @@ fn wait_for_eval_turn(
             .unwrap_or_else(PoisonError::into_inner);
         state = guard;
     }
+
     EvalTurnResult {
         ok: state.ok,
         reply: std::mem::take(&mut state.reply),
@@ -1628,10 +1714,12 @@ mod tests {
         for each in &note.considerations {
             assert!(each.len() <= MAX_NOTE_CONSIDERATION_BYTES && !each.contains('\n'));
         }
+
         // The repository's head moving on does not hide it: the prompt says to verify it.
         // The item changing on GitHub does, as the evaluation read another issue.
         item.revision = "2026-12-11T00:00:00Z".to_owned();
         assert_eq!(evaluation_note(&item), None, "the item changed since");
+
         // An item made here has no revision until `gh` lists it: an evaluation with none
         // either is not known to be of the same issue.
         item.revision = String::new();
@@ -1648,10 +1736,13 @@ mod tests {
 
         item.apply_ai_evaluation(eval_at(now - 3600, Some("abc"), "2026-12-10T00:00:00Z"));
         assert!(!is_evaluation_stale(&item, Some("abc"), day, now));
+
         // Past freshness timer -> stale.
         assert!(is_evaluation_stale(&item, Some("abc"), day, now + day));
+
         // New repo HEAD commit -> stale even within timer.
         assert!(is_evaluation_stale(&item, Some("def"), day, now));
+
         // Updated issue revision -> stale even within timer.
         item.revision = "2026-12-11T00:00:00Z".to_owned();
         assert!(is_evaluation_stale(&item, Some("abc"), day, now));
@@ -1728,6 +1819,7 @@ mod tests {
             sample_issue(15, "Split the slot lock", "2026-12-01T00:00:00Z"),
             pr,
         ];
+
         let issue = WorkKind::Issue;
         assert_eq!(valid_duplicate(issue, 14, Some(13), &open), Some(13));
         assert_eq!(valid_duplicate(issue, 14, None, &open), None);
@@ -1830,8 +1922,10 @@ mod tests {
             i.apply_ai_evaluation(eval_at(now - 60, Some("h1"), "t1"));
             i
         };
+
         let mut stale_old = sample_issue(2, "Stale high prio", "t1");
         stale_old.apply_ai_evaluation(eval_at(now - day - 10, Some("h1"), "t1"));
+
         let mut never = sample_issue(3, "Brand new issue", "t1");
         never.priority_score = 40;
 
@@ -1924,6 +2018,7 @@ mod tests {
                 .priority_score,
             100
         );
+
         let low = "```json\n{\"relevance\":\"irrelevant\",\"summary\":\"ok\",\"priority\":\"P3\",\
                    \"priorityScore\":-9.5,\"recommendedLane\":\"easy\"}\n```";
         assert_eq!(
@@ -1940,6 +2035,7 @@ mod tests {
             parse_issue_evaluation(empty_summary, 1, None, "r1".to_owned(), "A".to_owned())
                 .is_err()
         );
+
         let bad_rel = "```json\n{\"relevance\":\"bogus\",\"summary\":\"ok\",\"priority\":\"P2\",\
                        \"recommendedLane\":\"easy\"}\n```";
         assert!(parse_issue_evaluation(bad_rel, 1, None, "r1".to_owned(), "A".to_owned()).is_err());
@@ -1949,6 +2045,7 @@ mod tests {
         let agents = Scanner::new(|| std::env::var_os("PATH").unwrap_or_default());
         let memory = crate::memory::Memory::new(agents.clone());
         let hub = HubManager::new(None, agents.clone(), memory, Arc::new(|| {}));
+
         EvalContext {
             agent: AgentChoice {
                 name: "Fake".to_owned(),
@@ -2072,8 +2169,10 @@ mod tests {
             }
         }
         assert!(eval.urgent_is_full());
+
         let issue = sample_issue(99, "A backlog's", "t1");
         assert!(!eval.enqueue_urgent_if_room(issue, dummy_ctx("postil-no-such-bin")));
+
         let state = lock(&eval.state);
         assert_eq!(state.urgent.len(), MAX_URGENT_QUEUE);
         assert!(state.urgent.iter().all(|job| job.item.number != 99));
@@ -2081,6 +2180,7 @@ mod tests {
 
         let roomy = IssueEvaluator::new();
         assert!(!roomy.urgent_is_full());
+
         let issue = sample_issue(98, "A backlog's", "t1");
         assert!(roomy.enqueue_urgent_if_room(issue, dummy_ctx("postil-no-such-bin")));
     }
@@ -2143,6 +2243,7 @@ mod tests {
             }),
         };
         assert!(evaluator.enqueue_urgent(issue, ctx, true));
+
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(err) = evaluator.error_for(&repo_path, WorkKind::Issue, 77) {
@@ -2152,6 +2253,7 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for error");
             done_rx.recv_timeout(Duration::from_millis(50)).ok();
         }
+
         evaluator.close();
     }
 
@@ -2159,6 +2261,7 @@ mod tests {
         use std::process::Command;
 
         std::fs::create_dir_all(repo_dir).unwrap();
+
         let git = |args: &[&str]| {
             let status = Command::new("git")
                 .args(args)
@@ -2175,6 +2278,7 @@ mod tests {
         std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
         git(&["add", "README.md"]);
         git(&["commit", "-q", "-m", "initial commit"]);
+
         Repo::open(repo_dir).unwrap()
     }
 
@@ -2302,6 +2406,7 @@ rl.on('line', (line) => {{
         };
 
         assert!(evaluator.enqueue_urgent(issue, ctx, true));
+
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(updated) = hub.find_item(&repo_path, WorkKind::Issue, 99)
@@ -2446,6 +2551,7 @@ rl.on('line', (line) => {{
         let mut issue = sample_issue(98, "Stale bug", "rev-98");
         issue.repo_path.clone_from(&repo_path);
         hub.seed_snapshot(&repo_path, vec![issue.clone()]);
+
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let evaluator = IssueEvaluator::new();
         let ctx = EvalContext {
@@ -2461,6 +2567,7 @@ rl.on('line', (line) => {{
             }),
         };
         assert!(evaluator.enqueue_urgent(issue, ctx, true));
+
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(updated) = hub.find_item(&repo_path, WorkKind::Issue, 98)
@@ -2469,6 +2576,7 @@ rl.on('line', (line) => {{
                 assert_eq!(ai.relevance, IssueRelevance::PossiblyFixed);
                 break;
             }
+
             assert!(
                 evaluator
                     .error_for(&repo_path, WorkKind::Issue, 98)
@@ -2482,6 +2590,7 @@ rl.on('line', (line) => {{
             );
             done_rx.recv_timeout(Duration::from_millis(50)).ok();
         }
+
         let prompts: Vec<String> =
             serde_json::from_str(&std::fs::read_to_string(&log_file).unwrap()).unwrap();
         assert_eq!(prompts.len(), 2, "{prompts:?}");
@@ -2515,6 +2624,7 @@ rl.on('line', (line) => {{
             closing_issue_numbers(body, Some(("github.com", "owner/repo"))),
             vec![42, 7, 99, 105, 64]
         );
+
         // Without a known repo identity, full issue URLs and owner/repo#N shorthands are ignored.
         assert_eq!(
             closing_issue_numbers(
@@ -2654,6 +2764,7 @@ rl.on('line', (line) => {{
         let issues = hub.open_issues_for_eval();
         let i42 = issues.iter().find(|i| i.number == 42).unwrap();
         let i43 = issues.iter().find(|i| i.number == 43).unwrap();
+
         assert_eq!(i42.linked_pr.as_ref().map(|p| p.number), Some(101));
         assert!(i43.linked_pr.is_none());
         assert!(!is_evaluation_stale(i42, Some("h1"), 3600, 10_000));

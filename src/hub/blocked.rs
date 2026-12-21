@@ -99,6 +99,7 @@ impl RepoId {
         let host = parts.next().filter(|host| valid_host(host))?;
         let owner = parts.next().filter(|owner| valid_owner(owner))?;
         let name = parts.next().filter(|name| valid_name(name))?;
+
         Some(Self {
             host: host.to_ascii_lowercase(),
             owner: owner.to_owned(),
@@ -201,6 +202,7 @@ pub(crate) fn body_references(body: &str, own: &RepoId, number: u64) -> Vec<Issu
             break;
         }
     }
+
     out
 }
 
@@ -252,6 +254,7 @@ fn line_references(line: &str, own: &RepoId) -> Vec<IssueRef> {
             i = skip_inline_code_span(bytes, i);
             continue;
         }
+
         let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         let phrase = word_start
             .then(|| {
@@ -269,6 +272,7 @@ fn line_references(line: &str, own: &RepoId) -> Vec<IssueRef> {
         if bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) {
             continue;
         }
+
         i += skip_marks(&line[i..]);
         while let Some((found, used)) = parse_ref(&line[i..], own) {
             out.push(found);
@@ -277,9 +281,11 @@ fn line_references(line: &str, own: &RepoId) -> Vec<IssueRef> {
             if joined == 0 {
                 break;
             }
+
             i += joined;
         }
     }
+
     out
 }
 
@@ -296,6 +302,7 @@ fn skip_joiners(rest: &str) -> usize {
     let mut at = 0;
     loop {
         let from = at;
+
         at += rest[at..]
             .bytes()
             .take_while(|b| matches!(b, b' ' | b'\t' | b',' | b'&' | b'*' | b'_'))
@@ -306,6 +313,7 @@ fn skip_joiners(rest: &str) -> usize {
         }) {
             at += word.len();
         }
+
         if at == from {
             return at;
         }
@@ -320,8 +328,10 @@ fn parse_ref(rest: &str, own: &RepoId) -> Option<(IssueRef, usize)> {
             repo: own.clone(),
             number,
         };
+
         return Some((found, 1 + digits));
     }
+
     if rest.starts_with("https://") || rest.starts_with("http://") {
         let end = rest
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | ',' | '*'))
@@ -341,10 +351,13 @@ fn parse_ref(rest: &str, own: &RepoId) -> Option<(IssueRef, usize)> {
         if kind != "issues" && kind != "pull" {
             return None;
         }
+
         // The whole URL is used, whatever follows the number (a comment's anchor).
         let (number, _) = issue_number(tail)?;
+
         return Some((IssueRef { repo, number }, url.len()));
     }
+
     let hash = rest.find('#')?;
     let slug = &rest[..hash];
     let (owner, name) = match slug.split_once('/') {
@@ -354,12 +367,14 @@ fn parse_ref(rest: &str, own: &RepoId) -> Option<(IssueRef, usize)> {
     if !valid_owner(owner) || !valid_name(name) {
         return None;
     }
+
     let (number, digits) = issue_number(&rest[hash + 1..])?;
     let repo = RepoId {
         host: own.host.clone(),
         owner: owner.to_owned(),
         name: name.to_owned(),
     };
+
     Some((IssueRef { repo, number }, hash + 1 + digits))
 }
 
@@ -371,7 +386,9 @@ fn issue_number(rest: &str) -> Option<(u64, usize)> {
     if digits == 0 || next.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
         return None;
     }
+
     let number = rest[..digits].parse::<u64>().ok().filter(|&n| n >= 1)?;
+
     Some((number, digits))
 }
 
@@ -445,6 +462,7 @@ pub(crate) fn mark_blocked<F>(
         keep_secs,
         now,
     } = asking;
+
     let own = items
         .iter()
         .filter(|item| item.kind == WorkKind::Issue)
@@ -506,6 +524,7 @@ where
                 to_ask.entry(found.key()).or_insert_with(|| found.clone());
             }
         }
+
         // Those asked longest ago first, never asked before all, at most `MAX_ASKED`; in one
         // order, so the same issues make the same query.
         let mut to_ask: Vec<(u64, String, IssueRef)> = to_ask
@@ -519,6 +538,7 @@ where
         to_ask.truncate(MAX_ASKED);
         let mut to_ask: Vec<IssueRef> = to_ask.into_iter().map(|(_, _, found)| found).collect();
         to_ask.sort_by_key(IssueRef::key);
+
         let dependencies = !cache.no_dependencies.contains(&own.host);
         (known, to_ask, dependencies)
     };
@@ -528,6 +548,7 @@ where
         dependencies = false;
         reply = query_blockers(ask, own, dependencies, &to_ask);
     }
+
     let mut found = reply.map_or_else(
         || Found {
             dependencies: None,
@@ -546,6 +567,7 @@ where
         }
     }
     found.states.extend(known);
+
     found
 }
 
@@ -577,6 +599,7 @@ fn query_text(own: &RepoId, dependencies: bool, to_ask: &[IssueRef]) -> Option<S
             own.owner, own.name
         ));
     }
+
     for (index, (repo, numbers)) in by_repository(to_ask).iter().enumerate() {
         let issues: Vec<String> = numbers
             .iter()
@@ -594,6 +617,7 @@ fn query_text(own: &RepoId, dependencies: bool, to_ask: &[IssueRef]) -> Option<S
             issues.join(" ")
         ));
     }
+
     (!parts.is_empty()).then(|| format!("query {{ {} }}", parts.join(" ")))
 }
 
@@ -670,6 +694,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
                 })
                 .collect()
         });
+
     let mut states = HashMap::new();
     for (index, (repo, numbers)) in by_repository(to_ask).iter().enumerate() {
         let of_repo = data.get(format!("r{index}")).filter(|r| r.is_object());
@@ -685,6 +710,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
             states.insert(found.key(), state);
         }
     }
+
     Found {
         dependencies: native,
         dependencies_asked: dependencies,
@@ -702,11 +728,13 @@ fn native_blocker(node: &Value, own: &RepoId) -> Option<(IssueRef, RefState)> {
     if !valid_owner(owner) || !valid_name(name) {
         return None;
     }
+
     let repo = RepoId {
         host: own.host.clone(),
         owner: owner.to_owned(),
         name: name.to_owned(),
     };
+
     Some((IssueRef { repo, number }, state_of(node)))
 }
 
@@ -735,9 +763,11 @@ fn blockers_of(
             unknown: false,
         });
     }
+
     let Some(own) = own else {
         return out;
     };
+
     let held_before = |source: BlockerSource, reference: &str| {
         before
             .into_iter()
@@ -745,6 +775,7 @@ fn blockers_of(
             .find(|b| b.source == source && b.reference == reference)
             .cloned()
     };
+
     let refs = named.get(&item.number).map_or(&[][..], Vec::as_slice);
     for found_ref in refs.iter().take(MAX_NAMED) {
         let reference = found_ref.said_from(own);
@@ -766,9 +797,11 @@ fn blockers_of(
         };
         add_once(&mut out, blocker);
     }
+
     if refs.len() > MAX_NAMED {
         add_once(&mut out, unread(BlockerSource::Reference, PAST_NAMED));
     }
+
     if let Some(dependencies) = found.and_then(|f| f.dependencies.as_ref()) {
         for (blocker, state) in dependencies.get(&item.number).into_iter().flatten() {
             if *state == RefState::Closed {
@@ -800,6 +833,7 @@ fn blockers_of(
             );
         }
     }
+
     out
 }
 
@@ -836,10 +870,12 @@ pub(crate) fn ready_summary(before: &HubItem) -> String {
     if !issues.is_empty() {
         return format!("Ready: {} closed", issues.join(", "));
     }
+
     let labelled = before
         .blocked_by
         .iter()
         .any(|b| b.source == BlockerSource::Label);
+
     if labelled {
         "Ready: no longer labelled blocked".to_owned()
     } else {

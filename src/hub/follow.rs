@@ -119,10 +119,12 @@ impl HubManager {
             };
             // One under way read GitHub before the change.
             state.full_fetch_wanted = true;
+
             // The scheduler syncs no other, so nothing would end the wait.
             if !selected {
                 return;
             }
+
             let now = super::now_secs();
             let stale_head = pushed.and_then(|pushed| {
                 state
@@ -132,6 +134,7 @@ impl HubManager {
                     .and_then(|item| item.head_oid.clone())
                     .filter(|head| head != pushed)
             });
+
             state
                 .followed
                 .retain(|followed| followed.number != number && followed.holds(now));

@@ -61,11 +61,15 @@ impl Fake {
             fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         }
+
         let home = dir.path().join("home");
         fs::create_dir(&home).unwrap();
+
         let root = dir.path().join("repo");
         fs::create_dir(&root).unwrap();
+
         let repo = Repo::init(&root).unwrap();
+
         // `gh` runs with this search path alone: the system's follows, for `cat`.
         let mut dirs = vec![bin];
         dirs.extend(std::env::split_paths(
@@ -78,6 +82,7 @@ impl Fake {
                 move || path.clone()
             })
         };
+
         let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let telling = Arc::clone(&told);
         let hub = HubManager::new(
@@ -88,11 +93,14 @@ impl Fake {
                 telling.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }),
         );
+
         let (sender, events) = mpsc::channel();
         hub.set_event_listener(Arc::new(move |events: &[HubEvent], _: &[HubItem]| {
             drop(sender.send(events.to_vec()));
         }));
+
         let repo = repo.root().to_string_lossy().into_owned();
+
         // GitHub reads the repository's issue dependencies, and none blocks an issue: one
         // not read would hold every new issue as blocked.
         fs::write(
@@ -100,6 +108,7 @@ impl Fake {
             r#"{"data":{"own":{"issues":{"nodes":[]}}}}"#,
         )
         .unwrap();
+
         Self {
             dir,
             repo,
@@ -142,6 +151,7 @@ impl Fake {
         self.hub.run_sync(&self.repo, generation, use_memory, force);
         let inner = lock(&self.hub.inner);
         let state = &inner.by_path[&self.repo];
+
         RepoSyncState {
             items: state.items.clone(),
             last_synced: state.last_synced,
@@ -179,6 +189,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     assert_eq!(first.error, None);
     assert_eq!(first.items.len(), 1);
     assert!(first.has_synced_once && first.last_full_fetch.is_some());
+
     // No item yet tells the repository's host, which `gh api` needs: no check, no etag.
     assert_eq!(first.events_etag, None);
     assert!(
@@ -190,6 +201,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
         fake.events.try_recv().is_err(),
         "a first sync reports no events"
     );
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert_eq!(cached.items.len(), 1, "the snapshot is cached on disk");
 
@@ -198,6 +210,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     let second = fake.sync(false);
     assert_eq!(second.items.len(), 2);
     assert_eq!(second.events_etag.as_deref(), Some("W/\"1\""));
+
     // A sync is shown done before its events reach the listener.
     let events = fake
         .events
@@ -236,15 +249,18 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
             .filter(|call| call.starts_with("issue list"))
             .count()
     };
+
     let queries = || {
         fake.calls()
             .iter()
             .filter(|call| call.starts_with("api graphql"))
             .count()
     };
+
     let before = lists();
     let asked = queries();
     let third = fake.sync(false);
+
     assert_eq!(lists(), before, "a 304 skips the lists");
     assert_eq!(queries(), asked, "and the blockers' query");
     assert_eq!(third.items.len(), 2);
@@ -254,6 +270,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     fake.sync(true);
     assert_eq!(lists(), before + 1);
     assert_eq!(queries(), asked + 1, "one blockers' query a full fetch");
+
     let last_check = fake
         .calls()
         .into_iter()
@@ -269,6 +286,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     // another way, as the page may send it.
     fake.hub.mark_ready(&format!("{}/.", fake.repo), "7");
     let marked = fake.sync(false);
+
     assert_eq!(lists(), before + 2, "a full fetch after Mark ready");
     assert_eq!(marked.items.len(), 2);
     fake.sync(false);
@@ -320,6 +338,7 @@ fn a_failed_sync_keeps_the_items_and_backs_off_longer_each_time() {
         "{failed:?}"
     );
     assert_eq!(failed.consecutive_errors, 1);
+
     let first_wait = failed.next_retry_at.saturating_sub(now_secs());
     let again = fake.sync(true);
     assert_eq!(again.consecutive_errors, 2);
@@ -351,6 +370,7 @@ fn a_full_fetch_asked_for_is_still_owed_after_a_sync_that_failed() {
     fake.answer("issues", &issues(&[1]), "", 0);
     fake.answer("prs", "[]", "", 0);
     fake.sync(false);
+
     // The items tell the host now: this one leaves an etag to ask with.
     assert_eq!(fake.sync(false).events_etag.as_deref(), Some("W/\"1\""));
     fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
@@ -361,6 +381,7 @@ fn a_full_fetch_asked_for_is_still_owed_after_a_sync_that_failed() {
             .count()
     };
     let before = lists();
+
     fake.sync(false);
     assert_eq!(lists(), before, "the 304 skips the lists");
 
@@ -401,17 +422,21 @@ fn a_sync_that_failed_with_no_full_fetch_asked_for_owes_none() {
     fake.answer("prs", "[]", "", 0);
     fake.sync(false);
     assert_eq!(fake.sync(false).events_etag.as_deref(), Some("W/\"1\""));
+
     let lists = || {
         fake.calls()
             .iter()
             .filter(|call| call.starts_with("issue list"))
             .count()
     };
+
     // The lists fail when they are fetched; nothing asked for them.
     fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
     fake.answer("issues", "", "gh: HTTP 502\n", 1);
     assert!(fake.sync(false).error.is_some());
+
     let before = lists();
+
     fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
     fake.answer("issues", &issues(&[1]), "", 0);
     assert_eq!(fake.sync(false).error, None);
@@ -452,13 +477,16 @@ fn an_issue_made_while_its_repository_was_removed_is_kept_nowhere() {
                 false,
             )
         });
+
         while !bin.join("create.started").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+
         fake.hub.remove_repo(&fake.repo);
         fs::remove_file(bin.join("create.hold")).unwrap();
         assert_eq!(made.join().unwrap().unwrap().number, 9, "it was made");
     });
+
     let inner = lock(&fake.hub.inner);
     assert_eq!(inner.repos, []);
     assert!(
@@ -483,6 +511,7 @@ fn an_issue_made_for_a_repository_unselected_elsewhere_selects_it_under_the_lock
         crate::memory::Memory::new(scanner()),
         Arc::new(|| {}),
     );
+
     let listed = |path: &str, selected: bool| MonitoredRepo {
         path: path.to_owned(),
         selected,
@@ -510,9 +539,11 @@ fn an_issue_made_for_a_repository_unselected_elsewhere_selects_it_under_the_lock
                 false,
             )
         });
+
         while !bin.join("create.started").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+
         // The other window: it unselected the repository, and is in the middle of a change
         // that adds another, holding the lock.
         let other = crate::files::lock(&file.with_extension("lock")).unwrap();
@@ -533,25 +564,30 @@ fn an_issue_made_for_a_repository_unselected_elsewhere_selects_it_under_the_lock
         drop(other);
         assert_eq!(made.join().unwrap().unwrap().number, 9);
     });
+
     let saved: HubFile = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         saved.repos,
         [listed(&fake.repo, true), listed("/x", true)],
         "selected again, and the other's addition kept"
     );
+
     // Found unselected with no lock asked for: nothing is kept or saved yet, to be done
     // again under the lock.
     lock(&fake.hub.inner).repos[0].selected = false;
+
     let before = fs::read(&file).unwrap();
     let item = lock(&fake.hub.inner).by_path[&fake.repo].items[0].clone();
     let (kept, _) = fake.hub.keep_created(&fake.repo, &item, false, None);
     assert!(matches!(kept, Kept::LockFirst));
     assert!(!lock(&fake.hub.inner).repos[0].selected);
     assert_eq!(fs::read(&file).unwrap(), before);
+
     // Kept again, it replaces its own earlier copy, and only that: another issue, and a
     // pull request of the same number, stay.
     let mut other = item.clone();
     other.number = 10;
+
     let mut pr = item.clone();
     pr.kind = WorkKind::PullRequest;
     lock(&fake.hub.inner)
@@ -580,6 +616,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
     };
     let refused = fake.hub.create_issue(&fake.repo, &new("  "), false);
     assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+
     let unmonitored = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
     assert!(
         matches!(&unmonitored, Err(Error::BadRequest(m)) if m.contains("not in Hub")),
@@ -587,6 +624,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
     );
 
     monitor(&fake);
+
     // `gh issue view` fails: the issue is built from what was submitted.
     fake.answer(
         "create",
@@ -603,6 +641,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
         state.has_synced_once = true;
         state.last_synced = Some(5);
     }
+
     let labels = vec![" bug ".to_owned(), " ".to_owned()];
     let item = fake
         .hub
@@ -619,6 +658,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
     assert_eq!((item.number, item.title.as_str()), (7, "Crash on open"));
     assert_eq!(item.labels, ["bug"]);
     assert!(!item.memories_checked);
+
     let body = fs::read_to_string(fake.dir.path().join("bin/create.body")).unwrap();
     assert_eq!(body, "Steps", "the body is sent trimmed at its end");
     {
@@ -627,6 +667,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
             inner.repos[0].selected,
             "the repository is selected to show it"
         );
+
         let state = &inner.by_path[&fake.repo];
         assert_eq!(state.items.len(), 1);
         assert_eq!(
@@ -636,6 +677,7 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
         );
     }
     assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 7).is_some());
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert_eq!(cached.items.len(), 1);
 
@@ -651,11 +693,13 @@ fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
         1,
         "kept once"
     );
+
     // Until `gh` lists it, it is no part of the list `gh` gave.
     let inner = lock(&fake.hub.inner);
     let state = &inner.by_path[&fake.repo];
     assert!(state.items[0].created_here && state.pending_created[0].0.created_here);
     drop(inner);
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert!(cached.items[0].created_here, "kept across a restart");
 
@@ -677,6 +721,7 @@ fn an_issue_made_in_a_repository_never_synced_leaves_it_unsynced() {
         0,
     );
     fake.answer("view", "", "gh: HTTP 502\n", 1);
+
     let new = github::NewIssue {
         title: "Crash",
         body: "",
@@ -689,6 +734,7 @@ fn an_issue_made_in_a_repository_never_synced_leaves_it_unsynced() {
             .number,
         4
     );
+
     let inner = lock(&fake.hub.inner);
     let state = &inner.by_path[&fake.repo];
     assert_eq!(state.last_synced, None);
@@ -714,6 +760,7 @@ fn at_most_four_syncs_run_at_once_however_they_were_started() {
             started.send(()).unwrap();
         })
     };
+
     assert!(
         waited
             .recv_timeout(std::time::Duration::from_millis(100))
@@ -742,6 +789,7 @@ fn synced(fake: &Fake) {
             drop(lock(&fake.hub.cache_writes));
             return;
         }
+
         assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -816,6 +864,7 @@ fn a_project_opened_is_listed_selected_and_its_first_sync_makes_no_events() {
         fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_some(),
         "its cached items show at once"
     );
+
     let calls = fake.calls().len();
     let first = fake.sync(false);
     assert_eq!(first.error, None);
@@ -827,6 +876,7 @@ fn a_project_opened_is_listed_selected_and_its_first_sync_makes_no_events() {
     assert!(fake.calls().len() > calls);
 
     let calls = fake.calls().len();
+
     assert!(!fake.hub.watch_opened(&repo), "listed already");
     fake.hub.set_selected(&fake.repo, false);
     assert!(!fake.hub.watch_opened(&repo));
@@ -867,6 +917,7 @@ fn a_repository_not_selected_raises_no_events_for_what_changed_meanwhile() {
     quiet(&[1, 2], "synced while not selected");
     fake.hub.set_selected(&fake.repo, true);
     quiet(&[1, 2, 3], "the first sync once selected again");
+
     // Watched since: news again.
     fake.answer("issues", &issues(&[1, 2, 3, 4]), "", 0);
     fake.sync(true);
@@ -888,6 +939,7 @@ fn a_repository_selected_again_is_watched_once_a_sync_finds_nothing_changed() {
     fake.answer("prs", "[]", "", 0);
     fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
     synced(&fake);
+
     // A full fetch that leaves an etag to ask with.
     assert_eq!(fake.sync(true).events_etag.as_deref(), Some("W/\"1\""));
     fake.hub.set_selected(&fake.repo, false);
@@ -901,6 +953,7 @@ fn a_repository_selected_again_is_watched_once_a_sync_finds_nothing_changed() {
             .count()
     };
     let before = lists();
+
     fake.sync(false);
     assert_eq!(lists(), before, "the 304 skipped the lists");
     assert!(fake.events.try_recv().is_err());
@@ -932,6 +985,7 @@ fn selecting_a_selected_repository_again_keeps_its_events() {
         } else {
             fake.hub.set_selected(&fake.repo, true);
         }
+
         let numbers: Vec<u64> = (1..=number).collect();
         fake.answer("issues", &issues(&numbers), "", 0);
         fake.sync(true);
@@ -967,6 +1021,7 @@ fn a_repository_another_window_just_listed_trusts_no_cache_from_before() {
         &[],
     );
     save_repo_cache(&repo, 50, &[old], SyncMarks::default());
+
     // As `reread` finds it, written by the other window.
     lock(&fake.hub.inner).repos.push(MonitoredRepo {
         path: key,
@@ -1046,6 +1101,7 @@ fn a_start_trusts_a_cache_only_from_after_its_repository_was_added() {
             },
         )
         .unwrap();
+
         let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
         let hub = HubManager::new(
             Some(file.clone()),
@@ -1055,6 +1111,7 @@ fn a_start_trusts_a_cache_only_from_after_its_repository_was_added() {
         );
         let inner = lock(&hub.inner);
         let state = &inner.by_path[&key];
+
         (state.has_synced_once, state.last_synced)
     };
     assert_eq!(start(50), (false, Some(50)), "taken before the add");
@@ -1084,6 +1141,7 @@ fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
     );
     monitor(&fake);
     fake.hub.sync_repo(&fake.repo, false);
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let state = loop {
         {
@@ -1140,6 +1198,7 @@ fn a_newer_postil_s_repository_cache_is_left_alone() {
     let fake = Fake::new("hub-cache-newer");
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let newer = format!(r#"{{"version": {}, "later": true}}"#, CACHE_VERSION + 1);
+
     fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
     fs::write(cache_path(&repo), &newer).unwrap();
     assert!(load_repo_cache(&repo).is_none());
@@ -1154,10 +1213,12 @@ fn an_older_postil_s_repository_cache_is_let_go() {
     let fake = Fake::new("hub-cache-older");
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let older = r#"{"version": 2, "syncedAt": 1, "items": []}"#;
+
     fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
     fs::write(cache_path(&repo), older).unwrap();
     assert!(load_repo_cache(&repo).is_none());
     save_repo_cache(&repo, 9, &[], SyncMarks::default());
+
     let saved = load_repo_cache(&repo).unwrap();
     assert_eq!((saved.version, saved.synced_at), (CACHE_VERSION, 9));
 }
@@ -1173,6 +1234,7 @@ fn a_version_3_repository_cache_is_read_with_no_full_fetch() {
         r#"{"version": 3, "syncedAt": 5, "items": [], "eventsEtag": "W/\"3\""}"#,
     )
     .unwrap();
+
     let read = load_repo_cache(&repo).unwrap();
     assert_eq!(
         (read.version, read.synced_at, read.events_etag.as_deref()),
@@ -1182,6 +1244,7 @@ fn a_version_3_repository_cache_is_read_with_no_full_fetch() {
         (read.full_fetch_started_at, read.full_fetch_at),
         (None, None)
     );
+
     // Nor is any other older version than 3.
     fs::write(
         cache_path(&repo),
@@ -1212,6 +1275,7 @@ fn evaluating_an_item_scores_it_again_and_caches_it() {
     };
     let mut seeded = evaluate_issue(&fake.repo, "r", issue, Vec::new(), &[]);
     let fresh_score = seeded.priority_score;
+
     seeded.priority_score = 0;
     fake.hub.seed_snapshot(&fake.repo, vec![seeded]);
 
@@ -1225,6 +1289,7 @@ fn evaluating_an_item_scores_it_again_and_caches_it() {
         "a security issue ranks high: {evaluated:?}"
     );
     assert!(!evaluated.memories_checked);
+
     // Asked to use team memory that is not set up (no hippius-mem here): not checked.
     let asked = fake
         .hub
@@ -1238,6 +1303,7 @@ fn evaluating_an_item_scores_it_again_and_caches_it() {
             .priority_score,
         fresh_score
     );
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert_eq!(cached.items[0].priority_score, fresh_score);
 
@@ -1255,6 +1321,7 @@ fn evaluating_an_item_scores_it_again_and_caches_it() {
         .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
         .unwrap();
     assert!(evaluated.memories.is_empty(), "{evaluated:?}");
+
     let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).unwrap();
     assert!(stored.memories.is_empty(), "{stored:?}");
 }
@@ -1281,6 +1348,7 @@ fn a_repository_never_synced_writes_no_cache_when_an_item_is_scored_or_its_log_s
         .get_mut(&key)
         .unwrap()
         .last_synced = None;
+
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
 
     fake.hub
@@ -1292,6 +1360,7 @@ fn a_repository_never_synced_writes_no_cache_when_an_item_is_scored_or_its_log_s
         !cache_path(&repo).exists(),
         "no cache for a repository never synced"
     );
+
     // Kept in memory all the same, and the log with it.
     let item = fake
         .hub
@@ -1313,6 +1382,7 @@ fn a_cached_repository_whose_git_folder_went_is_let_go_without_a_deadlock() {
         fake.dir.path().join("git-moved"),
     )
     .unwrap();
+
     let hub = fake.hub.clone();
     let (done, finished) = mpsc::channel();
     std::thread::spawn(move || done.send(hub.cached_repo(&key).is_none()).unwrap());
@@ -1366,10 +1436,12 @@ esac"#,
             .lines()
             .count()
     };
+
     fake.answer("issues", &issues(&[1, 2]), "", 0);
     fake.answer("prs", "[]", "", 0);
 
     fs::write(bin.join("fail"), "").unwrap();
+
     let state = fake.sync_using(true, true);
     assert_eq!(state.error, None);
     assert_eq!(state.items.len(), 2);
@@ -1384,8 +1456,10 @@ esac"#,
     assert!(recalls() >= 1, "a recall was made");
 
     fs::remove_file(bin.join("fail")).unwrap();
+
     let before = recalls();
     let state = fake.sync_using(true, true);
+
     assert_eq!(
         recalls() - before,
         2,
@@ -1400,6 +1474,7 @@ esac"#,
     // Checked and unchanged: not asked again.
     let before = recalls();
     let state = fake.sync_using(true, true);
+
     assert_eq!(recalls(), before);
     assert!(state.items.iter().all(|item| item.memories.len() == 1));
 }
@@ -1430,6 +1505,7 @@ fn a_pull_request_marked_ready_is_drawn_ready_by_its_url_or_number_and_cached() 
     fake.hub
         .mark_ready(&fake.repo, "https://github.com/o/r/pull/5");
     assert!(!draft(5));
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert!(cached.items.iter().all(|item| !item.is_draft));
 }
@@ -1439,6 +1515,7 @@ fn a_ci_failure_excerpt_is_kept_for_its_head_and_dropped_for_a_new_push() {
     let fake = Fake::new("hub-ci-excerpt");
     fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
     fake.answer("issues", "[]", "", 0);
+
     let prs = |head: &str| {
         format!(
             r#"[{{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"{head}","updatedAt":"2026-12-01T00:00:00Z"}}]"#
@@ -1460,6 +1537,7 @@ fn a_ci_failure_excerpt_is_kept_for_its_head_and_dropped_for_a_new_push() {
     fake.hub
         .set_ci_failure_excerpt(&fake.repo, 5, "aaa", "error: boom".to_owned());
     assert_eq!(excerpt(&fake).as_deref(), Some("error: boom"));
+
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert_eq!(
         cached.items[0].ci_failure_excerpt.as_deref(),
@@ -1480,6 +1558,7 @@ fn a_re_evaluation_that_ended_while_a_sync_fetched_survives_the_sync() {
         summary: "Slots lock order invariant".to_owned(),
         kind: Some("decision".to_owned()),
     };
+
     let item = |updated: &str, memories: Vec<HubMemoryHit>, checked: bool| {
         let mut item = evaluate_issue(
             "/r",
@@ -1498,21 +1577,25 @@ fn a_re_evaluation_that_ended_while_a_sync_fetched_survives_the_sync() {
         item
     };
     let evaluated = item("t1", vec![hit.clone()], true);
+
     // The sync copied the memories the item had when it began: none.
     let mut fetched = vec![item("t1", Vec::new(), true)];
     carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
     assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
     assert_eq!(fetched[0].priority_reason, evaluated.priority_reason);
+
     // Skipped by the cold-sync recall cap (`memories_checked = false`), still carries when
     // team memory is enabled.
     let mut uncapped = vec![item("t1", Vec::new(), false)];
     carry_sync_state(std::slice::from_ref(&evaluated), &mut uncapped, true);
     assert_eq!(uncapped[0].memories, [hit]);
     assert!(uncapped[0].memories_checked);
+
     // Changed since: the sync's own score, recalled for the new content.
     let mut changed = vec![item("t2", Vec::new(), true)];
     carry_sync_state(std::slice::from_ref(&evaluated), &mut changed, true);
     assert_eq!(changed[0].memories, []);
+
     // Team memory turned off: the sync's items keep no memories.
     let mut off = vec![item("t1", Vec::new(), false)];
     carry_sync_state(&[evaluated], &mut off, false);
@@ -1528,6 +1611,7 @@ fn a_carried_evaluation_scores_a_pull_request_s_new_checks() {
         summary: "Slots lock order invariant".to_owned(),
         kind: None,
     };
+
     let pr = |checks: &str, mergeable: &str, memories: Vec<HubMemoryHit>| {
         let mut item = evaluate_pr(
             "/r",
@@ -1553,6 +1637,7 @@ fn a_carried_evaluation_scores_a_pull_request_s_new_checks() {
     assert_eq!(fetched[0].revision, evaluated.revision);
     carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
     assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
+
     let scored = pr("failing", "CONFLICTING", vec![hit]);
     assert_eq!(fetched[0].priority_score, scored.priority_score);
     assert_eq!(fetched[0].priority_reason, scored.priority_reason);
@@ -1586,9 +1671,11 @@ fn an_excerpt_stored_while_a_sync_fetched_survives_the_sync() {
     let mut fetched = vec![item("aaa", None)];
     carry_sync_state(&[item("aaa", Some("boom"))], &mut fetched, false);
     assert_eq!(fetched[0].ci_failure_excerpt.as_deref(), Some("boom"));
+
     let mut pushed = vec![item("bbb", None)];
     carry_sync_state(&[item("aaa", Some("boom"))], &mut pushed, false);
     assert_eq!(pushed[0].ci_failure_excerpt, None);
+
     // One the fetched item already has is its own, and newer.
     let mut own = vec![item("aaa", Some("fresh"))];
     carry_sync_state(&[item("aaa", Some("boom"))], &mut own, false);
@@ -1629,6 +1716,7 @@ fn carry_sync_state_preserves_background_ai_issue_evaluation_across_syncs() {
         lane_reason: "Only close check needed".to_owned(),
         duplicate_of: None,
     });
+
     let mut fetched = vec![evaluate_issue(
         "/tmp/r",
         "postil",
@@ -1676,10 +1764,12 @@ fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
         details_url: url.to_owned(),
         workflow_name: "test".to_owned(),
     };
+
     let mut item = fake
         .hub
         .find_item(&fake.repo, WorkKind::PullRequest, 5)
         .unwrap();
+
     let runs = |fake: &Fake| {
         fake.calls()
             .iter()
@@ -1708,6 +1798,7 @@ fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
         crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
         None
     );
+
     // Nor is anything when `gh` fails.
     fake.answer("runlog", "", "HTTP 404", 1);
     assert_eq!(
@@ -1727,6 +1818,7 @@ fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
         fake.calls()
     );
     assert_eq!(runs(&fake), 3);
+
     // The item passed in is the one from before the fetch: the Hub's copy answers.
     assert_eq!(
         crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
@@ -1784,6 +1876,7 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
         &[event(HubEventKind::PrOpened)],
         std::slice::from_ref(&item),
     );
+
     let mut with_excerpt = item.clone();
     with_excerpt.ci_failure_excerpt = Some("old".to_owned());
     crate::autopilot::prefetch_ci_failures(
@@ -1792,6 +1885,7 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
         &[event(HubEventKind::PrCiFailed)],
         &[with_excerpt],
     );
+
     // Listed first, an issue of the same number and a pull request of another repository
     // whose checks fail in other runs: only the event's own pull request is fetched for.
     let failing_in = |run: &str| {
@@ -1801,9 +1895,11 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
             ..item.checks[0].clone()
         }]
     };
+
     let mut issue = item.clone();
     issue.kind = WorkKind::Issue;
     issue.checks = failing_in("98");
+
     let mut elsewhere = item.clone();
     elsewhere.repo_path = "/elsewhere".to_owned();
     elsewhere.checks = failing_in("99");
@@ -1813,6 +1909,7 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
         &[event(HubEventKind::PrCiFailed)],
         &[issue, elsewhere, item.clone()],
     );
+
     let mut tries = 0;
     let excerpt = loop {
         let found = fake
@@ -1823,11 +1920,13 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
         if let Some(excerpt) = found {
             break excerpt;
         }
+
         tries += 1;
         assert!(tries < 600, "the log was never fetched: {:?}", fake.calls());
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert_eq!(excerpt, "error: boom");
+
     let runs = fake
         .calls()
         .into_iter()
@@ -1846,6 +1945,7 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
 fn a_wake_before_the_scheduler_starts_leaves_its_grace_in_place() {
     let fake = Fake::new("hub-scheduler-early-wake");
     fake.hub.wake_scheduler();
+
     let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = Arc::clone(&ticks);
     fake.hub.start_scheduler(
@@ -1862,11 +1962,13 @@ fn a_wake_before_the_scheduler_starts_leaves_its_grace_in_place() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(ticks.load(Ordering::SeqCst), 0, "still in its grace");
     fake.hub.stop_scheduler();
+
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while fake.hub.scheduler.running.load(Ordering::SeqCst) {
         assert!(std::time::Instant::now() < deadline, "never ended");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     assert_eq!(
         ticks.load(Ordering::SeqCst),
         0,
@@ -1885,6 +1987,7 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
         selected: true,
         added_at: 0,
     });
+
     let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = Arc::clone(&ticks);
     fake.hub.start_scheduler(
@@ -1898,6 +2001,7 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
             false
         }),
     );
+
     // Started twice, it runs once.
     fake.hub.start_scheduler(
         Arc::new(|| SyncPace {
@@ -1910,6 +2014,7 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
 
     // Woken, it skips its start-up grace and syncs the due repository.
     fake.hub.wake_scheduler();
+
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_none()
         || ticks.load(Ordering::SeqCst) == 0
@@ -1990,6 +2095,7 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
             .set_ai_evaluation(&fake.repo, WorkKind::Issue, 12, eval_rev1.clone()),
         eval::AiEvalApply::Applied
     );
+
     let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 12).unwrap();
     assert_eq!(stored.priority, Priority::P3);
     assert_eq!(stored.priority_score, 12);
@@ -2105,6 +2211,7 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         "{}",
         failing_fresh.priority_reason
     );
+
     let mut synced = vec![failing_fresh.clone()];
     cache::carry_sync_state(&[prev_pr], &mut synced, false);
     assert!(synced[0].ai_evaluation.is_none());
@@ -2128,6 +2235,7 @@ fn watching_a_draft(name: &str) -> Fake {
     fake.answer("prs", &one_pr(true), "", 0);
     fake.sync(true);
     assert!(fake.events.try_recv().is_err(), "a first sync raises none");
+
     fake
 }
 
@@ -2139,6 +2247,7 @@ fn raised(fake: &Fake) -> Vec<HubEventKind> {
         kinds.extend(events.iter().map(|event| event.event_kind));
         wait = std::time::Duration::from_millis(50);
     }
+
     kinds
 }
 
@@ -2147,6 +2256,7 @@ fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_
     let fake = watching_a_draft("hub-ready-event");
     fake.hub.mark_ready(&fake.repo, "5");
     assert_eq!(raised(&fake), [HubEventKind::PrReadyForReview]);
+
     let feed = lock(&fake.hub.inner).events.all();
     assert_eq!(feed.len(), 1);
     assert!(feed[0].read, "the engineer's own click is not news");
@@ -2154,6 +2264,7 @@ fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_
 
     // Marked again, with nothing to draw ready: no second event.
     fake.hub.mark_ready(&fake.repo, "5");
+
     // A fetch that read GitHub before the change still lists a draft: it stays ready here,
     // so the fetch after it finds no draft turned ready.
     let state = fake.sync(true);
@@ -2185,6 +2296,7 @@ fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_
 #[test]
 fn a_full_fetch_hands_its_items_to_the_items_listener() {
     use std::sync::atomic::Ordering;
+
     let fake = watching_a_draft("hub-items-listener");
     let (sender, read) = mpsc::channel();
     let told = Arc::clone(&fake.told);
@@ -2201,9 +2313,12 @@ fn a_full_fetch_hands_its_items_to_the_items_listener() {
     ));
     fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
     fake.answer("prs", &one_pr(false), "", 0);
+
     let started = now_secs();
     let told_before = fake.told.load(Ordering::SeqCst);
+
     fake.sync(true);
+
     let (path, drafts, read_at, told_then) = read.try_recv().unwrap();
     assert_eq!((path, drafts), (fake.repo.clone(), vec![(5, false)]));
     assert!(read_at >= started && read_at <= now_secs(), "{read_at}");
@@ -2222,6 +2337,7 @@ fn a_full_fetch_hands_its_items_to_the_items_listener() {
             .count()
     };
     let listed = lists();
+
     fake.sync(false);
     assert_eq!(lists(), listed, "the 304 shortcut was taken");
     assert!(
@@ -2233,6 +2349,7 @@ fn a_full_fetch_hands_its_items_to_the_items_listener() {
     fake.answer("prs", &one_pr(true), "", 0);
     fake.sync(true);
     assert_eq!(read.try_recv().unwrap().1, [(5, true)]);
+
     // Marked ready here, then fetched as GitHub was before the change: drawn ready.
     fake.hub.mark_ready(&fake.repo, "5");
     fake.sync(true);
@@ -2258,12 +2375,14 @@ fn a_pull_request_marked_ready_here_is_kept_ready_only_within_the_grace() {
         item.is_draft = true;
         vec![item]
     };
+
     let now = 10_000;
     // Within the grace: drawn ready, and kept for the next fetch.
     let (mut pending, mut items) = (vec![(5, now - CREATED_GRACE_SECS + 1)], draft());
     keep_ready(&mut pending, &mut items, now);
     assert!(!items[0].is_draft);
     assert_eq!(pending.len(), 1);
+
     // The grace over, or a clock set back: GitHub's draft stands, and the entry goes.
     for at in [now - CREATED_GRACE_SECS, now + 1] {
         let (mut pending, mut items) = (vec![(5, at)], draft());
@@ -2271,11 +2390,13 @@ fn a_pull_request_marked_ready_here_is_kept_ready_only_within_the_grace() {
         assert!(items[0].is_draft, "{at}");
         assert!(pending.is_empty(), "{at}");
     }
+
     // Another pull request's entry, or one left out of the fetch, changes nothing and goes.
     let (mut pending, mut items) = (vec![(6, now)], draft());
     keep_ready(&mut pending, &mut items, now);
     assert!(items[0].is_draft);
     assert_eq!(pending, []);
+
     // An issue of the same number is not the pull request.
     let (mut pending, mut items) = (vec![(5, now)], draft());
     items[0].kind = WorkKind::Issue;
@@ -2289,6 +2410,7 @@ fn nothing_is_raised_here_for_a_repository_not_watched_or_a_pull_request_not_hel
     let fake = watching_a_draft("hub-ready-unwatched");
     lock(&fake.hub.inner).repos[0].selected = false;
     fake.hub.mark_ready(&fake.repo, "5");
+
     // Selected, but its snapshot is from while it was not.
     let other = watching_a_draft("hub-ready-stale");
     lock(&other.hub.inner)
@@ -2297,6 +2419,7 @@ fn nothing_is_raised_here_for_a_repository_not_watched_or_a_pull_request_not_hel
         .unwrap()
         .unwatched = true;
     other.hub.mark_ready(&other.repo, "5");
+
     // Never synced.
     let cold = watching_a_draft("hub-ready-cold");
     lock(&cold.hub.inner)
@@ -2305,6 +2428,7 @@ fn nothing_is_raised_here_for_a_repository_not_watched_or_a_pull_request_not_hel
         .unwrap()
         .has_synced_once = false;
     cold.hub.mark_ready(&cold.repo, "5");
+
     // Not in the snapshot.
     let absent = watching_a_draft("hub-ready-absent");
     absent
@@ -2336,11 +2460,13 @@ fn a_pull_request_opened_here_raises_its_opening_once_draft_or_ready() {
     };
     fake.hub
         .record_opened_pr(Path::new(&fake.repo), &opened(7, true));
+
     // A draft too: Autopilot reviews a draft Postil opened before it is marked ready.
     assert_eq!(raised(&fake), [HubEventKind::PrOpened]);
     fake.hub
         .record_opened_pr(Path::new(&fake.repo), &opened(8, false));
     assert_eq!(raised(&fake), [HubEventKind::PrOpened]);
+
     // One the Hub holds already (`gh pr create` found it open) is not opened again.
     fake.hub
         .record_opened_pr(Path::new(&fake.repo), &opened(8, false));
@@ -2366,6 +2492,7 @@ fn pull_requests_marked_ready_here_are_each_kept_once() {
     lock(&fake.hub.inner).repos[0].selected = true;
     fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
     fake.answer("issues", "[]", "", 0);
+
     let five = one_pr(true);
     let six = five
         .replace("\"number\":5", "\"number\":6")
@@ -2394,10 +2521,12 @@ fn pull_requests_marked_ready_here_are_each_kept_once() {
         numbers.sort_unstable();
         numbers
     };
+
     assert!(!fake.hub.is_settling(&fake.repo, 5));
     fake.hub.mark_ready(&fake.repo, "5");
     fake.hub.mark_ready(&fake.repo, "6");
     assert_eq!(kept(), [5, 6]);
+
     // Their checks are still to be told, and no other pull request's.
     assert!(fake.hub.is_settling(&fake.repo, 5));
     assert!(!fake.hub.is_settling(&fake.repo, 7));
@@ -2435,6 +2564,7 @@ fn an_evaluation_s_duplicate_is_kept_only_for_an_older_open_issue_of_the_reposit
     let fake = Fake::new("hub-ai-eval-duplicate");
     let mut pr = open_issue(&fake.repo, 12, "A pull request");
     pr.kind = WorkKind::PullRequest;
+
     let issues = [
         open_issue(&fake.repo, 13, "Round the fees once"),
         open_issue(&fake.repo, 14, "Fees are rounded twice"),
@@ -2470,6 +2600,7 @@ fn an_evaluation_s_duplicate_is_kept_only_for_an_older_open_issue_of_the_reposit
                 .set_ai_evaluation(&fake.repo, WorkKind::Issue, number, eval),
             eval::AiEvalApply::Applied
         );
+
         fake.hub
             .find_item(&fake.repo, WorkKind::Issue, number)
             .unwrap()
@@ -2527,6 +2658,7 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
     fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
     fake.answer("issues", &issues(&[1]), "", 0);
     fake.answer("prs", "[]", "", 0);
+
     // The first sync tells the items' host, the second takes the feed's etag.
     fake.sync(false);
     fake.sync(false);
@@ -2537,6 +2669,7 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
             .filter(|call| call.starts_with("issue list"))
             .count()
     };
+
     let set_pace = |autopilot: bool| {
         lock(&fake.hub.inner).pace = Some(SyncPace {
             interval_secs: 60,
@@ -2547,7 +2680,9 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
     // Autopilot off: a minute after a full fetch, an unchanged feed stands in for one.
     set_pace(false);
     age_sync(&fake, 60);
+
     let before = lists();
+
     fake.sync(false);
     assert_eq!(lists(), before, "the shortcut holds with Autopilot off");
 
@@ -2557,6 +2692,7 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
     age_sync(&fake, 60);
     fake.sync(false);
     assert_eq!(lists(), before + 1, "a full fetch at the interval");
+
     // Sooner than the interval (a sync woken early), the shortcut still holds.
     fake.sync(false);
     assert_eq!(lists(), before + 1, "no full fetch before the interval");
@@ -2570,6 +2706,7 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
         before + 1,
         "the shortcut is back with Autopilot off"
     );
+
     // But not past `FULL_REFRESH_SECS`.
     age_sync(&fake, FULL_REFRESH_SECS);
     fake.sync(false);
@@ -2582,6 +2719,7 @@ fn sync_due_records_the_pace_for_the_next_sync_and_starts_none_for_one_under_way
     let other = fake.dir.path().join("other");
     fs::create_dir(&other).unwrap();
     Repo::init(&other).unwrap();
+
     let other = other.to_string_lossy().into_owned();
     {
         let mut inner = lock(&fake.hub.inner);
@@ -2604,6 +2742,7 @@ fn sync_due_records_the_pace_for_the_next_sync_and_starts_none_for_one_under_way
         }
     }
     assert_eq!(lock(&fake.hub.inner).full_refresh_secs(), FULL_REFRESH_SECS);
+
     let on = SyncPace {
         interval_secs: 60,
         autopilot: true,
@@ -2612,10 +2751,12 @@ fn sync_due_records_the_pace_for_the_next_sync_and_starts_none_for_one_under_way
     let inner = lock(&fake.hub.inner);
     assert_eq!(inner.pace, Some(on));
     assert_eq!(inner.full_refresh_secs(), 60);
+
     // Neither started a sync: one is under way, and the other is not selected.
     for path in [&fake.repo, &other] {
         assert_eq!(inner.by_path[path].generation, 7, "{path}");
     }
+
     assert_eq!(inner.sync_generation, 0);
     drop(inner);
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
@@ -2666,6 +2807,7 @@ fn synced_fake(name: &str) -> Fake {
     fake.answer("prs", "[]", "", 0);
     fake.sync(false);
     fake.sync(false);
+
     fake
 }
 
@@ -2693,6 +2835,7 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
         selected: true,
         added_at: 0,
     });
+
     let pace = SyncPace {
         interval_secs: 60,
         autopilot: true,
@@ -2703,8 +2846,11 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
     // and is taken again once any sync it started has ended.
     loop {
         let begun = now_secs();
+
         autopilot_at_a_minute(&fake, 59);
+
         let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
+
         fake.hub.sync_due(pace, false);
         if now_secs() == begun {
             assert_eq!(
@@ -2714,8 +2860,10 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
             );
             break;
         }
+
         wait_idle(&fake);
     }
+
     let lists = count_calls(&fake, "issue list");
 
     // At the interval, the scheduler's sync reads the lists, the feed unchanged though.
@@ -2726,13 +2874,16 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
         Arc::new(|| false),
     );
     fake.hub.wake_scheduler();
+
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while count_calls(&fake, "issue list") == lists {
         assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
         std::thread::sleep(Duration::from_millis(20));
     }
+
     fake.hub.stop_scheduler();
     wait_idle(&fake);
+
     let state = &lock(&fake.hub.inner).by_path[&fake.repo];
     assert!(
         state.last_full_fetch >= Some(now_secs() - 5),
@@ -2765,9 +2916,11 @@ fn the_scheduler_reads_the_pace_again_each_time_it_wakes() {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
+
     fake.hub.wake_scheduler();
     wait_for(false);
     assert_eq!(lock(&fake.hub.inner).full_refresh_secs(), FULL_REFRESH_SECS);
+
     // Turned on, as a settings save would, and woken as the save wakes it: no restart.
     on.store(true, Ordering::SeqCst);
     fake.hub.wake_scheduler();
@@ -2801,6 +2954,7 @@ fn listed_issue(fake: &Fake, number: u64) -> HubItem {
     issue.number = number;
     issue.title = format!("Issue {number}");
     issue.url = format!("https://github.com/o/r/issues/{number}");
+
     issue
 }
 
@@ -2809,14 +2963,18 @@ fn a_full_fetch_another_window_made_within_the_interval_is_taken_rather_than_mad
     let fake = synced_fake("hub-sync-adopt");
     // Nothing raised so far is of the test.
     while fake.events.try_recv().is_ok() {}
+
     let items = vec![listed_issue(&fake, 1), listed_issue(&fake, 2)];
+
     autopilot_at_a_minute(&fake, 120);
     other_window_fetched(&fake, &items, 5);
+
     let (lists, checks) = (count_calls(&fake, "issue list"), count_calls(&fake, "api"));
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let written = fs::read_to_string(cache_path(&repo)).unwrap();
 
     let taken = fake.sync(false);
+
     assert_eq!(
         (count_calls(&fake, "issue list"), count_calls(&fake, "api")),
         (lists, checks),
@@ -2824,6 +2982,7 @@ fn a_full_fetch_another_window_made_within_the_interval_is_taken_rather_than_mad
     );
     assert_eq!(taken.items.len(), 2);
     assert_eq!(taken.events_etag.as_deref(), Some("W/\"other\""));
+
     let landed = now_secs() - 5;
     assert!(
         taken
@@ -2846,6 +3005,7 @@ fn a_full_fetch_another_window_made_within_the_interval_is_taken_rather_than_mad
         written,
         "the cache is not written again"
     );
+
     // What changed raises its events here, once.
     let events = fake.events.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(
@@ -2893,6 +3053,7 @@ fn a_full_fetch_asked_for_reads_github_though_another_window_fetched_lately() {
                 .unwrap()
                 .full_fetch_wanted = true;
         }
+
         fake.sync(forced);
         assert_eq!(
             count_calls(&fake, "issue list"),
@@ -2907,7 +3068,9 @@ fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wro
     let fake = synced_fake("hub-sync-fetch-lock");
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let lists = count_calls(&fake, "issue list");
+
     autopilot_at_a_minute(&fake, 120);
+
     // The other window is fetching.
     let other = hold_fetch_once_free(&repo);
     let generation = {
@@ -2917,15 +3080,18 @@ fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wro
         state.generation += 1;
         state.generation
     };
+
     let hub = fake.hub.clone();
     let path = fake.repo.clone();
     let syncing = std::thread::spawn(move || hub.run_sync(&path, generation, false, false));
+
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         lock(&fake.hub.inner).by_path[&fake.repo].syncing,
         "it waits"
     );
     assert_eq!(count_calls(&fake, "issue list"), lists);
+
     // It lands, and lets go.
     other_window_fetched(&fake, &[listed_issue(&fake, 1), listed_issue(&fake, 3)], 0);
     drop(other);
@@ -2938,6 +3104,7 @@ fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wro
 fn a_full_fetch_another_window_started_before_this_one_s_is_not_taken_though_it_landed_later() {
     let fake = synced_fake("hub-sync-adopt-older-start");
     autopilot_at_a_minute(&fake, 120);
+
     // This window's last full fetch started 20 seconds ago; the other's started 30 seconds
     // ago and landed 5 seconds ago, after this one's: it may have read GitHub before a push
     // this one saw.
@@ -2947,6 +3114,7 @@ fn a_full_fetch_another_window_started_before_this_one_s_is_not_taken_though_it_
         state.heads_read_at = Some(now_secs() - 20);
         state.last_full_fetch = Some(now_secs() - 120);
     }
+
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let landed = now_secs() - 5;
     save_repo_cache(
@@ -2958,7 +3126,9 @@ fn a_full_fetch_another_window_started_before_this_one_s_is_not_taken_though_it_
             full_fetch: Some((now_secs() - 30, landed)),
         },
     );
+
     let lists = count_calls(&fake, "issue list");
+
     fake.sync(false);
     assert_eq!(count_calls(&fake, "issue list"), lists + 1, "read again");
     assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 4).is_none());
@@ -2971,11 +3141,14 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let stuck = |fake: &Fake| lock(&fake.hub.inner).by_path[&fake.repo].fetch_lock_stuck;
     let lists = count_calls(&fake, "issue list");
+
     autopilot_at_a_minute(&fake, 120);
+
     let other = hold_fetch_once_free(&repo);
 
     // The first sync waits the whole wait, then fetches without the lock.
     let begun = std::time::Instant::now();
+
     fake.sync(false);
     assert!(begun.elapsed() >= Duration::from_millis(300), "it waited");
     assert_eq!(count_calls(&fake, "issue list"), lists + 1, "and went on");
@@ -2984,7 +3157,9 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     // The next only tries it.
     fake.hub.fetch_wait = Duration::from_secs(60);
     autopilot_at_a_minute(&fake, 120);
+
     let begun = std::time::Instant::now();
+
     fake.sync(false);
     assert!(begun.elapsed() < Duration::from_secs(30), "no second wait");
     assert_eq!(count_calls(&fake, "issue list"), lists + 2);
@@ -2994,6 +3169,7 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     // sync only tries it, so one that a forked child's copy of the lock beat (see
     // `hold_fetch_once_free`) leaves it to the next.
     drop(other);
+
     let deadline = std::time::Instant::now() + FORKED_COPY_WAIT;
     loop {
         autopilot_at_a_minute(&fake, 120);
@@ -3001,6 +3177,7 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
         if !stuck(&fake) {
             break;
         }
+
         assert!(std::time::Instant::now() < deadline, "never taken again");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -3014,6 +3191,7 @@ fn a_forced_sync_waits_for_no_other_window_and_a_failed_sync_lets_the_lock_go() 
     let lists = count_calls(&fake, "issue list");
     let other = hold_fetch_once_free(&repo);
     let begun = std::time::Instant::now();
+
     fake.sync(true);
     assert!(
         begun.elapsed() < Duration::from_secs(30),
@@ -3045,8 +3223,10 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
     fake.answer("prs", "[]", "", 0);
     fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
     synced(&fake);
+
     let key = canonical_or_raw(&fake.repo);
     assert_eq!(fake.hub.watched_repos(), [(key.clone(), true)]);
+
     let numbers: Vec<u64> = fake
         .hub
         .items_of(&key)
@@ -3069,6 +3249,7 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
         },
     )
     .unwrap();
+
     let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
     let started = HubManager::new(
         Some(file),
@@ -3115,6 +3296,7 @@ fn a_run_waiting_for_the_engineer_raises_an_unread_event_for_its_item() {
         .expect("the pull request is in the snapshot");
     assert!(!raised.read);
     assert_eq!(raised.summary, said);
+
     let feed = lock(&fake.hub.inner).events.all();
     assert_eq!(feed, [raised]);
     assert_eq!(lock(&fake.hub.inner).events.unread_count(), 1);
@@ -3124,6 +3306,7 @@ fn a_run_waiting_for_the_engineer_raises_an_unread_event_for_its_item() {
             .is_err(),
         "no listener is told"
     );
+
     let absent = fake.hub.raise_for_engineer(
         &fake.repo,
         &asked("R2", 1, (WorkKind::Issue, 5)),
@@ -3182,6 +3365,7 @@ fn a_closed_request_marks_its_waiting_entry_read_and_keeps_it() {
             "Stopped".to_owned(),
         )
         .unwrap();
+
     fake.hub.close_request(&fake.repo, "R2", 0);
     assert!(read(&first.id));
     assert!(!read(&stopped.id), "the stop is news to read");
@@ -3208,6 +3392,7 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
     fake.answer("graphql", &blockers_reply("OPEN"), "", 0);
     let first = fake.sync(true);
     assert_eq!(first.error, None);
+
     let blockers = &first.items[0].blocked_by;
     assert_eq!(blockers.len(), 1, "{blockers:?}");
     assert_eq!(blockers[0].reference, "api#4");
@@ -3215,6 +3400,7 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
         blockers[0].url.as_deref(),
         Some("https://github.com/o/api/issues/4")
     );
+
     let asked = fake
         .calls()
         .into_iter()
@@ -3222,6 +3408,7 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
         .collect::<Vec<_>>();
     assert_eq!(asked.len(), 1, "one query for the repository");
     assert!(asked[0].contains("--hostname github.com"), "{}", asked[0]);
+
     // The cache keeps what blocks it, as the next start shows it.
     let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
     assert_eq!(cached.items[0].blocked_by, *blockers);
@@ -3229,6 +3416,7 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
     // GitHub not answering keeps it blocked: a failure is never read as ready.
     fake.answer("graphql", "", "error connecting to api.github.com", 1);
     lock(&fake.hub.blockers).forget();
+
     let offline = fake.sync(true);
     assert_eq!(offline.items[0].blocked_by, *blockers);
     assert!(fake.events.try_recv().is_err(), "nothing changed");
@@ -3236,8 +3424,10 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
     // Its blocker closed: the next full fetch past the sync interval finds it ready, and says so.
     fake.answer("graphql", &blockers_reply("CLOSED"), "", 0);
     lock(&fake.hub.blockers).forget();
+
     let ready = fake.sync(true);
     assert_eq!(ready.items[0].blocked_by, []);
+
     let events = fake
         .events
         .recv_timeout(std::time::Duration::from_secs(20))

@@ -67,6 +67,7 @@ pub(super) fn collect_recall_jobs(
     if !use_memory {
         return Vec::new();
     }
+
     let mut candidates: Vec<(u8, (WorkKind, u64), String)> = items
         .iter()
         .filter_map(|item| {
@@ -77,6 +78,7 @@ pub(super) fn collect_recall_jobs(
             if has_cached {
                 return None;
             }
+
             Some((
                 item.priority_score,
                 key,
@@ -90,6 +92,7 @@ pub(super) fn collect_recall_jobs(
         candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
         candidates.truncate(limit);
     }
+
     candidates
         .into_iter()
         .map(|(_, key, query)| (key, query))
@@ -147,6 +150,7 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
                 item.settled_checks.clone_from(&old.settled_checks);
             }
         }
+
         if use_memory
             && old.memories_checked
             && old.revision == item.revision
@@ -156,6 +160,7 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             *item = re_score_item(item.clone(), old.memories.clone(), &components);
             item.memories_checked = true;
         }
+
         // Carry forward the latest background AI evaluation at the same revision so a GitHub sync
         // never wipes it before the next evaluation; when the item's revision changed (or a PR's
         // CI/conflict/draft/review status shifted), let fresh heuristic triage take effect.
@@ -275,13 +280,16 @@ pub(super) fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], ma
         #[serde(skip_serializing_if = "Option::is_none")]
         full_fetch_at: Option<u64>,
     }
+
     let path = cache_path(repo);
     let Ok(_held) = crate::files::lock(&path.with_extension("lock")) else {
         return;
     };
+
     if crate::files::is_newer_version(&path, CACHE_VERSION) {
         return;
     }
+
     let file = Borrowed {
         version: CACHE_VERSION,
         synced_at,
@@ -305,13 +313,16 @@ pub(super) const FETCH_WAIT: std::time::Duration = std::time::Duration::from_sec
 pub(super) fn hold_fetch(repo: &Repo, wait: std::time::Duration) -> Option<std::fs::File> {
     let path = repo.postil_dir().join("hub-fetch.lock");
     std::fs::create_dir_all(path.parent()?).ok()?;
+
     let file = std::fs::File::options()
         .create(true)
         .write(true)
         .truncate(false)
         .open(&path)
         .ok()?;
+
     let deadline = std::time::Instant::now() + wait;
+
     loop {
         match file.try_lock() {
             Ok(()) => return Some(file),
