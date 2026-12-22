@@ -119,19 +119,18 @@ where
     match parse_versioned(&bytes, version) {
         Ok(stored) => Stored::Current(stored),
         Err(Versioned::Other(stored)) if stored > version => Stored::Newer,
-        Err(Versioned::Other(stored)) => {
-            if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        Err(problem) => {
+            if let Versioned::Other(stored) = problem
+                && let Ok(raw) = serde_json::from_slice(&bytes)
                 && let Some(upgraded) = migrate(stored, raw)
             {
                 return Stored::Current(upgraded);
             }
+
+            // The file reads as absent and is replaced on the next save; keep a backup copy
+            // beside it so user data is never silently lost.
             keep_unreadable(file, &bytes);
-            Stored::Nothing
-        }
-        // An unparseable file reads as absent and is replaced on the next save; keep a backup
-        // copy beside it so user data is never silently lost.
-        Err(Versioned::Parse(_)) => {
-            keep_unreadable(file, &bytes);
+
             Stored::Nothing
         }
     }
@@ -193,22 +192,15 @@ fn version_of(json: &[u8]) -> serde_json::Result<u32> {
 pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
     use std::io::Read as _;
 
-    let Ok(mut handle) = File::open(file) else {
+    let mut head = Vec::new();
+    if File::open(file)
+        .and_then(|handle| handle.take(64).read_to_end(&mut head))
+        .is_err()
+    {
         return false;
-    };
-
-    let mut head = [0u8; 64];
-    let mut n = 0;
-    while n < head.len() {
-        match handle.read(&mut head[n..]) {
-            Ok(0) => break,
-            Ok(read) => n += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
-        }
     }
 
-    if let Some(stored) = peek_leading_version(&head[..n])
+    if let Some(stored) = peek_leading_version(&head)
         && stored <= version
     {
         return false;
