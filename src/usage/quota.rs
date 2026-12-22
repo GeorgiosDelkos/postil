@@ -924,7 +924,11 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
     let account = account.and_then(|msg| msg.get("result"));
     let named = |key: &str, in_account: &str| {
         account
-            .and_then(|res| res.get(key).or_else(|| res.get("account")?.get(in_account)))
+            .and_then(|res| {
+                res.get(key)
+                    .filter(|value| !value.is_null())
+                    .or_else(|| res.get("account")?.get(in_account))
+            })
             .and_then(Value::as_str)
     };
     let auth_mode = named("authMode", "type");

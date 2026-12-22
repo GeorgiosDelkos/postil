@@ -401,6 +401,36 @@ fn scans_claude_codex_grok_and_antigravity_and_skips_postil_worktrees() {
     assert!(!should_skip_cwd("/Users/me/repo", &root.join(".postil")));
 }
 
+/// A message cut off at "Command Working Directory:" still gives the session the folder its
+/// workspace list names.
+#[test]
+fn an_antigravity_message_without_a_working_directory_uses_its_workspace_list() {
+    let tmp = TempDir::new("scanner-antigravity-workspace");
+    let logs = tmp
+        .path()
+        .join(".gemini/antigravity-cli/brain/conv-1/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript.jsonl"),
+        concat!(
+            r#"{"type":"USER_INPUT","content":"Active Workspaces:\n- /Users/me/repo\nCommand Working Directory:"}"#,
+            "\n",
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-11-26T14:00:00Z","model":"gemini-4-carbon","input_tokens":3000,"output_tokens":200}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let scanner = SessionScanner::new(Some(tmp.path().to_owned()));
+    scanner.query(QuotaFetch::Cached);
+    scanner.join_scans();
+    let (records, _) = scanner.query(QuotaFetch::Cached);
+
+    let now = parse_rfc3339_secs("2026-11-26T15:00:00Z").unwrap();
+    let (summary, _) = aggregate(records.iter(), Some("/Users/me/repo"), Range::Day, now);
+    assert_eq!(summary.runs, 1, "{summary:?}");
+}
+
 #[test]
 fn a_grok_session_is_parsed_again_when_its_signals_or_summary_appear() {
     let home = TempDir::new("cli-scanner-grok-companions");
