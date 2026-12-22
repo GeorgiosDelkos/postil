@@ -1208,7 +1208,7 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
 
   // At its gate, the plan waits; before it, the plan is still being drafted (or judged) there.
   const drafted = waits && item.pipeline.status !== "awaitingGate";
-  const { title, state } = standsElsewhere(item.pipeline, item.repoName);
+  const { title, state, why } = standsElsewhere(item.pipeline, item.repoName);
   const card = buildStageFallbackCard({
     title: drafted
       ? `The plan is being drafted in ${item.repoName}`
@@ -1219,7 +1219,7 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
       ? `Pipeline ${id} drafts its plan there. Stop it here, or switch to it to follow it.`
       : waits
         ? `Pipeline ${id}'s plan waits at its gate there. Switch to it to read it.`
-        : `Pipeline ${id} ${state ?? "runs there"}, no plan of it waiting. Switch to it to follow it.`,
+        : `Pipeline ${id} ${state ?? "runs there"}, no plan of it waiting. Switch to it ${why}.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
@@ -1263,17 +1263,20 @@ function withStop(card, item, onStop) {
 }
 
 // How pipeline `pipe` of `repoName`, another repository, that neither failed nor stopped
-// stands there: `title` for its card, `state` for its hint. One that is done, or left a
+// stands there: `title` for its card, `state` for its hint, and `why` one switches there. One
+// that is done, or left a
 // decision to the engineer, runs no more.
 export function standsElsewhere(pipe, repoName) {
-  if (pipe.status === "completed") return { title: `Built in ${repoName}`, state: "is done there" };
+  if (pipe.status === "completed")
+    return { title: `Built in ${repoName}`, state: "is done there", why: "to see its work" };
   if (pipe.status === "needsDecision")
     return {
       title: `Needs your decision in ${repoName}`,
       state: "stopped there for your decision",
+      why: "to decide",
     };
 
-  return { title: `It runs in ${repoName}`, state: null };
+  return { title: `It runs in ${repoName}`, state: null, why: "to follow it" };
 }
 
 // The Implement stage of an issue whose pipeline is in another repository: what runs there,
@@ -1284,8 +1287,7 @@ export function buildRunsElsewhereCard(
   { onSwitchRepo = null, onStop = null, onTriage = null },
 ) {
   const pipe = item.pipeline;
-  const { title, state } = standsElsewhere(pipe, item.repoName);
-  const why = pipe.status === "completed" ? "to see its work" : "to decide";
+  const { title, state, why } = standsElsewhere(pipe, item.repoName);
   const card = buildStageFallbackCard({
     icon: "bolt",
     title,

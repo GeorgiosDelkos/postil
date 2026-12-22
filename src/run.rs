@@ -1431,10 +1431,10 @@ impl Runner {
         // the judge that fixes was skipped). A follow-up asks for work, so it never goes on in
         // that conversation: a fresh agent starts, told what the pipeline did.
         let told_to_change_nothing = record.mode == Mode::Work && followed.state().header.read_only;
+        let refused = self.keeps_refused_opencode(&first, evicted, followed);
         let keeps = |slots: &Slots| {
             kept_agent(slots, &first, evicted, followed)
-                .filter(|_| !told_to_change_nothing)
-                .map(|kept| (kept.choice, kept.reviewed))
+                .filter(|_| !told_to_change_nothing && !refused)
         };
 
         // What a fresh agent is told of the pipeline reads run logs and asks git, so it is
@@ -1478,7 +1478,7 @@ impl Runner {
         // No kept agent, or one that goes before the launch reaches it: the thread's session
         // may still be reopened by a new process of the same agent (`run/resume.rs`).
         let same_conversation = kept.is_some() || reopenable.is_some();
-        let reviewed = reviewed_since || kept.as_ref().is_some_and(|(_, reviewed)| *reviewed);
+        let reviewed = reviewed_since || kept.as_ref().is_some_and(|kept| kept.reviewed);
         let fresh = |mode| Prompt {
             text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
             files: thread_files(&thread, mode),
@@ -1501,7 +1501,7 @@ impl Runner {
             (None, None) => Conversation::Fresh,
         };
 
-        let agent = kept.map_or(agent, |(choice, _)| choice);
+        let agent = kept.map_or(agent, |kept| kept.choice);
         let new = NewRun {
             agent,
             memory,
@@ -1529,6 +1529,17 @@ impl Runner {
             }
             Ok(Content { notes, prompt })
         })
+    }
+
+    /// Whether the agent thread `first` keeps from `followed` is an OpenCode that would be
+    /// refused in its folder now: a plugin written into the worktree since it started may load
+    /// at its next prompt, so it gets none, and the start of a new one refuses and says why.
+    /// Reads files, so it is never called under the slots' lock.
+    fn keeps_refused_opencode(&self, first: &str, evicted: bool, followed: &Arc<Run>) -> bool {
+        let opencode_in =
+            kept_agent(&self.slots(), first, evicted, followed).and_then(|kept| kept.opencode_in);
+
+        opencode_in.is_some_and(|folder| crate::acp::opencode_refused_in(&folder))
     }
 
     /// Returns whether `thread` belongs to a pull-request checkout that must be treated as

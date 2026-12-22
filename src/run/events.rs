@@ -1,6 +1,6 @@
 //! ACP event delivery, turn completion, read-only guards, and analysis/review finalization.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
@@ -2141,16 +2141,18 @@ pub(super) fn kept_agent(
         Held::Ready { choice, agent, .. } if agent.is_alive() => Some(Kept {
             choice: choice.clone(),
             reviewed: slot.author.as_ref().is_some_and(|author| author.reviewed),
+            opencode_in: agent.opencode_in().map(Path::to_path_buf),
         }),
         Held::Ready { .. } | Held::Starting(_) | Held::None => None,
     }
 }
 
-/// A thread's kept agent, as [`kept_agent`] finds it: its choice, and whether a review ran
-/// beside it since its last turn.
+/// A thread's kept agent, as [`kept_agent`] finds it: its choice, whether a review ran beside
+/// it since its last turn, and the folder it was started in when it may be OpenCode.
 pub(super) struct Kept {
     pub(super) choice: AgentChoice,
     pub(super) reviewed: bool,
+    pub(super) opencode_in: Option<PathBuf>,
 }
 
 /// The entry that logs the author's report of `run`, a turn that ended well, read from its

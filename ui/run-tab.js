@@ -313,19 +313,26 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     const word = document.createTextNode("Stop");
     button.append(word, el("kbd", "", "esc"));
     if (run.status !== "cancelling") {
+      // Not read from its word, which stays as it is once confirmed, until it is drawn again.
+      let asking = false;
       button.title = "Stop (hold, or click twice)";
       actOnSecondClick(button, {
         ...confirmOf.runTabStop(run.id),
         arm: () => {
+          asking = true;
           word.data = "Confirm stop";
         },
         disarm: () => {
+          asking = false;
           word.data = "Stop";
         },
-        act: () => void stopLatest(),
+        act: () => {
+          asking = false;
+          void stopLatest();
+        },
       });
 
-      return { button, label: () => {}, asks: () => word.data === "Confirm stop" };
+      return { button, label: () => {}, asks: () => asking };
     }
 
     button.addEventListener("click", stopLatest);

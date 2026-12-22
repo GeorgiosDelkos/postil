@@ -93,6 +93,7 @@ import {
   issueStageOfPipeline,
   resolveInspectedStage,
   summarizePostFixReview,
+  isItemLaneDiscarded,
 } from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
@@ -2743,7 +2744,9 @@ export function hubView({
       // A lane done there whose pull request is open is said by the pull request, below.
       const hasPr = Boolean(selected.linkedPrItem) || issueHasOpenPr(item);
       const doneInPr = pipe?.status === "completed" && hasPr;
-      if (pipe && !selected.isActiveRepo && !doneInPr) {
+      // One discarded there left nothing: its issue reads as never started (#336).
+      const left = pipe && !doneInPr && !isItemLaneDiscarded(item);
+      if (left && !selected.isActiveRepo) {
         show(
           buildRunsElsewhereCard(
             { ...selected, pipeline: pipe },

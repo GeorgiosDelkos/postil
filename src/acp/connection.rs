@@ -803,20 +803,8 @@ impl Agent {
 
     /// Whether the agent is still there: false once the reader has seen its output end, or
     /// the writer could not write to it, or it refused to keep its permission mode. A kept
-    /// agent that is not alive is started again. So is OpenCode where it would be refused now
-    /// ([`opencode::refused_in`]), as a plugin written into the worktree since it started may
-    /// load at its next prompt: the start then refuses it, and says why.
+    /// agent that is not alive is started again. Reads memory only, as it is asked under locks.
     pub(crate) fn is_alive(&self) -> bool {
-        if self
-            .process
-            .shared
-            .opencode_in
-            .as_deref()
-            .is_some_and(opencode::refused_in)
-        {
-            return false;
-        }
-
         let state = self.process.state();
         // One that refused to keep asking is prompted no more ([`Guard`]): a new one is
         // started, and set to ask as it starts.
@@ -825,6 +813,12 @@ impl Agent {
                 .guard
                 .as_ref()
                 .is_none_or(|guard| guard.refused.is_none())
+    }
+
+    /// The folder it was started in, when it may be OpenCode: before it is prompted again, the
+    /// caller asks whether it would be refused there now ([`opencode::refused_in`]).
+    pub(crate) fn opencode_in(&self) -> Option<&Path> {
+        self.process.shared.opencode_in.as_deref()
     }
 
     /// Sends a prompt and returns at once. The turn's progress arrives as [`Event`]s and its

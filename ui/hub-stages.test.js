@@ -1467,7 +1467,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
     };
     const [done] = buildPlanBridgeStage(easy, plan, {}).nodes;
     assert.match(done.textContent, /Built in other/);
-    assert.match(done.title, /R41 is done there/);
+    assert.match(done.title, /R41 is done there, .*Switch to it to see its work/);
     const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
     assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
   });

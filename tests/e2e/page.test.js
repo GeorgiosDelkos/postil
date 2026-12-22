@@ -2266,6 +2266,12 @@ test("with two repositories, the one not open stops its runs in place, asking on
   const items = [
     issue(6, "Split the slot lock", pipeline("R8", "R9")),
     issue(7, "Round the fees once", pipeline("R11", "R12", { waiting })),
+    issue(
+      8,
+      "Name the fee cap",
+      pipeline("R20", null, { status: "completed", threadState: "discarded" }),
+    ),
+    issue(9, "Cap the fee", pipeline("R22", null, { status: "needsDecision" })),
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -2346,6 +2352,17 @@ test("with two repositories, the one not open stops its runs in place, asking on
   assert.deepEqual(stops, [{ repo: "/api", body: { run: "R12" } }]);
   assert.deepEqual(opens, [], "stopped without opening its repository");
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+
+  // What runs there no more is not said to: a lane discarded there left nothing, and one that
+  // needs a decision waits for it.
+  for (const [number, says] of [
+    [8, "Nothing built yet"],
+    [9, "Needs your decision in api"],
+  ]) {
+    await openLane(page, `issue:/api::${number}`);
+    await stageOf(page, "implement").click();
+    await hub.locator(".hub-stage-workbench").getByText(says).waitFor();
+  }
 });
 
 // #361: a click on a choice does not focus it in WebKit, so the focus falls back to the sheet's
@@ -8247,13 +8264,21 @@ test("a spoken 'stop' with the Run tab hidden says to say it again, which stops 
   const asked = (run) => run.entries.some((entry) => entry.kind === "cancelRequested");
   assert.ok(!asked(await api("api/run")), "the first stops nothing");
 
-  // Past the wait of a double click.
+  // Past the wait of a double click. The one that confirms asks nothing.
   await page.waitForTimeout(450);
+  await page.evaluate(() => {
+    const toast = document.querySelector("#toast");
+    window.e2eAskedAgain = 0;
+    new MutationObserver(() => {
+      if (toast.textContent.includes("Say stop again")) window.e2eAskedAgain += 1;
+    }).observe(toast, { childList: true, subtree: true, characterData: true });
+  });
   await speakCommand(page, "stop");
   await until(page, async () => {
     const run = await (await fetch("api/run")).json();
     return run.entries.some((entry) => entry.kind === "cancelRequested");
   });
+  assert.equal(await page.evaluate(() => window.e2eAskedAgain), 0);
 });
 
 test("a spoken 'open' of several files lists them in the files' mode, from Search", async (t) => {

@@ -53,6 +53,7 @@ mod wire;
 pub(crate) use crate::acp::connection::{
     Agent, Event, Launch, Opened, PermissionResponder, Reopened, Stopper, TurnEnd,
 };
+pub(crate) use crate::acp::opencode::refused_in as opencode_refused_in;
 pub(crate) use crate::acp::wire::{
     AUTH_REQUIRED, AvailableCommand, ContentBlock, ElicitationReply, EnvVariable, Location,
     METHOD_NOT_FOUND, McpServer, ModelOption, PermissionKind, PermissionOption, PlanEntryStatus,
