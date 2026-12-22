@@ -2040,7 +2040,7 @@ fn ask_for_report(
         return false;
     };
 
-    if !slot.run.as_ref().is_some_and(|own| Arc::ptr_eq(own, run)) {
+    if !slot.holds(run) {
         return false;
     }
 
