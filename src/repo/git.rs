@@ -17,6 +17,32 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run_git(dir, None, args)
 }
 
+/// `args` with git's hooks turned off, for a command on an index or a worktree of Postil's own,
+/// where no hook of the engineer's is meant to run.
+pub(super) fn without_hooks<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    [&["-c", "core.hooksPath=/dev/null"], args].concat()
+}
+
+/// What `here` and `beside` give, run at once: `beside` on a thread of its own, so two `git`
+/// calls take as long as the slower one.
+pub(super) fn both<A, B: Send>(
+    here: impl FnOnce() -> A,
+    beside: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    std::thread::scope(|scope| {
+        let beside = scope.spawn(beside);
+        let here = here();
+
+        (here, beside.join().expect("a git worker does not panic"))
+    })
+}
+
+/// `bytes` as text, those that are not UTF-8 shown as replacement characters.
+pub(super) fn lossy_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
 /// Runs a single `git rev-parse --show-toplevel --absolute-git-dir` in `dir`, falling back to
 /// two separate calls only when either path holds an embedded newline.
 pub(super) fn rev_parse_root_and_git_dir(dir: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -64,10 +90,7 @@ pub(super) fn rev_parse_path(dir: &Path, search: Search, option: &str) -> Result
 pub(super) fn run_git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
     // A file name that is not UTF-8 is shown with replacement characters and then fails to
     // open. Accepted: the page and its JSON are UTF-8, so such a name cannot round-trip.
-    run_git_bytes(dir, index, args).map(|out| {
-        String::from_utf8(out)
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
-    })
+    run_git_bytes(dir, index, args).map(lossy_text)
 }
 
 /// [`run_git`], returning the bytes git printed.
