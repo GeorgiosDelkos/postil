@@ -86,13 +86,23 @@ const SECRET_NAMES: [&str; 13] = [
 /// URL's user information (`https://***@github.com`), and any of these encoded in base64 or in
 /// a URL's escapes ([`encoded`]). The rest stays, so the command still says what ran.
 pub(crate) fn tokens(text: &str) -> String {
-    masked(text, true)
+    masked(text, Decode::All)
 }
 
-/// `text` with its secrets masked, as [`tokens`] says; those encoded only when `decode`, so
-/// that what is decoded is not decoded again, and a command is read in a time that grows with
-/// its length.
-fn masked(text: &str, decode: bool) -> String {
+/// Which encoded secrets are looked for ([`encoded`]): less in a text that was decoded, so that
+/// a command is read in a time that grows with its length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decode {
+    /// Those in base64 and in a URL's escapes: a command as it is.
+    All,
+    /// Those in base64: a word of a URL's escapes, before and after they are decoded.
+    Base64,
+    /// None: what base64 decoded to.
+    Nothing,
+}
+
+/// `text` with its secrets masked, as [`tokens`] says; those encoded as `decode` says.
+fn masked(text: &str, decode: Decode) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
@@ -110,9 +120,9 @@ fn masked(text: &str, decode: bool) -> String {
 }
 
 /// The secret that starts at byte `at` of `text`: where it ends, and what replaces all of
-/// `text[at..end]`. One encoded ([`encoded`]) only when `decode`.
-fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
-    if decode && let Some(found) = encoded(text, at) {
+/// `text[at..end]`. One encoded ([`encoded`]) as `decode` says.
+fn secret_at(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
+    if let Some(found) = encoded(text, at, decode) {
         return Some(found);
     }
 
@@ -294,8 +304,12 @@ fn aws_secret(text: &str, at: usize) -> Option<usize> {
 /// the whole run masked, or in a URL's escapes (`ghp%5Fabc`, `password%3Dx`), the run
 /// replaced by its decoded text with its secrets masked, or left in its escapes when only its
 /// plain text holds one. One layer of escapes is decoded, of a run of up to [`MAX_DECODED`]
-/// bytes.
-fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
+/// bytes, and base64 is looked for before and after that. `decode` says which of the two count.
+fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
+    if decode == Decode::Nothing {
+        return None;
+    }
+
     let bytes = text.as_bytes();
     let previous = at.checked_sub(1).map(|before| bytes[before]);
     if previous.is_none_or(|byte| !base64_byte(byte))
@@ -304,7 +318,7 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
         return Some((end, MASK.to_owned()));
     }
 
-    if previous.is_some_and(|byte| !ends_value(byte)) {
+    if decode == Decode::Base64 || previous.is_some_and(|byte| !ends_value(byte)) {
         return None;
     }
 
@@ -318,15 +332,15 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     }
 
     let decoded = percent_decoded(run);
-    if masked(&decoded, false) == decoded {
+    if masked(&decoded, Decode::Base64) == decoded {
         return None;
     }
 
     // Masked as it stands first: an escape inside a value (`password=a%26b`) would end the
     // value once decoded. What is left is then decoded, as it may hold another secret.
-    let direct = masked(run, false);
+    let direct = masked(run, Decode::Base64);
     let decoded = percent_decoded(&direct);
-    let replaced = masked(&decoded, false);
+    let replaced = masked(&decoded, Decode::Base64);
     let kept = if replaced == decoded {
         direct
     } else {
@@ -365,7 +379,7 @@ fn base64_run(text: &str, at: usize) -> Option<usize> {
     let decoded = base64_decoded(&bytes[at..at + len])?;
     let decoded = String::from_utf8(decoded).ok()?;
 
-    (masked(&decoded, false) != decoded).then_some(end)
+    (masked(&decoded, Decode::Nothing) != decoded).then_some(end)
 }
 
 /// The bytes `run` encodes in base64, without its padding: in the standard alphabet or the
@@ -824,6 +838,16 @@ mod tests {
             (
                 "curl https://x.dev/?q=ghp_abcdefgh12%20password%3Dhunter2",
                 "curl https://x.dev/?q=ghp_*** password=***",
+            ),
+            // One in base64 beside both a secret in plain text and an escape, and one whose
+            // base64 is itself in escapes (`password=???hunter2`).
+            (
+                "curl https://x.dev/ghp_abcdefgh12:cGFzc3dvcmQ9aHVudGVyMg==?q=a%20b",
+                "curl https://x.dev/ghp_***:***?q=a%20b",
+            ),
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9Pz8%2FaHVudGVyMg%3D%3D",
+                "curl https://x.dev/?q=***",
             ),
             // The escapes beside a secret in plain text stay when they hide none.
             (
