@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 
 use super::{
     Analysis, AnalysisKind, AnalysisRun, Cited, CitedLines, CodeRef, CommitId, Diagram, DiagramId,
-    DiagramKind, Dropped, Edge, Node, NodeId, NodeKind, ReadFiles, RefDetail, RunId, check_in,
+    DiagramKind, Dropped, Edge, Node, NodeId, NodeKind, ReadFiles, RunId, check_in,
     has_architecture, load, lock, prune_orphans, save,
 };
 use crate::error::error_chain;
@@ -585,8 +585,7 @@ fn deeper_parent(analysis: &Analysis, of: Option<&str>) -> Result<Option<NodeId>
         .filter_map(|node| {
             node.anchors
                 .iter()
-                .filter(|anchor| matches!(anchor.detail, RefDetail::Verified { .. }))
-                .filter(|anchor| covers(&anchor.path, of))
+                .filter(|anchor| anchor.is_verified() && covers(&anchor.path, of))
                 .map(|anchor| anchor.path.len())
                 .max()
                 .map(|length| Covering {
@@ -946,7 +945,7 @@ fn join(
         .enumerate()
         .map(|(index, node)| (node.id, index))
         .collect();
-    let resolve = |name: &str, node_index: &HashMap<NodeId, usize>| {
+    let resolve = |name: &str| {
         by_key
             .get(name)
             .copied()
@@ -955,8 +954,8 @@ fn join(
     for PendingGroup { node: id, group } in groups {
         // A group that would close a loop is not given, so the groups of the nodes the update
         // did not change stay as they are; breaking loops afterwards could clear one of theirs.
-        let named = resolve(&group, &node_index)
-            .filter(|named| !leads_to(&diagram.nodes, &node_index, *named, id));
+        let named =
+            resolve(&group).filter(|named| !leads_to(&diagram.nodes, &node_index, *named, id));
         let index = node_index[&id];
         match named {
             Some(named) => diagram.nodes[index].group = Some(named),
@@ -971,17 +970,11 @@ fn join(
         .collect();
     let mut added = false;
     for edge in edges {
-        let from = resolve(&edge.from, &node_index);
-        let to = resolve(&edge.to, &node_index);
-        let (Some(from), Some(to)) = (from, to) else {
+        let ends = resolve(&edge.from).zip(resolve(&edge.to));
+        let Some((from, to)) = ends.filter(|(from, to)| from != to) else {
             dropped.edges += 1;
             continue;
         };
-
-        if from == to {
-            dropped.edges += 1;
-            continue;
-        }
 
         // An edge the diagram has already (the same ends and label) is not drawn twice: an
         // update can give back the edges out of a node whose replacement it dropped.
