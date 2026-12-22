@@ -103,9 +103,16 @@ enum Decode {
 
 /// `text` with its secrets masked, as [`tokens`] says; those encoded as `decode` says.
 fn masked(text: &str, decode: Decode) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
+    masked_part(text, 0, text.len(), decode).1
+}
+
+/// `text` from byte `start` to `end` with its secrets masked, and where it was read to: past
+/// `end` when a secret that starts before it ends after it (`password='x'`, whose quote ends
+/// a word).
+fn masked_part(text: &str, start: usize, end: usize, decode: Decode) -> (usize, String) {
+    let mut out = String::with_capacity(end - start);
+    let mut at = start;
+    while at < end {
         if let Some((end, replaced)) = secret_at(text, at, decode) {
             out.push_str(&replaced);
             at = end;
@@ -116,7 +123,7 @@ fn masked(text: &str, decode: Decode) -> String {
         }
     }
 
-    out
+    (at, out)
 }
 
 /// The secret that starts at byte `at` of `text`: where it ends, and what replaces all of
@@ -313,7 +320,7 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
     let previous = at.checked_sub(1).map(|before| bytes[before]);
     if previous.is_none_or(|byte| !base64_byte(byte))
-        && let Some(end) = base64_run(text, at)
+        && let Some(end) = escaped_base64_run(text, at)
     {
         return Some((end, MASK.to_owned()));
     }
@@ -337,8 +344,9 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
     }
 
     // Masked as it stands first: an escape inside a value (`password=a%26b`) would end the
-    // value once decoded. What is left is then decoded, as it may hold another secret.
-    let direct = masked(run, Decode::Base64);
+    // value once decoded. What is left is then decoded, as it may hold another secret. Read in
+    // `text`, as the last secret of the run may end after it.
+    let (end, direct) = masked_part(text, at, at + len, Decode::Base64);
     let decoded = percent_decoded(&direct);
     let replaced = masked(&decoded, Decode::Base64);
     let kept = if replaced == decoded {
@@ -347,7 +355,39 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
         replaced
     };
 
-    Some((at + len, kept))
+    Some((end, kept))
+}
+
+/// As [`base64_run`], for a run whose `+`, `/` or `=` may be in a URL's escapes: without them it
+/// ends at the first, and its rest would stay in the text.
+fn escaped_base64_run(text: &str, at: usize) -> Option<usize> {
+    let end = base64_run(text, at)?;
+    if text.as_bytes().get(end) != Some(&b'%') {
+        return Some(end);
+    }
+
+    let len = text[at..]
+        .bytes()
+        .take(MAX_DECODED)
+        .take_while(|byte| base64_byte(*byte) || matches!(byte, b'%' | b'='))
+        .count();
+    let source = &text[at..at + len];
+    // Read on its own, so it must end where the text around it lets a run end.
+    let Some(decoded_len) = base64_run(&percent_decoded(source), 0) else {
+        return Some(end);
+    };
+
+    // Each byte of a run is one byte of the source, or an escape of three.
+    let mut whole = 0;
+    for _ in 0..decoded_len {
+        whole += if source[whole..].starts_with('%') {
+            3
+        } else {
+            1
+        };
+    }
+
+    Some(end.max(at + whole))
 }
 
 /// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
@@ -848,6 +888,29 @@ mod tests {
             (
                 "curl https://x.dev/?q=cGFzc3dvcmQ9Pz8%2FaHVudGVyMg%3D%3D",
                 "curl https://x.dev/?q=***",
+            ),
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9YWJjPz8%2FaHVudGVyMg%3D%3D",
+                "curl https://x.dev/?q=***",
+            ),
+            // What follows an escape beside base64 is a name, not more of it.
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9aHVudGVyMQ%3D%3D--token=hunter2",
+                "curl https://x.dev/?q=***%3D%3D--token=***",
+            ),
+            // One whose value goes on after the word of another, one in base64 or in plain text.
+            (
+                "curl -d q=cGFzc3dvcmQ9aHVudGVyMQ==%20password='hunter2' x",
+                "curl -d q=***%20password='***' x",
+            ),
+            (
+                "curl -d q=ghp_abcdefgh12%20password='hunter2' x",
+                "curl -d q=ghp_***%20password='***' x",
+            ),
+            (
+                "x ?a=cGFzc3dvcmQ9aHVudGVyMQ==%0A-----BEGIN PRIVATE KEY-----\nMIIE\n\
+                 -----END PRIVATE KEY----- y",
+                "x ?a=***%0A-----BEGIN PRIVATE KEY-----*** y",
             ),
             // The escapes beside a secret in plain text stay when they hide none.
             (
