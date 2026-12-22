@@ -214,7 +214,7 @@ impl Shared {
         crate::sync::lock(&self.state)
     }
 
-    /// Locks the index for a lookup. Poisoning is ignored, as by [`Shared::lock`]: an index a
+    /// Locks the index to read it. Poisoning is ignored, as by [`Shared::lock`]: an index a
     /// panic left half-changed still answers.
     fn read_index(&self) -> RwLockReadGuard<'_, Option<Index>> {
         self.index.read().unwrap_or_else(PoisonError::into_inner)
