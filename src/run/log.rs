@@ -363,6 +363,18 @@ impl Header {
     pub(super) fn only_reads(&self) -> bool {
         self.read_only || self.review.as_ref().is_some_and(|stage| !stage.judges())
     }
+
+    /// Whether the run is one of the runs of notes the Run tab lists, a review stage or a
+    /// follow-up included: not an analysis, a memory draft or a planning turn.
+    pub(super) fn listed(&self) -> bool {
+        self.analysis.is_none() && self.remember.is_none() && self.plan.is_none()
+    }
+
+    /// Whether the run is no turn of its thread's own conversation: a review stage, an
+    /// analysis, a memory draft or a planning turn.
+    pub(super) fn is_side_run(&self) -> bool {
+        self.review.is_some() || !self.listed()
+    }
 }
 
 /// What a new run is: a send of notes, a reviewer's stage, a follow-up, an analysis, a
@@ -816,11 +828,6 @@ impl Run {
         usage: Option<LedgerSink>,
         opening: impl FnOnce(&str) -> Result<Opening<'a>>,
     ) -> Result<Self> {
-        let error = |path: &Path| {
-            let path = path.to_owned();
-            move |source| Error::WriteRun { path, source }
-        };
-
         let active_path = dir.join("active.lock");
         let mut active = hold_run_lock(dir)?;
         let own = match thread {
@@ -848,14 +855,14 @@ impl Run {
         // would show a new R5 as the old one. Every window takes a number under
         // `runs/active.lock`, held here, and the highest log on disk counts, so the number is
         // free until the file below claims it.
-        let used = last_run(&mut active).map_err(error(&active_path))?;
+        let used = last_run(&mut active).map_err(cannot_write(&active_path))?;
         // Checked: the file can say anything, and wrapping to R0 would give a used number.
         let number = highest_run(dir)
-            .map_err(error(dir))?
+            .map_err(cannot_write(dir))?
             .max(used)
             .checked_add(1)
             .ok_or_else(|| {
-                error(&active_path)(io::Error::new(
+                cannot_write(&active_path)(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "no run number is left after the highest given",
                 ))
@@ -876,35 +883,30 @@ impl Run {
             .append(true)
             .create_new(true)
             .open(&file)
-            .map_err(|source| Error::WriteRun {
-                path: file.clone(),
-                source,
-            })?;
-        let (mut review, mut follow_up, mut analysis, mut remember, mut plan) =
-            (None, None, None, None, None);
-        match origin {
-            Origin::Notes => {}
-            Origin::Review(stage) => review = Some(stage),
-            Origin::FollowUp(followed) => follow_up = Some(followed),
-            Origin::Analysis(asked) => analysis = Some(asked),
-            Origin::Remember(drafted) => remember = Some(drafted),
-            Origin::Plan(plan_id) => plan = Some(plan_id),
-        }
-
-        let header = Header {
+            .map_err(cannot_write(&file))?;
+        let mut header = Header {
             version: LOG_VERSION,
             id,
             agent: agent.to_owned(),
             notes,
             prompt,
             started_at: now_secs(),
-            review,
-            follow_up,
+            review: None,
+            follow_up: None,
             read_only,
-            analysis,
-            remember,
-            plan,
+            analysis: None,
+            remember: None,
+            plan: None,
         };
+        match origin {
+            Origin::Notes => {}
+            Origin::Review(stage) => header.review = Some(stage),
+            Origin::FollowUp(followed) => header.follow_up = Some(followed),
+            Origin::Analysis(asked) => header.analysis = Some(asked),
+            Origin::Remember(drafted) => header.remember = Some(drafted),
+            Origin::Plan(plan_id) => header.plan = Some(plan_id),
+        }
+
         if let Err(source) = log.write_all(&json_line(&header)) {
             // A log without its header would be skipped as unreadable on every restart.
             drop(fs::remove_file(&file));
@@ -942,15 +944,7 @@ impl Run {
     /// tab lists runs of notes. A newer log that cannot be read is skipped, and the run shown
     /// says why.
     pub(super) fn latest(dir: &Path) -> Result<Option<Self>> {
-        let mut numbers = match run_numbers(dir) {
-            Ok(numbers) => numbers,
-            Err(source) => {
-                return Err(Error::ReadRun {
-                    path: dir.to_owned(),
-                    source,
-                });
-            }
-        };
+        let mut numbers = run_numbers(dir).map_err(cannot_read(dir))?;
         numbers.sort_unstable_by(|a, b| b.cmp(a));
 
         let mut skipped = None;
@@ -960,9 +954,7 @@ impl Run {
             if fs::metadata(&file).is_ok_and(|meta| meta.len() == 0) {
                 continue;
             }
-            match Self::read_if(&file, |header| {
-                header.analysis.is_none() && header.remember.is_none() && header.plan.is_none()
-            }) {
+            match Self::read_if(&file, Header::listed) {
                 Ok(Some(run)) => {
                     // Said whatever the run says of its own log: the engineer would not know
                     // otherwise that a newer run is not shown.
@@ -1414,29 +1406,29 @@ impl Run {
     }
 }
 
-/// First non-empty trimmed line of `text`, capped to `max_chars` characters, or `None` if blank.
-fn first_line(text: &str, max_chars: usize) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let mut out = String::new();
-    for ch in line.chars().take(max_chars) {
-        out.push(ch);
-    }
+/// The first line of `text` that is not blank, trimmed and cut to 160 characters.
+fn first_line(text: &str) -> Option<String> {
+    let line = text.lines().find_map(non_blank)?;
+    Some(line.chars().take(160).collect())
+}
 
-    Some(out)
+/// `text` trimmed, unless it is blank.
+fn non_blank(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
 }
 
 /// Title of a run from its header: the follow-up's words, else the first note's, else the
 /// prompt's first line. A prompt of notes opens with words of Postil's own, the same in each.
 fn summary_title(header: &Header) -> Option<String> {
     if let Some(follow) = &header.follow_up {
-        return first_line(&follow.text, 160);
+        return first_line(&follow.text);
     }
     header
         .notes
         .first()
         .and_then(|id| notes::words_in(&header.prompt, id))
-        .and_then(|words| first_line(words, 160))
-        .or_else(|| first_line(&header.prompt, 160))
+        .and_then(first_line)
+        .or_else(|| first_line(&header.prompt))
 }
 
 /// Accumulates lightweight summary fields from run entries for both in-memory and on-disk reads.
@@ -1517,12 +1509,15 @@ fn summary_from_state(state: &RunState) -> RunIndexEntry {
 
 /// Prefix check for bulky streaming entry kinds that do not affect a disk run's summary.
 fn is_skippable_summary_line(line: &[u8]) -> bool {
-    line.starts_with(b"{\"kind\":\"message\"")
-        || line.starts_with(b"{\"kind\":\"thought\"")
-        || line.starts_with(b"{\"kind\":\"tool\"")
-        || line.starts_with(b"{\"kind\":\"toolUpdate\"")
-        || line.starts_with(b"{\"kind\":\"plan\"")
-        || line.starts_with(b"{\"kind\":\"snapshot\"")
+    const SKIPPED: [&[u8]; 6] = [
+        b"{\"kind\":\"message\"",
+        b"{\"kind\":\"thought\"",
+        b"{\"kind\":\"tool\"",
+        b"{\"kind\":\"toolUpdate\"",
+        b"{\"kind\":\"plan\"",
+        b"{\"kind\":\"snapshot\"",
+    ];
+    SKIPPED.iter().any(|kind| line.starts_with(kind))
 }
 
 /// Reads a lightweight [`RunIndexEntry`] from a run log on disk without retaining all entries.
@@ -1604,7 +1599,7 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
         return failed(text);
     }
 
-    let end = state.entries.iter().rev().find_map(|entry| match entry {
+    let end = state.last(|entry| match entry {
         Entry::Ended { reason } => Some(Ok(*reason)),
         Entry::Failed { error } => Some(Err(error.clone())),
         _ => None,
@@ -1827,23 +1822,47 @@ impl RunState {
         entry
     }
 
+    /// What `pick` takes from the latest entry it takes anything from.
+    fn last<'a, T>(&'a self, pick: impl FnMut(&'a Entry) -> Option<T>) -> Option<T> {
+        self.entries.iter().rev().find_map(pick)
+    }
+
+    /// The author's report, when the run logged one.
+    fn report(&self) -> Option<Report> {
+        self.last(|entry| match entry {
+            Entry::Report { report } => Some(report.clone()),
+            _ => None,
+        })
+    }
+
+    /// The pull request's block in the reply, as logged with the run's end.
+    fn pull_block(&self) -> Option<&str> {
+        self.last(|entry| match entry {
+            Entry::PullText { block, .. } => Some(block.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Whether the engineer asked the run to stop, or this process its agent.
+    fn asked_to_stop(&self) -> bool {
+        self.cancel_requested || self.cancel_asked.is_some()
+    }
+
     /// Why the run did not end well, in its own words: what Postil put back after a read-only
     /// run edited files, or else the error it failed with. `None` for one that ended well or
     /// was stopped.
     pub(super) fn failure(&self) -> Option<String> {
-        self.entries
-            .iter()
-            .rev()
-            .find_map(|entry| match entry {
-                Entry::Undone { text } => Some(text.clone()),
+        let undone = self.last(|entry| match entry {
+            Entry::Undone { text } => Some(text.clone()),
+            _ => None,
+        });
+
+        undone.or_else(|| {
+            self.last(|entry| match entry {
+                Entry::Failed { error } => Some(error.clone()),
                 _ => None,
             })
-            .or_else(|| {
-                self.entries.iter().rev().find_map(|entry| match entry {
-                    Entry::Failed { error } => Some(error.clone()),
-                    _ => None,
-                })
-            })
+        })
     }
 
     /// Whether the author of this live run may still be asked for the report its turn ended
@@ -1851,8 +1870,7 @@ impl RunState {
     /// ask it to stop.
     pub(super) fn may_ask_for_report(&self) -> bool {
         self.live()
-            && !self.cancel_requested
-            && self.cancel_asked.is_none()
+            && !self.asked_to_stop()
             && !self
                 .entries
                 .iter()
@@ -1868,11 +1886,7 @@ impl RunState {
     pub(super) fn stopped_on_refusal(&self) -> Option<String> {
         // A request still left to the engineer as the turn ends is closed with it, and its
         // timer (`Runner::request_opened`) ended: a turn that went on would leave it waiting.
-        if !self.live()
-            || self.cancel_requested
-            || self.cancel_asked.is_some()
-            || self.open_request().is_some()
-        {
+        if !self.live() || self.asked_to_stop() || self.open_request().is_some() {
             return None;
         }
 
@@ -1915,16 +1929,9 @@ impl RunState {
                 tool_call,
                 title,
                 options,
-            } if *asked == request => options
-                .iter()
-                .any(|option| {
-                    option.id == *chosen
-                        && matches!(
-                            option.kind,
-                            PermissionKind::RejectOnce | PermissionKind::RejectAlways
-                        )
-                })
-                .then_some((tool_call.as_str(), title.as_deref())),
+            } if *asked == request => {
+                rejects(options, chosen).then_some((tool_call.as_str(), title.as_deref()))
+            }
             _ => None,
         })?;
         // A word after the refusal, or work on another call, and the turn went on past it:
@@ -2056,10 +2063,7 @@ impl RunState {
     /// read from, so that nothing in the pull request's text is taken for it.
     pub(super) fn reply_without_pull_text(&self) -> String {
         let reply = self.reply();
-        let block = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::PullText { block, .. } => Some(block.as_str()),
-            _ => None,
-        });
+        let block = self.pull_block();
         match block.and_then(|block| Some((reply.rfind(block)?, block.len()))) {
             Some((at, len)) => format!("{}{}", &reply[..at], &reply[at + len..]),
             None => reply,
@@ -2068,7 +2072,7 @@ impl RunState {
 
     /// The pull request's title and text the run logged with its end ([`Entry::PullText`]).
     pub(super) fn pull_text(&self) -> Option<(String, String)> {
-        self.entries.iter().rev().find_map(|entry| match entry {
+        self.last(|entry| match entry {
             Entry::PullText { title, body, .. } => Some((title.clone(), body.clone())),
             _ => None,
         })
@@ -2076,7 +2080,7 @@ impl RunState {
 
     /// Latest human-readable tool/thought activity for live Planning Mode status display.
     pub(super) fn latest_activity(&self) -> Option<String> {
-        self.entries.iter().rev().find_map(|entry| match entry {
+        self.last(|entry| match entry {
             Entry::Tool { title, .. } if !title.trim().is_empty() => Some(title.clone()),
             Entry::Thought { .. } => Some("Thinking…".to_owned()),
             _ => None,
@@ -2104,68 +2108,39 @@ impl RunState {
                 else {
                     return None;
                 };
-                let (tool_call, perm_title) = self.entries.iter().rev().find_map(|perm| {
-                    let Entry::Permission {
-                        request: perm_req,
+                let (tool_call, title) = self.last(|entry| match entry {
+                    Entry::Permission {
+                        request: asked,
                         tool_call,
                         title,
                         options,
-                    } = perm
-                    else {
-                        return None;
-                    };
-                    let rejected = perm_req == request
-                        && options.iter().any(|opt| {
-                            opt.id == *chosen
-                                && matches!(
-                                    opt.kind,
-                                    PermissionKind::RejectOnce | PermissionKind::RejectAlways
-                                )
-                        });
-                    rejected.then_some((tool_call.as_str(), title.as_deref()))
+                    } if asked == request && rejects(options, chosen) => {
+                        Some((tool_call.as_str(), title.as_deref()))
+                    }
+                    _ => None,
                 })?;
-                let raw = perm_title
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                // With no title of its own, the call's latest command, else its latest title.
+                let raw = title
+                    .and_then(non_blank)
                     .or_else(|| {
-                        // Prefer the latest non-empty `command` across ToolUpdate and Tool, then
-                        // fall back to the latest non-empty `title` across both.
-                        self.entries
-                            .iter()
-                            .rev()
-                            .find_map(|entry| match entry {
-                                Entry::ToolUpdate {
-                                    id,
-                                    command: Some(cmd),
-                                    ..
-                                }
-                                | Entry::Tool {
-                                    id,
-                                    command: Some(cmd),
-                                    ..
-                                } if id == tool_call => {
-                                    let trimmed = cmd.trim();
-                                    (!trimmed.is_empty()).then_some(trimmed)
-                                }
-                                _ => None,
-                            })
-                            .or_else(|| {
-                                self.entries.iter().rev().find_map(|entry| match entry {
-                                    Entry::ToolUpdate {
-                                        id,
-                                        title: Some(title),
-                                        ..
-                                    } if id == tool_call => {
-                                        let trimmed = title.trim();
-                                        (!trimmed.is_empty()).then_some(trimmed)
-                                    }
-                                    Entry::Tool { id, title, .. } if id == tool_call => {
-                                        let trimmed = title.trim();
-                                        (!trimmed.is_empty()).then_some(trimmed)
-                                    }
-                                    _ => None,
-                                })
-                            })
+                        self.last(|entry| match entry {
+                            Entry::ToolUpdate { id, command, .. }
+                            | Entry::Tool { id, command, .. }
+                                if id == tool_call =>
+                            {
+                                command.as_deref().and_then(non_blank)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| {
+                        self.last(|entry| match entry {
+                            Entry::ToolUpdate { id, title, .. } if id == tool_call => {
+                                title.as_deref().and_then(non_blank)
+                            }
+                            Entry::Tool { id, title, .. } if id == tool_call => non_blank(title),
+                            _ => None,
+                        })
                     });
                 let label = raw.and_then(sanitize_denied_label);
                 let after_last_message = last_msg_idx.is_none_or(|msg_idx| ans_idx > msg_idx);
@@ -2195,10 +2170,7 @@ impl RunState {
     /// report ([`Entry::NoReport`]) gives no reply: what it ended on may say only that its work
     /// goes on, as Claude's did while subagents it started still ran (issue #229).
     pub(super) fn pr_run_summary(&self) -> PrRunSummary {
-        let report = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::Report { report } => Some(report.clone()),
-            _ => None,
-        });
+        let report = self.report();
         let unreported = report.is_none()
             && self
                 .entries
@@ -2210,13 +2182,8 @@ impl RunState {
             self.messages().pop().unwrap_or_default()
         };
 
-        let pull_block = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::PullText { block, .. } => Some(block.as_str()),
-            _ => None,
-        });
-
         let report_block = report.as_ref().map(|report| report.block.as_str());
-        for block in [report_block, pull_block].into_iter().flatten() {
+        for block in [report_block, self.pull_block()].into_iter().flatten() {
             if !block.is_empty()
                 && let Some(idx) = reply.rfind(block)
             {
@@ -2243,7 +2210,7 @@ impl RunState {
     /// Failure, read-only undo, or non-`EndTurn` cancellation message recorded on this run.
     pub(super) fn failure_reason(&self) -> Option<String> {
         self.failure().or_else(|| {
-            self.entries.iter().rev().find_map(|entry| match entry {
+            self.last(|entry| match entry {
                 Entry::Ended {
                     reason: StopReason::Cancelled,
                 } => Some("Stopped".to_owned()),
@@ -2274,10 +2241,7 @@ impl RunState {
                 Output::Text { .. } => None,
             })
             .collect();
-        let report = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::Report { report } => Some(report.clone()),
-            _ => None,
-        });
+        let report = self.report();
         Work {
             prompt: self.header.prompt.clone(),
             reply: self.reply(),
@@ -2581,11 +2545,26 @@ pub(crate) fn sanitize_denied_label(raw: &str) -> Option<String> {
     if single.is_empty() || contains_sensitive_token(&single) {
         return None;
     }
-    Some(if single.chars().count() > 120 {
-        let cut: String = single.chars().take(119).collect();
-        format!("{cut}…")
-    } else {
-        single
+    Some(shortened(single))
+}
+
+/// `line` cut to 120 characters, the last of them an ellipsis when it was longer.
+fn shortened(line: String) -> String {
+    if line.chars().count() <= 120 {
+        return line;
+    }
+    let cut: String = line.chars().take(119).collect();
+    format!("{cut}…")
+}
+
+/// Whether the option `chosen` of a permission request's `options` refuses the call.
+fn rejects(options: &[Choice], chosen: &str) -> bool {
+    options.iter().any(|option| {
+        option.id == chosen
+            && matches!(
+                option.kind,
+                PermissionKind::RejectOnce | PermissionKind::RejectAlways
+            )
     })
 }
 
@@ -2684,12 +2663,7 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
             continue;
         }
 
-        let trimmed = if line.chars().count() > 120 {
-            let cut: String = line.chars().take(119).collect();
-            format!("{cut}…")
-        } else {
-            line
-        };
+        let trimmed = shortened(line);
         if !verified_commands.contains(&trimmed) {
             verified_commands.push(trimmed);
             if verified_commands.len() >= 8 {
@@ -2704,6 +2678,14 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
 /// Conservative check for credentials or secret-bearing environment assignments in a shell
 /// command so they are never copied into a GitHub pull request description.
 fn contains_sensitive_token(cmd: &str) -> bool {
+    const SENSITIVE_PARTS: &[&str] = &[
+        "authorization:",
+        "bearer ",
+        "ghp_",
+        "github_pat_",
+        "sk-",
+        "xoxb-",
+    ];
     const SENSITIVE_ENV_PARTS: &[&str] = &[
         "token",
         "secret",
@@ -2718,13 +2700,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
     ];
 
     let lower = cmd.to_ascii_lowercase();
-    if lower.contains("authorization:")
-        || lower.contains("bearer ")
-        || lower.contains("ghp_")
-        || lower.contains("github_pat_")
-        || lower.contains("sk-")
-        || lower.contains("xoxb-")
-    {
+    if SENSITIVE_PARTS.iter().any(|part| lower.contains(part)) {
         return true;
     }
 
@@ -2737,22 +2713,13 @@ fn contains_sensitive_token(cmd: &str) -> bool {
         }
     }
 
-    for word in cmd.split_whitespace() {
-        if let Some((lhs, _rhs)) = word.split_once('=')
-            && !lhs.is_empty()
-            && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            let lhs_lower = lhs.to_ascii_lowercase();
-            if SENSITIVE_ENV_PARTS
-                .iter()
-                .any(|part| lhs_lower.contains(part))
-            {
-                return true;
-            }
-        }
-    }
-
-    false
+    cmd.split_whitespace()
+        .filter_map(|word| Some(word.split_once('=')?.0))
+        .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .any(|name| {
+            let name = name.to_ascii_lowercase();
+            SENSITIVE_ENV_PARTS.iter().any(|part| name.contains(part))
+        })
 }
 
 /// Whether a shell command executed by an agent invokes a test, lint, format, or build check
@@ -2833,8 +2800,8 @@ fn is_verification_command(cmd: &str) -> bool {
 
 mod storage;
 use storage::{
-    MAX_CALL_OUTPUT, Recorded, entry_of, highest_run, hold_run_lock, json_line, last_run,
-    live_threads, open_log, record_last_run,
+    MAX_CALL_OUTPUT, Recorded, cannot_read, cannot_write, entry_of, highest_run, hold_run_lock,
+    json_line, last_run, live_threads, open_log, record_last_run,
 };
 #[cfg(test)]
 use storage::{MAX_OUTPUT, capped, capped_diff, outputs};

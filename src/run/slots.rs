@@ -158,6 +158,15 @@ impl Slots {
                 .is_none_or(|slot| slot.generation != generation)
     }
 
+    /// The slot that holds the agent started in `thread` as number `generation`, unless that
+    /// agent was let go meanwhile ([`Slots::let_go`]).
+    pub(super) fn held_by(&mut self, thread: &str, generation: u64) -> Option<&mut Slot> {
+        if self.let_go(thread, generation) {
+            return None;
+        }
+        self.by_thread.get_mut(thread)
+    }
+
     /// The slot whose latest run is `run` (`R2`), if that run is live.
     pub(super) fn live_slot(&mut self, run: &str) -> Option<&mut Slot> {
         self.by_thread.values_mut().find(|slot| {
@@ -206,10 +215,7 @@ impl Slots {
             .filter_map(|slot| slot.run.as_ref())
             .filter(|run| {
                 let state = run.state();
-                state.live()
-                    && state.header.analysis.is_none()
-                    && state.header.remember.is_none()
-                    && state.header.plan.is_none()
+                state.live() && state.header.listed()
             })
             .max_by_key(|run| run_number(&run.state().header.id))
             .cloned()
@@ -368,13 +374,17 @@ impl Slot {
 
     /// The run a follow-up of this thread would go on from in its agent's session, while that
     /// agent runs: [`Slot::kept_run`], unless it is one no follow-up goes on from
-    /// ([`is_side_run`]) or a pipeline stage told to change nothing in a thread that works
+    /// (`Header::is_side_run`) or a pipeline stage told to change nothing in a thread that works
     /// (`Runner::follow_up` starts a fresh agent after one).
     pub(super) fn session_run(&self) -> Option<&Arc<Run>> {
         let run = self.kept_run()?;
-        let told_to_change_nothing =
-            || self.thread.mode == Mode::Work && run.state().header.read_only;
-        (is_alive(self.kept()) && !is_side_run(run) && !told_to_change_nothing()).then_some(run)
+        let goes_on = {
+            let state = run.state();
+            let told_to_change_nothing = self.thread.mode == Mode::Work && state.header.read_only;
+            !state.header.is_side_run() && !told_to_change_nothing
+        };
+
+        (goes_on && is_alive(self.kept())).then_some(run)
     }
 
     /// Whether a sidecar starting now would leave an author parked: one is parked already, or
@@ -456,16 +466,6 @@ impl Slot {
 /// Whether `held` is a ready agent whose process runs.
 fn is_alive(held: &Held) -> bool {
     matches!(held, Held::Ready { agent, .. } if agent.is_alive())
-}
-
-/// Whether `run` is one no follow-up goes on from: a sidecar (a memory draft, a review stage),
-/// an analysis or a plan.
-fn is_side_run(run: &Run) -> bool {
-    let state = run.state();
-    state.header.review.is_some()
-        || state.header.remember.is_some()
-        || state.header.analysis.is_some()
-        || state.header.plan.is_some()
 }
 
 /// How [`Runner::analyze_checked`] answered.
