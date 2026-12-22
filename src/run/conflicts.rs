@@ -617,7 +617,7 @@ fn conclude(tree: &Repo) -> Result<Option<String>> {
 /// in it perhaps, which the commit would put in the branch. A turn that ends well is checked
 /// before its commit ([`unfinished`]); this keeps the commit of one stopped by force out too,
 /// and settles a merge that turn took back ([`standing`]), whose leftovers must not be
-/// committed either. A merge that cannot be checked blocks the commit too.
+/// committed either. A merge git cannot be asked about blocks the commit too.
 pub(super) fn blocks_commit(tree: &Repo) -> Option<String> {
     let open = standing(tree, true).and_then(|stood| match stood {
         Standing::UnderWay(note) => note.open_paths(tree),
