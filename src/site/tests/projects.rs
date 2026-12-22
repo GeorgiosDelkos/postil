@@ -361,6 +361,100 @@ fn a_recent_project_that_was_moved_is_listed_as_missing() {
 }
 
 #[test]
+fn removing_a_recent_project_also_removes_it_from_the_hub() {
+    let first = TempRepo::new("recent-hub-first");
+    let second = TempRepo::new("recent-hub-second");
+    let site = first.empty_site();
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&first.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&second.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for path in [&first.root, &second.root] {
+        let add_body = serde_json::json!({ "action": "add", "path": path }).to_string();
+        let (status, body) = post(&site, "postil://localhost/api/hub/repos", &add_body);
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let repo_paths = |site: &Site| -> Vec<String> {
+        let hub = get_json(site, "postil://localhost/api/hub");
+        hub["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first_path = first
+        .root
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let second_path = second
+        .root
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let hub_before = repo_paths(&site);
+    assert!(
+        hub_before.contains(&first_path),
+        "first in hub: {hub_before:?}"
+    );
+    assert!(
+        hub_before.contains(&second_path),
+        "second in hub: {hub_before:?}"
+    );
+
+    // Bench mode leaves both recent.json and the Hub untouched.
+    let uri = format!(
+        "postil://localhost/api/recent?path={}",
+        percent_encode_query(&first_path)
+    );
+    let bench_site = Site::new(
+        Some(&first.config()),
+        None,
+        Some("src/a.rs"),
+        no_agents(),
+        quiet(),
+    );
+    let (status, _) = delete(&bench_site, &uri);
+    assert_eq!(status, StatusCode::OK);
+    assert!(repo_paths(&site).contains(&first_path));
+
+    // Removing the first project from recent clears it from the Hub too, leaving the second.
+    let (status, body) = delete(&site, &uri);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hub_after = repo_paths(&site);
+    assert!(
+        !hub_after.contains(&first_path),
+        "first removed from hub: {hub_after:?}"
+    );
+    assert!(
+        hub_after.contains(&second_path),
+        "second still in hub: {hub_after:?}"
+    );
+
+    let recent_after: Vec<String> = get_json(&site, "postil://localhost/api/recent")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(recent_after, vec![second_path]);
+}
+
+#[test]
 fn repo_is_found_from_a_subdirectory() {
     let repo = TempRepo::new("subdir");
     repo.write("src/a.rs", "fn a() {}\n");

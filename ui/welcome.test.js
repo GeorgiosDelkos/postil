@@ -128,6 +128,7 @@ async function screen({
   beforeSwitch = () => {},
   guardDraft = () => false,
   onQuestionDropped = () => {},
+  onRecentRemoved = () => {},
   state = { projectOpen: true, repo: { name: "here" }, switching: false },
   welcomeEl = fakeElement(),
 } = {}) {
@@ -140,6 +141,7 @@ async function screen({
     leaveFocus() {},
     beforeSwitch,
     onQuestionDropped,
+    onRecentRemoved,
   });
 }
 
@@ -486,7 +488,11 @@ test("a moved or deleted recent project can be removed from its tile", async () 
 
     return { ok: false, status: 404, text: async () => "not found" };
   };
-  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  const removed = [];
+  const welcome = await screen({
+    state: { projectOpen: false, repo: null, switching: false },
+    onRecentRemoved: (path) => removed.push(path),
+  });
   await welcome.loadRecent();
   const recent = document.getElementById("recent");
   // Two recent project slots followed by the Open tile.
@@ -505,6 +511,7 @@ test("a moved or deleted recent project can be removed from its tile", async () 
     { route: "api/recent", method: "GET" },
     { route: "api/recent?path=%2Fwork%2Fgone", method: "DELETE" },
   ]);
+  assert.deepEqual(removed, ["/work/gone"]);
   assert.equal(recent.children.length, 2);
 
   // A line reads: its number, its light, its name, the dots, and the folder it is in.

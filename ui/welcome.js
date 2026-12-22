@@ -33,6 +33,7 @@ export function welcomeScreen({
   beforeSwitch,
   onBeforeShow = () => {},
   onQuestionDropped = () => {},
+  onRecentRemoved = () => {},
   onToggle = () => {},
   loadQuote = null,
   projectState = () => ({ tone: "work", text: "" }),
@@ -457,6 +458,7 @@ export function welcomeScreen({
 
       drawGreeting();
       drawProjects(focusAt);
+      onRecentRemoved(path);
       if (gen !== recentGen && removing.size === 0) void loadRecent();
     } catch (error) {
       removing.delete(path);

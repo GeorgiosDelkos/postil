@@ -1955,13 +1955,21 @@ impl Site {
     }
 
     fn remove_recent(&self, path: &str) -> Result<Vec<u8>> {
-        let _recent = lock(&self.recent_lock);
+        let recent = lock(&self.recent_lock);
         if self.bench.is_none()
             && let Some(file) = self.recent_file.as_deref()
         {
             recent::remove(file, path)?;
         }
-        Ok(self.recent_unlocked())
+
+        let reply = self.recent_unlocked();
+        drop(recent);
+        if self.bench.is_none() {
+            self.hub.remove_repo(path);
+            self.issue_eval.clear_repo(path);
+        }
+
+        Ok(reply)
     }
 
     /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.
