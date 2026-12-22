@@ -555,11 +555,15 @@ test("removing a focused recent project restores focus, guards races, and handle
     return { ok: false, status: 404, text: async () => "not found" };
   };
 
-  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  const removed = [];
+  const welcome = await screen({
+    state: { projectOpen: false, repo: null, switching: false },
+    onRecentRemoved: (path) => removed.push(path),
+  });
   await welcome.loadRecent();
   const recent = document.getElementById("recent");
 
-  // Error path: shows toast and re-enables the remove button.
+  // Error path: shows toast, re-enables the remove button, and does not notify the Hub.
   deleteMode = "fail";
   const failBtn = recent.children[0].children[1];
   failBtn.focus();
@@ -567,6 +571,7 @@ test("removing a focused recent project restores focus, guards races, and handle
   for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
   assert.equal(page.toast(), "disk full");
   assert.equal(recent.children[0].children[1].disabled, false);
+  assert.deepEqual(removed, []);
 
   // Race path: a slow GET started before DELETE must not resurrect the deleted tile,
   // double-clicking DELETE fires once, and focus moves to the next tile's button.
@@ -580,6 +585,7 @@ test("removing a focused recent project restores focus, guards races, and handle
   removeBtn.listeners.click();
   for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
   assert.equal(deleteCount, 1);
+  assert.deepEqual(removed, ["/work/gone"]);
   assert.equal(recent.children.length, 2);
   assert.equal(document.activeElement, recent.children[0].children[0]);
 

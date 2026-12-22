@@ -451,7 +451,24 @@ fn removing_a_recent_project_also_removes_it_from_the_hub() {
         .iter()
         .map(|p| p["path"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(recent_after, vec![second_path]);
+    assert_eq!(recent_after, vec![second_path.clone()]);
+
+    // Removing a project whose folder is already gone on disk still clears it from the Hub.
+    fs::remove_dir_all(&second.root).unwrap();
+    let missing_uri = format!(
+        "postil://localhost/api/recent?path={}",
+        percent_encode_query(&second_path)
+    );
+    let (status, body) = delete(&site, &missing_uri);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !repo_paths(&site).contains(&second_path),
+        "missing repo removed from hub"
+    );
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/recent"),
+        serde_json::json!([])
+    );
 }
 
 #[test]

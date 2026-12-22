@@ -4329,6 +4329,12 @@ export function hubView({
     },
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
+    // A recent project was removed on the welcome screen: drop it from the cached list and
+    // refresh the Hub so its repository and items disappear immediately.
+    recentRemoved(path) {
+      ui.recent = ui.recent.filter((project) => project.path !== path);
+      refreshInBackground();
+    },
     findPrItem,
     draftReviewStep,
     async addMonitoredRepo(path) {
