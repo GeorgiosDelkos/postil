@@ -177,6 +177,21 @@ async function until(page, predicate, arg) {
   }
 }
 
+// Waits for `promise`, and fails naming `what` when it takes longer than any other wait here:
+// one that never settles would hold the whole file until its time is up.
+async function within(promise, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still waiting for ${what}`)), WAIT);
+  });
+
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
 async function addNote(api, body) {
   const request = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body };
@@ -9594,7 +9609,7 @@ function hubWithRemovable(repo, removedPath) {
       ? []
       : [
           {
-            id: "ev-1-1",
+            id: "ev-1-1-1",
             repoPath: removedPath,
             repoName: "removed-repo",
             kind: "issue",
@@ -9604,7 +9619,7 @@ function hubWithRemovable(repo, removedPath) {
             revision: "1",
             priority: "P2",
             eventKind: "issueOpened",
-            summary: "New issue",
+            summary: "New issue opened",
             timestamp: 1,
             read: false,
           },
@@ -9635,6 +9650,7 @@ test("removing a project on the welcome screen clears it and its issues from the
     releaseStaleHub?.();
     releaseShowHub?.();
   });
+
   await page.route("**/api/hub", async (route) => {
     const isRemoved = removed;
     const snapshot = hubPayload(isRemoved);
@@ -9682,15 +9698,11 @@ test("removing a project on the welcome screen clears it and its issues from the
   await slot.waitFor({ state: "visible" });
   holdNextHub = true;
   await page.evaluate(() => window.postil.hubChanged());
-  await staleHubStarted;
+  await within(staleHubStarted, "a Hub read before the removal");
   await slot.hover();
   await slot.locator(".project-remove").click();
   await slot.waitFor({ state: "detached" });
-  const waited = new Promise((_, reject) => {
-    const timer = setTimeout(() => reject(new Error("no Hub read after the removal")), WAIT);
-    void postDeleteHubDone.then(() => clearTimeout(timer));
-  });
-  await Promise.race([postDeleteHubDone, waited]);
+  await within(postDeleteHubDone, "a Hub read after the removal");
 
   // Release the stale pre-DELETE response and wait for the page to receive it before opening
   // the Hub (with `hub.show()`'s own `/api/hub` held so it cannot mask a stale overwrite).
@@ -9715,7 +9727,8 @@ test("a project removed on the welcome screen leaves the Hub at once, though it 
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
   const removedPath = "/work/removed-repo";
-  const hubPayload = hubWithRemovable(repo, removedPath);
+  // The Hub may hold the folder by its real path, which macOS puts under `/private`.
+  const hubPayload = hubWithRemovable(repo, `/private${removedPath}`);
   const kept = { name: repo.name, path: repo.root, exists: true };
 
   let removed = false;

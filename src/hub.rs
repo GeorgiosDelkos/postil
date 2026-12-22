@@ -1759,16 +1759,15 @@ impl HubManager {
 
         // Combine any `reread` event drop with this removal into a single post-removal save so
         // `finish_reread` cannot write a pre-removal snapshot back onto disk.
+        // Saved even when nothing was dropped here: the file may hold events of the repository
+        // that another window recorded and this one never read.
         let reread_removed = added.events_to_save.take().map(|(_, repos)| repos);
-        let events_to_save = (dropped_here || reread_removed.is_some())
-            .then(|| inner.events.snapshot())
-            .flatten()
-            .map(|snapshot| {
-                let mut removed = reread_removed.unwrap_or_default();
-                removed.extend(matched_paths);
+        let events_to_save = inner.events.snapshot().map(|snapshot| {
+            let mut removed = reread_removed.unwrap_or_default();
+            removed.extend(matched_paths);
 
-                (snapshot, removed)
-            });
+            (snapshot, removed)
+        });
 
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);

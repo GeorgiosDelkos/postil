@@ -1366,6 +1366,7 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
 
     // `/quiet` raised no event; `/unlisted` left one behind.
     let manager = open();
+    let opened = Arc::new(Repo::init(&root).unwrap());
     {
         let mut inner = lock(&manager.inner);
         for path in [alias.as_str(), "/gone", "/kept", "/quiet"] {
@@ -1377,6 +1378,9 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
             inner
                 .by_path
                 .insert(path.to_owned(), RepoSyncState::default());
+            inner
+                .repo_cache
+                .insert(path.to_owned(), Arc::clone(&opened));
         }
 
         let mut seq = 0;
@@ -1409,6 +1413,15 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
         let left = kept_by(&manager);
         assert_eq!(kept_by(&open()), left, "on disk, {path} removed");
 
+        // The list is in this order too: what is kept for each goes and stays with it.
+        let inner = lock(&manager.inner);
+        let mut synced: Vec<String> = inner.by_path.keys().cloned().collect();
+        let mut cached: Vec<String> = inner.repo_cache.keys().cloned().collect();
+        synced.sort();
+        cached.sort();
+        assert_eq!(synced, left.0);
+        assert_eq!(cached, left.0);
+
         (left, told)
     };
     let left = |listed: &[&str], raised: &[&str]| {
@@ -1427,7 +1440,6 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
             1
         )
     );
-    assert!(!lock(&manager.inner).by_path.contains_key(&alias));
 
     // A folder no longer on disk has no real path to compare: a slash at the end is no
     // difference all the same.
@@ -1443,6 +1455,52 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
     );
     assert_eq!(remove("/unlisted"), (left(&["/kept"], &["/kept"]), 1));
     assert_eq!(remove("/never-listed"), (left(&["/kept"], &["/kept"]), 0));
+
+    // So is a change of another window's, read with the removal.
+    open().set_selected("/kept", false);
+    told();
+    assert_eq!(remove("/never-listed"), (left(&["/kept"], &["/kept"]), 1));
+}
+
+/// Another window recorded an event after this one read the file: this one does not hold it,
+/// and removing the repository takes it off the disk all the same.
+#[test]
+fn a_repository_removed_takes_the_events_only_another_window_holds() {
+    let dir = crate::testing::TempDir::new("hub-remove-foreign-events");
+    let events_file = dir.path().join("hub-events.json");
+    let open = || {
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        HubManager::new(
+            Some(dir.path().join("hub.json")),
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(|| {}),
+        )
+    };
+
+    let manager = open();
+    let mut seq = 0;
+    let mut theirs = Vec::new();
+    for path in ["/removed", "/kept"] {
+        lock(&manager.inner).repos.push(MonitoredRepo {
+            path: path.to_owned(),
+            selected: true,
+            added_at: 1,
+        });
+        let issue = evaluate_issue(path, "o/r", sample_issue(1, "t", &[]), vec![], &[]);
+        theirs.extend(events::diff_items(&[], &[issue], 1, &mut seq));
+    }
+    events::save_events_file(&events_file, theirs, &[]);
+
+    manager.remove_repo("/removed");
+
+    let on_disk: Vec<String> = lock(&open().inner)
+        .events
+        .all()
+        .into_iter()
+        .map(|e| e.repo_path)
+        .collect();
+    assert_eq!(on_disk, ["/kept"]);
 }
 
 #[test]

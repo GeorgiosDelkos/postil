@@ -2192,8 +2192,14 @@ mod tests {
 
         eval.clear_repo(&root.to_string_lossy());
 
-        let state = lock(&eval.state);
+        let mut state = lock(&eval.state);
         assert!(state.background.is_none());
+        state.background = Some(job("/kept", 1));
+        drop(state);
+        eval.clear_repo(&root.to_string_lossy());
+
+        let state = lock(&eval.state);
+        assert!(state.background.is_some(), "another repository's stays");
         let waiting: Vec<&str> = state
             .urgent
             .iter()
