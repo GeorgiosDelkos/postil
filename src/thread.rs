@@ -790,6 +790,10 @@ pub(crate) fn forget(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
 
 /// [`forget`], after the caller has already verified `thread`'s worktree, as for
 /// [`free_checked`].
+///
+/// # Errors
+///
+/// As [`free_checked`] and [`Repo::delete_branch_at`].
 pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
     if let Some(trashed) = free_checked(repo, home, thread)? {
         trashed.delete_later();

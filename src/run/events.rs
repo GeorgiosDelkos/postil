@@ -588,9 +588,10 @@ fn auto_answer(
     })
 }
 
-/// The answers that refuse a call, and those that let it run: once, else always. With neither
-/// offered the request waits for the engineer.
+/// The answers that refuse a call: once, else always. With neither offered the request waits for
+/// the engineer.
 const REJECT: [PermissionKind; 2] = [PermissionKind::RejectOnce, PermissionKind::RejectAlways];
+/// The answers that let a call run, preferred and waited for as [`REJECT`]'s are.
 const ALLOW: [PermissionKind; 2] = [PermissionKind::AllowOnce, PermissionKind::AllowAlways];
 
 /// Picks the preferred permission response kinds (`Reject*` vs `Allow*`) for an ACP tool call.
