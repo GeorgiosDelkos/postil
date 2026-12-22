@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::process::Stdio;
 
-use super::git::{Search, git_command};
+use super::git::{Search, git_command, lossy_text};
 use super::{DiffLimits, PAGE_DIFF, PageDiff, TooLarge};
 use crate::error::{Error, Result};
 
@@ -294,10 +294,7 @@ impl DiffFilter {
     pub(super) fn finish(mut self) -> PageDiff {
         self.end_file();
         PageDiff {
-            patch: match String::from_utf8(self.patch) {
-                Ok(patch) => patch,
-                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-            },
+            patch: lossy_text(self.patch),
             too_large: self.too_large,
             cut_short: self.cut_short,
             new_files_left_out: false,

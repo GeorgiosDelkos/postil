@@ -462,9 +462,7 @@ fn normalize_missing_path(path: &Path) -> PathBuf {
     loop {
         if let Ok(canon) = fs::canonicalize(probe) {
             let mut out = canon;
-            for part in tail.into_iter().rev() {
-                out.push(part);
-            }
+            out.extend(tail.into_iter().rev());
 
             return out;
         }
@@ -839,15 +837,10 @@ impl Repo {
 
     fn files_uncached(&self) -> Result<Vec<String>> {
         let untracked_args = ["ls-files", "-z", "--others", "--exclude-standard"];
-        let (tracked, untracked) = std::thread::scope(|scope| {
-            let untracked_handle = scope.spawn(|| git(&self.root, &untracked_args));
-            let tracked = git(&self.root, &TRACKED_ARGS);
-            let untracked = untracked_handle
-                .join()
-                .expect("git ls-files worker does not panic");
-
-            (tracked, untracked)
-        });
+        let (tracked, untracked) = both(
+            || git(&self.root, &TRACKED_ARGS),
+            || git(&self.root, &untracked_args),
+        );
         let tracked = tracked?;
         let untracked = untracked?;
         let mut files = parse_tracked_files(&self.root, &tracked)?;
@@ -885,15 +878,10 @@ impl Repo {
             "--ignore-submodules=all",
         ];
 
-        let (tracked, status_raw) = std::thread::scope(|scope| {
-            let status_handle = scope.spawn(|| git(&self.root, &status_args));
-            let tracked = git(&self.root, &TRACKED_ARGS);
-            let status_raw = status_handle
-                .join()
-                .expect("git status worker does not panic");
-
-            (tracked, status_raw)
-        });
+        let (tracked, status_raw) = both(
+            || git(&self.root, &TRACKED_ARGS),
+            || git(&self.root, &status_args),
+        );
         let tracked = tracked?;
         let Ok(raw) = status_raw else {
             // Never call `self.files()` here: it calls `join_if_running()` on
@@ -1050,7 +1038,7 @@ impl Repo {
         // `--sparse`: a file written outside a sparse checkout's patterns is the run's work
         // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
         // index is Postil's, not the engineer's.
-        let add = ["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"];
+        let add = without_hooks(&["add", "--all", "--sparse"]);
         let mut tree = run_git(&self.root, Some(&index), &add)
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
 
@@ -1191,17 +1179,12 @@ impl Repo {
             "--ignored",
             "--exclude-standard",
         ];
-        let (ours_raw, real_raw) = std::thread::scope(|scope| {
-            let real_handle = scope.spawn(|| run_git(&self.root, None, &args).ok());
-            let ours = run_git(&self.root, Some(index), &args).ok();
-            let real = real_handle
-                .join()
-                .expect("git ls-files worker does not panic");
-
-            (ours, real)
-        });
-        match (ours_raw, real_raw) {
-            (Some(ours), Some(real)) => {
+        let listed = both(
+            || run_git(&self.root, Some(index), &args),
+            || git(&self.root, &args),
+        );
+        match listed {
+            (Ok(ours), Ok(real)) => {
                 // Fast path: raw outputs match (most commonly both empty), no HashSet needed.
                 if ours == real {
                     return IgnoredCheck {
@@ -1312,15 +1295,11 @@ impl Repo {
             trimmed.to_owned()
         };
 
-        if matches!(candidate.len(), 40 | 64)
+        (matches!(candidate.len(), 40 | 64)
             && candidate
                 .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        {
-            Some(candidate)
-        } else {
-            None
-        }
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+        .then_some(candidate)
     }
 
     /// Makes a linked worktree at `path`, on the branch `checkout` names, and locks it
@@ -1382,32 +1361,28 @@ impl Repo {
         // Absolute pointers between the worktree and git's record of it, whatever the
         // engineer's config says (`worktree.useRelativePaths`, git 2.48): Postil finds the
         // record from the folder's path when the folder is gone.
-        let mut args = vec![
-            OsStr::new("-c"),
-            OsStr::new("core.hooksPath=/dev/null"),
-            OsStr::new("-c"),
-            OsStr::new("worktree.useRelativePaths=false"),
-        ];
+        let mut args = without_hooks(&["-c", "worktree.useRelativePaths=false"]);
         if untrusted {
             args.extend([
-                OsStr::new("-c"),
-                OsStr::new("filter.lfs.smudge="),
-                OsStr::new("-c"),
-                OsStr::new("filter.lfs.process="),
-                OsStr::new("-c"),
-                OsStr::new("filter.lfs.required=false"),
+                "-c",
+                "filter.lfs.smudge=",
+                "-c",
+                "filter.lfs.process=",
+                "-c",
+                "filter.lfs.required=false",
             ]);
         }
 
         args.extend([
-            OsStr::new("worktree"),
-            OsStr::new("add"),
-            OsStr::new("--quiet"),
-            OsStr::new("--lock"),
-            OsStr::new("--reason"),
-            OsStr::new("Postil's worktree of a thread: end the thread in Postil to remove it"),
+            "worktree",
+            "add",
+            "--quiet",
+            "--lock",
+            "--reason",
+            "Postil's worktree of a thread: end the thread in Postil to remove it",
         ]);
 
+        let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
         match checkout {
             Checkout::New { branch, fork } => {
                 args.extend([
@@ -1470,13 +1445,9 @@ impl Repo {
                 let wanted = normalize_missing_path(&path.join(".git"));
                 let named = |record: &PathBuf| {
                     fs::read_to_string(record.join("gitdir")).is_ok_and(|gitdir| {
-                        let raw = Path::new(gitdir.trim_end_matches('\n'));
-                        let resolved = if raw.is_absolute() {
-                            raw.to_path_buf()
-                        } else {
-                            record.join(raw)
-                        };
-                        normalize_missing_path(&resolved) == wanted
+                        // `join` keeps an absolute path as it is.
+                        let named = record.join(gitdir.trim_end_matches('\n'));
+                        normalize_missing_path(&named) == wanted
                     })
                 };
 
@@ -1758,17 +1729,13 @@ impl Repo {
         }
 
         let remotes = git(&self.root, &["remote"])?;
-        let mut first: Option<String> = None;
-        for line in remotes.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if line == "origin" {
-                return Ok(Some("origin".to_owned()));
-            }
-            if first.is_none() {
-                first = Some(line.to_owned());
-            }
-        }
+        let mut names = remotes.lines().map(str::trim).filter(|l| !l.is_empty());
+        let first = names.clone().next();
 
-        Ok(first)
+        Ok(names
+            .find(|name| *name == "origin")
+            .or(first)
+            .map(str::to_owned))
     }
 
     /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref (`refs/postil/pr/<number>`)
@@ -1786,28 +1753,12 @@ impl Repo {
         search_path: &OsStr,
     ) -> Result<String> {
         let local_ref = format!("refs/postil/pr/{number}");
-        let refspec = format!("+pull/{number}/head:{local_ref}");
-        let args = [
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--quiet",
+        self.fetch_ref(
             remote,
-            refspec.as_str(),
-        ]
-        .map(OsStr::new);
-
-        let mut command = git_command(&self.root, Search::Here);
-        command
-            .args(args)
-            .env("PATH", search_path)
-            .env("GIT_TERMINAL_PROMPT", "0");
-        drop(output_of(command, &args, None)?);
-
-        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
-            command: format!("git fetch {remote} {refspec}"),
-            stderr: format!("{local_ref} did not resolve to a commit"),
-        })
+            &format!("pull/{number}/head"),
+            &local_ref,
+            search_path,
+        )
     }
 
     /// Fetches `refs/heads/<base_branch>` from `remote` into a PR-scoped ref
@@ -1841,7 +1792,25 @@ impl Repo {
         }
 
         let local_ref = format!("refs/postil/pr/{number}-base");
-        let refspec = format!("+refs/heads/{trimmed}:{local_ref}");
+
+        self.fetch_ref(
+            remote,
+            &format!("refs/heads/{trimmed}"),
+            &local_ref,
+            search_path,
+        )
+    }
+
+    /// Fetches `source` from `remote` into `local_ref`, whatever that named before, and returns
+    /// the commit it then names.
+    fn fetch_ref(
+        &self,
+        remote: &str,
+        source: &str,
+        local_ref: &str,
+        search_path: &OsStr,
+    ) -> Result<String> {
+        let refspec = format!("+{source}:{local_ref}");
         let args = [
             "fetch",
             "--no-tags",
@@ -1853,13 +1822,10 @@ impl Repo {
         .map(OsStr::new);
 
         let mut command = git_command(&self.root, Search::Here);
-        command
-            .args(args)
-            .env("PATH", search_path)
-            .env("GIT_TERMINAL_PROMPT", "0");
+        command.args(args).env("PATH", search_path);
         drop(output_of(command, &args, None)?);
 
-        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
+        self.ref_commit(local_ref)?.ok_or_else(|| Error::Git {
             command: format!("git fetch {remote} {refspec}"),
             stderr: format!("{local_ref} did not resolve to a commit"),
         })
@@ -1938,7 +1904,7 @@ impl Repo {
     ///
     /// The git error if `git rev-parse` fails unexpectedly.
     pub(crate) fn has_merge_head(&self) -> Result<bool> {
-        Ok(self.ref_commit("MERGE_HEAD")?.is_some())
+        Ok(self.merge_head()?.is_some())
     }
 
     /// Keeps what is in the working tree before it is thrown away: a commit of every tracked
@@ -2072,16 +2038,14 @@ impl Repo {
         check_object_id("commit", commit)?;
         let merged = git(
             &self.root,
-            &[
-                "-c",
-                "core.hooksPath=/dev/null",
+            &without_hooks(&[
                 "merge",
                 "--no-commit",
                 "--no-ff",
                 "--no-edit",
                 "--quiet",
                 commit,
-            ],
+            ]),
         );
         // Told from what git left, not from its exit status: a conflict exits 1, as other
         // failures do.
@@ -2108,11 +2072,7 @@ impl Repo {
     ///
     /// The git error, such as no merge being under way.
     pub(crate) fn abort_merge(&self) -> Result<()> {
-        git(
-            &self.root,
-            &["-c", "core.hooksPath=/dev/null", "merge", "--abort"],
-        )
-        .map(drop)
+        git(&self.root, &without_hooks(&["merge", "--abort"])).map(drop)
     }
 
     /// Marks `paths` resolved in the index as they are in the working tree (`git add`), a path
@@ -2125,14 +2085,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        let mut args = vec![
-            "-c",
-            "core.hooksPath=/dev/null",
-            "add",
-            "--all",
-            "--sparse",
-            "--",
-        ];
+        let mut args = without_hooks(&["add", "--all", "--sparse", "--"]);
         args.extend(paths.iter().map(String::as_str));
 
         git(&self.root, &args).map(drop)
@@ -2144,7 +2097,7 @@ impl Repo {
         if trimmed.is_empty() || trimmed.starts_with('-') {
             return Ok(None);
         }
-        self.ref_commit(&format!("refs/heads/{trimmed}"))
+        self.branch_commit(trimmed)
     }
 
     /// The commit the full ref name `name` (or `HEAD`) resolves to, or `None` when it names
@@ -2299,14 +2252,13 @@ impl Repo {
     ///
     /// The git errors.
     pub(crate) fn reset_to(&self, branch: &str, commit: &str) -> Result<()> {
-        let no_hooks = ["-c", "core.hooksPath=/dev/null"];
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
-        git(&self.root, &[&no_hooks[..], &checkout[..]].concat())?;
+        git(&self.root, &without_hooks(&checkout))?;
 
         // Forced twice: a repository an agent cloned inside the worktree goes too.
         let clean = ["clean", "-d", "--force", "--force", "--quiet"];
 
-        git(&self.root, &[&no_hooks[..], &clean[..]].concat()).map(drop)
+        git(&self.root, &without_hooks(&clean)).map(drop)
     }
 
     /// Deletes the local branch `branch` while it names commit `expected`, and keeps it when it
@@ -2363,15 +2315,8 @@ impl Repo {
         if !self.root.join(".gitmodules").exists() {
             return Ok(());
         }
-        let args = [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "submodule",
-            "update",
-            "--init",
-            "--quiet",
-        ];
-        git(&self.root, &args).map(drop)
+        let update = ["submodule", "update", "--init", "--quiet"];
+        git(&self.root, &without_hooks(&update)).map(drop)
     }
 
     /// The engineer's changes since the last commit, for the warning at send: the entries
@@ -2384,9 +2329,8 @@ impl Repo {
     ///
     /// The git error.
     pub(crate) fn uncommitted(&self) -> Result<Vec<(String, Option<String>)>> {
-        let status = run_git(
+        let status = git(
             &self.root,
-            None,
             &[
                 "--no-optional-locks",
                 "status",
@@ -2409,9 +2353,8 @@ impl Repo {
     ///
     /// The git error.
     pub(crate) fn changed(&self) -> Result<Vec<String>> {
-        let status = run_git(
+        let status = git(
             &self.root,
-            None,
             // Without taking the index's lock: the engineer may be using git in this worktree.
             &[
                 "--no-optional-locks",
@@ -2462,10 +2405,7 @@ impl Repo {
         // worktree with a sparse checkout, which it takes from the engineer's, a file the agent
         // writes outside the patterns is refused without it ("outside of your sparse-checkout
         // definition"), and every later commit of the thread fails with it.
-        git(
-            &self.root,
-            &["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"],
-        )?;
+        git(&self.root, &without_hooks(&["add", "--all", "--sparse"]))?;
 
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
@@ -2487,9 +2427,7 @@ impl Repo {
         if staged || merging {
             git(
                 &self.root,
-                &[
-                    "-c",
-                    "core.hooksPath=/dev/null",
+                &without_hooks(&[
                     "-c",
                     "commit.gpgSign=false",
                     "commit",
@@ -2498,7 +2436,7 @@ impl Repo {
                     "--cleanup=verbatim",
                     "--message",
                     &defuse(message, None, Markup::Plain),
-                ],
+                ]),
             )?;
         }
 
@@ -2645,8 +2583,7 @@ impl Repo {
 
         // Told apart from the apply's own failure: a tracked file git cannot read here is no
         // conflict of the patch's.
-        let no_hooks = ["-c", "core.hooksPath=/dev/null"];
-        let add = [&no_hooks[..], &["add", "--update"]].concat();
+        let add = without_hooks(&["add", "--update"]);
         run_git(&self.root, Some(&index), &add).map_err(|error| match error {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
@@ -2658,15 +2595,8 @@ impl Repo {
         };
         let before = unmerged();
 
-        let args = [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "apply",
-            "--3way",
-            "--whitespace=nowarn",
-            "-",
-        ]
-        .map(OsStr::new);
+        let apply = without_hooks(&["apply", "--3way", "--whitespace=nowarn", "-"]);
+        let args: Vec<&OsStr> = apply.into_iter().map(OsStr::new).collect();
         let kept = self.keep(&changes)?;
 
         match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(&patch)) {
@@ -2911,11 +2841,9 @@ impl Repo {
         } else {
             args.push("--fixed-strings");
         }
-        args.push("-e");
-        args.push(query);
+        args.extend(["-e", query]);
         if let Some(glob) = path_glob.map(str::trim).filter(|g| !g.is_empty()) {
-            args.push("--");
-            args.push(glob);
+            args.extend(["--", glob]);
         }
 
         let mut command = git_command(&self.root, Search::Here);
@@ -3060,9 +2988,8 @@ impl Repo {
     ///
     /// The git error.
     pub(crate) fn ignored_folders(&self) -> Result<Vec<String>> {
-        let list = run_git(
+        let list = git(
             &self.root,
-            None,
             &[
                 "ls-files",
                 "-z",
@@ -3215,18 +3142,8 @@ impl Repo {
         else {
             return results;
         };
-        let Some(mut stdin) = child.stdin.take() else {
-            drop(child.kill());
-            drop(child.wait());
-
-            return results;
-        };
-        let Some(stdout) = child.stdout.take() else {
-            drop(child.kill());
-            drop(child.wait());
-
-            return results;
-        };
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
 
         // Write all object specs on a scoped thread so large batches never deadlock on pipe
         // buffers while the main thread drains stdout.
@@ -3536,9 +3453,9 @@ mod kept;
 use diff::{DIFF_CHUNK, DiffFilter};
 use diff::{page_diff, read_stderr};
 use git::{
-    RemovedOnDrop, Search, git, git_command, output_of, output_within, parse_grep_line,
+    RemovedOnDrop, Search, both, git, git_command, output_of, output_within, parse_grep_line,
     read_bounded_line, rev_parse_path, rev_parse_root_and_git_dir, run_git, run_git_bytes,
-    run_git_with, status_code, status_entries,
+    run_git_with, status_code, status_entries, without_hooks,
 };
 
 #[cfg(test)]
