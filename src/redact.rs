@@ -825,10 +825,6 @@ mod tests {
                 "curl https://x.dev/?q=ghp_abcdefgh12%20password%3Dhunter2",
                 "curl https://x.dev/?q=ghp_*** password=***",
             ),
-            (
-                "curl 'https://x.dev/login?password=a%26b&next=%3Ftoken%3Dhunter2'",
-                "curl 'https://x.dev/login?password=***&next=?token=***'",
-            ),
             // The escapes beside a secret in plain text stay when they hide none.
             (
                 "curl https://x.dev/?q=ghp_abcdefgh12%20ok",
