@@ -2191,13 +2191,26 @@ fn missing_report(run: &Run, root: &Path) -> Option<String> {
     report::read(&reply, root).err()
 }
 
+/// Whether the agent thread `id` holds is an OpenCode that would be refused in its folder now: a
+/// plugin its turn wrote there may load at its next prompt, so it gets none. Reads files, so it
+/// is never called under the `Slots` lock.
+fn holds_refused_opencode(runner: &Runner, id: &str) -> bool {
+    let opencode_in = match runner.slots().by_thread.get(id).map(|slot| &slot.agent) {
+        Some(Held::Ready { agent, .. }) => agent.opencode_in().map(Path::to_path_buf),
+        _ => None,
+    };
+
+    opencode_in.is_some_and(|folder| crate::acp::opencode_refused_in(&folder))
+}
+
 /// Asks the agent of thread `id`, number `generation`, for the report its turn of `run`, which
 /// `event` ended well, holds none of ([`missing_report`], with `root` the worktree), in a turn
 /// of its own ([`report::ASK_MISSING`]), and logs that it was asked, with what the turn that
 /// ended used. Asked under one hold of the slots, the Stop checked again under the run's
 /// state ([`Run::record_report_asked`]), so no Stop, replacement or close comes between.
 /// False when it was not asked: the reply holds a report, the agent was let go, is not ready,
-/// or no longer runs `run`, the engineer asked it to stop, or the prompt could not be sent;
+/// or no longer runs `run`, may load a plugin written since it started
+/// ([`holds_refused_opencode`]), the engineer asked it to stop, or the prompt could not be sent;
 /// the turn's end is then logged as any other is.
 #[expect(
     clippy::too_many_arguments,
@@ -2218,6 +2231,10 @@ fn ask_for_report(
     let Some(problem) = missing_report(run, root) else {
         return false;
     };
+
+    if holds_refused_opencode(runner, id) {
+        return false;
+    }
 
     let slots = runner.slots();
     if slots.let_go(id, generation) {
@@ -2259,7 +2276,8 @@ fn ask_for_report(
 /// ([`ask_for_report`]), and logged ([`Entry::GoOnAsked`]) with what the turn that ended
 /// used. False when it was not asked: the turn did not end on a refusal, the engineer asked
 /// the run to stop, the agent was asked [`super::log::GO_ON_LIMIT`] times already, was let go,
-/// is not ready, or the prompt could not be sent; the turn's end is then logged as any other.
+/// is not ready, may load a plugin written since it started ([`holds_refused_opencode`]), or the
+/// prompt could not be sent; the turn's end is then logged as any other.
 ///
 /// [`RunState::stopped_on_refusal`]: super::log::RunState::stopped_on_refusal
 fn ask_to_go_on(
@@ -2269,6 +2287,18 @@ fn ask_to_go_on(
     usage: Option<crate::acp::PromptUsage>,
     cost: Option<crate::acp::UsageCost>,
 ) -> bool {
+    // Most turns end on no refusal: no file is read for them.
+    let run = runner
+        .slots()
+        .by_thread
+        .get(id)
+        .and_then(|slot| slot.run.clone());
+    if run.is_none_or(|run| run.state().stopped_on_refusal().is_none())
+        || holds_refused_opencode(runner, id)
+    {
+        return false;
+    }
+
     let slots = runner.slots();
     if slots.let_go(id, generation) {
         return false;

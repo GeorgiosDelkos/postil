@@ -2363,6 +2363,14 @@ test("with two repositories, the one not open stops its runs in place, asking on
     await stageOf(page, "implement").click();
     await hub.locator(".hub-stage-workbench").getByText(says).waitFor();
   }
+
+  // The discarded lane's other stages agree: no plan, and no work to see.
+  await openLane(page, "issue:/api::8");
+  await stageOf(page, "plan").click();
+  await hub.locator(".hub-stage-workbench").getByText("No plan", { exact: true }).waitFor();
+  await stageOf(page, "open_pr").click();
+  await hub.locator(".hub-stage-workbench").getByText("No pull request yet").waitFor();
+  await hub.locator(".dock-main").filter({ hasText: "Pick a lane" }).waitFor();
 });
 
 // #361: a click on a choice does not focus it in WebKit, so the focus falls back to the sheet's

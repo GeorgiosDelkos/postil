@@ -907,7 +907,8 @@ new run. Send stays enabled: the engineer's configuration, the managed profile o
 an agent wrote into the worktree can be fixed in place (issue #381). An agent kept
 for follow-ups is checked again before each one, as OpenCode may read the worktree's plugins
 again while it runs: one written since it started ends the kept agent, and the start that
-follows refuses. A custom agent whose command names OpenCode in any case, its
+follows refuses. One whose turn wrote a plugin is not asked for a missing report, or to go on
+after a refusal, either: its run ends as that turn did. A custom agent whose command names OpenCode in any case, its
 program or its package (`npx opencode-ai`), or whose program is a link to OpenCode's binary,
 is refused as OpenCode is ("Agents that ask"); one that starts it under a name that does not
 mention it (a script of another name) is not, as Postil cannot tell it is OpenCode, and loads

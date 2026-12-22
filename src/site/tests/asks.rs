@@ -232,6 +232,34 @@ fn antigravity_that_ends_its_turn_on_a_refusal_is_asked_to_go_on_and_answers() {
     assert!(!words.contains(&"reset".to_owned()), "{words:?}");
 }
 
+/// OpenCode that wrote a plugin into the worktree in the turn that ended on a refusal is not
+/// asked to go on, as it may load the plugin at that prompt: the run ends as the turn did.
+#[test]
+fn opencode_that_wrote_a_plugin_is_not_asked_to_go_on() {
+    let repo = TempRepo::new("ask-opencode-go-on");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    let opencode = format!("{} opencode", fake_agent("agy-ends-on-refusal"));
+
+    for (command, id, asked) in [
+        (opencode.clone(), "R1", 1),
+        (format!("{opencode} writes-plugin"), "R2", 0),
+    ] {
+        set_agents(&site, &[("Fake", &command)], "Fake");
+        ask(&site, "What is GRACE_DAYS?");
+
+        let run = wait_for_run(&site, &nudges, id);
+        let kinds = entry_kinds(&run);
+        assert_eq!(run["status"], "ended", "{run}");
+        assert!(kinds.contains(&"answer".to_owned()), "{kinds:?}");
+        assert_eq!(
+            kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+            asked,
+            "{kinds:?}"
+        );
+    }
+}
+
 /// Grok writes its skills reload (id "skills-reload") into the stream in every run: Postil
 /// reads past it and logs no notice that it could not read something (issue #347).
 #[test]

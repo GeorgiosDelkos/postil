@@ -321,6 +321,28 @@ fn without_the_agent_s_text_a_pull_request_says_only_what_its_implementer_ended_
     );
 }
 
+/// OpenCode that wrote a plugin into the worktree in a turn that ended with no report is not
+/// asked for one, as it may load the plugin at that prompt: the run says it has none.
+#[test]
+fn an_opencode_implementer_that_wrote_a_plugin_is_not_asked_for_its_report() {
+    let (_repo, site, nudges, _gh, _bare) = published("finish-opencode-plugin", "pipeline");
+    let command = format!("{} opencode writes-plugin", fake_agent("pipeline"));
+    set_agents(&site, &[("Fake", &command)], "Fake");
+
+    let id = start(&site, &issue("easy", 63, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    let kinds: Vec<&str> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["kind"].as_str())
+        .filter(|kind| ["reportAsked", "noReport", "report", "ended"].contains(kind))
+        .collect();
+    assert_eq!(kinds, ["noReport", "ended"], "{run}");
+}
+
 /// An implementer whose turn ends while subagents it started in the background still run
 /// says only that (issue #229): it is asked for its report once, in its own conversation, and
 /// a pull request Postil puts together never takes what it ended on, which is no account of

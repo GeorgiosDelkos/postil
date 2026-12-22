@@ -2647,6 +2647,8 @@ export function hubView({
 
     const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
+    // Discarded, it left nothing: its issue reads as never started (#336).
+    const laneLeft = pipe && !isItemLaneDiscarded({ ...selected, pipeline: pipe });
     const stopHere = (runId) => void stopElsewhere(selected, runId);
 
     // A run of another repository's pipeline waits for an answer, which only that
@@ -2744,9 +2746,7 @@ export function hubView({
       // A lane done there whose pull request is open is said by the pull request, below.
       const hasPr = Boolean(selected.linkedPrItem) || issueHasOpenPr(item);
       const doneInPr = pipe?.status === "completed" && hasPr;
-      // One discarded there left nothing: its issue reads as never started (#336).
-      const left = pipe && !doneInPr && !isItemLaneDiscarded(item);
-      if (left && !selected.isActiveRepo) {
+      if (laneLeft && !doneInPr && !selected.isActiveRepo) {
         show(
           buildRunsElsewhereCard(
             { ...selected, pipeline: pipe },
@@ -2879,8 +2879,8 @@ export function hubView({
           icon: "pr",
           title: "No pull request yet",
           hint: "When the work is done, its draft is opened from here.",
-          primaryLabel: pipe ? "See the work" : "Pick a lane",
-          onPrimary: () => jumpToStage(pipe ? "implement" : "triage"),
+          primaryLabel: laneLeft ? "See the work" : "Pick a lane",
+          onPrimary: () => jumpToStage(laneLeft ? "implement" : "triage"),
         }),
       );
 

@@ -1468,6 +1468,26 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
     const [done] = buildPlanBridgeStage(easy, plan, {}).nodes;
     assert.match(done.textContent, /Built in other/);
     assert.match(done.title, /R41 is done there, .*Switch to it to see its work/);
+    // Its Plan stage is not where an Easy lane ended, but it is not said to run either.
+    for (const [status, title, then] of [
+      ["stopped", /Stopped in other/, /R41 stopped there/],
+      ["failed", /Failed in other/, /R41 failed there/],
+    ]) {
+      const ended = { ...easy, pipeline: { ...easy.pipeline, status } };
+      const [head] = buildPlanBridgeStage(ended, plan, {}).nodes;
+      assert.match(head.textContent, title);
+      assert.match(head.title, then);
+      assert.doesNotMatch(`${head.textContent} ${head.title}`, /runs/);
+    }
+    // One discarded there left nothing: the issue has no plan, and one can be made.
+    const discarded = {
+      ...easy,
+      hubItem: { number: 41 },
+      pipeline: { ...easy.pipeline, threadState: "discarded" },
+    };
+    const none = buildPlanBridgeStage(discarded, plan, { onPlanIssue() {}, onSwitchRepo() {} });
+    assert.match(none.nodes[0].textContent, /No plan/);
+    assert.deepEqual(dockOf(none.acts), ["Make a plan!"]);
     const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
     assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
   });

@@ -30,6 +30,7 @@ import {
   elsewhereMergeId,
   evaluatePostedPrReview,
   isEmbeddablePipeline,
+  isItemLaneDiscarded,
   issueStageOfPipeline,
   prMergeKey,
   summarizePostFixReview,
@@ -1262,10 +1263,8 @@ function withStop(card, item, onStop) {
   return card;
 }
 
-// How pipeline `pipe` of `repoName`, another repository, that neither failed nor stopped
-// stands there: `title` for its card, `state` for its hint, and `why` one switches there. One
-// that is done, or left a
-// decision to the engineer, runs no more.
+// How pipeline `pipe` of `repoName`, another repository, stands there: `title` for its card,
+// `state` for its hint, null while it runs, and `why` one switches there.
 export function standsElsewhere(pipe, repoName) {
   if (pipe.status === "completed")
     return { title: `Built in ${repoName}`, state: "is done there", why: "to see its work" };
@@ -1275,6 +1274,10 @@ export function standsElsewhere(pipe, repoName) {
       state: "stopped there for your decision",
       why: "to decide",
     };
+  if (pipe.status === "failed")
+    return { title: `Failed in ${repoName}`, state: "failed there", why: "to see its work" };
+  if (pipe.status === "stopped")
+    return { title: `Stopped in ${repoName}`, state: "stopped there", why: "to see its work" };
 
   return { title: `It runs in ${repoName}`, state: null, why: "to follow it" };
 }
@@ -1501,7 +1504,8 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
 
-  if (item.pipeline && !item.isActiveRepo) {
+  // One discarded there left nothing: its issue reads as never started (#336).
+  if (item.pipeline && !item.isActiveRepo && !isItemLaneDiscarded(item)) {
     return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate, onStop);
   }
 
