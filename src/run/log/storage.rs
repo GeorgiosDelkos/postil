@@ -26,7 +26,7 @@ pub(super) fn cannot_write(path: &Path) -> impl FnOnce(io::Error) -> Error {
 }
 
 /// The [`Error::ReadRun`] of a failed read of `path`.
-pub(super) fn cannot_read(path: &Path) -> impl FnOnce(io::Error) -> Error {
+pub(in crate::run) fn cannot_read(path: &Path) -> impl FnOnce(io::Error) -> Error {
     |source| Error::ReadRun {
         path: path.to_owned(),
         source,
@@ -228,6 +228,25 @@ fn take_lock(file: &File, path: &Path, patience: Duration) -> Result<()> {
             Err(TryLockError::WouldBlock) => return Err(Error::RunElsewhere),
             Err(TryLockError::Error(error)) => return Err(cannot_write(path)(error)),
         }
+    }
+}
+
+/// The log in `dir` of the run `id` (`R7`).
+pub(in crate::run) fn log_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.jsonl"))
+}
+
+/// Removes the log in `dir` of the run `id`: false when there was none.
+///
+/// # Errors
+///
+/// [`Error::WriteRun`] when it cannot be removed.
+pub(in crate::run) fn remove_log(dir: &Path, id: &str) -> Result<bool> {
+    let file = log_file(dir, id);
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(cannot_write(&file)(error)),
     }
 }
 

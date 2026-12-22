@@ -167,6 +167,13 @@ impl Slots {
         self.by_thread.get_mut(thread)
     }
 
+    /// Forgets the slot of `thread`, if it has one, and lets its agents go ([`Slot::release`]).
+    pub(super) fn remove(&mut self, thread: &str) -> Released {
+        self.by_thread
+            .remove(thread)
+            .map_or_default(|mut slot| slot.release())
+    }
+
     /// The slot whose latest run is `run` (`R2`), if that run is live.
     pub(super) fn live_slot(&mut self, run: &str) -> Option<&mut Slot> {
         self.by_thread.values_mut().find(|slot| {

@@ -51,7 +51,8 @@ mod opencode;
 mod wire;
 
 pub(crate) use crate::acp::connection::{
-    Agent, Event, Launch, Opened, PermissionResponder, Reopened, Stopper, TurnEnd,
+    Agent, Event, Launch, Opened, PermissionRequest, PermissionResponder, Reopened, Stopper,
+    TurnEnd,
 };
 pub(crate) use crate::acp::opencode::refused_in as opencode_refused_in;
 pub(crate) use crate::acp::wire::{

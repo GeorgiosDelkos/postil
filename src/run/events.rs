@@ -7,16 +7,18 @@ use serde_json::Value;
 
 use super::{Chain, Held, Released, Runner, Slot, Slots};
 use crate::acp::{
-    Agent, Event, McpServer, PermissionKind, PermissionOption, StopReason, ToolKind, TurnEnd,
+    Agent, Event, McpServer, PermissionKind, PermissionOption, PermissionRequest,
+    PermissionResponder, StopReason, ToolKind, TurnEnd,
 };
 use crate::agents::AgentChoice;
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::RunMemory;
 use crate::notes::Prompt;
+use crate::repo::Repo;
 use crate::report;
 use crate::review::{self, Diff, Finding, Stage};
-use crate::run::log::{Entry, Header, Point, Run, run_number};
+use crate::run::log::{DeniedPermission, Entry, Header, Point, Run, RunState, run_number};
 use crate::run::prompts::prompt_blocks;
 use crate::thread::{self, Thread};
 
@@ -85,20 +87,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
     );
 
-    let (
-        run,
-        thread,
-        root_path,
-        responder,
-        read_only,
-        stage,
-        analyzing,
-        sidecar,
-        planning,
-        should_undo,
-    ) = {
+    let (run, thread, root_path, responder, read_only, stage, analyzing, one_turn) = {
         let mut slots = runner.slots();
-        if slots.let_go(id, generation) {
+        let Some(slot) = slots.held_by(id, generation) else {
             // A parked author's events carry its own generation, not the slot's: its exit is
             // told here, and it goes, so the page no longer shows its session.
             let exited = matches!(event, Event::Exited { .. })
@@ -111,9 +102,8 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             }
 
             return;
-        }
+        };
 
-        let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
         // Avoid cloning the entire `Thread` (6+ Strings) on every streamed token chunk; only
         // clone it when the turn ends and snapshots/undo/cleanup need the full record.
         let root_path = slot.thread.path.clone();
@@ -121,33 +111,21 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
 
         // From the run's header, which never changes: a Stop that ends the chain does not lift
         // read-only for the rest of the proposer's turn.
-        let (review, read_only, analyzing, sidecar, planning) =
-            slot.run
-                .as_ref()
-                .map_or((None, false, false, false, false), |run| {
-                    let state = run.state();
-                    (
-                        state.header.review.clone(),
-                        state.header.only_reads(),
-                        state.header.analysis.is_some(),
-                        state.header.remember.is_some() || state.header.review.is_some(),
-                        state.header.plan.is_some(),
-                    )
-                });
-        // The review stage this run is, while its review goes on.
-        let stage = review.filter(|stage| {
-            slot.chain
-                .as_ref()
-                .is_some_and(|chain| chain.stage == *stage)
+        let (review, read_only, analyzing, one_turn) = slot.run.as_ref().map_or_default(|run| {
+            let state = run.state();
+            (
+                state.header.review.clone(),
+                state.header.only_reads(),
+                state.header.analysis.is_some(),
+                state.header.is_side_run(),
+            )
         });
+        // The review stage this run is, while its review goes on.
+        let stage = review.filter(|stage| at_stage(slot, stage));
 
-        let responder = if matches!(event, Event::Permission(_)) {
-            match &slot.agent {
-                Held::Ready { agent, .. } => Some(agent.permission_responder()),
-                Held::None | Held::Starting(_) => None,
-            }
-        } else {
-            None
+        let responder = match (&event, &slot.agent) {
+            (Event::Permission(_), Held::Ready { agent, .. }) => Some(agent.permission_responder()),
+            _ => None,
         };
 
         // A stage that does not end well ends its review.
@@ -156,89 +134,58 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         }
 
         let run = slot.run.clone();
-        let should_undo =
-            ends_turn && read_only && run.as_deref().is_some_and(|run| run.state().live());
         (
-            run,
-            thread,
-            root_path,
-            responder,
-            read_only,
-            stage,
-            analyzing,
-            sidecar,
-            planning,
-            should_undo,
+            run, thread, root_path, responder, read_only, stage, analyzing, one_turn,
         )
     };
+
     // Answer permissions outside `runner.slots()` so a slow or stalled agent connection never
     // blocks other live runs; still answered before the request is logged.
-    // While a merge Postil started is under way in the worktree too: an abort or a commit of
-    // the agent's would take it out of Postil's hands (`run/conflicts.rs`).
-    let merging = matches!(event, Event::Permission(_)) && super::conflicts::merging_in(&root_path);
-    let in_pipeline = matches!(event, Event::Permission(_)) && runner.is_pipeline(id);
-    let forbid_merge = in_pipeline || merging;
-    let known_kind = match (&event, &run) {
-        (Event::Permission(req), Some(run)) if req.tool_call.kind.is_none() => {
-            run.state().kind_of(&req.tool_call.tool_call_id)
-        }
-        _ => None,
+    let answer = if let (Event::Permission(request), Some(responder)) = (&event, &responder) {
+        // While a merge Postil started is under way in the worktree too: an abort or a commit of
+        // the agent's would take it out of Postil's hands (`run/conflicts.rs`).
+        let merging = super::conflicts::merging_in(&root_path);
+        let in_pipeline = runner.is_pipeline(id);
+        let call = &request.tool_call;
+        let kind = call
+            .kind
+            .or_else(|| run.as_ref()?.state().kind_of(&call.tool_call_id));
+
+        auto_answer(
+            responder,
+            request,
+            kind,
+            read_only,
+            Forbidden {
+                merge: in_pipeline || merging,
+                ending_merge: merging,
+                github_writes: in_pipeline,
+            },
+        )
+    } else {
+        None
     };
-    let answer = auto_answer(
-        responder.as_ref(),
-        &event,
-        known_kind,
-        read_only,
-        Forbidden {
-            merge: forbid_merge,
-            ending_merge: merging,
-            github_writes: in_pipeline,
-        },
-    );
 
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
     // stall concurrent API requests or other live agents. The run is still live and still holds
     // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
     let undone = match (&run, &thread) {
-        (Some(run), Some(thread)) if should_undo => undo_read_only(&runner, run, thread),
+        (Some(run), Some(thread)) if read_only && run.state().live() => {
+            undo_read_only(&runner, run, thread)
+        }
         _ => None,
     };
 
-    // If a writable Implement stage (or decision follow-up) ended cleanly with a `needsDecision`
-    // escalation, revert any speculative worktree edits before `record_end_snapshot` commits them
-    // so the branch stays clean while awaiting the engineer's choice.
-    let mut skip_end_snapshot = false;
-    // Why a merge Postil started for this turn is still not finished, when it is not: the turn
-    // then ends as failed, saying so, with nothing committed.
-    let mut unfinished = None;
-    // Whether the turn ended asking the engineer for a decision, which it gives in place of a
-    // report.
-    let mut escalates = false;
-    if ends_turn
-        && ended_well
-        && !read_only
-        && let (Some(run), Some(thread)) = (&run, &thread)
-    {
-        let (run_id, reply) = {
-            let state = run.state();
-            (state.header.id.clone(), state.reply())
-        };
-        escalates = runner.may_escalate_decision(id, &run_id)
-            && crate::lane::parse_decision_request(&reply).is_some();
-        if escalates {
-            // A merge Postil started stays under way while the engineer decides, with what
-            // the agent resolved so far and nothing committed: undoing the edits would take
-            // it back, and the turn that answers is refused `git merge` to start it again.
-            if merge_kept_for_decision(&runner, run, thread)
-                || !undo_speculative_decision_edits(&runner, run, thread)
-            {
-                skip_end_snapshot = true;
-            }
-        } else if run.state().live() {
-            unfinished = unfinished_merge(&runner, thread);
-            skip_end_snapshot = unfinished.is_some();
+    let Settled {
+        escalates,
+        unfinished,
+        skip_end_snapshot,
+    } = match (&run, &thread) {
+        (Some(run), Some(thread)) if ended_well && !read_only => {
+            settle_writable(&runner, id, run, thread)
         }
-    }
+        _ => Settled::default(),
+    };
 
     let ended_well = ended_well && unfinished.is_none();
     // A pipeline's author that ended its turn well with no report is asked for it once, in a
@@ -248,9 +195,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     if ended_well
         && !escalates
         && !read_only
-        && !analyzing
-        && !sidecar
-        && !planning
+        && !one_turn
         && let Some(run) = &run
         && runner.is_running_stage(id, &run.state().header.id)
         && ask_for_report(&runner, id, generation, run, &event, &root_path)
@@ -272,10 +217,8 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             &runner,
             id,
             generation,
-            ends_agent,
+            ends_agent || one_turn,
             ended_well,
-            analyzing,
-            sidecar || planning,
             stage.as_ref(),
             run.as_ref(),
             undone,
@@ -362,13 +305,11 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
 
         if let Some(number) = opened {
             runner.request_opened(id, run, number);
-        } else if let Some(number) = withdrawn {
+        } else if withdrawn.is_some() || ends_turn {
+            // With no number, all of the run's: a request still open as its turn ends waits for
+            // nobody any more.
             let run_id = run.state().header.id.clone();
-            runner.request_closed(id, &run_id, Some(number));
-        } else if ends_turn {
-            // A request still open as its turn ends waits for nobody any more.
-            let run_id = run.state().header.id.clone();
-            runner.request_closed(id, &run_id, None);
+            runner.request_closed(id, &run_id, withdrawn);
         }
     }
 
@@ -392,59 +333,109 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     }
 }
 
+/// Whether the review under way in `slot` is at `stage`.
+fn at_stage(slot: &Slot, stage: &Stage) -> bool {
+    slot.chain
+        .as_ref()
+        .is_some_and(|chain| chain.stage == *stage)
+}
+
+/// `thread`'s worktree, opened by [`thread::open`]; `None` without Postil's home, or when it
+/// cannot be opened.
+fn worktree(runner: &Runner, thread: &Thread) -> Option<Repo> {
+    thread::open(&runner.repo, runner.home.as_deref()?, thread).ok()
+}
+
+/// What [`settle_writable`] found as a writable run's turn ended well.
+#[derive(Default)]
+struct Settled {
+    /// Whether the turn ended asking the engineer for a decision, which it gives in place of a
+    /// report.
+    escalates: bool,
+    /// Why a merge Postil started for this turn is still not finished, when it is not: the turn
+    /// then ends as failed, saying so, with nothing committed.
+    unfinished: Option<String>,
+    /// Whether the worktree is left as it is, with no commit of what the turn changed.
+    skip_end_snapshot: bool,
+}
+
+/// Settles the worktree of `run`, a writable run of `thread` whose turn ended well, before its
+/// changes are committed. When an Implement stage (or decision follow-up) ended with a
+/// `needsDecision` escalation, reverts any speculative worktree edits before
+/// `record_end_snapshot` commits them, so the branch stays clean while awaiting the engineer's
+/// choice.
+fn settle_writable(runner: &Runner, id: &str, run: &Run, thread: &Thread) -> Settled {
+    let (run_id, reply) = {
+        let state = run.state();
+        (state.header.id.clone(), state.reply())
+    };
+    let escalates = runner.may_escalate_decision(id, &run_id)
+        && crate::lane::parse_decision_request(&reply).is_some();
+    if escalates {
+        // A merge Postil started stays under way while the engineer decides, with what the agent
+        // resolved so far and nothing committed: undoing the edits would take it back, and the
+        // turn that answers is refused `git merge` to start it again.
+        let skip_end_snapshot = merge_kept_for_decision(runner, run, thread)
+            || !undo_speculative_decision_edits(runner, run, thread);
+
+        return Settled {
+            escalates,
+            unfinished: None,
+            skip_end_snapshot,
+        };
+    }
+
+    if !run.state().live() {
+        return Settled::default();
+    }
+
+    let unfinished = unfinished_merge(runner, thread);
+
+    Settled {
+        escalates,
+        skip_end_snapshot: unfinished.is_some(),
+        unfinished,
+    }
+}
+
 /// Why the merge Postil started in `thread`'s worktree cannot be committed as its turn ends
 /// ([`super::conflicts::unfinished`]); `None` with no such merge, or a worktree that cannot be
 /// opened, which the turn's commit then says.
 fn unfinished_merge(runner: &Runner, thread: &Thread) -> Option<String> {
-    let home = runner.home.as_deref()?;
-    let tree = thread::open(&runner.repo, home, thread).ok()?;
-    super::conflicts::unfinished(&tree)
+    super::conflicts::unfinished(&worktree(runner, thread)?)
 }
 
 /// Whether a merge Postil started is under way in `thread`'s worktree as the live `run`
 /// ends its turn asking the engineer for a decision ([`super::conflicts::kept_for_decision`]).
 fn merge_kept_for_decision(runner: &Runner, run: &Run, thread: &Thread) -> bool {
     run.state().live()
-        && runner
-            .home
-            .as_deref()
-            .and_then(|home| thread::open(&runner.repo, home, thread).ok())
-            .is_some_and(|tree| super::conflicts::kept_for_decision(&tree))
+        && worktree(runner, thread).is_some_and(|tree| super::conflicts::kept_for_decision(&tree))
 }
 
-/// Releases the slot's agent if needed and decides whether a review chain advances to its next
-/// stage, as the turn ends, under `runner.slots()` after any read-only undo has finished outside
-/// the lock.
+/// Releases the slot's agent when it `lets_go` and decides whether a review chain advances to
+/// its next stage, as the turn ends, under `runner.slots()` after any read-only undo has
+/// finished outside the lock.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal helper split out of `on_event` to keep `on_event` readable"
-)]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "mirrors the turn-end flags already computed in `on_event`"
 )]
 fn finish_turn_slot(
     runner: &Runner,
     id: &str,
     generation: u64,
-    ends_agent: bool,
+    lets_go: bool,
     ended_well: bool,
-    analyzing: bool,
-    sidecar: bool,
     stage: Option<&Stage>,
     run: Option<&Arc<Run>>,
     undone: Option<String>,
 ) -> Option<(Released, Option<Arc<Run>>)> {
     let mut slots = runner.slots();
-    if slots.let_go(id, generation) {
-        return None;
-    }
-
-    let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
-    // An analysis's agent goes with its turn: its thread ends with the run. So does a
-    // sidecar's, a memory draft's or a review stage's: no turn goes on in its conversation (a
-    // review's next stage starts fresh), and the thread's author, parked beside it, stays.
-    let released = if ends_agent || analyzing || sidecar {
+    let slot = slots.held_by(id, generation)?;
+    // An agent that exited or failed goes. An analysis's goes with its turn: its thread ends with
+    // the run. So does a planning turn's, a memory draft's or a review stage's: no turn goes on in
+    // its conversation (a review's next stage starts fresh), and the thread's author, parked
+    // beside it, stays.
+    let released = if lets_go {
         slot.release_agent()
     } else {
         Released::default()
@@ -452,11 +443,7 @@ fn finish_turn_slot(
 
     // Re-verify `slot.chain` under the lock: a non-forced `Runner::cancel()` during unlocked
     // `undo_read_only` may have cleared `slot.chain` without releasing the slot.
-    let stage = stage.filter(|stage| {
-        slot.chain
-            .as_ref()
-            .is_some_and(|chain| chain.stage == **stage)
-    });
+    let stage = stage.filter(|stage| at_stage(slot, stage));
     // Decided under the lock, before the stage's end is logged: a reader that sees the end
     // sees the decision, and no Stop or new review can replace the chain meanwhile. The
     // next stage starts once the end is logged.
@@ -522,37 +509,30 @@ fn unasked_warning(
     // A call with a command is read as that command: its title may be the tool's own name
     // (Grok's `run_terminal_command`), which would read as a GitHub MCP tool that runs
     // something.
-    let input = call
-        .command
-        .as_ref()
-        .map(|command| serde_json::json!({ "command": command }));
-
     let (kind, title) = match &call.command {
         Some(command) => (Some(ToolKind::Execute), Some(command.as_str())),
         None => (call.kind, call.title.as_deref()),
     };
-
+    let input = call
+        .command
+        .as_ref()
+        .map(|command| serde_json::json!({ "command": command }));
     let input = input.as_ref();
+
     let merge = is_merge_tool_call(kind, title, input);
     let write = is_github_write_tool_call(kind, title, input);
     let ends_merge = ends_merge_tool_call(kind, title, input);
-    let refused = if merge || write || ends_merge {
-        let in_pipeline = in_pipeline();
-        let merging = merging();
-        is_destructive_tool_call(kind, title, input, in_pipeline)
-            || (merge && (in_pipeline || merging || read_only))
-            || (write && (in_pipeline || read_only))
-            || (ends_merge && merging)
+    let (in_pipeline, merging) = if merge || write || ends_merge {
+        (in_pipeline(), merging())
     } else {
-        is_destructive_tool_call(kind, title, input, false)
+        (false, false)
     };
+    let refused = is_destructive_tool_call(kind, title, input, in_pipeline)
+        || (merge && (in_pipeline || merging || read_only))
+        || (write && (in_pipeline || read_only))
+        || (ends_merge && merging);
 
-    refused.then(|| {
-        call.command
-            .clone()
-            .or_else(|| call.title.clone())
-            .unwrap_or_default()
-    })
+    refused.then(|| title.unwrap_or_default().to_owned())
 }
 
 /// What a run's place forbids its agent's tool calls, beyond what a run that only reads is.
@@ -568,40 +548,36 @@ struct Forbidden {
     github_writes: bool,
 }
 
-/// Answers `event` when it is a permission request to `held`, a ready agent, as Postil does on
-/// the engineer's behalf (docs/design.md, "Runs", decided with the owner on 2026-11-23: only a
-/// question stops for the engineer), and returns the entry that logs the answer. A run that
-/// may only read (a proposing reviewer's, a memory draft's, or one in a thread that only
-/// reads) is kept so: only its reads, searches and thinking are allowed (`Fetch` is rejected to
-/// prevent exfiltrating local files while processing untrusted text). When `forbidden.merge`
-/// is set (all Hub/Autopilot pipelines), any tool call that attempts to merge a pull request
-/// or branch (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools) is
-/// always rejected so PRs and branches remain open for the engineer to merge. While a merge
-/// Postil started is under way in the run's worktree (`forbidden.ending_merge`), so is any
-/// git command that would end it or commit it ([`ends_merge_tool_call`]). When
-/// `forbidden.github_writes` is set (a pipeline's run), so is a command that changes GitHub
-/// or pushes ([`is_github_write_tool_call`]). `None` for
-/// any other event, when no option fits, or when a Stop already answered the request (and
-/// logged that) or the agent is gone; the run then shows the request open until it ends.
+/// Answers `request`, a permission request for a call of `kind`, through `responder`, its ready
+/// agent's, as Postil does on the engineer's behalf (docs/design.md, "Runs", decided with the
+/// owner on 2026-11-23: only a question stops for the engineer), and returns the entry that logs
+/// the answer. A run that may only read (a proposing reviewer's, a memory draft's, or one in a
+/// thread that only reads) is kept so: only its reads, searches and thinking are allowed (`Fetch`
+/// is rejected to prevent exfiltrating local files while processing untrusted text). When
+/// `forbidden.merge` is set (all Hub/Autopilot pipelines), any tool call that attempts to merge a
+/// pull request or branch (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools)
+/// is always rejected so PRs and branches remain open for the engineer to merge. While a merge
+/// Postil started is under way in the run's worktree (`forbidden.ending_merge`), so is any git
+/// command that would end it or commit it ([`ends_merge_tool_call`]). When
+/// `forbidden.github_writes` is set (a pipeline's run), so is a command that changes GitHub or
+/// pushes ([`is_github_write_tool_call`]). `None` when no option fits, or when a Stop already
+/// answered the request (and logged that) or the agent is gone; the run then shows the request
+/// open until it ends.
 fn auto_answer(
-    responder: Option<&crate::acp::PermissionResponder>,
-    event: &Event,
-    known_kind: Option<ToolKind>,
+    responder: &PermissionResponder,
+    request: &PermissionRequest,
+    kind: Option<ToolKind>,
     read_only: bool,
     forbidden: Forbidden,
 ) -> Option<Entry> {
-    let (Event::Permission(request), Some(responder)) = (event, responder) else {
-        return None;
-    };
     let call = &request.tool_call;
-    let effective_kind = call.kind.or(known_kind);
     let (title, input) = (call.title.as_deref(), call.raw_input.as_ref());
-    let refused = (forbidden.ending_merge && ends_merge_tool_call(effective_kind, title, input))
-        || (forbidden.github_writes && is_github_write_tool_call(effective_kind, title, input));
+    let refused = (forbidden.ending_merge && ends_merge_tool_call(kind, title, input))
+        || (forbidden.github_writes && is_github_write_tool_call(kind, title, input));
     let kinds = if refused {
-        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+        REJECT
     } else {
-        permission_kinds(effective_kind, title, input, read_only, forbidden.merge)
+        permission_kinds(kind, title, input, read_only, forbidden.merge)
     };
     let option = first_option(&request.options, kinds)?;
     responder.answer_permission(request.number, &option).ok()?;
@@ -611,6 +587,12 @@ fn auto_answer(
         option: Some(option),
     })
 }
+
+/// The answers that refuse a call: once, else always. With neither offered the request waits for
+/// the engineer.
+const REJECT: [PermissionKind; 2] = [PermissionKind::RejectOnce, PermissionKind::RejectAlways];
+/// The answers that let a call run, preferred and waited for as [`REJECT`]'s are.
+const ALLOW: [PermissionKind; 2] = [PermissionKind::AllowOnce, PermissionKind::AllowAlways];
 
 /// Picks the preferred permission response kinds (`Reject*` vs `Allow*`) for an ACP tool call.
 ///
@@ -631,11 +613,10 @@ pub(super) fn permission_kinds(
     let blocked_merge = forbid_merge && is_merge_tool_call(kind, title, input);
     let blocked_destructive = is_destructive_tool_call(kind, title, input, forbid_merge);
 
-    // Once, else always. With neither offered the request waits for the engineer.
     if blocked_merge || blocked_destructive || (read_only && !reads) {
-        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+        REJECT
     } else {
-        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
+        ALLOW
     }
 }
 
@@ -656,6 +637,26 @@ enum ShellGuard {
     GitHubWrite,
 }
 
+/// Whether a tool call of `kind` may run a shell command: one said to execute, or of no kind
+/// that says otherwise.
+fn may_run_command(kind: Option<ToolKind>) -> bool {
+    matches!(kind, None | Some(ToolKind::Execute | ToolKind::Other))
+}
+
+/// `text` without the first of `prefixes` it begins with; `None` when it begins with none.
+fn strip_any<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes.iter().find_map(|prefix| text.strip_prefix(prefix))
+}
+
+/// The strings in `values`, in order.
+fn strings(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Whether an ACP tool permission request would change something on GitHub, or push: a `gh`
 /// command that writes ([`gh_tokens_write`]), `git push` in any form, or a GitHub MCP tool
 /// that writes ([`is_github_write_mcp_tool`]). A pipeline's agent is refused these: Postil
@@ -671,27 +672,17 @@ pub(super) fn is_github_write_tool_call(
     title: Option<&str>,
     input: Option<&Value>,
 ) -> bool {
-    if matches!(
-        kind,
-        Some(
-            ToolKind::Read
-                | ToolKind::Search
-                | ToolKind::Think
-                | ToolKind::Edit
-                | ToolKind::Delete
-                | ToolKind::Move
-                | ToolKind::SwitchMode
-                | ToolKind::Fetch
-        )
-    ) {
+    if !may_run_command(kind) {
         return false;
     }
+
     if let Some(title) = title
         && matches!(kind, None | Some(ToolKind::Other))
         && is_github_write_mcp_tool(title)
     {
         return true;
     }
+
     tool_call_matches_shell_guard(kind, title, input, ShellGuard::GitHubWrite)
 }
 
@@ -725,28 +716,27 @@ fn is_github_write_mcp_tool(title: &str) -> bool {
             .any(|verb| tool.starts_with(verb))
 }
 
-/// The first two words of `gh <args>` that are not flags, lowercased (`pr`, `view`); a flag
-/// that takes a value (`-R owner/repo`) is passed over with it.
-fn gh_words(args: &[String]) -> (Option<String>, Option<String>) {
-    let mut words = Vec::new();
-    let mut i = 0;
-    while i < args.len() && words.len() < 2 {
-        let arg = args[i].as_str();
-        if matches!(arg, "-R" | "--repo" | "-H" | "--hostname") {
-            i += 2;
-            continue;
-        }
+/// The first word of `args`, a `gh` command's, that is not a flag, lowercased (`pr`), and the
+/// arguments after it; a flag that takes a value (`-R owner/repo`) is passed over with it.
+fn next_gh_word(args: &[String]) -> Option<(String, &[String])> {
+    let i = after_flags(args, 0, &["-R", "--repo", "-H", "--hostname"]);
 
-        if !arg.starts_with('-') {
-            words.push(arg.to_ascii_lowercase());
-        }
+    Some((args.get(i)?.to_ascii_lowercase(), &args[i + 1..]))
+}
 
-        i += 1;
+/// The index of the first of `args`, from `from` on, that is not a flag; a flag of
+/// `with_value` is passed over with the value after it.
+fn after_flags(args: &[String], from: usize, with_value: &[&str]) -> usize {
+    let mut i = from;
+    while let Some(flag) = args.get(i).filter(|arg| arg.starts_with('-')) {
+        i += if with_value.contains(&flag.as_str()) {
+            2
+        } else {
+            1
+        };
     }
 
-    let mut words = words.into_iter();
-
-    (words.next(), words.next())
+    i
 }
 
 /// Whether `gh <args>` changes something on GitHub. Of the groups that can (`issue`, `pr`,
@@ -756,7 +746,7 @@ fn gh_words(args: &[String]) -> (Option<String>, Option<String>) {
 /// is refused rather than run; `gh api` is refused when it writes ([`gh_api_writes`]). Every
 /// other `gh` command is let through (`gh auth status`, `gh search issues`, `gh status`).
 fn gh_tokens_write(args: &[String]) -> bool {
-    let (Some(group), sub) = gh_words(args) else {
+    let Some((group, rest)) = next_gh_word(args) else {
         return false;
     };
     let reads: &[&str] = match group.as_str() {
@@ -779,7 +769,7 @@ fn gh_tokens_write(args: &[String]) -> bool {
         _ => return false,
     };
     // With no subcommand `gh` prints the group's help.
-    sub.is_some_and(|sub| !reads.contains(&sub.as_str()))
+    next_gh_word(rest).is_some_and(|(sub, _)| !reads.contains(&sub.as_str()))
 }
 
 /// Whether `gh api <args>` writes: a method other than GET or HEAD (`-X`, `--method`), or
@@ -813,9 +803,8 @@ fn gh_api_writes(args: &[String]) -> bool {
             unseen_query |= value(i).starts_with("query=@") || arg == "--input";
             i += 2;
             continue;
-        } else if let Some(inline) = ["--field=", "--raw-field=", "--input=", "-f", "-F"]
-            .into_iter()
-            .find_map(|flag| arg.strip_prefix(flag))
+        } else if let Some(inline) =
+            strip_any(arg, &["--field=", "--raw-field=", "--input=", "-f", "-F"])
         {
             fields = true;
             unseen_query |= inline.starts_with("query=@") || arg.starts_with("--input=");
@@ -851,22 +840,8 @@ pub(super) fn ends_merge_tool_call(
     title: Option<&str>,
     input: Option<&Value>,
 ) -> bool {
-    if matches!(
-        kind,
-        Some(
-            ToolKind::Read
-                | ToolKind::Search
-                | ToolKind::Think
-                | ToolKind::Edit
-                | ToolKind::Delete
-                | ToolKind::Move
-                | ToolKind::SwitchMode
-                | ToolKind::Fetch
-        )
-    ) {
-        return false;
-    }
-    tool_call_matches_shell_guard(kind, title, input, ShellGuard::EndsMerge)
+    may_run_command(kind)
+        && tool_call_matches_shell_guard(kind, title, input, ShellGuard::EndsMerge)
 }
 
 /// Whether `git <cmd>` would end or commit a merge under way ([`ShellGuard::EndsMerge`]).
@@ -899,27 +874,13 @@ pub(super) fn is_destructive_tool_call(
     input: Option<&Value>,
     forbid_rebase: bool,
 ) -> bool {
-    if matches!(
-        kind,
-        Some(
-            ToolKind::Read
-                | ToolKind::Search
-                | ToolKind::Think
-                | ToolKind::Edit
-                | ToolKind::Delete
-                | ToolKind::Move
-                | ToolKind::SwitchMode
-                | ToolKind::Fetch
+    may_run_command(kind)
+        && tool_call_matches_shell_guard(
+            kind,
+            title,
+            input,
+            ShellGuard::Destructive { forbid_rebase },
         )
-    ) {
-        return false;
-    }
-    tool_call_matches_shell_guard(
-        kind,
-        title,
-        input,
-        ShellGuard::Destructive { forbid_rebase },
-    )
 }
 
 /// Whether an ACP tool permission request attempts to merge a pull request or git branch
@@ -931,18 +892,8 @@ pub(super) fn is_merge_tool_call(
     title: Option<&str>,
     input: Option<&Value>,
 ) -> bool {
-    if matches!(
-        kind,
-        Some(
-            ToolKind::Read
-                | ToolKind::Search
-                | ToolKind::Think
-                | ToolKind::Edit
-                | ToolKind::Delete
-                | ToolKind::Move
-                | ToolKind::SwitchMode
-        )
-    ) {
+    // A fetch can call GitHub's merge API.
+    if !may_run_command(kind) && kind != Some(ToolKind::Fetch) {
         return false;
     }
 
@@ -972,64 +923,44 @@ fn tool_call_matches_shell_guard(
     guard: ShellGuard,
 ) -> bool {
     if let Some(input) = input {
-        let extra_args: Vec<String> = ["args", "argv"]
+        let extra_args = ["args", "argv"]
             .into_iter()
             .find_map(|key| input.get(key).and_then(Value::as_array))
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            });
+            .map_or_default(|args| strings(args));
 
-        for key in ["command", "cmd", "script"] {
-            if let Some(val) = input.get(key) {
-                if let Some(text) = val.as_str() {
+        for command in ["command", "cmd", "script"]
+            .into_iter()
+            .filter_map(|key| input.get(key))
+        {
+            let mut tokens = match command {
+                Value::String(text) => {
                     if command_matches_guard(text, guard, 0) {
                         return true;
                     }
-                    if !extra_args.is_empty() {
-                        let mut combined = tokenize_shell_segment(text);
-                        combined.extend(extra_args.iter().cloned());
-                        if tokens_match_guard(&combined, guard, 0) {
-                            return true;
-                        }
+                    if extra_args.is_empty() {
+                        continue;
                     }
+                    tokenize_shell_segment(text)
                 }
-                if let Some(arr) = val.as_array() {
-                    let mut tokens: Vec<String> = arr
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    tokens.extend(extra_args.iter().cloned());
-                    if !tokens.is_empty() && tokens_match_guard(&tokens, guard, 0) {
-                        return true;
-                    }
-                }
+                Value::Array(words) => strings(words),
+                _ => continue,
+            };
+            tokens.extend_from_slice(&extra_args);
+            if tokens_match_guard(&tokens, guard, 0) {
+                return true;
             }
         }
-        if !extra_args.is_empty() && tokens_match_guard(&extra_args, guard, 0) {
+
+        if tokens_match_guard(&extra_args, guard, 0) {
             return true;
         }
     }
 
-    if matches!(kind, None | Some(ToolKind::Execute | ToolKind::Other))
-        && let Some(title) = title
-    {
-        let trimmed = title.trim();
-        let candidate = trimmed
-            .strip_prefix("Run ")
-            .or_else(|| trimmed.strip_prefix("Run: "))
-            .or_else(|| trimmed.strip_prefix("run "))
-            .or_else(|| trimmed.strip_prefix("Execute "))
-            .unwrap_or(trimmed);
-        if command_matches_guard(candidate, guard, 0) {
-            return true;
-        }
-    }
-
-    false
+    may_run_command(kind)
+        && title.map(str::trim).is_some_and(|title| {
+            let command = strip_any(title, &["Run ", "Run: ", "run ", "Execute "]).unwrap_or(title);
+            command_matches_guard(command, guard, 0)
+        })
 }
 
 fn is_merge_mcp_tool(title: &str) -> bool {
@@ -1054,16 +985,10 @@ fn is_merge_mcp_tool(title: &str) -> bool {
 }
 
 fn command_matches_guard(command: &str, guard: ShellGuard, depth: usize) -> bool {
-    if depth > 4 {
-        return false;
-    }
-    for segment in split_shell_segments(command) {
-        let tokens = tokenize_shell_segment(&segment);
-        if tokens_match_guard(&tokens, guard, depth) {
-            return true;
-        }
-    }
-    false
+    depth <= 4
+        && split_shell_segments(command)
+            .iter()
+            .any(|segment| tokens_match_guard(&tokenize_shell_segment(segment), guard, depth))
 }
 
 /// Splits a shell command into statements on unquoted separators (`;`, `|`, `&`, `\n`, `(`, `)`,
@@ -1256,19 +1181,9 @@ fn step_shell_wrapper(
 
     match bin.as_str() {
         "command" | "builtin" | "nohup" | "time" => {
-            let mut next = idx + 1;
-            while next < tokens.len() && tokens[next].starts_with('-') {
-                next += 1;
-            }
-            WrapperAction::Advance(next)
+            WrapperAction::Advance(after_flags(tokens, idx + 1, &[]))
         }
-        "exec" => {
-            let mut next = idx + 1;
-            while next < tokens.len() && tokens[next].starts_with('-') {
-                next += if tokens[next] == "-a" { 2 } else { 1 };
-            }
-            WrapperAction::Advance(next)
-        }
+        "exec" => WrapperAction::Advance(after_flags(tokens, idx + 1, &["-a"])),
         "eval" => {
             let joined = tokens[idx + 1..].join(" ");
             WrapperAction::Matched(command_matches_guard(&joined, guard, depth + 1))
@@ -1312,21 +1227,8 @@ fn step_shell_wrapper(
             WrapperAction::Advance(next)
         }
         "timeout" => {
-            let mut next = idx + 1;
-            while next < tokens.len() && tokens[next].starts_with('-') {
-                let flag = tokens[next].as_str();
-                next += if matches!(flag, "-k" | "--kill-after" | "-s" | "--signal") {
-                    2
-                } else {
-                    1
-                };
-            }
-
-            if next < tokens.len() {
-                next += 1;
-            }
-
-            WrapperAction::Advance(next)
+            let duration = after_flags(tokens, idx + 1, &["-k", "--kill-after", "-s", "--signal"]);
+            WrapperAction::Advance(duration + 1)
         }
         "sh" | "bash" | "zsh" | "dash" => {
             WrapperAction::Matched(shell_dash_c_matches_guard(&tokens[idx + 1..], guard, depth))
@@ -1345,10 +1247,8 @@ fn shell_dash_c_matches_guard(args: &[String], guard: ShellGuard, depth: usize) 
             break;
         }
 
-        if let Some(flags) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
-            if flags.contains('c') {
-                saw_c = true;
-            }
+        if let Some(flags) = short_flags(arg) {
+            saw_c |= flags.contains('c');
             // `-o <opt>` or combined short flags ending in `o` (e.g. `-euo pipefail`) consume
             // the following argument as the shell option name, not the script operand.
             sub += if flags.ends_with('o') { 2 } else { 1 };
@@ -1413,6 +1313,7 @@ fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> boo
 }
 
 /// Parsed global options and subcommand of a `git` invocation.
+#[derive(Default)]
 struct GitCommand<'a> {
     subcommand: &'a str,
     rest: &'a [String],
@@ -1427,23 +1328,15 @@ struct GitCommand<'a> {
 /// Parses `git <global-flags> <subcommand> <rest>`, capturing relevant `-c` / `--config-env`
 /// overrides so inline config cannot bypass subcommand guards.
 fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
-    let mut clean_no_require_force = false;
-    let mut pull_rebase_config = false;
-    let mut aliases = Vec::new();
+    let mut cmd = GitCommand::default();
     let mut i = 0;
     while i < args.len() {
-        let arg = args[i].as_str();
-
-        if let Some(entry) = git_config_arg(args, &mut i) {
-            apply_git_config_override(
-                entry,
-                &mut clean_no_require_force,
-                &mut pull_rebase_config,
-                &mut aliases,
-            );
+        if let Some((entry, from_env)) = git_config_arg(args, &mut i) {
+            cmd.override_config(entry, from_env);
             continue;
         }
 
+        let arg = args[i].as_str();
         if matches!(
             arg,
             "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
@@ -1457,13 +1350,10 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
             continue;
         }
 
-        return Some(GitCommand {
-            subcommand: arg,
-            rest: &args[i + 1..],
-            clean_no_require_force,
-            pull_rebase_config,
-            aliases,
-        });
+        cmd.subcommand = arg;
+        cmd.rest = &args[i + 1..];
+
+        return Some(cmd);
     }
 
     None
@@ -1473,74 +1363,50 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
 /// `--config-env=<entry>`, advancing `i` past the consumed argument(s).
 fn git_config_arg<'a>(args: &'a [String], i: &mut usize) -> Option<(&'a str, bool)> {
     let arg = args[*i].as_str();
-    if arg == "-c" {
-        let val = args.get(*i + 1).map_or("", String::as_str);
+    let from_env = arg.starts_with("--config-env");
+    if matches!(arg, "-c" | "--config-env") {
+        let entry = args.get(*i + 1).map_or("", String::as_str);
         *i += 2;
 
-        return Some((val, false));
+        return Some((entry, from_env));
     }
 
-    if let Some(val) = arg.strip_prefix("-c").filter(|s| !s.is_empty()) {
-        *i += 1;
+    let entry = strip_any(arg, &["-c", "--config-env="])?;
+    *i += 1;
 
-        return Some((val, false));
-    }
-
-    if arg == "--config-env" {
-        let val = args.get(*i + 1).map_or("", String::as_str);
-        *i += 2;
-
-        return Some((val, true));
-    }
-
-    if let Some(val) = arg.strip_prefix("--config-env=") {
-        *i += 1;
-
-        return Some((val, true));
-    }
-
-    None
+    Some((entry, from_env))
 }
 
-fn apply_git_config_override(
-    (entry, from_env): (&str, bool),
-    clean_no_require_force: &mut bool,
-    pull_rebase_config: &mut bool,
-    aliases: &mut Vec<(String, String)>,
-) {
-    let (key, val) = match entry.split_once('=') {
-        Some((k, v)) => (k.trim(), Some(v.trim())),
-        None => (entry.trim(), None),
-    };
-    if key.eq_ignore_ascii_case("clean.requireforce") {
-        // `--config-env` pulls an unknown runtime value; fail closed.
-        let keeps_force = !from_env
-            && val.is_none_or(|v| {
-                v.eq_ignore_ascii_case("true")
-                    || v.eq_ignore_ascii_case("yes")
-                    || v.eq_ignore_ascii_case("on")
-                    || v == "1"
-            });
-        *clean_no_require_force = !keeps_force;
-    } else if key.eq_ignore_ascii_case("pull.rebase") {
-        let disables = !from_env
-            && val.is_some_and(|v| {
-                v.eq_ignore_ascii_case("false")
-                    || v.eq_ignore_ascii_case("no")
-                    || v.eq_ignore_ascii_case("off")
-                    || v == "0"
-            });
-        *pull_rebase_config = !disables;
-    } else if let Some(alias_name) = key
-        .get(..6)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("alias."))
-        .map(|_| &key[6..])
-        && !alias_name.is_empty()
-    {
-        if from_env {
-            aliases.push((alias_name.to_owned(), "!__env_alias__".to_owned()));
-        } else if let Some(rhs) = val {
-            aliases.push((alias_name.to_owned(), rhs.to_owned()));
+impl GitCommand<'_> {
+    /// Takes in one inline config `entry` (`key=value`), its value read from the environment
+    /// when `from_env`.
+    fn override_config(&mut self, entry: &str, from_env: bool) {
+        let (key, val) = match entry.split_once('=') {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (entry.trim(), None),
+        };
+        let is_one_of =
+            |val: &str, words: &[&str]| words.iter().any(|word| val.eq_ignore_ascii_case(word));
+
+        if key.eq_ignore_ascii_case("clean.requireforce") {
+            // `--config-env` pulls an unknown runtime value; fail closed.
+            let keeps_force =
+                !from_env && val.is_none_or(|v| is_one_of(v, &["true", "yes", "on", "1"]));
+            self.clean_no_require_force = !keeps_force;
+        } else if key.eq_ignore_ascii_case("pull.rebase") {
+            let disables =
+                !from_env && val.is_some_and(|v| is_one_of(v, &["false", "no", "off", "0"]));
+            self.pull_rebase_config = !disables;
+        } else if let Some((prefix, name)) = key.split_at_checked(6)
+            && prefix.eq_ignore_ascii_case("alias.")
+            && !name.is_empty()
+        {
+            if from_env {
+                self.aliases
+                    .push((name.to_owned(), "!__env_alias__".to_owned()));
+            } else if let Some(rhs) = val {
+                self.aliases.push((name.to_owned(), rhs.to_owned()));
+            }
         }
     }
 }
@@ -1566,9 +1432,11 @@ fn git_matches_guard(args: &[String], guard: ShellGuard, depth: usize) -> bool {
 
         let mut expanded = vec!["git".to_owned()];
         expanded.extend(tokenize_shell_segment(rhs));
-        expanded.extend(cmd.rest.iter().cloned());
+        expanded.extend_from_slice(cmd.rest);
+
         return tokens_match_guard(&expanded, guard, depth + 1);
     }
+
     match guard {
         ShellGuard::Merge => cmd.subcommand.eq_ignore_ascii_case("merge"),
         ShellGuard::EndsMerge => git_tokens_end_merge(&cmd),
@@ -1588,41 +1456,37 @@ fn is_long_flag_prefix(arg: &str, min_prefix: &str, full: &str) -> bool {
 /// force/delete/prune `push`, `clean -f`, `stash drop/clear`, or `rebase` / `pull --rebase` when
 /// `forbid_rebase` is set).
 fn git_tokens_are_destructive(cmd: &GitCommand<'_>, forbid_rebase: bool) -> bool {
-    let sub = cmd.subcommand;
     let rest = cmd.rest;
-    if sub.eq_ignore_ascii_case("reset") {
-        return rest
+
+    match cmd.subcommand.to_ascii_lowercase().as_str() {
+        "reset" => rest
             .iter()
             .take_while(|a| a.as_str() != "--")
-            .any(|a| is_long_flag_prefix(a, "--ha", "--hard"));
-    }
-
-    if sub.eq_ignore_ascii_case("push") {
-        return git_push_is_destructive(rest);
-    }
-
-    if sub.eq_ignore_ascii_case("clean") {
-        return git_clean_is_destructive(rest, cmd.clean_no_require_force);
-    }
-
-    if sub.eq_ignore_ascii_case("stash") {
+            .any(|a| is_long_flag_prefix(a, "--ha", "--hard")),
+        "push" => git_push_is_destructive(rest),
+        "clean" => git_clean_is_destructive(rest, cmd.clean_no_require_force),
         // Real `git stash` requires its subcommand immediately after `stash`; inspecting
         // `rest.first()` avoids false positives on `git stash -m drop` or `git stash -- drop`.
-        return rest.first().is_some_and(|action| {
+        "stash" => rest.first().is_some_and(|action| {
             action.eq_ignore_ascii_case("drop") || action.eq_ignore_ascii_case("clear")
-        });
+        }),
+        "rebase" => forbid_rebase,
+        "pull" => forbid_rebase && git_pull_uses_rebase(rest, cmd.pull_rebase_config),
+        _ => false,
     }
+}
 
-    if forbid_rebase {
-        if sub.eq_ignore_ascii_case("rebase") {
-            return true;
-        }
-        if sub.eq_ignore_ascii_case("pull") {
-            return git_pull_uses_rebase(rest, cmd.pull_rebase_config);
-        }
-    }
+/// The letters of `arg` when it is a group of short flags (`-fd`), without its dash.
+fn short_flags(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-').filter(|f| !f.starts_with('-'))
+}
 
-    false
+/// Whether the first of `letters` in the short flags `short` ends them: that flag then takes the
+/// next argument as its value, else what follows it in `short`.
+fn takes_next(short: &str, letters: &[char]) -> bool {
+    short
+        .find(letters)
+        .is_some_and(|pos| pos == short.len() - 1)
 }
 
 /// Whether `git push <rest>` force-pushes, mirrors, prunes, or deletes a remote ref.
@@ -1658,7 +1522,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
                 return true;
             }
 
-            if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            if let Some(short) = short_flags(arg) {
                 // Only characters before the first `'o'` are flags; anything after `'o'` is the
                 // attached `-o` push-option value. If `'o'` is last, the next token is its value.
                 let flags = short.split('o').next().unwrap_or("");
@@ -1666,11 +1530,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
                     return true;
                 }
 
-                i += if short.find('o') == Some(short.len() - 1) {
-                    2
-                } else {
-                    1
-                };
+                i += if takes_next(short, &['o']) { 2 } else { 1 };
                 continue;
             }
 
@@ -1716,19 +1576,14 @@ fn git_clean_is_destructive(rest: &[String], no_require_force: bool) -> bool {
             has_dry_run = true;
         } else if is_long_flag_prefix(arg, "--no-d", "--no-dry-run") {
             has_dry_run = false;
-        } else if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+        } else if let Some(short) = short_flags(arg) {
             let flags = short.split('e').next().unwrap_or("");
-            if flags.contains('f') {
-                has_force = true;
-            }
-
-            if flags.contains('n') {
-                has_dry_run = true;
-            }
+            has_force |= flags.contains('f');
+            has_dry_run |= flags.contains('n');
 
             // `-e` consumes the next token only when the first `'e'` is the last char of `short`
             // (not when an attached pattern like `-e*.exe` happens to end with `'e'`).
-            if short.find('e') == Some(short.len() - 1) {
+            if takes_next(short, &['e']) {
                 i += 2;
                 continue;
             }
@@ -1777,14 +1632,11 @@ fn git_pull_uses_rebase(rest: &[String], config_rebase: bool) -> bool {
             rebase = !val.eq_ignore_ascii_case("false");
         } else if is_long_flag_prefix(arg, "--reb", "--rebase") {
             rebase = true;
-        } else if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+        } else if let Some(short) = short_flags(arg) {
             let flags = short.split(['s', 'X', 'o', 'j', 'S']).next().unwrap_or("");
-            if flags.contains('r') {
-                rebase = true;
-            }
-            if let Some(pos) = short.find(['s', 'X', 'o', 'j'])
-                && pos == short.len() - 1
-            {
+            rebase |= flags.contains('r');
+
+            if takes_next(short, &['s', 'X', 'o', 'j']) {
                 i += 2;
                 continue;
             }
@@ -1797,46 +1649,15 @@ fn git_pull_uses_rebase(rest: &[String], config_rebase: bool) -> bool {
 }
 
 fn gh_tokens_attempt_merge(args: &[String]) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if matches!(arg, "-R" | "--repo" | "-H" | "--hostname") {
-            i += 2;
-            continue;
-        }
-
-        if arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-
-        if arg.eq_ignore_ascii_case("pr") {
-            let mut j = i + 1;
-            while j < args.len() {
-                let sub = args[j].as_str();
-                if matches!(sub, "-R" | "--repo" | "-H" | "--hostname") {
-                    j += 2;
-                    continue;
-                }
-
-                if sub.starts_with('-') {
-                    j += 1;
-                    continue;
-                }
-
-                return sub.eq_ignore_ascii_case("merge");
-            }
-
-            return false;
-        }
-
-        if arg.eq_ignore_ascii_case("api") {
-            return args[i + 1..].iter().any(|t| is_github_merge_api_arg(t));
-        }
-
+    let Some((group, rest)) = next_gh_word(args) else {
         return false;
+    };
+
+    match group.as_str() {
+        "pr" => next_gh_word(rest).is_some_and(|(sub, _)| sub == "merge"),
+        "api" => rest.iter().any(|arg| is_github_merge_api_arg(arg)),
+        _ => false,
     }
-    false
 }
 
 fn is_github_merge_api_arg(arg: &str) -> bool {
@@ -1881,21 +1702,9 @@ pub(crate) fn is_read_only_tool_call(
         return false;
     };
     let lower = title.to_ascii_lowercase();
-    let suffix = lower
-        .strip_prefix("mcp__")
-        .or_else(|| lower.strip_prefix("mcp:"))
-        .or_else(|| lower.strip_prefix("mcp/"))
-        .unwrap_or(&lower);
-    let rest = suffix
-        .strip_prefix("hippius-mem")
-        .or_else(|| suffix.strip_prefix("hippius_mem"));
-    let mem_tool = rest.and_then(|after| {
-        after
-            .strip_prefix("__")
-            .or_else(|| after.strip_prefix(':'))
-            .or_else(|| after.strip_prefix('/'))
-            .or_else(|| after.strip_prefix('.'))
-    });
+    let tool = strip_any(&lower, &["mcp__", "mcp:", "mcp/"]).unwrap_or(&lower);
+    let mem_tool = strip_any(tool, &["hippius-mem", "hippius_mem"])
+        .and_then(|after| strip_any(after, &["__", ":", "/", "."]));
 
     match mem_tool {
         Some("recall" | "get" | "brief" | "history") => true,
@@ -1919,6 +1728,13 @@ fn goes_on(chain: &mut Chain, findings: Vec<Finding>) -> bool {
         && !(chain.stage.judges() && chain.findings.is_empty())
 }
 
+/// The call refused last in the run of `state`, when its agent said nothing after the refusal.
+fn denied_at_end(state: &RunState) -> Option<DeniedPermission> {
+    state
+        .last_denied_permission()
+        .filter(|denied| denied.after_last_message)
+}
+
 /// Ends review stage `stage` of `run`, whose turn ended well, before its end is logged: a
 /// proposer's findings are read from its reply (numbered after the `found` before it, a memory
 /// kept only when `memories`, the stage's block, held it) and logged. `undone` says why the
@@ -1938,27 +1754,18 @@ fn end_stage(
 
     let (reply, denied) = {
         let state = run.state();
-        (
-            state.reply(),
-            state
-                .last_denied_permission()
-                .filter(|d| d.after_last_message),
-        )
+        (state.reply(), denied_at_end(&state))
     };
     let (findings, problem) = match review::findings_in(&reply, found + 1, memories) {
         Ok(findings) => (findings, None),
         Err(problem) => {
-            if let Some(denied) = denied {
-                (
-                    Vec::new(),
-                    Some(format!(
-                        "reviewer ended without findings after {}",
-                        denied.describe(true)
-                    )),
+            let problem = denied.map_or(problem, |denied| {
+                format!(
+                    "reviewer ended without findings after {}",
+                    denied.describe(true)
                 )
-            } else {
-                (Vec::new(), Some(problem))
-            }
+            });
+            (Vec::new(), Some(problem))
         }
     };
 
@@ -1998,9 +1805,16 @@ pub(super) fn undo_if_live(runner: &Runner, run: &Run, thread: &Thread) {
 /// cannot be asked counts as changed. Runs git in the worktree, opened by [`thread::open`]:
 /// `status`, `branch`, `rev-parse`, and the reset when needed.
 pub(super) fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
-    // The turn's end and a forced Stop or a close may both ask: one at a time. Re-check
-    // `live()` once `undo_busy` is clear so a reader thread resuming after forced Stop/close
-    // never runs `git reset_to` after the run released its thread lock.
+    undoing(run, || undo_read_only_now(runner, run, thread)).flatten()
+}
+
+/// Runs `undo`, which puts back `run`'s worktree, while nothing else undoes there; `None`, with
+/// nothing done, once the run has ended.
+///
+/// The turn's end and a forced Stop or a close may both ask: one at a time. Checks `live()`
+/// once `undo_busy` is clear so a reader thread resuming after forced Stop/close never runs
+/// `git reset_to` after the run released its thread lock.
+fn undoing<T>(run: &Run, undo: impl FnOnce() -> T) -> Option<T> {
     {
         let mut state = run.wait_while(|state| state.undo_busy);
         if !state.live() {
@@ -2009,10 +1823,24 @@ pub(super) fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Opt
         state.undo_busy = true;
     }
 
-    let undone = undo_read_only_now(runner, run, thread);
+    let undone = undo();
     run.git_ended(|state| state.undo_busy = false);
 
-    undone
+    Some(undone)
+}
+
+/// Whether `tree`, `thread`'s worktree, is as its last commit left it: nothing changed, its
+/// branch checked out, at its tip. False when it cannot be asked.
+fn is_untouched(tree: &Repo, thread: &Thread) -> bool {
+    let asked = || {
+        Ok::<_, Error>(
+            tree.changed()?.is_empty()
+                && tree.branch()? == thread.branch
+                && tree.head()?.as_deref() == Some(thread.tip.as_str()),
+        )
+    };
+
+    asked().unwrap_or(false)
 }
 
 /// [`undo_read_only`], once no other caller undoes in the worktree.
@@ -2047,15 +1875,7 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
             ));
         }
     };
-    let moved = (|| {
-        Ok::<_, Error>(
-            !tree.changed()?.is_empty()
-                || tree.branch()? != thread.branch
-                || tree.head()?.as_deref() != Some(thread.tip.as_str()),
-        )
-    })()
-    .unwrap_or(true);
-    if !moved && !run.state().has_completed_diffs() {
+    if is_untouched(&tree, thread) && !run.state().has_completed_diffs() {
         return None;
     }
 
@@ -2073,36 +1893,12 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
 /// when the worktree is clean (or the run already ended), and `false` when checking or resetting
 /// the worktree failed so the caller skips committing speculative edits.
 fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) -> bool {
-    {
-        let mut state = run.wait_while(|state| state.undo_busy);
-        if !state.live() {
-            return true;
-        }
-        state.undo_busy = true;
-    }
-
-    let clean = match runner
-        .home
-        .as_deref()
-        .map(|home| thread::open(&runner.repo, home, thread))
-    {
-        Some(Ok(tree)) => {
-            let dirty = (|| {
-                Ok::<_, Error>(
-                    !tree.changed()?.is_empty()
-                        || tree.branch()? != thread.branch
-                        || tree.head()?.as_deref() != Some(thread.tip.as_str()),
-                )
-            })()
-            .unwrap_or(true);
-            !dirty || tree.reset_to(&thread.branch, &thread.tip).is_ok()
-        }
-        _ => false,
-    };
-
-    run.git_ended(|state| state.undo_busy = false);
-
-    clean
+    undoing(run, || {
+        worktree(runner, thread).is_some_and(|tree| {
+            is_untouched(&tree, thread) || tree.reset_to(&thread.branch, &thread.tip).is_ok()
+        })
+    })
+    .unwrap_or(true)
 }
 
 /// The id of the first of `options` of the first kind in `kinds` that has one; `None` when
@@ -2236,12 +2032,8 @@ fn ask_for_report(
         return false;
     }
 
-    let slots = runner.slots();
-    if slots.let_go(id, generation) {
-        return false;
-    }
-
-    let Some(slot) = slots.by_thread.get(id) else {
+    let mut slots = runner.slots();
+    let Some(slot) = slots.held_by(id, generation) else {
         return false;
     };
     let Held::Ready { agent, .. } = &slot.agent else {
@@ -2299,12 +2091,8 @@ fn ask_to_go_on(
         return false;
     }
 
-    let slots = runner.slots();
-    if slots.let_go(id, generation) {
-        return false;
-    }
-
-    let Some(slot) = slots.by_thread.get(id) else {
+    let mut slots = runner.slots();
+    let Some(slot) = slots.held_by(id, generation) else {
         return false;
     };
     let (Held::Ready { agent, .. }, Some(run)) = (&slot.agent, &slot.run) else {
@@ -2358,9 +2146,7 @@ fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry>
             state.header.analysis.clone()?,
             state.header.id.clone(),
             state.reply(),
-            state
-                .last_denied_permission()
-                .filter(|d| d.after_last_message),
+            denied_at_end(&state),
         )
     };
 
@@ -2415,27 +2201,23 @@ pub(super) fn commit_message(
     if point == Point::Before {
         return format!("Postil: work left in the worktree before {id}");
     }
-    match (&header.review, &header.follow_up) {
-        (Some(stage), _) => format!(
+
+    match (&header.review, &header.follow_up, pipeline_label) {
+        (Some(stage), _, _) => format!(
             "Postil {id}: reviewer {} of {} on {}",
             stage.reviewer, stage.reviewers, stage.of
         ),
-        (None, Some(follow_up)) => format!(
+        (None, Some(follow_up), _) => format!(
             "Postil {id}: follow-up of {}\n\n{}\n",
             follow_up.of,
             follow_up.text.trim_end()
         ),
-        (None, None) => {
-            if let Some(label) = pipeline_label {
-                format!("Postil {id}: {label}\n")
-            } else {
-                format!(
-                    "Postil {id}: notes {}\n\n{}\n",
-                    header.notes.join(", "),
-                    header.prompt.trim_end()
-                )
-            }
-        }
+        (None, None, Some(label)) => format!("Postil {id}: {label}\n"),
+        (None, None, None) => format!(
+            "Postil {id}: notes {}\n\n{}\n",
+            header.notes.join(", "),
+            header.prompt.trim_end()
+        ),
     }
 }
 

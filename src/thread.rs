@@ -272,6 +272,13 @@ pub(crate) enum State {
     Discarded,
 }
 
+impl State {
+    /// Whether the thread is over, applied or discarded: no run goes on in it.
+    pub(crate) fn ended(&self) -> bool {
+        matches!(self, Self::Applied | Self::Discarded)
+    }
+}
+
 /// `threads.json`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -775,12 +782,27 @@ pub(crate) fn free_checked(repo: &Repo, home: &Path, thread: &Thread) -> Result<
 ///
 /// As [`free`] and [`Repo::delete_branch_at`].
 pub(crate) fn forget(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
-    if let Some(trashed) = free(repo, home, thread)? {
+    check_place(repo, home, thread)?;
+    check(repo, home, thread)?;
+
+    forget_checked(repo, home, thread)
+}
+
+/// [`forget`], after the caller has already verified `thread`'s worktree, as for
+/// [`free_checked`].
+///
+/// # Errors
+///
+/// As [`free_checked`] and [`Repo::delete_branch_at`].
+pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
+    if let Some(trashed) = free_checked(repo, home, thread)? {
         trashed.delete_later();
     }
+
     if thread.branch.starts_with("postil/") {
         repo.delete_branch_at(&thread.branch, &thread.tip)?;
     }
+
     Ok(())
 }
 
