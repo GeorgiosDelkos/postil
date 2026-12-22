@@ -1,17 +1,24 @@
 //! On-device speech-to-text dictation through Apple's Speech and `AVFAudio` frameworks
 //! (`docs/review-assist.md`, "Dictation").
 //!
-//! Pure logic ([`Rollover`] and [`level`]) lives outside the framework bindings so it can be
-//! unit tested without a microphone or an app bundle. The macOS bindings live in the private
-//! `macos` submodule, which is the crate's second allowed `unsafe` module (approved by the owner
-//! on 2026-11-25).
+//! Pure logic lives in `logic.rs`, outside the framework bindings, so it can be unit tested
+//! without a microphone or an app bundle. The macOS bindings live in the private `macos`
+//! submodule, which is the crate's second allowed `unsafe` module (approved by the owner on
+//! 2026-11-25). A build without them has the `unavailable` submodule in its place, which only
+//! says so.
+
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
+mod logic;
 
 use std::fmt;
 use std::sync::Arc;
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-use std::time::Duration;
 
 use serde::Serialize;
+
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+use self::macos as backend;
+#[cfg(not(all(target_os = "macos", feature = "dictation")))]
+use self::unavailable as backend;
 
 /// Events pushed from native dictation through the event loop to `window.postil.dictation`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -104,16 +111,14 @@ impl StartOptions {
 
 /// Internal callbacks marshaled from Speech/AVAudio/timer threads back to the main event loop,
 /// so all Objective-C engine/task state stays single-threaded on the main thread.
+#[cfg(all(target_os = "macos", feature = "dictation"))]
 #[derive(Debug)]
 pub(crate) enum Internal {
     /// Microphone permission prompt completed.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     MicPermission { session: u64, granted: bool },
     /// Speech recognition permission prompt completed.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     SpeechPermission { session: u64, status: isize },
     /// A recognition callback delivered text, finality, or an error.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     Recognition {
         session: u64,
         task: u64,
@@ -122,15 +127,17 @@ pub(crate) enum Internal {
         error: Option<String>,
     },
     /// `AVAudioEngineConfigurationChangeNotification` fired while listening.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     ConfigChanged { session: u64 },
     /// Periodic rollover check triggered from the audio tap.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     RolloverTick { session: u64 },
     /// Graceful stop deadline expired before Speech delivered a final result.
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
     StopTimeout { session: u64 },
 }
+
+/// No completion exists in a build without the macOS backend.
+#[cfg(not(all(target_os = "macos", feature = "dictation")))]
+#[derive(Debug)]
+pub(crate) enum Internal {}
 
 /// Callback sinks used by [`Dictation`] to post events to the page and internal completions
 /// back to the main event loop.
@@ -152,237 +159,6 @@ impl fmt::Debug for Callbacks {
     }
 }
 
-// ---- Pure audio level and rollover logic ---------------------------------------------------
-
-/// Hard limit before Apple's ~60 s per-task recognition cutoff.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) const HARD_ROLLOVER: Duration = Duration::from_secs(55);
-/// Soft limit after which even a brief pause triggers a fresh task.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) const SOFT_ROLLOVER: Duration = Duration::from_secs(40);
-/// Brief pause sufficient to roll over once past [`SOFT_ROLLOVER`].
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) const SOFT_PAUSE: Duration = Duration::from_millis(600);
-/// Minimum task age before a natural pause rolls over early.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) const MIN_PAUSE_AGE: Duration = Duration::from_secs(10);
-/// Natural pause duration that triggers a fresh task after [`MIN_PAUSE_AGE`].
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) const NATURAL_PAUSE: Duration = Duration::from_secs(2);
-/// Maximum trailing/leading words inspected when deduplicating a rollover seam.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-const MAX_SEAM_WORDS: usize = 6;
-
-/// Computes a normalized RMS level in `0.0..=1.0` from mono float32 PCM samples.
-///
-/// Non-finite samples are ignored so malformed buffers cannot produce `NaN`.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) fn level(samples: &[f32]) -> f32 {
-    level_strided(samples, 1)
-}
-
-/// Computes a normalized RMS level in `0.0..=1.0` stepping through `samples` by `stride`
-/// (1 for deinterleaved mono, channel count for interleaved buffers).
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
-    if stride == 0 {
-        return 0.0;
-    }
-
-    let mut sum_sq: f64 = 0.0;
-    let mut count: usize = 0;
-    for &sample in samples.iter().step_by(stride) {
-        if sample.is_finite() {
-            let clamped = f64::from(sample.clamp(-1.0, 1.0));
-            sum_sq += clamped * clamped;
-            count += 1;
-        }
-    }
-
-    if count == 0 {
-        return 0.0;
-    }
-
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "audio buffer frame counts are a few thousand samples, exact in f64"
-    )]
-    let rms = (sum_sq / count as f64).sqrt();
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "rms is clamped to 0.0..=1.0, so f64 -> f32 is lossless in range"
-    )]
-    (rms.clamp(0.0, 1.0) as f32)
-}
-
-/// Tracks multi-task dictation text across recognition rollovers and decides when to start a
-/// fresh recognition task.
-///
-/// Three segments stay distinct so cumulative callbacks from a draining pre-rollover task replace
-/// `draining` in place rather than appending onto `committed`:
-/// `committed` (fully finalized older tasks) + `draining` (previous task still finishing) +
-/// `current` (active task).
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Rollover {
-    /// Finalized text accumulated from tasks before the draining task.
-    committed: String,
-    /// Cumulative transcript of the pre-rollover task still draining after `finish()`.
-    draining: String,
-    /// Latest partial transcript from the active task.
-    current: String,
-}
-
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-impl Rollover {
-    /// Creates an empty rollover accumulator for a new dictation session.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns whether the active recognition task should roll over to a fresh task given how
-    /// long the task has been running (`task_age`) and how long speech has been silent or
-    /// unchanged (`silence_age`).
-    pub(crate) fn should_rollover(&self, task_age: Duration, silence_age: Duration) -> bool {
-        if task_age >= HARD_ROLLOVER {
-            return true;
-        }
-        if task_age >= SOFT_ROLLOVER && silence_age >= SOFT_PAUSE {
-            return true;
-        }
-        task_age >= MIN_PAUSE_AGE && silence_age >= NATURAL_PAUSE && !self.current.trim().is_empty()
-    }
-
-    /// Records a partial transcript from the active task and returns the full session text.
-    /// Transient empty/whitespace partials do not wipe an existing active partial.
-    pub(crate) fn on_partial(&mut self, text: &str) -> String {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            trimmed.clone_into(&mut self.current);
-        }
-        self.text()
-    }
-
-    /// Records a final transcript from the active task, commits it, and returns the full
-    /// session text.
-    pub(crate) fn on_final(&mut self, text: &str) -> String {
-        self.fold_draining();
-
-        let final_part = if text.trim().is_empty() {
-            self.current.as_str()
-        } else {
-            text
-        };
-        let joined = join_seam(&self.committed, final_part);
-        self.committed.clone_from(&joined);
-        self.current.clear();
-
-        joined
-    }
-
-    /// Moves the active task's transcript into `draining` before switching to a fresh task,
-    /// folding any prior draining task into `committed`.
-    pub(crate) fn begin_rollover(&mut self) {
-        self.fold_draining();
-        std::mem::swap(&mut self.draining, &mut self.current);
-    }
-
-    /// Updates the draining pre-rollover task with its latest cumulative transcript without
-    /// duplicating earlier words, folding it into `committed` once `is_final` arrives.
-    pub(crate) fn merge_draining(&mut self, full_draining_text: &str, is_final: bool) -> String {
-        let trimmed = full_draining_text.trim();
-        if !trimmed.is_empty() {
-            trimmed.clone_into(&mut self.draining);
-        }
-
-        if is_final {
-            self.fold_draining();
-        }
-
-        self.text()
-    }
-
-    /// Returns the combined text currently held (`committed` + `draining` + `current`).
-    pub(crate) fn text(&self) -> String {
-        let prefix = join_seam(&self.committed, &self.draining);
-        join_seam(&prefix, &self.current)
-    }
-
-    fn fold_draining(&mut self) {
-        if !self.draining.is_empty() {
-            self.committed = join_seam(&self.committed, &self.draining);
-            self.draining.clear();
-        }
-    }
-}
-
-/// Joins `committed` text from an earlier task with `next` text from a new task, removing
-/// duplicated words spoken across the rollover seam.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-pub(crate) fn join_seam(committed: &str, next: &str) -> String {
-    let committed = committed.trim();
-    let next = next.trim();
-    if committed.is_empty() {
-        return next.to_owned();
-    }
-
-    if next.is_empty() {
-        return committed.to_owned();
-    }
-
-    let mut left: Vec<&str> = committed
-        .split_whitespace()
-        .rev()
-        .take(MAX_SEAM_WORDS)
-        .collect();
-    left.reverse();
-
-    let right: Vec<&str> = next.split_whitespace().take(MAX_SEAM_WORDS).collect();
-    let max_overlap = left.len().min(right.len()).min(MAX_SEAM_WORDS);
-
-    let mut overlap = 0;
-    for width in (1..=max_overlap).rev() {
-        let left_tail = &left[left.len() - width..];
-        let right_head = &right[..width];
-        if left_tail.iter().zip(right_head.iter()).all(|(a, b)| {
-            let na = normalize_word(a);
-            !na.is_empty() && na == normalize_word(b)
-        }) {
-            overlap = width;
-            break;
-        }
-    }
-
-    // Advance past the `overlap` leading whitespace-delimited words in `next`.
-    let mut rest = next;
-    for _ in 0..overlap {
-        rest = rest.trim_start();
-        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        rest = &rest[word_end..];
-    }
-
-    let rest = rest.trim_start();
-
-    if rest.is_empty() {
-        committed.to_owned()
-    } else {
-        let mut out = String::with_capacity(committed.len() + 1 + rest.len());
-        out.push_str(committed);
-        out.push(' ');
-        out.push_str(rest);
-        out
-    }
-}
-
-/// Normalizes a single whitespace-delimited token for seam comparison: strips surrounding
-/// non-alphanumeric punctuation (including Unicode smart quotes/dashes) and lowercases.
-#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
-fn normalize_word(word: &str) -> String {
-    word.trim_matches(|ch: char| !ch.is_alphanumeric())
-        .to_lowercase()
-}
-
 // ---- Public preflight check (used by tests/cli_errors.rs) ----------------------------------
 
 /// Verifies that this process is running inside a macOS app bundle with both privacy usage
@@ -396,24 +172,14 @@ fn normalize_word(word: &str) -> String {
 /// Returns a human-readable explanation when the process is not running from `Postil.app` (or
 /// off macOS).
 pub fn preflight_bundle() -> Result<(), String> {
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
-    {
-        macos::check_bundle()
-    }
-    #[cfg(not(all(target_os = "macos", feature = "dictation")))]
-    {
-        Err("Dictation is unavailable in this build.".to_owned())
-    }
+    backend::check_bundle()
 }
 
 // ---- Controller ----------------------------------------------------------------------------
 
 /// Native dictation controller owned by the window's event loop (`shell.rs`).
 pub(crate) struct Dictation {
-    #[cfg(all(target_os = "macos", feature = "dictation"))]
-    inner: macos::Controller,
-    #[cfg(not(all(target_os = "macos", feature = "dictation")))]
-    callbacks: Callbacks,
+    inner: backend::Controller,
 }
 
 impl fmt::Debug for Dictation {
@@ -426,90 +192,77 @@ impl Dictation {
     /// Creates an idle dictation controller that reports events through `callbacks`.
     pub(crate) fn new(callbacks: Callbacks) -> Self {
         Self {
-            #[cfg(all(target_os = "macos", feature = "dictation"))]
-            inner: macos::Controller::new(callbacks),
-            #[cfg(not(all(target_os = "macos", feature = "dictation")))]
-            callbacks,
+            inner: backend::Controller::new(callbacks),
         }
     }
 
     /// Starts dictation with optional vocabulary hints. Ignored if already active.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "dictation")),
-        expect(
-            clippy::needless_pass_by_value,
-            reason = "signature matches the macOS dictation backend which moves StartOptions"
-        )
-    )]
     pub(crate) fn start(&mut self, options: StartOptions) {
-        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.start(options);
-        #[cfg(not(all(target_os = "macos", feature = "dictation")))]
-        {
-            let _ = options;
-            (self.callbacks.on_event)(Event::Error {
-                message: "Dictation is unavailable in this build.".to_owned(),
-            });
-        }
     }
 
     /// Stops recording gracefully: releases the microphone immediately, finishes the active
     /// recognition task, delivers any pending final transcript, then transitions to `Idle`.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "dictation")),
-        expect(
-            clippy::unused_self,
-            reason = "signature matches the macOS dictation backend"
-        )
-    )]
     pub(crate) fn stop(&mut self) {
-        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.stop();
     }
 
     /// Handles the app window losing focus: stops only if actively recording (`Listening`), so
     /// macOS TCC permission alerts shown during `Starting` do not abort the start flow.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "dictation")),
-        expect(
-            clippy::unused_self,
-            reason = "signature matches the macOS dictation backend"
-        )
-    )]
     pub(crate) fn on_focus_lost(&mut self) {
-        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.on_focus_lost();
     }
 
     /// Cancels recording immediately, discarding any pending partial and releasing the engine.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "dictation")),
-        expect(
-            clippy::unused_self,
-            reason = "signature matches the macOS dictation backend"
-        )
-    )]
     pub(crate) fn cancel(&mut self) {
-        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.cancel();
     }
 
     /// Handles an internal completion marshaled back to the main event loop.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "dictation")),
-        expect(
-            clippy::unused_self,
-            clippy::needless_pass_by_value,
-            reason = "signature matches the macOS dictation backend"
-        )
-    )]
     pub(crate) fn handle_internal(&mut self, msg: Internal) {
-        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.handle_internal(msg);
-        #[cfg(not(all(target_os = "macos", feature = "dictation")))]
-        {
-            let _ = msg;
+    }
+}
+
+// ---- Builds without the macOS implementation ------------------------------------------------
+
+#[cfg(not(all(target_os = "macos", feature = "dictation")))]
+mod unavailable {
+    use super::{Callbacks, Event, Internal, StartOptions};
+
+    pub(super) struct Controller {
+        callbacks: Callbacks,
+    }
+
+    #[expect(
+        clippy::unused_self,
+        clippy::needless_pass_by_value,
+        reason = "signatures match the macOS backend's"
+    )]
+    impl Controller {
+        pub(super) fn new(callbacks: Callbacks) -> Self {
+            Self { callbacks }
         }
+
+        pub(super) fn start(&mut self, _options: StartOptions) {
+            if let Err(message) = check_bundle() {
+                (self.callbacks.on_event)(Event::Error { message });
+            }
+        }
+
+        pub(super) fn stop(&mut self) {}
+
+        pub(super) fn on_focus_lost(&mut self) {}
+
+        pub(super) fn cancel(&mut self) {}
+
+        pub(super) fn handle_internal(&mut self, msg: Internal) {
+            match msg {}
+        }
+    }
+
+    pub(super) fn check_bundle() -> Result<(), String> {
+        Err("Dictation is unavailable in this build.".to_owned())
     }
 }
 
@@ -544,7 +297,8 @@ mod macos {
         SFSpeechRecognitionTaskHint, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
     };
 
-    use super::{Callbacks, Event, Internal, Rollover, StartOptions, State, level, level_strided};
+    use super::logic::{Rollover, level};
+    use super::{Callbacks, Event, Internal, StartOptions, State};
     use crate::sync::lock;
 
     /// Minimum interval between `Event::Level` updates (~25 Hz).
@@ -728,9 +482,7 @@ mod macos {
             }
 
             self.session_id = self.session_id.wrapping_add(1);
-            if let Some(mut active) = self.active.take() {
-                teardown_session(&mut active);
-            }
+            self.release();
 
             self.set_state(State::Idle, None);
         }
@@ -781,17 +533,7 @@ mod macos {
                     if session != self.session_id || self.state != State::Stopping {
                         return;
                     }
-                    if let Some(mut active) = self.active.take() {
-                        let text = active.rollover.text();
-                        teardown_session(&mut active);
-                        if !text.is_empty() {
-                            self.emit(Event::Transcript {
-                                text,
-                                is_final: true,
-                            });
-                        }
-                    }
-                    self.set_state(State::Idle, None);
+                    self.end_stop(true);
                 }
             }
         }
@@ -805,12 +547,34 @@ mod macos {
             self.emit(Event::State { state, message });
         }
 
-        /// Ends dictation over a failure the page is told of: releases the session, if one
-        /// started, says `message`, and goes back to idle.
-        fn fail(&mut self, message: String) {
+        /// Releases the microphone and the recognition task, if a session holds them.
+        fn release(&mut self) {
             if let Some(mut active) = self.active.take() {
                 teardown_session(&mut active);
             }
+        }
+
+        /// Ends a stop: releases the session, sends the text heard as final when `flush` (Speech
+        /// gave no final result), and goes back to idle.
+        fn end_stop(&mut self, flush: bool) {
+            let text = self.active.as_ref().map(|active| active.rollover.text());
+            self.release();
+            if let Some(text) = text
+                && flush
+                && !text.is_empty()
+            {
+                self.emit(Event::Transcript {
+                    text,
+                    is_final: true,
+                });
+            }
+            self.set_state(State::Idle, None);
+        }
+
+        /// Ends dictation over a failure the page is told of: releases the session, if one
+        /// started, says `message`, and goes back to idle.
+        fn fail(&mut self, message: String) {
+            self.release();
             self.emit(Event::Error { message });
             self.set_state(State::Idle, None);
         }
@@ -943,7 +707,7 @@ mod macos {
                 context,
                 task_id,
                 task_started: Instant::now(),
-                rollover: Rollover::new(),
+                rollover: Rollover::default(),
                 tap_installed: true,
             });
             self.set_state(State::Listening, None);
@@ -1019,19 +783,7 @@ mod macos {
 
             if self.state == State::Stopping {
                 if is_final || error.is_some() {
-                    if let Some(mut active) = self.active.take() {
-                        if !emitted_final {
-                            let flushed = active.rollover.text();
-                            if !flushed.is_empty() {
-                                self.emit(Event::Transcript {
-                                    text: flushed,
-                                    is_final: true,
-                                });
-                            }
-                        }
-                        teardown_session(&mut active);
-                    }
-                    self.set_state(State::Idle, None);
+                    self.end_stop(!emitted_final);
                 }
 
                 return;
@@ -1107,17 +859,15 @@ mod macos {
         }
 
         fn on_config_changed(&mut self) {
-            if self.active.is_none() {
+            let Some(active) = &mut self.active else {
                 return;
-            }
+            };
 
-            if let Some(active) = &mut self.active {
-                stop_audio_capture(active);
-                // SAFETY: Resetting the stopped engine drops stale cached bus formats before
-                // reinstalling the tap on the new hardware route.
-                unsafe {
-                    active.engine.reset();
-                }
+            stop_audio_capture(active);
+            // SAFETY: Resetting the stopped engine drops stale cached bus formats before
+            // reinstalling the tap on the new hardware route.
+            unsafe {
+                active.engine.reset();
             }
 
             // Prepare and install the fresh recognition request before restarting the tap so the
@@ -1147,9 +897,7 @@ mod macos {
 
     impl Drop for Controller {
         fn drop(&mut self) {
-            if let Some(mut active) = self.active.take() {
-                teardown_session(&mut active);
-            }
+            self.release();
         }
     }
 
@@ -1305,23 +1053,10 @@ mod macos {
                     tap.last_speech_ms.store(now_ms, Ordering::Relaxed);
                 }
 
-                let prev_level = tap.last_level_ms.load(Ordering::Relaxed);
-                if now_ms.saturating_sub(prev_level) >= LEVEL_INTERVAL_MS
-                    && tap
-                        .last_level_ms
-                        .compare_exchange(prev_level, now_ms, Ordering::Relaxed, Ordering::Relaxed)
-                        .is_ok()
-                {
+                if due(&tap.last_level_ms, now_ms, LEVEL_INTERVAL_MS) {
                     on_event(Event::Level { level: rms });
                 }
-
-                let prev_tick = tap.last_tick_ms.load(Ordering::Relaxed);
-                if now_ms.saturating_sub(prev_tick) >= ROLLOVER_TICK_MS
-                    && tap
-                        .last_tick_ms
-                        .compare_exchange(prev_tick, now_ms, Ordering::Relaxed, Ordering::Relaxed)
-                        .is_ok()
-                {
+                if due(&tap.last_tick_ms, now_ms, ROLLOVER_TICK_MS) {
                     on_internal(Internal::RolloverTick { session });
                 }
             },
@@ -1351,6 +1086,16 @@ mod macos {
         }
 
         Ok(())
+    }
+
+    /// Whether `interval` ms passed since `last`, which is then set to `now`.
+    fn due(last: &AtomicU64, now: u64, interval: u64) -> bool {
+        let previous = last.load(Ordering::Relaxed);
+
+        now.saturating_sub(previous) >= interval
+            && last
+                .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     fn pcm_level(pcm: &AVAudioPCMBuffer) -> f32 {
@@ -1394,11 +1139,7 @@ mod macos {
         // for this callback.
         let samples = unsafe { std::slice::from_raw_parts(ch0.as_ptr(), total) };
 
-        if stride == 1 {
-            level(samples)
-        } else {
-            level_strided(samples, stride)
-        }
+        level(samples, stride)
     }
 
     fn observe_config_change(
@@ -1477,96 +1218,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn level_reports_silence_full_scale_and_ignores_non_finite() {
-        assert_eq!(level(&[]), 0.0);
-        assert_eq!(level(&[0.0; 256]), 0.0);
-        assert!((level(&[1.0; 256]) - 1.0).abs() < 1e-6);
-        assert!((level(&[-1.0; 256]) - 1.0).abs() < 1e-6);
-        assert!((level(&[0.5; 64]) - 0.5).abs() < 1e-6);
-
-        // Out-of-range and non-finite samples never produce NaN or exceed 1.0.
-        assert_eq!(level(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), 0.0);
-        assert!((level(&[f32::NAN, 2.0, -2.0]) - 1.0).abs() < 1e-6);
-
-        // Strided (interleaved stereo) reads only channel 0.
-        assert!((level_strided(&[0.5, 0.0, 0.5, 0.0], 2) - 0.5).abs() < 1e-6);
-        assert_eq!(level_strided(&[1.0, 1.0], 0), 0.0);
-    }
-
-    #[test]
-    fn rollover_triggers_on_a_pause_or_the_sixty_second_limit() {
-        let mut rollover = Rollover::new();
-        // Too early for a natural pause.
-        assert!(!rollover.should_rollover(Duration::from_secs(5), Duration::from_secs(3)));
-
-        // Natural pause with no spoken text yet does not churn tasks.
-        assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(3)));
-
-        // Natural pause after spoken text rolls over.
-        rollover.on_partial("check the lock");
-
-        // Transient empty partial does not erase the live transcript.
-        assert_eq!(rollover.on_partial("   "), "check the lock");
-        assert!(rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(2)));
-        assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(1)));
-
-        // Soft limit + brief pause rolls over.
-        assert!(rollover.should_rollover(Duration::from_secs(40), Duration::from_millis(600)));
-        assert!(!rollover.should_rollover(Duration::from_secs(40), Duration::from_millis(200)));
-
-        // Hard limit rolls over even during continuous speech.
-        assert!(rollover.should_rollover(Duration::from_secs(55), Duration::ZERO));
-    }
-
-    #[test]
-    fn rollover_seam_deduplicates_words_spoken_across_tasks() {
-        assert_eq!(
-            join_seam("check the lock", "the lock before returning"),
-            "check the lock before returning"
-        );
-
-        // Case and trailing punctuation across the seam.
-        assert_eq!(
-            join_seam("Hello, world.", "world next sentence"),
-            "Hello, world. next sentence"
-        );
-
-        // Standalone punctuation tokens must not match each other as empty words.
-        assert_eq!(join_seam("one -", ", two"), "one - , two");
-
-        // Unicode smart punctuation and case across the seam.
-        assert_eq!(join_seam("“Café”", "café au lait"), "“Café” au lait");
-
-        // Disjoint tasks join with a single space.
-        assert_eq!(
-            join_seam("first part", "second part"),
-            "first part second part"
-        );
-
-        // Complete duplicate suffix adds nothing.
-        assert_eq!(join_seam("already said", "said"), "already said");
-
-        // Empty sides.
-        assert_eq!(join_seam("", "only new"), "only new");
-        assert_eq!(join_seam("only old", ""), "only old");
-
-        // Full multi-task lifecycle through Rollover.
-        let mut rollover = Rollover::new();
-        assert_eq!(rollover.on_partial("check the"), "check the");
-        assert_eq!(rollover.on_partial("check the lock"), "check the lock");
-        rollover.begin_rollover();
-        assert_eq!(
-            rollover.on_partial("the lock before returning"),
-            "check the lock before returning"
-        );
-        assert_eq!(
-            rollover.on_final("the lock before returning it"),
-            "check the lock before returning it"
-        );
-        assert_eq!(rollover.text(), "check the lock before returning it");
-    }
-
-    #[test]
     fn start_options_filters_and_caps_contextual_strings() {
         let parsed = StartOptions::parse_json(r#"{"context":[" src/run.rs ", "", "Rollover"]}"#)
             .expect("valid json");
@@ -1597,41 +1248,6 @@ mod tests {
                         || message.contains("unavailable")
             ),
             "{received:?}"
-        );
-    }
-
-    #[test]
-    fn a_rollover_commits_the_partial_and_draining_never_duplicates_long_transcripts() {
-        let mut rollover = Rollover::new();
-        rollover.begin_rollover();
-        assert_eq!(rollover.text(), "", "nothing to commit");
-        rollover.on_partial("one two three four five six seven eight nine ten check the lock");
-        rollover.begin_rollover();
-        assert_eq!(
-            rollover.text(),
-            "one two three four five six seven eight nine ten check the lock"
-        );
-
-        // Draining task sends a late partial and then its final cumulative transcript (all
-        // words from task 1 plus trailing words) while task 2 is already hearing speech.
-        rollover.on_partial("before returning to caller");
-        assert_eq!(
-            rollover.merge_draining(
-                "one two three four five six seven eight nine ten check the lock now",
-                false
-            ),
-            "one two three four five six seven eight nine ten check the lock now before returning to caller"
-        );
-        assert_eq!(
-            rollover.merge_draining(
-                "one two three four five six seven eight nine ten check the lock now please",
-                true
-            ),
-            "one two three four five six seven eight nine ten check the lock now please before returning to caller"
-        );
-        assert_eq!(
-            rollover.on_final("please before returning to caller"),
-            "one two three four five six seven eight nine ten check the lock now please before returning to caller"
         );
     }
 
