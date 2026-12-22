@@ -710,25 +710,18 @@ impl fmt::Display for Error {
                 write!(f, "{agent} is not started in this repository: {why}")
             }
             Self::ModelNotOffered { model, offered } => {
+                let mut listed = offered[..offered.len().min(MODELS_LISTED)].join(", ");
+                if offered.is_empty() {
+                    listed.push_str("none");
+                } else if offered.len() > MODELS_LISTED {
+                    listed.push_str(&format!(", and {} more", offered.len() - MODELS_LISTED));
+                }
+
                 write!(
                     f,
                     "the agent does not offer the model {model:?}; choose another for it in \
-                     Settings (offered: "
-                )?;
-                if offered.is_empty() {
-                    write!(f, "none")?;
-                }
-
-                for (index, value) in offered.iter().take(MODELS_LISTED).enumerate() {
-                    let comma = if index == 0 { "" } else { ", " };
-                    write!(f, "{comma}{value}")?;
-                }
-
-                if offered.len() > MODELS_LISTED {
-                    write!(f, ", and {} more", offered.len() - MODELS_LISTED)?;
-                }
-
-                write!(f, ")")
+                     Settings (offered: {listed})"
+                )
             }
             Self::ModelNotChoosable { model } => write!(
                 f,

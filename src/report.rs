@@ -168,37 +168,19 @@ pub(crate) fn read(reply: &str, root: &Path) -> Result<Report, String> {
     };
     let (steps, checks) = (list("steps")?, list("checks")?);
 
-    let mut cut = 0;
-    let mut kept_steps = Vec::new();
-    for value in steps {
-        // Before `step`, which asks the file system: a reply of a million steps asks it 200
-        // times.
-        if kept_steps.len() == MAX_STEPS {
-            cut += 1;
-            continue;
-        }
-        match step(value, root) {
-            Some(step) => kept_steps.push(step),
-            None => cut += 1,
-        }
-    }
-
-    let mut kept_checks = Vec::new();
-    for value in checks {
-        if kept_checks.len() == MAX_CHECKS {
-            cut += 1;
-            continue;
-        }
-        match check(value) {
-            Some(check) => kept_checks.push(check),
-            None => cut += 1,
-        }
-    }
+    // At most `MAX_STEPS` are kept, and `step`, which asks the file system, is not called
+    // once they are.
+    let kept_steps: Vec<Step> = steps
+        .iter()
+        .filter_map(|value| step(value, root))
+        .take(MAX_STEPS)
+        .collect();
+    let kept_checks: Vec<Check> = checks.iter().filter_map(check).take(MAX_CHECKS).collect();
 
     Ok(Report {
+        cut: steps.len() - kept_steps.len() + checks.len() - kept_checks.len(),
         steps: kept_steps,
         checks: kept_checks,
-        cut,
         block: reply[span].to_owned(),
     })
 }
@@ -238,15 +220,8 @@ fn step(value: &Value, root: &Path) -> Option<Step> {
 const MAX_COMMAND: usize = 500;
 
 fn check(value: &Value) -> Option<Check> {
-    let raw = value.get("command")?.as_str()?;
-    let command = crate::review::one_line(raw);
-    let command = command.trim();
-    let command = if command.chars().count() > MAX_COMMAND {
-        command.chars().take(MAX_COMMAND).collect()
-    } else {
-        command.to_owned()
-    };
-
+    let command = crate::review::one_line(value.get("command")?.as_str()?);
+    let command: String = command.trim().chars().take(MAX_COMMAND).collect();
     let result = Claimed::deserialize(value.get("result")?).ok()?;
 
     (!command.is_empty()).then_some(Check { command, result })
