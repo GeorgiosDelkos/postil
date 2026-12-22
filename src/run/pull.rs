@@ -126,12 +126,13 @@ fn no_pull_request(id: &str) -> Error {
     Error::BadRequest(format!("{id} has no pull request"))
 }
 
-/// The pull request of `thread`, whose id is `id`.
+/// The pull request of `thread`, which is open.
 ///
 /// # Errors
 ///
 /// [`Error::BadRequest`] when it has none, or one merged or closed.
-fn open_pull<'a>(id: &str, thread: &'a Thread) -> Result<&'a PullRequest> {
+fn open_pull(thread: &Thread) -> Result<&PullRequest> {
+    let id = &thread.id;
     let pull = thread
         .pull_request
         .as_ref()
@@ -165,6 +166,7 @@ pub(crate) struct ThreadView {
 }
 
 impl ThreadView {
+    /// The view of `thread`, with the merge its worktree is in, read there.
     fn new(thread: Thread, pull_request_work: Option<PullWork>) -> Self {
         Self {
             merge_under_way: conflicts::under_way_in(&thread.path),
@@ -642,7 +644,7 @@ impl Runner {
             return Err(Error::BadRequest(format!("{id} is not open")));
         }
 
-        let pr = open_pull(id, &thread)?;
+        let pr = open_pull(&thread)?;
 
         if !thread.branch.starts_with("postil/") {
             return Err(Error::BadRequest(format!(
@@ -712,7 +714,7 @@ impl Runner {
     /// [`thread::find`].
     fn thread_with_open_pull(&self, id: &str) -> Result<(Thread, PullRequest)> {
         let thread = thread::find(&self.repo, id)?.ok_or_else(|| no_pull_request(id))?;
-        let pull = open_pull(id, &thread)?.clone();
+        let pull = open_pull(&thread)?.clone();
 
         Ok((thread, pull))
     }
@@ -779,7 +781,7 @@ impl Runner {
             let held = self.hold_idle_thread(id)?;
             let thread = thread::find(&self.repo, id)?
                 .ok_or_else(|| Error::BadRequest(format!("no thread {id}")))?;
-            let pull = open_pull(id, &thread)?.clone();
+            let pull = open_pull(&thread)?.clone();
 
             // Cleaning up deletes the worktree and the branch: commits the pull request does
             // not have yet would be lost with them, so they are pushed first.
@@ -910,7 +912,7 @@ impl Runner {
         latest_run_id: &str,
         settings: &Settings,
     ) -> Result<()> {
-        // A fix of a merged or closed one would reach no pull request.
+        // An open one: a fix pushed to a merged or closed pull request would go unmerged.
         let (thread, pull) = self.thread_with_open_pull(thread_id)?;
         let untrusted = self.is_pr_thread(&thread);
 
@@ -1330,11 +1332,12 @@ impl Runner {
     }
 
     /// Runs `job` with the login shell's search path on a thread of its own, ends thread `id`'s
-    /// [`PullWork`] as it went, and tells the page; with `records` false, that work is left as
-    /// it is. Then calls `after` with what `job` returned, or `None` when it failed or its
-    /// thread could not be started, which fails the work too. The work is no longer under way
-    /// by then, so retiring what a merge concluded sees the thread as idle, and can still prune
-    /// the Hub's state when the local cleanup failed after GitHub merged.
+    /// work as it went ([`Runner::finish_pull_work`], which says what `records` does), and
+    /// tells the page. A thread that cannot be started is a failure of the job.
+    ///
+    /// Then calls `after` with what `job` returned, or `None` when it failed. The work is no
+    /// longer under way by then, so retiring what a merge concluded sees the thread as idle,
+    /// and can still prune the Hub's state when the local cleanup failed after GitHub merged.
     fn spawn_job<T>(
         self: &Arc<Self>,
         id: &str,
@@ -1639,8 +1642,8 @@ pub(super) fn format_pr_verification(
 ) -> Option<String> {
     use crate::report::Claimed;
 
-    let claimed = report.into_iter().flat_map(|report| &report.checks);
-    let claimed = claimed.map(|check| {
+    let checks = report.map_or(&[][..], |report| report.checks.as_slice());
+    let claimed = checks.iter().map(|check| {
         let status = match check.result {
             Claimed::Passed => "Passed",
             Claimed::Failed => "Failed",
