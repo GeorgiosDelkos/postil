@@ -1337,6 +1337,127 @@ fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
     );
 }
 
+/// A repository kept under another path to the same folder goes with all that was kept for it,
+/// its events included, here and on disk, and the page is told once. The others stay, and
+/// removing what is not listed tells nobody.
+#[test]
+fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
+    let dir = crate::testing::TempDir::new("hub-remove-alias");
+    let root = dir.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let alias = link.to_string_lossy().into_owned();
+
+    let nudges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let open = || {
+        let counted = Arc::clone(&nudges);
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        HubManager::new(
+            Some(dir.path().join("hub.json")),
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        )
+    };
+    let told = || nudges.swap(0, std::sync::atomic::Ordering::SeqCst);
+
+    // `/quiet` raised no event; `/unlisted` left one behind.
+    let manager = open();
+    {
+        let mut inner = lock(&manager.inner);
+        for path in [alias.as_str(), "/gone", "/kept", "/quiet"] {
+            inner.repos.push(MonitoredRepo {
+                path: path.to_owned(),
+                selected: true,
+                added_at: 1,
+            });
+            inner
+                .by_path
+                .insert(path.to_owned(), RepoSyncState::default());
+        }
+
+        let mut seq = 0;
+        for path in [alias.as_str(), "/gone", "/kept", "/unlisted"] {
+            let issue = evaluate_issue(path, "o/r", sample_issue(1, "t", &[]), vec![], &[]);
+            let raised = events::diff_items(&[], &[issue], 1, &mut seq);
+            assert_eq!(raised.len(), 1);
+            inner.events.push_many(raised);
+        }
+        inner.events.save(&dir.path().join("hub-events.json"));
+    }
+
+    let kept_by = |manager: &HubManager| {
+        let inner = lock(&manager.inner);
+        let listed: Vec<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
+        let mut raised: Vec<String> = inner
+            .events
+            .all()
+            .into_iter()
+            .map(|e| e.repo_path)
+            .collect();
+        raised.sort();
+
+        (listed, raised)
+    };
+    // What `remove` leaves listed and raised, the same here and when Postil starts again.
+    let remove = |path: &str| {
+        manager.remove_repo(path);
+        let told = told();
+        let left = kept_by(&manager);
+        assert_eq!(kept_by(&open()), left, "on disk, {path} removed");
+
+        (left, told)
+    };
+    let left = |listed: &[&str], raised: &[&str]| {
+        let owned = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+
+        (owned(listed), owned(raised))
+    };
+
+    assert_eq!(
+        remove(&root.to_string_lossy()),
+        (
+            left(
+                &["/gone", "/kept", "/quiet"],
+                &["/gone", "/kept", "/unlisted"]
+            ),
+            1
+        )
+    );
+    assert!(!lock(&manager.inner).by_path.contains_key(&alias));
+
+    // A folder no longer on disk has no real path to compare: a slash at the end is no
+    // difference all the same.
+    assert_eq!(
+        remove("/gone/"),
+        (left(&["/kept", "/quiet"], &["/kept", "/unlisted"]), 1)
+    );
+
+    // Either the list or the events changing is news; neither is none.
+    assert_eq!(
+        remove("/quiet"),
+        (left(&["/kept"], &["/kept", "/unlisted"]), 1)
+    );
+    assert_eq!(remove("/unlisted"), (left(&["/kept"], &["/kept"]), 1));
+    assert_eq!(remove("/never-listed"), (left(&["/kept"], &["/kept"]), 0));
+}
+
+#[test]
+fn trailing_slashes_are_trimmed_but_the_root_stays() {
+    for (path, trimmed) in [
+        ("/a/", "/a"),
+        ("/a//", "/a"),
+        ("/a", "/a"),
+        ("/", "/"),
+        ("", ""),
+    ] {
+        assert_eq!(super::cache::trim_trailing_slashes(path), trimmed);
+    }
+}
+
 /// Runs `git` in `dir`, as an engineer who commits.
 fn git_in(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")

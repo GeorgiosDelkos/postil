@@ -145,6 +145,24 @@ async function screen({
   });
 }
 
+test("the welcome screen marks the page only while no project is open", async () => {
+  setUp([]);
+  const state = { projectOpen: false, repo: null, switching: false };
+  const welcome = await screen({ state });
+  const { classList } = document.body;
+
+  welcome.show();
+  assert.ok(classList.contains("welcome-mode"));
+  assert.ok(classList.contains("no-project"));
+
+  welcome.hide();
+  state.projectOpen = true;
+  state.repo = { name: "here", root: "/work/here" };
+  welcome.show();
+  assert.ok(classList.contains("welcome-mode"));
+  assert.ok(!classList.contains("no-project"));
+});
+
 test("a run in progress offers to keep it running or stop it, and sends the choice", async () => {
   for (const [choice, sentFlags] of [
     [0, { stop: false, keepBackground: true }],
