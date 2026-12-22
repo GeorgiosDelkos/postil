@@ -2902,10 +2902,11 @@ impl Runner {
     /// this repository's review of PR `number`; [`Error::PipelineConflict`] while a review of
     /// it is being posted from this window already, or when its record, read again from the
     /// file (another window may have posted it), says it was posted at another time than the
-    /// page last showed; [`Error::NoGh`] or [`Error::GitHub`] when
-    /// `gh` is missing or fails. A review posted but whose pipeline could not be saved as having
-    /// sent it is no error: it is on GitHub, and its outcome says so in `not_recorded`
-    /// ([`Error::ReviewNotRecorded`]'s message), with the comments left out of it.
+    /// page last showed, or while another window holds it; [`Error::NoSuchPipeline`] when it is
+    /// no longer kept; [`Error::NoGh`] or [`Error::GitHub`] when `gh` is missing or fails. A
+    /// review posted but whose pipeline could not be saved as having sent it is no error: it is
+    /// on GitHub, and its outcome says so in `not_recorded` ([`Error::ReviewNotRecorded`]'s
+    /// message), with the comments left out of it.
     pub(crate) fn submit_pr_review(
         &self,
         request: &SubmitPrReviewRequest,
