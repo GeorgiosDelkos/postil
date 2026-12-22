@@ -2160,6 +2160,58 @@ mod tests {
     }
 
     #[test]
+    fn clear_repo_drops_what_waits_under_another_path_to_the_repository_and_no_other() {
+        let dir = crate::testing::TempDir::new("eval-clear-alias");
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+
+        let eval = IssueEvaluator::new();
+        let job = |path: &str, number| {
+            let mut item = sample_issue(number, "Waiting", "t1");
+            path.clone_into(&mut item.repo_path);
+
+            EvalJob {
+                item,
+                ctx: dummy_ctx("postil-no-such-bin"),
+                urgent: true,
+            }
+        };
+        let alias = link.to_string_lossy().into_owned();
+        {
+            let mut state = lock(&eval.state);
+            state.background = Some(job(&alias, 1));
+            for path in [alias.as_str(), "/kept"] {
+                state.urgent.push_back(job(path, 2));
+                let key = (path.to_owned(), WorkKind::Issue, 2);
+                state.failed_until.insert(key.clone(), now_secs() + 600);
+                state.errors.insert(key, "rate limited".to_owned());
+            }
+        }
+
+        eval.clear_repo(&root.to_string_lossy());
+
+        let mut state = lock(&eval.state);
+        assert!(state.background.is_none());
+        state.background = Some(job("/kept", 1));
+        drop(state);
+        eval.clear_repo(&root.to_string_lossy());
+
+        let state = lock(&eval.state);
+        assert!(state.background.is_some(), "another repository's stays");
+        let waiting: Vec<&str> = state
+            .urgent
+            .iter()
+            .map(|j| j.item.repo_path.as_str())
+            .collect();
+        assert_eq!(waiting, ["/kept"]);
+        let kept = ("/kept".to_owned(), WorkKind::Issue, 2);
+        assert_eq!(state.failed_until.keys().collect::<Vec<_>>(), [&kept]);
+        assert_eq!(state.errors.keys().collect::<Vec<_>>(), [&kept]);
+    }
+
+    #[test]
     fn an_urgent_evaluation_that_must_not_evict_is_refused_while_the_queue_is_full() {
         let eval = IssueEvaluator::new();
         {

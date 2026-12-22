@@ -177,6 +177,21 @@ async function until(page, predicate, arg) {
   }
 }
 
+// Waits for `promise`, and fails naming `what` when it takes longer than any other wait here:
+// one that never settles would hold the whole file until its time is up.
+async function within(promise, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still waiting for ${what}`)), WAIT);
+  });
+
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
 async function addNote(api, body) {
   const request = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body };
@@ -6041,6 +6056,35 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
   assert.equal(await wizard.isVisible(), false);
 });
 
+test("the bar offers no project switch or views on the welcome screen until a project is open", async (t) => {
+  const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
+  const site = new URL((await created.json()).base, bridge);
+  const page = await newPage(t);
+  await page.goto(site.href);
+  await page.locator("#wizard").getByRole("button", { name: "Skip" }).click();
+  await closedAfterFinish(page.locator("#wizard"));
+
+  // The Hub keeps both with no project open: they are the way to the projects from there.
+  const pill = page.locator(".repo-pill");
+  const views = page.locator("#primary-nav");
+  await page.locator("#hub").waitFor();
+  assert.ok(await pill.isVisible());
+  assert.ok(await views.isVisible());
+
+  await page.locator("#repo-name").click();
+  await page.locator("#welcome").waitFor();
+  await pill.waitFor({ state: "hidden" });
+  await views.waitFor({ state: "hidden" });
+  assert.ok(await page.locator("#open-usage").isVisible());
+
+  // With a project open, the same screen leaves both where they are.
+  const { page: opened } = await openProject(t, "plain");
+  await opened.locator("#repo-name").click();
+  await opened.locator("#welcome").waitFor();
+  assert.ok(await opened.locator(".repo-pill").isVisible());
+  assert.ok(await opened.locator("#primary-nav").isVisible());
+});
+
 test("Skip on the first run saves the defaults with the installed agents turned on", async (t) => {
   const created = await fetch(new URL("new-fresh-antigravity", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
@@ -9498,10 +9542,9 @@ test("the projects screen greets by name, shows the project's light, and leads b
   assert.ok(!(await empty.innerText()).includes("on the left"));
 });
 
-test("removing a project on the welcome screen clears it and its issues from the timeline", async (t) => {
-  const { page, api } = await openProject(t, "plain");
-  const repo = await api("api/repo");
-  const removedPath = "/work/removed-repo";
+// The Hub's replies with an issue of `repo` and, until it is removed, an issue and an unread
+// event of a second project at `removedPath`.
+function hubWithRemovable(repo, removedPath) {
   const now = new Date().toISOString();
   const makeItem = (repoPath, repoName, number, title) => ({
     kind: "issue",
@@ -9528,22 +9571,7 @@ test("removing a project on the welcome screen clears it and its issues from the
     memoriesChecked: true,
   });
 
-  let removed = false;
-  let releaseStaleHub;
-  const staleHubHeld = new Promise((resolve) => (releaseStaleHub = resolve));
-  let staleHubHit;
-  const staleHubStarted = new Promise((resolve) => (staleHubHit = resolve));
-  let postDeleteHubHit;
-  const postDeleteHubDone = new Promise((resolve) => (postDeleteHubHit = resolve));
-  let releaseShowHub;
-  const showHubHeld = new Promise((resolve) => (releaseShowHub = resolve));
-  let holdNextHub = false;
-  let holdShowHub = false;
-  t.after(() => {
-    releaseStaleHub?.();
-    releaseShowHub?.();
-  });
-  const hubPayload = (isRemoved) => ({
+  return (isRemoved) => ({
     repos: [
       {
         path: repo.root,
@@ -9577,9 +9605,50 @@ test("removing a project on the welcome screen clears it and its issues from the
     syncing: false,
     ghAvailable: true,
     ghScanning: false,
-    events: [],
-    unreadEvents: 0,
+    events: isRemoved
+      ? []
+      : [
+          {
+            id: "ev-1-1-1",
+            repoPath: removedPath,
+            repoName: "removed-repo",
+            kind: "issue",
+            number: 2,
+            title: "Removed project issue",
+            url: "https://github.com/o/removed-repo/issues/2",
+            revision: "1",
+            priority: "P2",
+            eventKind: "issueOpened",
+            summary: "New issue opened",
+            timestamp: 1,
+            read: false,
+          },
+        ],
+    unreadEvents: isRemoved ? 0 : 1,
     listNotSaved: false,
+  });
+}
+
+test("removing a project on the welcome screen clears it and its issues from the timeline", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const removedPath = "/work/removed-repo";
+  const hubPayload = hubWithRemovable(repo, removedPath);
+
+  let removed = false;
+  let releaseStaleHub;
+  const staleHubHeld = new Promise((resolve) => (releaseStaleHub = resolve));
+  let staleHubHit;
+  const staleHubStarted = new Promise((resolve) => (staleHubHit = resolve));
+  let postDeleteHubHit;
+  const postDeleteHubDone = new Promise((resolve) => (postDeleteHubHit = resolve));
+  let releaseShowHub;
+  const showHubHeld = new Promise((resolve) => (releaseShowHub = resolve));
+  let holdNextHub = false;
+  let holdShowHub = false;
+  t.after(() => {
+    releaseStaleHub?.();
+    releaseShowHub?.();
   });
 
   await page.route("**/api/hub", async (route) => {
@@ -9629,11 +9698,11 @@ test("removing a project on the welcome screen clears it and its issues from the
   await slot.waitFor({ state: "visible" });
   holdNextHub = true;
   await page.evaluate(() => window.postil.hubChanged());
-  await staleHubStarted;
+  await within(staleHubStarted, "a Hub read before the removal");
   await slot.hover();
   await slot.locator(".project-remove").click();
   await slot.waitFor({ state: "detached" });
-  await postDeleteHubDone;
+  await within(postDeleteHubDone, "a Hub read after the removal");
 
   // Release the stale pre-DELETE response and wait for the page to receive it before opening
   // the Hub (with `hub.show()`'s own `/api/hub` held so it cannot mask a stale overwrite).
@@ -9652,6 +9721,49 @@ test("removing a project on the welcome screen clears it and its issues from the
   await sheet.waitFor({ state: "visible" });
   assert.equal(await sheet.getByText("removed-repo").count(), 0);
   releaseShowHub();
+});
+
+test("a project removed on the welcome screen leaves the Hub at once, though it cannot be read again", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const removedPath = "/work/removed-repo";
+  // The Hub may hold the folder by its real path, which macOS puts under `/private`.
+  const hubPayload = hubWithRemovable(repo, `/private${removedPath}`);
+  const kept = { name: repo.name, path: repo.root, exists: true };
+
+  let removed = false;
+  await page.route("**/api/hub", (route) =>
+    removed
+      ? route.fulfill({ status: 500, body: "the Hub is unreadable" })
+      : route.fulfill({ json: hubPayload(false) }),
+  );
+  await page.route("**/api/recent*", (route) => {
+    if (route.request().method() === "DELETE") removed = true;
+    const gone = { name: "removed-repo", path: removedPath, exists: true };
+
+    return route.fulfill({ json: removed ? [kept] : [kept, gone] });
+  });
+
+  const hub = page.locator("#hub");
+  await page.locator("#toggle-hub").click();
+  await hub.getByText("Removed project issue").waitFor();
+  await page.locator('[aria-label="Activity (1 new)"]').waitFor({ state: "attached" });
+
+  await page.locator("#repo-name").click();
+  const slot = page.locator("#welcome .project-slot", { hasText: "removed-repo" });
+  await slot.hover();
+  await slot.locator(".project-remove").click();
+  await slot.waitFor({ state: "detached" });
+  await page.locator('[aria-label="Activity"]').waitFor({ state: "attached" });
+
+  await page.locator("#toggle-hub").click();
+  await hub.getByText("Kept project issue").waitFor();
+  assert.equal(await hub.getByText("Removed project issue").count(), 0);
+
+  await page.locator("#hub .hub-repos-btn").click();
+  const sheet = page.locator("#hub-repos");
+  await sheet.waitFor({ state: "visible" });
+  assert.equal(await sheet.getByText("removed-repo").count(), 0);
 });
 
 test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
