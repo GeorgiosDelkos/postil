@@ -61,9 +61,10 @@ const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 
 /// Hard limit on one subprocess a probe runs (`security`, `curl`, `codex app-server`,
 /// `agy -p /usage`, or `grok agent stdio`). Most probes run one; Claude's usually two (the
-/// Keychain read, then the usage request), and both again when that request is refused and
-/// Claude Code changed the token meanwhile. Arbitrary: long enough for `agy` to start its local
-/// language server when cold, short enough that the dialog does not show "Loading" for long.
+/// Keychain read, then the usage request). When that request is refused it reads the Keychain
+/// again, and asks again if Claude Code changed the token meanwhile. Arbitrary: long enough for
+/// `agy` to start its local language server when cold, short enough that the dialog does not
+/// show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
