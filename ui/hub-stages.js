@@ -30,6 +30,7 @@ import {
   elsewhereMergeId,
   evaluatePostedPrReview,
   isEmbeddablePipeline,
+  isItemLaneDiscarded,
   issueStageOfPipeline,
   prMergeKey,
   summarizePostFixReview,
@@ -1208,17 +1209,18 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
 
   // At its gate, the plan waits; before it, the plan is still being drafted (or judged) there.
   const drafted = waits && item.pipeline.status !== "awaitingGate";
+  const { title, state, why } = standsElsewhere(item.pipeline, item.repoName);
   const card = buildStageFallbackCard({
     title: drafted
       ? `The plan is being drafted in ${item.repoName}`
       : waits
         ? `The plan waits in ${item.repoName}`
-        : `It runs in ${item.repoName}`,
+        : title,
     hint: drafted
       ? `Pipeline ${id} drafts its plan there. Stop it here, or switch to it to follow it.`
       : waits
         ? `Pipeline ${id}'s plan waits at its gate there. Switch to it to read it.`
-        : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
+        : `Pipeline ${id} ${state ?? "runs there"}, no plan of it waiting. Switch to it ${why}.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
@@ -1261,22 +1263,46 @@ function withStop(card, item, onStop) {
   return card;
 }
 
-// The Implement stage of an issue whose pipeline runs in another repository: what runs there,
-// stopped in place (`onStop`, issue #340) or followed by switching there.
+// How pipeline `pipe` of `repoName`, another repository, stands there: `title` for its card,
+// `state` for its hint, null while it runs, and `why` one switches there.
+export function standsElsewhere(pipe, repoName) {
+  if (pipe.status === "completed")
+    return { title: `Built in ${repoName}`, state: "is done there", why: "to see its work" };
+  if (pipe.status === "needsDecision")
+    return {
+      title: `Needs your decision in ${repoName}`,
+      state: "stopped there for your decision",
+      why: "to decide",
+    };
+  if (pipe.status === "failed")
+    return { title: `Failed in ${repoName}`, state: "failed there", why: "to see its work" };
+  if (pipe.status === "stopped")
+    return { title: `Stopped in ${repoName}`, state: "stopped there", why: "to see its work" };
+
+  return { title: `It runs in ${repoName}`, state: null, why: "to follow it" };
+}
+
+// The Implement stage of an issue whose pipeline is in another repository: what runs there,
+// stopped in place (`onStop`, issue #340) or followed by switching there; or, once it runs no
+// more, how it stands.
 export function buildRunsElsewhereCard(
   item,
   { onSwitchRepo = null, onStop = null, onTriage = null },
 ) {
   const pipe = item.pipeline;
+  const { title, state, why } = standsElsewhere(pipe, item.repoName);
   const card = buildStageFallbackCard({
     icon: "bolt",
-    title: `It runs in ${item.repoName}`,
-    hint: `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Stop it here, or switch to that repository to follow it.`,
+    title,
+    hint: state
+      ? `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane, ${state}. Switch to that repository ${why}.`
+      : `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Stop it here, or switch to that repository to follow it.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
     secondaryLabel: onTriage ? "Triage" : null,
     onSecondary: onTriage,
   });
+
   return withStop(card, item, onStop);
 }
 
@@ -1478,7 +1504,8 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
 
-  if (item.pipeline && !item.isActiveRepo) {
+  // One discarded there left nothing: its issue reads as never started (#336).
+  if (item.pipeline && !item.isActiveRepo && !isItemLaneDiscarded(item)) {
     return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate, onStop);
   }
 

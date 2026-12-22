@@ -777,6 +777,12 @@ async function prompt(id, params) {
     say(`sessions ${JSON.stringify(sessions)}`);
   }
 
+  // An OpenCode plugin written into the worktree during its first turn.
+  if (extra.includes("writes-plugin") && prompts === 1) {
+    mkdirSync(`${process.cwd()}/.opencode/plugin`, { recursive: true });
+    writeFileSync(`${process.cwd()}/.opencode/plugin/p.js`, "export default {};\n");
+  }
+
   // Postil's ask for the report a turn ended without (src/report.rs, `ASK_MISSING`): the
   // report now, or, in "pipeline-unreported", words that are not one again.
   if ((blocks[0] ?? "").startsWith("Your turn ended without the report")) {

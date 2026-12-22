@@ -93,6 +93,7 @@ import {
   issueStageOfPipeline,
   resolveInspectedStage,
   summarizePostFixReview,
+  isItemLaneDiscarded,
 } from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
@@ -2646,6 +2647,8 @@ export function hubView({
 
     const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
+    // Discarded, it left nothing: its issue reads as never started (#336).
+    const laneLeft = pipe && !isItemLaneDiscarded({ ...selected, pipeline: pipe });
     const stopHere = (runId) => void stopElsewhere(selected, runId);
 
     // A run of another repository's pipeline waits for an answer, which only that
@@ -2740,7 +2743,10 @@ export function hubView({
         return;
       }
 
-      if (pipe && !selected.isActiveRepo) {
+      // A lane done there whose pull request is open is said by the pull request, below.
+      const hasPr = Boolean(selected.linkedPrItem) || issueHasOpenPr(item);
+      const doneInPr = pipe?.status === "completed" && hasPr;
+      if (laneLeft && !doneInPr && !selected.isActiveRepo) {
         show(
           buildRunsElsewhereCard(
             { ...selected, pipeline: pipe },
@@ -2755,7 +2761,7 @@ export function hubView({
         return;
       }
 
-      if (selected.linkedPrItem || issueHasOpenPr(item)) {
+      if (hasPr) {
         const prNum = selected.linkedPrItem?.number ?? openPrInfo(item)?.number;
         show(
           buildStageFallbackCard({
@@ -2789,18 +2795,23 @@ export function hubView({
     // failed there was said above, with its Retry (issue #360).
     if (stage?.id === "fix") {
       const done = pipe?.status === "completed";
+      const decides = pipe?.status === "needsDecision";
       const card = buildStageFallbackCard({
         icon: "bolt",
         title: !pipe
           ? "No fix yet"
           : done
             ? `The fix is done in ${selected.repoName}`
-            : `The fix runs in ${selected.repoName}`,
+            : decides
+              ? `The fix needs your decision in ${selected.repoName}`
+              : `The fix runs in ${selected.repoName}`,
         hint: !pipe
           ? "Start one from Review and CI."
           : done
             ? `Pipeline ${pipe.id} is done there. Switch to that repository to see its work.`
-            : `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
+            : decides
+              ? `Pipeline ${pipe.id} stopped there for your decision. Switch to that repository to decide.`
+              : `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
         primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
         onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
       });
@@ -2868,8 +2879,8 @@ export function hubView({
           icon: "pr",
           title: "No pull request yet",
           hint: "When the work is done, its draft is opened from here.",
-          primaryLabel: pipe ? "See the work" : "Pick a lane",
-          onPrimary: () => jumpToStage(pipe ? "implement" : "triage"),
+          primaryLabel: laneLeft ? "See the work" : "Pick a lane",
+          onPrimary: () => jumpToStage(laneLeft ? "implement" : "triage"),
         }),
       );
 

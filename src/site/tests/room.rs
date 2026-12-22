@@ -730,3 +730,106 @@ fn an_autopilot_disk_hold_s_cleanup_stops_when_autopilot_is_paused_or_turned_off
         site.runner().unwrap().close();
     }
 }
+
+/// The cleanup of other repositories, asked for through the site, stops as its caller says
+/// (issue #372): before an idle thread's build folder goes, between it and the worktree, or
+/// not at all.
+#[test]
+fn a_cleanup_of_another_repository_stops_when_its_caller_says_so() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // What the caller is asked before: the other repositories, the first of them, R1's build
+    // folder, its worktree.
+    for (stops_at, built_left, state) in [
+        (3, true, "open"),
+        (4, false, "open"),
+        (usize::MAX, false, "evicted"),
+    ] {
+        let other = TempRepo::new("room-stop-other");
+        other.write(".gitignore", "target/\n");
+        other.write("a.txt", "a\n");
+        fs::create_dir_all(other.root.join("target/debug")).unwrap();
+        other.write("target/debug/app", "built\n");
+        let repo = TempRepo::new("room-stop");
+        repo.write("a.txt", "a\n");
+        repo.commit();
+
+        let (site, nudges) = run_site(&other, "writes");
+        let site = Arc::new(site);
+        site.start_background_services();
+        send_ended(&site, &nudges, "one", "R1");
+        let idle = worktree(&site, "R1");
+        assert!(idle.join("target/debug/app").is_file());
+
+        let (status, body) = post(
+            &site,
+            "postil://localhost/api/open",
+            &open_request(&repo.root),
+        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for root in [&repo.root, &other.root] {
+            site.runner_for_repo(root).unwrap().set_test_disk(TestDisk {
+                free_space: Some(Box::new(|| FLOOR - 1)),
+                ..TestDisk::default()
+            });
+        }
+
+        let asked = AtomicUsize::new(0);
+        site.runner()
+            .unwrap()
+            .make_room_on_disk(&|| asked.fetch_add(1, Ordering::SeqCst) + 1 >= stops_at);
+
+        assert_eq!(
+            idle.join("target/debug/app").is_file(),
+            built_left,
+            "stopped at {stops_at}"
+        );
+        assert_eq!(idle.is_dir(), state == "open", "stopped at {stops_at}");
+
+        let (status, body) = post(
+            &site,
+            "postil://localhost/api/open",
+            &open_request(&other.root),
+        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(thread(&site, "R1")["state"], state, "stopped at {stops_at}");
+        site.shutdown();
+    }
+}
+
+/// A project opened before the background services start, as the one Postil opens at its start
+/// is, asks the other repositories for room too.
+#[test]
+fn the_project_open_at_the_start_frees_the_other_repositories_worktrees() {
+    let other = TempRepo::new("room-start-other");
+    other.write("a.txt", "a\n");
+    let repo = TempRepo::new("room-start");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+
+    let (site, nudges) = run_site(&other, "writes");
+    send_ended(&site, &nudges, "one", "R1");
+    let idle = worktree(&site, "R1");
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&repo.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for root in [&repo.root, &other.root] {
+        site.runner_for_repo(root).unwrap().set_test_disk(TestDisk {
+            free_space: Some(Box::new(|| FLOOR - 1)),
+            ..TestDisk::default()
+        });
+    }
+
+    let site = Arc::new(site);
+    site.start_background_services();
+    assert!(idle.is_dir());
+    site.runner().unwrap().make_room_on_disk(&|| false);
+    assert!(
+        !idle.exists(),
+        "the other repository's idle thread is freed"
+    );
+    site.shutdown();
+}

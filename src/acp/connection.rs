@@ -803,7 +803,7 @@ impl Agent {
 
     /// Whether the agent is still there: false once the reader has seen its output end, or
     /// the writer could not write to it, or it refused to keep its permission mode. A kept
-    /// agent that is not alive is started again.
+    /// agent that is not alive is started again. Reads memory only, as it is asked under locks.
     pub(crate) fn is_alive(&self) -> bool {
         let state = self.process.state();
         // One that refused to keep asking is prompted no more ([`Guard`]): a new one is
@@ -813,6 +813,12 @@ impl Agent {
                 .guard
                 .as_ref()
                 .is_none_or(|guard| guard.refused.is_none())
+    }
+
+    /// The folder it was started in, when it may be OpenCode: before it is prompted again, the
+    /// caller asks whether it would be refused there now ([`opencode::refused_in`]).
+    pub(crate) fn opencode_in(&self) -> Option<&Path> {
+        self.process.shared.opencode_in.as_deref()
     }
 
     /// Sends a prompt and returns at once. The turn's progress arrives as [`Event`]s and its
@@ -1243,6 +1249,26 @@ fn answer_permission_shared(
     send_reply_shared(shared, outbox, response(&id, Outcome::Result(result)))
 }
 
+/// The credentials a shell may have exported that an agent of an untrusted checkout is started
+/// without ([`Process::spawn`]).
+const INHERITED_SECRETS: [&str; 15] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "PYPI_API_TOKEN",
+    "TWINE_PASSWORD",
+    "DOCKER_AUTH_CONFIG",
+];
+
 /// The agent's process and what the threads around it share.
 struct Process {
     child: Child,
@@ -1274,6 +1300,9 @@ struct Shared {
     mode_settled: Condvar,
     /// The end of standard error, written by the stderr thread.
     stderr: Mutex<Vec<u8>>,
+    /// The folder the agent was started in, when it may be OpenCode
+    /// ([`opencode::launches_opencode`]).
+    opencode_in: Option<PathBuf>,
 }
 
 // Sizes only: the agent's stderr can hold a sign-in URL, and the requests' contents are the
@@ -1581,6 +1610,7 @@ impl Process {
         })?;
 
         let asking = asking_env(launch.cwd, program, &path, &words)?;
+        let opencode = opencode::launches_opencode(program, &path, &words);
         let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
             .map_err(|source| Error::StartAgent {
             command: launch.command.to_owned(),
@@ -1618,23 +1648,7 @@ impl Process {
 
             // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
-            for secret in [
-                "GH_TOKEN",
-                "GITHUB_TOKEN",
-                "GH_ENTERPRISE_TOKEN",
-                "GITHUB_ENTERPRISE_TOKEN",
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "AWS_SESSION_TOKEN",
-                "AWS_PROFILE",
-                "GOOGLE_APPLICATION_CREDENTIALS",
-                "NPM_TOKEN",
-                "NODE_AUTH_TOKEN",
-                "CARGO_REGISTRY_TOKEN",
-                "PYPI_API_TOKEN",
-                "TWINE_PASSWORD",
-                "DOCKER_AUTH_CONFIG",
-            ] {
+            for secret in INHERITED_SECRETS {
                 command.env_remove(secret);
             }
         }
@@ -1644,7 +1658,10 @@ impl Process {
             source,
         })?;
 
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            opencode_in: opencode.then(|| launch.cwd.to_path_buf()),
+            ..Shared::default()
+        });
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");

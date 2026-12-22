@@ -1465,7 +1465,29 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
       plan: null,
       pipeline: { id: "R41", status: "completed", stages: [{ kind: "implement" }] },
     };
-    assert.match(buildPlanBridgeStage(easy, plan, {}).nodes[0].textContent, /It runs in other/);
+    const [done] = buildPlanBridgeStage(easy, plan, {}).nodes;
+    assert.match(done.textContent, /Built in other/);
+    assert.match(done.title, /R41 is done there, .*Switch to it to see its work/);
+    // Its Plan stage is not where an Easy lane ended, but it is not said to run either.
+    for (const [status, title, then] of [
+      ["stopped", /Stopped in other/, /R41 stopped there/],
+      ["failed", /Failed in other/, /R41 failed there/],
+    ]) {
+      const ended = { ...easy, pipeline: { ...easy.pipeline, status } };
+      const [head] = buildPlanBridgeStage(ended, plan, {}).nodes;
+      assert.match(head.textContent, title);
+      assert.match(head.title, then);
+      assert.doesNotMatch(`${head.textContent} ${head.title}`, /runs/);
+    }
+    // One discarded there left nothing: the issue has no plan, and one can be made.
+    const discarded = {
+      ...easy,
+      hubItem: { number: 41 },
+      pipeline: { ...easy.pipeline, threadState: "discarded" },
+    };
+    const none = buildPlanBridgeStage(discarded, plan, { onPlanIssue() {}, onSwitchRepo() {} });
+    assert.match(none.nodes[0].textContent, /No plan/);
+    assert.deepEqual(dockOf(none.acts), ["Make a plan!"]);
     const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
     assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
   });
@@ -1482,6 +1504,29 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(resolveEmbeddedTarget(here, plan)?.key, "pipeline:R40");
   assert.deepEqual(planGateOf(here, new Set(["R40"])), { pipe: here.pipeline, here: true });
   assert.equal(planGateOf(here, new Set()), null);
+});
+
+// #359 said so of a lane that failed or stopped: one done, or that left a decision, runs no
+// more either.
+test("another repository's lane that is done or needs a decision is not said to run", () => {
+  const item = { kind: "issue", repoName: "other", repoPath: "/other" };
+  withPage(() => {
+    for (const [status, title, then] of [
+      ["completed", /Built in other/, /is done there.*to see its work/],
+      ["needsDecision", /Needs your decision in other/, /stopped there for your decision.*decide/],
+    ]) {
+      const pipeline = { id: "R30", lane: "easy", status, activeRunId: null };
+      const card = buildRunsElsewhereCard(
+        { ...item, pipeline },
+        { onSwitchRepo() {}, onStop() {}, onTriage() {} },
+      );
+      const [head] = card.nodes;
+      assert.match(head.textContent, title);
+      assert.match(head.title, then);
+      assert.doesNotMatch(`${head.textContent} ${head.title}`, /It runs in|Stop it/);
+      assert.deepEqual(dockOf(card.acts), ["Triage", "Switch to other!"]);
+    }
+  });
 });
 
 // #340: what runs in another repository is stopped in place, asking once more.

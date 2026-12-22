@@ -1963,7 +1963,8 @@ fn low_disk_holds_a_catch_up_too() {
 
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 8, "Fix the typo");
-    site.hub.seed_snapshot(&path, vec![issue]);
+    let next = sample_auto_issue(&path, 9, "Fix another typo");
+    site.hub.seed_snapshot(&path, vec![issue, next]);
 
     turn_autopilot(&site, true);
     assert!(site.catch_up_autopilot(), "#8 is left for the next tick");
@@ -1995,7 +1996,10 @@ fn low_disk_holds_a_catch_up_too() {
     assert_eq!(get_json(&site, AUTOPILOT)["catchUpHeld"][0]["number"], 8);
 
     free.store(30_000_000_000, Ordering::SeqCst);
-    site.catch_up_autopilot();
+    assert!(
+        site.catch_up_autopilot(),
+        "#9 waits for the repository, not the disk"
+    );
     assert_eq!(launches_of(&site, 8), 1, "{}", get_json(&site, AUTOPILOT));
 
     let view = get_json(&site, AUTOPILOT);
@@ -2006,6 +2010,133 @@ fn low_disk_holds_a_catch_up_too() {
 
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 8);
+}
+
+/// What the catch-up held for the disk is said held no more once it waits for something else:
+/// for the slot, or the repository, a pipeline started meanwhile has. Nor is it for a
+/// repository taken off the Hub, while another's launch is held on.
+#[test]
+fn a_held_catch_up_is_not_said_to_wait_for_the_disk_when_it_waits_for_a_pipeline() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    for (max, waits) in [(1, "for the only slot"), (4, "for its repository")] {
+        let repo = TempRepo::new(&format!("autopilot-disk-then-slot-{max}"));
+        repo.write("a.txt", "a\n");
+        let gone = TempRepo::new(&format!("autopilot-disk-then-gone-{max}"));
+        gone.write("b.txt", "b\n");
+        gone.commit();
+
+        let (site, _nudges) = run_site(&repo, "cancel");
+        let free = Arc::new(AtomicU64::new(2_000_000_000));
+        for each in [&repo, &gone] {
+            let measured = Arc::clone(&free);
+            site.runner_for_repo(&each.root)
+                .unwrap()
+                .set_test_disk(crate::run::TestDisk {
+                    free_space: Some(Box::new(move || measured.load(Ordering::SeqCst))),
+                    ..crate::run::TestDisk::default()
+                });
+        }
+
+        enable_autopilot(&site, &[]);
+        autopilot_limits(&site, max, false);
+        turn_autopilot(&site, false);
+
+        let path = repo.root.to_string_lossy().into_owned();
+        let gone_path = gone.root.to_string_lossy().into_owned();
+        let held = sample_auto_issue(&path, 8, "Fix the typo");
+        site.hub.seed_snapshot(&path, vec![held.clone()]);
+        site.hub.seed_snapshot(
+            &gone_path,
+            vec![sample_auto_issue(&gone_path, 7, "Fix a typo")],
+        );
+        turn_autopilot(&site, true);
+
+        let said = || -> Vec<u64> {
+            get_json(&site, AUTOPILOT)["catchUpHeld"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|held| held["number"].as_u64().unwrap())
+                .collect()
+        };
+        assert!(site.catch_up_autopilot());
+        let mut both = said();
+        both.sort_unstable();
+        assert_eq!(both, [7, 8]);
+
+        site.hub.remove_repo(&gone_path);
+        assert!(site.catch_up_autopilot());
+        assert_eq!(said(), [8], "the other is off the Hub");
+
+        free.store(30_000_000_000, Ordering::SeqCst);
+        let started = sample_auto_issue(&path, 9, "Fix another typo");
+        site.hub.seed_snapshot(&path, vec![held, started.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event("ev-9", &started)],
+            std::slice::from_ref(&started),
+        );
+        assert_eq!(launches_of(&site, 9), 1);
+
+        assert!(site.catch_up_autopilot(), "#8 is left for the next tick");
+        assert!(said().is_empty(), "it waits {waits}");
+        site.shutdown();
+    }
+}
+
+/// The page is told when what the catch-up holds for the disk changes, and only then: held
+/// anew, let go as its repository left the Hub, or as Autopilot was turned off.
+#[test]
+fn the_page_is_told_when_what_a_catch_up_holds_changes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo = TempRepo::new("autopilot-disk-told");
+    repo.write("a.txt", "a\n");
+    let gone = TempRepo::new("autopilot-disk-told-gone");
+    gone.write("b.txt", "b\n");
+    gone.commit();
+
+    let told = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&told);
+    let signals = Signals {
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..Signals::runs(Arc::new(|| {}))
+    };
+    let site = agent_site(&repo, "writes", signals);
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+
+    for (each, number) in [(&repo, 8), (&gone, 7)] {
+        site.runner_for_repo(&each.root)
+            .unwrap()
+            .set_test_disk(crate::run::TestDisk {
+                free_space: Some(Box::new(|| 2_000_000_000)),
+                ..crate::run::TestDisk::default()
+            });
+        let path = each.root.to_string_lossy().into_owned();
+        let issue = sample_auto_issue(&path, number, "Fix the typo");
+        site.hub.seed_snapshot(&path, vec![issue]);
+    }
+    turn_autopilot(&site, true);
+
+    let pass_tells = || {
+        told.store(0, Ordering::SeqCst);
+        site.catch_up_autopilot();
+
+        told.load(Ordering::SeqCst) > 0
+    };
+    assert!(pass_tells(), "held");
+    assert!(!pass_tells(), "held on");
+
+    site.hub.remove_repo(&gone.root.to_string_lossy());
+    assert!(pass_tells(), "one is let go");
+    assert!(!pass_tells(), "the other is held on");
+
+    turn_autopilot(&site, false);
+    assert!(pass_tells(), "let go");
+    assert!(!pass_tells(), "nothing was held");
 }
 
 /// Each repository's worktrees may be on a volume of their own: a launch held for one's disk
@@ -5359,6 +5490,80 @@ fn an_awaited_evaluation_is_asked_for() {
         !site.issue_eval.queues_urgently(&path, 25),
         "no rule could take it: no evaluation is asked for"
     );
+}
+
+/// An issue labelled to be built minutes after it was opened has its evaluation asked for
+/// then: its opening, which no rule could take it for, asked for none. A label added while
+/// the evaluation before it is under way, whose result is dropped as superseded, has another
+/// wait behind it, that reads the issue as it is now.
+#[test]
+fn a_label_added_after_the_issue_opened_asks_for_its_evaluation() {
+    // An agent that never ends its turn: an evaluation stays on its way while this runs.
+    let repo = TempRepo::new("autopilot-labelled-later");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "hang");
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut opened = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    opened.labels.clear();
+    opened.recommended_lane = crate::lane::Lane::Middle;
+    let labelled = crate::hub::HubItem {
+        labels: vec!["postil:auto".to_owned()],
+        revision: "labelled".to_owned(),
+        ..opened.clone()
+    };
+    let relabelled = crate::hub::HubItem {
+        labels: vec!["postil:auto".to_owned(), "docs".to_owned()],
+        revision: "relabelled".to_owned(),
+        ..opened.clone()
+    };
+
+    // Another issue's evaluation keeps the evaluator busy: what is asked for waits.
+    let busy = sample_auto_issue(&path, 26, "Name the fee cap");
+    let evaluated = |number| {
+        let deadline = Instant::now() + WAIT;
+        while !site.issue_eval.evaluates(&path, number) {
+            assert!(Instant::now() < deadline, "#{number} is evaluated");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let changed = |item: &crate::hub::HubItem| {
+        site.hub
+            .seed_snapshot(&path, vec![item.clone(), busy.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{}", item.revision), item)],
+            std::slice::from_ref(item),
+        );
+    };
+    let queued = |number| site.issue_eval.queued_revisions(&path, number);
+
+    site.hub.seed_snapshot(&path, vec![busy.clone()]);
+    assert!(site.request_issue_evaluation(&busy, None));
+    evaluated(26);
+
+    changed(&opened);
+    assert!(queued(24).is_empty(), "no rule could take it");
+    changed(&labelled);
+    assert_eq!(queued(24), ["labelled"]);
+    changed(&relabelled);
+    assert_eq!(
+        queued(24),
+        ["relabelled"],
+        "one queued reads the issue as it is now"
+    );
+
+    // Under way, the evaluation of another revision answers for none of this one.
+    let first = crate::hub::HubItem {
+        revision: "first".to_owned(),
+        ..busy.clone()
+    };
+    assert!(site.request_issue_evaluation(&busy, None));
+    assert_eq!(queued(26), Vec::<String>::new());
+    assert!(site.request_issue_evaluation(&first, None));
+    assert_eq!(queued(26), ["first"]);
+    assert_eq!(queued(24), ["relabelled"], "the other issue's stays");
 }
 
 /// The window's evaluation worker tells Autopilot of an evaluated issue on its own thread, and

@@ -3163,6 +3163,41 @@ fn assert_runs_read_in_place(
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+/// The routes that read runs of the open project only refuse `?repo=` naming another
+/// repository, rather than answering with the open project's run of the same id (issue #376).
+#[test]
+fn a_read_of_the_open_project_refuses_another_repository() {
+    let repo = TempRepo::new("open-only-reads");
+    let followed = TempRepo::new("open-only-reads-followed");
+    let stranger = TempRepo::new("open-only-reads-stranger");
+    repo.write("a.txt", "a\n");
+    followed.write("b.txt", "b\n");
+    followed.commit();
+
+    let (site, nudges) = run_site(&repo, "writes");
+    site.hub.add_repo(&followed.root, false).unwrap();
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+
+    for uri in [
+        format!("{RUN}/changes?from=R1"),
+        format!("{RUN}/preview?notes=N1"),
+        format!("{RUN}/contexts"),
+        format!("{RUN}/uncommitted"),
+    ] {
+        let (status, reply) = get(&site, &in_repo(&uri, &stranger.root));
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {reply}");
+
+        let (status, reply) = get(&site, &in_repo(&uri, &followed.root));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {reply}");
+        assert!(reply.contains("only on the open project"), "{uri}: {reply}");
+
+        let (status, reply) = get(&site, &in_repo(&uri, &repo.root));
+        assert_eq!(status, StatusCode::OK, "{uri}: {reply}");
+    }
+}
+
 /// A route that changes something only in the open project refuses `?repo=` naming another
 /// repository, rather than acting in the open project on whatever it holds by the same id:
 /// 403 for one neither open nor followed, 400 for a followed one. Naming the open project is

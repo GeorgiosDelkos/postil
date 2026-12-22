@@ -2111,6 +2111,45 @@ fn opencode_refused_in_the_repository_fails_the_run_and_marks_it_not_started_her
     assert!(log.contains(r#""kind":"agentNotStarted""#), "{log}");
 }
 
+/// A plugin written into the worktree while OpenCode is kept for follow-ups refuses the next
+/// one, as OpenCode may load it at any later prompt: the kept agent never gets the prompt.
+#[test]
+fn a_plugin_written_since_opencode_started_refuses_its_follow_up() {
+    let repo = TempRepo::new("run-opencode-kept");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    let opencode = format!("{} opencode", fake_agent("plain"));
+    set_agents(&site, &[("Fake", &opencode)], "Fake");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+
+    let follow = |of: &str| {
+        let body = serde_json::json!({ "of": of, "text": "more" }).to_string();
+        let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    };
+
+    // With none, the same agent goes on.
+    follow("R1");
+    let kept = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(kept["status"], "ended", "{kept}");
+    assert!(
+        kinds(&kept).contains(&"message:prompt 2".to_owned()),
+        "{kept}"
+    );
+
+    let thread = super::threads::thread(&site, "R1");
+    let plugins = Path::new(thread["path"].as_str().unwrap()).join(".opencode/plugin");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(plugins.join("p.js"), "export default {};\n").unwrap();
+
+    follow("R2");
+    let refused = wait_for_run(&site, &nudges, "R3");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(kinds(&refused), ["agentNotStarted", "failed"], "{refused}");
+}
+
 #[test]
 fn an_agent_that_exits_mid_run_fails_it_and_is_started_again_next_time() {
     let repo = TempRepo::new("run-exit");

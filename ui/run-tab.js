@@ -50,11 +50,13 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   }
 
   // Escape, or a spoken "stop": presses the header's Stop, so it asks once more as a click
-  // does, and a second press within the wait confirms it (issue #364).
+  // does, and a second press within the wait confirms it (issue #364). Returns the id of the
+  // run it now asks about, for a caller whose engineer may not see the header, else null.
   function stop() {
-    const button = header?.stop?.button;
-    if (button && !button.disabled) button.click();
-    return Promise.resolve();
+    const pressed = header?.stop;
+    if (pressed && !pressed.button.disabled) pressed.button.click();
+
+    return pressed?.asks() ? store.run().id : null;
   }
 
   function forceable() {
@@ -311,19 +313,26 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     const word = document.createTextNode("Stop");
     button.append(word, el("kbd", "", "esc"));
     if (run.status !== "cancelling") {
+      // Not read from its word, which stays as it is once confirmed, until it is drawn again.
+      let asking = false;
       button.title = "Stop (hold, or click twice)";
       actOnSecondClick(button, {
         ...confirmOf.runTabStop(run.id),
         arm: () => {
+          asking = true;
           word.data = "Confirm stop";
         },
         disarm: () => {
+          asking = false;
           word.data = "Stop";
         },
-        act: () => void stopLatest(),
+        act: () => {
+          asking = false;
+          void stopLatest();
+        },
       });
 
-      return { button, label: () => {} };
+      return { button, label: () => {}, asks: () => asking };
     }
 
     button.addEventListener("click", stopLatest);
@@ -335,7 +344,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       if (word.data !== text) word.data = text;
     };
 
-    return { button, label };
+    return { button, label, asks: () => false };
   }
 
   return { render, stop };
