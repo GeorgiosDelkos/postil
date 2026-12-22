@@ -81,6 +81,9 @@ const GATED: [&str; 3] = ["edit", "bash", "webfetch"];
 /// OpenCode's own agents (1.19.6).
 const BUILT_IN: [&str; 4] = ["build", "general", "plan", "explore"];
 
+/// The names of a folder's configuration files, in the order OpenCode reads them.
+const CONFIG_FILES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
+
 /// The largest configuration file or agent file read: a larger one, which the repository may
 /// hold (or link to `/dev/zero`), is taken as one that cannot be read. Arbitrary: such files
 /// hold a few kilobytes.
@@ -119,41 +122,39 @@ fn read_file(path: &Path) -> Result<Option<String>, ()> {
     String::from_utf8(bytes).map(Some).map_err(|_| ())
 }
 
+/// Whether `text` holds an `{env:...}` or a `{file:...}`, which OpenCode replaces.
+fn has_token(text: &str) -> bool {
+    text.contains("{env:") || text.contains("{file:")
+}
+
 /// Whether `layer`, a configuration as written, gives a rule by way of `{env:...}` or
 /// `{file:...}`, which OpenCode replaces in a file's text, and in `OPENCODE_CONFIG_CONTENT`,
 /// before it reads it (`"bash": "{file:./a.txt}"` is `allow` when that file says so): in a
 /// key of the configuration or of an agent, an agent's name, or a `permission`, `tools`,
 /// `mode` or `default_agent`. Such a layer is taken as one that cannot be read.
 fn substitutes(layer: &Json) -> bool {
-    fn has(text: &str) -> bool {
-        text.contains("{env:") || text.contains("{file:")
-    }
-
     fn any(value: &Json) -> bool {
         match value {
-            Json::String(text) => has(text),
+            Json::String(text) => has_token(text),
             Json::Array(items) => items.iter().any(any),
-            Json::Object(fields) => fields.iter().any(|(key, value)| has(key) || any(value)),
+            Json::Object(fields) => fields
+                .iter()
+                .any(|(key, value)| has_token(key) || any(value)),
             _ => false,
         }
     }
 
     fn level(level: &Json, keys: &[&str]) -> bool {
-        let Json::Object(fields) = level else {
-            return false;
-        };
-        fields
+        level
+            .fields()
             .iter()
-            .any(|(key, value)| has(key) || (keys.contains(&key.as_str()) && any(value)))
+            .any(|(key, value)| has_token(key) || (keys.contains(&key.as_str()) && any(value)))
     }
 
     level(layer, &["permission", "tools", "default_agent"])
-        || ["agent", "mode"].iter().any(|key| match layer.get(key) {
-            Some(Json::Object(agents)) => agents
-                .iter()
-                .any(|(name, agent)| has(name) || level(agent, &["permission", "tools", "mode"])),
-            _ => false,
-        })
+        || layer
+            .agents()
+            .any(|(name, agent)| has_token(name) || level(agent, &["permission", "tools", "mode"]))
 }
 
 /// A JSON value that keeps its object's keys in their order, which a rule list's order is
@@ -174,11 +175,28 @@ impl Json {
         Self::Object(Vec::new())
     }
 
-    fn get(&self, key: &str) -> Option<&Self> {
+    /// The fields of an object, in their order; none of anything else.
+    fn fields(&self) -> &[(String, Self)] {
         match self {
-            Self::Object(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, v)| v),
-            _ => None,
+            Self::Object(fields) => fields,
+            _ => &[],
         }
+    }
+
+    fn get(&self, key: &str) -> Option<&Self> {
+        self.fields()
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// The agents a configuration gives, by name: those of its `agent`, then those of the
+    /// legacy `mode`.
+    fn agents(&self) -> impl Iterator<Item = &(String, Self)> {
+        ["agent", "mode"]
+            .into_iter()
+            .filter_map(|key| self.get(key))
+            .flat_map(Self::fields)
     }
 
     fn as_str(&self) -> Option<&str> {
@@ -270,6 +288,12 @@ impl Json {
         let mut out = String::new();
         self.write(&mut out);
         out
+    }
+}
+
+impl From<&str> for Json {
+    fn from(text: &str) -> Self {
+        Self::String(text.to_owned())
     }
 }
 
@@ -746,10 +770,7 @@ impl Sources {
             repository,
             claude_md: !on("OPENCODE_DISABLE_CLAUDE_CODE")
                 && !on("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"),
-            managed: vec![
-                managed.join("opencode.json"),
-                managed.join("opencode.jsonc"),
-            ],
+            managed: CONFIG_FILES.map(|name| managed.join(name)).to_vec(),
             profiles,
             profiles_known_user,
             permission: set("OPENCODE_PERMISSION").and_then(|text| text.into_string().ok()),
@@ -966,9 +987,9 @@ fn repository_plugins(sources: &Sources) -> Result<(), String> {
             }
         }
 
-        let mut files = vec![folder.join("opencode.json"), folder.join("opencode.jsonc")];
+        let mut files = CONFIG_FILES.map(|name| folder.join(name)).to_vec();
         if own.is_dir() {
-            files.extend([own.join("opencode.json"), own.join("opencode.jsonc")]);
+            files.extend(CONFIG_FILES.map(|name| own.join(name)));
         }
 
         for path in files {
@@ -1115,11 +1136,7 @@ fn allows_gated(config: &Json) -> bool {
             .iter()
             .any(|(name, value, _)| gated(name) && allows(value))
     };
-    level(config)
-        || ["agent", "mode"].iter().any(|key| match config.get(key) {
-            Some(Json::Object(agents)) => agents.iter().any(|(_, agent)| level(agent)),
-            _ => false,
-        })
+    level(config) || config.agents().any(|(_, agent)| level(agent))
 }
 
 /// The engineer's `OPENCODE_PERMISSION`, `theirs`, which OpenCode reads after every
@@ -1193,7 +1210,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
     for folder in &folders {
         let own = folder.to_string_lossy().ends_with(".opencode");
         if own || sources.dir.as_ref() == Some(folder) {
-            for name in ["opencode.json", "opencode.jsonc"] {
+            for name in CONFIG_FILES {
                 unreadable |= !layer(&mut config, &folder.join(name));
             }
         }
@@ -1206,7 +1223,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
             match front_matter(&text) {
                 Ok(Some(mut fields)) => {
                     if kind.starts_with("mode") {
-                        fields.set("mode", Json::String("primary".to_owned()));
+                        fields.set("mode", Json::from("primary"));
                     }
                     let mut agents = Json::object();
                     agents.set(&name, fields);
@@ -1225,15 +1242,13 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
         // The agents of the engineer's files that were read ask too ([`fail_closed`]); the
         // repository's are not put back.
         for key in ["agent", "mode"] {
-            if let Some(Json::Object(agents)) = config.get(key) {
-                for (name, _) in agents {
-                    let theirs = project
-                        .get(key)
-                        .and_then(|agents| agents.get(name))
-                        .is_some();
-                    if !theirs && !names.contains(name) {
-                        names.push(name.clone());
-                    }
+            for (name, _) in config.get(key).map_or(&[][..], Json::fields) {
+                let theirs = project
+                    .get(key)
+                    .and_then(|agents| agents.get(name))
+                    .is_some();
+                if !theirs && !names.contains(name) {
+                    names.push(name.clone());
                 }
             }
         }
@@ -1261,16 +1276,20 @@ fn read_layer(path: &Path) -> Result<Option<Json>, ()> {
 /// their Markdown agents' as [`vetted_markdown`] reads them. Sets `unreadable` for a file that
 /// cannot be read, or a Markdown agent whose rules [`front_matter`] refuses.
 fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
-    let mut project = Json::object();
-    for folder in sources.project.iter().rev() {
-        for name in ["opencode.json", "opencode.jsonc"] {
-            let path = folder.join(name);
-            match read_layer(&path) {
+    /// Merges what is put back of the configuration files of `folder` into `project`.
+    fn layers(project: &mut Json, folder: &Path, sources: &Sources, unreadable: &mut bool) {
+        for name in CONFIG_FILES {
+            match read_layer(&folder.join(name)) {
                 Ok(Some(value)) => project.merge(vetted_layer(&value, folder, sources)),
                 Ok(None) => {}
                 Err(()) => *unreadable = true,
             }
         }
+    }
+
+    let mut project = Json::object();
+    for folder in sources.project.iter().rev() {
+        layers(&mut project, folder, sources, unreadable);
     }
 
     for folder in sources
@@ -1282,13 +1301,7 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
             continue;
         }
 
-        for name in ["opencode.json", "opencode.jsonc"] {
-            match read_layer(&folder.join(name)) {
-                Ok(Some(value)) => project.merge(vetted_layer(&value, &folder, sources)),
-                Ok(None) => {}
-                Err(()) => *unreadable = true,
-            }
-        }
+        layers(&mut project, &folder, sources, unreadable);
 
         for (kind, file, text) in markdown_agents(&folder, unreadable) {
             let Some(text) = text else {
@@ -1355,10 +1368,7 @@ fn agent_name(folder: &Path, kind: &str, file: &Path) -> String {
 /// left out.
 fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
     let mut vetted = Json::object();
-    let Json::Object(fields) = layer else {
-        return vetted;
-    };
-    for (key, value) in fields {
+    for (key, value) in layer.fields() {
         match key.as_str() {
             "permission" | "tools" => vetted.set(key, never_allowing(key, value)),
             "default_agent" => vetted.set(key, value.clone()),
@@ -1367,8 +1377,7 @@ fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
             // install a package (`npm`).
             "model" | "small_model" => {
                 if let Json::String(model) = value
-                    && !model.contains("{env:")
-                    && !model.contains("{file:")
+                    && !has_token(model)
                 {
                     vetted.set(key, value.clone());
                 }
@@ -1485,8 +1494,7 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
             fields
                 .iter()
                 .map(|(key, value)| {
-                    let key =
-                        (!key.contains("{env:") && !key.contains("{file:")).then(|| key.clone())?;
+                    let key = (!has_token(key)).then(|| key.clone())?;
                     Some((key, files_made_absolute(value, folder, sources)?))
                 })
                 .collect::<Option<_>>()?,
@@ -1502,7 +1510,7 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
 /// `{env:...}` or `{file:...}`, as written or by an escape, which OpenCode does not replace
 /// in a Markdown file but would in Postil's content.
 fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
-    if text.contains("{env:") || text.contains("{file:") {
+    if has_token(text) {
         return None;
     }
 
@@ -1566,14 +1574,12 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
 
     agent.set("prompt", Json::String(body.trim().to_owned()));
     if mode {
-        agent.set("mode", Json::String("primary".to_owned()));
+        agent.set("mode", Json::from("primary"));
     }
 
     // The text may hide one behind a double-quoted scalar's escape
     // (`description: "\u007benv:GITHUB_TOKEN}"`), which OpenCode would replace in the content.
-    let written = agent.text();
-
-    (!written.contains("{env:") && !written.contains("{file:")).then_some(agent)
+    (!has_token(&agent.text())).then_some(agent)
 }
 
 /// The repository's instruction files OpenCode reads, which `OPENCODE_DISABLE_PROJECT_CONFIG`
@@ -1670,7 +1676,7 @@ fn gated(pattern: &str) -> bool {
 /// `value`, a rule's action or an object of actions by pattern, with `allow` made `ask`.
 fn asking(value: &Json) -> Json {
     match value {
-        Json::String(action) if action == "allow" => Json::String("ask".to_owned()),
+        Json::String(action) if action == "allow" => Json::from("ask"),
         Json::Object(fields) => Json::Object(
             fields
                 .iter()
@@ -1790,20 +1796,16 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     if !global_string {
         for tool in GATED {
             if !named(&global, tool) {
-                permission.set(tool, Json::String("ask".to_owned()));
+                permission.set(tool, Json::from("ask"));
             }
         }
     }
     ours.set("permission", permission);
 
     let mut agents: Vec<String> = BUILT_IN.iter().map(|&name| name.to_owned()).collect();
-    for key in ["agent", "mode"] {
-        if let Some(Json::Object(fields)) = config.get(key) {
-            for (name, _) in fields {
-                if !agents.contains(name) {
-                    agents.push(name.clone());
-                }
-            }
+    for (name, _) in config.agents() {
+        if !agents.contains(name) {
+            agents.push(name.clone());
         }
     }
 
@@ -1842,14 +1844,11 @@ pub(super) fn asking_content(sources: &Sources) -> String {
         {
             let edit = if name == "plan" {
                 Json::Object(vec![
-                    ("*".to_owned(), Json::String("deny".to_owned())),
-                    (
-                        ".opencode/plans/*.md".to_owned(),
-                        Json::String("ask".to_owned()),
-                    ),
+                    ("*".to_owned(), Json::from("deny")),
+                    (".opencode/plans/*.md".to_owned(), Json::from("ask")),
                 ])
             } else {
-                Json::String("deny".to_owned())
+                Json::from("deny")
             };
             permission
                 .get_or_insert_with(Json::object)
@@ -1865,7 +1864,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     if let Some(chosen) = config.get("default_agent").and_then(Json::as_str)
         && !known(chosen)
     {
-        ours.set("default_agent", Json::String("build".to_owned()));
+        ours.set("default_agent", Json::from("build"));
     }
 
     let mut content = project;
@@ -1912,25 +1911,25 @@ fn with_instructions(mut content: Json, sources: &Sources) -> Json {
 /// by a name with no wildcard, as a wildcard would name it too.
 fn fail_closed(own: Json, names: &[String]) -> Json {
     let mut ours = Json::object();
-    ours.set("permission", Json::String("ask".to_owned()));
-    ours.set("default_agent", Json::String("build".to_owned()));
+    ours.set("permission", Json::from("ask"));
+    ours.set("default_agent", Json::from("build"));
 
     let mut agents: Vec<&str> = BUILT_IN.to_vec();
-    if let Some(Json::Object(fields)) = own.get("agent") {
-        agents.extend(fields.iter().map(|(name, _)| name.as_str()));
+    if let Some(theirs) = own.get("agent") {
+        agents.extend(theirs.fields().iter().map(|(name, _)| name.as_str()));
     }
     agents.extend(names.iter().map(String::as_str));
 
     let mut tasks = Json::object();
-    tasks.set("*", Json::String("deny".to_owned()));
+    tasks.set("*", Json::from("deny"));
     for name in &agents {
         if !name.contains(['*', '?', '{']) {
-            tasks.set(name, Json::String("ask".to_owned()));
+            tasks.set(name, Json::from("ask"));
         }
     }
 
     let mut permission = Json::object();
-    permission.set("*", Json::String("ask".to_owned()));
+    permission.set("*", Json::from("ask"));
     permission.set("task", tasks);
     for name in agents {
         ours.entry("agent")
