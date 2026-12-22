@@ -2824,6 +2824,13 @@ body.welcome-mode > .top-bar {
   margin-inline: var(--gap);
 }
 
+/* Before a project is open, there is nothing to switch from or jump between. */
+body.welcome-mode.no-project .repo-pill,
+body.welcome-mode.no-project #primary-nav {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
 body.welcome-mode > .hub {
@@ -3032,7 +3039,7 @@ body.welcome-mode > .hub {
 
 .project-tiles {
   display: grid;
-  gap: 2px;
+  gap: 8px;
 }
 
 /* A line of the contents: its number, its light, its name, and past the dots where it is.
@@ -3058,7 +3065,7 @@ body.welcome-mode > .hub {
 }
 
 .project-slot .project-tile {
-  padding-right: 44px;
+  padding-right: 48px;
 }
 
 .project-tile:is(:hover, :focus-visible):not(:disabled) {
@@ -3116,6 +3123,9 @@ body.welcome-mode > .hub {
   flex: none;
   width: 32px;
   height: 32px;
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
 .project-tile.tone-rest .orb {
@@ -3158,7 +3168,7 @@ body.welcome-mode > .hub {
 
 /* Open a folder: the line a new one is written on. */
 #open-folder {
-  margin-top: 10px;
+  margin-top: 4px;
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
@@ -3256,7 +3266,7 @@ body.welcome-mode > .hub {
   background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
-    0 0 14px color-mix(in srgb, var(--c) 34%, transparent);
+    0 0 8px color-mix(in srgb, var(--c) 34%, transparent);
   color: var(--c);
   opacity: 0;
   pointer-events: none;
@@ -3277,7 +3287,7 @@ body.welcome-mode > .hub {
   background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
-    0 0 20px color-mix(in srgb, var(--c) 48%, transparent);
+    0 0 12px color-mix(in srgb, var(--c) 48%, transparent);
   color: var(--c);
 }
 

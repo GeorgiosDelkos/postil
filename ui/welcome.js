@@ -277,6 +277,8 @@ export function welcomeScreen({
   function showWelcome() {
     leaveFocus();
     document.body.classList.add("welcome-mode");
+    if (state.projectOpen) document.body.classList.remove("no-project");
+    else document.body.classList.add("no-project");
     const wasHidden = welcomeEl.hidden;
     welcomeEl.hidden = false;
 

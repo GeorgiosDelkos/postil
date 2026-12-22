@@ -3007,9 +3007,10 @@ async function start() {
   }
 
   const repo = await response.json();
+  document.body.classList.toggle("no-project", repo === null);
   if (repo === null) {
-    // Keep the repository pill visible and clickable even before any project is open so it stays
-    // consistent across Hub and Code modes.
+    // Keep the repository pill populated for Hub mode before any project is open; welcome mode
+    // hides it via `body.welcome-mode.no-project`.
     const emptyTitle = "Open or switch project (⇧⌘O)";
     $("repo-name").textContent = "Switch project…";
     $("repo-name").title = emptyTitle;
