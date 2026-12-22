@@ -878,7 +878,7 @@ impl Run {
 
         // `create_new` all the same: a file something other than Postil made meanwhile is
         // refused, never written over.
-        let file = dir.join(format!("{id}.jsonl"));
+        let file = log_file(dir, &id);
         let mut log = File::options()
             .append(true)
             .create_new(true)
@@ -949,7 +949,7 @@ impl Run {
 
         let mut skipped = None;
         for number in numbers {
-            let file = dir.join(format!("R{number}.jsonl"));
+            let file = log_file(dir, &format!("R{number}"));
             // Empty: another window created it a moment ago and is writing its header.
             if fs::metadata(&file).is_ok_and(|meta| meta.len() == 0) {
                 continue;
@@ -2800,14 +2800,14 @@ fn is_verification_command(cmd: &str) -> bool {
 
 mod storage;
 use storage::{
-    MAX_CALL_OUTPUT, Recorded, cannot_read, cannot_write, entry_of, highest_run, hold_run_lock,
-    json_line, last_run, live_threads, open_log, record_last_run,
+    MAX_CALL_OUTPUT, Recorded, cannot_write, entry_of, highest_run, hold_run_lock, json_line,
+    last_run, live_threads, open_log, record_last_run,
 };
 #[cfg(test)]
 use storage::{MAX_OUTPUT, capped, capped_diff, outputs};
 pub(super) use storage::{
-    held_threads, hold_thread_lock, read_header, remove_thread_lock, run_number, run_numbers,
-    try_run_lock,
+    cannot_read, held_threads, hold_thread_lock, log_file, read_header, remove_log,
+    remove_thread_lock, run_number, run_numbers, try_run_lock,
 };
 
 /// Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
