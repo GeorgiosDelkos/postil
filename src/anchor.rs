@@ -277,33 +277,29 @@ pub(crate) fn locate_lines(lines: &[&str], snippet: &str, last: LineRange) -> Op
 
     // If `last` had matched, the fast path above would already have returned it; so a second
     // match here is always ambiguous.
-    if found.next().is_some() {
-        return None;
-    }
-
-    Some(first)
+    found.next().is_none().then_some(first)
 }
 
 /// Every place in `lines` that holds `snippet`, top first.
 fn copies<'a>(lines: &'a [&'a str], snippet: &'a str) -> impl Iterator<Item = LineRange> + 'a {
     let wanted: Vec<&str> = snippet.split('\n').collect();
+    let count = wanted.len();
     // Windows are compared only where the snippet's longest line is, the likeliest to be rare:
     // comparing every window costs the file's lines times the snippet's, 10^9 for a long
     // snippet of blank lines in a 20 MB file of them.
     let (pivot, pivot_line) = wanted
         .iter()
+        .copied()
         .enumerate()
         .max_by_key(|(index, line)| (line.len(), std::cmp::Reverse(*index)))
         .expect("a split has at least one part");
-
-    let (pivot, pivot_line, count) = (pivot, *pivot_line, wanted.len());
 
     lines
         .iter()
         .enumerate()
         .filter(move |(_, line)| **line == pivot_line)
         .filter_map(move |(at, _)| at.checked_sub(pivot))
-        .filter(move |&index| lines.get(index..index + wanted.len()) == Some(wanted.as_slice()))
+        .filter(move |&index| lines.get(index..index + count) == Some(wanted.as_slice()))
         .map(move |index| LineRange {
             start: index + 1,
             end: index + count,

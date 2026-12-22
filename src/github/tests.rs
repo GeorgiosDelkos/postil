@@ -194,7 +194,7 @@ fn a_draft_s_commit_is_kept_with_it_and_never_sent_to_github() {
         diff: None,
     };
     let payload: Value =
-        serde_json::from_str(&build_review_payload(&review, &[&comment], "b".to_owned())).unwrap();
+        serde_json::from_str(&build_review_payload(&review, &[&comment], "b")).unwrap();
     assert_eq!(payload["comments"][0]["path"], "x.rs", "{payload}");
     assert!(payload["comments"][0].get("commit").is_none(), "{payload}");
 }
@@ -936,7 +936,7 @@ fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
     assert!(log.len() <= MAX_CHECK_LOG_BYTES + 30);
 
     // Past what any `gh` output may hold, the end is still there.
-    let size = usize::try_from(MAX_GH_OUTPUT).unwrap() * 2 + 7;
+    let size = MAX_GH_OUTPUT * 2 + 7;
     let huge = format!("{}the error at the end\n", "a".repeat(size));
     gh.answer("run-view", &huge, "", 0);
     let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
@@ -1026,7 +1026,7 @@ fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         "api user --hostname h.io --jq .login"
     );
 
-    let size = usize::try_from(MAX_GH_OUTPUT).unwrap() + 1;
+    let size = MAX_GH_OUTPUT + 1;
     gh.answer("api-user", &"a".repeat(size), "", 0);
     let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
         .unwrap_err()

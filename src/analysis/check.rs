@@ -212,17 +212,17 @@ pub(crate) enum CheckedMove {
 pub(crate) fn move_checked(repo: &Repo, head: &CommitId) -> Result<CheckedMove> {
     let file = repo.analysis_file();
     let _lock = lock(&file)?;
-    if let Some(mut analysis) = load(&file)? {
-        if analysis.checked.as_ref() == Some(head) {
-            return Ok(CheckedMove::Unchanged);
-        }
-        let previous = analysis.checked.clone();
-        store_checked(&file, &mut analysis, head)?;
-
-        return Ok(CheckedMove::Moved { previous });
+    let Some(mut analysis) = load(&file)? else {
+        return Ok(CheckedMove::Unchanged);
+    };
+    if analysis.checked.as_ref() == Some(head) {
+        return Ok(CheckedMove::Unchanged);
     }
 
-    Ok(CheckedMove::Unchanged)
+    let previous = analysis.checked.clone();
+    store_checked(&file, &mut analysis, head)?;
+
+    Ok(CheckedMove::Moved { previous })
 }
 
 /// Restores `checked` from `from` back to `to` if it is still `from` (used to roll back

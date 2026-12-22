@@ -17,7 +17,7 @@ use crate::thread::PullState;
 /// Hard bound on any `gh` CLI subprocess so stalled network calls cannot wedge worker threads.
 const GH_TIMEOUT: Duration = Duration::from_secs(45);
 /// Maximum bytes read from `gh` stdout/stderr.
-const MAX_GH_OUTPUT: u64 = 16 * 1024 * 1024;
+const MAX_GH_OUTPUT: usize = 16 * 1024 * 1024;
 
 /// A pull request to open with [`create`].
 #[derive(Debug)]
@@ -289,11 +289,7 @@ impl MergeMethod {
 pub(crate) fn extract_actions_run_id(details_url: &str) -> Option<String> {
     let (_, tail) = details_url.split_once("/actions/runs/")?;
     let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        Some(digits)
-    }
+    (!digits.is_empty()).then_some(digits)
 }
 
 /// An open GitHub pull request returned by `gh pr list`.
@@ -348,6 +344,14 @@ pub(crate) enum PrCommentSide {
     #[default]
     Right,
     Left,
+}
+
+impl PrReviewComment {
+    /// The first of the lines it is on, when it is on several.
+    fn first_line(&self) -> Option<u64> {
+        self.start_line
+            .filter(|&start| start >= 1 && start < self.line)
+    }
 }
 
 impl PrCommentSide {
@@ -474,8 +478,7 @@ pub(crate) fn create_issue(
     let labels: Vec<String> = named().map(csv_field).collect();
     let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
     for label in &labels {
-        args.push("--label");
-        args.push(label);
+        args.extend(["--label", label]);
     }
 
     let printed = run(program, dir, search_path, &args, Some(new.body))?;
@@ -795,7 +798,7 @@ pub(crate) fn graphql(
         search_path,
         &args,
         None,
-        Keep::Head(max_output()),
+        Keep::Head(MAX_GH_OUTPUT),
     )?;
     let reply = (!exit.cut)
         .then(|| serde_json::from_slice::<Value>(&exit.stdout).ok())
@@ -882,26 +885,25 @@ pub(crate) fn pr_head(
         oid: text("headRefOid"),
         branch: text("headRefName"),
         base_branch: text("baseRefName"),
-        from_fork: val
-            .get("isCrossRepository")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        from_fork: flag(&val, "isCrossRepository"),
     })
 }
 
 /// Extracts the positive pull-request number from a GitHub `/pull/<n>` URL, if valid.
 pub(crate) fn pr_number_from_url(url: &str) -> Option<u64> {
-    let trimmed = url.trim();
-    url_host(trimmed)?;
+    let (_, owner, name, number) = pr_url_parts(url.trim())?;
+    (!owner.is_empty() && !name.is_empty()).then_some(number)
+}
 
-    let mut parts = trimmed.split('/').skip(3);
+/// The host, owner, repository name and number a `https://<host>/<owner>/<name>/pull/<n>` URL
+/// names; the owner and the name may be empty.
+fn pr_url_parts(url: &str) -> Option<(&str, &str, &str, u64)> {
+    let host = url_host(url)?;
+    let mut parts = url.split('/').skip(3);
     let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if owner.is_empty() || name.is_empty() {
-        return None;
-    }
     let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
 
-    (pull == "pull" && number >= 1).then_some(number)
+    (pull == "pull" && number >= 1).then_some((host, owner, name, number))
 }
 
 fn validate_pr_target(target: &str) -> Result<&str> {
@@ -926,20 +928,13 @@ fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str)
         return Ok(trimmed.to_owned());
     }
 
-    let named = url_host(trimmed).and_then(|host| {
-        let mut parts = trimmed.split('/').skip(3);
-        let (owner, name, pull, number) =
-            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-        let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
-
-        (pull == "pull" && number >= 1).then(|| (host, format!("{owner}/{name}"), number))
-    });
-    let Some((host, slug, number)) = named else {
+    let Some((host, owner, name, number)) = pr_url_parts(trimmed) else {
         return Err(Error::BadRequest(format!(
             "invalid PR target {target:?}: expected https://<host>/<owner>/<repo>/pull/<n>"
         )));
     };
 
+    let slug = format!("{owner}/{name}");
     let here = resolve_repo(program, dir, search_path)?;
     let same = |slug: &str| here.slug.eq_ignore_ascii_case(slug);
     let ours = here.host.eq_ignore_ascii_case(host)
@@ -1073,11 +1068,7 @@ pub(crate) fn current_user(
     )
     .ok()?;
     let login = stdout.trim();
-    if login.is_empty() || login.contains(char::is_whitespace) {
-        None
-    } else {
-        Some(login.to_owned())
-    }
+    (!login.is_empty() && !login.contains(char::is_whitespace)).then(|| login.to_owned())
 }
 
 /// Fetches failed job logs for GitHub Actions workflow run `run_id`, truncated from the start
@@ -1105,7 +1096,7 @@ pub(crate) fn run_failed_log(
         search_path,
         &args,
         None,
-        Keep::Tail(max_output()),
+        Keep::Tail(MAX_GH_OUTPUT),
     )?;
     if raw.len() <= MAX_CHECK_LOG_BYTES {
         return Ok(raw);
@@ -1276,6 +1267,11 @@ fn text(item: &Value, key: &str) -> String {
         .to_owned()
 }
 
+/// The boolean `item` holds at `key`, or `false`.
+fn flag(item: &Value, key: &str) -> bool {
+    item.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// The `login` of the user `item` holds at `key` (`author`, say), or an empty one.
 fn login(item: &Value, key: &str) -> String {
     item.get(key)
@@ -1355,7 +1351,7 @@ pub(crate) fn pr_detail(
         body: str_field("body"),
         url: str_field("url"),
         state: str_field("state"),
-        is_draft: val.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
+        is_draft: flag(&val, "isDraft"),
         base_ref: str_field("baseRefName"),
         head_ref: str_field("headRefName"),
         head_oid: str_field("headRefOid"),
@@ -1415,14 +1411,8 @@ fn parse_pr_value(item: &Value) -> Option<GhPr> {
         head_ref: text(item, "headRefName"),
         head_oid: text(item, "headRefOid"),
         base_ref: text(item, "baseRefName"),
-        is_draft: item
-            .get("isDraft")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        is_cross_repository: item
-            .get("isCrossRepository")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        is_draft: flag(item, "isDraft"),
+        is_cross_repository: flag(item, "isCrossRepository"),
         mergeable: text(item, "mergeable"),
         review_decision: text(item, "reviewDecision"),
         checks_state: summarize_checks(rollup),
@@ -1511,17 +1501,19 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
     // Failing only once the checks settle: one that fails while others run is reported with
     // them all, so a fix sees every failure and its log is of a finished run. A check that
     // waits on an approval is not running, and does not hold a failure back.
-    if saw_pending {
-        "pending".to_owned()
+    let state = if saw_pending {
+        "pending"
     } else if saw_failure {
-        "failing".to_owned()
+        "failing"
     } else if saw_waiting {
-        "pending".to_owned()
+        "pending"
     } else if saw_pass {
-        "passing".to_owned()
+        "passing"
     } else {
-        String::new()
-    }
+        ""
+    };
+
+    state.to_owned()
 }
 
 /// Runs `gh` with `args` in `dir`, writing `input` to its standard input, bounded to `GH_TIMEOUT`,
@@ -1539,13 +1531,8 @@ fn run(
         search_path,
         args,
         input,
-        Keep::Head(max_output()),
+        Keep::Head(MAX_GH_OUTPUT),
     )
-}
-
-/// [`MAX_GH_OUTPUT`] as a length.
-fn max_output() -> usize {
-    usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX)
 }
 
 /// [`run`], keeping of its output what `keep` says. Output past a [`Keep::Head`] is an error:
@@ -1563,10 +1550,7 @@ fn run_keeping(
     input: Option<&str>,
     keep: Keep,
 ) -> Result<String> {
-    let failed = |message: String| Error::GitHub {
-        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
-        message,
-    };
+    let failed = |message| gh_failed(args, message);
 
     let exit = run_exit(program, dir, search_path, args, input, keep)?;
     let Some(status) = exit.status else {
@@ -1601,6 +1585,14 @@ fn run_keeping(
     Ok(stdout)
 }
 
+/// The error of `gh` run with `args`, named by the first two (`gh pr view`).
+fn gh_failed(args: &[&str], message: String) -> Error {
+    Error::GitHub {
+        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
+        message,
+    }
+}
+
 /// Runs `gh` as [`run_keeping`] does, and gives how it exited, whatever its status: an error
 /// only when it could not start or did not end within `GH_TIMEOUT`.
 #[expect(
@@ -1615,10 +1607,7 @@ fn run_exit(
     input: Option<&str>,
     keep: Keep,
 ) -> Result<child::Exit> {
-    let failed = |message: String| Error::GitHub {
-        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
-        message,
-    };
+    let failed = |message| gh_failed(args, message);
     let mut command = Command::new(program);
     command
         .args(args)
@@ -1638,7 +1627,7 @@ fn run_exit(
     let limits = child::Limits {
         timeout: GH_TIMEOUT,
         stdout: keep,
-        stderr: Some(Keep::Head(max_output())),
+        stderr: Some(Keep::Head(MAX_GH_OUTPUT)),
         end_group: false,
     };
 

@@ -30,6 +30,38 @@ fn parses_codex_app_server_rate_limits() {
     assert!((report.credits.unwrap().remaining.unwrap() - 12.5).abs() < 1e-6);
 }
 
+/// A null `authMode` or `planType` counts as absent, so the same field inside `account` is read.
+#[test]
+fn a_null_codex_account_field_falls_back_to_the_one_inside_the_account() {
+    let limits = serde_json::json!({ "id": 3, "result": { "rateLimits": {} } });
+
+    let api_key = serde_json::json!({
+        "id": 2,
+        "result": { "authMode": null, "account": { "type": "apiKey" } }
+    });
+    let report = parse_codex_quota(Some(&api_key), Some(&limits));
+    assert_eq!(report.status, QuotaStatus::Unavailable);
+    assert!(
+        report
+            .message
+            .as_deref()
+            .unwrap()
+            .starts_with("API key mode"),
+        "{report:?}"
+    );
+
+    let plus = serde_json::json!({
+        "id": 2,
+        "result": { "planType": null, "account": { "type": "chatgpt", "planType": "plus" } }
+    });
+    let limits = serde_json::json!({
+        "id": 3,
+        "result": { "rateLimits": { "primary": { "usedPercent": 21.0, "windowDurationMins": 300 } } }
+    });
+    let report = parse_codex_quota(Some(&plus), Some(&limits));
+    assert_eq!(report.plan.as_deref(), Some("Plus"));
+}
+
 /// A probe whose first call waits until `release` is sent to it, and that reports which
 /// call each result came from.
 fn gated_poller() -> (QuotaPoller, mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -523,7 +555,7 @@ fn probe_codex_reports_the_error_initialize_returned() {
 #[test]
 fn a_failed_curl_request_reports_a_fixed_message_not_curl_output() {
     // Nothing listens on port 1, so curl exits with code 7 and an error on stderr.
-    let error = curl_json("GET", "http://127.0.0.1:1/", &[], None).unwrap_err();
+    let error = curl_json("http://127.0.0.1:1/", &[]).unwrap_err();
     assert_eq!(error, "cannot connect to the provider: check the network");
 }
 

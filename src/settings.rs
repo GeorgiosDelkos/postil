@@ -361,27 +361,20 @@ impl Settings {
     /// `Fast` capability-tier slot first, then the Analyzer, then the default agent, deduplicated
     /// by `(name, model)`.
     pub(crate) fn issue_evaluator_candidates(&self) -> Vec<AgentChoice> {
-        let mut out = Vec::new();
-        let mut push_unique = |choice: AgentChoice| {
+        let fast = self.0.model_tiers.fast.iter();
+        let choices = fast
+            .map(|slot| self.slot_choice(slot))
+            .chain([self.analyzer(), self.default_agent()])
+            .flatten();
+
+        let mut out: Vec<AgentChoice> = Vec::new();
+        for choice in choices {
             if !out
                 .iter()
-                .any(|c: &AgentChoice| c.name == choice.name && c.model == choice.model)
+                .any(|c| c.name == choice.name && c.model == choice.model)
             {
                 out.push(choice);
             }
-        };
-        for slot in &self.0.model_tiers.fast {
-            if let Ok(choice) = self.slot_choice(slot) {
-                push_unique(choice);
-            }
-        }
-
-        if let Ok(choice) = self.analyzer() {
-            push_unique(choice);
-        }
-
-        if let Ok(choice) = self.default_agent() {
-            push_unique(choice);
         }
 
         out
@@ -517,36 +510,47 @@ impl TryFrom<RawSettings> for Settings {
 
         raw.check_custom_agents()?;
         raw.check_choices()?;
-        if !(1..=168).contains(&raw.lanes.issue_eval_interval_hours) {
-            return Err(format!(
-                "lanes issueEvalIntervalHours must be 1 to 168, not {}",
-                raw.lanes.issue_eval_interval_hours
-            ));
-        }
-
-        if !(30..=3600).contains(&raw.autopilot.sync_interval_secs) {
-            return Err(format!(
-                "autopilot syncIntervalSecs must be 30 to 3600, not {}",
-                raw.autopilot.sync_interval_secs
-            ));
-        }
-
-        if !(1..=4).contains(&raw.autopilot.max_concurrent_pipelines) {
-            return Err(format!(
-                "autopilot maxConcurrentPipelines must be 1 to 4, not {}",
-                raw.autopilot.max_concurrent_pipelines
-            ));
-        }
-
-        if !(10..=100).contains(&raw.autopilot.quota_pause_threshold_percent) {
-            return Err(format!(
-                "autopilot quotaPauseThresholdPercent must be 10 to 100, not {}",
-                raw.autopilot.quota_pause_threshold_percent
-            ));
-        }
+        check_range(
+            "lanes issueEvalIntervalHours",
+            1..=168,
+            raw.lanes.issue_eval_interval_hours,
+        )?;
+        let autopilot = &raw.autopilot;
+        check_range(
+            "autopilot syncIntervalSecs",
+            30..=3600,
+            autopilot.sync_interval_secs,
+        )?;
+        check_range(
+            "autopilot maxConcurrentPipelines",
+            1..=4,
+            autopilot.max_concurrent_pipelines,
+        )?;
+        check_range(
+            "autopilot quotaPauseThresholdPercent",
+            10..=100,
+            autopilot.quota_pause_threshold_percent,
+        )?;
 
         Ok(Self(raw))
     }
+}
+
+/// Checks that `value`, the setting called `name`, is in `range`.
+fn check_range<T: Copy + PartialOrd + std::fmt::Display>(
+    name: &str,
+    range: std::ops::RangeInclusive<T>,
+    value: T,
+) -> std::result::Result<(), String> {
+    if range.contains(&value) {
+        return Ok(());
+    }
+
+    Err(format!(
+        "{name} must be {} to {}, not {value}",
+        range.start(),
+        range.end()
+    ))
 }
 
 impl RawSettings {
@@ -631,7 +635,8 @@ impl RawSettings {
             let cannot = cannot(&slot.name);
             return Err(format!("{cannot}: it is not an enabled agent"));
         }
-        check_model(slot)
+
+        check_model_id(&slot.name, slot.model.as_deref())
     }
 }
 
@@ -663,12 +668,9 @@ pub(crate) fn check_agent_command(name: &str, command: &str) -> std::result::Res
     Ok(())
 }
 
-/// Checks a slot's model id, when it has one (module docs). The id travels to the agent as
-/// it is, so a stray space or newline from a hand edit would name a model no agent offers.
-fn check_model(slot: &AgentSlot) -> std::result::Result<(), String> {
-    check_model_id(&slot.name, slot.model.as_deref())
-}
-
+/// Checks the model id of the agent called `name`, when it has one (module docs). The id
+/// travels to the agent as it is, so a stray space or newline from a hand edit would name a
+/// model no agent offers.
 fn check_model_id(name: &str, model: Option<&str>) -> std::result::Result<(), String> {
     let Some(model) = model else {
         return Ok(());
@@ -747,28 +749,24 @@ pub(crate) struct Loaded {
 /// and the reason (see the module docs).
 pub(crate) fn load(file: &Path) -> Loaded {
     let (read, revision) = read(file);
-    match read {
-        Ok(Some(settings)) => Loaded {
-            settings,
-            problem: None,
-            revision,
-            first_run: false,
-        },
-        Ok(None) => Loaded {
-            settings: Settings::default(),
-            problem: None,
-            revision,
-            first_run: true,
-        },
-        Err(problem) => Loaded {
-            settings: Settings::default(),
-            problem: Some(format!(
+    let (settings, problem, first_run) = match read {
+        Ok(Some(settings)) => (settings, None, false),
+        Ok(None) => (Settings::default(), None, true),
+        Err(problem) => (
+            Settings::default(),
+            Some(format!(
                 "{problem}. The defaults are in use, and saving is off until the file is fixed \
                  or reset."
             )),
-            revision,
-            first_run: false,
-        },
+            false,
+        ),
+    };
+
+    Loaded {
+        settings,
+        problem,
+        revision,
+        first_run,
     }
 }
 

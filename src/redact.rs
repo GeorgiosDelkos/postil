@@ -57,6 +57,11 @@ const MIN_BASE64: usize = 16;
 /// as it is, so that a command of megabytes is not decoded whole.
 const MAX_DECODED: usize = 64 * 1024;
 
+/// The longest run of base64 with a URL's escapes in it that is read as one
+/// ([`escaped_base64_run`]): room for a long token, and little enough that many such runs, each
+/// read again from the next, take a time that grows with their length.
+const MAX_ESCAPED_BASE64: usize = 4096;
+
 /// The length of an AWS secret access key, which names itself by no prefix ([`aws_secret`]).
 const AWS_SECRET_LEN: usize = 40;
 
@@ -86,16 +91,33 @@ const SECRET_NAMES: [&str; 13] = [
 /// URL's user information (`https://***@github.com`), and any of these encoded in base64 or in
 /// a URL's escapes ([`encoded`]). The rest stays, so the command still says what ran.
 pub(crate) fn tokens(text: &str) -> String {
-    masked(text, true)
+    masked(text, Decode::All)
 }
 
-/// `text` with its secrets masked, as [`tokens`] says; those encoded only when `decode`, so
-/// that what is decoded is not decoded again, and a command is read in a time that grows with
-/// its length.
-fn masked(text: &str, decode: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
+/// Which encoded secrets are looked for ([`encoded`]): less in a text that was decoded, so that
+/// a command is read in a time that grows with its length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decode {
+    /// Those in base64 and in a URL's escapes: a command as it is.
+    All,
+    /// Those in base64: a word of a URL's escapes, before and after they are decoded.
+    Base64,
+    /// None: what base64 decoded to.
+    Nothing,
+}
+
+/// `text` with its secrets masked, as [`tokens`] says; those encoded as `decode` says.
+fn masked(text: &str, decode: Decode) -> String {
+    masked_part(text, 0, text.len(), decode).1
+}
+
+/// `text` from byte `start` to `end` with its secrets masked, and where it was read to: past
+/// `end` when a secret that starts before it ends after it (`password='x'`, whose quote ends
+/// a word).
+fn masked_part(text: &str, start: usize, end: usize, decode: Decode) -> (usize, String) {
+    let mut out = String::with_capacity(end - start);
+    let mut at = start;
+    while at < end {
         if let Some((end, replaced)) = secret_at(text, at, decode) {
             out.push_str(&replaced);
             at = end;
@@ -106,13 +128,13 @@ fn masked(text: &str, decode: bool) -> String {
         }
     }
 
-    out
+    (at, out)
 }
 
 /// The secret that starts at byte `at` of `text`: where it ends, and what replaces all of
-/// `text[at..end]`. One encoded ([`encoded`]) only when `decode`.
-fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
-    if decode && let Some(found) = encoded(text, at) {
+/// `text[at..end]`. One encoded ([`encoded`]) as `decode` says.
+fn secret_at(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
+    if let Some(found) = encoded(text, at, decode) {
         return Some(found);
     }
 
@@ -137,10 +159,7 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
 
     for (prefix, least) in PREFIXES {
         if let Some(after) = rest.strip_prefix(prefix) {
-            let run = after
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                .count();
+            let run = run_len(after, 0, name_byte);
             if run >= least {
                 return Some((at + prefix.len() + run, format!("{prefix}{MASK}")));
             }
@@ -156,7 +175,7 @@ fn secret_at(text: &str, at: usize, decode: bool) -> Option<(usize, String)> {
     let name_len = rest
         .bytes()
         .take(MAX_NAME + 1)
-        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .take_while(|byte| name_byte(*byte))
         .count();
     if name_len > MAX_NAME {
         return None;
@@ -232,12 +251,7 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
         return None;
     }
 
-    let mut from = at.saturating_sub(MYSQL_LOOKBACK);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-
-    let before = &text[from..at];
+    let before = &text[text.ceil_char_boundary(at.saturating_sub(MYSQL_LOOKBACK))..at];
     let command = before
         .bytes()
         .rposition(|byte| b"\n;|&(`".contains(&byte))
@@ -292,42 +306,120 @@ fn aws_secret(text: &str, at: usize) -> Option<usize> {
 
 /// A secret encoded at byte `at` of `text`, where a run starts: in base64 ([`base64_run`]),
 /// the whole run masked, or in a URL's escapes (`ghp%5Fabc`, `password%3Dx`), the run
-/// replaced by its decoded text with its secrets masked. Each run is decoded once, and up to
-/// [`MAX_DECODED`] bytes.
-fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
+/// replaced by its decoded text with its secrets masked, or left in its escapes when only its
+/// plain text holds one. One layer of escapes is decoded, of a run of up to [`MAX_DECODED`]
+/// bytes, and base64 is looked for before and after that. `decode` says which of the two count.
+fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
+    if decode == Decode::Nothing {
+        return None;
+    }
+
     let bytes = text.as_bytes();
     let previous = at.checked_sub(1).map(|before| bytes[before]);
     if previous.is_none_or(|byte| !base64_byte(byte))
-        && let Some(end) = base64_run(text, at)
+        && let Some(end) = escaped_base64_run(text, at)
     {
         return Some((end, MASK.to_owned()));
     }
 
-    if previous.is_some_and(|byte| !ends_value(byte)) {
+    if decode == Decode::Base64 || previous.is_some_and(|byte| !ends_value(byte)) {
         return None;
     }
 
-    let len = text[at..]
-        .bytes()
-        .take_while(|byte| !ends_value(*byte))
-        .count();
+    // A private key's block ends in the middle of a word, whose rest is read as one too.
+    let (mut end, mut kept) = escaped_word(text, at)?;
+    while let Some((next, more)) = escaped_word(text, end) {
+        end = next;
+        kept.push_str(&more);
+    }
+
+    Some((end, kept))
+}
+
+/// The word at byte `at` of `text`, when it has a URL's escapes and a secret, as [`encoded`]
+/// says: where it, or a secret that goes on after it, ends, and what replaces it.
+fn escaped_word(text: &str, at: usize) -> Option<(usize, String)> {
+    let len = run_len(text, at, |byte| !ends_value(byte));
     let run = &text[at..at + len];
     if len > MAX_DECODED || !has_escape(run) {
         return None;
     }
 
     let decoded = percent_decoded(run);
-    let replaced = masked(&decoded, false);
-    if replaced == decoded {
+    if masked(&decoded, Decode::Base64) == decoded {
         return None;
     }
 
-    let direct = masked(run, false);
-    if direct != run {
-        return Some((at + len, direct));
+    // Masked as it stands first: an escape inside a value (`password=a%26b`) would end the
+    // value once decoded. What is left is then decoded, as it may hold another secret. Read in
+    // `text`, as the last secret of the run may end after it.
+    let (mut end, direct) = masked_part(text, at, at + len, Decode::Base64);
+    let decoded = percent_decoded(&direct);
+    let replaced = masked(&decoded, Decode::Base64);
+    let mut kept = if replaced == decoded {
+        direct
+    } else {
+        replaced
+    };
+
+    // What the last secret took past the run may be another's flag or opening quote
+    // (`password=' --token 'x'`): that one is masked with it.
+    let reach = secrets_end(text, at + len, end);
+    if reach > end {
+        end = reach;
+        if !kept.ends_with(MASK) {
+            kept.push_str(MASK);
+        }
     }
 
-    Some((at + len, replaced))
+    Some((end, kept))
+}
+
+/// Where the secrets that start in bytes `from` to `end` of `text` end: `end`, or later when
+/// one goes on after it. Those encoded are not looked for.
+fn secrets_end(text: &str, from: usize, end: usize) -> usize {
+    let mut at = from;
+    let mut reach = end;
+    while at < reach {
+        if let Some((end, _)) = secret_at(text, at, Decode::Nothing) {
+            reach = reach.max(end);
+            at = end;
+        } else {
+            at += text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+
+    reach
+}
+
+/// As [`base64_run`], for a run whose `+`, `/` or `=` may be in a URL's escapes: without them it
+/// ends at the first, and its rest would stay in the text. The longer run counts only when a
+/// value may end where it does and it takes in no part of another secret (`…%2DPRIVATE-KEY:x`,
+/// whose name is base64 too).
+fn escaped_base64_run(text: &str, at: usize) -> Option<usize> {
+    let end = base64_run(text, at)?;
+    if text.as_bytes().get(end) != Some(&b'%') {
+        return Some(end);
+    }
+
+    let mut run = String::new();
+    let mut whole = at;
+    while run.len() < MAX_ESCAPED_BASE64
+        && let Some((byte, len)) = url_byte(text.as_bytes(), whole)
+        && (byte == b'=' || (base64_byte(byte) && !run.ends_with('=')))
+    {
+        run.push(char::from(byte));
+        whole += len;
+    }
+
+    let ends = url_byte(text.as_bytes(), whole)
+        .is_none_or(|(byte, _)| ends_value(byte) || matches!(byte, b'?' | b'#'));
+    let longer = whole > end
+        && ends
+        && base64_run(&run, 0) == Some(run.len())
+        && secrets_end(text, end, whole) == whole;
+
+    Some(if longer { whole } else { end })
 }
 
 /// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
@@ -335,10 +427,7 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
 /// decoded bytes are text in which [`masked`] finds a secret.
 fn base64_run(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let len = bytes[at..]
-        .iter()
-        .take_while(|byte| base64_byte(**byte))
-        .count();
+    let len = run_len(text, at, base64_byte);
     if !(MIN_BASE64..=MAX_DECODED).contains(&len) {
         return None;
     }
@@ -359,7 +448,7 @@ fn base64_run(text: &str, at: usize) -> Option<usize> {
     let decoded = base64_decoded(&bytes[at..at + len])?;
     let decoded = String::from_utf8(decoded).ok()?;
 
-    (masked(&decoded, false) != decoded).then_some(end)
+    (masked(&decoded, Decode::Nothing) != decoded).then_some(end)
 }
 
 /// The bytes `run` encodes in base64, without its padding: in the standard alphabet or the
@@ -405,24 +494,26 @@ fn has_escape(run: &str) -> bool {
         .any(|part| part[0] == b'%' && part[1].is_ascii_hexdigit() && part[2].is_ascii_hexdigit())
 }
 
+/// The byte at `at` of a URL's `bytes` and its length there: 3 for one in an escape (`%2F`),
+/// which is decoded. `None` at the end.
+fn url_byte(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+    let byte = *bytes.get(at)?;
+    let escaped = bytes
+        .get(at + 1..at + 3)
+        .filter(|digits| byte == b'%' && digits.iter().all(u8::is_ascii_hexdigit))
+        .and_then(|digits| std::str::from_utf8(digits).ok())
+        .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+
+    Some(escaped.map_or((byte, 1), |decoded| (decoded, 3)))
+}
+
 /// `run` with its URL escapes decoded (`+` left as it is), bytes that are no UTF-8 replaced.
 fn percent_decoded(run: &str) -> String {
-    let bytes = run.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(run.len());
     let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .filter(|digits| bytes[at] == b'%' && digits.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
-        if let Some(byte) = hex {
-            out.push(byte);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
+    while let Some((byte, len)) = url_byte(run.as_bytes(), at) {
+        out.push(byte);
+        at += len;
     }
 
     String::from_utf8_lossy(&out).into_owned()
@@ -431,6 +522,24 @@ fn percent_decoded(run: &str) -> String {
 /// Whether `byte` is part of a word: a letter, a digit or `_`.
 fn word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Whether `byte` may be part of a name, or of a token after its prefix: a [`word_byte`] or `-`.
+fn name_byte(byte: u8) -> bool {
+    word_byte(byte) || byte == b'-'
+}
+
+/// Whether `byte` is a space or a tab.
+fn blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+/// How many bytes of `text` from byte `at` on are, one after another, `within`.
+fn run_len(text: &str, at: usize, within: impl Fn(u8) -> bool) -> usize {
+    text.as_bytes()[at..]
+        .iter()
+        .take_while(|byte| within(**byte))
+        .count()
 }
 
 /// Whether `name`, lowercase, names a secret ([`SECRET_NAMES`]); `tokens` counts them
@@ -478,10 +587,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
     if bytes.get(start) == Some(&b'=') {
         start += 1;
     } else {
-        let blanks = text[start..]
-            .bytes()
-            .take_while(|byte| *byte == b' ' || *byte == b'\t')
-            .count();
+        let blanks = run_len(text, start, blank);
         if blanks == 0 {
             return None;
         }
@@ -490,10 +596,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
 
     let quote = matches!(bytes.get(start), Some(b'"' | b'\''));
     let value_at = start + usize::from(quote);
-    let len = text[value_at..]
-        .bytes()
-        .take_while(|byte| !ends_value(*byte))
-        .count();
+    let len = run_len(text, value_at, |byte| !ends_value(byte));
     let value = &text[value_at..value_at + len];
     let colon = value.find(':')?;
 
@@ -513,12 +616,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
 /// at byte `at` of `text`, which ends at `after`: only where `login` comes shortly before it
 /// on its line, as `password` alone is a common word (`grep -r password src/`).
 fn netrc(text: &str, at: usize, after: usize) -> Option<(usize, String)> {
-    let mut from = at.saturating_sub(NETRC_LOOKBACK);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-
-    let before = &text[from..at];
+    let before = &text[text.ceil_char_boundary(at.saturating_sub(NETRC_LOOKBACK))..at];
     let line = before.rsplit('\n').next().unwrap_or(before);
     if !line.split_whitespace().any(|word| word == "login") {
         return None;
@@ -556,12 +654,7 @@ fn masked_value(
     let bytes = text.as_bytes();
     let mut start = at;
     if blanks != Blanks::None {
-        while bytes
-            .get(start)
-            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
-        {
-            start += 1;
-        }
+        start += run_len(text, at, blank);
         if blanks == Blanks::Needed && start == at {
             return None;
         }
@@ -580,10 +673,7 @@ fn masked_value(
         }
         b'-' if not_a_flag => None,
         _ => {
-            let len = text[start..]
-                .bytes()
-                .take_while(|byte| !ends_value(*byte))
-                .count();
+            let len = run_len(text, start, |byte| !ends_value(byte));
             (len > 0).then(|| (start + len, format!("{blanks}{MASK}")))
         }
     }
@@ -593,16 +683,8 @@ fn masked_value(
 /// (`Bearer`, `token`, `Basic`) kept and what follows it masked, or the whole value masked
 /// when it has no scheme.
 fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
-    let bytes = text.as_bytes();
-    let mut start = at;
-    while bytes.get(start).is_some_and(|byte| *byte == b' ') {
-        start += 1;
-    }
-
-    let scheme = text[start..]
-        .bytes()
-        .take_while(u8::is_ascii_alphabetic)
-        .count();
+    let start = at + run_len(text, at, |byte| byte == b' ');
+    let scheme = run_len(text, start, |byte| byte.is_ascii_alphabetic());
     let after_scheme = start + scheme;
     if scheme > 0
         && let Some((end, value)) = masked_value(text, after_scheme, Blanks::Needed, false)
@@ -617,10 +699,9 @@ fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
 /// Where the user information of the URL whose authority starts at byte `at` of `text` ends,
 /// past its `@`; `None` for a URL with none.
 fn userinfo(text: &str, at: usize) -> Option<usize> {
-    let authority = text[at..]
-        .bytes()
-        .take_while(|byte| !byte.is_ascii_whitespace() && !b"/?#'\"`".contains(byte))
-        .count();
+    let authority = run_len(text, at, |byte| {
+        !byte.is_ascii_whitespace() && !b"/?#'\"`".contains(&byte)
+    });
     let at_sign = text[at..at + authority].rfind('@')?;
     (at_sign > 0).then_some(at + at_sign + 1)
 }
@@ -814,6 +895,49 @@ mod tests {
                 "curl 'https://x.dev/login?password=a%26b'",
                 "curl 'https://x.dev/login?password=***'",
             ),
+            // One in plain text beside one in escapes: both are masked.
+            (
+                "curl https://x.dev/?q=ghp_abcdefgh12%20password%3Dhunter2",
+                "curl https://x.dev/?q=ghp_*** password=***",
+            ),
+            // One in base64 beside both a secret in plain text and an escape, and one whose
+            // base64 is itself in escapes (`password=???hunter2`).
+            (
+                "curl https://x.dev/ghp_abcdefgh12:cGFzc3dvcmQ9aHVudGVyMg==?q=a%20b",
+                "curl https://x.dev/ghp_***:***?q=a%20b",
+            ),
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9Pz8%2FaHVudGVyMg%3D%3D",
+                "curl https://x.dev/?q=***",
+            ),
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9YWJjPz8%2FaHVudGVyMg%3D%3D",
+                "curl https://x.dev/?q=***",
+            ),
+            // What follows an escape beside base64 is a name, not more of it.
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9aHVudGVyMQ%3D%3D--token=hunter2",
+                "curl https://x.dev/?q=***%3D%3D--token=***",
+            ),
+            // One whose value goes on after the word of another, one in base64 or in plain text.
+            (
+                "curl -d q=cGFzc3dvcmQ9aHVudGVyMQ==%20password='hunter2' x",
+                "curl -d q=***%20password='***' x",
+            ),
+            (
+                "curl -d q=ghp_abcdefgh12%20password='hunter2' x",
+                "curl -d q=ghp_***%20password='***' x",
+            ),
+            (
+                "x ?a=cGFzc3dvcmQ9aHVudGVyMQ==%0A-----BEGIN PRIVATE KEY-----\nMIIE\n\
+                 -----END PRIVATE KEY----- y",
+                "x ?a=***%0A-----BEGIN PRIVATE KEY-----*** y",
+            ),
+            // The escapes beside a secret in plain text stay when they hide none.
+            (
+                "curl https://x.dev/?q=ghp_abcdefgh12%20ok",
+                "curl https://x.dev/?q=ghp_***%20ok",
+            ),
             ("KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "KEY=***"),
             ("bash -c 'mysql -phunter2 app'", "bash -c 'mysql -p*** app'"),
         ] {
@@ -854,6 +978,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_encoded_secret_never_hides_the_name_of_the_next_one() {
+        for (command, masked) in [
+            // What a value takes past its word may be the flag or the quote of another secret.
+            (
+                "curl 'https://x.dev/ghp_abcdefgh12%20ok?password=' --token 'hunter2'",
+                "curl 'https://x.dev/ghp_***%20ok?password='***'***",
+            ),
+            (
+                "curl -d q=ghp_abcdefgh12%20ok:Bearer --token hunter2 x",
+                "curl -d q=ghp_***%20ok:Bearer *** x",
+            ),
+            // A private key's block ends in a word whose escapes may hold another secret.
+            (
+                "x 'n=ghp_abcdefgh12%0A-----BEGIN PRIVATE KEY-----\nMIIE\n\
+                 -----END PRIVATE KEY-----%0Atoken%3Dhunter2' y",
+                "x 'n=ghp_***%0A-----BEGIN PRIVATE KEY-----***\ntoken=***' y",
+            ),
+            // A name after an escape beside base64 may read as more base64.
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9aHVudGVyMjI%2DPRIVATE-KEY:hunter2",
+                "curl https://x.dev/?q=***%2DPRIVATE-KEY:***",
+            ),
+            (
+                "x q=cGFzc3dvcmQ9aHVudGVyMjI%2FaCREDENTIAL='Zq9!x7' y",
+                "x q=***%2FaCREDENTIAL='***' y",
+            ),
+        ] {
+            assert_eq!(tokens(command), masked, "{command}");
+        }
+    }
+
     /// A long command is read in a time that grows with its length: a run of name characters
     /// (`a-a-a-…`) is not read again from each of its words.
     #[test]
@@ -867,6 +1023,8 @@ mod tests {
             "%41".repeat(200_000),
             "QUFB".repeat(100_000),
             "a/".repeat(200_000),
+            format!("q={}", "cGFzc3dvcmQ9aHVudGVyMg%%".repeat(40_000)),
+            format!("q={}", "cGFzc3dvcmQ9aHVudGVyMjIy%2F".repeat(40_000)),
         ] {
             let started = std::time::Instant::now();
             let _ = tokens(&text);
