@@ -414,7 +414,7 @@ struct Scan<'a> {
     postil_dir: &'a Path,
     /// The last scan's stamps.
     prev: &'a HashMap<PathBuf, FileStamp>,
-    /// This scan's stamps, of the files read.
+    /// This scan's stamps, of the files read and of those unchanged since the last scan.
     next: HashMap<PathBuf, FileStamp>,
     /// The records found.
     out: Vec<LedgerRecord>,
@@ -468,7 +468,7 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
 }
 
 thread_local! {
-    /// Whether a transcript read on this thread failed partway since [`cached_or_parse`] last
+    /// Whether a transcript read on this thread failed partway since [`cached`] last
     /// cleared it: set by [`read_lines`] and [`read_small_json`], so a parse need not pass it back.
     static READ_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -492,7 +492,7 @@ fn cached_or_parse(
 /// else from `parse`, which gets the file's metadata, its stamp in `prev`, and the time to use
 /// when the file names none (its modification time), and returns the records and what a later
 /// read of a grown file goes on from. Either way they are stamped in `next`, unless a read
-/// failed partway.
+/// failed partway. A path that is not a file has no records and no stamp.
 fn cached(
     stamp_file: &Path,
     companions: &[PathBuf],
