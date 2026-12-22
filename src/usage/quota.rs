@@ -56,18 +56,19 @@ const CLOCK_SKEW: Duration = Duration::from_mins(1);
 /// Minimum cooldown after a provider returns HTTP 429 (rate-limited).
 const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
 
-/// Maximum cooldown after repeated HTTP 429 responses on Claude OAuth/usage endpoints.
+/// Maximum cooldown after repeated HTTP 429 responses on Claude's usage endpoint.
 const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 
 /// Hard limit on one subprocess a probe runs (`security`, `curl`, `codex app-server`,
 /// `agy -p /usage`, or `grok agent stdio`). Most probes run one; Claude's usually two (the
-/// Keychain read, then the usage request), and more when its token needs a refresh (see
-/// [`LOADING_TIMEOUT`]). Arbitrary: long enough for `agy` to start its local language server
-/// when cold, short enough that the dialog does not show "Loading" for long.
+/// Keychain read, then the usage request). When that request is refused it reads the Keychain
+/// again, and asks again if Claude Code changed the token meanwhile. Arbitrary: long enough for
+/// `agy` to start its local language server when cold, short enough that the dialog does not
+/// show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Covers Claude's Keychain + OAuth refresh + usage fetch.
+/// Covers three subprocesses at their limit, one more than Claude's probe usually runs.
 const LOADING_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() * 3 + 10);
 
 /// Result of checking Autopilot's quota gate for a pipeline's agents.
@@ -1658,21 +1659,13 @@ fn cents_usd(field: Option<&Value>) -> Option<f64> {
 
 /// Calls `/usr/bin/curl` with URL and headers supplied over stdin (`--config -`) so bearer
 /// tokens never appear in process arguments. Returns `(http_status, body)`.
-fn curl_json(
-    method: &str,
-    url: &str,
-    headers: &[String],
-    body: Option<&str>,
-) -> std::result::Result<(u16, String), String> {
+fn curl_json(url: &str, headers: &[String]) -> std::result::Result<(u16, String), String> {
     const STATUS_MARK: &str = "\n__POSTIL_HTTP_STATUS__:";
     let mut config = String::new();
     config.push_str(&format!("url = {}\n", curl_quote(url)));
-    config.push_str(&format!("request = {}\n", curl_quote(method)));
+    config.push_str("request = \"GET\"\n");
     for header in headers {
         config.push_str(&format!("header = {}\n", curl_quote(header)));
-    }
-    if let Some(body) = body {
-        config.push_str(&format!("data-raw = {}\n", curl_quote(body)));
     }
 
     // One second under the hard kill, so curl normally stops itself and exits with code 28
@@ -1765,15 +1758,11 @@ fn run_timed(
     run_timed_as(cmd, stdin_bytes, timeout, false)
 }
 
-/// As [`run_timed`], with the start of its stderr in the output: `security -i` exits 0 when
-/// a command in it failed, and says so only there.
+/// As [`run_timed`], with the start of its stderr in the output: `security` says there why it
+/// could not read the Keychain.
 #[cfg(target_os = "macos")]
-fn run_timed_keeping_stderr(
-    cmd: &mut Command,
-    stdin_bytes: Option<&[u8]>,
-    timeout: Duration,
-) -> Result<Output, String> {
-    run_timed_as(cmd, stdin_bytes, timeout, true)
+fn run_timed_keeping_stderr(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    run_timed_as(cmd, None, timeout, true)
 }
 
 fn run_timed_as(
