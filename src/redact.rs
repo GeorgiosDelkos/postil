@@ -334,6 +334,19 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
         return None;
     }
 
+    // A private key's block ends in the middle of a word, whose rest is read as one too.
+    let (mut end, mut kept) = escaped_word(text, at)?;
+    while let Some((next, more)) = escaped_word(text, end) {
+        end = next;
+        kept.push_str(&more);
+    }
+
+    Some((end, kept))
+}
+
+/// The word at byte `at` of `text`, when it has a URL's escapes and a secret, as [`encoded`]
+/// says: where it, or a secret that goes on after it, ends, and what replaces it.
+fn escaped_word(text: &str, at: usize) -> Option<(usize, String)> {
     let len = text[at..]
         .bytes()
         .take_while(|byte| !ends_value(*byte))
@@ -989,8 +1002,6 @@ mod tests {
         }
     }
 
-    /// A long command is read in a time that grows with its length: a run of name characters
-    /// (`a-a-a-…`) is not read again from each of its words.
     #[test]
     fn an_encoded_secret_never_hides_the_name_of_the_next_one() {
         for (command, masked) in [
@@ -1002,6 +1013,12 @@ mod tests {
             (
                 "curl -d q=ghp_abcdefgh12%20ok:Bearer --token hunter2 x",
                 "curl -d q=ghp_***%20ok:Bearer *** x",
+            ),
+            // A private key's block ends in a word whose escapes may hold another secret.
+            (
+                "x 'n=ghp_abcdefgh12%0A-----BEGIN PRIVATE KEY-----\nMIIE\n\
+                 -----END PRIVATE KEY-----%0Atoken%3Dhunter2' y",
+                "x 'n=ghp_***%0A-----BEGIN PRIVATE KEY-----***\ntoken=***' y",
             ),
             // A name after an escape beside base64 may read as more base64.
             (
@@ -1017,6 +1034,8 @@ mod tests {
         }
     }
 
+    /// A long command is read in a time that grows with its length: a run of name characters
+    /// (`a-a-a-…`) is not read again from each of its words.
     #[test]
     fn a_long_command_is_read_at_once() {
         for text in [
