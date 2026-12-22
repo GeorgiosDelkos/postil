@@ -132,11 +132,10 @@
 
 mod client;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fmt;
-use std::hash::Hash;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -434,6 +433,17 @@ impl Inner {
             .as_ref()
             .map_or_else(std::env::temp_dir, |project| project.root.clone())
     }
+
+    /// Whether the open project is the one at `root`.
+    fn is_open(&self, root: &Path) -> bool {
+        self.project.as_ref().is_some_and(|open| open.root == root)
+    }
+
+    /// Whether a check is under way, the first one (no state yet) or a quiet one that keeps the
+    /// last project's state (`clear_state: false`), and no set up, which drops its result.
+    fn checking(&self) -> bool {
+        self.setup != Some(Setup::Running) && (self.state.is_none() || self.done_job != self.job)
+    }
 }
 
 /// The kinds of setup/check job.
@@ -590,11 +600,8 @@ impl Memory {
             ));
         }
 
-        if let Some(endpoint) = request.endpoint.as_deref() {
-            validate_cli_arg("endpoint", endpoint, false)?;
-        }
-        if let Some(team) = request.team.as_deref() {
-            validate_cli_arg("team", team, false)?;
+        for (label, value) in [("endpoint", &request.endpoint), ("team", &request.team)] {
+            validate_cli_arg(label, value.as_deref().unwrap_or_default(), false)?;
         }
 
         self.start_unless_setting_up(Job::UpgradeS3(request))
@@ -640,11 +647,7 @@ impl Memory {
         };
 
         let mut inner = self.lock();
-        let same_project = inner
-            .project
-            .as_ref()
-            .is_some_and(|current| current.root == project.root);
-        if same_project {
+        if inner.is_open(&project.root) {
             return;
         }
 
@@ -670,13 +673,9 @@ impl Memory {
         let memory = self.clone();
         let dir = inner.dir();
 
-        let name = match job {
-            Job::Check { .. } => "memory-check",
-            Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => "memory-setup",
-        };
-        let check_clear = match job {
-            Job::Check { clear_state } => Some(clear_state),
-            Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => None,
+        let (name, clear_state) = match job {
+            Job::Check { clear_state } => ("memory-check", Some(clear_state)),
+            Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => ("memory-setup", None),
         };
 
         let started = Instant::now();
@@ -686,7 +685,7 @@ impl Memory {
             .map_err(Error::StartMemory)?;
 
         inner.job = number;
-        if let Some(clear_state) = check_clear {
+        if let Some(clear_state) = clear_state {
             if clear_state {
                 inner.state = None;
             }
@@ -752,7 +751,7 @@ impl Memory {
             if set_up {
                 inner.calls.reset();
             } else {
-                inner.calls.recheck_since(started);
+                inner.calls.recheck(started);
             }
             self.shared.work.notify_all();
         }
@@ -820,18 +819,11 @@ impl Memory {
             "--access-key-id",
             req.access_key_id.trim(),
         ];
-        if let Some(endpoint) = req
-            .endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            args.push("--endpoint");
-            args.push(endpoint);
-        }
-        if let Some(team) = req.team.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--team");
-            args.push(team);
+        for (flag, value) in [("--endpoint", &req.endpoint), ("--team", &req.team)] {
+            let value = value.as_deref().unwrap_or_default().trim();
+            if !value.is_empty() {
+                args.extend([flag, value]);
+            }
         }
         let secret = format!("{}\n", req.secret_access_key.trim());
 
@@ -988,29 +980,16 @@ impl Memory {
         // Trigger the initial check when `job == 0` before waiting on `changed`.
         drop(self.state());
 
-        let deadline = Instant::now() + self.doctor_timeout.min(CHECK_WAIT);
-        let mut inner = self.lock();
-        // Wait for both initial checks (`state.is_none()`) and quiet project-switch checks
-        // (`done_job != job` when `clear_state: false` kept the previous project's state).
-        while (inner.state.is_none() || inner.done_job != inner.job)
-            && inner.job != 0
-            && inner.setup != Some(Setup::Running)
-        {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-
-            inner = self
-                .shared
-                .changed
-                .wait_timeout(inner, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
-
-        let still_checking = inner.setup != Some(Setup::Running)
-            && (inner.state.is_none() || inner.done_job != inner.job);
+        let limit = self.doctor_timeout.min(CHECK_WAIT);
+        let inner = self
+            .shared
+            .changed
+            .wait_timeout_while(self.lock(), limit, |inner| {
+                inner.job != 0 && inner.checking()
+            })
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+        let still_checking = inner.checking();
         drop(inner);
         if still_checking {
             return None;
@@ -1067,9 +1046,7 @@ impl Memory {
 
     fn recall(&self, query: Query) -> Result<Reply<Recall>> {
         let text = query.text.clone();
-        self.ask(Task::Recall(query), |calls| {
-            settled(&mut calls.recalls, &mut calls.recalls_order, &text)
-        })
+        self.ask(Task::Recall(query), |calls| calls.recalls.settled(&text))
     }
 
     /// Memory `id` whole, its history with it, as far as it is known.
@@ -1079,9 +1056,7 @@ impl Memory {
     /// As [`Memory::recall_file`].
     pub(crate) fn detail(&self, id: MemoryId) -> Result<Reply<Detail>> {
         let key = id.clone();
-        self.ask(Task::Detail(id), |calls| {
-            settled(&mut calls.details, &mut calls.details_order, &key)
-        })
+        self.ask(Task::Detail(id), |calls| calls.details.settled(&key))
     }
 
     /// Pulls the team's latest notes into the server's index: the first call queues it, and
@@ -1121,11 +1096,9 @@ impl Memory {
         let key = job.clone();
         let limit = self.unread_limit;
         self.ask_once(Task::Remember(job), again, |calls| {
-            let removed = calls.remembered.remove(&key);
-            if removed.is_some() {
-                calls.remembered_order.retain(|k| k != &key);
-            }
-            removed
+            calls
+                .remembered
+                .take(&key)
                 .filter(|(ended, _)| again || ended.elapsed() <= limit)
                 .map(|(_, answer)| answer)
         })
@@ -1147,13 +1120,12 @@ impl Memory {
             }
             // No ending kept: the server could not be asked (a handshake found it unusable,
             // and its queue was let go of), which its health says, else the ending is lost.
-            return Ok(match answered(calls) {
-                Some(Ok(found)) => Reply::Ready(found),
-                Some(Err(error)) => Reply::Failed { error },
-                None => calls.health.reply().unwrap_or_else(|| Reply::Failed {
+            return Ok(answered(calls)
+                .map(Reply::from)
+                .or_else(|| calls.health.reply())
+                .unwrap_or_else(|| Reply::Failed {
                     error: LOST_ENDING.to_owned(),
-                }),
-            });
+                }));
         }
         self.ask(task, answered)
     }
@@ -1188,10 +1160,7 @@ impl Memory {
             return Ok(Vec::new());
         }
 
-        let (reply, answer) = mpsc::sync_channel(1);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let id;
-        {
+        let asked = {
             let mut inner = self.lock();
             if let Some(why) = inner.calls.health.problem() {
                 return Err(why);
@@ -1200,41 +1169,26 @@ impl Memory {
             if inner.calls.closed {
                 return Err(WINDOW_CLOSED.to_owned());
             }
-            let same_project = inner.project.as_ref().is_some_and(|open| open.root == root);
-            if !same_project {
+            if !inner.is_open(root) {
                 // `hippius-mem` selects its profile/vault from the git origin of its working
                 // directory; routing another repository's review through the open project's
                 // persistent MCP server would query the wrong profile vault.
                 return Err(NOT_THE_OPEN_PROJECT.to_owned());
             }
 
-            inner.calls.reviews += 1;
-            id = inner.calls.reviews;
-            let task = ReviewRecall {
-                id,
-                queries: queries.into_iter().map(cut).collect(),
-                reply,
-                cancelled: Arc::clone(&cancelled),
-            };
-            self.queue(&mut inner, Task::Review(task))
-                .map_err(|error| error_chain(&error))?;
-        }
+            let queries = queries.into_iter().map(cut).collect();
+            self.queue_asked(&mut inner, |asker| {
+                Task::Review(ReviewRecall { queries, asker })
+            })
+            .map_err(|error| error_chain(&error))?
+        };
 
-        match answer.recv_timeout(self.review_wait) {
+        match self.wait_for(&asked, self.review_wait) {
             Ok(found) => found,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // No one will read its answer: signal cancellation so an in-flight review
-                // stops before its remaining RPCs, and drop it if still queued.
-                cancelled.store(true, Ordering::Relaxed);
-                self.lock()
-                    .calls
-                    .queue
-                    .retain(|task| !matches!(task, Task::Review(review) if review.id == id));
-                Err(format!(
-                    "{PROGRAM} was slow to answer (over {})",
-                    duration_words(self.review_wait)
-                ))
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "{PROGRAM} was slow to answer (over {})",
+                duration_words(self.review_wait)
+            )),
             // Dropped from the queue before it ran: the server cannot be asked, another
             // project opened, or the window closed.
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.stopped_why()),
@@ -1357,13 +1311,10 @@ impl Memory {
         }
 
         let samples: Vec<String> = samples.iter().map(|&sample| sample.to_owned()).collect();
-        let (reply, answer) = mpsc::sync_channel(1);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let id;
-        {
+        let asked = {
             let mut inner = self.lock();
-            let same_project = inner.project.as_ref().is_some_and(|open| open.root == root);
-            if inner.calls.closed || inner.calls.health.problem().is_some() || !same_project {
+            if inner.calls.closed || inner.calls.health.problem().is_some() || !inner.is_open(root)
+            {
                 return None;
             }
 
@@ -1384,34 +1335,18 @@ impl Memory {
                 return None;
             }
 
-            inner.calls.reviews += 1;
-            id = inner.calls.reviews;
-            let task = TasteTask {
-                id,
-                samples,
-                reply,
-                cancelled: Arc::clone(&cancelled),
-            };
-            self.queue(&mut inner, Task::Taste(task)).ok()?;
-        }
+            self.queue_asked(&mut inner, |asker| {
+                Task::Taste(TasteTask { samples, asker })
+            })
+            .ok()?
+        };
 
         // Its answer is kept for the next prompt; no one reads it here.
         if !wait {
             return None;
         }
 
-        let found = answer.recv_timeout(self.taste_wait);
-        if found.is_err() {
-            // No one reads its answer now: a call under way ends its calls, and a queued one
-            // leaves the queue.
-            cancelled.store(true, Ordering::Relaxed);
-            self.lock()
-                .calls
-                .queue
-                .retain(|task| !matches!(task, Task::Taste(taste) if taste.id == id));
-        }
-
-        found.ok().flatten()
+        self.wait_for(&asked, self.taste_wait).ok().flatten()
     }
 
     /// Stops the memory thread and its server: the window closes. Does not wait for either.
@@ -1436,10 +1371,7 @@ impl Memory {
     ) -> Result<Reply<T>> {
         let mut inner = self.lock();
         if let Some(answer) = answered(&mut inner.calls) {
-            return Ok(match answer {
-                Ok(found) => Reply::Ready(found),
-                Err(error) => Reply::Failed { error },
-            });
+            return Ok(answer.into());
         }
         if inner.calls.closed {
             return Ok(Reply::Failed {
@@ -1485,6 +1417,62 @@ impl Memory {
         self.shared.work.notify_all();
 
         Ok(())
+    }
+
+    /// Queues the task `task` makes for a caller that waits for its answer
+    /// ([`Memory::wait_for`]), under the state's lock `inner`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memory::queue`].
+    fn queue_asked<T>(
+        &self,
+        inner: &mut Inner,
+        task: impl FnOnce(Asker<T>) -> Task,
+    ) -> Result<Asked<T>> {
+        inner.calls.asked += 1;
+        let id = inner.calls.asked;
+        // One answer, so a send never waits.
+        let (reply, answer) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let asker = Asker {
+            id,
+            reply,
+            cancelled: Arc::clone(&cancelled),
+        };
+        self.queue(inner, task(asker))?;
+
+        Ok(Asked {
+            id,
+            answer,
+            cancelled,
+        })
+    }
+
+    /// Waits up to `limit` for the answer to `asked`. Once that ran out no one reads the
+    /// answer: a task still queued leaves the queue, and one running is told, so it can stop
+    /// before its next call.
+    ///
+    /// # Errors
+    ///
+    /// `Timeout` when `limit` ran out; `Disconnected` when the task was dropped from the queue
+    /// before it ran: the server cannot be asked, another project opened, a full queue made
+    /// room, or the window closed.
+    fn wait_for<T>(
+        &self,
+        asked: &Asked<T>,
+        limit: Duration,
+    ) -> std::result::Result<T, mpsc::RecvTimeoutError> {
+        let found = asked.answer.recv_timeout(limit);
+        if matches!(found, Err(mpsc::RecvTimeoutError::Timeout)) {
+            asked.cancelled.store(true, Ordering::Relaxed);
+            self.lock()
+                .calls
+                .queue
+                .retain(|task| task.asker_id() != Some(asked.id));
+        }
+
+        found
     }
 
     /// Why a call stopped with nothing to store ([`Done::Unusable`]), or a queued task was
@@ -1556,7 +1544,7 @@ impl Memory {
                     server.call_tool("recall", &arguments, deadline)
                 });
                 self.store(next, done, |calls, answer| {
-                    calls.insert_recall(query.text.clone(), answer);
+                    calls.recalls.insert(query.text.clone(), answer);
                 });
             }
             Task::Detail(id) => {
@@ -1567,7 +1555,7 @@ impl Memory {
                     Ok(Detail::new(note, history))
                 });
                 self.store(next, done, |calls, answer| {
-                    calls.insert_detail(id.clone(), answer);
+                    calls.details.insert(id.clone(), answer);
                 });
             }
             Task::Refresh => {
@@ -1584,11 +1572,8 @@ impl Memory {
             Task::Remember(job) => self.run_remember(server, next, job),
             Task::Review(review) => {
                 let found = self.review_memories(server, next, review);
-                self.lock().calls.running = None;
-                self.shared.changed.notify_all();
-                // Fails only when the start thread stopped waiting and dropped its end: no one
-                // reads the answer then. One send on a channel of one never finds it full.
-                drop(review.reply.try_send(found));
+                self.ended();
+                review.asker.answer(found);
             }
             Task::HubRecall(hub) => {
                 let arguments = RecallArguments {
@@ -1598,33 +1583,9 @@ impl Memory {
                 let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
                     server.call_tool::<Recall>("recall", &arguments, deadline)
                 });
-                self.lock().calls.running = None;
-                self.shared.changed.notify_all();
-                let answer = self.found(done).map(|recall| {
-                    let mut seen = std::collections::HashSet::new();
-                    recall
-                        .pointers
-                        .into_iter()
-                        .filter_map(|p| {
-                            if p.weak {
-                                return None;
-                            }
-                            let id = MemoryId::parse(p.id.trim()).ok()?;
-                            let summary = p.summary.trim();
-                            if summary.is_empty() || !seen.insert(id.0.clone()) {
-                                return None;
-                            }
-
-                            Some(HubMemoryHit {
-                                id: id.0,
-                                summary: summary.to_owned(),
-                                kind: p.kind,
-                            })
-                        })
-                        .take(hub.limit)
-                        .collect()
-                });
-                drop(hub.reply.try_send(answer));
+                self.ended();
+                hub.asker
+                    .answer(self.found(done).map(|recall| hub_hits(recall, hub.limit)));
             }
             Task::Taste(taste) => {
                 let found = self.team_taste(server, next, taste);
@@ -1645,9 +1606,7 @@ impl Memory {
                     }
                 }
                 self.shared.changed.notify_all();
-
-                // Fails when the caller stopped waiting, or never waited: no one reads it then.
-                drop(taste.reply.try_send(found.ok().flatten()));
+                taste.asker.answer(found.ok().flatten());
             }
         }
     }
@@ -1665,7 +1624,7 @@ impl Memory {
         let mut personal = Vec::new();
 
         for sample in &taste.samples {
-            if taste.cancelled.load(Ordering::Relaxed) {
+            if taste.asker.gave_up() {
                 return Err("the prompt stopped waiting".to_owned());
             }
 
@@ -1683,7 +1642,7 @@ impl Memory {
             personal.extend(found.personal_profiles);
         }
 
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut text = String::new();
         let profiles = team
             .iter()
@@ -1719,9 +1678,7 @@ impl Memory {
         repo_dir: &Path,
         limit: usize,
     ) -> Option<std::result::Result<Vec<HubMemoryHit>, String>> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        let id;
-        {
+        let asked = {
             let mut inner = self.lock();
             if inner.calls.closed || !inner.calls.worker || inner.calls.health.problem().is_some() {
                 return None;
@@ -1734,32 +1691,23 @@ impl Memory {
             if project.root != repo_dir {
                 return None;
             }
-            inner.calls.reviews += 1;
-            id = inner.calls.reviews;
-            let task = HubRecallTask {
-                id,
-                query: query.to_owned(),
-                repo: repo.map(str::to_owned),
-                limit,
-                reply,
+            let task = |asker| {
+                Task::HubRecall(HubRecallTask {
+                    query: query.to_owned(),
+                    repo: repo.map(str::to_owned),
+                    limit,
+                    asker,
+                })
             };
-            if self.queue(&mut inner, Task::HubRecall(task)).is_err() {
-                return None;
-            }
-        }
+            self.queue_asked(&mut inner, task).ok()?
+        };
 
-        match answer.recv_timeout(self.call_timeout) {
+        match self.wait_for(&asked, self.call_timeout) {
             Ok(result) => Some(result),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.lock()
-                    .calls
-                    .queue
-                    .retain(|task| !matches!(task, Task::HubRecall(hub) if hub.id == id));
-                Some(Err(format!(
-                    "`{PROGRAM}` did not answer within {}",
-                    duration_words(self.call_timeout)
-                )))
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(Err(format!(
+                "`{PROGRAM}` did not answer within {}",
+                duration_words(self.call_timeout)
+            ))),
             // Dropped from the queue on transient saturation or project switch: return `None`
             // so `recall_for_hub_repo` can fall back to the CLI, unless the window closed.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1788,7 +1736,7 @@ impl Memory {
         }
         let mut notes = Vec::new();
         for id in strong_by_rank(&recalls) {
-            if review.cancelled.load(Ordering::Relaxed) {
+            if review.asker.gave_up() {
                 return Ok(notes);
             }
             if notes.len() == review::MAX_MEMORIES {
@@ -1856,7 +1804,8 @@ impl Memory {
         if inner.calls.epoch == next.epoch {
             inner
                 .calls
-                .insert_recall(query.to_owned(), Ok(recall.clone()));
+                .recalls
+                .insert(query.to_owned(), Ok(recall.clone()));
         }
 
         Ok(recall)
@@ -1910,10 +1859,7 @@ impl Memory {
         // would queue it again. Only another project or a closed window drop it: no page asks
         // for it then.
         let mut inner = self.lock();
-        let same_project = inner
-            .project
-            .as_ref()
-            .is_some_and(|project| project.root == next.project.root);
+        let same_project = inner.is_open(&next.project.root);
         let calls = &mut inner.calls;
         calls.running = None;
         if same_project && !calls.closed {
@@ -1931,7 +1877,9 @@ impl Memory {
             if answer.is_ok() {
                 calls.clear_caches();
             }
-            calls.insert_remembered(job.clone(), answer);
+            calls
+                .remembered
+                .insert(job.clone(), (Instant::now(), answer));
         }
         self.shared.changed.notify_all();
     }
@@ -2236,6 +2184,12 @@ impl Memory {
         Some(error)
     }
 
+    /// The task running ended, with nothing to store.
+    fn ended(&self) {
+        self.lock().calls.running = None;
+        self.shared.changed.notify_all();
+    }
+
     /// Stores what a task found, unless the project changed while it ran.
     fn store<T>(&self, next: &Next, done: Done<T>, put: impl FnOnce(&mut Calls, Answer<T>)) {
         let mut inner = self.lock();
@@ -2472,6 +2426,15 @@ pub(crate) enum UnavailableReason {
 /// What a call found, or why it failed.
 type Answer<T> = std::result::Result<T, String>;
 
+impl<T> From<Answer<T>> for Reply<T> {
+    fn from(answer: Answer<T>) -> Self {
+        match answer {
+            Ok(found) => Self::Ready(found),
+            Err(error) => Self::Failed { error },
+        }
+    }
+}
+
 /// The open project, as the program runs in it.
 #[derive(Debug, Clone)]
 struct Project {
@@ -2494,26 +2457,79 @@ enum Task {
     Taste(TasteTask),
 }
 
-/// A review's recall ([`Memory::recall_review`]): its queries, each cut, and where its answer
-/// goes. Equal only to itself, by `id`: two reviews of the same work each wait on their own
-/// answer. Its `Debug` counts the queries: they quote the engineer's notes.
+impl Task {
+    /// The [`Asker::id`] of a task a caller waits on.
+    fn asker_id(&self) -> Option<u64> {
+        match self {
+            Self::Review(review) => Some(review.asker.id),
+            Self::HubRecall(hub) => Some(hub.asker.id),
+            Self::Taste(taste) => Some(taste.asker.id),
+            Self::Recall(_) | Self::Detail(_) | Self::Refresh | Self::Remember(_) => None,
+        }
+    }
+}
+
+/// A caller that waits for a task's answer, as the memory thread sees it. Equal only to
+/// itself, by `id`: two reviews of the same work each wait on their own answer.
 #[derive(Clone)]
-struct ReviewRecall {
-    /// [`Calls::reviews`] when it was asked.
+struct Asker<T> {
+    /// [`Calls::asked`] when it asked.
     id: u64,
-    queries: Vec<String>,
-    reply: mpsc::SyncSender<std::result::Result<Vec<MemoryNote>, String>>,
+    reply: mpsc::SyncSender<T>,
     cancelled: Arc<AtomicBool>,
 }
 
-/// A Hub or Planning recall routed through the persistent stdio MCP server.
-#[derive(Clone)]
-struct HubRecallTask {
+impl<T> Asker<T> {
+    fn gave_up(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn answer(&self, found: T) {
+        // Fails only when the caller stopped waiting, or never waited, and dropped its end: no
+        // one reads the answer then. The one send on a channel of one never finds it full.
+        drop(self.reply.try_send(found));
+    }
+}
+
+impl<T> PartialEq for Asker<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<T> Eq for Asker<T> {}
+
+impl<T> fmt::Debug for Asker<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asker")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The caller's own side of an [`Asker`], which [`Memory::wait_for`] waits on.
+struct Asked<T> {
     id: u64,
+    answer: mpsc::Receiver<T>,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// A review's recall ([`Memory::recall_review`]): its queries, each cut. Its `Debug` counts
+/// them: they quote the engineer's notes.
+#[derive(Clone, PartialEq, Eq)]
+struct ReviewRecall {
+    queries: Vec<String>,
+    asker: Asker<Answer<Vec<MemoryNote>>>,
+}
+
+/// A Hub or Planning recall routed through the persistent stdio MCP server. Its `Debug` leaves
+/// the query out.
+#[derive(Clone, PartialEq, Eq)]
+struct HubRecallTask {
     query: String,
     repo: Option<String>,
     limit: usize,
-    reply: mpsc::SyncSender<std::result::Result<Vec<HubMemoryHit>, String>>,
+    asker: Asker<Answer<Vec<HubMemoryHit>>>,
 }
 
 /// The team's coding taste found for the sample file names `samples`, at `at`: `None` when
@@ -2524,62 +2540,26 @@ struct KeptTaste {
     text: Option<String>,
 }
 
-/// The team's coding taste for a prompt ([`Memory::taste`]): a sample file name per language,
-/// and where its answer goes. Equal only to itself, by `id`.
-#[derive(Clone)]
+/// The team's coding taste for a prompt ([`Memory::taste`]): a sample file name per language.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct TasteTask {
-    id: u64,
     samples: Vec<String>,
-    reply: mpsc::SyncSender<Option<String>>,
-    cancelled: Arc<AtomicBool>,
+    asker: Asker<Option<String>>,
 }
-
-impl PartialEq for TasteTask {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for TasteTask {}
-
-impl fmt::Debug for TasteTask {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TasteTask")
-            .field("id", &self.id)
-            .field("samples", &self.samples)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for HubRecallTask {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for HubRecallTask {}
 
 impl fmt::Debug for HubRecallTask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HubRecallTask")
-            .field("id", &self.id)
+            .field("asker", &self.asker)
             .field("repo", &self.repo)
             .finish_non_exhaustive()
     }
 }
 
-impl PartialEq for ReviewRecall {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for ReviewRecall {}
-
 impl fmt::Debug for ReviewRecall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReviewRecall")
-            .field("id", &self.id)
+            .field("asker", &self.asker)
             .field("queries", &self.queries.len())
             .finish_non_exhaustive()
     }
@@ -2607,19 +2587,16 @@ struct Calls {
     /// At most [`QUEUE_CAP`] tasks, each once, none of them `running`.
     queue: VecDeque<Task>,
     running: Option<Task>,
-    recalls: HashMap<String, Answer<Recall>>,
-    recalls_order: VecDeque<String>,
-    details: HashMap<MemoryId, Answer<Detail>>,
-    details_order: VecDeque<MemoryId>,
+    recalls: Kept<String, Answer<Recall>, ANSWERS_CAP>,
+    details: Kept<MemoryId, Answer<Detail>, ANSWERS_CAP>,
     /// The last refresh's ending and when it ended, until read, or until [`UNREAD_LIMIT`]
     /// passed.
     refreshed: Option<(Instant, Answer<Refreshed>)>,
     /// Each remember's ending and when it ended, until read once ([`Memory::remember`]), or
     /// until [`UNREAD_LIMIT`] passed.
-    remembered: HashMap<RememberJob, (Instant, Answer<Remembered>)>,
-    remembered_order: VecDeque<RememberJob>,
-    /// Counts the reviews' recalls asked, to tell each apart ([`ReviewRecall::id`]).
-    reviews: u64,
+    remembered: Kept<RememberJob, (Instant, Answer<Remembered>), REMEMBERED_CAP>,
+    /// Counts the tasks a caller waits on, to tell each apart ([`Asker::id`]).
+    asked: u64,
     /// The team's coding taste last found, for [`TASTE_FRESH`] ([`Memory::taste`]).
     taste: Option<KeptTaste>,
     health: Health,
@@ -2634,44 +2611,16 @@ struct Calls {
 impl Calls {
     fn clear_caches(&mut self) {
         self.recalls.clear();
-        self.recalls_order.clear();
         self.details.clear();
-        self.details_order.clear();
         self.taste = None;
-    }
-
-    fn insert_recall(&mut self, key: String, answer: Answer<Recall>) {
-        insert_capped(
-            &mut self.recalls,
-            &mut self.recalls_order,
-            ANSWERS_CAP,
-            (key, answer),
-        );
-    }
-
-    fn insert_detail(&mut self, key: MemoryId, answer: Answer<Detail>) {
-        insert_capped(
-            &mut self.details,
-            &mut self.details_order,
-            ANSWERS_CAP,
-            (key, answer),
-        );
-    }
-
-    fn insert_remembered(&mut self, key: RememberJob, answer: Answer<Remembered>) {
-        insert_capped(
-            &mut self.remembered,
-            &mut self.remembered_order,
-            REMEMBERED_CAP,
-            (key, (Instant::now(), answer)),
-        );
     }
 
     /// Forgets what made the server unusable, and the answers kept: a new check. Starts a new
     /// epoch, so nothing begun before it stores an answer or a health, and its server stops.
     fn reset(&mut self) {
         self.new_epoch();
-        self.recheck();
+        self.last_death = None;
+        self.recheck(Instant::now());
     }
 
     /// Nothing begun before now stores an answer or a health, and the server stops.
@@ -2682,20 +2631,11 @@ impl Calls {
     /// Forgets what made the server unusable, and the answers kept, leaving the server and
     /// what it is doing alone. Preserves any server death recorded *after* `started` so a
     /// background check completing mid-restart cannot erase the first death of a crash loop.
-    fn recheck_since(&mut self, started: Instant) {
+    fn recheck(&mut self, started: Instant) {
         self.health = Health::Usable;
         if self.last_death.is_some_and(|at| at < started) {
             self.last_death = None;
         }
-        self.cold_timeouts = 0;
-        self.clear_caches();
-    }
-
-    /// Forgets what made the server unusable, and the answers kept, leaving the server and
-    /// what it is doing alone.
-    fn recheck(&mut self) {
-        self.health = Health::Usable;
-        self.last_death = None;
         self.cold_timeouts = 0;
         self.clear_caches();
     }
@@ -2707,7 +2647,6 @@ impl Calls {
         self.open_file = None;
         self.refreshed = None;
         self.remembered.clear();
-        self.remembered_order.clear();
         self.kill_server();
     }
 
@@ -2729,14 +2668,9 @@ impl Calls {
         }
         if self.queue.len() == QUEUE_CAP {
             let open = self.open_file.as_deref();
-            let closed_file = self.queue.iter().position(|queued| match queued {
-                Task::Recall(query) => query.file.is_some() && query.file.as_deref() != open,
-                Task::Detail(_)
-                | Task::Refresh
-                | Task::Remember(_)
-                | Task::Review(_)
-                | Task::HubRecall(_)
-                | Task::Taste(_) => false,
+            let closed_file = self.queue.iter().position(|queued| {
+                matches!(queued, Task::Recall(query)
+                    if query.file.is_some() && query.file.as_deref() != open)
             });
             let droppable = |queued: &Task| match queued {
                 Task::Recall(_) | Task::Detail(_) | Task::HubRecall(_) | Task::Taste(_) => true,
@@ -2948,34 +2882,14 @@ struct RememberArguments<'a> {
     force: bool,
 }
 
-/// Keeps `value` under `key` in `map`, whose keys `order` lists oldest first. A new key past
-/// `cap` entries drops the oldest first; a key already kept keeps its place.
-fn insert_capped<K: Hash + Eq + Clone, V>(
-    map: &mut HashMap<K, V>,
-    order: &mut VecDeque<K>,
-    cap: usize,
-    (key, value): (K, V),
-) {
-    if !map.contains_key(&key) {
-        while map.len() >= cap {
-            let Some(oldest) = order.pop_front() else {
-                break;
-            };
-            map.remove(&oldest);
-        }
-        order.push_back(key.clone());
-    }
-    map.insert(key, value);
-}
-
 mod helpers;
 #[cfg(test)]
 use helpers::user_config_from;
 pub(crate) use helpers::{HubMemoryHit, HubRecallRequest, not_ready};
 use helpers::{
-    Outcome, Place, cut, duration_words, exit_words, exited, find, last_words, parse_backend_toml,
-    parse_cli_recall, run, run_with_stdin, settled, stdio_server, strong_by_rank, user_config,
-    validate_cli_arg,
+    Kept, Outcome, Place, cut, duration_words, exit_words, exited, find, hub_hits, last_words,
+    parse_backend_toml, parse_cli_recall, run, run_with_stdin, stdio_server, strong_by_rank,
+    user_config, validate_cli_arg,
 };
 
 /// The environment of the real program in tests: a home of its own, with every variable that
@@ -3097,14 +3011,9 @@ impl Memory {
 
     /// Waits until the memory thread has run every task queued.
     pub(crate) fn wait_idle(&self) {
-        let mut inner = self.lock();
-        while !inner.calls.queue.is_empty() || inner.calls.running.is_some() {
-            inner = self
-                .shared
-                .changed
-                .wait(inner)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        drop(
+            self.wait_while(|inner| !inner.calls.queue.is_empty() || inner.calls.running.is_some()),
+        );
     }
 
     /// Runs the program in `home`, reading the embedding model from `model_cache`.
@@ -3119,35 +3028,29 @@ impl Memory {
 
     /// Waits until `count` jobs have ended, the dropped ones included.
     pub(crate) fn wait_finished(&self, count: u64) {
-        let mut inner = self.lock();
-        while inner.finished < count {
-            inner = self
-                .shared
-                .changed
-                .wait(inner)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        drop(self.wait_while(|inner| inner.finished < count));
     }
 
     /// The state once no job runs, waiting for the latest one. Starts the first check when
     /// none ran.
     pub(crate) fn wait(&self) -> State {
         drop(self.status());
-        let mut inner = self.lock();
-        loop {
-            if let (Some(state), true, false) = (
-                &inner.state,
-                inner.done_job == inner.job,
-                inner.setup == Some(Setup::Running),
-            ) {
-                return state.clone();
-            }
-            inner = self
-                .shared
-                .changed
-                .wait(inner)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        self.wait_while(|inner| {
+            inner.state.is_none()
+                || inner.done_job != inner.job
+                || inner.setup == Some(Setup::Running)
+        })
+        .state
+        .clone()
+        .expect("waited until there is one")
+    }
+
+    /// Waits until `busy` is false, and gives the state then, locked.
+    fn wait_while(&self, mut busy: impl FnMut(&Inner) -> bool) -> MutexGuard<'_, Inner> {
+        self.shared
+            .changed
+            .wait_while(self.lock(), |inner| busy(inner))
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

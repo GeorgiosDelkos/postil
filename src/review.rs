@@ -155,6 +155,7 @@ const MEMORY_END: &str = "End of team memory.\n\n";
 /// A pipeline's memories are the Hub's recall pointers, which have no author or body: both are
 /// then empty, and the block shows the summary alone. Its `Debug` shows the id and sizes only:
 /// the text is a teammate's.
+#[derive(Clone)]
 pub(crate) struct MemoryNote {
     pub(crate) id: String,
     /// What kind of fact it is, as hippius-mem names it (`gotcha`, `decision`, ...).
