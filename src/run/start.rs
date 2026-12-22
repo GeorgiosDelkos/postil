@@ -151,16 +151,15 @@ impl Runner {
             }
 
             let mut slots = runner.slots();
-            if slots.let_go(&id, generation) {
+            let Some(slot) = slots.held_by(&id, generation) else {
                 // The run already says why. An agent that started after all is stopped by
                 // dropping it, after the lock: dropping it waits for its process.
                 drop(slots);
                 drop(opened);
 
                 return;
-            }
+            };
 
-            let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
             match opened {
                 Err(error) => {
                     slot.agent = Held::None;
@@ -251,11 +250,7 @@ impl Runner {
             // `starting` stops it.
             {
                 let mut slots = self.slots();
-                if slots.let_go(&id, generation) {
-                    return None;
-                }
-
-                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+                let slot = slots.held_by(&id, generation)?;
                 slot.agent = Held::Starting(starting.stopper());
             }
 
@@ -286,11 +281,7 @@ impl Runner {
             // reports reaches the run; dropped after the lock, as dropping waits for it.
             let released = {
                 let mut slots = self.slots();
-                if slots.let_go(&id, generation) {
-                    return None;
-                }
-
-                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+                let slot = slots.held_by(&id, generation)?;
                 let released = slot.release_agent();
                 pending.generation = slot.generation;
                 released
@@ -492,12 +483,11 @@ impl Runner {
     fn recall_for_review(&self, pending: &mut Pending, snapshots: &ReviewSnapshots) {
         let id = &pending.thread.id;
         let (asked, files) = {
-            let slots = self.slots();
-            if slots.let_go(id, pending.generation) {
-                return;
-            }
-
-            let Some(chain) = slots.by_thread.get(id).and_then(|slot| slot.chain.as_ref()) else {
+            let mut slots = self.slots();
+            let Some(chain) = slots
+                .held_by(id, pending.generation)
+                .and_then(|slot| slot.chain.as_ref())
+            else {
                 return;
             };
             (
@@ -523,13 +513,8 @@ impl Runner {
 
         let work = {
             let mut slots = self.slots();
-            if slots.let_go(id, pending.generation) {
-                return;
-            }
-
             let Some(chain) = slots
-                .by_thread
-                .get_mut(id)
+                .held_by(id, pending.generation)
                 .and_then(|slot| slot.chain.as_mut())
             else {
                 return;
@@ -596,14 +581,9 @@ impl Runner {
             }
         }
 
-        let mut queries = Vec::with_capacity(paths.len() + 1);
-        if !asked.is_empty() {
-            queries.push(asked);
-        }
+        let asked = Some(asked).filter(|asked| !asked.is_empty());
 
-        queries.extend(paths);
-
-        Ok(queries)
+        Ok(asked.into_iter().chain(paths).collect())
     }
 
     /// Takes new thread `id`, whose worktree will not be made, out of the record, and removes
@@ -632,8 +612,6 @@ impl Runner {
 
         let thread = &pending.thread;
         let remake = matches!(pending.worktree, Worktree::Remake { .. });
-        let mark =
-            |state: State| thread::update(&self.repo, &thread.id, |stored| stored.state = state);
         // A remade thread is marked open once its worktree is there: a quit between the two
         // leaves it evicted with its worktree, which its next run takes back
         // ([`Runner::open_thread`]), never open with none.
@@ -642,7 +620,9 @@ impl Runner {
             .and_then(|()| thread::make(&self.repo, thread))
             .and_then(|skipped| {
                 if remake {
-                    mark(State::Open)?;
+                    thread::update(&self.repo, &thread.id, |stored| {
+                        stored.state = State::Open;
+                    })?;
                 }
                 Ok(skipped)
             });

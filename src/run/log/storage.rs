@@ -17,6 +17,32 @@ use crate::acp::{ContentBlock, Location, SessionUpdate, ToolKind};
 use crate::error::{Error, Result};
 use crate::files::{Versioned, other_version, parse_versioned};
 
+/// The [`Error::WriteRun`] of a failed write to `path`.
+pub(super) fn cannot_write(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    |source| Error::WriteRun {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// The [`Error::ReadRun`] of a failed read of `path`.
+pub(super) fn cannot_read(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    |source| Error::ReadRun {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Opens the lock file `runs/active.lock` at `path`, making it when missing.
+fn open_active(path: &Path) -> io::Result<File> {
+    File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+}
+
 /// Opens `runs/active.lock` in the runs directory `dir`, making both when missing, and takes
 /// its exclusive lock, held until the returned file is dropped. [`Run::create`] holds it while
 /// it takes a run number and its thread's lock, waits for a thread's lock and counts live runs
@@ -29,27 +55,11 @@ use crate::files::{Versioned, other_version, parse_versioned};
 /// [`Error::RunElsewhere`] while another window holds it past [`ACTIVE_LOCK_PATIENCE`], and
 /// [`Error::WriteRun`] when the file cannot be made or locked.
 pub(super) fn hold_run_lock(dir: &Path) -> Result<File> {
-    let error = |path: &Path| {
-        let path = path.to_owned();
-        move |source| Error::WriteRun { path, source }
-    };
-    fs::create_dir_all(dir).map_err(error(dir))?;
+    fs::create_dir_all(dir).map_err(cannot_write(dir))?;
 
-    let active_path = dir.join("active.lock");
-    let active = File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&active_path)
-        .map_err(error(&active_path))?;
-    take_lock(&active, ACTIVE_LOCK_PATIENCE).map_err(|source| match source {
-        TryLockError::WouldBlock => Error::RunElsewhere,
-        TryLockError::Error(source) => Error::WriteRun {
-            path: active_path.clone(),
-            source,
-        },
-    })?;
+    let path = dir.join("active.lock");
+    let active = open_active(&path).map_err(cannot_write(&path))?;
+    take_lock(&active, &path, ACTIVE_LOCK_PATIENCE)?;
 
     Ok(active)
 }
@@ -58,13 +68,7 @@ pub(super) fn hold_run_lock(dir: &Path) -> Result<File> {
 /// when nothing holds it now, else `None`: for work that a later open can do as well, which
 /// must not wait on a run another window is creating. Makes the lock file, never `dir`.
 pub(in crate::run) fn try_run_lock(dir: &Path) -> Option<File> {
-    let active = File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join("active.lock"))
-        .ok()?;
+    let active = open_active(&dir.join("active.lock")).ok()?;
     active.try_lock().ok()?;
     Some(active)
 }
@@ -88,10 +92,7 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
     }
 
     let threads = threads_dir(dir);
-    fs::create_dir_all(&threads).map_err(|source| Error::WriteRun {
-        path: threads.clone(),
-        source,
-    })?;
+    fs::create_dir_all(&threads).map_err(cannot_write(&threads))?;
 
     let path = threads.join(format!("{id}.lock"));
     let deadline = Instant::now() + LOCK_PATIENCE;
@@ -102,18 +103,9 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
             .write(true)
             .truncate(false)
             .open(&path)
-            .map_err(|source| Error::WriteRun {
-                path: path.clone(),
-                source,
-            })?;
+            .map_err(cannot_write(&path))?;
         let left = deadline.saturating_duration_since(Instant::now());
-        take_lock(&file, left).map_err(|source| match source {
-            TryLockError::WouldBlock => Error::RunElsewhere,
-            TryLockError::Error(source) => Error::WriteRun {
-                path: path.clone(),
-                source,
-            },
-        })?;
+        take_lock(&file, &path, left)?;
 
         // Verify the locked descriptor still matches the inode at `path`: another holder may
         // have unlinked the file via `remove_thread_lock` while we waited for its flock.
@@ -132,15 +124,11 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
 fn same_inode(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    let Ok(fd_meta) = file.metadata() else {
-        return false;
-    };
-
-    let Ok(path_meta) = fs::metadata(path) else {
-        return false;
-    };
-
-    fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
+    let inode = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(held), Ok(linked)) => inode(held) == inode(linked),
+        _ => false,
+    }
 }
 
 #[cfg(not(unix))]
@@ -183,20 +171,12 @@ pub(super) fn live_threads(dir: &Path, except: Option<&str>) -> Result<Vec<Strin
     let entries = match fs::read_dir(&threads) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(Error::ReadRun {
-                path: threads,
-                source,
-            });
-        }
+        Err(error) => return Err(cannot_read(&threads)(error)),
     };
 
     let mut live = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|source| Error::ReadRun {
-            path: threads.clone(),
-            source,
-        })?;
+        let entry = entry.map_err(cannot_read(&threads))?;
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".lock")) else {
             continue;
@@ -209,23 +189,13 @@ pub(super) fn live_threads(dir: &Path, except: Option<&str>) -> Result<Vec<Strin
             Ok(file) => file,
             // Removed since the listing ([`remove_thread_lock`]): no run holds it.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(Error::ReadRun {
-                    path: entry.path(),
-                    source,
-                });
-            }
+            Err(error) => return Err(cannot_read(&entry.path())(error)),
         };
         match file.try_lock() {
             // Dropping the file releases the lock it took.
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => live.push(id.to_owned()),
-            Err(TryLockError::Error(source)) => {
-                return Err(Error::ReadRun {
-                    path: entry.path(),
-                    source,
-                });
-            }
+            Err(TryLockError::Error(error)) => return Err(cannot_read(&entry.path())(error)),
         }
     }
 
@@ -239,21 +209,24 @@ pub(super) fn threads_dir(dir: &Path) -> PathBuf {
     dir.with_file_name("threads")
 }
 
-/// Takes the exclusive lock on `file`, or reports that another holds it.
+/// Takes the exclusive lock on `file`, opened at `path`: [`Error::RunElsewhere`] while another
+/// holds it, and [`Error::WriteRun`] when it cannot be locked.
 ///
 /// A `flock` lock belongs to the open file, and a process this app forks (git, an agent)
 /// holds a copy of every open file from its fork until its exec closes them. A lock released
 /// a moment ago can so look held for microseconds, which a send right after a run ends hit in
 /// the tests. The lock is therefore tried for up to `patience`; a window that really runs an
 /// agent holds a thread's lock far longer.
-pub(super) fn take_lock(file: &File, patience: Duration) -> std::result::Result<(), TryLockError> {
+fn take_lock(file: &File, path: &Path, patience: Duration) -> Result<()> {
     let deadline = Instant::now() + patience;
     loop {
         match file.try_lock() {
+            Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            result => return result,
+            Err(TryLockError::WouldBlock) => return Err(Error::RunElsewhere),
+            Err(TryLockError::Error(error)) => return Err(cannot_write(path)(error)),
         }
     }
 }
@@ -415,16 +388,12 @@ pub(super) fn entry_of(
             content: ContentBlock::Text { text },
         } => Entry::Thought { text },
         SessionUpdate::ToolCall(call) => {
-            let (command, exit) = if call.kind == ToolKind::Execute {
-                (
-                    call.raw_input.as_ref().and_then(command_of),
-                    call.raw_output
-                        .as_ref()
-                        .and_then(|output| exit_of(call.status, output)),
-                )
-            } else {
-                (None, None)
-            };
+            let (command, exit) = ran(
+                Some(call.kind),
+                call.raw_input.as_ref(),
+                call.raw_output.as_ref(),
+                Some(call.status),
+            );
             Entry::Tool {
                 command,
                 exit,
@@ -440,18 +409,12 @@ pub(super) fn entry_of(
             let kind = update
                 .kind
                 .or_else(|| kinds.get(&update.tool_call_id).copied());
-            let (command, exit) = if kind == Some(ToolKind::Execute) {
-                (
-                    update.raw_input.as_ref().and_then(command_of),
-                    update
-                        .raw_output
-                        .as_ref()
-                        .zip(update.status)
-                        .and_then(|(output, status)| exit_of(status, output)),
-                )
-            } else {
-                (None, None)
-            };
+            let (command, exit) = ran(
+                kind,
+                update.raw_input.as_ref(),
+                update.raw_output.as_ref(),
+                update.status,
+            );
             Entry::ToolUpdate {
                 command,
                 exit,
@@ -483,6 +446,23 @@ pub(super) fn entry_of(
         | SessionUpdate::Other => return None,
     };
     Some(entry)
+}
+
+/// The command line and the exit code an agent reported for a tool call, when `kind` says it
+/// is an execute call: no other call's are kept.
+fn ran(
+    kind: Option<ToolKind>,
+    input: Option<&Value>,
+    output: Option<&Value>,
+    status: Option<ToolCallStatus>,
+) -> (Option<String>, Option<i64>) {
+    if kind != Some(ToolKind::Execute) {
+        return (None, None);
+    }
+    let exit = output
+        .zip(status)
+        .and_then(|(output, status)| exit_of(status, output));
+    (input.and_then(command_of), exit)
 }
 
 /// The most bytes of a command the log keeps. A heredoc can be megabytes, and a log is read

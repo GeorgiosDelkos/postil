@@ -101,17 +101,13 @@ impl Runner {
             return Ok(());
         };
 
-        let mut others: Vec<Thread> = thread::all(&self.repo)?
-            .into_iter()
-            .filter(|t| t.id != own && t.state == State::Open && t.path.is_dir())
-            .collect();
-        // Oldest run first.
-        others.sort_by_key(|t| t.last_run);
+        let mut others = self.open_worktrees()?;
+        others.retain(|other| other.id != own);
 
         let cap = self.max_worktrees();
         // The others' worktrees and `own`'s.
         let mut over = (others.len() + 1).saturating_sub(cap);
-        let short = || self.free_space(home).is_some_and(|free| free < FLOOR);
+        let short = || self.short_of_disk().is_some();
         let mut kept = Vec::new();
         for other in others {
             if over == 0 && !short() {
@@ -122,12 +118,9 @@ impl Runner {
             if over == 0 {
                 match self.take_idle(home, &other) {
                     Taken::Idle { thread, lock } => {
-                        let trashed = thread::trash_build_folders(&self.repo, home, &thread);
-                        drop(lock);
-
                         // An error here is met again by the eviction below, whose check names
                         // it as the reason the thread is kept.
-                        trashed.into_iter().flatten().for_each(Trashed::delete_now);
+                        self.free_build_folders(home, &thread, lock);
                         if !short() {
                             return Ok(());
                         }
@@ -141,19 +134,10 @@ impl Runner {
             }
             // Taken again: the lock was let go for the delete.
             match self.take_idle(home, &other) {
-                Taken::Idle { thread, lock } => {
-                    let evicted = self.evict(home, &thread);
-                    drop(lock);
-                    match evicted {
-                        Ok(trashed) => {
-                            if let Some(trashed) = trashed {
-                                trashed.delete_now();
-                            }
-                            over = over.saturating_sub(1);
-                        }
-                        Err(error) => kept.push(format!("{} ({})", other.id, error_chain(&error))),
-                    }
-                }
+                Taken::Idle { thread, lock } => match self.free_worktree(home, &thread, lock) {
+                    Ok(()) => over = over.saturating_sub(1),
+                    Err(error) => kept.push(format!("{} ({})", other.id, error_chain(&error))),
+                },
                 Taken::Gone => over = over.saturating_sub(1),
                 Taken::Kept(why) => kept.push(format!("{} ({why})", other.id)),
             }
@@ -167,20 +151,17 @@ impl Runner {
         // below `FLOOR`, ask the Site to reclaim build folders / idle worktrees from sibling
         // pooled repositories on the same volume.
         if short() {
-            let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
-            if let Some(reclaim) = reclaimer {
-                // A run that started goes on making room: nothing stops it.
-                reclaim(self.repo.root(), &|| false);
-            }
+            // A run that started goes on making room: nothing stops it.
+            self.reclaim_elsewhere(&|| false);
         }
 
-        match self.free_space(home) {
-            Some(free) if free < FLOOR => Err(Error::DiskFull {
+        match self.short_of_disk() {
+            Some(free) => Err(Error::DiskFull {
                 free,
                 floor: FLOOR,
                 kept,
             }),
-            _ => Ok(()),
+            None => Ok(()),
         }
     }
 
@@ -194,19 +175,14 @@ impl Runner {
         let Some(home) = self.home.as_deref() else {
             return true;
         };
-        let short = || self.free_space(home).is_some_and(|free| free < FLOOR);
+        let short = || self.short_of_disk().is_some();
         if !short() {
             return true;
         }
 
-        let Ok(all) = thread::all(&self.repo) else {
+        let Ok(idle) = self.open_worktrees() else {
             return !short();
         };
-        let mut idle: Vec<Thread> = all
-            .into_iter()
-            .filter(|t| t.state == State::Open && t.path.is_dir())
-            .collect();
-        idle.sort_by_key(|t| t.last_run);
         for other in idle {
             if !short() {
                 return true;
@@ -217,9 +193,7 @@ impl Runner {
             }
 
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
-                let trashed = thread::trash_build_folders(&self.repo, home, &thread);
-                drop(lock);
-                trashed.into_iter().flatten().for_each(Trashed::delete_now);
+                self.free_build_folders(home, &thread, lock);
                 if !short() {
                     return true;
                 }
@@ -230,11 +204,8 @@ impl Runner {
             }
 
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
-                let evicted = self.evict(home, &thread);
-                drop(lock);
-                if let Ok(Some(trashed)) = evicted {
-                    trashed.delete_now();
-                }
+                // One that cannot be freed is kept: the next is tried.
+                drop(self.free_worktree(home, &thread, lock));
             }
         }
 
@@ -262,10 +233,53 @@ impl Runner {
         if self.evict_idle_for_space(stop) || stop() {
             return;
         }
+        self.reclaim_elsewhere(stop);
+    }
+
+    /// Asks the site to free the idle threads of the other repositories on the volume, until
+    /// `stop` says to end.
+    fn reclaim_elsewhere(&self, stop: &dyn Fn() -> bool) {
         let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
         if let Some(reclaim) = reclaimer {
             reclaim(self.repo.root(), stop);
         }
+    }
+
+    /// The open threads whose worktree is on disk, the one whose latest run is oldest first.
+    ///
+    /// # Errors
+    ///
+    /// As [`thread::all`].
+    fn open_worktrees(&self) -> Result<Vec<Thread>> {
+        let mut threads = thread::all(&self.repo)?;
+        threads.retain(|thread| thread.state == State::Open && thread.path.is_dir());
+        threads.sort_by_key(|thread| thread.last_run);
+
+        Ok(threads)
+    }
+
+    /// Deletes the build folders of idle `thread`, held by `lock`, which is let go before the
+    /// delete (module docs). An error leaves them there.
+    fn free_build_folders(&self, home: &Path, thread: &Thread, lock: File) {
+        let trashed = thread::trash_build_folders(&self.repo, home, thread);
+        drop(lock);
+        trashed.into_iter().flatten().for_each(Trashed::delete_now);
+    }
+
+    /// Evicts idle `thread`, held by `lock`, which is let go before its worktree is deleted
+    /// (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::evict`].
+    fn free_worktree(&self, home: &Path, thread: &Thread, lock: File) -> Result<()> {
+        let evicted = self.evict(home, thread);
+        drop(lock);
+        if let Some(trashed) = evicted? {
+            trashed.delete_now();
+        }
+
+        Ok(())
     }
 
     /// Thread `other`, taken for eviction when it is idle: not busy in this window (a review

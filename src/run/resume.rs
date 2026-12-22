@@ -254,11 +254,7 @@ impl Runner {
         let (id, author) = {
             let state = run.state();
             let header = &state.header;
-            let author = header.review.is_none()
-                && header.analysis.is_none()
-                && header.remember.is_none()
-                && header.plan.is_none()
-                && (thread.mode == Mode::Read || !header.read_only);
+            let author = !header.is_side_run() && (thread.mode == Mode::Read || !header.read_only);
             (header.id.clone(), author)
         };
         author && authors_in(self.pipeline_or_on_disk(&thread.id).as_ref(), &id)
