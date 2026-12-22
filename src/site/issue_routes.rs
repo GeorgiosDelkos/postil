@@ -87,7 +87,7 @@ impl Site {
             ));
         }
 
-        if !self.hub.holds_repo(&request.repo) {
+        if !self.hub.is_monitored(&request.repo) {
             return Err(Error::BadRequest(format!(
                 "repository is not in Hub: {}",
                 request.repo

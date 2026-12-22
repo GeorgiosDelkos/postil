@@ -66,9 +66,7 @@ impl RepoSyncState {
             .any(|followed| {
                 self.items
                     .iter()
-                    .find(|item| {
-                        item.kind == WorkKind::PullRequest && item.number == followed.number
-                    })
+                    .find(|item| item.is(WorkKind::PullRequest, followed.number))
                     .is_some_and(|item| {
                         self.is_settling(item, now)
                             || item.checks_state.as_deref() == Some("pending")
@@ -110,11 +108,11 @@ impl HubManager {
         };
         {
             let mut inner = lock(&self.inner);
-            let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
+            let Some(key) = inner.state_key(&canonical, repo_path) else {
                 return;
             };
             let selected = inner.repos.iter().any(|r| r.selected && r.path == key);
-            let Some(state) = inner.by_path.get_mut(&key) else {
+            let Some(state) = inner.by_path.get_mut(key) else {
                 return;
             };
             // One under way read GitHub before the change.
@@ -130,7 +128,7 @@ impl HubManager {
                 state
                     .items
                     .iter()
-                    .find(|item| item.kind == WorkKind::PullRequest && item.number == number)
+                    .find(|item| item.is(WorkKind::PullRequest, number))
                     .and_then(|item| item.head_oid.clone())
                     .filter(|head| head != pushed)
             });
