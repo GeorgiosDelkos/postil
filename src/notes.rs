@@ -61,7 +61,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
@@ -131,9 +131,8 @@ pub(crate) fn is_ask(repo: &Repo, id: &str) -> Result<bool> {
     let wanted = parse_id(id)?;
     let review = Review::load(&repo.review_file())?;
     Ok(review
-        .notes
-        .iter()
-        .any(|note| note.id == wanted && note.intent == Intent::Ask))
+        .find(wanted)
+        .is_ok_and(|note| note.intent == Intent::Ask))
 }
 
 /// Checks that note `id` exists, read from the review file as it is, as [`ids`] reads it: no
@@ -145,12 +144,7 @@ pub(crate) fn is_ask(repo: &Repo, id: &str) -> Result<bool> {
 /// id, and [`Error::NoSuchNote`] when no note has it.
 pub(crate) fn exists(repo: &Repo, id: &str) -> Result<()> {
     let wanted = parse_id(id)?;
-    let review = Review::load(&repo.review_file())?;
-    if review.notes.iter().any(|note| note.id == wanted) {
-        Ok(())
-    } else {
-        Err(Error::NoSuchNote { id: id.to_owned() })
-    }
+    Review::load(&repo.review_file())?.find(wanted).map(drop)
 }
 
 /// What a team memory is drafted from for note `id` (docs/review-assist.md, "Postil writes
@@ -163,23 +157,15 @@ pub(crate) fn draft_source(repo: &Repo, id: &str) -> Result<DraftSource> {
     let wanted = parse_id(id)?;
     let mut review = Review::load(&repo.review_file())?;
     review.relocate_only(repo, &[wanted]);
-    let note = review
-        .notes
-        .into_iter()
-        .find(|note| note.id == wanted)
-        .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
+    let note = review.find(wanted)?;
 
     let mut quoted = String::new();
     note.quote(&mut quoted, &mut Vec::new());
-    let run = match &note.state {
-        NoteState::Sent { run } | NoteState::Resolved { run: Some(run) } => Some(run.clone()),
-        NoteState::Open {} | NoteState::Resolved { run: None } => None,
-    };
 
     Ok(DraftSource {
-        body: note.body,
+        body: note.body.clone(),
         quoted: quoted.trim_start().to_owned(),
-        run,
+        run: note.state.run().map(str::to_owned),
     })
 }
 
@@ -257,15 +243,15 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
         }
     }
 
-    if let Target::Lines { lines, snippet } = &new.target {
-        let count = lines.end - lines.start + 1;
-        if snippet.split('\n').count() != count {
-            return Err(Error::InvalidNote(format!(
-                "the snippet does not have {count} lines"
-            )));
-        }
+    if let Some(count) = missed_line_count(&new.target) {
+        return Err(Error::InvalidNote(format!(
+            "the snippet does not have {count} lines"
+        )));
     }
 
+    let text_changed = || Error::NoteTextChanged {
+        path: new.path.clone(),
+    };
     let mut read_cache = None;
     let target = match new.target {
         Target::Lines { lines, snippet } => {
@@ -277,16 +263,12 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
                     Error::Read { ref source, .. }
                         if matches!(
                             source.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
                         ) =>
                     {
-                        Error::NoteTextChanged {
-                            path: new.path.clone(),
-                        }
+                        text_changed()
                     }
-                    Error::FileTooLarge { .. } => Error::NoteTextChanged {
-                        path: new.path.clone(),
-                    },
+                    Error::FileTooLarge { .. } => text_changed(),
                     other => other,
                 })?;
             let (lines, snippet) = locate(&text, &snippet, lines)
@@ -295,9 +277,7 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
                     let raw = as_sent?;
                     locate(&text, &raw, lines).map(|found| (found, raw))
                 })
-                .ok_or_else(|| Error::NoteTextChanged {
-                    path: new.path.clone(),
-                })?;
+                .ok_or_else(text_changed)?;
             read_cache = Some((stamp, text));
             Target::Lines { lines, snippet }
         }
@@ -318,6 +298,17 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
         body: body.to_owned(),
         read_cache,
     })
+}
+
+/// The number of lines `target` is on, when its snippet has another number of them. `None` when
+/// the two agree, and for a file or folder.
+fn missed_line_count(target: &Target) -> Option<usize> {
+    let Target::Lines { lines, snippet } = target else {
+        return None;
+    };
+    let count = lines.end - lines.start + 1;
+
+    (snippet.split('\n').count() != count).then_some(count)
 }
 
 /// Saves the note `checked` as an open change note with the next free id, and every other
@@ -376,7 +367,7 @@ fn save_note(
     let mut review = Review::load(&file)?;
     // The next id the file keeps, never one given before, and above the highest there: ids
     // stay unique when someone adds a note by editing the file.
-    let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
+    let highest = review.highest_id();
     let no_id_left = || Error::InvalidRecord {
         record: Record::Review,
         path: file.clone(),
@@ -458,11 +449,7 @@ pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    let index = review
-        .notes
-        .iter()
-        .position(|note| note.id == wanted)
-        .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
+    let index = review.index_of(wanted)?;
     review.notes.remove(index);
 
     // Relocate remaining notes after removing the deleted one so we never read its file.
@@ -526,10 +513,10 @@ pub(crate) fn forget_runs(repo: &Repo, deleted: &[String]) -> Result<()> {
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    let gone = |run: &String| deleted.contains(run);
-    let names_gone = |note: &Note| match &note.state {
-        NoteState::Sent { run } | NoteState::Resolved { run: Some(run) } => gone(run),
-        NoteState::Open {} | NoteState::Resolved { run: None } => false,
+    let names_gone = |note: &Note| {
+        note.state
+            .run()
+            .is_some_and(|run| deleted.iter().any(|gone| gone == run))
     };
     if !review.notes.iter().any(names_gone) {
         return Ok(());
@@ -538,9 +525,7 @@ pub(crate) fn forget_runs(repo: &Repo, deleted: &[String]) -> Result<()> {
     review
         .notes
         .retain(|note| note.intent != Intent::Ask || !names_gone(note));
-    for note in review.notes.iter_mut().filter(|note| names_gone(note)) {
-        note.state = NoteState::Resolved { run: None };
-    }
+    review.resolve_with_no_run(names_gone);
 
     review.relocate(repo, HashMap::new());
 
@@ -560,19 +545,14 @@ pub(crate) fn forget_runs(repo: &Repo, deleted: &[String]) -> Result<()> {
 /// As [`forget_runs`].
 pub(crate) fn forget_gone_runs(repo: &Repo, is_gone: impl Fn(&str) -> bool) -> Result<bool> {
     let file = repo.review_file();
-    let names_gone = |note: &Note| match &note.state {
-        NoteState::Sent { run } | NoteState::Resolved { run: Some(run) } => is_gone(run),
-        NoteState::Open {} | NoteState::Resolved { run: None } => false,
-    };
+    let names_gone = |note: &Note| note.state.run().is_some_and(&is_gone);
     if !Review::load(&file)?.notes.iter().any(names_gone) {
         return Ok(false);
     }
 
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    for note in review.notes.iter_mut().filter(|note| names_gone(note)) {
-        note.state = NoteState::Resolved { run: None };
-    }
+    review.resolve_with_no_run(names_gone);
 
     review.relocate(repo, HashMap::new());
     review.save(&file)?;
@@ -614,29 +594,14 @@ fn check_body(body: &str) -> Result<()> {
 
 /// Changes note `id` with `change` and saves, under the lock.
 fn change_note(repo: &Repo, id: &str, change: impl FnOnce(&mut Note)) -> Result<Review> {
-    change_notes(repo, id, |notes, index| change(&mut notes[index]))
-}
-
-/// Changes the notes with `change`, given the index of note `id` among them, and saves, under
-/// the lock. Ids are unique ([`Review::load`] refuses a file that repeats one), so the index
-/// is the only note with that id.
-fn change_notes(
-    repo: &Repo,
-    id: &str,
-    change: impl FnOnce(&mut Vec<Note>, usize),
-) -> Result<Review> {
     let wanted = parse_id(id)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    let index = review
-        .notes
-        .iter()
-        .position(|note| note.id == wanted)
-        .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
+    let index = review.index_of(wanted)?;
 
     review.relocate(repo, HashMap::new());
-    change(&mut review.notes, index);
+    change(&mut review.notes[index]);
     review.save(&file)?;
 
     Ok(review)
@@ -711,11 +676,7 @@ pub(crate) fn prompt(
 
     let mut files: Vec<String> = Vec::new();
     for id in &wanted {
-        let note = review
-            .notes
-            .iter()
-            .find(|note| note.id == *id)
-            .ok_or_else(|| Error::NoSuchNote { id: id.to_string() })?;
+        let note = review.find(*id)?;
         if matches!(note.state, NoteState::Resolved { .. }) {
             return Err(Error::BadRequest(format!(
                 "note {id} is resolved: reopen it to send it"
@@ -759,10 +720,7 @@ pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
     review.relocate_only(repo, &wanted);
 
     let mut text = String::new();
-    for note in wanted
-        .iter()
-        .filter_map(|id| review.notes.iter().find(|note| note.id == *id))
-    {
+    for note in wanted.iter().filter_map(|id| review.find(*id).ok()) {
         text.push_str(&format!(
             "**{}**, {}\n\n{}\n\n",
             note.id,
@@ -837,12 +795,8 @@ pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
 /// [`Error::NoSuchNote`] when no note has it.
 pub(crate) fn body(repo: &Repo, id: &str) -> Result<String> {
     let wanted = parse_id(id)?;
-    Review::load(&repo.review_file())?
-        .notes
-        .into_iter()
-        .find(|note| note.id == wanted)
-        .map(|note| note.body)
-        .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })
+    let review = Review::load(&repo.review_file())?;
+    Ok(review.find(wanted)?.body.clone())
 }
 
 /// A prompt built from notes. Its `Debug` output leaves out the text, as for [`Note`].
@@ -910,6 +864,9 @@ pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) ->
     review.save(&file)
 }
 
+/// The line [`Note::quote`] writes before the snippet of a line note whose lines are lost.
+const LOST_LINES: &str = "(These lines are no longer in the file; they were:)";
+
 /// Whether `prompt` quotes `note` as [`Note::quote`] heads it: a line of its id and its place.
 /// A line note's lines may have moved since the prompt was written, so for it any lines of its
 /// path will do, followed by its snippet as quoted: a note that took the id of a deleted one
@@ -944,7 +901,7 @@ pub(crate) fn words_in<'a>(prompt: &'a str, id: &str) -> Option<&'a str> {
     let (_, mut rest) = prompt[at..].split_once('\n')?;
     while let Some((line, after)) = rest.split_once('\n') {
         let postils = line.starts_with("> ")
-            || line == "(These lines are no longer in the file; they were:)"
+            || line == LOST_LINES
             || (line.starts_with("(This ") && line.ends_with(" is no longer in the repository.)"))
             || line.trim().is_empty();
         if !postils {
@@ -960,7 +917,8 @@ pub(crate) fn words_in<'a>(prompt: &'a str, id: &str) -> Option<&'a str> {
 /// quoted as [`Note::quote`] quotes it, after the line it adds for lost lines.
 fn quotes_snippet(text: &str, snippet: &str) -> bool {
     let mut text = text
-        .strip_prefix("(These lines are no longer in the file; they were:)\n")
+        .strip_prefix(LOST_LINES)
+        .and_then(|rest| rest.strip_prefix('\n'))
         .unwrap_or(text);
     snippet.split('\n').all(|line| {
         let quoted = text
@@ -1071,7 +1029,7 @@ impl Note {
         match &self.target {
             Target::Lines { snippet, .. } => {
                 if lost {
-                    text.push_str("(These lines are no longer in the file; they were:)\n");
+                    writeln!(text, "{LOST_LINES}").expect("writing to a String is infallible");
                 }
                 for line in snippet.split('\n') {
                     writeln!(text, "> {line}").expect("writing to a String is infallible");
@@ -1135,6 +1093,16 @@ enum NoteState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<String>,
     },
+}
+
+impl NoteState {
+    /// The run the note was sent in last, if any.
+    fn run(&self) -> Option<&str> {
+        match self {
+            Self::Sent { run } | Self::Resolved { run: Some(run) } => Some(run),
+            Self::Open {} | Self::Resolved { run: None } => None,
+        }
+    }
 }
 
 /// A [`Note`] as stored, before [`Target::read`] checks that its fields fit its target.
@@ -1240,11 +1208,6 @@ impl Review {
             }
         };
 
-        let parse_error = |source| Error::ParseRecord {
-            record: Record::Review,
-            path: file.to_owned(),
-            source,
-        };
         let invalid = |problem| Error::InvalidRecord {
             record: Record::Review,
             path: file.to_owned(),
@@ -1256,7 +1219,11 @@ impl Review {
         let mut review: Self =
             parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
                 Versioned::Other(version) => invalid(other_version(version, VERSION)),
-                Versioned::Parse(source) => parse_error(source),
+                Versioned::Parse(source) => Error::ParseRecord {
+                    record: Record::Review,
+                    path: file.to_owned(),
+                    source,
+                },
             })?;
         let mut seen = HashSet::with_capacity(review.notes.len());
         for note in &review.notes {
@@ -1267,8 +1234,7 @@ impl Review {
 
         // Above every id in the file: one edited by hand may hold a higher note. Saturates:
         // an add past the last id fails.
-        let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
-        review.next_id = review.next_id.max(highest.saturating_add(1));
+        review.next_id = review.next_id.max(review.highest_id().saturating_add(1));
 
         Ok(review)
     }
@@ -1280,6 +1246,32 @@ impl Review {
             path: file.to_owned(),
             source,
         })
+    }
+
+    /// The highest note id in the file, 0 with no note.
+    fn highest_id(&self) -> u32 {
+        self.notes.iter().map(|note| note.id.0).max().unwrap_or(0)
+    }
+
+    /// Where note `id` is among the notes: the only one, as [`Self::load`] refuses a file that
+    /// repeats an id. [`Error::NoSuchNote`] when no note has it.
+    fn index_of(&self, id: NoteId) -> Result<usize> {
+        self.notes
+            .iter()
+            .position(|note| note.id == id)
+            .ok_or_else(|| Error::NoSuchNote { id: id.to_string() })
+    }
+
+    /// Note `id`, or [`Error::NoSuchNote`].
+    fn find(&self, id: NoteId) -> Result<&Note> {
+        self.index_of(id).map(|index| &self.notes[index])
+    }
+
+    /// Resolves each note `which` picks, naming no run.
+    fn resolve_with_no_run(&mut self, which: impl Fn(&Note) -> bool) {
+        for note in self.notes.iter_mut().filter(|note| which(note)) {
+            note.state = NoteState::Resolved { run: None };
+        }
     }
 
     /// Yields `(path, is_line_note)` for every note in the review, for cache validation.
@@ -1371,42 +1363,29 @@ impl Review {
             }
             let found = match &mut note.target {
                 Target::Lines { lines, snippet } => {
-                    let text = read.get(note.path.as_str()).and_then(Option::as_deref);
-                    match text {
-                        None => false,
-                        Some(text) => {
-                            let several = line_notes.get(note.path.as_str()) > Some(&1);
-                            let unsplit = !several && !split.contains_key(note.path.as_str());
-                            // Where it was, and with no context or one side of it around:
-                            // where `locate_in_context` keeps it, read only that far.
-                            let here = (unsplit && is_at(text, snippet, *lines))
-                                .then(|| Context::around_text(text, *lines))
-                                .flatten()
-                                .filter(|now| {
-                                    note.context.as_ref().is_none_or(|was| was.agrees(now))
-                                });
-                            if let Some(now) = here {
-                                note.context = Some(now);
-                                true
-                            } else {
-                                let cached_lines = split
-                                    .entry(note.path.as_str())
-                                    .or_insert_with(|| text.lines().collect());
-                                match locate_in_context(
-                                    cached_lines,
-                                    snippet,
-                                    *lines,
-                                    note.context.as_ref(),
-                                ) {
-                                    Some(now) => {
-                                        *lines = now;
-                                        note.context = Some(Context::around(cached_lines, now));
-                                        true
-                                    }
-                                    None => false,
-                                }
-                            }
+                    let path = note.path.as_str();
+                    if let Some(text) = read.get(path).and_then(Option::as_deref) {
+                        let several = line_notes.get(path) > Some(&1);
+                        let unsplit = !several && !split.contains_key(path);
+                        // Where it was, and with no context or one side of it around: where
+                        // `locate_in_context` keeps it, read only that far.
+                        let here = (unsplit && is_at(text, snippet, *lines))
+                            .then(|| Context::around_text(text, *lines))
+                            .flatten()
+                            .filter(|now| note.context.as_ref().is_none_or(|was| was.agrees(now)));
+                        let placed = here.map(|context| (*lines, context)).or_else(|| {
+                            let file = split.entry(path).or_insert_with(|| text.lines().collect());
+                            locate_in_context(file, snippet, *lines, note.context.as_ref())
+                                .map(|now| (now, Context::around(file, now)))
+                        });
+                        let found = placed.is_some();
+                        if let Some((now, context)) = placed {
+                            *lines = now;
+                            note.context = Some(context);
                         }
+                        found
+                    } else {
+                        false
                     }
                 }
                 Target::Path(kind) => {
@@ -1425,18 +1404,7 @@ impl Review {
 /// is released when the returned file is dropped.
 fn lock(review_file: &Path) -> Result<File> {
     let path = review_file.with_extension("lock");
-    files::lock(&path).map_err(|error| match error {
-        TryLockError::WouldBlock => Error::RecordLocked {
-            record: Record::Review,
-            path,
-            seconds: files::LOCK_WAIT.as_secs(),
-        },
-        TryLockError::Error(source) => Error::WriteRecord {
-            record: Record::Review,
-            path,
-            source,
-        },
-    })
+    files::lock(&path).map_err(|error| Record::Review.not_locked(path, error))
 }
 
 // Debug output shows ids, paths, and anchors, never note text: notes can quote code that is
@@ -1558,11 +1526,8 @@ impl TryFrom<StoredNote> for Note {
             return Err(format!("{id}: its path has a line break"));
         }
 
-        if let Target::Lines { lines, snippet } = &target {
-            let count = lines.end - lines.start + 1;
-            if snippet.split('\n').count() != count {
-                return Err(format!("{id}: its snippet does not have {count} lines"));
-            }
+        if let Some(count) = missed_line_count(&target) {
+            return Err(format!("{id}: its snippet does not have {count} lines"));
         }
 
         if let Some(context) = &context {

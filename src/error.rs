@@ -1,10 +1,12 @@
 //! The crate's error type.
 
 use std::fmt;
+use std::fs::TryLockError;
 use std::io;
 use std::path::PathBuf;
 
 use crate::acp::AUTH_REQUIRED;
+use crate::files;
 
 /// A specialized `Result` for this crate.
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -507,6 +509,23 @@ pub enum Record {
 }
 
 impl Record {
+    /// The error of a lock on this record not taken, naming `path`: held by another process for
+    /// all of [`files::LOCK_WAIT`], or not created or locked.
+    pub(crate) fn not_locked(self, path: PathBuf, error: TryLockError) -> Error {
+        match error {
+            TryLockError::WouldBlock => Error::RecordLocked {
+                record: self,
+                path,
+                seconds: files::LOCK_WAIT.as_secs(),
+            },
+            TryLockError::Error(source) => Error::WriteRecord {
+                record: self,
+                path,
+                source,
+            },
+        }
+    }
+
     /// What moving the file aside starts with, after "move it aside to".
     fn fallback(self) -> &'static str {
         match self {

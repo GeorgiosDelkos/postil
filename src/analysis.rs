@@ -62,7 +62,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -192,11 +192,6 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
             });
         }
     };
-    let parse_error = |source| Error::ParseRecord {
-        record: Record::Analysis,
-        path: file.to_owned(),
-        source,
-    };
     let invalid = |problem| Error::InvalidRecord {
         record: Record::Analysis,
         path: file.to_owned(),
@@ -215,7 +210,13 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
 
             return Ok(None);
         }
-        Err(Versioned::Parse(error)) => return Err(parse_error(error)),
+        Err(Versioned::Parse(source)) => {
+            return Err(Error::ParseRecord {
+                record: Record::Analysis,
+                path: file.to_owned(),
+                source,
+            });
+        }
     };
     check_graph(&stored.diagrams).map_err(invalid)?;
 
@@ -270,18 +271,7 @@ pub(crate) fn node_labels(repo: &Repo) -> Vec<String> {
 /// the lock file cannot be created or locked.
 pub(crate) fn lock(file: &Path) -> Result<File> {
     let path = file.with_extension("lock");
-    files::lock(&path).map_err(|error| match error {
-        TryLockError::WouldBlock => Error::RecordLocked {
-            record: Record::Analysis,
-            path,
-            seconds: files::LOCK_WAIT.as_secs(),
-        },
-        TryLockError::Error(source) => Error::WriteRecord {
-            record: Record::Analysis,
-            path,
-            source,
-        },
-    })
+    files::lock(&path).map_err(|error| Record::Analysis.not_locked(path, error))
 }
 
 /// Replaces the analysis file `file` with `analysis`, as pretty JSON, atomically. The caller
@@ -328,8 +318,7 @@ fn check_in(cited: Cited, repo: &Repo, read: &mut ReadFiles) -> CodeRef {
         return CodeRef::unverified(path, None);
     };
     match (kind, &cited.lines) {
-        (PathKind::Folder, None) => CodeRef::found(path, Target::Path(PathKind::Folder)),
-        (PathKind::File, None) => CodeRef::found(path, Target::Path(PathKind::File)),
+        (_, None) => CodeRef::found(path, Target::Path(kind)),
         (PathKind::Folder, Some(_)) => CodeRef::unverified(path, None),
         (PathKind::File, Some(_)) => {
             if !read.files.contains_key(&path) {
@@ -519,13 +508,10 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
         );
     }
 
-    let mut snippet = String::with_capacity(bytes);
-    for (index, &(start, end)) in cached.ranges[range.start - 1..range.end].iter().enumerate() {
-        if index > 0 {
-            snippet.push('\n');
-        }
-        snippet.push_str(&cached.text[start..end]);
-    }
+    let snippet = (range.start - 1..range.end)
+        .map(|index| cached.line(index))
+        .collect::<Vec<_>>()
+        .join("\n");
 
     CodeRef::found(
         path,
@@ -716,10 +702,7 @@ fn check_diagram(diagram: &Diagram) -> std::result::Result<(), String> {
 /// parents from any diagram ends at the top level within as many steps as there are
 /// diagrams, or it loops. Diagram ids are unique by now.
 fn check_parents(diagrams: &[Diagram]) -> std::result::Result<(), String> {
-    let nodes: HashSet<NodeId> = diagrams
-        .iter()
-        .flat_map(|diagram| diagram.nodes.iter().map(|node| node.id))
-        .collect();
+    let nodes = node_ids(diagrams);
     let parents: HashMap<DiagramId, Option<NodeId>> = diagrams
         .iter()
         .map(|diagram| (diagram.id, diagram.parent))
@@ -757,15 +740,21 @@ fn check_parents(diagrams: &[Diagram]) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The id of every node of `diagrams`.
+fn node_ids(diagrams: &[Diagram]) -> HashSet<NodeId> {
+    diagrams
+        .iter()
+        .flat_map(|diagram| &diagram.nodes)
+        .map(|node| node.id)
+        .collect()
+}
+
 /// Removes every diagram whose parent node is gone, and then those below them, until each
 /// diagram left is at the top level or under a node that is there: what a replaced or
 /// deleted diagram, or a node Update deleted, takes with it.
 fn prune_orphans(diagrams: &mut Vec<Diagram>) {
     loop {
-        let nodes: HashSet<NodeId> = diagrams
-            .iter()
-            .flat_map(|diagram| diagram.nodes.iter().map(|node| node.id))
-            .collect();
+        let nodes = node_ids(diagrams);
         let count = diagrams.len();
         diagrams.retain(|diagram| diagram.parent.is_none_or(|parent| nodes.contains(&parent)));
         if diagrams.len() == count {
@@ -1004,7 +993,7 @@ fn cited_paths(analysis: &Analysis) -> HashSet<&str> {
         .diagrams
         .iter()
         .flat_map(Diagram::anchors)
-        .filter(|anchor| matches!(anchor.detail, RefDetail::Verified { .. }))
+        .filter(|anchor| anchor.is_verified())
         .map(|anchor| anchor.path.as_str())
         .collect()
 }
@@ -1296,6 +1285,11 @@ impl CodeRef {
             path,
             detail: RefDetail::Unverified { reason },
         }
+    }
+
+    /// Whether the citation matched the code when it was checked.
+    fn is_verified(&self) -> bool {
+        matches!(self.detail, RefDetail::Verified { .. })
     }
 
     /// Whether this is a verified reference to lines, which placing reads its file for.

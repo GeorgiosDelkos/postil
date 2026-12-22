@@ -202,14 +202,9 @@ impl MemoryBlock {
                 break;
             }
 
-            let id = one_line(&note.id);
-            let id = id.trim().to_owned();
-            if id.is_empty() {
-                continue;
-            }
-
             // At most twelve ids: a scan costs less than a set.
-            if ids.contains(&id) {
+            let id = one_line(&note.id).trim().to_owned();
+            if id.is_empty() || ids.contains(&id) {
                 continue;
             }
 
@@ -379,22 +374,15 @@ pub(crate) fn write_finding(text: &mut String, finding: &Finding) {
     text.push_str(&finding.id);
 
     // As the reviewer wrote them: on one line, so neither can start a finding of its own.
-    if let Some(note) = &finding.note {
-        write!(text, " [{}]", one_line(note)).expect("writing to a String cannot fail");
+    for about in [&finding.note, &finding.memory].into_iter().flatten() {
+        write!(text, " [{}]", one_line(about)).expect("writing to a String cannot fail");
     }
 
-    if let Some(memory) = &finding.memory {
-        write!(text, " [{}]", one_line(memory)).expect("writing to a String cannot fail");
-    }
-
-    match (&finding.path, finding.line) {
-        (Some(path), Some(line)) => {
-            write!(text, " {}:{line}", one_line(path)).expect("writing to a String cannot fail");
+    if let Some(path) = &finding.path {
+        write!(text, " {}", one_line(path)).expect("writing to a String cannot fail");
+        if let Some(line) = finding.line {
+            write!(text, ":{line}").expect("writing to a String cannot fail");
         }
-        (Some(path), None) => {
-            write!(text, " {}", one_line(path)).expect("writing to a String cannot fail");
-        }
-        (None, _) => {}
     }
 
     // One line each: a proposer read untrusted code, and a line break in its text could
@@ -684,7 +672,6 @@ impl Escaped {
                 };
                 added.push((at, escape.len() - 1));
                 text.push_str(&escape);
-                escaping = false;
                 continue;
             }
             if escaping {
