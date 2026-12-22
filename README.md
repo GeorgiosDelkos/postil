@@ -370,7 +370,7 @@ Read it before a change of any size.
 | `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
 | `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
 | `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
-| `src/dictation.rs`     | On-device dictation (optional `dictation` feature, `unsafe` module) |
+| `src/dictation.rs`, `src/dictation/` | On-device dictation (optional `dictation` feature, `unsafe` module) |
 | `src/limits.rs`        | Raises the open-file limit agents inherit (another `unsafe` module) |
 | `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
 | `src/update.rs`        | Updates from GitHub Releases, verified before they are installed   |
