@@ -118,7 +118,7 @@ fn pr_repo_identity(url: &str) -> Option<(&str, &str)> {
 /// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
 /// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
 /// blocks, inline code spans, and cross-repository references that do not match `repo`
-/// (`(host, owner/repo)`). A keyword Postil defused ([`github::closing::defuse`]) is no
+/// (`(host, owner/repo)`). A keyword Postil defused ([`crate::github::closing::defuse`]) is no
 /// keyword here either, as it is none to GitHub.
 pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> Vec<u64> {
     let mut out = Vec::new();

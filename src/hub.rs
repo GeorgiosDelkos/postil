@@ -1113,8 +1113,8 @@ impl std::fmt::Debug for HubManager {
     }
 }
 
-/// What a sync that ended leaves to do once the locks are let go: nothing more than telling the
-/// pages for one that found nothing new or failed.
+/// What a sync that ended leaves to write and to tell once the Hub's state is let go: nothing
+/// more than telling the pages for one that found nothing new or failed.
 #[derive(Default)]
 struct Synced {
     /// The items of a full fetch, and the events their changes raised.
@@ -1395,8 +1395,7 @@ impl HubManager {
     }
 
     /// Writes `snapshot`, if there is one, to the events file, with nothing kept there of the
-    /// `removed` repositories. For a caller that holds [`Self::events_writes`] since it took
-    /// the snapshot.
+    /// `removed` repositories. For a caller that holds [`Self::events_writes`].
     fn save_events(&self, snapshot: Option<Vec<HubEvent>>, removed: &[String]) {
         if let Some(snapshot) = snapshot
             && let Some(file) = &self.events_file
@@ -2147,7 +2146,7 @@ impl HubManager {
         use_memory: bool,
     ) -> Result<HubItem> {
         let canonical = canonical_or_raw(repo_path);
-        let (key_used, existing) = {
+        let (key, existing) = {
             let inner = lock(&self.inner);
             inner.state_key(&canonical, repo_path).and_then(|key| {
                 inner.by_path[key]
@@ -2160,7 +2159,7 @@ impl HubManager {
         }
         .ok_or_else(|| Error::BadRequest(format!("item #{number} not found in {repo_path}")))?;
 
-        let repo = self.open_repo(&key_used)?;
+        let repo = self.open_repo(&key)?;
         let components = repo_components(&repo);
         let query = recall_query(&existing.title, &existing.labels);
         let (memories, memories_checked) = self.recall_now(&repo, &query, 4, use_memory);
@@ -2170,7 +2169,7 @@ impl HubManager {
         let writing = lock(&self.cache_writes);
         let mut to_save = None;
         let mut prs = Vec::new();
-        if let Some(state) = lock(&self.inner).by_path.get_mut(&key_used) {
+        if let Some(state) = lock(&self.inner).by_path.get_mut(&key) {
             if let Some(slot) = state.items.iter_mut().find(|i| i.is(kind, number)) {
                 // The item as it is now is scored with the memories found, not the copy
                 // read before the recall: a sync may have landed meanwhile with a newer
@@ -2916,8 +2915,8 @@ impl HubManager {
     }
 
     /// Fetches `path`'s items and stores them as its snapshot, cached on disk, with the events
-    /// the change raised. Returns what it read and raised; `None` when the sync
-    /// is no longer the repository's (it was removed meanwhile), and nothing was stored.
+    /// the change raised. Returns what it read and raised; `None` when the sync is no longer the
+    /// repository's (it was removed meanwhile), and nothing was stored.
     fn sync_once(
         &self,
         path: &str,
