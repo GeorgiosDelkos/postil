@@ -401,12 +401,9 @@ pub(crate) struct ModelOption {
     pub(crate) description: Option<String>,
 }
 
-/// The model select among `options`, an agent's `configOptions`: the first select whose
-/// category is `model`, else the first select whose id is `model`. `None` when there is none:
-/// the agent does not let the client choose. Options that cannot be read are skipped, and a
-/// group of options (`{"group", "name", "options": [...]}`, which the schema allows in place
-/// of a flat list) is read as its options, in order.
-pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
+/// The first select among `options`, an agent's `configOptions`, whose category is `kind`, else
+/// the first whose id is `kind`, with its id.
+fn select_of<'a>(options: &'a [Value], kind: &str) -> Option<(String, &'a Value)> {
     let has = |option: &Value, field: &str, value: &str| {
         option.get(field).and_then(Value::as_str) == Some(value)
     };
@@ -417,9 +414,20 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
     };
 
     let select = selects()
-        .find(|option| has(option, "category", "model"))
-        .or_else(|| selects().find(|option| has(option, "id", "model")))?;
-    let id = select.get("id").and_then(Value::as_str)?.to_owned();
+        .find(|option| has(option, "category", kind))
+        .or_else(|| selects().find(|option| has(option, "id", kind)))?;
+    let id = select.get("id").and_then(Value::as_str)?;
+
+    Some((id.to_owned(), select))
+}
+
+/// The model select among `options`, an agent's `configOptions`: the first select whose
+/// category is `model`, else the first select whose id is `model`. `None` when there is none:
+/// the agent does not let the client choose. Options that cannot be read are skipped, and a
+/// group of options (`{"group", "name", "options": [...]}`, which the schema allows in place
+/// of a flat list) is read as its options, in order.
+pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
+    let (id, select) = select_of(options, "model")?;
     let current = select
         .get("currentValue")
         .and_then(Value::as_str)
@@ -451,19 +459,7 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
 /// whose category is `mode`, else whose id is `mode`, as its id, its current value and the
 /// values it offers. `None` when there is none.
 pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, Vec<String>)> {
-    let has = |option: &Value, field: &str, value: &str| {
-        option.get(field).and_then(Value::as_str) == Some(value)
-    };
-    let selects = || {
-        options
-            .iter()
-            .filter(|option| has(option, "type", "select"))
-    };
-
-    let select = selects()
-        .find(|option| has(option, "category", "mode"))
-        .or_else(|| selects().find(|option| has(option, "id", "mode")))?;
-    let id = select.get("id").and_then(Value::as_str)?.to_owned();
+    let (id, select) = select_of(options, "mode")?;
     let current = select
         .get("currentValue")
         .and_then(Value::as_str)
@@ -737,40 +733,34 @@ fn u64_lenient(val: &Value) -> Option<u64> {
     reason = "the fields are named as the protocol names them"
 )]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct PromptUsage {
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]
     pub(crate) input_tokens: Option<u64>,
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]
     pub(crate) output_tokens: Option<u64>,
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]
     pub(crate) thought_tokens: Option<u64>,
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]
     pub(crate) cached_read_tokens: Option<u64>,
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]
     pub(crate) cached_write_tokens: Option<u64>,
     #[serde(
-        default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_count"
     )]

@@ -309,20 +309,13 @@ fn build_profile(
     }
 
     if let Some(tmp) = tmpdir {
-        lines.push(format!(
-            "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&canonical_or_raw(tmp))?
-        ));
+        push_allow_write(&mut lines, "subpath", canonical_or_raw(tmp))?;
     }
 
     let home_real = home.map(canonical_or_raw);
     if let Some(home_real) = &home_real {
         for rel in ALLOWED_HOME_WRITES {
-            let full = Path::new(home_real).join(rel);
-            lines.push(format!(
-                "(allow file-write* (subpath \"{}\"))",
-                sbpl_escape(&full.to_string_lossy())?
-            ));
+            push_allow_write(&mut lines, "subpath", Path::new(home_real).join(rel))?;
         }
     }
 
@@ -356,40 +349,23 @@ fn push_worktree_allows(
     worktree_real: &str,
     linked_git: Option<&(PathBuf, Option<PathBuf>)>,
 ) -> std::io::Result<()> {
-    lines.push(format!(
-        "(allow file-write* (subpath \"{}\"))",
-        sbpl_escape(worktree_real)?
-    ));
+    push_allow_write(lines, "subpath", worktree_real)?;
 
     let Some((gitdir, commondir)) = linked_git else {
         return Ok(());
     };
-
-    let gitdir_real = canonical_or_raw(gitdir);
-    lines.push(format!(
-        "(allow file-write* (subpath \"{}\"))",
-        sbpl_escape(&gitdir_real)?
-    ));
+    push_allow_write(lines, "subpath", canonical_or_raw(gitdir))?;
 
     let Some(common) = commondir else {
         return Ok(());
     };
-
-    let common_real = canonical_or_raw(common);
+    let common_real = PathBuf::from(canonical_or_raw(common));
     for sub in ["objects", "refs", "logs"] {
-        let target = Path::new(&common_real).join(sub);
-        lines.push(format!(
-            "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&target.to_string_lossy())?
-        ));
+        push_allow_write(lines, "subpath", common_real.join(sub))?;
     }
 
     for file in ["packed-refs", "packed-refs.lock"] {
-        let target = Path::new(&common_real).join(file);
-        lines.push(format!(
-            "(allow file-write* (literal \"{}\"))",
-            sbpl_escape(&target.to_string_lossy())?
-        ));
+        push_allow_write(lines, "literal", common_real.join(file))?;
     }
 
     Ok(())
@@ -404,6 +380,7 @@ fn push_worktree_denies(
 ) -> std::io::Result<()> {
     // Prevent rewriting `<worktree>/.git` to redirect git to an attacker config inside the
     // writable worktree.
+    let dot_git = worktree.join(".git");
     push_deny_rule(
         lines,
         "file-write*",
@@ -411,50 +388,52 @@ fn push_worktree_denies(
         &Path::new(worktree_real).join(".git"),
     )?;
     if worktree_real != worktree.to_string_lossy() {
-        push_deny_rule(lines, "file-write*", "literal", &worktree.join(".git"))?;
+        push_deny_rule(lines, "file-write*", "literal", &dot_git)?;
     }
 
     let Some((gitdir, commondir)) = linked_git else {
-        let dot_git = worktree.join(".git");
         if dot_git.is_dir() {
-            let git_real = canonical_or_raw(&dot_git);
-            let git_base = Path::new(&git_real);
-            push_deny_rule(lines, "file-write*", "subpath", &git_base.join("hooks"))?;
-            push_deny_rule(
+            push_git_denies(
                 lines,
-                "file-write*",
-                "subpath",
-                &git_base.join("refs/replace"),
+                &dot_git,
+                &["hooks", "refs/replace"],
+                &["config", "config.worktree"],
             )?;
-            for file in ["config", "config.worktree"] {
-                push_deny_rule(lines, "file-write*", "literal", &git_base.join(file))?;
-            }
         }
 
         return Ok(());
     };
 
-    // Canonicalize parents BEFORE joining potentially non-existent children (`hooks`, `config`,
-    // `config.worktree`, `refs/replace`) so deny rules match the canonical allow prefixes above
-    // even under `/var` or relative `commondir`.
-    let gitdir_real = canonical_or_raw(gitdir);
-    let gitdir_base = Path::new(&gitdir_real);
-    push_deny_rule(lines, "file-write*", "subpath", &gitdir_base.join("hooks"))?;
-    for file in ["config", "config.worktree", "commondir", "gitdir"] {
-        push_deny_rule(lines, "file-write*", "literal", &gitdir_base.join(file))?;
+    push_git_denies(
+        lines,
+        gitdir,
+        &["hooks"],
+        &["config", "config.worktree", "commondir", "gitdir"],
+    )?;
+    if let Some(common) = commondir {
+        push_git_denies(lines, common, &["hooks", "refs/replace"], &["config"])?;
     }
 
-    if let Some(common) = commondir {
-        let common_real = canonical_or_raw(common);
-        let common_base = Path::new(&common_real);
-        push_deny_rule(lines, "file-write*", "subpath", &common_base.join("hooks"))?;
-        push_deny_rule(lines, "file-write*", "literal", &common_base.join("config"))?;
-        push_deny_rule(
-            lines,
-            "file-write*",
-            "subpath",
-            &common_base.join("refs/replace"),
-        )?;
+    Ok(())
+}
+
+/// Denies writing the folders `dirs` and the files `files` of the git directory `git_dir`. It is
+/// canonicalized BEFORE joining them, as they may not exist, so the rules match the canonical
+/// allow prefixes even under `/var` or a relative `commondir`.
+#[cfg(any(target_os = "macos", test))]
+fn push_git_denies(
+    lines: &mut Vec<String>,
+    git_dir: &Path,
+    dirs: &[&str],
+    files: &[&str],
+) -> std::io::Result<()> {
+    let base = PathBuf::from(canonical_or_raw(git_dir));
+    for dir in dirs {
+        push_deny_rule(lines, "file-write*", "subpath", &base.join(dir))?;
+    }
+
+    for file in files {
+        push_deny_rule(lines, "file-write*", "literal", &base.join(file))?;
     }
 
     Ok(())
@@ -466,14 +445,15 @@ fn push_home_denies(
     home_real: &str,
     allow_codex_auth_read: bool,
 ) -> std::io::Result<()> {
+    let home = Path::new(home_real);
     for rel in DENIED_HOME_CONFIG_DIRS {
-        let target = Path::new(home_real).join(rel);
+        let target = home.join(rel);
         push_deny_rule(lines, "file-write*", "subpath", &target)?;
         push_ci_regex_deny(lines, "file-write*", &target, true)?;
     }
 
     for rel in DENIED_HOME_CONFIG_FILES {
-        let target = Path::new(home_real).join(rel);
+        let target = home.join(rel);
         push_deny_rule(lines, "file-write*", "literal", &target)?;
         push_ci_regex_deny(lines, "file-write*", &target, false)?;
     }
@@ -481,21 +461,11 @@ fn push_home_denies(
     // Deny credential reads (both raw and canonical paths so symlinked dotfiles like
     // `~/.ssh -> ~/dotfiles/ssh` are also blocked).
     for rel in DENIED_HOME_READ_DIRS {
-        push_deny_rule(
-            lines,
-            "file-read*",
-            "subpath",
-            &Path::new(home_real).join(rel),
-        )?;
+        push_deny_rule(lines, "file-read*", "subpath", &home.join(rel))?;
     }
 
     for rel in DENIED_HOME_READ_FILES {
-        push_deny_rule(
-            lines,
-            "file-read*",
-            "literal",
-            &Path::new(home_real).join(rel),
-        )?;
+        push_deny_rule(lines, "file-read*", "literal", &home.join(rel))?;
     }
 
     if !allow_codex_auth_read {
@@ -503,9 +473,24 @@ fn push_home_denies(
             lines,
             "file-read*",
             "literal",
-            &Path::new(home_real).join(".codex/auth.json"),
+            &home.join(".codex/auth.json"),
         )?;
     }
+
+    Ok(())
+}
+
+/// Emits a Seatbelt rule that allows writing `path`, given as it is to match (canonical).
+#[cfg(any(target_os = "macos", test))]
+fn push_allow_write(
+    lines: &mut Vec<String>,
+    matcher: &str,
+    path: impl AsRef<Path>,
+) -> std::io::Result<()> {
+    lines.push(format!(
+        "(allow file-write* ({matcher} \"{}\"))",
+        sbpl_escape(&path.as_ref().to_string_lossy())?
+    ));
 
     Ok(())
 }
@@ -519,22 +504,26 @@ fn push_deny_rule(
     matcher: &str,
     path: &Path,
 ) -> std::io::Result<()> {
-    let raw = path.to_string_lossy();
-    lines.push(format!(
-        "(deny {op} ({matcher} \"{}\"))",
-        sbpl_escape(&raw)?
-    ));
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        let canon_str = canon.to_string_lossy();
-        if canon_str != raw {
-            lines.push(format!(
-                "(deny {op} ({matcher} \"{}\"))",
-                sbpl_escape(&canon_str)?
-            ));
-        }
+    for spelled in raw_and_canonical(path) {
+        lines.push(format!(
+            "(deny {op} ({matcher} \"{}\"))",
+            sbpl_escape(&spelled)?
+        ));
     }
 
     Ok(())
+}
+
+/// `path` as given, and its canonical form when that is another.
+#[cfg(any(target_os = "macos", test))]
+fn raw_and_canonical(path: &Path) -> Vec<String> {
+    let raw = path.to_string_lossy().into_owned();
+    let canonical = std::fs::canonicalize(path)
+        .ok()
+        .map(|canonical| canonical.to_string_lossy().into_owned())
+        .filter(|canonical| *canonical != raw);
+
+    std::iter::once(raw).chain(canonical).collect()
 }
 
 /// Resolves `(gitdir, Option<commondir>)` when `worktree/.git` is a linked worktree pointer file.
@@ -551,23 +540,13 @@ fn linked_worktree_git_dirs(worktree: &Path) -> Option<(PathBuf, Option<PathBuf>
         return None;
     }
 
-    let gitdir = if Path::new(rel).is_absolute() {
-        PathBuf::from(rel)
-    } else {
-        worktree.join(rel)
-    };
+    // Joining an absolute path gives that path.
+    let gitdir = worktree.join(rel);
     let commondir = std::fs::read_to_string(gitdir.join("commondir"))
         .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(|c| {
-            let p = Path::new(&c);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                gitdir.join(p)
-            }
-        });
+        .map(|text| text.trim().to_owned())
+        .filter(|common| !common.is_empty())
+        .map(|common| gitdir.join(common));
 
     Some((gitdir, commondir))
 }
@@ -591,19 +570,11 @@ fn push_ci_regex_deny(
     path: &Path,
     is_subpath: bool,
 ) -> std::io::Result<()> {
-    let raw = path.to_string_lossy();
-    lines.push(format!(
-        "(deny {op} (regex #\"{}\"))",
-        sbpl_ci_regex(&raw, is_subpath)?
-    ));
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        let canon_str = canon.to_string_lossy();
-        if canon_str != raw {
-            lines.push(format!(
-                "(deny {op} (regex #\"{}\"))",
-                sbpl_ci_regex(&canon_str, is_subpath)?
-            ));
-        }
+    for spelled in raw_and_canonical(path) {
+        lines.push(format!(
+            "(deny {op} (regex #\"{}\"))",
+            sbpl_ci_regex(&spelled, is_subpath)?
+        ));
     }
 
     Ok(())
@@ -617,12 +588,7 @@ fn sbpl_ci_regex(raw: &str, is_subpath: bool) -> std::io::Result<String> {
     out.push('^');
     for ch in raw.chars() {
         match ch {
-            '\n' | '\r' | '\0' => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "sandbox path contains an unsupported control character",
-                ));
-            }
+            '\n' | '\r' | '\0' => return Err(control_character()),
             'a'..='z' | 'A'..='Z' => {
                 out.push('[');
                 out.push(ch.to_ascii_lowercase());
@@ -647,6 +613,16 @@ fn sbpl_ci_regex(raw: &str, is_subpath: bool) -> std::io::Result<String> {
 
     Ok(out)
 }
+
+/// The refusal of a path no SBPL string or regex can hold.
+#[cfg(any(target_os = "macos", test))]
+fn control_character() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "sandbox path contains an unsupported control character",
+    )
+}
+
 /// Escapes `\` and `"` for Seatbelt SBPL double-quoted string literals, rejecting control
 /// characters (`\n`, `\r`, `\0`) that would otherwise silently mangle a deny rule target.
 #[cfg(any(target_os = "macos", test))]
@@ -656,12 +632,7 @@ fn sbpl_escape(raw: &str) -> std::io::Result<String> {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
-            '\n' | '\r' | '\0' => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "sandbox path contains an unsupported control character",
-                ));
-            }
+            '\n' | '\r' | '\0' => return Err(control_character()),
             other => out.push(other),
         }
     }

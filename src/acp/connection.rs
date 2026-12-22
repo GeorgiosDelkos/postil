@@ -1,5 +1,6 @@
 //! A running agent: its process, the threads around its pipes, and the requests in flight.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -135,6 +136,42 @@ pub(crate) enum TurnEnd {
     },
     /// The agent answered the prompt with an error, or with a reply the app cannot read.
     Failed(String),
+}
+
+impl TurnEnd {
+    /// The end of a turn the app cancelled, with no usage known.
+    const CANCELLED: Self = Self::Stopped {
+        reason: StopReason::Cancelled,
+        usage: None,
+        cost: None,
+    };
+
+    /// How the turn whose prompt was answered with `result` or `error` ended; `cancelling` when
+    /// the app had asked to cancel it.
+    fn of_reply(result: Option<&RawValue>, error: Option<RpcError>, cancelling: bool) -> Self {
+        match error {
+            // Cancelled as asked, though ACP wants `stopReason: cancelled` and some agents
+            // answer a cancelled prompt with an error ("Request cancelled"): a stop, not a
+            // failure that would drop the kept agent.
+            Some(_) if cancelling => Self::CANCELLED,
+            Some(error) => Self::Failed(
+                Error::AgentRefused {
+                    step: "session/prompt",
+                    code: error.code,
+                    message: error.message,
+                }
+                .to_string(),
+            ),
+            None => match read::<PromptResult>(result) {
+                Ok(result) => Self::Stopped {
+                    reason: result.stop_reason,
+                    usage: result.token_usage(),
+                    cost: result.turn_cost(),
+                },
+                Err(error) => Self::Failed(format!("unreadable reply to the prompt: {error}")),
+            },
+        }
+    }
 }
 
 /// An agent whose process runs and whose session is not open yet. Opening the session can
@@ -290,9 +327,7 @@ impl Starting {
 
     /// The handle that stops this agent from another thread.
     pub(crate) fn stopper(&self) -> Stopper {
-        Stopper {
-            group: Arc::clone(&self.process.group),
-        }
+        self.process.stopper()
     }
 
     /// Introduces the app (`initialize`) and opens a session in the repository
@@ -338,10 +373,10 @@ impl Starting {
     /// the session fails here, as no new session can be asked of it.
     pub(crate) fn reopen_session(self, session: &str, model: Option<&str>) -> Result<Opened> {
         let (capabilities, grok) = initialize(&self.process, self.timeout)?;
-        let method = if capabilities.resume {
-            "session/resume"
+        let (method, how) = if capabilities.resume {
+            ("session/resume", Reopened::Resumed)
         } else if capabilities.load {
-            "session/load"
+            ("session/load", Reopened::Loaded)
         } else {
             let why = "the agent offers neither session/resume nor session/load".to_owned();
 
@@ -360,7 +395,7 @@ impl Starting {
             .call::<_, Option<ReopenSessionResult>>(method, &params, self.timeout)
             .and_then(|reply| {
                 let reply = reply.unwrap_or_default();
-                if method == "session/load" {
+                if how == Reopened::Loaded {
                     self.process.wait_replay_out();
                 }
 
@@ -412,11 +447,7 @@ impl Starting {
         Ok(Opened {
             agent,
             servers_refused: None,
-            reopened: if method == "session/resume" {
-                Reopened::Resumed
-            } else {
-                Reopened::Loaded
-            },
+            reopened: how,
         })
     }
 
@@ -775,30 +806,16 @@ impl Agent {
         &self,
         timeout: Duration,
     ) -> Option<Vec<AvailableCommand>> {
-        let deadline = Instant::now() + timeout;
-        let mut state = self.process.state();
-        loop {
-            if let Some(commands) = &state.available_commands {
-                return Some(commands.clone());
-            }
-            if state.gone || state.closed {
-                return None;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            let (guard, result) = self
-                .process
-                .shared
-                .commands_ready
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            state = guard;
-            if result.timed_out() {
-                return state.available_commands.clone();
-            }
-        }
+        let (state, _) = self
+            .process
+            .shared
+            .commands_ready
+            .wait_timeout_while(self.process.state(), timeout, |state| {
+                state.available_commands.is_none() && !state.gone && !state.closed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+
+        state.available_commands.clone()
     }
 
     /// Whether the agent is still there: false once the reader has seen its output end, or
@@ -866,11 +883,7 @@ impl Agent {
         state.last_written = Written::Other;
         state.turn = Some(id);
 
-        if state
-            .guard
-            .as_ref()
-            .is_some_and(|guard| guard.restoring.is_some())
-        {
+        if state.restoring() {
             state.held_prompt = Some(line);
             // Started under the lock, so the watch cannot miss the reply.
             if self.watch_mode_reply(id).is_err() {
@@ -890,10 +903,7 @@ impl Agent {
         if self
             .process
             .outbox
-            .send(Outgoing {
-                line,
-                kind: Line::Prompt,
-            })
+            .send(Outgoing::new(line, Line::Prompt))
             .is_err()
         {
             state.turn = None;
@@ -910,9 +920,7 @@ impl Agent {
     /// prompted no more and is stopped, and its turn then fails, saying why (`Reader::run`).
     fn watch_mode_reply(&self, id: u64) -> std::io::Result<()> {
         let shared = Arc::clone(&self.process.shared);
-        let stopper = Stopper {
-            group: Arc::clone(&self.process.group),
-        };
+        let stopper = self.process.stopper();
 
         spawn_thread("acp-mode-reply", move || {
             let held = |state: &mut State| state.turn == Some(id) && state.held_prompt.is_some();
@@ -981,10 +989,7 @@ impl Agent {
         if self
             .process
             .outbox
-            .send(Outgoing {
-                line: cancel_line,
-                kind: Line::Unanswered,
-            })
+            .send(Outgoing::new(cancel_line, Line::Unanswered))
             .is_err()
         {
             drop(state);
@@ -996,10 +1001,7 @@ impl Agent {
             if self
                 .process
                 .outbox
-                .send(Outgoing {
-                    line: cancelled(req),
-                    kind: Line::Reply,
-                })
+                .send(Outgoing::new(cancelled(req), Line::Reply))
                 .is_err()
             {
                 drop(state);
@@ -1029,12 +1031,8 @@ impl Agent {
     /// cancelled); [`Error::BadRequest`] when the agent did not offer `option_id`, and the
     /// request stays open; [`Error::AgentExited`] when the process is gone.
     pub(crate) fn answer_permission(&self, number: usize, option_id: &str) -> Result<()> {
-        answer_permission_shared(
-            &self.process.shared,
-            &self.process.outbox,
-            number,
-            option_id,
-        )
+        self.permission_responder()
+            .answer_permission(number, option_id)
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -1044,7 +1042,7 @@ impl Agent {
     /// [`Error::NoSuchRequest`] when no such question is open (it was answered, withdrawn,
     /// or cancelled); [`Error::AgentExited`] when the process is gone.
     pub(crate) fn answer_question(&self, number: usize, reply: &ElicitationReply) -> Result<()> {
-        answer_question_shared(&self.process.shared, &self.process.outbox, number, reply)
+        self.permission_responder().answer_question(number, reply)
     }
 }
 
@@ -1064,7 +1062,6 @@ enum Kind {
     Question,
 }
 
-/// The answer that closes `open` because its turn is being cancelled.
 /// Why a turn whose prompt was held for the agent's reply to its mode failed unsent: `why`,
 /// the agent's refusal or silence ([`State::held_prompt`]).
 fn unprompted(why: Option<&str>) -> String {
@@ -1075,6 +1072,7 @@ fn unprompted(why: Option<&str>) -> String {
     )
 }
 
+/// The answer that closes `open` because its turn is being cancelled.
 fn cancelled(open: &Open) -> String {
     match open.kind {
         Kind::Permission { .. } => {
@@ -1109,7 +1107,20 @@ impl PermissionResponder {
     ///
     /// As [`Agent::answer_permission`].
     pub(crate) fn answer_permission(&self, number: usize, option_id: &str) -> Result<()> {
-        answer_permission_shared(&self.shared, &self.outbox, number, option_id)
+        let open = self.take(number, |kind| match kind {
+            Kind::Permission { offered } if offered.iter().any(|offered| offered == option_id) => {
+                Ok(())
+            }
+            Kind::Permission { .. } => Err(Error::BadRequest(format!(
+                "the agent did not offer the answer {option_id:?}"
+            ))),
+            Kind::Question => Err(Error::NoSuchRequest),
+        })?;
+        let result = PermissionResult {
+            outcome: PermissionOutcome::Selected { option_id },
+        };
+
+        self.reply(response(&open.id, Outcome::Result(result)))
     }
 
     /// Cancels an open permission request when no suitable option (e.g. a reject choice) was
@@ -1119,37 +1130,12 @@ impl PermissionResponder {
     ///
     /// [`Error::NoSuchRequest`] or [`Error::AgentExited`].
     pub(crate) fn cancel_permission(&self, number: usize) -> Result<()> {
-        let id = {
-            let mut state = lock(&self.shared.state);
-            if state.gone {
-                drop(state);
-                return Err(Error::AgentExited {
-                    stderr: tail_text(&lock(&self.shared.stderr)),
-                });
-            }
-            if !matches!(
-                state.requests.get(&number),
-                Some(Open {
-                    kind: Kind::Permission { .. },
-                    ..
-                })
-            ) {
-                return Err(Error::NoSuchRequest);
-            }
-            state
-                .requests
-                .remove(&number)
-                .expect("checked to be open above")
-                .id
-        };
-        let result = PermissionResult {
-            outcome: PermissionOutcome::Cancelled,
-        };
-        send_reply_shared(
-            &self.shared,
-            &self.outbox,
-            response(&id, Outcome::Result(result)),
-        )
+        let open = self.take(number, |kind| match kind {
+            Kind::Permission { .. } => Ok(()),
+            Kind::Question => Err(Error::NoSuchRequest),
+        })?;
+
+        self.reply(cancelled(&open))
     }
 
     /// Answers an open elicitation question outside `Runner::slots` (e.g., declining in a
@@ -1159,94 +1145,35 @@ impl PermissionResponder {
     ///
     /// As [`Agent::answer_question`].
     pub(crate) fn answer_question(&self, number: usize, reply: &ElicitationReply) -> Result<()> {
-        answer_question_shared(&self.shared, &self.outbox, number, reply)
-    }
-}
+        let open = self.take(number, |kind| match kind {
+            Kind::Question => Ok(()),
+            Kind::Permission { .. } => Err(Error::NoSuchRequest),
+        })?;
 
-fn send_reply_shared(shared: &Arc<Shared>, outbox: &Sender<Outgoing>, line: String) -> Result<()> {
-    if lock(&shared.state).gone {
-        return Err(Error::AgentExited {
-            stderr: tail_text(&lock(&shared.stderr)),
-        });
+        self.reply(response(&open.id, Outcome::Result(reply)))
     }
-    outbox
-        .send(Outgoing {
-            line,
-            kind: Line::Reply,
-        })
-        .map_err(|_| Error::AgentExited {
-            stderr: tail_text(&lock(&shared.stderr)),
-        })
-}
 
-fn answer_question_shared(
-    shared: &Arc<Shared>,
-    outbox: &Sender<Outgoing>,
-    number: usize,
-    reply: &ElicitationReply,
-) -> Result<()> {
-    let id = {
-        let mut state = lock(&shared.state);
+    /// Closes the open request numbered `number`, for the caller to answer, unless `check`
+    /// refuses its kind: it then stays open.
+    fn take(&self, number: usize, check: impl FnOnce(&Kind) -> Result<()>) -> Result<Open> {
+        let mut state = lock(&self.shared.state);
         if state.gone {
             drop(state);
-            return Err(Error::AgentExited {
-                stderr: tail_text(&lock(&shared.stderr)),
-            });
-        }
-        if !matches!(
-            state.requests.get(&number),
-            Some(Open {
-                kind: Kind::Question,
-                ..
-            })
-        ) {
-            return Err(Error::NoSuchRequest);
-        }
-        state
-            .requests
-            .remove(&number)
-            .expect("checked to be open above")
-            .id
-    };
-    send_reply_shared(shared, outbox, response(&id, Outcome::Result(reply)))
-}
 
-fn answer_permission_shared(
-    shared: &Arc<Shared>,
-    outbox: &Sender<Outgoing>,
-    number: usize,
-    option_id: &str,
-) -> Result<()> {
-    let id = {
-        let mut state = lock(&shared.state);
-        if state.gone {
-            drop(state);
-            return Err(Error::AgentExited {
-                stderr: tail_text(&lock(&shared.stderr)),
-            });
+            return Err(self.shared.exited());
         }
-        let Some(Open {
-            kind: Kind::Permission { offered },
-            ..
-        }) = state.requests.get(&number)
-        else {
+
+        let Entry::Occupied(open) = state.requests.entry(number) else {
             return Err(Error::NoSuchRequest);
         };
-        if !offered.iter().any(|offered| offered == option_id) {
-            return Err(Error::BadRequest(format!(
-                "the agent did not offer the answer {option_id:?}"
-            )));
-        }
-        state
-            .requests
-            .remove(&number)
-            .expect("checked to be open above")
-            .id
-    };
-    let result = PermissionResult {
-        outcome: PermissionOutcome::Selected { option_id },
-    };
-    send_reply_shared(shared, outbox, response(&id, Outcome::Result(result)))
+        check(&open.get().kind)?;
+
+        Ok(open.remove())
+    }
+
+    fn reply(&self, line: String) -> Result<()> {
+        self.shared.send(&self.outbox, line, Line::Reply)
+    }
 }
 
 /// The credentials a shell may have exported that an agent of an untrusted checkout is started
@@ -1303,6 +1230,26 @@ struct Shared {
     /// The folder the agent was started in, when it may be OpenCode
     /// ([`opencode::launches_opencode`]).
     opencode_in: Option<PathBuf>,
+}
+
+impl Shared {
+    /// The error of a call to an agent that is gone, with its last words.
+    fn exited(&self) -> Error {
+        Error::AgentExited {
+            stderr: tail_text(&lock(&self.stderr)),
+        }
+    }
+
+    /// Queues `line` in `outbox` for the writer, unless the agent is gone.
+    fn send(&self, outbox: &Sender<Outgoing>, line: String, kind: Line) -> Result<()> {
+        if lock(&self.state).gone {
+            return Err(self.exited());
+        }
+
+        outbox
+            .send(Outgoing::new(line, kind))
+            .map_err(|_| self.exited())
+    }
 }
 
 // Sizes only: the agent's stderr can hold a sign-in URL, and the requests' contents are the
@@ -1465,17 +1412,23 @@ impl State {
             guard.restores += 1;
         }
 
-        if outbox
-            .send(Outgoing {
-                line,
-                kind: Line::Request,
-            })
-            .is_err()
-        {
+        if outbox.send(Outgoing::new(line, Line::Request)).is_err() {
             return self.refuse_mode("it exited before its permission mode was put back".into());
         }
 
         None
+    }
+
+    /// Whether a request that sets the session's mode is unanswered.
+    fn restoring(&self) -> bool {
+        self.guard
+            .as_ref()
+            .is_some_and(|guard| guard.restoring.is_some())
+    }
+
+    /// Why the agent is prompted no more, when it is ([`Guard::refused`]).
+    fn mode_refusal(&self) -> Option<String> {
+        self.guard.as_ref().and_then(|guard| guard.refused.clone())
     }
 
     /// Notes that the agent is prompted no more, for `why`; returns it, the first time only.
@@ -1520,22 +1473,16 @@ impl State {
     }
 }
 
-/// The environment that makes `program` `args`, found as `found`, an agent started in `cwd`, ask
-/// for its tool calls whatever the engineer's own settings say, and run no code of the repository's
-/// ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is read by one agent
-/// and ignored by the others.
+/// The environment that makes an agent started in `cwd`, OpenCode when `opencode`
+/// ([`opencode::launches_opencode`]), ask for its tool calls whatever the engineer's own settings
+/// say, and run no code of the repository's ([`Process::spawn`]; docs/design.md, "Agents that
+/// ask"). Each variable is read by one agent and ignored by the others.
 ///
 /// # Errors
 ///
 /// [`Error::AgentNotStarted`] for OpenCode where it cannot be made to ask, or to keep the
 /// repository's code out ([`opencode::asking_env`]).
-fn asking_env(
-    cwd: &Path,
-    program: &str,
-    found: &Path,
-    args: &[&str],
-) -> Result<Vec<(&'static str, String)>> {
-    let opencode = opencode::launches_opencode(program, found, args);
+fn asking_env(cwd: &Path, opencode: bool) -> Result<Vec<(&'static str, String)>> {
     // OpenCode (1.19.6) allows every tool call by default, and asks only where a permission
     // rule of its configuration says `ask`: the engineer's configuration is read, and its
     // rules for edits, commands and fetches laid over it with `allow` made `ask` and `deny`
@@ -1609,13 +1556,14 @@ impl Process {
             }
         })?;
 
-        let asking = asking_env(launch.cwd, program, &path, &words)?;
         let opencode = opencode::launches_opencode(program, &path, &words);
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
-            .map_err(|source| Error::StartAgent {
+        let asking = asking_env(launch.cwd, opencode)?;
+        let not_started = |source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
-        })?;
+        };
+        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
+            .map_err(not_started)?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -1653,10 +1601,7 @@ impl Process {
             }
         }
 
-        let mut child = command.spawn().map_err(|source| Error::StartAgent {
-            command: launch.command.to_owned(),
-            source,
-        })?;
+        let mut child = command.spawn().map_err(not_started)?;
 
         let shared = Arc::new(Shared {
             opencode_in: opencode.then(|| launch.cwd.to_path_buf()),
@@ -1702,16 +1647,17 @@ impl Process {
         };
 
         // On failure `process` is dropped here, which kills the agent.
-        started
-            .map(|()| process)
-            .map_err(|source| Error::StartAgent {
-                command: launch.command.to_owned(),
-                source,
-            })
+        started.map(|()| process).map_err(not_started)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared.state)
+    }
+
+    fn stopper(&self) -> Stopper {
+        Stopper {
+            group: Arc::clone(&self.group),
+        }
     }
 
     /// Keeps session `session` in `asking`, the permission mode [`set_asking_mode`] set it to
@@ -1789,14 +1735,15 @@ impl Process {
     fn await_settings(&self, before: u64, limit: Duration) -> Result<()> {
         let deadline = Instant::now() + limit;
         loop {
-            {
+            let (updates, gone) = {
                 let state = self.state();
-                if state.settings_updates > before {
-                    return Ok(());
-                }
-                if state.gone {
-                    break;
-                }
+                (state.settings_updates, state.gone)
+            };
+            if updates > before {
+                return Ok(());
+            }
+            if gone {
+                return Err(self.exited());
             }
             if Instant::now() >= deadline {
                 return Err(Error::AgentProtocol(format!(
@@ -1809,22 +1756,14 @@ impl Process {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        Err(self.exited())
     }
 
     fn send_line(&self, line: String, kind: Line) -> Result<()> {
-        if self.state().gone {
-            return Err(self.exited());
-        }
-        self.outbox
-            .send(Outgoing { line, kind })
-            .map_err(|_| self.exited())
+        self.shared.send(&self.outbox, line, kind)
     }
 
     fn exited(&self) -> Error {
-        Error::AgentExited {
-            stderr: tail_text(&lock(&self.shared.stderr)),
-        }
+        self.shared.exited()
     }
 }
 
@@ -1884,12 +1823,15 @@ struct Outgoing {
     kind: Line,
 }
 
+impl Outgoing {
+    fn new(line: String, kind: Line) -> Self {
+        Self { line, kind }
+    }
+}
+
 impl From<String> for Outgoing {
     fn from(line: String) -> Self {
-        Self {
-            line,
-            kind: Line::Unanswered,
-        }
+        Self::new(line, Line::Unanswered)
     }
 }
 
@@ -2112,9 +2054,7 @@ impl<F: FnMut(Event)> Reader<F> {
             // A prompt held for the mode's reply that never came: the watch stopped the agent
             // (`Agent::watch_mode_reply`), and its turn fails saying why, before the exit.
             let held = state.turn.is_some() && state.held_prompt.take().is_some();
-            let unprompted_why = held
-                .then(|| state.guard.as_ref().and_then(|guard| guard.refused.clone()))
-                .flatten();
+            let unprompted_why = held.then(|| state.mode_refusal()).flatten();
             self.shared.mode_settled.notify_all();
             // Dropped after the wait, so a blocked caller's "exited" error carries the agent's
             // last words. Dropping the waiters wakes every blocked caller with "exited".
@@ -2192,12 +2132,8 @@ impl<F: FnMut(Event)> Reader<F> {
     /// only be its.
     fn lone_turn(&self) -> Option<u64> {
         let state = lock(&self.shared.state);
-        let restoring = state
-            .guard
-            .as_ref()
-            .is_some_and(|guard| guard.restoring.is_some());
         state.turn.filter(|_| {
-            state.waiters.is_empty() && !restoring && state.last_written == Written::Prompt
+            state.waiters.is_empty() && !state.restoring() && state.last_written == Written::Prompt
         })
     }
 
@@ -2212,7 +2148,7 @@ impl<F: FnMut(Event)> Reader<F> {
                 state.turn = None;
                 let cancelling = std::mem::take(&mut state.cancelling);
                 state.turn_ended();
-                let refused = state.guard.as_ref().and_then(|guard| guard.refused.clone());
+                let refused = state.mode_refusal();
                 Some(Addressee::Turn(
                     std::mem::take(&mut state.requests),
                     cancelling,
@@ -2247,40 +2183,12 @@ impl<F: FnMut(Event)> Reader<F> {
                 }
                 // Stopped by Postil, as the agent would no longer ask ([`Guard`]): a failure,
                 // whatever it answered, which drops the kept agent.
-                let refused = refused.map(|why| {
-                    TurnEnd::Failed(format!(
+                let end = match refused {
+                    Some(why) => TurnEnd::Failed(format!(
                         "Postil stopped the agent, as it left the permission mode that asks: \
                          {why}"
-                    ))
-                });
-                let end = match (result, error) {
-                    _ if refused.is_some() => refused.expect("checked"),
-                    // Cancelled as asked, though ACP wants `stopReason: cancelled` and some
-                    // agents answer a cancelled prompt with an error ("Request cancelled"):
-                    // a stop, not a failure that would drop the kept agent.
-                    (_, Some(_)) if cancelling => TurnEnd::Stopped {
-                        reason: StopReason::Cancelled,
-                        usage: None,
-                        cost: None,
-                    },
-                    (_, Some(error)) => TurnEnd::Failed(
-                        Error::AgentRefused {
-                            step: "session/prompt",
-                            code: error.code,
-                            message: error.message,
-                        }
-                        .to_string(),
-                    ),
-                    (raw, None) => match read::<PromptResult>(raw.as_deref()) {
-                        Ok(result) => TurnEnd::Stopped {
-                            reason: result.stop_reason,
-                            usage: result.token_usage(),
-                            cost: result.turn_cost(),
-                        },
-                        Err(error) => {
-                            TurnEnd::Failed(format!("unreadable reply to the prompt: {error}"))
-                        }
-                    },
+                    )),
+                    None => TurnEnd::of_reply(result.as_deref(), error, cancelling),
                 };
                 self.emit(Event::TurnEnded(end));
             }
@@ -2555,10 +2463,7 @@ impl<F: FnMut(Event)> Reader<F> {
                     // It may have said it left the mode again while the reply was on its way.
                     let refused = state.keep_asking(&self.outbox, false);
                     // Not once the watch gave up on the reply and stops the agent.
-                    let settled = state
-                        .guard
-                        .as_ref()
-                        .is_some_and(|guard| guard.restoring.is_none() && guard.refused.is_none());
+                    let settled = !state.restoring() && state.mode_refusal().is_none();
                     if refused.is_none()
                         && settled
                         && let Some(line) = state.held_prompt.take()
@@ -2571,10 +2476,7 @@ impl<F: FnMut(Event)> Reader<F> {
                         } else {
                             // Under the lock, as `Agent::prompt` sends it, so no cancel goes
                             // ahead of it.
-                            drop(self.outbox.send(Outgoing {
-                                line,
-                                kind: Line::Prompt,
-                            }));
+                            drop(self.outbox.send(Outgoing::new(line, Line::Prompt)));
                         }
                     }
                     refused
@@ -2583,11 +2485,7 @@ impl<F: FnMut(Event)> Reader<F> {
             }
         };
         if cancelled {
-            self.emit(Event::TurnEnded(TurnEnd::Stopped {
-                reason: StopReason::Cancelled,
-                usage: None,
-                cost: None,
-            }));
+            self.emit(Event::TurnEnded(TurnEnd::CANCELLED));
         }
         if refused.is_some() {
             self.stop_for_mode();
@@ -2606,7 +2504,7 @@ impl<F: FnMut(Event)> Reader<F> {
                 state.turn = None;
                 state.cancelling = false;
                 self.shared.mode_settled.notify_all();
-                let why = state.guard.as_ref().and_then(|guard| guard.refused.clone());
+                let why = state.mode_refusal();
                 drop(state);
                 return self.emit(Event::TurnEnded(TurnEnd::Failed(unprompted(
                     why.as_deref(),
@@ -2623,15 +2521,15 @@ impl<F: FnMut(Event)> Reader<F> {
             let params = CancelParams {
                 session_id: &session,
             };
-            drop(self.outbox.send(Outgoing {
-                line: notification("session/cancel", &params),
-                kind: Line::Unanswered,
-            }));
+            drop(self.outbox.send(Outgoing::new(
+                notification("session/cancel", &params),
+                Line::Unanswered,
+            )));
             for request in open.values() {
-                drop(self.outbox.send(Outgoing {
-                    line: cancelled(request),
-                    kind: Line::Reply,
-                }));
+                drop(
+                    self.outbox
+                        .send(Outgoing::new(cancelled(request), Line::Reply)),
+                );
             }
             open
         };
@@ -2677,7 +2575,7 @@ impl<F: FnMut(Event)> Reader<F> {
         };
         // Fails only once the writer is gone, when the agent has exited and the reader is
         // about to see the end of its output.
-        drop(self.outbox.send(Outgoing { line, kind }));
+        drop(self.outbox.send(Outgoing::new(line, kind)));
     }
 
     /// Delivers an event, unless the agent was dropped.
