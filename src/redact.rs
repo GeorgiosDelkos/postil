@@ -292,8 +292,9 @@ fn aws_secret(text: &str, at: usize) -> Option<usize> {
 
 /// A secret encoded at byte `at` of `text`, where a run starts: in base64 ([`base64_run`]),
 /// the whole run masked, or in a URL's escapes (`ghp%5Fabc`, `password%3Dx`), the run
-/// replaced by its decoded text with its secrets masked. Each run is decoded once, and up to
-/// [`MAX_DECODED`] bytes.
+/// replaced by its decoded text with its secrets masked, or left in its escapes when only its
+/// plain text holds one. One layer of escapes is decoded, of a run of up to [`MAX_DECODED`]
+/// bytes.
 fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
     let previous = at.checked_sub(1).map(|before| bytes[before]);
@@ -317,17 +318,22 @@ fn encoded(text: &str, at: usize) -> Option<(usize, String)> {
     }
 
     let decoded = percent_decoded(run);
-    let replaced = masked(&decoded, false);
-    if replaced == decoded {
+    if masked(&decoded, false) == decoded {
         return None;
     }
 
+    // Masked as it stands first: an escape inside a value (`password=a%26b`) would end the
+    // value once decoded. What is left is then decoded, as it may hold another secret.
     let direct = masked(run, false);
-    if direct != run {
-        return Some((at + len, direct));
-    }
+    let decoded = percent_decoded(&direct);
+    let replaced = masked(&decoded, false);
+    let kept = if replaced == decoded {
+        direct
+    } else {
+        replaced
+    };
 
-    Some((at + len, replaced))
+    Some((at + len, kept))
 }
 
 /// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
@@ -813,6 +819,20 @@ mod tests {
             (
                 "curl 'https://x.dev/login?password=a%26b'",
                 "curl 'https://x.dev/login?password=***'",
+            ),
+            // One in plain text beside one in escapes: both are masked.
+            (
+                "curl https://x.dev/?q=ghp_abcdefgh12%20password%3Dhunter2",
+                "curl https://x.dev/?q=ghp_*** password=***",
+            ),
+            (
+                "curl 'https://x.dev/login?password=a%26b&next=%3Ftoken%3Dhunter2'",
+                "curl 'https://x.dev/login?password=***&next=?token=***'",
+            ),
+            // The escapes beside a secret in plain text stay when they hide none.
+            (
+                "curl https://x.dev/?q=ghp_abcdefgh12%20ok",
+                "curl https://x.dev/?q=ghp_***%20ok",
             ),
             ("KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "KEY=***"),
             ("bash -c 'mysql -phunter2 app'", "bash -c 'mysql -p*** app'"),
