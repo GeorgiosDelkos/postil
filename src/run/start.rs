@@ -159,6 +159,7 @@ impl Runner {
 
                 return;
             };
+
             match opened {
                 Err(error) => {
                     slot.agent = Held::None;

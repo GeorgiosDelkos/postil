@@ -1822,7 +1822,7 @@ impl RunState {
         entry
     }
 
-    /// What `pick` takes from the latest entry it takes anything from.
+    /// The first `Some` that `pick` gives, asked from the latest entry back.
     fn last<'a, T>(&'a self, pick: impl FnMut(&'a Entry) -> Option<T>) -> Option<T> {
         self.entries.iter().rev().find_map(pick)
     }

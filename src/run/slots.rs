@@ -158,8 +158,8 @@ impl Slots {
                 .is_none_or(|slot| slot.generation != generation)
     }
 
-    /// The slot that holds the agent started in `thread` as number `generation`, unless that
-    /// agent was let go meanwhile ([`Slots::let_go`]).
+    /// The slot of `thread` while its generation is still `generation`: `None` once the agent
+    /// started under that number was let go ([`Slots::let_go`]).
     pub(super) fn held_by(&mut self, thread: &str, generation: u64) -> Option<&mut Slot> {
         if self.let_go(thread, generation) {
             return None;

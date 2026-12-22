@@ -448,8 +448,8 @@ pub(super) fn entry_of(
     Some(entry)
 }
 
-/// The command line and the exit code of a report of a call of `kind`, when that is an execute
-/// call: no other call's are kept.
+/// The command line and the exit code an agent reported for a tool call, when `kind` says it
+/// is an execute call: no other call's are kept.
 fn ran(
     kind: Option<ToolKind>,
     input: Option<&Value>,
