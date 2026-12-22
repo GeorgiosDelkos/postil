@@ -754,8 +754,8 @@ impl Runner {
     /// `HEAD` names now; its worktree is made on the agent's start thread, before the agent
     /// starts there. Returns at once, except while another window holds `runs/active.lock`,
     /// when it waits up to `LOCK_PATIENCE` for it, and when the count of live runs is at the
-    /// cap, when it waits up to `LOCK_PATIENCE` more for one to end, both under the runner's
-    /// lock, before it refuses. The run reports its progress through its log.
+    /// cap, when it waits up to `LOCK_PATIENCE` more for one to end, neither under
+    /// the runner's lock, before it refuses. The run reports its progress through its log.
     ///
     /// # Errors
     ///
@@ -783,7 +783,6 @@ impl Runner {
         // open: re-check under the lock so a concurrent send cannot put it in two threads at once.
         slots.refuse_carried(ids)?;
 
-        // A new thread works in a new worktree, which a kept agent's session is not in.
         let place = Place::New {
             fork,
             title,
@@ -1028,7 +1027,7 @@ impl Runner {
     /// id; or, for an Update of every diagram with nothing to send while the checkout moved
     /// to another history ([`Plan::MoveChecked`]), moves `checked` there and returns `None`. Its
     /// reply is merged into the analysis as its turn ends well ([`finish_analysis`]). An Update
-    /// of every diagram moves `checked` to the run's fork as it starts, under the slots and
+    /// of every diagram moves `checked` to the run's fork as it starts, under
     /// `runs/active.lock` ([`analysis::move_checked`]). Waits for the agent scan, once per app,
     /// and for locks as [`Runner::send`] does. Reads the analysis, and for an update the file
     /// list and the record ([`analysis::plan`]).
@@ -1087,7 +1086,7 @@ impl Runner {
 
     /// Starts the forced update `planned` (docs/review-assist-plan.md, 8.7) of `agent`, as
     /// [`Runner::analyze`] starts an analysis, when it can claim `checked` from `expected` to
-    /// `head` ([`analysis::claim_check`]): under the slots and `runs/active.lock`, once the cap
+    /// `head` ([`analysis::claim_check`]): under `runs/active.lock`, once the cap
     /// of 3 live runs is checked and before the run's log exists, so a refused start leaves
     /// `checked` as it was, and of two windows only the first starts a run.
     ///
@@ -1193,8 +1192,8 @@ impl Runner {
     }
 
     /// Launches the analysis run `planned` of `agent`, with team memory as `memory` says, in a
-    /// new read-only thread at commit `fork`, calling `opening` with the run's id under the
-    /// slots and `runs/active.lock` before its log exists ([`Run::create`]): an error there
+    /// new read-only thread at commit `fork`, calling `opening` with the run's id under
+    /// `runs/active.lock` before its log exists ([`Run::create`]): an error there
     /// starts nothing.
     ///
     /// # Errors
@@ -1245,8 +1244,8 @@ impl Runner {
             .map(|(thread, _)| thread)
     }
 
-    /// As [`open_thread`], also returning the already-opened worktree `Repo` when the worktree
-    /// is present so callers can reuse it without repeating `thread::open`.
+    /// As [`Runner::open_thread`], also returning the already-opened worktree `Repo` when the
+    /// worktree is present so callers can reuse it without repeating `thread::open`.
     ///
     /// `locked` says the caller holds the thread's lock ([`Runner::place`]). Only then is a
     /// thread marked evicted whose worktree is still there marked open again in the record: an
@@ -1363,7 +1362,7 @@ impl Runner {
         self.refuse_if_followed(of, "follow up")?;
 
         let raw_first = thread[0].state().header.id.clone();
-        let first = self.thread_started_by(raw_first.clone());
+        let first = self.thread_of_first_run(raw_first.clone());
         // A pipeline under way asks for no follow-up: its next stage starts with no request,
         // and at its Plan Gate nothing is approved yet, so an agent told to go on with the
         // work would implement a plan the engineer has not answered.
@@ -1583,7 +1582,7 @@ impl Runner {
         self.refuse_if_followed(of, "draft after")?;
 
         let raw_first = thread[0].state().header.id.clone();
-        let first = self.thread_started_by(raw_first);
+        let first = self.thread_of_first_run(raw_first);
         let record = self.open_thread(&first)?;
         // Always a fresh agent with no team memory, a sidecar beside the thread's author
         // (`Runner::launch`): a memory it wrote would be an external write the engineer did not
@@ -2007,7 +2006,7 @@ impl Runner {
         // disk I/O and LCS diffing never stall page requests or other live agents' callbacks.
         // `launch` re-reads the thread under its lock. Resolve non-root pipeline stage runs
         // back to their pipeline's root thread id.
-        let thread_id = self.thread_started_by(chain.stage.of.clone());
+        let thread_id = self.thread_of_first_run(chain.stage.of.clone());
         let record = self.open_thread(&thread_id)?;
         let reviewer = chain.reviewers[chain.stage.reviewer - 1].clone();
         let (base_text, access, role) = if chain.stage.judges() {
@@ -2738,8 +2737,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Lets the slots go and tells the page, and what was told of run `id`'s request
-    /// `request`, that the engineer answered it.
+    /// Tells the page, and the request callback, that request `request` of run `id` was
+    /// answered. Takes `slots` to let them go first: neither is told with them held.
     fn request_answered(&self, mut slots: MutexGuard<'_, Slots>, id: &str, request: usize) {
         let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
@@ -3011,15 +3010,16 @@ impl Runner {
         let first = if is_turn {
             self.root_run_id(&of)?
         } else {
-            self.thread_started_by(of)
+            self.thread_of_first_run(of)
         };
 
         thread::find(&self.repo, &first)
     }
 
-    /// The id of the thread whose own first run is `run`: the pipeline's when it is a stage of
-    /// one ([`Runner::thread_of_pipeline_run`]), else the run's.
-    fn thread_started_by(&self, run: String) -> String {
+    /// The id of the thread of `run`, a run that follows up none: its pipeline's thread when it
+    /// is a stage of one ([`Runner::thread_of_pipeline_run`]), else its own. A follow-up is
+    /// walked back first ([`Runner::root_run_id`]).
+    fn thread_of_first_run(&self, run: String) -> String {
         self.thread_of_pipeline_run(&run).unwrap_or(run)
     }
 
@@ -3033,7 +3033,7 @@ impl Runner {
             match header.follow_up {
                 Some(follow_up) => current = follow_up.of,
                 None => {
-                    return Ok(self.thread_started_by(header.id));
+                    return Ok(self.thread_of_first_run(header.id));
                 }
             }
         }
@@ -3290,8 +3290,8 @@ impl Runner {
     }
 }
 
-/// The gate of [`Runner::hold_merge`] and [`Runner::hold_kept_launch`]: what releases the one
-/// who waits there, and where it says it is held.
+/// The gate of [`Runner::hold_merge`] and [`Runner::hold_kept_launch`]: what opens it, and
+/// where the launch or the merge held there says so.
 #[cfg(test)]
 #[derive(Debug)]
 struct MergeGate {
@@ -3301,7 +3301,8 @@ struct MergeGate {
 
 #[cfg(test)]
 impl MergeGate {
-    /// Sets a gate in `place`: what lets go who waits at it, and what hears that one does.
+    /// Sets a gate in `place`. Returns the sender that opens it, and the receiver that gets a
+    /// message once something waits there.
     fn set(
         place: &Mutex<Option<Self>>,
     ) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {

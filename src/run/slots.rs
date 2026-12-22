@@ -580,6 +580,8 @@ pub(super) struct NewRun {
 impl NewRun {
     /// A run of `agent` in `place`, started as `origin` says, in a conversation of its own: a
     /// stage of no review, with no skill, in a checkout to be trusted, that reserves no note.
+    /// A new thread never goes on in a kept agent's conversation: its worktree is new, and the
+    /// agent's session is not in it.
     pub(super) fn new(
         agent: AgentChoice,
         memory: TeamMemory,
