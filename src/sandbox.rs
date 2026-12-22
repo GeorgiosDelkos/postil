@@ -480,7 +480,8 @@ fn push_home_denies(
     Ok(())
 }
 
-/// Emits a Seatbelt rule that allows writing `path`, given as it is to match (canonical).
+/// Emits a Seatbelt rule that allows writing `path`, matched as it is given: the caller
+/// canonicalizes it, or the folder it is in.
 #[cfg(any(target_os = "macos", test))]
 fn push_allow_write(
     lines: &mut Vec<String>,
