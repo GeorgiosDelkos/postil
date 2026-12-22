@@ -377,7 +377,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/analysis/prompt.rs`, `src/analysis/merge.rs`, `src/analysis/check.rs` | An analysis run's prompt, a reply merged into the diagrams within their caps, and its citations checked. |
 | `src/thread.rs` | Threads: their worktrees, branches, `threads.json`, and freeing them. |
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
-| `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
+| `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
 | `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`) and restricting writes to the worktree and temp/cache paths. |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
