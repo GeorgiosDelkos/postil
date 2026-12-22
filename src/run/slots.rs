@@ -331,6 +331,11 @@ impl Slot {
         }
     }
 
+    /// Whether `run` is the thread's latest run here.
+    pub(super) fn holds(&self, run: &Arc<Run>) -> bool {
+        self.run.as_ref().is_some_and(|own| Arc::ptr_eq(own, run))
+    }
+
     /// Lets the agents go, the one it holds and a parked author: a starting one is stopped
     /// here, under the caller's lock (that waits for `/bin/kill`, milliseconds), and anything
     /// either would still report is dropped. The caller drops what is returned after
@@ -572,12 +577,50 @@ pub(super) struct NewRun {
     pub(super) place: Place,
 }
 
+impl NewRun {
+    /// A run of `agent` in `place`, started as `origin` says, in a conversation of its own: a
+    /// stage of no review, with no skill, in a checkout to be trusted, that reserves no note.
+    pub(super) fn new(
+        agent: AgentChoice,
+        memory: TeamMemory,
+        origin: Origin,
+        place: Place,
+    ) -> Self {
+        Self {
+            agent,
+            origin,
+            conversation: Conversation::Fresh,
+            memory,
+            review: None,
+            review_recall: None,
+            stage_read_only: false,
+            skill_task: None,
+            untrusted_checkout: false,
+            reserve_notes: Vec::new(),
+            place,
+        }
+    }
+}
+
 /// The notes a launched run carries, in its header (it goes with the last of them), and the
 /// prompt it sends.
 #[derive(Debug)]
 pub(super) struct Content {
     pub(super) notes: Vec<String>,
     pub(super) prompt: Prompt,
+}
+
+impl Content {
+    /// `text` alone, with no note and no file.
+    pub(super) fn text(text: String) -> Self {
+        Self {
+            notes: Vec::new(),
+            prompt: Prompt {
+                text,
+                files: Vec::new(),
+            },
+        }
+    }
 }
 
 /// A run whose log [`Runner::create_run`] made: the prompt it sends, and the notes it marks

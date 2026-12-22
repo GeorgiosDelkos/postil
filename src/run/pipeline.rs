@@ -25,15 +25,13 @@ use crate::lane::{
     ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
-use crate::notes::Prompt;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{
     DeniedPermission, Origin, Run, log_file, read_header, run_number, run_numbers,
 };
 use crate::run::{
-    Content, Conversation, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest,
-    Runner,
+    Content, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest, Runner,
 };
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
@@ -1296,12 +1294,6 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
     let stage = &pipeline.stages[index];
 
     NewRun {
-        agent: stage.choice(),
-        memory,
-        origin: Origin::Notes,
-        conversation: Conversation::Fresh,
-        review: None,
-        review_recall: None,
         stage_read_only: stage.read_only,
         skill_task: Some(skills::for_pipeline_stage(
             pipeline.stage_work(),
@@ -1309,19 +1301,7 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
             stage.read_only,
         )),
         untrusted_checkout: pipeline.kind == WorkKind::PullRequest,
-        reserve_notes: Vec::new(),
-        place,
-    }
-}
-
-/// What a stage's run sends: `prompt`, with no notes.
-fn stage_content(prompt: String) -> Content {
-    Content {
-        notes: Vec::new(),
-        prompt: Prompt {
-            text: prompt,
-            files: Vec::new(),
-        },
+        ..NewRun::new(stage.choice(), memory, Origin::Notes, place)
     }
 }
 
@@ -2613,7 +2593,7 @@ impl Runner {
                 self.persist_pipelines(&mut map);
             }
 
-            Ok(stage_content(first_prompt))
+            Ok(Content::text(first_prompt))
         });
         if let Err(error) = launch_result {
             if !draft.id.is_empty() {
@@ -3973,7 +3953,7 @@ impl Runner {
 
             recorded_run_id = Some(owned);
 
-            Ok(stage_content(prompt_text))
+            Ok(Content::text(prompt_text))
         });
         if let Err(error) = launch_result {
             if let Some(run_id) = recorded_run_id {
