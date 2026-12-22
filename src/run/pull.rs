@@ -21,9 +21,11 @@
 //! [`Runner::pull_work`] is a lock of its own, held for a map lookup or insert only and never
 //! with another of the runner's locks.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -34,13 +36,15 @@ use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::repo::{PushTarget, Repo};
-use crate::run::conflicts::Prepared;
+use crate::review::one_line;
+use crate::run::conflicts::{self, Prepared};
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
 use crate::settings::{Settings, TeamMemory};
 use crate::standards;
 use crate::sync::lock;
-use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
+use crate::thread::{self, Mode, PullRequest, PullState, Thread};
+use crate::usage::now_secs;
 
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
 /// much in a list. Arbitrary.
@@ -117,6 +121,35 @@ fn under_way_already(id: &str) -> Error {
     Error::BadRequest(format!("pull request work is already under way for {id}"))
 }
 
+/// The refusal of what needs a pull request of thread `id`, which has none.
+fn no_pull_request(id: &str) -> Error {
+    Error::BadRequest(format!("{id} has no pull request"))
+}
+
+/// The pull request of `thread`, whose id is `id`.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] when it has none, or one merged or closed.
+fn open_pull<'a>(id: &str, thread: &'a Thread) -> Result<&'a PullRequest> {
+    let pull = thread
+        .pull_request
+        .as_ref()
+        .ok_or_else(|| no_pull_request(id))?;
+    if pull.state != PullState::Open {
+        return Err(Error::BadRequest(format!(
+            "the pull request of {id} is not open"
+        )));
+    }
+
+    Ok(pull)
+}
+
+/// Where `gh` is on `search_path`.
+fn gh(search_path: &OsStr) -> Result<PathBuf> {
+    find_program("gh", search_path).ok_or(Error::NoGh)
+}
+
 /// A thread's record with this window's [`PullWork`]: what `GET api/thread` answers.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +162,16 @@ pub(crate) struct ThreadView {
     /// then offers to go on with it or to take it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_under_way: Option<Vec<String>>,
+}
+
+impl ThreadView {
+    fn new(thread: Thread, pull_request_work: Option<PullWork>) -> Self {
+        Self {
+            merge_under_way: conflicts::under_way_in(&thread.path),
+            thread,
+            pull_request_work,
+        }
+    }
 }
 
 /// Metadata for a draft pull request just opened by [`Runner::open_pull_request`], forwarded to
@@ -172,13 +215,12 @@ const ADDRESS_COMMENTS_OPENER: &str = "Address the following GitHub pull request
      your changes:\n\n";
 
 /// Whether a follow-up's `text` is one Postil wrote (Fix CI, Address comments, a conflict
-/// resolution), and so carries
-/// an engineering standards block of Postil's, rather than the engineer's own words, which are
-/// never altered.
+/// resolution), and so carries an engineering standards block of Postil's, rather than the
+/// engineer's own words, which are never altered.
 pub(super) fn written_by_postil(text: &str) -> bool {
     text.starts_with(FIX_CI_OPENER)
         || text.starts_with(ADDRESS_COMMENTS_OPENER)
-        || text.starts_with(super::conflicts::CONFLICT_OPENER)
+        || text.starts_with(conflicts::CONFLICT_OPENER)
 }
 
 impl Runner {
@@ -190,11 +232,8 @@ impl Runner {
     /// As [`thread::find`].
     pub(crate) fn thread_view(&self, id: &str) -> Result<Option<ThreadView>> {
         let work = lock(&self.pull_work).get(id).cloned();
-        Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView {
-            merge_under_way: Self::merge_under_way(&thread),
-            thread,
-            pull_request_work: work,
-        }))
+
+        Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView::new(thread, work)))
     }
 
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue
@@ -205,24 +244,14 @@ impl Runner {
     ///
     /// As [`thread::find`].
     pub(crate) fn thread_view_unheld(repo: &Repo, id: &str) -> Result<Option<ThreadView>> {
-        Ok(thread::find(repo, id)?.map(|thread| ThreadView {
-            merge_under_way: Self::merge_under_way(&thread),
-            thread,
-            pull_request_work: None,
-        }))
+        Ok(thread::find(repo, id)?.map(|thread| ThreadView::new(thread, None)))
     }
 
     /// Whether this window has pull-request work under way: the project stays busy until done.
     pub(crate) fn opening_pull_request(&self) -> bool {
         lock(&self.pull_work).values().any(|work| {
-            matches!(
-                work,
-                PullWork::Opening
-                    | PullWork::Pushing
-                    | PullWork::Updating
-                    | PullWork::FixingCi
-                    | PullWork::ResolvingConflicts
-            )
+            // A read of the state holds nothing up.
+            work.under_way() && !matches!(work, PullWork::Checking)
         })
     }
 
@@ -278,7 +307,7 @@ impl Runner {
                 lock: held,
             } = opening;
 
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            let program = gh(search_path)?;
 
             runner.repo.push_commit_to(
                 &remote,
@@ -300,11 +329,11 @@ impl Runner {
             let opened = github::pr_number_from_url(&url).map(|number| OpenedPullRequest {
                 number,
                 url: url.clone(),
-                title: title.clone(),
-                body: body.clone(),
-                head_ref: thread.branch.clone(),
+                title,
+                body,
+                head_ref: thread.branch,
                 head_oid: tip.clone(),
-                base_ref: base.clone(),
+                base_ref: base,
                 is_draft: true,
                 changed_files,
             });
@@ -315,9 +344,9 @@ impl Runner {
                     url: url.clone(),
                     state: PullState::Open,
                     is_draft: Some(true),
-                    is_draft_at: Some(crate::usage::now_secs()),
+                    is_draft_at: Some(now_secs()),
                     last_pushed: Some(tip.clone()),
-                    last_pushed_at: Some(crate::usage::now_secs()),
+                    last_pushed_at: Some(now_secs()),
                     target_ref: None,
                 });
             });
@@ -354,7 +383,7 @@ impl Runner {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let lock = self.hold_idle_thread(id)?;
         let thread = match thread::find(&self.repo, id)? {
-            Some(thread) if matches!(thread.state, State::Open | State::Evicted) => thread,
+            Some(thread) if !thread.state.ended() => thread,
             _ => return Err(Error::BadRequest(format!("there is no open thread {id}"))),
         };
         if thread.mode == Mode::Read {
@@ -455,7 +484,7 @@ impl Runner {
     pub(crate) fn check_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
         let pull = thread::find(&self.repo, id)?
             .and_then(|thread| thread.pull_request)
-            .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
+            .ok_or_else(|| no_pull_request(id))?;
 
         let failed = {
             let mut pulls = lock(&self.pull_work);
@@ -483,17 +512,14 @@ impl Runner {
         let pull_url = pull.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
-        let observed = Arc::new(Mutex::new(None::<PullState>));
-        let observed_writer = Arc::clone(&observed);
-        self.spawn_job_with_after(
+        self.spawn_job(
             id,
             !failed,
             move |search_path| {
-                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-                let asked = crate::usage::now_secs();
+                let program = gh(search_path)?;
+                let asked = now_secs();
                 let (state, is_draft) =
                     github::state(&program, runner.repo.root(), search_path, &pull.url)?;
-                *lock(&observed_writer) = Some(state);
 
                 thread::update(&runner.repo, &thread_id, |stored| {
                     // A merge or a ready recorded while `gh` was asked is newer than its answer:
@@ -510,27 +536,24 @@ impl Runner {
                             stored.is_draft_at = Some(learned);
                         }
                     }
-                })
+                })?;
+
+                Ok(state)
             },
-            move |ok| {
-                if !ok {
-                    return;
-                }
-                let state = *lock(&observed);
+            move |state| {
                 // Only auto-retire on confirmed merge: an unmerged closed PR stays visible until
                 // the engineer explicitly cleans it up (it may be reopened or hold branch history).
-                if state == Some(PullState::Merged) {
-                    let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
-                    let pr_num = github::pr_number_from_url(&pull_url);
-                    let _ = after_runner.retire_if_safe(&after_id, false);
-                    let handled = if pr_num.is_some() || !linked_issues.is_empty() {
-                        after_runner.notify_pr_merged(pr_num, &linked_issues, None)
-                    } else {
-                        false
-                    };
-                    if !handled {
-                        after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
-                    }
+                if state != Some(PullState::Merged) {
+                    return;
+                }
+
+                let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
+                let pr_num = github::pr_number_from_url(&pull_url);
+                let _ = after_runner.retire_if_safe(&after_id, false);
+                let handled = (pr_num.is_some() || !linked_issues.is_empty())
+                    && after_runner.notify_pr_merged(pr_num, &linked_issues, None);
+                if !handled {
+                    after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
                 }
             },
         );
@@ -599,7 +622,7 @@ impl Runner {
                 stored.tip.clone_from(&push.tip);
                 if let Some(pr) = &mut stored.pull_request {
                     pr.last_pushed = Some(push.tip.clone());
-                    pr.last_pushed_at = Some(crate::usage::now_secs());
+                    pr.last_pushed_at = Some(now_secs());
                 }
             })
         });
@@ -607,24 +630,19 @@ impl Runner {
         Ok(())
     }
 
+    /// The checks of [`Runner::push_pull_request`] that need no network, under the thread's
+    /// lock, which what it returns holds.
     fn check_pushing(&self, id: &str) -> Result<Pushing> {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let held = self.hold_idle_thread(id)?;
         let Some(thread) = thread::find(&self.repo, id)? else {
             return Err(Error::BadRequest(format!("no thread {id}")));
         };
-        if !matches!(thread.state, State::Open | State::Evicted) {
+        if thread.state.ended() {
             return Err(Error::BadRequest(format!("{id} is not open")));
         }
 
-        let Some(pr) = &thread.pull_request else {
-            return Err(Error::BadRequest(format!("{id} has no pull request")));
-        };
-        if !matches!(pr.state, PullState::Open) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {id} is not open"
-            )));
-        }
+        let pr = open_pull(id, &thread)?;
 
         if !thread.branch.starts_with("postil/") {
             return Err(Error::BadRequest(format!(
@@ -686,34 +704,52 @@ impl Runner {
         })
     }
 
+    /// Thread `id` with its pull request, which is open.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when it has no open pull request, or is gone; as
+    /// [`thread::find`].
+    fn thread_with_open_pull(&self, id: &str) -> Result<(Thread, PullRequest)> {
+        let thread = thread::find(&self.repo, id)?.ok_or_else(|| no_pull_request(id))?;
+        let pull = open_pull(id, &thread)?.clone();
+
+        Ok((thread, pull))
+    }
+
+    /// Refuses a follow-up of run `latest_run_id` meant for thread `thread_id` when the run is
+    /// no turn of it.
+    fn refuse_unless_turn_of(&self, latest_run_id: &str, thread_id: &str) -> Result<()> {
+        if self.root_run_id(latest_run_id)? != thread_id {
+            return Err(Error::BadRequest(format!(
+                "{latest_run_id} is not a turn of {thread_id}"
+            )));
+        }
+
+        Ok(())
+    }
+
     /// Marks thread `id`'s draft pull request ready for review (`gh pr ready`).
     ///
     /// # Errors
     ///
     /// [`Error::BadRequest`] when the thread has no open PR or PR work is in flight.
     pub(crate) fn ready_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        let pull = thread::find(&self.repo, id)?
-            .and_then(|thread| thread.pull_request)
-            .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
-        if !matches!(pull.state, PullState::Open) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {id} is not open"
-            )));
-        }
+        let (_, pull) = self.thread_with_open_pull(id)?;
 
         self.begin_pull_work(id, PullWork::Updating)?;
 
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            let program = gh(search_path)?;
             github::pr_ready(&program, runner.repo.root(), search_path, &pull.url)?;
             runner.notify_pr_changed(&pull.url, PrChange::Ready);
 
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.is_draft = Some(false);
-                    pr.is_draft_at = Some(crate::usage::now_secs());
+                    pr.is_draft_at = Some(now_secs());
                 }
             })
         });
@@ -743,19 +779,11 @@ impl Runner {
             let held = self.hold_idle_thread(id)?;
             let thread = thread::find(&self.repo, id)?
                 .ok_or_else(|| Error::BadRequest(format!("no thread {id}")))?;
-            let pull = thread
-                .pull_request
-                .clone()
-                .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
-            if !matches!(pull.state, PullState::Open) {
-                return Err(Error::BadRequest(format!(
-                    "the pull request of {id} is not open"
-                )));
-            }
+            let pull = open_pull(id, &thread)?.clone();
 
             // Cleaning up deletes the worktree and the branch: commits the pull request does
             // not have yet would be lost with them, so they are pushed first.
-            let tip = if cleanup && matches!(thread.state, State::Open | State::Evicted) {
+            let tip = if cleanup && !thread.state.ended() {
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
                 let end = thread::check(&self.repo, home, &thread)?;
 
@@ -783,13 +811,13 @@ impl Runner {
         let pull_url = pull.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
-        let merged_on_github = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let merged_on_github = Arc::new(AtomicBool::new(false));
         let merged_writer = Arc::clone(&merged_on_github);
-        self.spawn_job_with_after(
+        self.spawn_job(
             id,
             true,
             move |search_path| {
-                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                let program = gh(search_path)?;
 
                 // The head as Postil last pushed it: commits pushed by someone else since are
                 // not merged without the engineer seeing them.
@@ -799,12 +827,12 @@ impl Runner {
                     head: pull.last_pushed.as_deref(),
                 };
                 github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
-                merged_writer.store(true, std::sync::atomic::Ordering::Release);
+                merged_writer.store(true, Ordering::Release);
                 thread::update(&runner.repo, &thread_id, |stored| {
                     if let Some(pr) = &mut stored.pull_request {
                         pr.state = PullState::Merged;
                         pr.is_draft = Some(false);
-                        pr.is_draft_at = Some(crate::usage::now_secs());
+                        pr.is_draft_at = Some(now_secs());
                     }
                 })
                 .map_err(|error| {
@@ -817,7 +845,7 @@ impl Runner {
                 drop(held_lock);
                 if cleanup {
                     if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
-                        && matches!(stored.state, State::Open | State::Evicted)
+                        && !stored.state.ended()
                     {
                         // Merged and recorded: what fails now is only the cleanup.
                         runner
@@ -837,11 +865,14 @@ impl Runner {
 
                 Ok(())
             },
-            move |ok| {
-                if !merged_on_github.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
+            move |done| {
+                if merged_on_github.load(Ordering::Acquire) {
+                    after_runner.retire_after_merge(
+                        &after_id,
+                        &pull_url,
+                        cleanup && done.is_some(),
+                    );
                 }
-                after_runner.retire_after_merge(&after_id, &pull_url, cleanup && ok);
             },
         );
 
@@ -879,25 +910,12 @@ impl Runner {
         latest_run_id: &str,
         settings: &Settings,
     ) -> Result<()> {
-        let thread = thread::find(&self.repo, thread_id)?
-            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
-        let untrusted = self.is_pr_thread(&thread);
-        let pull = thread
-            .pull_request
-            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
         // A fix of a merged or closed one would reach no pull request.
-        if !matches!(pull.state, PullState::Open) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {thread_id} is not open"
-            )));
-        }
+        let (thread, pull) = self.thread_with_open_pull(thread_id)?;
+        let untrusted = self.is_pr_thread(&thread);
 
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
-        if self.root_run_id(latest_run_id)? != thread_id {
-            return Err(Error::BadRequest(format!(
-                "{latest_run_id} is not a turn of {thread_id}"
-            )));
-        }
+        self.refuse_unless_turn_of(latest_run_id, thread_id)?;
 
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         let memory = settings.team_memory();
@@ -907,7 +925,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let latest = latest_run_id.to_owned();
         self.spawn_pull_work(thread_id, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            let program = gh(search_path)?;
             let prompt =
                 runner.fix_ci_prompt(&program, search_path, &pull.url, (untrusted, memory))?;
             runner.follow_up(&latest, agent, &prompt, memory)
@@ -941,18 +959,8 @@ impl Runner {
         current_base: Option<&str>,
         settings: &Settings,
     ) -> Result<()> {
-        let thread = thread::find(&self.repo, thread_id)?
-            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        let (thread, pull) = self.thread_with_open_pull(thread_id)?;
         let untrusted = self.is_pr_thread(&thread);
-        let pull = thread
-            .pull_request
-            .clone()
-            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
-        if !matches!(pull.state, PullState::Open) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {thread_id} is not open"
-            )));
-        }
 
         if thread.mode == Mode::Read {
             return Err(Error::BadRequest(format!(
@@ -960,11 +968,7 @@ impl Runner {
             )));
         }
 
-        if self.root_run_id(latest_run_id)? != thread_id {
-            return Err(Error::BadRequest(format!(
-                "{latest_run_id} is not a turn of {thread_id}"
-            )));
-        }
+        self.refuse_unless_turn_of(latest_run_id, thread_id)?;
 
         let number = github::pr_number_from_url(&pull.url).ok_or_else(|| {
             Error::BadRequest(format!(
@@ -1022,7 +1026,7 @@ impl Runner {
                 Prepared::Merged(_) => Ok(()),
                 Prepared::UpToDate => Err(Error::BadRequest(format!(
                     "{}{said}",
-                    super::conflicts::has_base_already(&format!("{id}'s branch"), &base, &oid)
+                    conflicts::has_base_already(&format!("{id}'s branch"), &base, &oid)
                 ))),
             }
         });
@@ -1051,18 +1055,18 @@ impl Runner {
         }
 
         let mut prompt = format!("{FIX_CI_OPENER}{url}:\n\n");
-        let mut seen_runs = std::collections::HashSet::new();
+        let mut seen_runs = HashSet::new();
         for check in &failing {
             prompt.push_str(&format!(
                 "- **{}** ({}) — {}\n",
-                crate::review::one_line(&check.name),
+                one_line(&check.name),
                 // As GitHub, or the app that ran the check, gave them: kept to their line.
-                crate::review::one_line(if check.conclusion.is_empty() {
+                one_line(if check.conclusion.is_empty() {
                     &check.status
                 } else {
                     &check.conclusion
                 }),
-                crate::review::one_line(&check.details_url)
+                one_line(&check.details_url)
             ));
             if seen_runs.len() < 2
                 && let Some(run_id) = github::extract_actions_run_id(&check.details_url)
@@ -1116,38 +1120,9 @@ impl Runner {
             ));
         }
 
-        let mut prompt = String::from(ADDRESS_COMMENTS_OPENER);
+        let mut prompt = ADDRESS_COMMENTS_OPENER.to_owned();
         for (idx, c) in comments.iter().enumerate() {
-            let loc = match (&c.path, c.line) {
-                (Some(path), Some(line)) if c.outdated => {
-                    format!(" ({path}:{line} of an older version of the file)")
-                }
-                (Some(path), Some(line)) if c.before => {
-                    format!(" ({path}:{line} of the file as it was before the change)")
-                }
-                (Some(path), Some(line)) => format!(" ({path}:{line})"),
-                (Some(path), None) => format!(" ({path})"),
-                _ => String::new(),
-            };
-
-            let author = if c.author.is_empty() {
-                "reviewer"
-            } else {
-                c.author.as_str()
-            };
-
-            // A reviewer's text, quoted: a fence it cannot close keeps it from writing the
-            // rest of the prompt.
-            let body = c.body.trim();
-            let fence = standards::fence_for(body);
-            let (author, loc) = (
-                crate::review::one_line(author),
-                crate::review::one_line(&loc),
-            );
-            prompt.push_str(&format!(
-                "{}. **@{author}**{loc}:\n{fence}text\n{body}\n{fence}\n\n",
-                idx + 1,
-            ));
+            prompt.push_str(&quoted_comment(idx + 1, c));
         }
 
         let thread_id = self.root_run_id(latest_run_id)?;
@@ -1156,7 +1131,7 @@ impl Runner {
         let open = thread
             .as_ref()
             .and_then(|thread| thread.pull_request.as_ref())
-            .is_some_and(|pull| matches!(pull.state, PullState::Open));
+            .is_some_and(|pull| pull.state == PullState::Open);
         if !open {
             return Err(Error::BadRequest(format!(
                 "{thread_id} has no open pull request"
@@ -1175,10 +1150,6 @@ impl Runner {
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }
 
-    /// The title and body of thread `id`'s pull request: the first line of its first note
-    /// still there, and its notes still there ([`notes::listed`]), never the prompt, which
-    /// quotes the code they are on. A thread whose first run or notes cannot be read gets a
-    /// title naming it, and a body saying where it came from only.
     /// Reads summary inputs (cleaned agent reply, structured author report, and passing
     /// verification commands) for run `run_id` via [`Runner::run_by_id`] (validated + cached).
     pub(super) fn read_pr_run_summary(
@@ -1203,6 +1174,10 @@ impl Runner {
             .then(|| state.pr_run_summary())
     }
 
+    /// The title and body of thread `id`'s pull request: the first line of its first note
+    /// still there, and its notes still there ([`notes::listed`]), never the prompt, which
+    /// quotes the code they are on. A thread whose first run or notes cannot be read gets a
+    /// title naming it, and a body saying where it came from only.
     fn pull_request_text(
         &self,
         id: &str,
@@ -1234,27 +1209,15 @@ impl Runner {
         let written = sections.len();
         let run_summary = self.read_pr_run_summary(id);
         let report = run_summary.as_ref().and_then(|s| s.report.as_ref());
-        if let Some(changes_md) = format_pr_changes(changed, report) {
-            if !sections.is_empty() && !sections.ends_with("\n\n") {
-                sections.push('\n');
-            }
-
-            sections.push_str("### Changes\n");
-            sections.push_str(&changes_md);
-            sections.push_str("\n\n");
+        if let Some(changes) = format_pr_changes(changed, report) {
+            push_section(&mut sections, "Changes", &changes);
         }
 
-        let verified_cmds: &[String] = run_summary
+        let verified_cmds = run_summary
             .as_ref()
-            .map_or(&[], |s| s.verified_commands.as_slice());
-        if let Some(verify_md) = format_pr_verification(report, verified_cmds, &[]) {
-            if !sections.is_empty() && !sections.ends_with("\n\n") {
-                sections.push('\n');
-            }
-
-            sections.push_str("### Verification\n");
-            sections.push_str(&verify_md);
-            sections.push_str("\n\n");
+            .map_or(&[][..], |s| s.verified_commands.as_slice());
+        if let Some(verification) = format_pr_verification(report, verified_cmds, &[]) {
+            push_section(&mut sections, "Verification", &verification);
         }
 
         let body = note_thread_body(&sections, written, id, BODY_LENGTH);
@@ -1303,12 +1266,10 @@ impl Runner {
     /// holds the thread's lock, which a turn or another action would wait out and then blame
     /// on another window.
     pub(super) fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(PullWork::under_way)
-        {
+        if self.pull_work_under_way(id) {
             return Err(under_way_already(id));
         }
+
         Ok(())
     }
 
@@ -1335,7 +1296,7 @@ impl Runner {
         id: &str,
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
     ) {
-        self.spawn_job(id, true, job);
+        self.spawn_job(id, true, job, |_| {});
     }
 
     /// As [`Runner::spawn_pull_work`], then calls `after` with why the work failed, as the
@@ -1348,45 +1309,38 @@ impl Runner {
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_job_with_after(id, true, job, move |ok| {
-            let failure = (!ok).then(|| match lock(&runner.pull_work).get(&thread_id) {
-                Some(PullWork::Failed { error, .. }) => error.clone(),
-                // A failure the map no longer holds (an action of the page's replaced it) is
-                // one all the same.
-                _ => "it failed".to_owned(),
-            });
+        self.spawn_job(id, true, job, move |done| {
+            let failure = done
+                .is_none()
+                .then(|| match lock(&runner.pull_work).get(&thread_id) {
+                    Some(PullWork::Failed { error, .. }) => error.clone(),
+                    // A failure the map no longer holds (an action of the page's replaced it) is
+                    // one all the same.
+                    _ => "it failed".to_owned(),
+                });
             after(failure);
         });
     }
 
-    /// Issue number associated with pipeline `id`, if `id` is an Issue pipeline.
+    /// The issue number of pipeline `id`, if it is an issue's; none otherwise.
     fn linked_issue_numbers_for(&self, id: &str) -> Vec<u64> {
         self.pipeline_or_on_disk(id)
             .filter(|p| p.kind == crate::lane::WorkKind::Issue)
             .map_or_default(|p| vec![p.number])
     }
 
-    /// As [`Runner::spawn_pull_work`]; with `records` false, the job's end leaves thread
-    /// `id`'s [`PullWork`] as it is, and only tells the page.
-    fn spawn_job(
+    /// Runs `job` with the login shell's search path on a thread of its own, ends thread `id`'s
+    /// [`PullWork`] as it went, and tells the page; with `records` false, that work is left as
+    /// it is. Then calls `after` with what `job` returned, or `None` when it failed or its
+    /// thread could not be started, which fails the work too. The work is no longer under way
+    /// by then, so retiring what a merge concluded sees the thread as idle, and can still prune
+    /// the Hub's state when the local cleanup failed after GitHub merged.
+    fn spawn_job<T>(
         self: &Arc<Self>,
         id: &str,
         records: bool,
-        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
-    ) {
-        self.spawn_job_with_after(id, records, job, |_| {});
-    }
-
-    /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
-    /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
-    /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
-    /// A thread that cannot be started fails the work, and `after` is told so.
-    fn spawn_job_with_after(
-        self: &Arc<Self>,
-        id: &str,
-        records: bool,
-        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
-        after: impl FnOnce(bool) + Send + 'static,
+        job: impl FnOnce(&OsStr) -> Result<T> + Send + 'static,
+        after: impl FnOnce(Option<T>) + Send + 'static,
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
@@ -1400,13 +1354,15 @@ impl Runner {
                 // Blocks until the login shell has said where programs are, a few seconds at
                 // most and only once per app.
                 let search_path = runner.agents.wait();
-                let done = job(&search_path);
-                let ok = done.is_ok();
+                let (value, done) = match job(&search_path) {
+                    Ok(value) => (Some(value), Ok(())),
+                    Err(error) => (None, Err(error)),
+                };
                 runner.finish_pull_work(&thread_id, records, done);
 
                 let after = lock(&after_job).take();
                 if let Some(after) = after {
-                    after(ok);
+                    after(value);
                 }
             });
         if let Err(error) = spawned {
@@ -1418,7 +1374,7 @@ impl Runner {
 
             let after = lock(&after).take();
             if let Some(after) = after {
-                after(false);
+                after(None);
             }
         }
     }
@@ -1480,10 +1436,43 @@ fn refusal_in_words(error: Error) -> Error {
     }
 }
 
+/// Comment `c` as item `number` of the list an Address comments follow-up quotes.
+fn quoted_comment(number: usize, c: &GhPrComment) -> String {
+    let loc = match (&c.path, c.line) {
+        (Some(path), Some(line)) if c.outdated => {
+            format!(" ({path}:{line} of an older version of the file)")
+        }
+        (Some(path), Some(line)) if c.before => {
+            format!(" ({path}:{line} of the file as it was before the change)")
+        }
+        (Some(path), Some(line)) => format!(" ({path}:{line})"),
+        (Some(path), None) => format!(" ({path})"),
+        _ => String::new(),
+    };
+    let author = if c.author.is_empty() {
+        "reviewer"
+    } else {
+        c.author.as_str()
+    };
+
+    // A reviewer's text, quoted: a fence it cannot close keeps it from writing the rest of
+    // the prompt.
+    let body = c.body.trim();
+    let fence = standards::fence_for(body);
+
+    format!(
+        "{number}. **@{}**{}:\n{fence}text\n{body}\n{fence}\n\n",
+        one_line(author),
+        one_line(&loc)
+    )
+}
+
+/// A push ready to be made: what the checks found, for the job.
 struct Pushing {
     thread: Thread,
     tip: String,
     remote: String,
+    /// The thread's lock, held until the job ends.
     lock: File,
 }
 
@@ -1505,10 +1494,9 @@ impl<'de> serde::Deserialize<'de> for InternalJsonBlock {
     {
         let value = serde_json::Value::deserialize(deserializer)?;
         let is_internal = value.as_object().is_some_and(|obj| {
-            obj.contains_key("steps")
-                || obj.contains_key("checks")
-                || obj.contains_key("needsDecision")
-                || obj.contains_key("findings")
+            ["steps", "checks", "needsDecision", "findings"]
+                .iter()
+                .any(|key| obj.contains_key(*key))
         });
         if is_internal {
             Ok(Self)
@@ -1547,11 +1535,19 @@ pub(super) fn clean_pr_reply(raw: &str) -> String {
         let cut: String = text.chars().take(MAX_PR_REPLY_CHARS).collect();
         // Append `…` BEFORE closing fences so an open fence closes on its own valid line (` ``` `),
         // never ` ```… ` (which is not a valid CommonMark closing fence).
-        let with_ellipsis = format!("{}…", cut.trim_end());
-        notes::closed_fences(&with_ellipsis).into_owned()
-    } else {
-        notes::closed_fences(&text).into_owned()
+        text = format!("{}…", cut.trim_end());
     }
+
+    notes::closed_fences(&text).into_owned()
+}
+
+/// Adds a section `title` that holds `text` to `sections`, after a blank line.
+fn push_section(sections: &mut String, title: &str, text: &str) {
+    if !sections.is_empty() && !sections.ends_with("\n\n") {
+        sections.push('\n');
+    }
+
+    sections.push_str(&format!("### {title}\n{text}\n\n"));
 }
 
 /// The body of a pull request opened from a note thread: `sections`, whose first `written`
@@ -1582,63 +1578,53 @@ pub(super) fn format_pr_changes(
 ) -> Option<String> {
     use crate::repo::Change;
 
-    if changed.is_empty() && report.is_none_or(|r| r.steps.is_empty()) {
-        return None;
-    }
-
-    let mut why_by_path: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    if let Some(rep) = report {
-        for step in &rep.steps {
-            let why = step.why.trim();
-            if !why.is_empty() {
-                why_by_path.entry(step.path.as_str()).or_insert(why);
-            }
+    let steps = report.map_or(&[][..], |report| report.steps.as_slice());
+    let line = |lead: String, why: &str| {
+        if why.is_empty() {
+            format!("- {lead}")
+        } else {
+            format!("- {lead} — {}", one_line(why))
         }
-    }
+    };
 
-    let mut lines: Vec<String> = Vec::new();
-    if changed.is_empty() {
-        if let Some(rep) = report {
-            for step in rep.steps.iter().take(MAX_PR_CHANGED_FILES) {
-                let path = notes::code_span(&step.path);
-                let why = step.why.trim();
-                if why.is_empty() {
-                    lines.push(format!("- {path}"));
-                } else {
-                    lines.push(format!("- {path} — {}", crate::review::one_line(why)));
-                }
-            }
-            if rep.steps.len() > MAX_PR_CHANGED_FILES {
-                lines.push(format!(
-                    "- …and {} more files",
-                    rep.steps.len() - MAX_PR_CHANGED_FILES
-                ));
-            }
-        }
+    // With no changed file known, the report's own list stands in for it.
+    let (mut lines, total): (Vec<String>, usize) = if changed.is_empty() {
+        let lines = steps
+            .iter()
+            .take(MAX_PR_CHANGED_FILES)
+            .map(|step| line(notes::code_span(&step.path), step.why.trim()))
+            .collect();
+
+        (lines, steps.len())
     } else {
-        for item in changed.iter().take(MAX_PR_CHANGED_FILES) {
-            let tag = match item.change {
-                Change::Added => "A",
-                Change::Modified => "M",
-                Change::Deleted => "D",
-                Change::TypeChanged => "T",
-            };
-            let path = notes::code_span(&item.path);
-            if let Some(why) = why_by_path.get(item.path.as_str()) {
-                lines.push(format!(
-                    "- `{tag}` {path} — {}",
-                    crate::review::one_line(why)
-                ));
-            } else {
-                lines.push(format!("- `{tag}` {path}"));
-            }
-        }
-        if changed.len() > MAX_PR_CHANGED_FILES {
-            lines.push(format!(
-                "- …and {} more files",
-                changed.len() - MAX_PR_CHANGED_FILES
-            ));
-        }
+        let lines = changed
+            .iter()
+            .take(MAX_PR_CHANGED_FILES)
+            .map(|item| {
+                let tag = match item.change {
+                    Change::Added => "A",
+                    Change::Modified => "M",
+                    Change::Deleted => "D",
+                    Change::TypeChanged => "T",
+                };
+                let why = steps
+                    .iter()
+                    .filter(|step| step.path == item.path)
+                    .map(|step| step.why.trim())
+                    .find(|why| !why.is_empty())
+                    .unwrap_or_default();
+
+                line(format!("`{tag}` {}", notes::code_span(&item.path)), why)
+            })
+            .collect();
+
+        (lines, changed.len())
+    };
+    if total > MAX_PR_CHANGED_FILES {
+        lines.push(format!(
+            "- …and {} more files",
+            total - MAX_PR_CHANGED_FILES
+        ));
     }
 
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -1653,33 +1639,30 @@ pub(super) fn format_pr_verification(
 ) -> Option<String> {
     use crate::report::Claimed;
 
+    let claimed = report.into_iter().flat_map(|report| &report.checks);
+    let claimed = claimed.map(|check| {
+        let status = match check.result {
+            Claimed::Passed => "Passed",
+            Claimed::Failed => "Failed",
+        };
+
+        (status, &check.command)
+    });
+
     let mut lines: Vec<String> = Vec::new();
-    let mut seen_cmds: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(rep) = report {
-        for check in &rep.checks {
-            let cmd = crate::review::one_line(&check.command);
-            if cmd.is_empty() || !seen_cmds.insert(cmd.clone()) {
-                continue;
-            }
-
-            let status = match check.result {
-                Claimed::Passed => "Passed",
-                Claimed::Failed => "Failed",
-            };
-            lines.push(format!("- {status}: {}", notes::code_span(&cmd)));
-        }
-    }
-
-    for cmd in verified_commands {
-        let clean = crate::review::one_line(cmd);
-        if clean.is_empty() || !seen_cmds.insert(clean.clone()) {
+    let mut seen = HashSet::new();
+    for (status, command) in claimed.chain(verified_commands.iter().map(|cmd| ("Passed", cmd))) {
+        let command = one_line(command);
+        if command.is_empty() || seen.contains(&command) {
             continue;
         }
-        lines.push(format!("- Passed: {}", notes::code_span(&clean)));
+
+        lines.push(format!("- {status}: {}", notes::code_span(&command)));
+        seen.insert(command);
     }
 
     for test in plan_tests {
-        let clean = crate::review::one_line(test);
+        let clean = one_line(test);
         if !clean.is_empty() {
             lines.push(format!("- [ ] {clean}"));
         }

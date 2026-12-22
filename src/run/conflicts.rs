@@ -121,10 +121,7 @@ impl NotedPath {
     /// Whether the agent resolved this path by editing alone, with no `git add`: Postil then
     /// marks it resolved. Never a path whose resolution the file cannot show.
     fn resolved_by_editing(&self, root: &Path) -> bool {
-        self.marked
-            && !self.own
-            && fs::symlink_metadata(root.join(&self.path)).is_ok_and(|meta| meta.is_file())
-            && !self.conflicted(root)
+        self.marked && !self.own && is_plain_file(&root.join(&self.path)) && !self.conflicted(root)
     }
 }
 
@@ -163,11 +160,17 @@ impl Markers {
     /// Those of the file at `path` under `root`. A folder, a link or a missing file has none.
     fn in_file(root: &Path, path: &str, size: usize) -> Self {
         let file = root.join(path);
-        if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+        if !is_plain_file(&file) {
             return Self::default();
         }
+
         fs::read(&file).map_or_else(|_| Self::default(), |bytes| Self::in_bytes(&bytes, size))
     }
+}
+
+/// Whether `path` is a file itself, and no link to one.
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// Whether `id` reads as a commit's full or shortened object id.
@@ -262,6 +265,25 @@ enum Standing {
         paths: Vec<String>,
         kept: Option<String>,
     },
+}
+
+impl Standing {
+    /// The ref that holds what was in the worktree, when Postil put it back and it held
+    /// anything.
+    fn kept(&self) -> Option<&str> {
+        match self {
+            Self::TakenBack { kept, .. } | Self::Spoiled { kept, .. } => kept.as_deref(),
+            Self::None | Self::UnderWay(_) | Self::Merged => None,
+        }
+    }
+}
+
+/// What a turn or a commit is refused with when the state of Postil's merge cannot be read.
+fn unchecked(error: &Error) -> String {
+    format!(
+        "the merge Postil started could not be checked: {}",
+        error_chain(error)
+    )
 }
 
 /// What a failure or a run's notice says of the ref `kept` holds what was in a worktree
@@ -383,16 +405,9 @@ fn prepare_saying(
     label: &str,
     said: &mut Option<String>,
 ) -> Result<Prepared> {
-    let message = merge_message(label, base);
     let mut concluded = false;
     let stood = standing(tree, false)?;
-    if let Standing::TakenBack {
-        kept: Some(kept), ..
-    }
-    | Standing::Spoiled {
-        kept: Some(kept), ..
-    } = &stood
-    {
+    if let Some(kept) = stood.kept() {
         *said = Some(format!(
             "A merge Postil had started earlier was no longer under way in the worktree, so \
              Postil put it back to the commit that merge started on first.{}.",
@@ -438,7 +453,9 @@ fn prepare_saying(
 
     match tree.merge_no_commit(base)? {
         MergeStart::UpToDate => Ok(Prepared::UpToDate),
-        MergeStart::Clean => Ok(Prepared::Merged(tree.commit_all(&message)?)),
+        MergeStart::Clean => Ok(Prepared::Merged(
+            tree.commit_all(&merge_message(label, base))?,
+        )),
         MergeStart::Conflicts(paths) => {
             let note = MergeNote {
                 base: base.to_owned(),
@@ -488,33 +505,26 @@ fn named(paths: &[String]) -> String {
 pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Waits> {
     let note = match standing(tree, false)? {
         Standing::UnderWay(note) => note,
-        Standing::TakenBack {
-            kept: Some(kept), ..
-        }
-        | Standing::Spoiled {
-            kept: Some(kept), ..
-        } => {
-            return Ok(Waits {
-                head: None,
-                notice: Some(format!(
+        stood => {
+            let notice = stood.kept().map(|kept| {
+                format!(
                     "a merge of the base branch that Postil had started was no longer under \
                      way in the worktree, so Postil put it back to the commit the merge \
                      started on before this run.{}",
-                    kept_note(Some(&kept))
-                )),
+                    kept_note(Some(kept))
+                )
             });
+
+            return Ok(Waits { head: None, notice });
         }
-        _ => return Ok(Waits::default()),
     };
+
     let open = note.open_paths(tree)?;
     if open.is_empty() {
         return Ok(Waits::default());
     }
 
-    let reads = header.read_only
-        || header.remember.is_some()
-        || header.review.as_ref().is_some_and(|stage| !stage.judges());
-    if reads {
+    if header.only_reads() || header.remember.is_some() {
         return Err(Error::BadRequest(format!(
             "a merge of the base branch is under way in the thread's worktree, with \
              conflicts left in {}: resolve them first",
@@ -546,57 +556,46 @@ pub(super) struct Waits {
 /// took back or committed with its markers is undone to the commit it started on
 /// ([`standing`]).
 pub(super) fn unfinished(tree: &Repo) -> Option<String> {
-    let unread = |error: &Error| {
-        Some(format!(
-            "the merge Postil started could not be checked: {}",
-            error_chain(error)
-        ))
-    };
+    conclude(tree).unwrap_or_else(|error| Some(unchecked(&error)))
+}
 
+/// [`unfinished`], with why the merge could not be checked as the error.
+fn conclude(tree: &Repo) -> Result<Option<String>> {
     let again = "Postil put the worktree back to the commit the merge started on: resolve \
                  the conflicts again to start it over";
-    let note = match standing(tree, true) {
-        Ok(Standing::UnderWay(note)) => note,
-        Ok(Standing::None | Standing::Merged) => return None,
-        Ok(Standing::TakenBack { base, kept }) => {
-            return Some(format!(
+    let note = match standing(tree, true)? {
+        Standing::UnderWay(note) => note,
+        Standing::None | Standing::Merged => return Ok(None),
+        Standing::TakenBack { base, kept } => {
+            return Ok(Some(format!(
                 "the merge of {base} that Postil started was taken back during the turn (an \
                  abort, `git reset` or `git stash`), so the conflicts are not resolved. \
                  {again}.{}",
                 kept_note(kept.as_deref())
-            ));
+            )));
         }
-        Ok(Standing::Spoiled { paths, kept }) => {
-            return Some(format!(
+        Standing::Spoiled { paths, kept } => {
+            return Ok(Some(format!(
                 "the merge was committed during the turn with conflict markers left in {}. \
                  {again}.{}",
                 named(&paths),
                 kept_note(kept.as_deref())
-            ));
+            )));
         }
-        Err(error) => return unread(&error),
     };
 
-    let unmerged = match tree.unmerged_paths() {
-        Ok(unmerged) => unmerged,
-        Err(error) => return unread(&error),
-    };
+    let unmerged = tree.unmerged_paths()?;
     let resolved: Vec<String> = note
         .paths
         .iter()
         .filter(|noted| unmerged.contains(&noted.path) && noted.resolved_by_editing(tree.root()))
         .map(|noted| noted.path.clone())
         .collect();
-    if let Err(error) = tree.stage(&resolved) {
-        return unread(&error);
-    }
+    tree.stage(&resolved)?;
 
-    let open = match note.open_paths(tree) {
-        Ok(open) => open,
-        Err(error) => return unread(&error),
-    };
+    let open = note.open_paths(tree)?;
     if open.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let (count, verb) = if open.len() == 1 {
@@ -605,12 +604,12 @@ pub(super) fn unfinished(tree: &Repo) -> Option<String> {
         (format!("{} paths", open.len()), "are")
     };
 
-    Some(format!(
+    Ok(Some(format!(
         "the merge is not finished: {count} {verb} still conflicted ({}). Nothing was \
          committed, and the merge is left under way in the worktree: resolve the conflicts \
          again to go on with it, or take the merge back",
         named(&open)
-    ))
+    )))
 }
 
 /// Why a commit of everything in `tree` must not be made now: a merge Postil started waits
@@ -626,10 +625,7 @@ pub(super) fn blocks_commit(tree: &Repo) -> Option<String> {
             (!open.is_empty()).then(|| format!("unresolved merge conflicts in {}", named(&open)))
         }
         Ok(_) => None,
-        Err(error) => Some(format!(
-            "the merge Postil started could not be checked: {}",
-            error_chain(&error)
-        )),
+        Err(error) => Some(unchecked(&error)),
     }
 }
 
@@ -687,18 +683,17 @@ pub(super) fn under_way_in(path: &Path) -> Option<Vec<String>> {
 ///
 /// The git errors; the merge is then left under way.
 pub(super) fn take_back(tree: &Repo, keep: bool) -> Result<bool> {
-    match standing(tree, false)? {
-        Standing::UnderWay(note) => {
-            if keep {
-                tree.keep_worktree(&note.head, &note.branch)?;
-            }
-
-            tree.abort_merge()?;
-            MergeNote::forget(tree);
-            Ok(true)
-        }
-        _ => Ok(false),
+    let Standing::UnderWay(note) = standing(tree, false)? else {
+        return Ok(false);
+    };
+    if keep {
+        tree.keep_worktree(&note.head, &note.branch)?;
     }
+
+    tree.abort_merge()?;
+    MergeNote::forget(tree);
+
+    Ok(true)
 }
 
 /// Drops the note of a merge that is no longer under way in `tree`, once a commit of the
@@ -861,9 +856,9 @@ impl Runner {
             .into_iter()
             .filter(|thread| {
                 thread.mode == Mode::Work
-                    && matches!(thread.state, State::Open | State::Evicted)
+                    && !thread.state.ended()
                     && thread.pull_request.as_ref().is_some_and(|pull| {
-                        matches!(pull.state, PullState::Open)
+                        pull.state == PullState::Open
                             && github::pr_number_from_url(&pull.url) == Some(number)
                             && (asked.is_empty() || address(&pull.url) == asked)
                     })
@@ -875,20 +870,14 @@ impl Runner {
     /// is a turn of it, a pipeline's stage or a follow-up, and no review or draft beside it.
     fn latest_turn(&self, thread_id: &str) -> Result<String> {
         for id in self.ids()? {
-            let Ok(header) = self.header_by_id(&id) else {
-                continue;
-            };
-            if header.review.is_some()
-                || header.analysis.is_some()
-                || header.remember.is_some()
-                || header.plan.is_some()
-            {
-                continue;
-            }
-            if self.root_run_id(&id).ok().as_deref() == Some(thread_id) {
+            let is_turn = self
+                .header_by_id(&id)
+                .is_ok_and(|header| !header.is_side_run());
+            if is_turn && self.root_run_id(&id).ok().as_deref() == Some(thread_id) {
                 return Ok(id);
             }
         }
+
         Err(Error::BadRequest(format!(
             "{thread_id} has no run to follow up"
         )))
@@ -1028,12 +1017,6 @@ impl Runner {
         {
             take_back(&tree, keep).ok();
         }
-    }
-
-    /// The paths still conflicted in the merge Postil started in thread `thread`'s worktree;
-    /// `None` with none under way.
-    pub(super) fn merge_under_way(thread: &Thread) -> Option<Vec<String>> {
-        under_way_in(&thread.path)
     }
 
     /// The conflict follow-up's prompt for a merge that stopped on `paths`, with the
