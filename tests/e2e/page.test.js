@@ -9498,6 +9498,162 @@ test("the projects screen greets by name, shows the project's light, and leads b
   assert.ok(!(await empty.innerText()).includes("on the left"));
 });
 
+test("removing a project on the welcome screen clears it and its issues from the timeline", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const removedPath = "/work/removed-repo";
+  const now = new Date().toISOString();
+  const makeItem = (repoPath, repoName, number, title) => ({
+    kind: "issue",
+    repoPath,
+    repoName,
+    number,
+    title,
+    url: `https://github.com/o/${repoName}/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "alice",
+    createdAt: now,
+    updatedAt: now,
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  });
+
+  let removed = false;
+  let releaseStaleHub;
+  const staleHubHeld = new Promise((resolve) => (releaseStaleHub = resolve));
+  let staleHubHit;
+  const staleHubStarted = new Promise((resolve) => (staleHubHit = resolve));
+  let postDeleteHubHit;
+  const postDeleteHubDone = new Promise((resolve) => (postDeleteHubHit = resolve));
+  let releaseShowHub;
+  const showHubHeld = new Promise((resolve) => (releaseShowHub = resolve));
+  let holdNextHub = false;
+  let holdShowHub = false;
+  t.after(() => {
+    releaseStaleHub?.();
+    releaseShowHub?.();
+  });
+  const hubPayload = (isRemoved) => ({
+    repos: [
+      {
+        path: repo.root,
+        name: repo.name,
+        selected: true,
+        exists: true,
+        branch: "trunk",
+        openIssues: 1,
+        openPrs: 0,
+        syncing: false,
+      },
+      ...(isRemoved
+        ? []
+        : [
+            {
+              path: removedPath,
+              name: "removed-repo",
+              selected: true,
+              exists: true,
+              branch: "main",
+              openIssues: 1,
+              openPrs: 0,
+              syncing: false,
+            },
+          ]),
+    ],
+    items: [
+      makeItem(repo.root, repo.name, 1, "Kept project issue"),
+      ...(isRemoved ? [] : [makeItem(removedPath, "removed-repo", 2, "Removed project issue")]),
+    ],
+    syncing: false,
+    ghAvailable: true,
+    ghScanning: false,
+    events: [],
+    unreadEvents: 0,
+    listNotSaved: false,
+  });
+
+  await page.route("**/api/hub", async (route) => {
+    const isRemoved = removed;
+    const snapshot = hubPayload(isRemoved);
+    if (holdNextHub) {
+      holdNextHub = false;
+      staleHubHit();
+      await staleHubHeld;
+      await route.fulfill({ json: snapshot });
+
+      return;
+    }
+
+    if (holdShowHub) {
+      await showHubHeld;
+    }
+
+    await route.fulfill({ json: snapshot });
+    if (isRemoved && !holdShowHub) postDeleteHubHit();
+  });
+  await page.route("**/api/recent*", async (route) => {
+    if (route.request().method() === "DELETE") {
+      removed = true;
+      await route.fulfill({ json: [{ name: repo.name, path: repo.root, exists: true }] });
+
+      return;
+    }
+
+    const list = [
+      { name: repo.name, path: repo.root, exists: true },
+      ...(removed ? [] : [{ name: "removed-repo", path: removedPath, exists: true }]),
+    ];
+    await route.fulfill({ json: list });
+  });
+
+  // Load the Hub first so both projects and their issues are populated on the timeline.
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").getByText("Removed project issue").waitFor({ state: "visible" });
+  await page.locator("#hub").getByText("Kept project issue").waitFor({ state: "visible" });
+
+  // Open the welcome screen, hold a pre-DELETE `/api/hub` read in flight (as at app startup),
+  // remove the second project, wait for `recentRemoved`'s fresh read to complete, then release
+  // the stale read and hold `hub.show()`'s read so we inspect the exact post-race state.
+  await page.locator("#repo-name").click();
+  const slot = page.locator("#welcome .project-slot", { hasText: "removed-repo" });
+  await slot.waitFor({ state: "visible" });
+  holdNextHub = true;
+  await page.evaluate(() => window.postil.hubChanged());
+  await staleHubStarted;
+  await slot.hover();
+  await slot.locator(".project-remove").click();
+  await slot.waitFor({ state: "detached" });
+  await postDeleteHubDone;
+
+  // Release the stale pre-DELETE response and wait for the page to receive it before opening
+  // the Hub (with `hub.show()`'s own `/api/hub` held so it cannot mask a stale overwrite).
+  holdShowHub = true;
+  const staleDelivered = page.waitForResponse("**/api/hub");
+  releaseStaleHub();
+  await staleDelivered;
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").getByText("Kept project issue").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#hub").getByText("Removed project issue").count(), 0);
+
+  await page.locator("#hub .hub-repos-btn").click();
+  const sheet = page.locator("#hub-repos");
+  await sheet.waitFor({ state: "visible" });
+  assert.equal(await sheet.getByText("removed-repo").count(), 0);
+  releaseShowHub();
+});
+
 test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
   const { page } = await openProject(t, "plain");
   const hint = page.locator("#hover-hint");

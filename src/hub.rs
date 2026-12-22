@@ -1702,19 +1702,60 @@ impl HubManager {
     /// Removes `path` from the monitored list.
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
+        let matches = |listed: &str| {
+            listed == path || listed == canonical || canonical_or_raw(listed) == canonical
+        };
         let held = self.lock_file();
         let writing_events = lock(&self.events_writes);
         let mut inner = lock(&self.inner);
+        let seen_before = inner.seen;
         let mut added = self.reread(&mut inner);
+        let reread_changed = inner.seen != seen_before;
 
-        inner
-            .repos
-            .retain(|r| r.path != path && r.path != canonical);
-        inner.by_path.remove(path);
-        inner.by_path.remove(&canonical);
-        inner.repo_cache.remove(path);
-        inner.repo_cache.remove(&canonical);
-        let dropped_here = inner.events.retain_repo_removed(path, &canonical);
+        // Collect every stored key that resolves to the same directory (e.g., symlink or
+        // case-insensitive filesystem differences between `recent.json`, `hub.json`, and
+        // `hub-events.json`) so all caches and events for it are dropped together.
+        let mut matched_paths = Vec::new();
+        let mut push_unique = |candidate: String| {
+            if !matched_paths.contains(&candidate) {
+                matched_paths.push(candidate);
+            }
+        };
+        let mut had_repo = false;
+        for repo in &inner.repos {
+            if matches(&repo.path) {
+                had_repo = true;
+                push_unique(repo.path.clone());
+            }
+        }
+        for key in inner.by_path.keys() {
+            if matches(key) {
+                push_unique(key.clone());
+            }
+        }
+        for key in inner.repo_cache.keys() {
+            if matches(key) {
+                push_unique(key.clone());
+            }
+        }
+        for ev in inner.events.all() {
+            if matches(&ev.repo_path) {
+                push_unique(ev.repo_path);
+            }
+        }
+        push_unique(path.to_owned());
+        push_unique(canonical.clone());
+
+        inner.repos.retain(|r| !matched_paths.contains(&r.path));
+        for key in &matched_paths {
+            inner.by_path.remove(key);
+            inner.repo_cache.remove(key);
+        }
+
+        let mut dropped_here = false;
+        for key in &matched_paths {
+            dropped_here |= inner.events.retain_repo_removed(key, &canonical);
+        }
 
         // Combine any `reread` event drop with this removal into a single post-removal save so
         // `finish_reread` cannot write a pre-removal snapshot back onto disk.
@@ -1724,8 +1765,7 @@ impl HubManager {
             .flatten()
             .map(|snapshot| {
                 let mut removed = reread_removed.unwrap_or_default();
-                removed.push(path.to_owned());
-                removed.push(canonical);
+                removed.extend(matched_paths);
 
                 (snapshot, removed)
             });
@@ -1741,6 +1781,9 @@ impl HubManager {
 
         drop(writing_events);
         self.finish_reread(added);
+        if had_repo || dropped_here || reread_changed {
+            (self.notify)();
+        }
     }
 
     /// Selects or unselects `path` for the active priority queue filter.

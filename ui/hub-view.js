@@ -4330,10 +4330,35 @@ export function hubView({
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
     // A recent project was removed on the welcome screen: drop it from the cached list and
-    // refresh the Hub so its repository and items disappear immediately.
+    // current Hub view immediately, then force a fresh load so any pre-DELETE in-flight
+    // `GET /api/hub` is superseded instead of re-introducing the removed repository.
     recentRemoved(path) {
-      ui.recent = ui.recent.filter((project) => project.path !== path);
-      refreshInBackground();
+      const same = (a, b) =>
+        Boolean(a && b) &&
+        (a === b ||
+          a.replace(/^\/private(?=\/)/, "").replace(/\/+$/, "") ===
+            b.replace(/^\/private(?=\/)/, "").replace(/\/+$/, ""));
+      ui.recent = ui.recent.filter((project) => !same(project.path, path));
+      if (ui.data) {
+        const events = (ui.data.events ?? []).filter((ev) => !same(ev.repoPath, path));
+        setHub(
+          {
+            ...ui.data,
+            repos: (ui.data.repos ?? []).filter((repo) => !same(repo.path, path)),
+            items: (ui.data.items ?? []).filter((item) => !same(item.repoPath, path)),
+            events,
+            unreadEvents: events.filter((ev) => !ev.read).length,
+          },
+          null,
+        );
+        render();
+      }
+
+      clearTimeout(ui.refreshTimer);
+      ui.refreshTimer = null;
+      ui.refreshAgain = false;
+      ui.lastBgRefreshMs = Date.now();
+      void load({ background: true });
     },
     findPrItem,
     draftReviewStep,
