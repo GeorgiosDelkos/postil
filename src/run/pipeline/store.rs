@@ -32,11 +32,10 @@ pub(in crate::run) fn load_pipelines_file<T: serde::de::DeserializeOwned>(
     file: &Path,
 ) -> Stored<T> {
     load_versioned_migrating(file, PIPELINES_VERSION, |version, raw| {
-        if PIPELINES_VERSIONS_READ.contains(&version) {
-            serde_json::from_value(raw).ok()
-        } else {
-            None
-        }
+        PIPELINES_VERSIONS_READ
+            .contains(&version)
+            .then(|| serde_json::from_value(raw).ok())
+            .flatten()
     })
 }
 
@@ -117,14 +116,22 @@ pub(in crate::run) enum OwnerLockFailure {
     Io,
 }
 
+/// Whether `path` still names `file`, opened there before; `None` when either cannot be read.
+fn names(path: &Path, file: &fs::File) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let opened = file.metadata().ok()?;
+    let named = fs::metadata(path).ok()?;
+
+    Some((opened.dev(), opened.ino()) == (named.dev(), named.ino()))
+}
+
 /// This process's owner lock for the pipelines in `file` ([`owner_lock_file`]), held until it
 /// is dropped, which removes it. Without it, a pipeline this process ran would read as
 /// interrupted to other windows, which could resume or stop it under it ([`Runner::claim_owner`]).
 pub(in crate::run) fn hold_owner_lock(
     file: &Path,
 ) -> std::result::Result<OwnerLock, OwnerLockFailure> {
-    use std::os::unix::fs::MetadataExt;
-
     let path = owner_lock_file(file, std::process::id());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|_| OwnerLockFailure::Io)?;
@@ -157,10 +164,7 @@ pub(in crate::run) fn hold_owner_lock(
             }
         }
 
-        let (Ok(locked), Ok(named)) = (held.metadata(), fs::metadata(&path)) else {
-            continue;
-        };
-        if (locked.dev(), locked.ino()) == (named.dev(), named.ino()) {
+        if names(&path, &held) == Some(true) {
             return Ok(OwnerLock { path, _held: held });
         }
     }
@@ -220,8 +224,6 @@ impl Drop for OwnerLock {
 /// cannot be fooled by the pid's reuse after a crash or a restart. A lock found free is a
 /// crashed owner's, and its file is removed.
 pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
     if pid == 0 || pid == std::process::id() {
         return false;
     }
@@ -240,14 +242,15 @@ pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
             Ok(()) => {}
         }
 
-        let (Ok(locked), Ok(named)) = (found.metadata(), fs::metadata(&path)) else {
+        match names(&path, &found) {
             // Nothing at `path` now: no owner holds it.
-            return false;
-        };
-        if (locked.dev(), locked.ino()) == (named.dev(), named.ino()) {
-            drop(fs::remove_file(&path));
+            None => return false,
+            Some(true) => {
+                drop(fs::remove_file(&path));
 
-            return false;
+                return false;
+            }
+            Some(false) => {}
         }
     }
 
@@ -255,7 +258,6 @@ pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
     true
 }
 
-/// Advisory lock path alongside `<git dir>/postil/pipelines.json`.
 /// The version of [`ReviewedHeadsFile`].
 const REVIEWED_HEADS_VERSION: u32 = 1;
 
@@ -286,12 +288,13 @@ fn reviewed_heads_file(file: &Path) -> PathBuf {
 
 /// The commit pipeline `p` completed a read-only review of a pull request at, if it did.
 fn reviewed_head(p: &PipelineRun) -> Option<ReviewedHead> {
-    let review =
-        p.kind == WorkKind::PullRequest && !p.writable_pr && p.status == PipelineStatus::Completed;
-    let head = p.head_oid.as_ref().filter(|_| review)?;
+    if !p.is_review() || p.status != PipelineStatus::Completed {
+        return None;
+    }
+
     Some(ReviewedHead {
         number: p.number,
-        head: head.clone(),
+        head: p.head_oid.clone()?,
     })
 }
 
@@ -334,6 +337,7 @@ pub(super) fn reviewed_head_in(file: &Path, number: u64, head: &str) -> bool {
     }
 }
 
+/// Advisory lock path alongside `<git dir>/postil/pipelines.json`.
 pub(super) fn pipelines_lock_file(file: &Path) -> PathBuf {
     file.with_extension("lock")
 }
@@ -367,11 +371,15 @@ pub(super) fn pr_diff_of(file: &Path, p: &PipelineRun) -> Option<Arc<str>> {
     if p.kind != WorkKind::PullRequest {
         return None;
     }
-    p.pr_diff.clone().or_else(|| {
-        fs::read_to_string(pipeline_diff_file(file, &p.id))
-            .ok()
-            .map(Arc::from)
-    })
+
+    p.pr_diff.clone().or_else(|| saved_diff(file, &p.id))
+}
+
+/// The diff saved beside `file` for pipeline `id`, if it can be read.
+pub(super) fn saved_diff(file: &Path, id: &str) -> Option<Arc<str>> {
+    fs::read_to_string(pipeline_diff_file(file, id))
+        .ok()
+        .map(Arc::from)
 }
 
 /// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
@@ -422,10 +430,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
 
     // Another live Postil process holds this gate in memory, and its next save would put the
     // gate back: the discard is its to make.
-    if pipeline
-        .owner_pid
-        .is_some_and(|pid| other_owner_alive(file, pid))
-    {
+    if pipeline.owned_elsewhere(file) {
         return Err(Error::PipelineConflict(format!(
             "pipeline {pipeline_id} is open in another Postil window: discard it there"
         )));
@@ -454,8 +459,7 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
             .pipelines
             .into_iter()
             .map(|mut p| {
-                stop_if_interrupted(file, &mut p);
-                end_if_interrupted(file, &mut p);
+                mark_interrupted(file, &mut p);
                 p
             })
             .collect(),
@@ -463,13 +467,29 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
     }
 }
 
+impl PipelineRun {
+    /// Whether another live Postil process owns it, by the owner locks beside `file`
+    /// ([`other_owner_alive`]).
+    pub(super) fn owned_elsewhere(&self, file: &Path) -> bool {
+        self.owner_pid
+            .is_some_and(|pid| other_owner_alive(file, pid))
+    }
+}
+
+/// Marks what Postil closed on in `p`, read from `file`: its run ([`stop_if_interrupted`]) and
+/// Autopilot's step for it ([`end_if_interrupted`]). Returns whether either was marked.
+pub(super) fn mark_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
+    let stopped = stop_if_interrupted(file, p);
+    let ended = end_if_interrupted(file, p);
+
+    stopped || ended
+}
+
 /// Marks `p`, read from `file`, stopped when it is running and no live Postil process owns it:
 /// Postil exited or crashed while it ran, and it must not stay running for good. Returns
 /// whether it was marked.
-pub(super) fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
-    if p.status != PipelineStatus::Running
-        || p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
-    {
+fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
+    if p.status != PipelineStatus::Running || p.owned_elsewhere(file) {
         return false;
     }
     p.stop("interrupted when Postil closed");
@@ -483,10 +503,8 @@ const STEP_INTERRUPTED: &str = "Postil closed before it was done: look at the pu
 /// Marks the step Autopilot was taking for `p`, read from `file`, as failed when no live
 /// Postil process owns the pipeline: Postil exited while it pushed or asked `gh`, and nobody
 /// knows how far it came. It is not taken again. Returns whether it was marked.
-pub(super) fn end_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
-    if p.autopilot_end != Some(AutopilotEnd::UnderWay)
-        || p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
-    {
+fn end_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
+    if !p.step_under_way() || p.owned_elsewhere(file) {
         return false;
     }
     p.autopilot_end = Some(AutopilotEnd::Failed {
@@ -532,8 +550,7 @@ pub(in crate::run) fn load_pipelines_with_stamp(
             let mut map = HashMap::with_capacity(stored.pipelines.len());
             for mut p in stored.pipelines {
                 p.seen = Some(fingerprint(&p));
-                changed |= stop_if_interrupted(file, &mut p);
-                changed |= end_if_interrupted(file, &mut p);
+                changed |= mark_interrupted(file, &mut p);
                 map.insert(p.id.clone(), p);
             }
 
@@ -571,11 +588,8 @@ pub(super) fn save_pipelines_stamped(
     last_stamp: &mut Option<crate::repo::FileStamp>,
 ) -> bool {
     let guard = files::lock(&pipelines_lock_file(file)).ok();
-    let saved =
-        save_pipelines_dropping_with_stamp(file, map, &[], Some(last_stamp), guard.is_some());
-    drop(guard);
 
-    saved
+    save_pipelines_dropping_stamped(file, map, &[], last_stamp, guard.is_some())
 }
 
 /// Like [`save_pipelines_dropping`], skipping `theirs_on_disk` when `locked` is true and
@@ -631,10 +645,7 @@ fn theirs_on_disk(
                 None => {
                     dropped.contains(&theirs.id.as_str())
                         && (theirs.owner_pid == Some(ours)
-                            || (!theirs.status.is_active()
-                                && !theirs
-                                    .owner_pid
-                                    .is_some_and(|pid| other_owner_alive(file, pid))))
+                            || (!theirs.status.is_active() && !theirs.owned_elsewhere(file)))
                 }
                 Some(mine) => mine.owner_pid == Some(ours),
             };
@@ -643,12 +654,8 @@ fn theirs_on_disk(
             }
 
             let print = fingerprint(&theirs);
-            let kept = mine.is_none_or(|mine| {
-                mine.seen != Some(print)
-                    || theirs
-                        .owner_pid
-                        .is_some_and(|pid| other_owner_alive(file, pid))
-            });
+            let kept =
+                mine.is_none_or(|mine| mine.seen != Some(print) || theirs.owned_elsewhere(file));
 
             kept.then_some((theirs, print))
         })
@@ -741,8 +748,7 @@ fn save_pipelines_dropping_with_stamp(
     // findings would go unread, with no word. An older one of the same pull request is
     // superseded by it, and Autopilot reviews each push, so it counts as any other.
     let mut finished = 0usize;
-    let mut pruned: Vec<String> = Vec::new();
-    let mut pruned_runs: Vec<&PipelineRun> = Vec::new();
+    let mut pruned: Vec<&PipelineRun> = Vec::new();
     let mut unposted_reviews: HashSet<u64> = HashSet::new();
     let mut pending_decisions: HashSet<(WorkKind, u64)> = HashSet::new();
     pipelines.retain(|p| {
@@ -750,24 +756,18 @@ fn save_pipelines_dropping_with_stamp(
             return true;
         }
 
-        let unposted_review = p.kind == WorkKind::PullRequest
-            && !p.writable_pr
-            && p.status == PipelineStatus::Completed
-            && p.pr_review_submitted.is_none();
-        if unposted_review && unposted_reviews.insert(p.number) {
+        if p.has_unposted_review() && unposted_reviews.insert(p.number) {
             return true;
         }
 
-        if p.status == PipelineStatus::NeedsDecision && pending_decisions.insert((p.kind, p.number))
-        {
+        if p.status == PipelineStatus::NeedsDecision && pending_decisions.insert(p.item()) {
             return true;
         }
 
         finished += 1;
         let kept = finished <= MAX_FINISHED_PIPELINES;
         if !kept {
-            pruned.push(p.id.clone());
-            pruned_runs.push(*p);
+            pruned.push(*p);
         }
 
         kept
@@ -783,7 +783,8 @@ fn save_pipelines_dropping_with_stamp(
     };
     let saved = save_json(file, &stored).is_ok();
     if saved {
-        remember_reviewed_heads(file, &pruned_runs);
+        remember_reviewed_heads(file, &pruned);
+        let pruned: Vec<String> = pruned.iter().map(|p| p.id.clone()).collect();
         if let Some(stamp_slot) = last_stamp {
             // Only cache a stamp when we held `pipelines.lock` and every written pipeline lives
             // in `map`: if disk holds another window's or sibling runner's pipelines outside
