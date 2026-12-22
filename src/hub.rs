@@ -1702,19 +1702,41 @@ impl HubManager {
     /// Removes `path` from the monitored list.
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
+        let matches = |listed: &str| {
+            listed == path || listed == canonical || canonical_or_raw(listed) == canonical
+        };
         let held = self.lock_file();
         let writing_events = lock(&self.events_writes);
         let mut inner = lock(&self.inner);
         let mut added = self.reread(&mut inner);
 
-        inner
+        // Collect every listed key that resolves to the same directory (e.g., symlink or
+        // case-insensitive filesystem differences between `recent.json` and `hub.json`) so all
+        // caches and events for it are dropped together.
+        let mut matched_paths: Vec<String> = inner
             .repos
-            .retain(|r| r.path != path && r.path != canonical);
-        inner.by_path.remove(path);
-        inner.by_path.remove(&canonical);
-        inner.repo_cache.remove(path);
-        inner.repo_cache.remove(&canonical);
-        let dropped_here = inner.events.retain_repo_removed(path, &canonical);
+            .iter()
+            .filter(|r| matches(&r.path))
+            .map(|r| r.path.clone())
+            .collect();
+        let had_repo = !matched_paths.is_empty();
+        if !matched_paths.iter().any(|p| p == path) {
+            matched_paths.push(path.to_owned());
+        }
+        if !matched_paths.iter().any(|p| p == &canonical) {
+            matched_paths.push(canonical.clone());
+        }
+
+        inner.repos.retain(|r| !matched_paths.contains(&r.path));
+        for key in &matched_paths {
+            inner.by_path.remove(key);
+            inner.repo_cache.remove(key);
+        }
+
+        let mut dropped_here = false;
+        for key in &matched_paths {
+            dropped_here |= inner.events.retain_repo_removed(key, &canonical);
+        }
 
         // Combine any `reread` event drop with this removal into a single post-removal save so
         // `finish_reread` cannot write a pre-removal snapshot back onto disk.
@@ -1724,8 +1746,7 @@ impl HubManager {
             .flatten()
             .map(|snapshot| {
                 let mut removed = reread_removed.unwrap_or_default();
-                removed.push(path.to_owned());
-                removed.push(canonical);
+                removed.extend(matched_paths);
 
                 (snapshot, removed)
             });
@@ -1741,6 +1762,9 @@ impl HubManager {
 
         drop(writing_events);
         self.finish_reread(added);
+        if had_repo || dropped_here {
+            (self.notify)();
+        }
     }
 
     /// Selects or unselects `path` for the active priority queue filter.

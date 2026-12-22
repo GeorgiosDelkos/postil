@@ -849,7 +849,19 @@ impl IssueEvaluator {
         let canonical = std::fs::canonicalize(repo_path)
             .ok()
             .and_then(|p| p.to_str().map(str::to_owned));
-        let matches_repo = |path: &str| path == repo_path || canonical.as_deref() == Some(path);
+        let matches_repo = |path: &str| {
+            if path == repo_path || canonical.as_deref() == Some(path) {
+                return true;
+            }
+            let Some(canonical) = canonical.as_deref() else {
+                return false;
+            };
+
+            std::fs::canonicalize(path)
+                .ok()
+                .and_then(|p| p.to_str().map(|s| s == canonical))
+                .unwrap_or(false)
+        };
         let mut state = lock(&self.state);
         state.urgent.retain(|j| !matches_repo(&j.item.repo_path));
         if state
