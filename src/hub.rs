@@ -1708,24 +1708,43 @@ impl HubManager {
         let held = self.lock_file();
         let writing_events = lock(&self.events_writes);
         let mut inner = lock(&self.inner);
+        let seen_before = inner.seen;
         let mut added = self.reread(&mut inner);
+        let reread_changed = inner.seen != seen_before;
 
-        // Collect every listed key that resolves to the same directory (e.g., symlink or
-        // case-insensitive filesystem differences between `recent.json` and `hub.json`) so all
-        // caches and events for it are dropped together.
-        let mut matched_paths: Vec<String> = inner
-            .repos
-            .iter()
-            .filter(|r| matches(&r.path))
-            .map(|r| r.path.clone())
-            .collect();
-        let had_repo = !matched_paths.is_empty();
-        if !matched_paths.iter().any(|p| p == path) {
-            matched_paths.push(path.to_owned());
+        // Collect every stored key that resolves to the same directory (e.g., symlink or
+        // case-insensitive filesystem differences between `recent.json`, `hub.json`, and
+        // `hub-events.json`) so all caches and events for it are dropped together.
+        let mut matched_paths = Vec::new();
+        let mut push_unique = |candidate: String| {
+            if !matched_paths.contains(&candidate) {
+                matched_paths.push(candidate);
+            }
+        };
+        let mut had_repo = false;
+        for repo in &inner.repos {
+            if matches(&repo.path) {
+                had_repo = true;
+                push_unique(repo.path.clone());
+            }
         }
-        if !matched_paths.iter().any(|p| p == &canonical) {
-            matched_paths.push(canonical.clone());
+        for key in inner.by_path.keys() {
+            if matches(key) {
+                push_unique(key.clone());
+            }
         }
+        for key in inner.repo_cache.keys() {
+            if matches(key) {
+                push_unique(key.clone());
+            }
+        }
+        for ev in inner.events.all() {
+            if matches(&ev.repo_path) {
+                push_unique(ev.repo_path);
+            }
+        }
+        push_unique(path.to_owned());
+        push_unique(canonical.clone());
 
         inner.repos.retain(|r| !matched_paths.contains(&r.path));
         for key in &matched_paths {
@@ -1762,7 +1781,7 @@ impl HubManager {
 
         drop(writing_events);
         self.finish_reread(added);
-        if had_repo || dropped_here {
+        if had_repo || dropped_here || reread_changed {
             (self.notify)();
         }
     }

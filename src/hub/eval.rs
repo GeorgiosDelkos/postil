@@ -846,21 +846,11 @@ impl IssueEvaluator {
 
     /// Removes all queued jobs, backoff timers, and cached error messages for a removed repo.
     pub(crate) fn clear_repo(&self, repo_path: &str) {
-        let canonical = std::fs::canonicalize(repo_path)
-            .ok()
-            .and_then(|p| p.to_str().map(str::to_owned));
+        let canonical = super::cache::canonical_or_raw(repo_path);
         let matches_repo = |path: &str| {
-            if path == repo_path || canonical.as_deref() == Some(path) {
-                return true;
-            }
-            let Some(canonical) = canonical.as_deref() else {
-                return false;
-            };
-
-            std::fs::canonicalize(path)
-                .ok()
-                .and_then(|p| p.to_str().map(|s| s == canonical))
-                .unwrap_or(false)
+            path == repo_path
+                || path == canonical
+                || super::cache::canonical_or_raw(path) == canonical
         };
         let mut state = lock(&self.state);
         state.urgent.retain(|j| !matches_repo(&j.item.repo_path));

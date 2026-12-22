@@ -471,6 +471,58 @@ fn removing_a_recent_project_also_removes_it_from_the_hub() {
     );
 }
 
+fn write_hub_issue_cache(repo: &TempRepo, repo_path: &str, name: &str, number: u64, title: &str) {
+    let dir = repo.root.join(".git/postil");
+    fs::create_dir_all(&dir).unwrap();
+    let cache = serde_json::json!({
+        "version": 4,
+        "syncedAt": 2_000_000_000u64,
+        "items": [{
+            "kind": "issue",
+            "repoPath": repo_path,
+            "repoName": name,
+            "number": number,
+            "title": title,
+            "url": format!("https://github.com/o/{name}/issues/{number}"),
+            "body": "",
+            "labels": [],
+            "assignees": [],
+            "author": "alice",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "priority": "P2",
+            "priorityScore": 1,
+            "priorityReason": "",
+            "recommendedLane": "easy",
+            "laneReason": "",
+            "revision": "1",
+        }],
+    });
+    fs::write(
+        dir.join("hub-cache.json"),
+        serde_json::to_vec_pretty(&cache).unwrap(),
+    )
+    .unwrap();
+}
+
+fn hub_repos_and_titles(site: &Site) -> (Vec<String>, Vec<String>) {
+    let hub = get_json(site, "postil://localhost/api/hub");
+    let repos = hub["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap().to_owned())
+        .collect();
+    let titles = hub["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_owned())
+        .collect();
+
+    (repos, titles)
+}
+
 #[test]
 fn removing_a_recent_project_after_reopening_clears_its_hub_repo_and_issues() {
     let first = TempRepo::new("reopen-remove-first");
@@ -481,42 +533,8 @@ fn removing_a_recent_project_after_reopening_clears_its_hub_repo_and_issues() {
     let config = first.config();
     let first_path = site_root(&first.root);
     let second_path = site_root(&second.root);
-
-    let write_cache = |repo: &TempRepo, repo_path: &str, name: &str, number: u64, title: &str| {
-        let dir = repo.root.join(".git/postil");
-        fs::create_dir_all(&dir).unwrap();
-        let cache = serde_json::json!({
-            "version": 4,
-            "syncedAt": 2_000_000_000u64,
-            "items": [{
-                "kind": "issue",
-                "repoPath": repo_path,
-                "repoName": name,
-                "number": number,
-                "title": title,
-                "url": format!("https://github.com/o/{name}/issues/{number}"),
-                "body": "",
-                "labels": [],
-                "assignees": [],
-                "author": "alice",
-                "createdAt": "2026-12-01T00:00:00Z",
-                "updatedAt": "2026-12-01T00:00:00Z",
-                "priority": "P2",
-                "priorityScore": 1,
-                "priorityReason": "",
-                "recommendedLane": "easy",
-                "laneReason": "",
-                "revision": "1",
-            }],
-        });
-        fs::write(
-            dir.join("hub-cache.json"),
-            serde_json::to_vec_pretty(&cache).unwrap(),
-        )
-        .unwrap();
-    };
-    write_cache(&first, &first_path, "first", 10, "First repo issue");
-    write_cache(&second, &second_path, "second", 20, "Second repo issue");
+    write_hub_issue_cache(&first, &first_path, "first", 10, "First repo issue");
+    write_hub_issue_cache(&second, &second_path, "second", 20, "Second repo issue");
 
     // Session 1: open both projects from the welcome screen so both are in recent.json and
     // hub.json.
@@ -542,29 +560,28 @@ fn removing_a_recent_project_after_reopening_clears_its_hub_repo_and_issues() {
     std::os::unix::fs::symlink(&first.root, &first_alias).unwrap();
     let hub_file = config.join("hub.json");
     let hub_raw = fs::read_to_string(&hub_file).unwrap();
-    fs::write(
-        &hub_file,
-        hub_raw.replace(&first_path, first_alias.to_str().unwrap()),
-    )
-    .unwrap();
+    let first_alias_str = first_alias.to_str().unwrap();
+    assert!(
+        hub_raw.contains(&first_path),
+        "first path saved in hub.json: {hub_raw}"
+    );
+    fs::write(&hub_file, hub_raw.replace(&first_path, first_alias_str)).unwrap();
 
     // Session 2: reopen the application (fresh Site on the same config dir), remove the first
     // project from the welcome screen, then open the second project.
     {
         let reopened = Site::new(Some(&config), None, None, no_agents(), quiet());
-        let before = get_json(&reopened, "postil://localhost/api/hub");
-        let before_titles: Vec<&str> = before["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["title"].as_str().unwrap())
-            .collect();
+        let (before_repos, before_titles) = hub_repos_and_titles(&reopened);
         assert!(
-            before_titles.contains(&"First repo issue"),
+            before_repos.iter().any(|r| r == first_alias_str),
+            "symlink alias loaded from hub.json: {before_repos:?}"
+        );
+        assert!(
+            before_titles.iter().any(|t| t == "First repo issue"),
             "first issue loaded on reopen: {before_titles:?}"
         );
         assert!(
-            before_titles.contains(&"Second repo issue"),
+            before_titles.iter().any(|t| t == "Second repo issue"),
             "second issue loaded on reopen: {before_titles:?}"
         );
 
@@ -582,40 +599,16 @@ fn removing_a_recent_project_after_reopening_clears_its_hub_repo_and_issues() {
         );
         assert_eq!(status, StatusCode::OK, "{body}");
 
-        let after = get_json(&reopened, "postil://localhost/api/hub");
-        let after_repos: Vec<&str> = after["repos"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["path"].as_str().unwrap())
-            .collect();
-        let after_titles: Vec<&str> = after["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(after_repos, vec![second_path.as_str()]);
-        assert_eq!(after_titles, vec!["Second repo issue"]);
+        let (after_repos, after_titles) = hub_repos_and_titles(&reopened);
+        assert_eq!(after_repos, vec![second_path.clone()]);
+        assert_eq!(after_titles, vec!["Second repo issue".to_owned()]);
     }
 
     // Session 3: reopening again keeps the removed project and its issues off the timeline.
     let third = Site::new(Some(&config), None, None, no_agents(), quiet());
-    let persisted = get_json(&third, "postil://localhost/api/hub");
-    let persisted_repos: Vec<&str> = persisted["repos"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["path"].as_str().unwrap())
-        .collect();
-    let persisted_titles: Vec<&str> = persisted["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(persisted_repos, vec![second_path.as_str()]);
-    assert_eq!(persisted_titles, vec!["Second repo issue"]);
+    let (persisted_repos, persisted_titles) = hub_repos_and_titles(&third);
+    assert_eq!(persisted_repos, vec![second_path]);
+    assert_eq!(persisted_titles, vec!["Second repo issue".to_owned()]);
 }
 
 #[test]

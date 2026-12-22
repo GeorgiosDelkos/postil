@@ -183,7 +183,16 @@ pub(super) fn canonical_or_raw(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| path.to_owned())
+        .unwrap_or_else(|| trim_trailing_slashes(path).to_owned())
+}
+
+pub(super) fn trim_trailing_slashes(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && !path.is_empty() {
+        "/"
+    } else {
+        trimmed
+    }
 }
 
 pub(super) fn repo_components(repo: &Repo) -> Vec<String> {

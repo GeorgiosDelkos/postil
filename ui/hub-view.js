@@ -4340,18 +4340,24 @@ export function hubView({
             b.replace(/^\/private(?=\/)/, "").replace(/\/+$/, ""));
       ui.recent = ui.recent.filter((project) => !same(project.path, path));
       if (ui.data) {
+        const events = (ui.data.events ?? []).filter((ev) => !same(ev.repoPath, path));
         setHub(
           {
             ...ui.data,
             repos: (ui.data.repos ?? []).filter((repo) => !same(repo.path, path)),
             items: (ui.data.items ?? []).filter((item) => !same(item.repoPath, path)),
-            events: (ui.data.events ?? []).filter((ev) => !same(ev.repoPath, path)),
+            events,
+            unreadEvents: events.filter((ev) => !ev.read).length,
           },
           null,
         );
-        if (ui.shown) render();
+        render();
       }
 
+      clearTimeout(ui.refreshTimer);
+      ui.refreshTimer = null;
+      ui.refreshAgain = false;
+      ui.lastBgRefreshMs = Date.now();
       void load({ background: true });
     },
     findPrItem,
