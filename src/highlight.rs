@@ -7,12 +7,11 @@
 //! removed. The page relies on this: line `n` of the result is line `n` of the file.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::ser::SerializeSeq;
@@ -52,152 +51,87 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
 /// every 100 of its own steps and during the parse ([`Cancel`]).
 const EVENTS_PER_CHECK: u32 = 256;
 
-/// One pending cancellation deadline tracked by the shared [`Watchdog`] thread.
-struct WatchdogEntry {
-    deadline: Instant,
-    id: u64,
-    flag: Arc<AtomicUsize>,
-}
+/// A deadline, and the number that tells it from another at the same instant.
+type Deadline = (Instant, u64);
 
-impl PartialEq for WatchdogEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.deadline == other.deadline && self.id == other.id
-    }
-}
-
-impl Eq for WatchdogEntry {}
-
-impl PartialOrd for WatchdogEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for WatchdogEntry {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.deadline
-            .cmp(&other.deadline)
-            .then_with(|| self.id.cmp(&other.id))
-    }
-}
-
+/// The cancellation flags to set, each at its deadline, soonest first.
 #[derive(Default)]
-struct WatchdogState {
-    heap: BinaryHeap<Reverse<WatchdogEntry>>,
-    cancelled: HashSet<u64>,
+struct Armed {
+    flags: BTreeMap<Deadline, Arc<AtomicUsize>>,
+    next_id: u64,
 }
 
 /// Single shared background watchdog thread that arms cancellation flags for tree-sitter
 /// highlighting and symbol parsing without spawning an OS thread per file.
+#[derive(Default)]
 struct Watchdog {
-    state: Arc<(Mutex<WatchdogState>, Condvar)>,
-    next_id: AtomicU64,
+    armed: Mutex<Armed>,
+    /// Signalled when a deadline sooner than every other is added.
+    sooner: Condvar,
 }
 
 impl Watchdog {
     fn shared() -> &'static Self {
-        static WATCHDOG: OnceLock<Watchdog> = OnceLock::new();
+        static WATCHDOG: OnceLock<Arc<Watchdog>> = OnceLock::new();
         WATCHDOG.get_or_init(|| {
-            let state = Arc::new((Mutex::new(WatchdogState::default()), Condvar::new()));
-            let worker = Arc::clone(&state);
+            let watchdog = Arc::new(Self::default());
+            let worker = Arc::clone(&watchdog);
             drop(
                 std::thread::Builder::new()
                     .name("ts-budget-watchdog".to_owned())
-                    .spawn(move || watchdog_loop(&worker)),
+                    .spawn(move || worker.watch()),
             );
 
-            Self {
-                state,
-                next_id: AtomicU64::new(1),
-            }
+            watchdog
         })
     }
 
-    fn arm(&self, budget: Duration) -> (u64, Arc<AtomicUsize>) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let flag = Arc::new(AtomicUsize::new(0));
-        let deadline = Instant::now() + budget;
-        let (mutex, cv) = &*self.state;
-        let mut guard = lock(mutex);
-        let earlier = guard
-            .heap
-            .peek()
-            .is_none_or(|Reverse(top)| deadline < top.deadline);
-
-        guard.heap.push(Reverse(WatchdogEntry {
-            deadline,
-            id,
-            flag: Arc::clone(&flag),
-        }));
-        if earlier {
-            cv.notify_one();
-        }
-
-        (id, flag)
-    }
-
-    fn disarm(&self, id: u64) {
-        let (mutex, _) = &*self.state;
-        let mut guard = lock(mutex);
-        guard.cancelled.insert(id);
-
-        // Compact canceled entries eagerly when half or more of the heap is stale.
-        if guard.cancelled.len() > 256 && guard.cancelled.len() * 2 >= guard.heap.len() {
-            let cancelled = std::mem::take(&mut guard.cancelled);
-            let kept: Vec<_> = guard
-                .heap
-                .drain()
-                .filter(|Reverse(entry)| !cancelled.contains(&entry.id))
-                .collect();
-            guard.heap = BinaryHeap::from(kept);
-        }
-    }
-}
-
-fn watchdog_loop(state: &(Mutex<WatchdogState>, Condvar)) {
-    let (mutex, cv) = state;
-    let mut guard = lock(mutex);
-    loop {
-        while let Some((top_id, top_deadline)) =
-            guard.heap.peek().map(|Reverse(top)| (top.id, top.deadline))
-        {
-            if guard.cancelled.remove(&top_id) {
-                guard.heap.pop();
+    /// The thread's loop: sets each flag still armed at its deadline.
+    fn watch(&self) {
+        let mut armed = lock(&self.armed);
+        loop {
+            let Some(next) = armed.flags.first_entry() else {
+                armed = self
+                    .sooner
+                    .wait(armed)
+                    .unwrap_or_else(PoisonError::into_inner);
                 continue;
-            }
+            };
 
-            let now = Instant::now();
-            if top_deadline <= now {
-                if let Some(Reverse(entry)) = guard.heap.pop() {
-                    entry.flag.store(1, Ordering::Relaxed);
-                }
-                continue;
+            let left = next.key().0.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                next.remove().store(1, Ordering::Relaxed);
+            } else {
+                armed = self
+                    .sooner
+                    .wait_timeout(armed, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
             }
-
-            let wait = top_deadline.saturating_duration_since(now);
-            guard = cv
-                .wait_timeout(guard, wait)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
         }
-        guard.cancelled.clear();
-        guard = cv
-            .wait(guard)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 }
 
 /// Sets a tree-sitter cancellation flag once `budget` has passed via the shared [`Watchdog`]
 /// thread, unless dropped first.
 pub(crate) struct Cancel {
-    id: u64,
+    deadline: Deadline,
     flag: Arc<AtomicUsize>,
 }
 
 impl Cancel {
     pub(crate) fn after(budget: Duration) -> Self {
-        let (id, flag) = Watchdog::shared().arm(budget);
-        Self { id, flag }
+        let watchdog = Watchdog::shared();
+        let flag = Arc::new(AtomicUsize::new(0));
+        let mut armed = lock(&watchdog.armed);
+        let deadline = (Instant::now() + budget, armed.next_id);
+        armed.next_id += 1;
+        armed.flags.insert(deadline, Arc::clone(&flag));
+        if armed.flags.first_key_value().map(|(first, _)| first) == Some(&deadline) {
+            watchdog.sooner.notify_one();
+        }
+
+        Self { deadline, flag }
     }
 
     pub(crate) fn flag(&self) -> &AtomicUsize {
@@ -207,7 +141,7 @@ impl Cancel {
 
 impl Drop for Cancel {
     fn drop(&mut self) {
-        Watchdog::shared().disarm(self.id);
+        lock(&Watchdog::shared().armed).flags.remove(&self.deadline);
     }
 }
 
@@ -247,196 +181,178 @@ struct Grammar {
     tags: Option<fn() -> TagsConfiguration>,
 }
 
+/// Builds a row's highlighter from its language, its name, and its highlights and locals
+/// queries, each a list to join. No row has an injections query: `Highlighter::lines` does not
+/// run injections. A macro, as the language's type is `tree-sitter`'s, which this crate need
+/// not depend on directly.
+macro_rules! highlights {
+    ($language:expr, $name:literal, [$($highlights:expr),+], [$($locals:expr),*]) => {
+        || {
+            configured(HighlightConfiguration::new(
+                $language.into(),
+                $name,
+                &[$($highlights),+].concat(),
+                "",
+                &<[&str]>::concat(&[$($locals),*]),
+            ))
+        }
+    };
+}
+
+/// Builds a row's definitions query, a list to join.
+macro_rules! tags {
+    ($language:expr, [$($tags:expr),+]) => {
+        || {
+            tags(TagsConfiguration::new(
+                $language.into(),
+                &[$($tags),+].concat(),
+                "",
+            ))
+        }
+    };
+}
+
 /// The languages the app colors. Adding one is a grammar crate in `Cargo.toml` and a row
-/// here. The TypeScript queries only add to the JavaScript ones, so those rows list both.
-/// No row passes an injections query: `Highlighter::lines` does not run injections.
+/// here. The TypeScript queries, its `tags.scm` too, only add to the JavaScript ones, so those
+/// rows list both.
 const GRAMMARS: &[Grammar] = &[
     Grammar {
         extensions: &["rs"],
         names: &["rust"],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_rust::LANGUAGE.into(),
-                "rust",
-                tree_sitter_rust::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_rust::LANGUAGE.into(),
-                tree_sitter_rust::TAGS_QUERY,
-                "",
-            ))
-        }),
+        build: highlights!(
+            tree_sitter_rust::LANGUAGE,
+            "rust",
+            [tree_sitter_rust::HIGHLIGHTS_QUERY],
+            []
+        ),
+        tags: Some(tags!(
+            tree_sitter_rust::LANGUAGE,
+            [tree_sitter_rust::TAGS_QUERY]
+        )),
     },
     Grammar {
         extensions: &["js", "mjs", "cjs", "jsx"],
         names: &["javascript", "node"],
-        build: || {
-            let highlights = [
+        build: highlights!(
+            tree_sitter_javascript::LANGUAGE,
+            "javascript",
+            [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-            ]
-            .concat();
-            configured(HighlightConfiguration::new(
-                tree_sitter_javascript::LANGUAGE.into(),
-                "javascript",
-                &highlights,
-                "",
-                tree_sitter_javascript::LOCALS_QUERY,
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_javascript::LANGUAGE.into(),
-                tree_sitter_javascript::TAGS_QUERY,
-                "",
-            ))
-        }),
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+            ],
+            [tree_sitter_javascript::LOCALS_QUERY]
+        ),
+        tags: Some(tags!(
+            tree_sitter_javascript::LANGUAGE,
+            [tree_sitter_javascript::TAGS_QUERY]
+        )),
     },
     Grammar {
         extensions: &["ts", "mts", "cts"],
         names: &["typescript"],
-        build: || {
-            let highlights = [
+        build: highlights!(
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            "typescript",
+            [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            ]
-            .concat();
-            let locals = [
+                tree_sitter_typescript::HIGHLIGHTS_QUERY
+            ],
+            [
                 tree_sitter_javascript::LOCALS_QUERY,
-                tree_sitter_typescript::LOCALS_QUERY,
+                tree_sitter_typescript::LOCALS_QUERY
             ]
-            .concat();
-            configured(HighlightConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                "typescript",
-                &highlights,
-                "",
-                &locals,
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                &typescript_tags(),
-                "",
-            ))
-        }),
+        ),
+        tags: Some(tags!(
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            [
+                tree_sitter_javascript::TAGS_QUERY,
+                tree_sitter_typescript::TAGS_QUERY
+            ]
+        )),
     },
     Grammar {
         extensions: &["tsx"],
         names: &[],
-        build: || {
-            let highlights = [
+        build: highlights!(
+            tree_sitter_typescript::LANGUAGE_TSX,
+            "tsx",
+            [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
                 tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            ]
-            .concat();
-            let locals = [
+                tree_sitter_typescript::HIGHLIGHTS_QUERY
+            ],
+            [
                 tree_sitter_javascript::LOCALS_QUERY,
-                tree_sitter_typescript::LOCALS_QUERY,
+                tree_sitter_typescript::LOCALS_QUERY
             ]
-            .concat();
-            configured(HighlightConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TSX.into(),
-                "tsx",
-                &highlights,
-                "",
-                &locals,
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TSX.into(),
-                &typescript_tags(),
-                "",
-            ))
-        }),
+        ),
+        tags: Some(tags!(
+            tree_sitter_typescript::LANGUAGE_TSX,
+            [
+                tree_sitter_javascript::TAGS_QUERY,
+                tree_sitter_typescript::TAGS_QUERY
+            ]
+        )),
     },
     Grammar {
         extensions: &["py"],
         names: &["python", "python3"],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_python::LANGUAGE.into(),
-                "python",
-                tree_sitter_python::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_python::LANGUAGE.into(),
-                tree_sitter_python::TAGS_QUERY,
-                "",
-            ))
-        }),
+        build: highlights!(
+            tree_sitter_python::LANGUAGE,
+            "python",
+            [tree_sitter_python::HIGHLIGHTS_QUERY],
+            []
+        ),
+        tags: Some(tags!(
+            tree_sitter_python::LANGUAGE,
+            [tree_sitter_python::TAGS_QUERY]
+        )),
     },
     Grammar {
         extensions: &["go"],
         names: &["golang"],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_go::LANGUAGE.into(),
-                "go",
-                tree_sitter_go::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ))
-        },
-        tags: Some(|| {
-            tags(TagsConfiguration::new(
-                tree_sitter_go::LANGUAGE.into(),
-                tree_sitter_go::TAGS_QUERY,
-                "",
-            ))
-        }),
+        build: highlights!(
+            tree_sitter_go::LANGUAGE,
+            "go",
+            [tree_sitter_go::HIGHLIGHTS_QUERY],
+            []
+        ),
+        tags: Some(tags!(
+            tree_sitter_go::LANGUAGE,
+            [tree_sitter_go::TAGS_QUERY]
+        )),
     },
     Grammar {
         extensions: &["json"],
         names: &["jsonc", "json5"],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_json::LANGUAGE.into(),
-                "json",
-                tree_sitter_json::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ))
-        },
+        build: highlights!(
+            tree_sitter_json::LANGUAGE,
+            "json",
+            [tree_sitter_json::HIGHLIGHTS_QUERY],
+            []
+        ),
         tags: None,
     },
     Grammar {
         extensions: &["toml"],
         names: &[],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_toml_ng::LANGUAGE.into(),
-                "toml",
-                tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ))
-        },
+        build: highlights!(
+            tree_sitter_toml_ng::LANGUAGE,
+            "toml",
+            [tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
+            []
+        ),
         tags: None,
     },
     Grammar {
         extensions: &["sh", "bash", "zsh"],
         names: &["shell", "console"],
-        build: || {
-            configured(HighlightConfiguration::new(
-                tree_sitter_bash::LANGUAGE.into(),
-                "bash",
-                tree_sitter_bash::HIGHLIGHT_QUERY,
-                "",
-                "",
-            ))
-        },
+        build: highlights!(
+            tree_sitter_bash::LANGUAGE,
+            "bash",
+            [tree_sitter_bash::HIGHLIGHT_QUERY],
+            []
+        ),
         tags: None,
     },
 ];
@@ -507,16 +423,6 @@ fn language_row(language: &str) -> Option<usize> {
             .chain(grammar.extensions)
             .any(|known| known.eq_ignore_ascii_case(language))
     })
-}
-
-/// TypeScript's `tags.scm` lists only what TypeScript adds (interfaces, signatures, modules):
-/// it is written to follow JavaScript's, as its highlights query is.
-fn typescript_tags() -> String {
-    [
-        tree_sitter_javascript::TAGS_QUERY,
-        tree_sitter_typescript::TAGS_QUERY,
-    ]
-    .concat()
 }
 
 /// Finishes a grammar's configuration: its captures are mapped onto [`STYLES`].
@@ -604,89 +510,85 @@ impl Highlighter {
             .filter(|_| text.len() <= MAX_HIGHLIGHTED)
             .map(|index| self.configuration(index));
         let mut lines = Lines::new(text, grammar.is_some());
-        if let Some(configuration) = grammar {
-            let failed = |source| Error::Highlight {
-                path: path.to_owned(),
-                source,
-            };
-            HIGHLIGHTER.with(|cell| {
-                const WATCHDOG_MIN_BYTES: usize = 32 * 1024;
-
-                let mut highlighter = cell.borrow_mut();
-
-                // The budget counts the parse, which `highlight` does whole before it returns.
-                // Skip spawning a watchdog OS thread for small inputs (unless the budget is very
-                // tight, as in tests): the per-event clock check still bounds pathological inputs.
-                let started = Instant::now();
-                let cancel = (text.len() >= WATCHDOG_MIN_BYTES
-                    || budget < Duration::from_millis(50))
-                .then(|| Cancel::after(budget));
-
-                let plain = |lines: &mut Lines<'a>| {
-                    *lines = Lines::new(text, false);
-                    lines.push("", 0..text.len());
-                };
-                let events = match highlighter.highlight(
-                    configuration,
-                    text.as_bytes(),
-                    None,
-                    cancel.as_ref().map(|c| c.flag.as_ref()),
-                    |_| None,
-                ) {
-                    Ok(events) => events,
-                    Err(tree_sitter_highlight::Error::Cancelled) => {
-                        plain(&mut lines);
-
-                        return Ok(());
-                    }
-                    Err(error) => return Err(failed(error)),
-                };
-
-                // Captures nest (a string inside a macro call); the innermost one colors the text.
-                let mut open: Vec<&'static str> = Vec::new();
-                // The first event is checked: a parse that took the budget ends it at once.
-                let mut until_check = 1;
-                for event in events {
-                    until_check -= 1;
-                    if until_check == 0 {
-                        until_check = EVENTS_PER_CHECK;
-                        if started.elapsed() > budget {
-                            plain(&mut lines);
-
-                            return Ok(());
-                        }
-                    }
-
-                    let event = match event {
-                        Ok(event) => event,
-                        Err(tree_sitter_highlight::Error::Cancelled) => {
-                            plain(&mut lines);
-
-                            return Ok(());
-                        }
-                        Err(error) => return Err(failed(error)),
-                    };
-                    match event {
-                        HighlightEvent::HighlightStart(highlight) => {
-                            open.push(STYLES[highlight.0].1);
-                        }
-                        HighlightEvent::HighlightEnd => {
-                            open.pop();
-                        }
-                        HighlightEvent::Source { start, end } => {
-                            lines.push(open.last().copied().unwrap_or(""), start..end);
-                        }
-                    }
-                }
-
-                Ok::<(), Error>(())
-            })?;
-        } else {
-            lines.push("", 0..text.len());
+        let colored = match grammar {
+            Some(configuration) => color(configuration, text, budget, &mut lines),
+            // Plain lines, as for a text that took too long.
+            None => Err(tree_sitter_highlight::Error::Cancelled),
+        };
+        match colored {
+            Ok(()) => {}
+            Err(tree_sitter_highlight::Error::Cancelled) => {
+                lines = Lines::new(text, false);
+                lines.push("", 0..text.len());
+            }
+            Err(source) => {
+                return Err(Error::Highlight {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
         }
 
         Ok(lines.finish())
     }
+}
+
+/// Colors `text` into `lines`.
+///
+/// # Errors
+///
+/// `Cancelled` when it takes longer than `budget`, and tree-sitter's own error. `lines` then
+/// holds a part of the text.
+fn color<'a>(
+    configuration: &HighlightConfiguration,
+    text: &'a str,
+    budget: Duration,
+    lines: &mut Lines<'a>,
+) -> std::result::Result<(), tree_sitter_highlight::Error> {
+    const WATCHDOG_MIN_BYTES: usize = 32 * 1024;
+
+    // The budget counts the parse, which `highlight` does whole before it returns. Small inputs
+    // do without the watchdog (unless the budget is very tight, as in tests): the per-event
+    // clock check still bounds pathological inputs.
+    let started = Instant::now();
+    let cancel = (text.len() >= WATCHDOG_MIN_BYTES || budget < Duration::from_millis(50))
+        .then(|| Cancel::after(budget));
+
+    HIGHLIGHTER.with_borrow_mut(|highlighter| {
+        let events = highlighter.highlight(
+            configuration,
+            text.as_bytes(),
+            None,
+            cancel.as_ref().map(Cancel::flag),
+            |_| None,
+        )?;
+
+        // Captures nest (a string inside a macro call); the innermost one colors the text.
+        let mut open: Vec<&'static str> = Vec::new();
+        // The first event is checked: a parse that took the budget ends it at once.
+        let mut until_check = 1;
+        for event in events {
+            until_check -= 1;
+            if until_check == 0 {
+                until_check = EVENTS_PER_CHECK;
+                if started.elapsed() > budget {
+                    return Err(tree_sitter_highlight::Error::Cancelled);
+                }
+            }
+
+            match event? {
+                HighlightEvent::HighlightStart(highlight) => open.push(STYLES[highlight.0].1),
+                HighlightEvent::HighlightEnd => {
+                    open.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    lines.push(open.last().copied().unwrap_or(""), start..end);
+                }
+            }
+        }
+
+        Ok(())
+    })
 }
 
 /// Flat CSR storage of highlighted lines: all tokens live in one contiguous `Vec` and
@@ -720,13 +622,7 @@ impl<'a> std::ops::Index<usize> for HighlightedLines<'a> {
     type Output = [Token<'a>];
 
     fn index(&self, index: usize) -> &Self::Output {
-        let start = if index == 0 {
-            0
-        } else {
-            self.line_ends[index - 1]
-        };
-        let end = self.line_ends[index];
-        &self.tokens[start..end]
+        self.iter().nth(index).expect("the text has that line")
     }
 }
 

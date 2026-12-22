@@ -88,6 +88,15 @@ struct State {
     entries: HashMap<String, Cached>,
 }
 
+impl State {
+    /// `command`'s entry, while probe number `probe` is its latest.
+    fn current(&mut self, command: &str, probe: u64) -> Option<&mut Cached> {
+        self.entries
+            .get_mut(command)
+            .filter(|entry| entry.probe == probe)
+    }
+}
+
 #[derive(Debug)]
 struct Cached {
     /// The id of the latest probe started for this entry.
@@ -130,21 +139,15 @@ impl ModelProber {
             commands
                 .iter()
                 .map(|&command| {
-                    let keep = state
-                        .entries
-                        .get(command)
-                        .is_some_and(|entry| match entry.report {
-                            ModelReport::Loading | ModelReport::Ready { .. } => true,
-                            ModelReport::Failed { .. } => entry.updated.elapsed() < self.failed_ttl,
-                        });
-                    if keep {
-                        return state.entries[command].report.clone();
+                    if let Some(entry) = state.entries.get(command)
+                        && (!matches!(entry.report, ModelReport::Failed { .. })
+                            || entry.updated.elapsed() < self.failed_ttl)
+                    {
+                        return entry.report.clone();
                     }
 
                     let probe = state.next_probe;
-
                     state.next_probe += 1;
-
                     let entry = Cached {
                         probe,
                         updated: Instant::now(),
@@ -152,15 +155,15 @@ impl ModelProber {
                         report: ModelReport::Loading,
                     };
                     state.entries.insert(command.to_owned(), entry);
-                    to_start.push((command.to_owned(), probe));
+                    to_start.push((command, probe));
 
                     ModelReport::Loading
                 })
                 .collect()
         };
 
-        for (command, probe) in &to_start {
-            self.start(command, *probe);
+        for (command, probe) in to_start {
+            self.start(command, probe);
         }
 
         reports
@@ -171,7 +174,9 @@ impl ModelProber {
     /// whose agent has not started yet is stopped as it starts ([`keep_stopper`]).
     pub(crate) fn rescan(&self) {
         let entries = std::mem::take(&mut lock(&self.state).entries);
-        stop_all(entries);
+        for stopper in entries.into_values().filter_map(|entry| entry.stopper) {
+            stopper.stop();
+        }
     }
 
     /// Stops every probe in flight, as [`ModelProber::rescan`] does. Waits only for each
@@ -191,11 +196,7 @@ impl ModelProber {
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = agents.wait();
-            let still_current = lock(&shared)
-                .entries
-                .get(&key)
-                .is_some_and(|entry| entry.probe == probe);
-            if !still_current {
+            if lock(&shared).current(&key, probe).is_none() {
                 return;
             }
 
@@ -255,46 +256,24 @@ impl fmt::Debug for ModelProber {
     }
 }
 
-/// Stops the agents of the probes in `entries` that still run.
-fn stop_all(entries: HashMap<String, Cached>) {
-    for entry in entries.into_values() {
-        if let Some(stopper) = entry.stopper {
-            stopper.stop();
-        }
-    }
-}
-
 /// Keeps `stopper` with `command`'s entry while probe number `probe` is the entry's latest,
 /// so a close or rescan can stop its agent; stops it at once when a rescan or a close took
 /// the entry, or a newer probe replaced this one, meanwhile.
 fn keep_stopper(state: &Mutex<State>, command: &str, probe: u64, stopper: Stopper) {
-    let unwanted = {
-        let mut state = lock(state);
-        let entry = state
-            .entries
-            .get_mut(command)
-            .filter(|entry| entry.probe == probe);
-        match entry {
-            Some(entry) => {
-                entry.stopper = Some(stopper);
-                None
-            }
-            None => Some(stopper),
-        }
-    };
-    // Stopped after the lock: it runs `/bin/kill`.
-    if let Some(stopper) = unwanted {
-        stopper.stop();
+    if let Some(entry) = lock(state).current(command, probe) {
+        entry.stopper = Some(stopper);
+
+        return;
     }
+
+    // Stopped after the lock: it runs `/bin/kill`.
+    stopper.stop();
 }
 
 /// Stores `report` as `command`'s when probe number `probe` is still the entry's latest, and
 /// drops it otherwise.
 fn store(state: &Mutex<State>, command: &str, probe: u64, report: ModelReport) {
-    let mut state = lock(state);
-    if let Some(entry) = state.entries.get_mut(command)
-        && entry.probe == probe
-    {
+    if let Some(entry) = lock(state).current(command, probe) {
         entry.report = report;
         entry.updated = Instant::now();
         entry.stopper = None;
