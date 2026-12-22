@@ -2087,9 +2087,12 @@ async function runVoiceCommand(transcript) {
       if (cmd.confirm) tray.sendNotes();
       else tray.openSend();
       break;
-    case "stop":
-      runs.stop();
+    case "stop": {
+      // Its button asks once more, in the Run tab, which may not be on screen.
+      const asked = runs.stop();
+      if (asked) showToast(`Say stop again to stop ${asked}.`);
       break;
+    }
     default:
       break;
   }

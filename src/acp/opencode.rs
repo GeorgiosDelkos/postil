@@ -880,6 +880,11 @@ pub(super) fn asking_env(
     Ok(env)
 }
 
+/// Whether OpenCode would be refused in `cwd` were it started there now ([`asking_env`]).
+pub(super) fn refused_in(cwd: &Path) -> bool {
+    asking_env(&Sources::from_env(cwd), true).is_err()
+}
+
 /// Whether the command `program` `args` may start OpenCode, which is then refused where the
 /// repository's configuration or plugins would run unseen ([`asking_env`]): the program, the
 /// file `found` it was found as once its links are followed, or any of its arguments names

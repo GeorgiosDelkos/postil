@@ -2740,7 +2740,10 @@ export function hubView({
         return;
       }
 
-      if (pipe && !selected.isActiveRepo) {
+      // A lane done there whose pull request is open is said by the pull request, below.
+      const hasPr = Boolean(selected.linkedPrItem) || issueHasOpenPr(item);
+      const doneInPr = pipe?.status === "completed" && hasPr;
+      if (pipe && !selected.isActiveRepo && !doneInPr) {
         show(
           buildRunsElsewhereCard(
             { ...selected, pipeline: pipe },
@@ -2755,7 +2758,7 @@ export function hubView({
         return;
       }
 
-      if (selected.linkedPrItem || issueHasOpenPr(item)) {
+      if (hasPr) {
         const prNum = selected.linkedPrItem?.number ?? openPrInfo(item)?.number;
         show(
           buildStageFallbackCard({
@@ -2789,18 +2792,23 @@ export function hubView({
     // failed there was said above, with its Retry (issue #360).
     if (stage?.id === "fix") {
       const done = pipe?.status === "completed";
+      const decides = pipe?.status === "needsDecision";
       const card = buildStageFallbackCard({
         icon: "bolt",
         title: !pipe
           ? "No fix yet"
           : done
             ? `The fix is done in ${selected.repoName}`
-            : `The fix runs in ${selected.repoName}`,
+            : decides
+              ? `The fix needs your decision in ${selected.repoName}`
+              : `The fix runs in ${selected.repoName}`,
         hint: !pipe
           ? "Start one from Review and CI."
           : done
             ? `Pipeline ${pipe.id} is done there. Switch to that repository to see its work.`
-            : `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
+            : decides
+              ? `Pipeline ${pipe.id} stopped there for your decision. Switch to that repository to decide.`
+              : `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
         primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
         onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
       });

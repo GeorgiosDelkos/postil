@@ -16,6 +16,7 @@
 //! what waits and that it is tried again (issue #381).
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use super::{Batch, Considered, IssueWaits, LaunchRoom};
 use crate::autopilot::{AutopilotOutcome, AutopilotRule, CatchUpHeld, RuleMatch};
@@ -57,17 +58,27 @@ pub(in crate::site) struct CatchUp {
     /// once.
     asked: HashSet<(String, u64)>,
     /// The issues an event of which came with no evaluation of them while an issue rule was
-    /// on, by repository and number, and since when: taken up once their evaluation lands.
-    awaited: HashMap<(String, u64), u64>,
+    /// on, by repository and number: taken up once their evaluation lands.
+    awaited: HashMap<(String, u64), Awaited>,
     /// The evaluated issues left for the next tick (no room, they wait, or a launch held
     /// Autopilot's lock), by repository and number, and since when they were awaited.
     evaluated: Vec<(String, u64, u64)>,
     /// Counts the passes of the catch-up over the repositories, so that one finds what the
     /// pass before it held and this one did not.
     pass: u64,
-    /// The launch the catch-up holds for the disk in each repository, by its path, and the
-    /// pass that last held it.
-    held_for_disk: HashMap<String, (CatchUpHeld, u64)>,
+    /// The launch the catch-up holds for the disk in each repository, by its [`held_key`], and
+    /// the pass that last held it.
+    held_for_disk: HashMap<PathBuf, (CatchUpHeld, u64)>,
+}
+
+/// An issue whose evaluation is awaited.
+struct Awaited {
+    /// When its latest event that awaits it came (Unix seconds).
+    since: u64,
+    /// The revision of the issue then.
+    revision: String,
+    /// Whether the evaluation of that revision was asked for.
+    asked: bool,
 }
 
 impl CatchUp {
@@ -78,6 +89,58 @@ impl CatchUp {
 
         any
     }
+
+    /// Awaits, from `now`, the evaluation of `revision` of the issue `key`, letting go of what
+    /// waited too long, and of the oldest past [`MAX_AWAITED`]. Returns whether that evaluation
+    /// is still to be asked for: once a revision, as an event of a later one (a label added
+    /// minutes after the issue was opened) may be the first a rule could take the issue for.
+    fn await_revision(&mut self, key: &(String, u64), revision: &str, now: u64) -> bool {
+        let awaited = &mut self.awaited;
+        awaited.retain(|_, issue| now.saturating_sub(issue.since) < AWAITED_SECS);
+        if awaited
+            .get(key)
+            .is_some_and(|issue| issue.asked && issue.revision == revision)
+        {
+            return false;
+        }
+
+        if !awaited.contains_key(key)
+            && awaited.len() >= MAX_AWAITED
+            && let Some(oldest) = awaited
+                .iter()
+                .min_by_key(|(_, issue)| issue.since)
+                .map(|(key, _)| key.clone())
+        {
+            awaited.remove(&oldest);
+        }
+
+        awaited.insert(
+            key.clone(),
+            Awaited {
+                since: now,
+                revision: revision.to_owned(),
+                asked: false,
+            },
+        );
+
+        true
+    }
+
+    /// Notes that the evaluation of `revision` of the issue `key` was asked for, unless
+    /// another revision of it is awaited by now.
+    fn note_asked(&mut self, key: &(String, u64), revision: &str) {
+        if let Some(issue) = self.awaited.get_mut(key)
+            && issue.revision == revision
+        {
+            issue.asked = true;
+        }
+    }
+}
+
+/// The key of the repository at `path` in [`CatchUp::held_for_disk`]: its real path, as an
+/// item may name its repository by another path to it than the Hub's list does.
+fn held_key(path: &str) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
 /// What a catch-up made of one item's match.
@@ -196,11 +259,18 @@ impl Site {
 
         let room = self.launch_room(settings.autopilot());
         if room.running >= room.max {
+            // Nothing is considered: what was held for the disk waits for a slot first.
+            self.forget_held_unless(|_| false);
+
             return true;
         }
 
+        let watched = self.hub.watched_repos();
+        let paths: HashSet<PathBuf> = watched.iter().map(|(path, _)| held_key(path)).collect();
+        self.forget_held_unless(|held| paths.contains(held));
+
         let mut left = false;
-        for (path, ready) in self.hub.watched_repos() {
+        for (path, ready) in watched {
             if done.contains(&path) {
                 continue;
             }
@@ -209,8 +279,10 @@ impl Site {
                 return false;
             }
 
-            let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
+            let root = held_key(&path);
             if !ready || room.running_repos.contains(&root) {
+                // Not considered: a launch held here before waits for the pipeline first.
+                self.forget_held_before(&root);
                 left = true;
                 continue;
             }
@@ -225,7 +297,7 @@ impl Site {
             // Considered, the repository's launch held for the disk is the one this pass
             // held, if any: what it held before found room, or waits for something else.
             if considered != Considered::Busy {
-                self.forget_held_before(&path);
+                self.forget_held_before(&root);
             }
 
             if considered == Considered::All {
@@ -255,17 +327,30 @@ impl Site {
         left || rechecks_left
     }
 
-    /// Forgets the launch held for the disk in the repository at `path` unless this pass of
+    /// Forgets the launches held for the disk in the repositories whose key `keep` refuses,
+    /// nudging the page when any was.
+    fn forget_held_unless(&self, keep: impl Fn(&Path) -> bool) {
+        let mut catch_up = lock(&self.autopilot_catch_up);
+        let before = catch_up.held_for_disk.len();
+        catch_up.held_for_disk.retain(|path, _| keep(path));
+        let forgot = catch_up.held_for_disk.len() < before;
+        drop(catch_up);
+        if forgot {
+            (self.signals.hub)();
+        }
+    }
+
+    /// Forgets the launch held for the disk in the repository of key `root` unless this pass of
     /// the catch-up held it, nudging the page when one was.
-    fn forget_held_before(&self, path: &str) {
+    fn forget_held_before(&self, root: &Path) {
         let mut catch_up = lock(&self.autopilot_catch_up);
         let pass = catch_up.pass;
         let stale = catch_up
             .held_for_disk
-            .get(path)
+            .get(root)
             .is_some_and(|(_, held_in)| *held_in != pass);
         if stale {
-            catch_up.held_for_disk.remove(path);
+            catch_up.held_for_disk.remove(root);
             drop(catch_up);
             (self.signals.hub)();
         }
@@ -275,16 +360,15 @@ impl Site {
     /// page when it holds another than before in the repository.
     fn note_held_for_disk(&self, item: &HubItem, rule: AutopilotRule) {
         let held = CatchUpHeld::of(item, rule);
+        let key = held_key(&item.repo_path);
         let mut catch_up = lock(&self.autopilot_catch_up);
         let pass = catch_up.pass;
         let changed = catch_up
             .held_for_disk
-            .get(&item.repo_path)
+            .get(&key)
             .is_none_or(|(was, _)| *was != held);
 
-        catch_up
-            .held_for_disk
-            .insert(item.repo_path.clone(), (held, pass));
+        catch_up.held_for_disk.insert(key, (held, pass));
         drop(catch_up);
         if changed {
             (self.signals.hub)();
@@ -312,14 +396,14 @@ impl Site {
 
     /// Notes that `item`, of an event, is an issue that has no evaluation of it as it is now
     /// while a rule that takes up issues is on: the evaluation that lands may match the rule
-    /// where the issue's triage did not ([`Self::consider_evaluated_issue`]). Newly awaited,
-    /// its evaluation is asked for, pushing out none another asked for: a change of its
-    /// labels drops the one it had, and nothing else may ask for it again while the Hub does
-    /// not show it (issue #381). One the full urgent queue refuses is left to the background
-    /// evaluator. It is asked for only when what it gives may make a rule take the issue: with
-    /// only the rule that builds labelled issues on, an issue without that label is not
-    /// evaluated ahead of the rest, as eight such asks would fill the urgent queue and refuse
-    /// the labelled issue's.
+    /// where the issue's triage did not ([`Self::consider_evaluated_issue`]). Its evaluation
+    /// is asked for once for each revision an event brings, pushing out none another asked for:
+    /// a change of its labels drops the one it had, and nothing else may ask for it again while
+    /// the Hub does not show it (issue #381). One the full urgent queue refuses is left to the
+    /// background evaluator. It is asked for only when what it gives may make a rule take the
+    /// issue: with only the rule that builds labelled issues on, an issue without that label is not
+    /// evaluated ahead of the rest, as eight such asks would fill the urgent queue and refuse the
+    /// labelled issue's.
     pub(super) fn await_evaluation(&self, item: &HubItem, ap: &AutopilotSettings) {
         let on = rules_on(ap);
         if item.kind != WorkKind::Issue
@@ -330,31 +414,16 @@ impl Site {
             return;
         }
 
-        let now = now_secs();
-        let mut catch_up = lock(&self.autopilot_catch_up);
-        let awaited = &mut catch_up.awaited;
-        awaited.retain(|_, since| now.saturating_sub(*since) < AWAITED_SECS);
-        if awaited.len() >= MAX_AWAITED
-            && let Some(oldest) = awaited
-                .iter()
-                .min_by_key(|(_, since)| **since)
-                .map(|(key, _)| key.clone())
-        {
-            awaited.remove(&oldest);
-        }
-
+        // Awaited before it is asked for: it may land at once.
         let key = (item.repo_path.clone(), item.number);
-        if awaited.contains_key(&key) {
+        if !lock(&self.autopilot_catch_up).await_revision(&key, &item.revision, now_secs()) {
             return;
         }
 
-        awaited.insert(key, now);
-        drop(catch_up);
-
         let may_take = on.contains(&AutopilotRule::PlanIssue)
             || crate::autopilot::has_implement_label(item, ap).is_some();
-        if may_take {
-            self.ask_issue_evaluation(item, None, false);
+        if may_take && self.ask_issue_evaluation(item, None, false) {
+            lock(&self.autopilot_catch_up).note_asked(&key, &item.revision);
         }
     }
 
@@ -374,6 +443,7 @@ impl Site {
         let awaited = lock(&self.autopilot_catch_up)
             .awaited
             .remove(&(item.repo_path.clone(), item.number))
+            .map(|issue| issue.since)
             .filter(|since| now.saturating_sub(*since) < AWAITED_SECS);
         let Some(since) = awaited else {
             return;
@@ -514,5 +584,54 @@ impl Site {
             Some(recorded) => Taken::Recorded(recorded),
             None => Taken::Waits,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(number: u64) -> (String, u64) {
+        ("/r".to_owned(), number)
+    }
+
+    #[test]
+    fn an_evaluation_is_asked_for_once_a_revision() {
+        let mut catch_up = CatchUp::default();
+        assert!(catch_up.await_revision(&issue(1), "a", 10));
+        assert!(
+            catch_up.await_revision(&issue(1), "a", 11),
+            "refused, it is asked for at the next event"
+        );
+
+        catch_up.note_asked(&issue(1), "a");
+        assert!(!catch_up.await_revision(&issue(1), "a", 12));
+        assert!(catch_up.await_revision(&issue(1), "b", 13));
+
+        // The ask of the revision before, noted late, is none of this one.
+        catch_up.note_asked(&issue(1), "a");
+        assert!(catch_up.await_revision(&issue(1), "b", 14));
+    }
+
+    #[test]
+    fn what_waited_too_long_and_the_oldest_past_the_most_are_let_go() {
+        let mut catch_up = CatchUp::default();
+        let most = MAX_AWAITED as u64;
+        for number in 0..most {
+            assert!(catch_up.await_revision(&issue(number), "a", 100 + number));
+        }
+
+        // One awaited already takes no other's place; a new one takes the oldest's.
+        assert!(catch_up.await_revision(&issue(5), "b", 100 + most));
+        assert_eq!(catch_up.awaited.len(), MAX_AWAITED);
+        assert!(catch_up.awaited.contains_key(&issue(0)));
+        assert!(catch_up.await_revision(&issue(most), "a", 100 + most));
+        assert_eq!(catch_up.awaited.len(), MAX_AWAITED);
+        assert!(!catch_up.awaited.contains_key(&issue(0)));
+
+        // At the end of its wait, #1 (awaited at 101) goes, and #2 stays a second more.
+        assert!(catch_up.await_revision(&issue(most), "a", 101 + AWAITED_SECS));
+        assert!(!catch_up.awaited.contains_key(&issue(1)));
+        assert!(catch_up.awaited.contains_key(&issue(2)));
     }
 }

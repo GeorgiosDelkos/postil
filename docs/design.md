@@ -904,9 +904,10 @@ repository's plugins run under Postil. A run refused so, or for any other reason
 (the run dialog's, and the Runs view's with its Fix findings) warn that a follow-up goes to
 the same agent and is refused too until the cause is fixed, and that another agent needs a
 new run. Send stays enabled: the engineer's configuration, the managed profile or a plugin
-an agent wrote into the worktree can be fixed in place (issue #381). Plugins are loaded once
-per OpenCode process: one an agent writes after the first prompt is not loaded by it, and the
-next OpenCode Postil starts in that worktree refuses. A custom agent whose command names OpenCode in any case, its
+an agent wrote into the worktree can be fixed in place (issue #381). An agent kept
+for follow-ups is checked again before each one, as OpenCode may read the worktree's plugins
+again while it runs: one written since it started ends the kept agent, and the start that
+follows refuses. A custom agent whose command names OpenCode in any case, its
 program or its package (`npx opencode-ai`), or whose program is a link to OpenCode's binary,
 is refused as OpenCode is ("Agents that ask"); one that starts it under a name that does not
 mention it (a script of another name) is not, as Postil cannot tell it is OpenCode, and loads

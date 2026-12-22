@@ -1380,6 +1380,41 @@ test("a planner's turn is followed while the timeline redraws", async (t) => {
   assert.ok(reads > before, "the plans were read again");
 });
 
+test("Stop of a planner's turn asks once more before it stops it (#364)", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const plan of body.plans) {
+      Object.assign(plan, { activeRunId: "R9", activeRole: "planner", status: "running" });
+      plan.live = { runId: "R9", role: "planner", reply: "", activity: "Reading" };
+    }
+    await route.fulfill({ response, json: body });
+  });
+  let stops = 0;
+  await page.route("**/api/plans/stop", (route) => {
+    stops += 1;
+    return route.fulfill({ status: 500, body: "not stopped here" });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+
+  const stop = page.locator("#hub .dock-main.stop");
+  await stop.click();
+  await stop.filter({ hasText: "Confirm stop" }).waitFor();
+  await page.waitForTimeout(450);
+  assert.equal(stops, 0, "the first click only asks");
+  const sent = page.waitForRequest("**/api/plans/stop");
+  await stop.click();
+  await sent;
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
@@ -3529,9 +3564,22 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
         return repo.scrollWidth > repo.clientWidth && repo.clientWidth > 0;
       })(),
       itemTitle: text.title,
+      // How much of the title's own ` · …` it leaves room for (#374).
+      titleRoom: (() => {
+        const title = text.querySelector(".hub-event-title");
+        const probe = title.cloneNode();
+        probe.style.cssText = "position: absolute; min-width: 0; width: max-content";
+        probe.textContent = " \u00b7 \u2026";
+        title.parentElement.append(probe);
+        const needed = of(probe).width;
+        probe.remove();
+
+        return of(title).width - needed;
+      })(),
     };
   });
   assert.equal(laid.inside, true, "nothing runs past the row");
+  assert.ok(laid.titleRoom >= 0, `a squeezed title reads as cut: ${laid.titleRoom}`);
   assert.equal(laid.number, " #50");
   assert.equal(laid.numberWhole, true, "the item's number is whole and in sight");
   assert.equal(laid.repoCut, true, "the repository's name is cut, and still shows");
@@ -5349,6 +5397,20 @@ test("Enter in a question's number field sends nothing: the answer goes on Cmd-E
     .getByText('answered {"action":"accept","content":{"count":3,"why":"it is late"}}')
     .first()
     .waitFor();
+});
+
+// A click on a choice does not focus it in WebKit: Cmd-Enter sends the answer all the same.
+test("a choice picked with the mouse in the open project is sent on Cmd-Enter (#361)", async (t) => {
+  const { page, api } = await openProject(t, "ask");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  await page.locator("#run .run-card.needs").click();
+  const form = page.locator("form.question");
+  await form.locator("label.question-choice").first().click();
+  const sent = page.waitForRequest(/\/api\/run\/question/);
+  await page.keyboard.press("Meta+Enter");
+  await sent;
 });
 
 // Opens Settings on its page called `name`.
@@ -7624,6 +7686,23 @@ test("commits made while the page was closed force the update as it opens", asyn
   await strip
     .locator(".map-run-status", { hasText: new RegExp(`^Updating after ${short}…$`) })
     .waitFor();
+
+  // The strip's Stop asks once more before it stops the analysis (#364).
+  let stops = 0;
+  const cancels = "**/api/run/cancel**";
+  await page.route(cancels, (route) => {
+    stops += 1;
+    return route.fulfill({ json: {} });
+  });
+  await strip.getByRole("button", { name: "Stop", exact: true }).click();
+  const confirm = strip.getByRole("button", { name: "Confirm stop" });
+  await confirm.waitFor();
+  await page.waitForTimeout(450);
+  assert.equal(stops, 0, "the first click only asks");
+  const sent = page.waitForRequest(cancels);
+  await confirm.click();
+  await sent;
+  await page.unroute(cancels);
   await stopHanging(api, strip);
 });
 
@@ -8132,6 +8211,49 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
 
   await speakCommand(page, "next");
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();
+});
+
+// A notification or the Hub may open another project to show a pipeline: the page that loads
+// there says why the project changed.
+test("a project switched to show a run says so once it is open (#364)", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const { root } = await api("api/repo");
+  await page.evaluate(
+    (repoPath) =>
+      sessionStorage.setItem(
+        "postil:pendingPipeline",
+        JSON.stringify({ repoPath, pipelineId: null, runId: "R1", threadId: "R1" }),
+      ),
+    root,
+  );
+  await page.reload();
+  await page
+    .locator("#toast")
+    .getByText(/^Switched to .+ to show R1$/)
+    .waitFor();
+  await page.locator("#hub").waitFor({ state: "visible" });
+});
+
+// Stop asks once more in the Run tab (#364), which may not be on screen: a toast says so.
+test("a spoken 'stop' with the Run tab hidden says to say it again, which stops the run", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#tab-notes").click();
+  await page.locator("#run-header .stop").waitFor({ state: "hidden" });
+
+  await speakCommand(page, "stop");
+  await page.locator("#toast").getByText("Say stop again to stop R1.").waitFor();
+  const asked = (run) => run.entries.some((entry) => entry.kind === "cancelRequested");
+  assert.ok(!asked(await api("api/run")), "the first stops nothing");
+
+  // Past the wait of a double click.
+  await page.waitForTimeout(450);
+  await speakCommand(page, "stop");
+  await until(page, async () => {
+    const run = await (await fetch("api/run")).json();
+    return run.entries.some((entry) => entry.kind === "cancelRequested");
+  });
 });
 
 test("a spoken 'open' of several files lists them in the files' mode, from Search", async (t) => {

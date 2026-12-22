@@ -753,6 +753,8 @@ struct EvalState {
     urgent: VecDeque<EvalJob>,
     background: Option<EvalJob>,
     running: Option<EvalKey>,
+    /// The revision of the item that `running` reads.
+    running_revision: String,
     /// Monotonic completion instant of the last background evaluation so backward wall-clock
     /// jumps cannot stall the cooldown window.
     last_background_finished: Option<std::time::Instant>,
@@ -928,6 +930,18 @@ impl IssueEvaluator {
         })
     }
 
+    /// The revisions of issue `number` of the repository at `repo_path` that wait in the
+    /// urgent queue: one at most, as a job queued is brought up to date.
+    #[cfg(test)]
+    pub(crate) fn queued_revisions(&self, repo_path: &str, number: u64) -> Vec<String> {
+        lock(&self.state)
+            .urgent
+            .iter()
+            .filter(|job| job.item.repo_path == repo_path && job.item.number == number)
+            .map(|job| job.item.revision.clone())
+            .collect()
+    }
+
     /// Whether issue `number` of the repository at `repo_path` is being evaluated.
     #[cfg(test)]
     pub(crate) fn evaluates(&self, repo_path: &str, number: u64) -> bool {
@@ -986,11 +1000,20 @@ impl IssueEvaluator {
             return false;
         }
 
-        if state.running.as_ref() == Some(&key)
-            || state.urgent.iter().any(|j| {
-                j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2
-            })
+        // One under way for an older revision does not answer for this one: what it finds is
+        // dropped as superseded, so another waits behind it. One still queued reads the item
+        // as it is now instead.
+        if state.running.as_ref() == Some(&key) && state.running_revision == item.revision {
+            return true;
+        }
+
+        if let Some(queued) = state
+            .urgent
+            .iter_mut()
+            .find(|j| j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2)
         {
+            queued.item = item;
+
             return true;
         }
 
@@ -1157,6 +1180,7 @@ fn worker_loop(
                 if let Some(job) = guard.urgent.pop_front().or_else(|| guard.background.take()) {
                     guard.running =
                         Some((job.item.repo_path.clone(), job.item.kind, job.item.number));
+                    guard.running_revision.clone_from(&job.item.revision);
                     break job;
                 }
                 guard = wake.wait(guard).unwrap_or_else(PoisonError::into_inner);

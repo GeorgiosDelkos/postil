@@ -189,6 +189,15 @@ const REPO_ROUTES: &[&str] = &[
     "/api/thread/take-back-merge",
 ];
 
+/// The routes that read runs or notes of the open project only: with `?repo=` naming another
+/// repository they would answer with the open project's, by the same id (issue #376).
+const OPEN_PROJECT_READS: &[&str] = &[
+    "/api/run/preview",
+    "/api/run/changes",
+    "/api/run/contexts",
+    "/api/run/uncommitted",
+];
+
 /// Takes the least recently used idle project out of a full background pool, sealed against new
 /// runs ([`Runner::seal_if_idle`]), for the caller to close once the pool's lock is released.
 /// `None` when there is room, or when every project in it is busy.
@@ -1044,17 +1053,19 @@ impl Site {
         refused.err().map(|error| json_or_error(Err(error)))
     }
 
-    /// Refuses a request that changes something and names in `?repo=` a repository other than
+    /// Refuses a request that changes something, or reads one of [`OPEN_PROJECT_READS`], and
+    /// names in `?repo=` a repository other than
     /// the open project, at a route that acts only on the open project: it would otherwise act
     /// there, on whatever the open project holds by the same id (issue #345). The routes in
-    /// [`REPO_ROUTES`] read `?repo=` themselves; a `GET` changes nothing.
+    /// [`REPO_ROUTES`] read `?repo=` themselves, and so does every other `GET` that takes it.
     ///
     /// # Errors
     ///
     /// [`Error::NotWatched`] as [`Site::watched_repo`] gives it, and [`Error::BadRequest`] for
     /// a followed repository that is not the open one.
     fn refuse_elsewhere(&self, path: &str, method: &Method, query: &str) -> Result<()> {
-        if *method == Method::GET || REPO_ROUTES.contains(&path) || !path.starts_with("/api/") {
+        let reads = *method == Method::GET && !OPEN_PROJECT_READS.contains(&path);
+        if reads || REPO_ROUTES.contains(&path) || !path.starts_with("/api/") {
             return Ok(());
         }
 
