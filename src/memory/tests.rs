@@ -194,11 +194,11 @@ fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
     assert!(kept.get(&job(0)).is_none());
     assert!(kept.get(&job(1)).is_some());
 
-    // One read makes room for one more.
-    assert!(kept.take(&job(1)).is_some());
+    // One read makes room for one more, so the oldest stays.
+    assert!(kept.take(&job(2)).is_some());
     kept.insert(job(0), ending(""));
     assert_eq!(kept.len(), REMEMBERED_CAP);
-    assert!(kept.get(&job(2)).is_some());
+    assert!(kept.get(&job(1)).is_some());
 }
 
 /// Two reviews of the same work each wait on their own answer, so each is queued; a full
