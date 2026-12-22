@@ -57,6 +57,11 @@ const MIN_BASE64: usize = 16;
 /// as it is, so that a command of megabytes is not decoded whole.
 const MAX_DECODED: usize = 64 * 1024;
 
+/// The longest run of base64 with a URL's escapes in it that is read as one
+/// ([`escaped_base64_run`]): room for a long token, and little enough that many such runs, each
+/// read again from the next, take a time that grows with their length.
+const MAX_ESCAPED_BASE64: usize = 4096;
+
 /// The length of an AWS secret access key, which names itself by no prefix ([`aws_secret`]).
 const AWS_SECRET_LEN: usize = 40;
 
@@ -346,48 +351,73 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
     // Masked as it stands first: an escape inside a value (`password=a%26b`) would end the
     // value once decoded. What is left is then decoded, as it may hold another secret. Read in
     // `text`, as the last secret of the run may end after it.
-    let (end, direct) = masked_part(text, at, at + len, Decode::Base64);
+    let (mut end, direct) = masked_part(text, at, at + len, Decode::Base64);
     let decoded = percent_decoded(&direct);
     let replaced = masked(&decoded, Decode::Base64);
-    let kept = if replaced == decoded {
+    let mut kept = if replaced == decoded {
         direct
     } else {
         replaced
     };
 
+    // What the last secret took past the run may be another's flag or opening quote
+    // (`password=' --token 'x'`): that one is masked with it.
+    let reach = secrets_end(text, at + len, end);
+    if reach > end {
+        end = reach;
+        if !kept.ends_with(MASK) {
+            kept.push_str(MASK);
+        }
+    }
+
     Some((end, kept))
 }
 
+/// Where the secrets that start in bytes `from` to `end` of `text` end: `end`, or later when
+/// one goes on after it. Those encoded are not looked for.
+fn secrets_end(text: &str, from: usize, end: usize) -> usize {
+    let mut at = from;
+    let mut reach = end;
+    while at < reach {
+        if let Some((end, _)) = secret_at(text, at, Decode::Nothing) {
+            reach = reach.max(end);
+            at = end;
+        } else {
+            at += text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+
+    reach
+}
+
 /// As [`base64_run`], for a run whose `+`, `/` or `=` may be in a URL's escapes: without them it
-/// ends at the first, and its rest would stay in the text.
+/// ends at the first, and its rest would stay in the text. The longer run counts only when a
+/// value may end where it does and it takes in no part of another secret (`…%2DPRIVATE-KEY:x`,
+/// whose name is base64 too).
 fn escaped_base64_run(text: &str, at: usize) -> Option<usize> {
     let end = base64_run(text, at)?;
     if text.as_bytes().get(end) != Some(&b'%') {
         return Some(end);
     }
 
-    let len = text[at..]
-        .bytes()
-        .take(MAX_DECODED)
-        .take_while(|byte| base64_byte(*byte) || matches!(byte, b'%' | b'='))
-        .count();
-    let source = &text[at..at + len];
-    // Read on its own, so it must end where the text around it lets a run end.
-    let Some(decoded_len) = base64_run(&percent_decoded(source), 0) else {
-        return Some(end);
-    };
-
-    // Each byte of a run is one byte of the source, or an escape of three.
-    let mut whole = 0;
-    for _ in 0..decoded_len {
-        whole += if source[whole..].starts_with('%') {
-            3
-        } else {
-            1
-        };
+    let mut run = String::new();
+    let mut whole = at;
+    while run.len() < MAX_ESCAPED_BASE64
+        && let Some((byte, len)) = url_byte(text.as_bytes(), whole)
+        && (byte == b'=' || (base64_byte(byte) && !run.ends_with('=')))
+    {
+        run.push(char::from(byte));
+        whole += len;
     }
 
-    Some(end.max(at + whole))
+    let ends = url_byte(text.as_bytes(), whole)
+        .is_none_or(|(byte, _)| ends_value(byte) || matches!(byte, b'?' | b'#'));
+    let longer = whole > end
+        && ends
+        && base64_run(&run, 0) == Some(run.len())
+        && secrets_end(text, end, whole) == whole;
+
+    Some(if longer { whole } else { end })
 }
 
 /// Where the run of base64 at byte `at` of `text` ends, its padding included, when it holds a
@@ -465,24 +495,26 @@ fn has_escape(run: &str) -> bool {
         .any(|part| part[0] == b'%' && part[1].is_ascii_hexdigit() && part[2].is_ascii_hexdigit())
 }
 
+/// The byte at `at` of a URL's `bytes` and its length there: 3 for one in an escape (`%2F`),
+/// which is decoded. `None` at the end.
+fn url_byte(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+    let byte = *bytes.get(at)?;
+    let escaped = bytes
+        .get(at + 1..at + 3)
+        .filter(|digits| byte == b'%' && digits.iter().all(u8::is_ascii_hexdigit))
+        .and_then(|digits| std::str::from_utf8(digits).ok())
+        .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+
+    Some(escaped.map_or((byte, 1), |decoded| (decoded, 3)))
+}
+
 /// `run` with its URL escapes decoded (`+` left as it is), bytes that are no UTF-8 replaced.
 fn percent_decoded(run: &str) -> String {
-    let bytes = run.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(run.len());
     let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .filter(|digits| bytes[at] == b'%' && digits.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
-        if let Some(byte) = hex {
-            out.push(byte);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
+    while let Some((byte, len)) = url_byte(run.as_bytes(), at) {
+        out.push(byte);
+        at += len;
     }
 
     String::from_utf8_lossy(&out).into_owned()
@@ -960,6 +992,32 @@ mod tests {
     /// A long command is read in a time that grows with its length: a run of name characters
     /// (`a-a-a-…`) is not read again from each of its words.
     #[test]
+    fn an_encoded_secret_never_hides_the_name_of_the_next_one() {
+        for (command, masked) in [
+            // What a value takes past its word may be the flag or the quote of another secret.
+            (
+                "curl 'https://x.dev/ghp_abcdefgh12%20ok?password=' --token 'hunter2'",
+                "curl 'https://x.dev/ghp_***%20ok?password='***'***",
+            ),
+            (
+                "curl -d q=ghp_abcdefgh12%20ok:Bearer --token hunter2 x",
+                "curl -d q=ghp_***%20ok:Bearer *** x",
+            ),
+            // A name after an escape beside base64 may read as more base64.
+            (
+                "curl https://x.dev/?q=cGFzc3dvcmQ9aHVudGVyMjI%2DPRIVATE-KEY:hunter2",
+                "curl https://x.dev/?q=***%2DPRIVATE-KEY:***",
+            ),
+            (
+                "x q=cGFzc3dvcmQ9aHVudGVyMjI%2FaCREDENTIAL='Zq9!x7' y",
+                "x q=***%2FaCREDENTIAL='***' y",
+            ),
+        ] {
+            assert_eq!(tokens(command), masked, "{command}");
+        }
+    }
+
+    #[test]
     fn a_long_command_is_read_at_once() {
         for text in [
             "a-".repeat(200_000),
@@ -970,6 +1028,8 @@ mod tests {
             "%41".repeat(200_000),
             "QUFB".repeat(100_000),
             "a/".repeat(200_000),
+            format!("q={}", "cGFzc3dvcmQ9aHVudGVyMg%%".repeat(40_000)),
+            format!("q={}", "cGFzc3dvcmQ9aHVudGVyMjIy%2F".repeat(40_000)),
         ] {
             let started = std::time::Instant::now();
             let _ = tokens(&text);
