@@ -239,7 +239,7 @@ pub(crate) fn save_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> 
 ///
 /// As [`write_atomically`].
 pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
-    write_atomically_mode(file, &pretty_json(value), false, 0o666)
+    write_atomically_with(file, &pretty_json(value), false)
 }
 
 /// `value` as the app's files hold it: pretty JSON ending in a newline.
@@ -277,20 +277,13 @@ fn pretty_json<T: Serialize>(value: &T) -> Vec<u8> {
 /// process or another, never write into each other's; the last rename wins. A crash between
 /// creating the temporary and the rename leaves it behind; readers ignore it.
 pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomically_mode(file, bytes, true, 0o666)
+    write_atomically_with(file, bytes, true)
 }
 
-/// As [`write_atomically`], but a new file is the owner's alone (`0600`): for secrets, as an
-/// agent's sign-in tokens.
-#[cfg(test)]
-pub(crate) fn write_private_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomically_mode(file, bytes, true, 0o600)
-}
-
-/// [`write_atomically`], syncing or not, and creating a new file with `new_mode`.
-fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
+/// [`write_atomically`], syncing or not.
+fn write_atomically_with(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     let real = follow_links(file);
-    let written = replace(&real, bytes, sync, new_mode);
+    let written = replace(&real, bytes, sync);
     if real == file {
         return written;
     }
@@ -303,7 +296,7 @@ fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// [`write_atomically`] for a `file` that is not a link.
-fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
+fn replace(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     let invalid = |problem| io::Error::new(io::ErrorKind::InvalidInput, problem);
     let dir = file
         .parent()
@@ -329,11 +322,11 @@ fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<(
         Err(error) => return Err(error),
     };
     // Access is checked when a file is opened, so the temporary is created with the old mode
-    // rather than narrowed after: another user cannot open it in between. `0o666`, the usual
-    // `new_mode`, is what `File::create` uses for a new file.
+    // rather than narrowed after: another user cannot open it in between. `0o666` is
+    // what `File::create` uses for a new file.
     let mode = permissions
         .as_ref()
-        .map_or(new_mode, |permissions| permissions.mode() & 0o7777);
+        .map_or(0o666, |permissions| permissions.mode() & 0o7777);
 
     // Creating the temporary claims its name. A leftover of a crashed process that had this
     // pid holds a name already, so the next one is taken: the leftover is never reused with
@@ -556,10 +549,9 @@ mod tests {
         }
     }
 
-    /// A file written again keeps its mode, and only its permission bits; a new private one
-    /// is the owner's alone, whatever the umask.
+    /// A file written again keeps its mode, and only its permission bits.
     #[test]
-    fn a_file_keeps_its_mode_and_a_new_private_one_is_the_owner_s() {
+    fn a_file_keeps_its_mode() {
         let dir = TempDir::new("files-mode");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         let kept = dir.path().join("kept.json");
@@ -567,12 +559,6 @@ mod tests {
         fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
         write_atomically(&kept, b"new").unwrap();
         assert_eq!(mode(&kept), 0o640);
-
-        let private = dir.path().join("private.json");
-        write_private_atomically(&private, b"secret").unwrap();
-        assert_eq!(mode(&private), 0o600);
-        write_private_atomically(&kept, b"again").unwrap();
-        assert_eq!(mode(&kept), 0o640, "an existing file keeps its own");
     }
 
     #[test]
@@ -591,6 +577,34 @@ mod tests {
 
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("real.json"));
         assert_eq!(fs::read(dir.path().join("real.json")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_write_through_a_link_replaces_the_file_it_points_at_and_keeps_the_link() {
+        let dir = TempDir::new("files-link");
+        let target = dir.path().join("real.json");
+        fs::write(&target, "old").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomically(&link, b"new").unwrap();
+
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_rename_that_fails_leaves_no_temporary_file() {
+        let dir = TempDir::new("files-blocked-rename");
+        let blocked = dir.path().join("blocked");
+        fs::create_dir_all(blocked.join("inside")).unwrap();
+
+        assert!(write_atomically(&blocked, b"new").is_err());
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "only the folder"
+        );
     }
 
     #[test]

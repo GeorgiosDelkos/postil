@@ -523,7 +523,7 @@ fn probe_codex_reports_the_error_initialize_returned() {
 #[test]
 fn a_failed_curl_request_reports_a_fixed_message_not_curl_output() {
     // Nothing listens on port 1, so curl exits with code 7 and an error on stderr.
-    let error = curl_json("GET", "http://127.0.0.1:1/", &[], None).unwrap_err();
+    let error = curl_json("http://127.0.0.1:1/", &[]).unwrap_err();
     assert_eq!(error, "cannot connect to the provider: check the network");
 }
 
