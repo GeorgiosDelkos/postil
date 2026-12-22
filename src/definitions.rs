@@ -32,8 +32,10 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use serde::Serialize;
 use tree_sitter_tags::TagsContext;
@@ -118,7 +120,7 @@ impl Definitions {
         if spawned.is_err() {
             // Fails only when the process is out of threads or memory. Lookups then find no
             // definitions rather than say "building" forever.
-            *shared.index.write().unwrap_or_else(PoisonError::into_inner) = Some(Index::default());
+            *shared.write_index() = Some(Index::default());
             let mut state = shared.lock();
             state.completed = state.requested;
         }
@@ -145,15 +147,10 @@ impl Definitions {
     /// The definitions of `name`, those nearest `from` (a path in the repository, or empty)
     /// first. Takes a shared read lock on the index; reads no file.
     pub(crate) fn lookup(&self, name: &str, from: &str) -> Lookup {
-        let guard = self
-            .shared
-            .index
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        match guard.as_ref() {
-            Some(index) => index.lookup(name, from),
-            None => Lookup::Building,
-        }
+        self.shared
+            .read_index()
+            .as_ref()
+            .map_or(Lookup::Building, |index| index.lookup(name, from))
     }
 
     /// Waits until the passes asked for so far have ended.
@@ -181,9 +178,7 @@ impl fmt::Debug for Definitions {
         let state = self.shared.lock();
         let names = self
             .shared
-            .index
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_index()
             .as_ref()
             .map(|index| index.by_name.len());
         f.debug_struct("Definitions")
@@ -217,6 +212,16 @@ impl Shared {
     /// made with no call in between that could panic, so no panic leaves it half-written.
     fn lock(&self) -> MutexGuard<'_, State> {
         crate::sync::lock(&self.state)
+    }
+
+    /// Locks the index to read it. Poisoning is ignored, as by [`Shared::lock`]: an index a
+    /// panic left half-changed still answers.
+    fn read_index(&self) -> RwLockReadGuard<'_, Option<Index>> {
+        self.index.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_index(&self) -> RwLockWriteGuard<'_, Option<Index>> {
+        self.index.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn closed(&self) -> bool {
@@ -460,31 +465,20 @@ fn work(repo: &Repo, shared: &Shared) {
             state.requested
         };
 
-        let has_index = shared
-            .index
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
-        match indexer.pass(|| shared.between_files(), has_index) {
-            Pass::Closed => return,
-            Pass::Changed(delta) => {
-                if has_index {
-                    let mut guard = shared.index.write().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(index) = guard.as_mut() {
-                        index.apply_delta(&delta, &indexer.files);
-                    }
-                } else {
-                    let built = Index::build(&indexer.files);
-                    *shared.index.write().unwrap_or_else(PoisonError::into_inner) = Some(built);
-                }
-            }
-            Pass::Unchanged => {
-                if !has_index {
-                    // A project with no file to index still finishes building.
-                    *shared.index.write().unwrap_or_else(PoisonError::into_inner) =
-                        Some(Index::default());
-                }
-            }
+        let pass = indexer.pass(|| shared.between_files());
+        if matches!(pass, Pass::Closed) {
+            return;
+        }
+
+        // Only this thread changes the index, so it stays absent, or there, until the write.
+        if shared.read_index().is_none() {
+            // With no file to index it is empty, and the project still finishes building.
+            let built = Index::build(&indexer.files);
+            *shared.write_index() = Some(built);
+        } else if let Pass::Changed(delta) = pass
+            && let Some(index) = shared.write_index().as_mut()
+        {
+            index.apply_delta(&delta, &indexer.files);
         }
 
         {
@@ -556,7 +550,7 @@ impl<'a> Indexer<'a> {
     /// Looks at every file of the repository with a tags query: one `stat` for each, and a
     /// read and a parse for those that are new or changed. Files gone since the last pass
     /// drop out. Stops between two files once `closed` says so.
-    fn pass(&mut self, closed: impl Fn() -> bool + Sync, track_delta: bool) -> Pass {
+    fn pass(&mut self, closed: impl Fn() -> bool + Sync) -> Pass {
         // When git cannot list the files, the index stays as it was, an empty one after the
         // first pass, and the next refresh tries again. The file list fails the same way
         // (`GET /api/repo`), which is where the engineer sees git's message.
@@ -607,19 +601,17 @@ impl<'a> Indexer<'a> {
             return Pass::Closed;
         };
 
-        let mut changed = self.apply_parsed(parsed, pass_id, track_delta, &mut delta);
+        let mut changed = self.apply_parsed(parsed, pass_id, &mut delta);
         self.files.retain(|key, file| {
-            if file.seen_pass == pass_id {
-                true
-            } else {
+            let kept = file.seen_pass == pass_id;
+            if !kept {
                 changed = true;
-                if track_delta {
-                    delta
-                        .old
-                        .push((Arc::clone(key), std::mem::take(&mut file.symbols)));
-                }
-                false
+                delta
+                    .old
+                    .push((Arc::clone(key), std::mem::take(&mut file.symbols)));
             }
+
+            kept
         });
 
         // Release peak buffer capacity after scanning large files so idle threads stay light.
@@ -634,140 +626,91 @@ impl<'a> Indexer<'a> {
         }
     }
 
+    /// Records the files a pass parsed, and in `delta` what changed. Whether anything did.
     fn apply_parsed(
         &mut self,
         parsed: Vec<ParsedFile>,
         pass_id: u64,
-        track_delta: bool,
         delta: &mut PassDelta,
     ) -> bool {
         let mut changed = false;
         for (path, stamp, symbols) in parsed {
+            let old = self.files.remove_entry(path.as_str());
+            changed |= old.is_some() || symbols.is_some();
+            let key = match old {
+                Some((key, old)) => {
+                    delta.old.push((Arc::clone(&key), old.symbols));
+                    key
+                }
+                None => Arc::from(path),
+            };
+
             // A file that cannot be read now is left out, so the next pass tries again;
             // the definitions it had go with it.
-            let Some(symbols) = symbols else {
-                if let Some((key, old)) = self.files.remove_entry(path.as_str()) {
-                    changed = true;
-                    if track_delta {
-                        delta.old.push((key, old.symbols));
-                    }
-                }
-                continue;
-            };
-            changed = true;
-            if let Some(key) = self
-                .files
-                .get_key_value(path.as_str())
-                .map(|(k, _)| Arc::clone(k))
-            {
-                let entry = self
-                    .files
-                    .get_mut(&key)
-                    .expect("key came from get_key_value");
-                let old_symbols = std::mem::replace(&mut entry.symbols, symbols);
-
-                entry.stamp = stamp;
-                entry.seen_pass = pass_id;
-                if track_delta {
-                    delta.updated.push(Arc::clone(&key));
-                    delta.old.push((key, old_symbols));
-                }
-            } else {
-                let key: Arc<str> = Arc::from(path);
-                if track_delta {
-                    delta.updated.push(Arc::clone(&key));
-                }
-                self.files.insert(
-                    key,
-                    IndexedFile {
-                        stamp,
-                        symbols,
-                        seen_pass: pass_id,
-                    },
-                );
+            if let Some(symbols) = symbols {
+                delta.updated.push(Arc::clone(&key));
+                let file = IndexedFile {
+                    stamp,
+                    symbols,
+                    seen_pass: pass_id,
+                };
+                self.files.insert(key, file);
             }
         }
+
         changed
     }
 
+    /// Parses the files `to_parse`, `None` once `closed` says so. A few are parsed here, more
+    /// are shared among threads.
     fn parse_batch(
         &mut self,
         to_parse: &[(String, PathBuf, FileStamp, TagsGrammar)],
         closed: &(impl Fn() -> bool + Sync),
     ) -> Option<Vec<ParsedFile>> {
-        if to_parse.len() < 8 {
-            let mut out = Vec::with_capacity(to_parse.len());
-            for (path, file_path, stamp, grammar) in to_parse {
-                if closed() {
-                    return None;
-                }
-                let syms = parse_symbols(
-                    &mut self.context,
-                    &mut self.read_buf,
-                    file_path,
-                    *stamp,
-                    *grammar,
-                );
-                out.push((path.clone(), *stamp, syms));
-            }
-
-            return Some(out);
-        }
-
-        let workers = std::thread::available_parallelism()
-            .map_or(2, std::num::NonZeroUsize::get)
-            .min(8)
-            .min(to_parse.len());
-
         // Schedule largest files first with a shared atomic cursor so big files never pile up
         // on one worker thread at the end of a pass.
-        let mut order: Vec<usize> = (0..to_parse.len()).collect();
-        order.sort_unstable_by(|&a, &b| to_parse[b].2.len().cmp(&to_parse[a].2.len()));
+        let mut order: Vec<_> = to_parse.iter().collect();
+        order.sort_unstable_by_key(|(_, _, stamp, _)| std::cmp::Reverse(stamp.len()));
 
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
-        let batches: Vec<Vec<ParsedFile>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    let order_ref = &order;
-                    let next_ref = &next;
-                    let stopped_ref = &stopped;
+        let work = |context: &mut TagsContext, read_buf: &mut Vec<u8>| {
+            let mut parsed: Vec<ParsedFile> = Vec::new();
+            while let Some((path, full, stamp, grammar)) =
+                order.get(next.fetch_add(1, Ordering::Relaxed))
+            {
+                if stopped.load(Ordering::Relaxed) || closed() {
+                    stopped.store(true, Ordering::Relaxed);
+                    break;
+                }
 
-                    scope.spawn(move || {
-                        let mut ctx = TagsContext::new();
-                        let mut buf = Vec::new();
-                        let mut out = Vec::new();
-                        loop {
-                            if stopped_ref.load(Ordering::Relaxed) || closed() {
-                                stopped_ref.store(true, Ordering::Relaxed);
+                let symbols = parse_symbols(context, read_buf, full, *stamp, *grammar);
+                parsed.push((path.clone(), *stamp, symbols));
+            }
 
-                                return out;
-                            }
+            parsed
+        };
 
-                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                            let Some(&item_idx) = order_ref.get(idx) else {
-                                return out;
-                            };
+        let parsed = if to_parse.len() < 8 {
+            work(&mut self.context, &mut self.read_buf)
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map_or(2, std::num::NonZeroUsize::get)
+                .min(8);
 
-                            let (path, file_path, stamp, grammar) = &to_parse[item_idx];
-                            let syms =
-                                parse_symbols(&mut ctx, &mut buf, file_path, *stamp, *grammar);
-                            out.push((path.clone(), *stamp, syms));
-                        }
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("definitions parser worker does not panic"))
-                .collect()
-        });
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| scope.spawn(|| work(&mut TagsContext::new(), &mut Vec::new())))
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().expect("definitions parser worker does not panic"))
+                    .collect()
+            })
+        };
 
-        if stopped.load(Ordering::Relaxed) || closed() {
-            return None;
-        }
-
-        Some(batches.into_iter().flatten().collect())
+        (!stopped.load(Ordering::Relaxed)).then_some(parsed)
     }
 }
 
@@ -804,7 +747,7 @@ fn parse_symbols(
 
     // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or
     // minified files never stall the background definitions indexer indefinitely.
-    let cancel = crate::highlight::Cancel::after(std::time::Duration::from_secs(15));
+    let cancel = highlight::Cancel::after(std::time::Duration::from_secs(15));
     let Ok((tags, _)) =
         context.generate_tags(configuration, source.as_bytes(), Some(cancel.flag()))
     else {
