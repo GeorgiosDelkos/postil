@@ -1055,7 +1055,8 @@ pub(crate) fn check_place(repo: &Repo, home: &Path, thread: &Thread) -> Result<(
 /// calls arriving while a sweep is running set a rerun flag so newly trashed folders are not
 /// stranded.
 pub(crate) fn empty_trash(trash: &Path) {
-    // The folders being emptied, each with whether it was asked for again meanwhile.
+    // The folders being emptied, each with whether it was asked for again meanwhile. Usable
+    // after a panic: every change to it is one insert, remove or assignment.
     static ACTIVE: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 
     let trash = trash.to_owned();
@@ -1288,10 +1289,10 @@ fn read(file: &Path) -> Result<Threads> {
         Err(error) => return Err(problem(error.to_string())),
     };
 
-    // A record of any other version is refused, and so never written over: read as empty, the
-    // worktree sweep would free the worktrees of live threads.
+    // A record of a version not read here is refused, and so never written over: read as
+    // empty, the worktree sweep would free the worktrees of live threads.
     match parse_versioned(&json, THREADS_VERSION) {
-        Err(Versioned::Other(older)) if THREADS_VERSIONS_READ.contains(&older) => {
+        Err(Versioned::Other(version)) if THREADS_VERSIONS_READ.contains(&version) => {
             serde_json::from_slice::<Threads>(&json)
                 .map(|older| Threads {
                     version: THREADS_VERSION,

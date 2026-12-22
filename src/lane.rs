@@ -284,7 +284,8 @@ pub(crate) fn resolve_review_stages(
         .into_iter()
         .any(|tier| settings.has_tier(tier));
 
-    // One stage, taking its agent from `tier`, and another than those of the stages `avoid`.
+    // One stage, taking its agent from `tier`, and preferring another than those of the stages
+    // `avoid`.
     let make = |stage: StageKind,
                 tier: CapabilityTier,
                 reviewer_index: usize,
@@ -438,7 +439,7 @@ fn add_new(
 /// already is kept.
 #[expect(
     clippy::too_many_arguments,
-    reason = "a helper of `resolve_review_stages`, taking what its `pick` already holds"
+    reason = "a helper of `resolve_review_stages`, taking what its `make` already holds"
 )]
 fn widen_past_authors(
     settings: &Settings,
@@ -1171,6 +1172,7 @@ pub(crate) fn pr_review_prompt(
     );
     write_task_header(&mut text, task);
     text.push_str(memories.as_str());
+
     if let Some(ctx) = context_plan {
         write_plan(
             &mut text,
