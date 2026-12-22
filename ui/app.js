@@ -677,6 +677,7 @@ const welcome = welcomeScreen({
   leaveFocus,
   beforeSwitch: () => files.flushPendingSave(),
   onBeforeShow: () => hideViews({ persist: false }),
+  onRecentRemoved: (path) => hub.recentRemoved(path),
   onToggle: () => pressViews(),
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
