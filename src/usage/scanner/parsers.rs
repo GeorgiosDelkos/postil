@@ -1,31 +1,139 @@
 //! Per-CLI session transcript parsers for Claude, Codex, Grok, and Antigravity.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::{
-    ClaudeSession, FileStamp, Resume, USD_TICKS_PER_DOLLAR, add_prompt_usage, bytes_contain,
-    cached_claude, cached_or_parse, cached_resumable, file_stem_id, normalize_cwd,
-    percent_decode_path, read_on, read_small_json, should_skip_cwd, u64_of, usd,
+    Resume, Scan, Session, USD_TICKS_PER_DOLLAR, add_prompt_usage, bytes_contain, cached_claude,
+    cached_or_parse, cached_resumable, file_stem_id, normalize_cwd, percent_decode_path, read_on,
+    read_small_json, should_skip_cwd, u64_of, usd,
 };
 use crate::acp::PromptUsage;
 use crate::usage::ledger::{LedgerRecord, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::parse_rfc3339_secs;
 
+/// Whether `path` is named as a transcript, `*.jsonl`.
+fn is_jsonl(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind == "jsonl")
+}
+
+/// The first and the last time a transcript's lines name.
+#[derive(Clone, Copy, Default)]
+struct Times {
+    first: Option<u64>,
+    last: Option<u64>,
+}
+
+impl Times {
+    /// Takes in the time of one more line, when it has one that reads.
+    fn add(&mut self, timestamp: Option<&str>) {
+        if let Some(ts) = timestamp.and_then(parse_rfc3339_secs) {
+            self.first = Some(self.first.map_or(ts, |prev| prev.min(ts)));
+            self.last = Some(self.last.map_or(ts, |prev| prev.max(ts)));
+        }
+    }
+
+    /// When the session started and ended; `fallback_ts` when no line says.
+    fn span(self, fallback_ts: u64) -> (u64, u64) {
+        let started_at = self.first.unwrap_or(fallback_ts);
+        (started_at, self.last.unwrap_or(started_at).max(started_at))
+    }
+}
+
+/// The record of a session of `agent` that ran in `cwd` and spent `tokens`, with nothing more
+/// known of it: no model, no time after its start, no cost and no tool call.
+fn session_record(
+    agent: &str,
+    session_id: &str,
+    cwd: &str,
+    started_at: u64,
+    tokens: PromptUsage,
+) -> LedgerRecord {
+    LedgerRecord {
+        version: RECORD_VERSION,
+        run_id: format!("cli:{session_id}"),
+        repo: cwd.to_owned(),
+        agent: agent.to_owned(),
+        model: None,
+        origin: RunOrigin::Notes,
+        outcome: RunOutcome::Ended,
+        started_at,
+        ended_at: started_at,
+        tokens,
+        context_used: None,
+        context_size: None,
+        cost: None,
+        tool_calls: 0,
+        secondary_model: false,
+        whole_process: false,
+    }
+}
+
+/// Which of a session's `models`, each a name and its tokens, is the session's own: the one
+/// with the most tokens, the first by name among equals. 0 when there is none.
+fn main_model<'a>(models: impl Iterator<Item = (Option<&'a str>, &'a PromptUsage)>) -> usize {
+    let total = |tokens: &PromptUsage| tokens.total_tokens.unwrap_or(0);
+
+    models
+        .enumerate()
+        .max_by(|(_, (a_name, a)), (_, (b_name, b))| {
+            total(a).cmp(&total(b)).then_with(|| b_name.cmp(a_name))
+        })
+        .map_or(0, |(idx, _)| idx)
+}
+
+/// The methods of a [`Visitor`] that read a JSON value of another kind than it is after as
+/// `$other`, passing over an array's or object's contents without keeping them.
+macro_rules! read_others_as {
+    ($other:expr; $($kind:ident)+) => {
+        $(read_others_as!(@$kind $other);)+
+    };
+    (@scalars $other:expr) => {
+        fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+        fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+        fn visit_u64<E: Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+        fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+    };
+    (@strings $other:expr) => {
+        fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+    };
+    (@arrays $other:expr) => {
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok($other)
+        }
+    };
+    (@objects $other:expr) => {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($other)
+        }
+    };
+}
+
 // ---- Claude (`~/.claude/projects/<dir>/*.jsonl`) --------------------------------------------
 
-pub(super) fn scan_claude_projects(
-    projects_dir: &Path,
-    postil_dir: &Path,
-    prev: &HashMap<PathBuf, FileStamp>,
-    next: &mut HashMap<PathBuf, FileStamp>,
-    out: &mut Vec<LedgerRecord>,
-) {
+pub(super) fn scan_claude_projects(projects_dir: &Path, scan: &mut Scan<'_>) {
     let Ok(projects) = fs::read_dir(projects_dir) else {
         return;
     };
@@ -39,7 +147,7 @@ pub(super) fn scan_claude_projects(
         let Ok(entries) = fs::read_dir(project.path()) else {
             continue;
         };
-        let first = out.len();
+        let first = scan.out.len();
         let mut sessions_with_subagents = Vec::new();
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
@@ -50,20 +158,20 @@ pub(super) fn scan_claude_projects(
                 sessions_with_subagents.push(path);
                 continue;
             }
-            if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            if !kind.is_file() || !is_jsonl(&path) {
                 continue;
             }
             let id = file_stem_id(&path, "claude");
-            let session = ClaudeSession {
+            let session = Session {
                 id: &id,
-                postil_dir,
+                postil_dir: scan.postil_dir,
             };
-            let records = cached_claude(&path, &session, false, prev, next);
-            out.extend_from_slice(&records);
+            let records = cached_claude(&path, &session, false, scan.prev, &mut scan.next);
+            scan.out.extend_from_slice(&records);
         }
         // A session read from its `cost-state` already counts every request of its process,
         // its subagents' too: theirs would count twice. (Not every such record has a cost.)
-        let priced: HashSet<String> = out[first..]
+        let priced: HashSet<String> = scan.out[first..]
             .iter()
             .filter(|record| record.whole_process)
             .map(|record| record.run_id.clone())
@@ -71,7 +179,7 @@ pub(super) fn scan_claude_projects(
         for session_dir in sessions_with_subagents {
             let run_id = format!("cli:{}", file_stem_id(&session_dir, "claude"));
             if !priced.contains(&run_id) {
-                scan_claude_subagents(&session_dir, postil_dir, prev, next, out);
+                scan_claude_subagents(&session_dir, scan);
             }
         }
     }
@@ -81,38 +189,29 @@ pub(super) fn scan_claude_projects(
 /// requests are in no line of the session's own file. Each is cached on its own file, and its
 /// records carry the session's id and count as more model rows of that session, not as
 /// sessions of their own.
-fn scan_claude_subagents(
-    session_dir: &Path,
-    postil_dir: &Path,
-    prev: &HashMap<PathBuf, FileStamp>,
-    next: &mut HashMap<PathBuf, FileStamp>,
-    out: &mut Vec<LedgerRecord>,
-) {
+fn scan_claude_subagents(session_dir: &Path, scan: &mut Scan<'_>) {
     let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
         return;
     };
     let session_id = file_stem_id(session_dir, "claude");
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|k| k.is_file())
-            || path.extension().and_then(|e| e.to_str()) != Some("jsonl")
-        {
+        if !entry.file_type().is_ok_and(|k| k.is_file()) || !is_jsonl(&path) {
             continue;
         }
-        let session = ClaudeSession {
+        let session = Session {
             id: &session_id,
-            postil_dir,
+            postil_dir: scan.postil_dir,
         };
-        let records = cached_claude(&path, &session, true, prev, next);
-        out.extend_from_slice(&records);
+        let records = cached_claude(&path, &session, true, scan.prev, &mut scan.next);
+        scan.out.extend_from_slice(&records);
     }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct ClaudeAccum {
     cwd: String,
-    first_ts: Option<u64>,
-    last_ts: Option<u64>,
+    times: Times,
     pub(super) tool_calls: u64,
     tool_calls_by_model: BTreeMap<String, u64>,
     cost_state: Option<Value>,
@@ -126,18 +225,18 @@ pub(super) struct ClaudeAccum {
 #[derive(serde::Deserialize)]
 struct ClaudeLine<'a> {
     #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
-    kind: Option<std::borrow::Cow<'a, str>>,
+    kind: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    timestamp: Option<std::borrow::Cow<'a, str>>,
+    timestamp: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    cwd: Option<std::borrow::Cow<'a, str>>,
+    cwd: Option<Cow<'a, str>>,
     #[serde(
         rename = "requestId",
         default,
         borrow,
         deserialize_with = "str_or_none"
     )]
-    request_id: Option<std::borrow::Cow<'a, str>>,
+    request_id: Option<Cow<'a, str>>,
     #[serde(default, borrow)]
     message: Option<&'a serde_json::value::RawValue>,
 }
@@ -145,9 +244,9 @@ struct ClaudeLine<'a> {
 #[derive(serde::Deserialize)]
 struct ClaudeMessage<'a> {
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    id: Option<std::borrow::Cow<'a, str>>,
+    id: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    model: Option<std::borrow::Cow<'a, str>>,
+    model: Option<Cow<'a, str>>,
     #[serde(default, deserialize_with = "value_or_none")]
     usage: Option<ClaudeUsage>,
     #[serde(default, deserialize_with = "tool_uses")]
@@ -156,13 +255,13 @@ struct ClaudeMessage<'a> {
 
 #[derive(serde::Deserialize)]
 struct ClaudeUsage {
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     input_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     cache_read_input_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     cache_creation_input_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     output_tokens: Option<u64>,
     #[serde(default, deserialize_with = "value_or_none")]
     output_tokens_details: Option<ClaudeOutputDetails>,
@@ -170,104 +269,64 @@ struct ClaudeUsage {
 
 #[derive(serde::Deserialize)]
 struct ClaudeOutputDetails {
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     thinking_tokens: Option<u64>,
 }
 
 /// A string field, or `None` for any other value, which is skipped without being kept.
-fn str_or_none<'de, D: serde::Deserializer<'de>>(
+fn str_or_none<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<std::borrow::Cow<'de, str>>, D::Error> {
+) -> Result<Option<Cow<'de, str>>, D::Error> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum StrOrOther<'a> {
-        Str(#[serde(borrow)] std::borrow::Cow<'a, str>),
-        Other(serde::de::IgnoredAny),
+        Str(#[serde(borrow)] Cow<'a, str>),
+        Other(IgnoredAny),
     }
-    Ok(
-        match <StrOrOther<'_> as serde::Deserialize>::deserialize(deserializer)? {
-            StrOrOther::Str(text) => Some(text),
-            StrOrOther::Other(_) => None,
-        },
-    )
-}
-
-/// A `u64` field, or `None` for any other value, skipped without failing the line.
-fn u64_or_none<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum IntOrOther {
-        Int(u64),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(
-        match <IntOrOther as serde::Deserialize>::deserialize(deserializer)? {
-            IntOrOther::Int(n) => Some(n),
-            IntOrOther::Other(_) => None,
-        },
-    )
+    Ok(match StrOrOther::<'_>::deserialize(deserializer)? {
+        StrOrOther::Str(text) => Some(text),
+        StrOrOther::Other(_) => None,
+    })
 }
 
 /// A typed value `T`, or `None` for any other JSON shape, skipped without failing the line.
-fn value_or_none<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+fn value_or_none<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum TypedOrOther<T> {
         Typed(T),
-        Other(serde::de::IgnoredAny),
+        Other(IgnoredAny),
     }
-    Ok(
-        match <TypedOrOther<T> as serde::Deserialize>::deserialize(deserializer)? {
-            TypedOrOther::Typed(value) => Some(value),
-            TypedOrOther::Other(_) => None,
-        },
-    )
+    Ok(match TypedOrOther::<T>::deserialize(deserializer)? {
+        TypedOrOther::Typed(value) => Some(value),
+        TypedOrOther::Other(_) => None,
+    })
+}
+
+/// A [`Visitor`] that counts the elements of an array that `.0` says count, and reads any
+/// other value as 0.
+struct Count<T>(fn(&T) -> bool);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Count<T> {
+    type Value = u64;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array or other value")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<u64, A::Error> {
+        let mut count = 0u64;
+        while let Some(element) = seq.next_element::<T>()? {
+            count += u64::from((self.0)(&element));
+        }
+        Ok(count)
+    }
+    read_others_as!(0; scalars strings objects);
 }
 
 /// Counts array elements while skipping every item's body without allocating it.
-fn seq_len_or_zero<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    struct Count;
-    impl<'de> serde::de::Visitor<'de> for Count {
-        type Value = u64;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a JSON array or other value")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<u64, A::Error> {
-            let mut count = 0u64;
-            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                count += 1;
-            }
-            Ok(count)
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<u64, A::Error> {
-            while map
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            Ok(0)
-        }
-    }
-    deserializer.deserialize_any(Count)
+fn seq_len_or_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    deserializer.deserialize_any(Count(|_: &IgnoredAny| true))
 }
 
 /// The records of one Claude transcript at `path`, of `session`, read from
@@ -275,7 +334,7 @@ fn seq_len_or_zero<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 /// time: as of the end of its last whole line, so a line still being written is read again.
 pub(super) fn parse_claude_from(
     path: &Path,
-    session: &ClaudeSession<'_>,
+    session: &Session<'_>,
     fallback_ts: u64,
     from: Option<Resume<ClaudeAccum>>,
     keep: bool,
@@ -323,10 +382,7 @@ pub(super) fn read_claude_line(
             return false;
         }
     }
-    if let Some(ts) = parsed.timestamp.as_deref().and_then(parse_rfc3339_secs) {
-        acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
-        acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
-    }
+    acc.times.add(parsed.timestamp.as_deref());
     match parsed.kind.as_deref() {
         Some("cost-state") => {
             if let Ok(entry) = serde_json::from_slice::<Value>(line) {
@@ -362,52 +418,22 @@ struct LongClaudeMessage {
 }
 
 struct OptLongClaudeMessage(Option<LongClaudeMessage>);
-impl<'de> serde::Deserialize<'de> for OptLongClaudeMessage {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{IgnoredAny, MapAccess, Visitor};
-        struct V;
-        impl<'de> Visitor<'de> for V {
+impl<'de> Deserialize<'de> for OptLongClaudeMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MessageVisitor;
+        impl<'de> Visitor<'de> for MessageVisitor {
             type Value = Option<LongClaudeMessage>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("optional message object")
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                <LongClaudeMessage as serde::Deserialize>::deserialize(
-                    serde::de::value::MapAccessDeserializer::new(map),
-                )
-                .map(Some)
+                let message = serde::de::value::MapAccessDeserializer::new(map);
+                LongClaudeMessage::deserialize(message).map(Some)
             }
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
+            read_others_as!(None; scalars strings arrays);
         }
 
-        deserializer.deserialize_any(V).map(Self)
+        deserializer.deserialize_any(MessageVisitor).map(Self)
     }
 }
 
@@ -415,8 +441,6 @@ impl<'de> serde::Deserialize<'de> for OptLongClaudeMessage {
 /// [`read_claude_line`] reads of it, as a short line, its content's blocks read for their
 /// kind only and the rest passed over as it streams. `None` when it is not such an object.
 fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
-    use serde::de::{IgnoredAny, MapAccess, Visitor};
-
     #[derive(Default)]
     struct Line {
         kind: Option<String>,
@@ -425,8 +449,8 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         request_id: Option<String>,
         message: Option<LongClaudeMessage>,
     }
-    impl<'de> serde::Deserialize<'de> for Line {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    impl<'de> Deserialize<'de> for Line {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             struct LineVisitor;
             impl<'de> Visitor<'de> for LineVisitor {
                 type Value = Line;
@@ -464,7 +488,7 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
     }
 
     let mut stream = serde_json::Deserializer::from_reader(line);
-    let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
+    let read = Line::deserialize(&mut stream).ok()?;
     let message = read.message.map(|message| {
         let blocks = usize::try_from(message.content.min(4_096)).unwrap_or(4_096);
         serde_json::json!({
@@ -486,22 +510,20 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
 }
 
 /// As [`str_or_none`], owned: for a line read from a stream.
-fn string_or_none<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    Ok(str_or_none(deserializer)?.map(std::borrow::Cow::into_owned))
+fn string_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(str_or_none(deserializer)?.map(Cow::into_owned))
 }
 
 struct IsTypeKey(bool);
-impl<'de> serde::Deserialize<'de> for IsTypeKey {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl<'de> Deserialize<'de> for IsTypeKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct KeyVisitor;
-        impl serde::de::Visitor<'_> for KeyVisitor {
+        impl Visitor<'_> for KeyVisitor {
             type Value = bool;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a content block field name")
             }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<bool, E> {
+            fn visit_str<E: Error>(self, value: &str) -> Result<bool, E> {
                 Ok(value == "type")
             }
         }
@@ -510,90 +532,44 @@ impl<'de> serde::Deserialize<'de> for IsTypeKey {
 }
 
 struct IsToolUse(bool);
-impl<'de> serde::Deserialize<'de> for IsToolUse {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl<'de> Deserialize<'de> for IsToolUse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct KindVisitor;
-        impl<'de> serde::de::Visitor<'de> for KindVisitor {
+        impl<'de> Visitor<'de> for KindVisitor {
             type Value = bool;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a content block type")
             }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<bool, E> {
+            fn visit_str<E: Error>(self, value: &str) -> Result<bool, E> {
                 Ok(value == "tool_use")
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(false)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-                while map
-                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                    .is_some()
-                {}
-                Ok(false)
-            }
+            read_others_as!(false; scalars arrays objects);
         }
         deserializer.deserialize_any(KindVisitor).map(Self)
     }
 }
 
 struct BlockToolUse(bool);
-impl<'de> serde::Deserialize<'de> for BlockToolUse {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl<'de> Deserialize<'de> for BlockToolUse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct BlockVisitor;
-        impl<'de> serde::de::Visitor<'de> for BlockVisitor {
+        impl<'de> Visitor<'de> for BlockVisitor {
             type Value = bool;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a content block")
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
                 let mut is_tool_use = false;
                 while let Some(IsTypeKey(is_type)) = map.next_key::<IsTypeKey>()? {
                     if is_type {
                         is_tool_use = map.next_value::<IsToolUse>()?.0;
                     } else {
-                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
                 Ok(is_tool_use)
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
-                Ok(false)
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(false)
-            }
+            read_others_as!(false; scalars strings arrays);
         }
         deserializer.deserialize_any(BlockVisitor).map(Self)
     }
@@ -602,49 +578,8 @@ impl<'de> serde::Deserialize<'de> for BlockToolUse {
 /// How many of a message's content blocks are tool calls, each block read for its `type`
 /// alone and the rest of it (a whole file's text) passed over as it streams without buffering.
 /// Non-array content or non-object elements count as zero without failing the message.
-fn tool_uses<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    struct Count;
-    impl<'de> serde::de::Visitor<'de> for Count {
-        type Value = u64;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a message's content")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<u64, A::Error> {
-            let mut calls = 0u64;
-            while let Some(BlockToolUse(is_tool_use)) = seq.next_element::<BlockToolUse>()? {
-                if is_tool_use {
-                    calls += 1;
-                }
-            }
-            Ok(calls)
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<u64, E> {
-            Ok(0)
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<u64, A::Error> {
-            while map
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            Ok(0)
-        }
-    }
-    deserializer.deserialize_any(Count)
+fn tool_uses<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    deserializer.deserialize_any(Count(|block: &BlockToolUse| block.0))
 }
 
 fn record_claude_assistant(
@@ -717,10 +652,15 @@ fn claude_from_cost_state(
     let models = state.get("modelUsage")?.as_object()?;
     let started_at = u64_of(state, "startTime")
         .map(|ms| ms / 1000)
-        .or(acc.first_ts)
+        .or(acc.times.first)
         .unwrap_or(fallback_ts);
     let duration = u64_of(state, "totalDuration").map_or_else(
-        || acc.last_ts.unwrap_or(started_at).saturating_sub(started_at),
+        || {
+            acc.times
+                .last
+                .unwrap_or(started_at)
+                .saturating_sub(started_at)
+        },
         |ms| ms / 1000,
     );
 
@@ -783,8 +723,7 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
         return Vec::new();
     }
 
-    let started_at = acc.first_ts.unwrap_or(fallback_ts);
-    let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
+    let (started_at, ended_at) = acc.times.span(fallback_ts);
     let session = ModelSession {
         agent: "Claude",
         session_id,
@@ -823,16 +762,11 @@ impl ModelSession<'_> {
     /// whichever sorts first) is the session's own record, with its time and the tool calls no
     /// model of `entries` made; the others are more model rows of the same session.
     fn records(&self, entries: Vec<(String, PromptUsage, Option<f64>)>) -> Vec<LedgerRecord> {
-        let primary_idx = entries
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                a.1.total_tokens
-                    .unwrap_or(0)
-                    .cmp(&b.1.total_tokens.unwrap_or(0))
-                    .then_with(|| b.0.cmp(&a.0))
-            })
-            .map_or(0, |(idx, _)| idx);
+        let primary_idx = main_model(
+            entries
+                .iter()
+                .map(|(name, tokens, _)| (Some(name.as_str()), tokens)),
+        );
         let tools_of = |model: &str| self.tool_calls_by_model.get(model).copied().unwrap_or(0);
         let assigned_tools: u64 = entries.iter().map(|(name, _, _)| tools_of(name)).sum();
         let leftover_tools = self.tool_calls.saturating_sub(assigned_tools);
@@ -844,22 +778,12 @@ impl ModelSession<'_> {
                 let secondary = idx != primary_idx;
                 let model_tools = tools_of(&model);
                 LedgerRecord {
-                    version: RECORD_VERSION,
-                    run_id: format!("cli:{}", self.session_id),
-                    repo: self.cwd.to_owned(),
-                    agent: self.agent.to_owned(),
                     model: Some(model),
-                    origin: RunOrigin::Notes,
-                    outcome: RunOutcome::Ended,
-                    started_at: self.started_at,
                     ended_at: if secondary {
                         self.started_at
                     } else {
                         self.ended_at
                     },
-                    tokens,
-                    context_used: None,
-                    context_size: None,
                     cost: cost_usd.map(usd),
                     tool_calls: if secondary {
                         model_tools
@@ -868,6 +792,13 @@ impl ModelSession<'_> {
                     },
                     secondary_model: secondary,
                     whole_process: self.whole_process,
+                    ..session_record(
+                        self.agent,
+                        self.session_id,
+                        self.cwd,
+                        self.started_at,
+                        tokens,
+                    )
                 }
             })
             .collect()
@@ -876,30 +807,11 @@ impl ModelSession<'_> {
 
 // ---- Codex (`~/.codex/sessions/**/*.jsonl`) -------------------------------------------------
 
-struct CodexWalk<'a> {
-    postil_dir: &'a Path,
-    prev: &'a HashMap<PathBuf, FileStamp>,
-    next: &'a mut HashMap<PathBuf, FileStamp>,
-    out: &'a mut Vec<LedgerRecord>,
+pub(super) fn scan_codex_dir(dir: &Path, scan: &mut Scan<'_>) {
+    walk_codex(dir, 0, scan);
 }
 
-pub(super) fn scan_codex_dir(
-    dir: &Path,
-    postil_dir: &Path,
-    prev: &HashMap<PathBuf, FileStamp>,
-    next: &mut HashMap<PathBuf, FileStamp>,
-    out: &mut Vec<LedgerRecord>,
-) {
-    let mut walk = CodexWalk {
-        postil_dir,
-        prev,
-        next,
-        out,
-    };
-    walk_codex(dir, 0, &mut walk);
-}
-
-fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
+fn walk_codex(dir: &Path, depth: u8, scan: &mut Scan<'_>) {
     if depth > 4 {
         return;
     }
@@ -912,14 +824,18 @@ fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
         };
         let path = entry.path();
         if kind.is_dir() {
-            walk_codex(&path, depth + 1, walk);
-        } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            let postil_dir = walk.postil_dir;
-            let records =
-                cached_resumable(&path, walk.prev, walk.next, |fallback_ts, from, keep| {
+            walk_codex(&path, depth + 1, scan);
+        } else if kind.is_file() && is_jsonl(&path) {
+            let postil_dir = scan.postil_dir;
+            let records = cached_resumable(
+                &path,
+                scan.prev,
+                &mut scan.next,
+                |fallback_ts, from, keep| {
                     parse_codex_from(&path, postil_dir, fallback_ts, from, keep)
-                });
-            walk.out.extend_from_slice(&records);
+                },
+            );
+            scan.out.extend_from_slice(&records);
         }
     }
 }
@@ -930,9 +846,9 @@ fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
 #[derive(serde::Deserialize)]
 struct CodexLine<'a> {
     #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
-    kind: Option<std::borrow::Cow<'a, str>>,
+    kind: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    timestamp: Option<std::borrow::Cow<'a, str>>,
+    timestamp: Option<Cow<'a, str>>,
     #[serde(default, borrow)]
     payload: Option<&'a serde_json::value::RawValue>,
 }
@@ -942,11 +858,11 @@ struct CodexLine<'a> {
 #[derive(serde::Deserialize)]
 struct CodexPayloadKind<'a> {
     #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
-    kind: Option<std::borrow::Cow<'a, str>>,
+    kind: Option<Cow<'a, str>>,
 }
 
 /// The `type` of a Codex payload, `None` when it has none or is not an object.
-fn codex_payload_kind(payload: &serde_json::value::RawValue) -> Option<std::borrow::Cow<'_, str>> {
+fn codex_payload_kind(payload: &serde_json::value::RawValue) -> Option<Cow<'_, str>> {
     serde_json::from_str::<CodexPayloadKind<'_>>(payload.get())
         .ok()
         .and_then(|head| head.kind)
@@ -958,8 +874,7 @@ fn codex_payload_kind(payload: &serde_json::value::RawValue) -> Option<std::borr
 pub(super) struct CodexAccum {
     cwd: String,
     model: Option<String>,
-    first_ts: Option<u64>,
-    last_ts: Option<u64>,
+    times: Times,
     tool_calls: u64,
     last_usage: Option<PromptUsage>,
 }
@@ -987,25 +902,13 @@ pub(super) fn parse_codex_from(
         return (Vec::new(), resume);
     };
 
-    let started_at = acc.first_ts.unwrap_or(fallback_ts);
-    let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
+    let (started_at, ended_at) = acc.times.span(fallback_ts);
+    let session_id = file_stem_id(path, "codex");
     let record = LedgerRecord {
-        version: RECORD_VERSION,
-        run_id: format!("cli:{}", file_stem_id(path, "codex")),
-        repo: acc.cwd,
-        agent: "Codex".to_owned(),
         model: acc.model,
-        origin: RunOrigin::Notes,
-        outcome: RunOutcome::Ended,
-        started_at,
         ended_at,
-        tokens,
-        context_used: None,
-        context_size: None,
-        cost: None,
         tool_calls: acc.tool_calls,
-        secondary_model: false,
-        whole_process: false,
+        ..session_record("Codex", &session_id, &acc.cwd, started_at, tokens)
     };
 
     (vec![record], resume)
@@ -1024,10 +927,7 @@ fn read_codex_line(
     let Ok(entry) = serde_json::from_slice::<CodexLine<'_>>(line) else {
         return true;
     };
-    if let Some(ts) = entry.timestamp.as_deref().and_then(parse_rfc3339_secs) {
-        acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
-        acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
-    }
+    acc.times.add(entry.timestamp.as_deref());
     let Some(payload) = entry.payload.filter(|raw| raw.get().starts_with('{')) else {
         return true;
     };
@@ -1098,13 +998,7 @@ fn parse_codex_token_usage(obj: &Value) -> Option<PromptUsage> {
 
 // ---- Grok (`~/.grok/sessions/<encoded-cwd>/<session-id>/`) ----------------------------------
 
-pub(super) fn scan_grok_projects(
-    sessions_dir: &Path,
-    postil_dir: &Path,
-    prev: &HashMap<PathBuf, FileStamp>,
-    next: &mut HashMap<PathBuf, FileStamp>,
-    out: &mut Vec<LedgerRecord>,
-) {
+pub(super) fn scan_grok_projects(sessions_dir: &Path, scan: &mut Scan<'_>) {
     let Ok(projects) = fs::read_dir(sessions_dir) else {
         return;
     };
@@ -1117,7 +1011,7 @@ pub(super) fn scan_grok_projects(
         }
         let encoded_name = project.file_name().to_string_lossy().into_owned();
         let decoded_dir = normalize_cwd(&percent_decode_path(&encoded_name));
-        if should_skip_cwd(&decoded_dir, postil_dir) {
+        if should_skip_cwd(&decoded_dir, scan.postil_dir) {
             continue;
         }
         let Ok(sessions) = fs::read_dir(project.path()) else {
@@ -1135,10 +1029,17 @@ pub(super) fn scan_grok_projects(
                 session_dir.join("summary.json"),
                 session_dir.join("signals.json"),
             ];
-            let records = cached_or_parse(&usage_file, &companions, prev, next, |fallback_ts| {
-                parse_grok_session(&session_dir, &decoded_dir, postil_dir, fallback_ts)
-            });
-            out.extend_from_slice(&records);
+            let postil_dir = scan.postil_dir;
+            let records = cached_or_parse(
+                &usage_file,
+                &companions,
+                scan.prev,
+                &mut scan.next,
+                |fallback_ts| {
+                    parse_grok_session(&session_dir, &decoded_dir, postil_dir, fallback_ts)
+                },
+            );
+            scan.out.extend_from_slice(&records);
         }
     }
 }
@@ -1221,18 +1122,7 @@ fn parse_grok_session(
         if !out.is_empty() {
             let primary_idx = primary_model
                 .and_then(|name| out.iter().position(|r| r.model.as_deref() == Some(name)))
-                .unwrap_or_else(|| {
-                    out.iter()
-                        .enumerate()
-                        .max_by(|(_, a), (_, b)| {
-                            a.tokens
-                                .total_tokens
-                                .unwrap_or(0)
-                                .cmp(&b.tokens.total_tokens.unwrap_or(0))
-                                .then_with(|| b.model.cmp(&a.model))
-                        })
-                        .map_or(0, |(idx, _)| idx)
-                });
+                .unwrap_or_else(|| main_model(out.iter().map(|r| (r.model.as_deref(), &r.tokens))));
             own(&mut out[primary_idx]);
         }
     }
@@ -1277,30 +1167,20 @@ fn grok_model_slice(
         return None;
     }
 
+    let tokens = PromptUsage {
+        input_tokens: Some(in_tok),
+        output_tokens: Some(out_tok),
+        cached_read_tokens: (cache_r > 0).then_some(cache_r),
+        cached_write_tokens: (cache_w > 0).then_some(cache_w),
+        thought_tokens: (thought > 0).then_some(thought),
+        total_tokens: Some(total),
+    };
+
     Some(LedgerRecord {
-        version: RECORD_VERSION,
-        run_id: format!("cli:{session_id}"),
-        repo: cwd.to_owned(),
-        agent: "Grok".to_owned(),
         model: model.filter(|s| !s.is_empty()).map(str::to_owned),
-        origin: RunOrigin::Notes,
-        outcome: RunOutcome::Ended,
-        started_at,
-        ended_at: started_at,
-        tokens: PromptUsage {
-            input_tokens: Some(in_tok),
-            output_tokens: Some(out_tok),
-            cached_read_tokens: (cache_r > 0).then_some(cache_r),
-            cached_write_tokens: (cache_w > 0).then_some(cache_w),
-            thought_tokens: (thought > 0).then_some(thought),
-            total_tokens: Some(total),
-        },
-        context_used: None,
-        context_size: None,
         cost,
-        tool_calls: 0,
         secondary_model: true,
-        whole_process: false,
+        ..session_record("Grok", session_id, cwd, started_at, tokens)
     })
 }
 
@@ -1309,8 +1189,7 @@ fn grok_model_slice(
 #[derive(Clone, Default)]
 struct AntigravityAccum {
     cwd: String,
-    first_ts: Option<u64>,
-    last_ts: Option<u64>,
+    times: Times,
     tool_calls: u64,
     tool_calls_by_model: BTreeMap<String, u64>,
     by_model: BTreeMap<String, PromptUsage>,
@@ -1321,30 +1200,24 @@ struct AntigravityAccum {
 #[derive(serde::Deserialize)]
 struct AntigravityLine<'a> {
     #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
-    entry_type: Option<std::borrow::Cow<'a, str>>,
+    entry_type: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    content: Option<std::borrow::Cow<'a, str>>,
+    content: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    created_at: Option<std::borrow::Cow<'a, str>>,
+    created_at: Option<Cow<'a, str>>,
     #[serde(default, borrow, deserialize_with = "str_or_none")]
-    model: Option<std::borrow::Cow<'a, str>>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    model: Option<Cow<'a, str>>,
+    #[serde(default, deserialize_with = "value_or_none")]
     input_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     cache_read_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "u64_or_none")]
+    #[serde(default, deserialize_with = "value_or_none")]
     output_tokens: Option<u64>,
     #[serde(default, deserialize_with = "seq_len_or_zero")]
     tool_calls: u64,
 }
 
-pub(super) fn scan_antigravity_brain(
-    brain_dir: &Path,
-    postil_dir: &Path,
-    prev: &HashMap<PathBuf, FileStamp>,
-    next: &mut HashMap<PathBuf, FileStamp>,
-    out: &mut Vec<LedgerRecord>,
-) {
+pub(super) fn scan_antigravity_brain(brain_dir: &Path, scan: &mut Scan<'_>) {
     let Ok(conversations) = fs::read_dir(brain_dir) else {
         return;
     };
@@ -1355,25 +1228,25 @@ pub(super) fn scan_antigravity_brain(
         let conv_dir = conv.path();
         let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
         let conv_id = conv.file_name().to_string_lossy().into_owned();
-        let session = AntigravitySession {
+        let session = Session {
             id: &conv_id,
-            postil_dir,
+            postil_dir: scan.postil_dir,
         };
-        let records = cached_resumable(&transcript, prev, next, |fallback_ts, from, keep| {
-            parse_antigravity_from(&transcript, &session, fallback_ts, from, keep)
-        });
-        out.extend_from_slice(&records);
+        let records = cached_resumable(
+            &transcript,
+            scan.prev,
+            &mut scan.next,
+            |fallback_ts, from, keep| {
+                parse_antigravity_from(&transcript, &session, fallback_ts, from, keep)
+            },
+        );
+        scan.out.extend_from_slice(&records);
     }
-}
-
-struct AntigravitySession<'a> {
-    id: &'a str,
-    postil_dir: &'a Path,
 }
 
 fn parse_antigravity_from(
     path: &Path,
-    session: &AntigravitySession<'_>,
+    session: &Session<'_>,
     fallback_ts: u64,
     from: Option<Resume<AntigravityAccum>>,
     keep: bool,
@@ -1389,8 +1262,7 @@ fn parse_antigravity_from(
         return (Vec::new(), resume);
     }
 
-    let started_at = acc.first_ts.unwrap_or(fallback_ts);
-    let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
+    let (started_at, ended_at) = acc.times.span(fallback_ts);
     let model_session = ModelSession {
         agent: "Antigravity",
         session_id: session.id,
@@ -1446,10 +1318,7 @@ fn read_antigravity_line(
         return true;
     }
 
-    if let Some(ts) = entry.created_at.as_deref().and_then(parse_rfc3339_secs) {
-        acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
-        acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
-    }
+    acc.times.add(entry.created_at.as_deref());
 
     let model = entry
         .model
@@ -1516,11 +1385,11 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         created_at: Option<String>,
         #[serde(default, deserialize_with = "string_or_none")]
         model: Option<String>,
-        #[serde(default, deserialize_with = "u64_or_none")]
+        #[serde(default, deserialize_with = "value_or_none")]
         input_tokens: Option<u64>,
-        #[serde(default, deserialize_with = "u64_or_none")]
+        #[serde(default, deserialize_with = "value_or_none")]
         cache_read_tokens: Option<u64>,
-        #[serde(default, deserialize_with = "u64_or_none")]
+        #[serde(default, deserialize_with = "value_or_none")]
         output_tokens: Option<u64>,
         #[serde(default, deserialize_with = "seq_len_or_zero")]
         tool_calls: u64,
@@ -1531,7 +1400,7 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         prefix: Vec::new(),
     };
     let mut stream = serde_json::Deserializer::from_reader(&mut capture);
-    let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
+    let read = Line::deserialize(&mut stream).ok()?;
     if matches!(read.entry_type.as_deref(), Some("USER_INPUT" | "SYSTEM")) {
         let workspace = extract_antigravity_workspace_from_json_prefix(&capture.prefix)?;
 
@@ -1570,11 +1439,11 @@ fn extract_antigravity_workspace_from_json_prefix(raw: &[u8]) -> Option<String> 
 }
 
 fn extract_antigravity_workspace(content: &str) -> Option<String> {
-    if let Some((_, rest)) = content.split_once("Command Working Directory:") {
-        let line = rest.lines().next()?.trim();
-        if line.starts_with('/') {
-            return Some(line.to_owned());
-        }
+    if let Some((_, rest)) = content.split_once("Command Working Directory:")
+        && let Some(line) = rest.lines().next().map(str::trim)
+        && line.starts_with('/')
+    {
+        return Some(line.to_owned());
     }
     if let Some((_, rest)) = content.split_once("Active Workspaces:") {
         for line in rest.lines().take(4) {

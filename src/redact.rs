@@ -159,10 +159,7 @@ fn secret_at(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
 
     for (prefix, least) in PREFIXES {
         if let Some(after) = rest.strip_prefix(prefix) {
-            let run = after
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                .count();
+            let run = run_len(after, 0, name_byte);
             if run >= least {
                 return Some((at + prefix.len() + run, format!("{prefix}{MASK}")));
             }
@@ -178,7 +175,7 @@ fn secret_at(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
     let name_len = rest
         .bytes()
         .take(MAX_NAME + 1)
-        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .take_while(|byte| name_byte(*byte))
         .count();
     if name_len > MAX_NAME {
         return None;
@@ -254,12 +251,7 @@ fn mysql_password(text: &str, at: usize) -> Option<(usize, String)> {
         return None;
     }
 
-    let mut from = at.saturating_sub(MYSQL_LOOKBACK);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-
-    let before = &text[from..at];
+    let before = &text[text.ceil_char_boundary(at.saturating_sub(MYSQL_LOOKBACK))..at];
     let command = before
         .bytes()
         .rposition(|byte| b"\n;|&(`".contains(&byte))
@@ -347,10 +339,7 @@ fn encoded(text: &str, at: usize, decode: Decode) -> Option<(usize, String)> {
 /// The word at byte `at` of `text`, when it has a URL's escapes and a secret, as [`encoded`]
 /// says: where it, or a secret that goes on after it, ends, and what replaces it.
 fn escaped_word(text: &str, at: usize) -> Option<(usize, String)> {
-    let len = text[at..]
-        .bytes()
-        .take_while(|byte| !ends_value(*byte))
-        .count();
+    let len = run_len(text, at, |byte| !ends_value(byte));
     let run = &text[at..at + len];
     if len > MAX_DECODED || !has_escape(run) {
         return None;
@@ -438,10 +427,7 @@ fn escaped_base64_run(text: &str, at: usize) -> Option<usize> {
 /// decoded bytes are text in which [`masked`] finds a secret.
 fn base64_run(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let len = bytes[at..]
-        .iter()
-        .take_while(|byte| base64_byte(**byte))
-        .count();
+    let len = run_len(text, at, base64_byte);
     if !(MIN_BASE64..=MAX_DECODED).contains(&len) {
         return None;
     }
@@ -538,6 +524,24 @@ fn word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// Whether `byte` may be part of a name, or of a token after its prefix: a [`word_byte`] or `-`.
+fn name_byte(byte: u8) -> bool {
+    word_byte(byte) || byte == b'-'
+}
+
+/// Whether `byte` is a space or a tab.
+fn blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+/// How many bytes of `text` from byte `at` on are, one after another, `within`.
+fn run_len(text: &str, at: usize, within: impl Fn(u8) -> bool) -> usize {
+    text.as_bytes()[at..]
+        .iter()
+        .take_while(|byte| within(**byte))
+        .count()
+}
+
 /// Whether `name`, lowercase, names a secret ([`SECRET_NAMES`]); `tokens` counts them
 /// (`--max-tokens 100`).
 fn secret_name(name: &str) -> bool {
@@ -583,10 +587,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
     if bytes.get(start) == Some(&b'=') {
         start += 1;
     } else {
-        let blanks = text[start..]
-            .bytes()
-            .take_while(|byte| *byte == b' ' || *byte == b'\t')
-            .count();
+        let blanks = run_len(text, start, blank);
         if blanks == 0 {
             return None;
         }
@@ -595,10 +596,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
 
     let quote = matches!(bytes.get(start), Some(b'"' | b'\''));
     let value_at = start + usize::from(quote);
-    let len = text[value_at..]
-        .bytes()
-        .take_while(|byte| !ends_value(*byte))
-        .count();
+    let len = run_len(text, value_at, |byte| !ends_value(byte));
     let value = &text[value_at..value_at + len];
     let colon = value.find(':')?;
 
@@ -618,12 +616,7 @@ fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, Strin
 /// at byte `at` of `text`, which ends at `after`: only where `login` comes shortly before it
 /// on its line, as `password` alone is a common word (`grep -r password src/`).
 fn netrc(text: &str, at: usize, after: usize) -> Option<(usize, String)> {
-    let mut from = at.saturating_sub(NETRC_LOOKBACK);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-
-    let before = &text[from..at];
+    let before = &text[text.ceil_char_boundary(at.saturating_sub(NETRC_LOOKBACK))..at];
     let line = before.rsplit('\n').next().unwrap_or(before);
     if !line.split_whitespace().any(|word| word == "login") {
         return None;
@@ -661,12 +654,7 @@ fn masked_value(
     let bytes = text.as_bytes();
     let mut start = at;
     if blanks != Blanks::None {
-        while bytes
-            .get(start)
-            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
-        {
-            start += 1;
-        }
+        start += run_len(text, at, blank);
         if blanks == Blanks::Needed && start == at {
             return None;
         }
@@ -685,10 +673,7 @@ fn masked_value(
         }
         b'-' if not_a_flag => None,
         _ => {
-            let len = text[start..]
-                .bytes()
-                .take_while(|byte| !ends_value(*byte))
-                .count();
+            let len = run_len(text, start, |byte| !ends_value(byte));
             (len > 0).then(|| (start + len, format!("{blanks}{MASK}")))
         }
     }
@@ -698,16 +683,8 @@ fn masked_value(
 /// (`Bearer`, `token`, `Basic`) kept and what follows it masked, or the whole value masked
 /// when it has no scheme.
 fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
-    let bytes = text.as_bytes();
-    let mut start = at;
-    while bytes.get(start).is_some_and(|byte| *byte == b' ') {
-        start += 1;
-    }
-
-    let scheme = text[start..]
-        .bytes()
-        .take_while(u8::is_ascii_alphabetic)
-        .count();
+    let start = at + run_len(text, at, |byte| byte == b' ');
+    let scheme = run_len(text, start, |byte| byte.is_ascii_alphabetic());
     let after_scheme = start + scheme;
     if scheme > 0
         && let Some((end, value)) = masked_value(text, after_scheme, Blanks::Needed, false)
@@ -722,10 +699,9 @@ fn authorization(text: &str, at: usize) -> Option<(usize, String)> {
 /// Where the user information of the URL whose authority starts at byte `at` of `text` ends,
 /// past its `@`; `None` for a URL with none.
 fn userinfo(text: &str, at: usize) -> Option<usize> {
-    let authority = text[at..]
-        .bytes()
-        .take_while(|byte| !byte.is_ascii_whitespace() && !b"/?#'\"`".contains(byte))
-        .count();
+    let authority = run_len(text, at, |byte| {
+        !byte.is_ascii_whitespace() && !b"/?#'\"`".contains(&byte)
+    });
     let at_sign = text[at..at + authority].rfind('@')?;
     (at_sign > 0).then_some(at + at_sign + 1)
 }

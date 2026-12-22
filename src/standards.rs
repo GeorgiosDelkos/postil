@@ -192,28 +192,20 @@ impl RepoGuidance {
     /// Discovers repository engineering docs, quality-gate configs, optional `.postil/rules.md`,
     /// and optional `REVIEW.md` under `root`. Missing or unreadable files are quietly skipped.
     pub(crate) fn discover(root: &Path) -> Self {
-        let docs = REPO_GUIDANCE_DOCS
-            .iter()
-            .copied()
-            .filter(|rel| root.join(rel).is_file())
-            .collect();
-
-        let quality_configs = QUALITY_CONFIG_FILES
-            .iter()
-            .copied()
-            .filter(|rel| root.join(rel).is_file())
-            .collect();
-
-        let custom_rules =
-            rules_file(root, CUSTOM_RULES_PATH).and_then(|path| read_custom_rules(&path));
-        let review_rules =
-            rules_file(root, REVIEW_RULES_PATH).and_then(|path| read_custom_rules(&path));
+        let present = |files: &[&'static str]| {
+            files
+                .iter()
+                .copied()
+                .filter(|rel| root.join(rel).is_file())
+                .collect()
+        };
+        let rules = |rel| rules_file(root, rel).and_then(|path| read_custom_rules(&path));
 
         Self {
-            docs,
-            quality_configs,
-            custom_rules,
-            review_rules,
+            docs: present(REPO_GUIDANCE_DOCS),
+            quality_configs: present(QUALITY_CONFIG_FILES),
+            custom_rules: rules(CUSTOM_RULES_PATH),
+            review_rules: rules(REVIEW_RULES_PATH),
             team_taste: None,
         }
     }
@@ -226,9 +218,7 @@ impl RepoGuidance {
         Self {
             docs: Vec::new(),
             quality_configs: Vec::new(),
-            custom_rules: self.custom_rules.clone(),
-            review_rules: self.review_rules.clone(),
-            team_taste: self.team_taste.clone(),
+            ..self.clone()
         }
     }
 
@@ -284,12 +274,10 @@ fn rules_file(root: &Path, rel: &str) -> Option<std::path::PathBuf> {
 pub(crate) const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(target_os = "linux")]
 pub(crate) const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const O_NOFOLLOW: i32 = 0x8000;
-#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-pub(crate) const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const O_NOFOLLOW: i32 = 0x20000;
 
@@ -411,7 +399,8 @@ pub(crate) fn taste_samples(root: &Path) -> Vec<&'static str> {
         .enumerate()
         .filter(|&(_, count)| count > 0)
         .collect();
-    found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    // Stable, so languages with as many files stay in the list's order.
+    found.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
 
     found
         .into_iter()
@@ -567,28 +556,29 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
     }
 
     if let Some(rules) = &guidance.custom_rules {
-        let fence = fence_for(rules);
-        write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
-            .expect("writing to String cannot fail");
+        push_fenced_section(&mut out, CUSTOM_RULES_HEADER, rules);
     }
 
     if role.weighs_taste()
         && let Some(taste) = &guidance.team_taste
     {
-        let fence = fence_for(taste);
-        write!(out, "\n{TEAM_TASTE_HEADER}{fence}\n{taste}\n{fence}\n")
-            .expect("writing to String cannot fail");
+        push_fenced_section(&mut out, TEAM_TASTE_HEADER, taste);
     }
 
     if role.is_review()
         && let Some(rules) = &guidance.review_rules
     {
-        let fence = fence_for(rules);
-        write!(out, "\n{REVIEW_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
-            .expect("writing to String cannot fail");
+        push_fenced_section(&mut out, REVIEW_RULES_HEADER, rules);
     }
 
     out
+}
+
+/// Appends `text` in a fence it cannot close, after `header` and a blank line: the section
+/// [`strip_fenced_section`] takes off again.
+fn push_fenced_section(out: &mut String, header: &str, text: &str) {
+    let fence = fence_for(text);
+    write!(out, "\n{header}{fence}\n{text}\n{fence}\n").expect("writing to String cannot fail");
 }
 
 /// The byte offset in `prompt` where the engineering standards block belongs:

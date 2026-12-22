@@ -3,14 +3,16 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     PrCommentSide, PrReviewComment, PrReviewOutcome, PrReviewVerdict, current_user, json_pages, run,
 };
 use crate::error::{Error, Result};
+use crate::repo::FileStamp;
 
 /// Parameters for submitting a pull request review via [`submit_pr_review`].
 #[derive(Debug)]
@@ -88,13 +90,18 @@ fn submit_pr_review_once(
     let verdict = review.verdict;
     let (inline, folded) = partition_comments(review.comments, review.diff, review.commit_id);
     let (combined_body, left) = append_folded_comments(review.body, &folded, review.commit_id);
-    // What a post of `inline` inline, and `folded` in the body, did.
-    let outcome = |inline_posted| PrReviewOutcome {
-        inline_posted,
-        folded_into_body: folded.len() - left,
-        left_out: indexes_of(review.comments, &folded[folded.len() - left..]),
-        not_recorded: None,
-        effective_verdict: None,
+    // What a post of `inline_posted` comments inline, and `folded` in the body but for its last
+    // `left`, did.
+    let outcome = |inline_posted, folded: &[&PrReviewComment], left| {
+        let (kept, left_out) = folded.split_at(folded.len() - left);
+
+        PrReviewOutcome {
+            inline_posted,
+            folded_into_body: kept.len(),
+            left_out: indexes_of(review.comments, left_out),
+            not_recorded: None,
+            effective_verdict: None,
+        }
     };
 
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
@@ -109,12 +116,12 @@ fn submit_pr_review_once(
             &combined_body,
         )?;
 
-        return Ok(outcome(0));
+        return Ok(outcome(0, &folded, left));
     }
 
     let repo = resolve_repo(program, dir, search_path)?;
     let landing = Landing::before(program, dir, search_path, Some(repo.clone()), review.number);
-    let input = build_review_payload(review, &inline, combined_body.clone());
+    let input = build_review_payload(review, &inline, &combined_body);
     let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, review.number);
     let args = [
         "api",
@@ -128,7 +135,7 @@ fn submit_pr_review_once(
     ];
 
     match run(program, dir, search_path, &args, Some(&input)) {
-        Ok(_) => Ok(outcome(inline.len())),
+        Ok(_) => Ok(outcome(inline.len(), &folded, left)),
         Err(error) if verdict != PrReviewVerdict::Comment && is_own_pr_verdict_error(&error) => {
             // Let the caller retry with `COMMENT` while keeping inline comments intact.
             Err(error)
@@ -148,17 +155,12 @@ fn submit_pr_review_once(
                 verdict,
                 posted_body(verdict, &fallback),
             )?;
-            Ok(PrReviewOutcome {
-                inline_posted: 0,
-                folded_into_body: review.comments.len() - left,
-                left_out: indexes_of(review.comments, &all_refs[all_refs.len() - left..]),
-                not_recorded: None,
-                effective_verdict: None,
-            })
+
+            Ok(outcome(0, &all_refs, left))
         }
         Err(error) => {
             settle(Err(error), landing.as_ref(), verdict, &combined_body)?;
-            Ok(outcome(inline.len()))
+            Ok(outcome(inline.len(), &folded, left))
         }
     }
 }
@@ -270,51 +272,30 @@ pub(super) struct GhRepo {
     pub(super) slug: String,
 }
 
-type ResolvedRepoCache = std::sync::Mutex<
-    std::collections::HashMap<
-        (std::path::PathBuf, std::path::PathBuf),
-        (crate::repo::FileStamp, GhRepo),
-    >,
->;
+type ResolvedRepos = HashMap<(PathBuf, PathBuf), (FileStamp, GhRepo)>;
 
 /// Cached `gh repo view` lookups keyed by `(program, dir)` and stamped with the repository's
-/// `.git/config` [`crate::repo::FileStamp`], avoiding an extra GitHub API round-trip on every PR
+/// `.git/config` [`FileStamp`], avoiding an extra GitHub API round-trip on every PR
 /// state check or review action while invalidating whenever the config changes (including in
 /// linked git worktrees).
-fn resolved_repo_cache() -> &'static ResolvedRepoCache {
-    static CACHE: std::sync::OnceLock<ResolvedRepoCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
+static RESOLVED_REPOS: LazyLock<Mutex<ResolvedRepos>> = LazyLock::new(Mutex::default);
 
-fn git_config_stamp(dir: &Path) -> Option<crate::repo::FileStamp> {
+fn git_config_stamp(dir: &Path) -> Option<FileStamp> {
     let dot_git = dir.join(".git");
     let config = if dot_git.is_dir() {
         dot_git.join("config")
     } else if dot_git.is_file() {
         let content = std::fs::read_to_string(&dot_git).ok()?;
         let gitdir = content.trim().strip_prefix("gitdir:")?.trim();
-        let git_path = Path::new(gitdir);
-        let resolved = if git_path.is_absolute() {
-            git_path.to_path_buf()
-        } else {
-            dir.join(git_path)
-        };
-        let common = std::fs::read_to_string(resolved.join("commondir"))
-            .ok()
-            .map(|c| {
-                let p = Path::new(c.trim());
-                if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    resolved.join(p)
-                }
-            })
-            .unwrap_or(resolved);
+        // `join` keeps an absolute path as it is.
+        let git_dir = dir.join(gitdir);
+        let common = std::fs::read_to_string(git_dir.join("commondir"))
+            .map_or_else(|_| git_dir.clone(), |common| git_dir.join(common.trim()));
         common.join("config")
     } else {
         return None;
     };
-    crate::repo::FileStamp::at(&config)
+    FileStamp::at(&config)
 }
 
 /// The repository `gh` works on in `dir`, read from its web address (`gh repo view --json
@@ -323,7 +304,7 @@ pub(super) fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> R
     let stamp = git_config_stamp(dir);
     let key = (program.to_path_buf(), dir.to_path_buf());
     if let Some(current_stamp) = stamp
-        && let Ok(cache) = resolved_repo_cache().lock()
+        && let Ok(cache) = RESOLVED_REPOS.lock()
         && let Some((cached_stamp, repo)) = cache.get(&key)
         && *cached_stamp == current_stamp
     {
@@ -354,7 +335,7 @@ pub(super) fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> R
     })?;
 
     if let Some(current_stamp) = stamp
-        && let Ok(mut cache) = resolved_repo_cache().lock()
+        && let Ok(mut cache) = RESOLVED_REPOS.lock()
     {
         if cache.len() >= 128 {
             cache.clear();
@@ -371,7 +352,11 @@ pub(crate) fn url_host(url: &str) -> Option<&str> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let host = rest.split('/').next()?;
+    plain_host(rest.split('/').next()?)
+}
+
+/// `host`, when it can be a host's name: not empty, no option (`-x`), and no blank or `/` in it.
+fn plain_host(host: &str) -> Option<&str> {
     (!host.is_empty()
         && !host.starts_with('-')
         && !host.contains('/')
@@ -389,28 +374,18 @@ pub(crate) fn remote_url_host(url: &str) -> Option<&str> {
         .or_else(|| trimmed.strip_prefix("git://"))
     {
         let authority = after.split('/').next()?;
-        let host_port = authority.rsplit('@').next().unwrap_or(authority);
-        if let Some(after_open) = host_port.strip_prefix('[') {
-            let end = after_open.find(']')?;
-            &host_port[..=end + 1]
-        } else {
-            host_port.split(':').next()?
-        }
-    } else if let Some((_, after)) = trimmed.split_once('@') {
-        if let Some(after_open) = after.strip_prefix('[') {
-            let end = after_open.find(']')?;
-            &after[..=end + 1]
-        } else {
-            after.split(':').next()?
-        }
+        authority.rsplit('@').next().unwrap_or(authority)
     } else {
-        return None;
+        trimmed.split_once('@')?.1
     };
-    (!host.is_empty()
-        && !host.starts_with('-')
-        && !host.contains('/')
-        && !host.contains(char::is_whitespace))
-    .then_some(host)
+    // An IPv6 address is in brackets, and holds colons of its own.
+    let host = if host.starts_with('[') {
+        &host[..=host.find(']')?]
+    } else {
+        host.split(':').next()?
+    };
+
+    plain_host(host)
 }
 
 fn normalize_review_path(raw: &str) -> &str {
@@ -421,46 +396,37 @@ fn normalize_review_path(raw: &str) -> &str {
 pub(super) fn build_review_payload(
     review: &PrReviewSubmission<'_>,
     inline: &[&PrReviewComment],
-    body: String,
+    body: &str,
 ) -> String {
-    let api_comments: Vec<Value> = inline
+    let comments: Vec<Value> = inline
         .iter()
         .map(|c| {
             let side = c.side.as_api_str();
-            let mut obj = serde_json::Map::new();
-            obj.insert(
-                "path".to_owned(),
-                Value::String(normalize_review_path(&c.path).to_owned()),
-            );
-            obj.insert("line".to_owned(), Value::from(c.line));
-            obj.insert("side".to_owned(), Value::String(side.to_owned()));
-            obj.insert("body".to_owned(), Value::String(c.body.trim().to_owned()));
-
-            if let Some(start) = c.start_line
-                && start >= 1
-                && start < c.line
-            {
-                obj.insert("start_line".to_owned(), Value::from(start));
-                obj.insert("start_side".to_owned(), Value::String(side.to_owned()));
+            let mut comment = json!({
+                "path": normalize_review_path(&c.path),
+                "line": c.line,
+                "side": side,
+                "body": c.body.trim(),
+            });
+            if let Some(start) = c.first_line() {
+                comment["start_line"] = start.into();
+                comment["start_side"] = side.into();
             }
 
-            Value::Object(obj)
+            comment
         })
         .collect();
 
-    let mut payload = serde_json::Map::new();
-    payload.insert(
-        "event".to_owned(),
-        Value::String(review.verdict.api_event().to_owned()),
-    );
-    payload.insert("body".to_owned(), Value::String(body));
-    payload.insert("comments".to_owned(), Value::Array(api_comments));
-
+    let mut payload = json!({
+        "event": review.verdict.api_event(),
+        "body": body,
+        "comments": comments,
+    });
     if let Some(oid) = review.commit_id.map(str::trim).filter(|s| !s.is_empty()) {
-        payload.insert("commit_id".to_owned(), Value::String(oid.to_owned()));
+        payload["commit_id"] = oid.into();
     }
 
-    Value::Object(payload).to_string()
+    payload.to_string()
 }
 
 fn submit_body_only_review(
@@ -539,7 +505,7 @@ pub(super) fn partition_comments<'a>(
     let mut inline = Vec::new();
     for c in comments {
         let path = normalize_review_path(&c.path);
-        let valid_start = c.start_line.filter(|&s| s >= 1 && s < c.line);
+        let valid_start = c.first_line();
         let in_hunk = index.get(path).is_some_and(|hunks| {
             hunks.iter().any(|(left, right)| {
                 let set = match c.side {
@@ -645,9 +611,9 @@ pub(super) fn fold_comments(
 /// line after the first indented so the item holds them all.
 pub(super) fn folded_line(c: &PrReviewComment, commit_id: Option<&str>, naming: Naming) -> String {
     let path = c.path.trim();
-    let mut loc = match c.start_line {
-        Some(start) if start >= 1 && start < c.line => format!("{path}:{start}-{}", c.line),
-        _ => format!("{path}:{}", c.line),
+    let mut loc = match c.first_line() {
+        Some(start) => format!("{path}:{start}-{}", c.line),
+        None => format!("{path}:{}", c.line),
     };
     if c.side == PrCommentSide::Left {
         loc.push_str(", removed");

@@ -1,7 +1,8 @@
 //! Pure helpers for `hippius-mem`: CLI execution, TOML backend parsing, recall ranking, and
 //! configuration path resolution.
 
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::hash::Hash;
 use std::io;
@@ -11,6 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::client::Recall;
 use super::{
@@ -21,17 +23,68 @@ use crate::agents;
 use crate::child;
 use crate::error::{Error, Result};
 
-/// The answer kept in `answers` under `key`: a found one stays, a failure is read once.
-pub(super) fn settled<K: Hash + Eq, T: Clone>(
-    answers: &mut HashMap<K, Answer<T>>,
-    order: &mut VecDeque<K>,
-    key: &K,
-) -> Option<Answer<T>> {
-    if let Ok(found) = answers.get(key)? {
-        Some(Ok(found.clone()))
-    } else {
-        order.retain(|k| k != key);
-        answers.remove(key)
+/// What is kept by key, at most `CAP` entries: a new key past that drops the oldest first.
+pub(super) struct Kept<K, V, const CAP: usize> {
+    map: HashMap<K, V>,
+    /// The keys of `map`, oldest first.
+    order: VecDeque<K>,
+}
+
+impl<K, V, const CAP: usize> Default for Kept<K, V, CAP> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+
+impl<K: Hash + Eq + Clone, V, const CAP: usize> Kept<K, V, CAP> {
+    /// Keeps `value` under `key`. A key already kept keeps its place.
+    pub(super) fn insert(&mut self, key: K, value: V) {
+        if self.map.insert(key.clone(), value).is_some() {
+            return;
+        }
+        self.order.push_back(key);
+        if self.order.len() > CAP
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.map.remove(&oldest);
+        }
+    }
+
+    pub(super) fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.get(key)
+    }
+
+    /// Takes the value kept under `key` out.
+    pub(super) fn take(&mut self, key: &K) -> Option<V> {
+        let value = self.map.remove(key)?;
+        self.order.retain(|kept| kept != key);
+
+        Some(value)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
+impl<K: Hash + Eq + Clone, T: Clone, const CAP: usize> Kept<K, Answer<T>, CAP> {
+    /// The answer kept under `key`: a found one stays, a failure is read once.
+    pub(super) fn settled(&mut self, key: &K) -> Option<Answer<T>> {
+        match self.get(key)? {
+            Ok(found) => Some(Ok(found.clone())),
+            Err(_) => self.take(key),
+        }
     }
 }
 
@@ -360,79 +413,76 @@ pub(super) fn parse_backend_toml(text: &str, config_path: Option<String>) -> Bac
     }
 }
 
+/// The memory `id`, unless its id does not check or its summary is blank.
+fn hub_hit(id: &str, summary: &str, kind: Option<String>) -> Option<HubMemoryHit> {
+    let summary = summary.trim();
+    (MemoryId::parse(id).is_ok() && !summary.is_empty()).then(|| HubMemoryHit {
+        id: id.to_owned(),
+        summary: summary.to_owned(),
+        kind,
+    })
+}
+
+/// `hits` in their order, each memory once.
+fn distinct(hits: impl Iterator<Item = HubMemoryHit>) -> impl Iterator<Item = HubMemoryHit> {
+    let mut seen = HashSet::new();
+    hits.filter(move |hit| seen.insert(hit.id.clone()))
+}
+
+/// The first `limit` strong memories of `recall`, each once.
+pub(super) fn hub_hits(recall: Recall, limit: usize) -> Vec<HubMemoryHit> {
+    let strong = recall
+        .pointers
+        .into_iter()
+        .filter(|pointer| !pointer.weak)
+        .filter_map(|pointer| hub_hit(pointer.id.trim(), &pointer.summary, pointer.kind));
+
+    distinct(strong).take(limit).collect()
+}
+
 /// Parses memory hits from `hippius-mem recall` stdout (handles either JSON or human-readable
 /// lines containing `mem_<ULID>`).
 pub(super) fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout)
-        && let Some(pointers) = value.get("pointers").and_then(serde_json::Value::as_array)
+    if let Ok(value) = serde_json::from_str::<Value>(stdout)
+        && let Some(pointers) = value.get("pointers").and_then(Value::as_array)
     {
-        let mut hits = Vec::new();
-        for p in pointers {
-            if p.get("weak")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(id) = p.get("id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if MemoryId::parse(id).is_err() {
-                continue;
-            }
-            let Some(summary) = p
-                .get("summary")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if hits.iter().any(|h: &HubMemoryHit| h.id == id) {
-                continue;
-            }
-            let kind = p
-                .get("type")
-                .or_else(|| p.get("kind"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            hits.push(HubMemoryHit {
-                id: id.to_owned(),
-                summary: summary.to_owned(),
-                kind,
+        let strong = pointers
+            .iter()
+            .filter(|pointer| pointer.get("weak").and_then(Value::as_bool) != Some(true))
+            .filter_map(|pointer| {
+                let text = |key: &str| pointer.get(key).and_then(Value::as_str);
+                let kind = pointer.get("type").or_else(|| pointer.get("kind"));
+                let kind = kind.and_then(Value::as_str).map(str::to_owned);
+
+                hub_hit(text("id")?, text("summary")?, kind)
             });
-        }
 
-        return hits;
-    }
-    let mut hits = Vec::new();
-    for line in stdout.lines() {
-        let mut cursor = line.trim();
-        while let Some(pos) = cursor.find("mem_") {
-            let after = &cursor[pos..];
-            let id: String = after
-                .chars()
-                .take_while(|c| *c == '_' || c.is_ascii_alphanumeric())
-                .collect();
-            if MemoryId::parse(&id).is_ok() {
-                let rest = after[id.len()..]
-                    .trim()
-                    .trim_start_matches([':', '-', ']', ')', '·'])
-                    .trim();
-                if !rest.is_empty() && !hits.iter().any(|h: &HubMemoryHit| h.id == id) {
-                    hits.push(HubMemoryHit {
-                        id,
-                        summary: rest.to_owned(),
-                        kind: None,
-                    });
-                }
-                break;
-            }
-            cursor = &after["mem_".len()..];
-        }
+        return distinct(strong).collect();
     }
 
-    hits
+    distinct(stdout.lines().filter_map(line_hit)).collect()
+}
+
+/// The memory a human-readable line names: its first `mem_` id that checks, and the text after
+/// it.
+fn line_hit(line: &str) -> Option<HubMemoryHit> {
+    let mut cursor = line;
+    while let Some(pos) = cursor.find("mem_") {
+        let after = &cursor[pos..];
+        let end = after
+            .find(|c: char| c != '_' && !c.is_ascii_alphanumeric())
+            .unwrap_or(after.len());
+        let (id, rest) = after.split_at(end);
+        if MemoryId::parse(id).is_ok() {
+            let summary = rest.trim().trim_start_matches([':', '-', ']', ')', '·']);
+
+            return hub_hit(id, summary, None);
+        }
+
+        cursor = &after["mem_".len()..];
+    }
+
+    None
 }
 
 pub(super) fn run(command: Command, timeout: Duration, children: &Mutex<child::Groups>) -> Outcome {

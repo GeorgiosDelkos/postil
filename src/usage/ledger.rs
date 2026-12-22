@@ -429,14 +429,13 @@ fn parse_records(bytes: &[u8]) -> Vec<LedgerRecord> {
 /// path components (treating macOS `/private/var` and `/private/tmp` aliases identically to
 /// `/var` and `/tmp`) so `/repo/sub` matches `/repo` while `/repo-other` does not.
 pub(crate) fn repo_matches_project(session_repo: &str, project_root: &str) -> bool {
-    if session_repo == project_root || Path::new(session_repo).starts_with(Path::new(project_root))
-    {
+    if Path::new(session_repo).starts_with(project_root) {
         return true;
     }
     let norm_session = strip_macos_private(session_repo);
     let norm_root = strip_macos_private(project_root);
 
-    Path::new(norm_session).starts_with(Path::new(norm_root))
+    Path::new(norm_session).starts_with(norm_root)
 }
 
 pub(crate) fn strip_macos_private(path: &str) -> &str {

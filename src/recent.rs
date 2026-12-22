@@ -62,15 +62,7 @@ pub(crate) fn record(file: &Path, root: &Path) -> Result<()> {
     projects.insert(0, root.to_owned());
     projects.truncate(LIMIT);
 
-    let recent = RecentFile {
-        version: VERSION,
-        projects,
-    };
-
-    save_json_relaxed(file, &recent).map_err(|source| Error::WriteRecent {
-        path: file.to_owned(),
-        source,
-    })
+    save(file, projects)
 }
 
 /// Removes `path` from the list. Nothing is written when the list is missing, from a newer
@@ -91,6 +83,11 @@ pub(crate) fn remove(file: &Path, path: &str) -> Result<()> {
         return Ok(());
     }
 
+    save(file, projects)
+}
+
+/// Writes `projects` as the list in `file`.
+fn save(file: &Path, projects: Vec<String>) -> Result<()> {
     let recent = RecentFile {
         version: VERSION,
         projects,

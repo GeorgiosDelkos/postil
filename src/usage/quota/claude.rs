@@ -18,22 +18,14 @@ use super::{
     RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, run_timed_keeping_stderr, title_case,
 };
 #[cfg(test)]
-use super::{QuotaStatus, curl_quote, run_timed};
+use super::{QuotaStatus, run_timed};
 use crate::sync::lock;
 use crate::usage::{hex_nibble, now_secs, parse_rfc3339_secs};
 
-/// Claude Code's public OAuth 2.0 client id and token refresh endpoint.
-#[cfg(test)]
-const CLAUDE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-#[cfg(test)]
-const CLAUDE_OAUTH_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
-/// Refresh proactively if the access token expires within this many seconds.
-#[cfg(test)]
-const TOKEN_EXPIRY_SKEW_SECS: u64 = 60;
 
-/// Per-token cooldown after HTTP 429 from Claude's OAuth or usage endpoints so automatic polls,
+/// Per-token cooldown after HTTP 429 from Claude's usage endpoint so automatic polls,
 /// ended-run refreshes, and repeated Refresh clicks cannot hammer the endpoint and extend the
 /// rate-limit window. Stores only a keyed hash of the token (never the raw secret) so running
 /// `claude` or `claude /login` in a terminal bypasses the cooldown immediately.
@@ -95,29 +87,9 @@ impl TokenRateLimitBackoff {
     }
 }
 
-#[cfg(test)]
-fn claude_refresh_backoff() -> &'static Mutex<TokenRateLimitBackoff> {
-    static BACKOFF: OnceLock<Mutex<TokenRateLimitBackoff>> = OnceLock::new();
-    BACKOFF.get_or_init(|| Mutex::new(TokenRateLimitBackoff::default()))
-}
-
 fn claude_usage_backoff() -> &'static Mutex<TokenRateLimitBackoff> {
     static BACKOFF: OnceLock<Mutex<TokenRateLimitBackoff>> = OnceLock::new();
     BACKOFF.get_or_init(|| Mutex::new(TokenRateLimitBackoff::default()))
-}
-
-fn clear_claude_backoffs() {
-    #[cfg(test)]
-    lock(claude_refresh_backoff()).clear();
-    lock(claude_usage_backoff()).clear();
-}
-
-#[cfg(test)]
-fn format_claude_refresh_rate_limit(wait: Duration) -> String {
-    let mins = wait.as_secs().div_ceil(60).max(1);
-    format!(
-        "Claude session refresh rate-limited (HTTP 429) — retrying in ~{mins} min, or run `claude` in a terminal to refresh"
-    )
 }
 
 fn format_claude_usage_rate_limit(wait: Duration) -> String {
@@ -125,33 +97,16 @@ fn format_claude_usage_rate_limit(wait: Duration) -> String {
     format!("Claude usage endpoint rate-limited (HTTP 429) — retrying automatically in ~{mins} min")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ClaudeCredentialSource {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Keychain {
-        service: &'static str,
-        account: Option<String>,
-    },
-    File(PathBuf),
-    Env,
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "fields used by parse/refresh tests")
-)]
-#[derive(Clone)]
+/// Claude Code's sign-in, as far as a probe needs it.
 struct ClaudeCredentials {
     access_token: String,
     refresh_token: Option<String>,
     expires_at_ms: Option<u64>,
     plan: Option<String>,
-    raw_json: Value,
-    source: ClaudeCredentialSource,
 }
 
-/// The tokens and the file they came from stay out of what `{:?}` writes: a failed
-/// assertion or a log line would print them whole.
+/// The tokens stay out of what `{:?}` writes: a failed assertion or a log line would print them
+/// whole.
 impl std::fmt::Debug for ClaudeCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaudeCredentials")
@@ -159,27 +114,6 @@ impl std::fmt::Debug for ClaudeCredentials {
             .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
             .field("expires_at_ms", &self.expires_at_ms)
             .field("plan", &self.plan)
-            .field("source", &self.source)
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, PartialEq, Eq)]
-struct ClaudeTokenRefresh {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_at_ms: Option<u64>,
-}
-
-/// As for [`ClaudeCredentials`]: the tokens stay out of `{:?}`.
-#[cfg(test)]
-impl std::fmt::Debug for ClaudeTokenRefresh {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaudeTokenRefresh")
-            .field("access_token", &"…")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
-            .field("expires_at_ms", &self.expires_at_ms)
             .finish()
     }
 }
@@ -190,7 +124,7 @@ pub(super) fn probe_claude() -> QuotaReport {
     let creds = match read_claude_credentials() {
         Ok(Some(creds)) => creds,
         Ok(None) => {
-            clear_claude_backoffs();
+            lock(claude_usage_backoff()).clear();
             if std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|val| !val.is_empty()) {
                 return QuotaReport::unavailable("API key mode — no subscription quota window");
             }
@@ -209,7 +143,7 @@ pub(super) fn probe_claude() -> QuotaReport {
             );
         }
 
-        return RefreshOutcome::ReauthRequired.into_report();
+        return session_expired();
     }
 
     if let Some(report) = claude_usage_report(&creds) {
@@ -226,7 +160,14 @@ pub(super) fn probe_claude() -> QuotaReport {
         return report;
     }
 
-    RefreshOutcome::ReauthRequired.into_report()
+    session_expired()
+}
+
+/// The report of a sign-in that only the engineer can renew.
+fn session_expired() -> QuotaReport {
+    QuotaReport::unavailable_unverified(
+        "Claude session expired — run `claude /login` in a terminal, then click Refresh",
+    )
 }
 
 /// What the usage endpoint says of the account `creds` sign in to, or why it could not be
@@ -235,25 +176,13 @@ pub(super) fn probe_claude() -> QuotaReport {
 fn claude_usage_report(creds: &ClaudeCredentials) -> Option<QuotaReport> {
     Some(match fetch_claude_usage_checked(&creds.access_token) {
         Ok((200, body)) => {
-            clear_claude_backoffs();
+            lock(claude_usage_backoff()).clear();
             parse_claude_quota(&body, creds.plan.clone())
         }
         Ok((401, _)) => return None,
         Ok((status, _)) => claude_usage_status_error(status),
         Err(err) => *err,
     })
-}
-
-#[cfg(test)]
-fn preserve_retry_after(mut report: QuotaReport, min_retry_after: Duration) -> QuotaReport {
-    if report.status == QuotaStatus::Error {
-        report.retry_after = Some(
-            report
-                .retry_after
-                .map_or(min_retry_after, |existing| existing.max(min_retry_after)),
-        );
-    }
-    report
 }
 
 fn claude_usage_status_error(status: u16) -> QuotaReport {
@@ -299,46 +228,7 @@ fn fetch_claude_usage(token: &str) -> Result<(u16, String), String> {
         "anthropic-beta: oauth-2025-04-20".to_owned(),
         "Accept: application/json".to_owned(),
     ];
-    curl_json("GET", CLAUDE_USAGE_URL, &headers, None)
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "variants used by refresh tests")
-)]
-enum RefreshOutcome {
-    ReauthRequired,
-    RateLimited {
-        message: String,
-        retry_after: Duration,
-    },
-    Transient(String),
-}
-
-impl RefreshOutcome {
-    fn into_report(self) -> QuotaReport {
-        match self {
-            Self::ReauthRequired => QuotaReport::unavailable_unverified(
-                "Claude session expired — run `claude /login` in a terminal, then click Refresh",
-            ),
-            Self::RateLimited {
-                message,
-                retry_after,
-            } => QuotaReport::rate_limited(message, retry_after),
-            Self::Transient(message) => QuotaReport::error(message),
-        }
-    }
-}
-
-#[cfg(test)]
-fn is_token_expired(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
-    let Some(expires_ms) = expires_at_ms else {
-        return false;
-    };
-    let cutoff_ms = now_secs
-        .saturating_add(TOKEN_EXPIRY_SKEW_SECS)
-        .saturating_mul(1000);
-    expires_ms <= cutoff_ms
+    curl_json(CLAUDE_USAGE_URL, &headers)
 }
 
 fn is_token_past_expiry(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
@@ -346,307 +236,6 @@ fn is_token_past_expiry(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
         return false;
     };
     expires_ms <= now_secs.saturating_mul(1000)
-}
-
-/// Refreshes `creds` with the stored sign-in read by `read_stored` and the refresh made by
-/// `refresh`, one refresh at a time in this process.
-///
-/// A refresh refused as spent is checked against the store once more: Claude Code does not
-/// take Postil's lock, and may have rotated the token while Postil's request was out, which
-/// is no reason to tell the engineer to sign in again.
-#[cfg(test)]
-fn refresh_unless_refreshed(
-    creds: &mut ClaudeCredentials,
-    mut read_stored: impl FnMut() -> Result<Option<ClaudeCredentials>, String>,
-    refresh: impl FnOnce(&mut ClaudeCredentials) -> Result<(), RefreshOutcome>,
-) -> Result<(), RefreshOutcome> {
-    static REFRESHING: Mutex<()> = Mutex::new(());
-    let _one_at_a_time = lock(&REFRESHING);
-    if let Ok(Some(stored)) = read_stored()
-        && adopt_newer_sign_in(creds, stored, now_secs())
-    {
-        return Ok(());
-    }
-
-    match refresh(creds) {
-        Err(RefreshOutcome::ReauthRequired)
-            if read_stored()
-                .ok()
-                .flatten()
-                .is_some_and(|stored| adopt_newer_sign_in(creds, stored, now_secs())) =>
-        {
-            Ok(())
-        }
-        result => result,
-    }
-}
-
-/// Takes `stored` in place of `creds` when it is a different sign-in from the one `creds` hold
-/// (another refresh token) and its access token has not expired at `now`. Returns whether it did.
-#[cfg(test)]
-fn adopt_newer_sign_in(creds: &mut ClaudeCredentials, stored: ClaudeCredentials, now: u64) -> bool {
-    let newer = stored.refresh_token.is_some()
-        && stored.refresh_token != creds.refresh_token
-        && !is_token_expired(stored.expires_at_ms, now);
-    if newer {
-        *creds = stored;
-    }
-    newer
-}
-
-#[cfg(test)]
-fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
-    let Some(refresh_token) = creds.refresh_token.as_deref() else {
-        return Err(RefreshOutcome::ReauthRequired);
-    };
-    if let Some(why) = unsavable_after_refresh(creds) {
-        return Err(RefreshOutcome::Transient(why));
-    }
-    if let Some(remaining) = lock(claude_refresh_backoff()).remaining(refresh_token, Instant::now())
-    {
-        return Err(RefreshOutcome::RateLimited {
-            message: format_claude_refresh_rate_limit(remaining),
-            retry_after: remaining,
-        });
-    }
-
-    let payload = serde_json::json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-        "client_id": CLAUDE_OAUTH_CLIENT_ID,
-    })
-    .to_string();
-    let headers = [
-        "Content-Type: application/json".to_owned(),
-        "Accept: application/json".to_owned(),
-    ];
-    let (status, body) = curl_json("POST", CLAUDE_OAUTH_TOKEN_URL, &headers, Some(&payload))
-        .map_err(|err| {
-            RefreshOutcome::Transient(format!("Could not refresh Claude session: {err}"))
-        })?;
-
-    match status {
-        200 => {
-            lock(claude_refresh_backoff()).clear();
-            let refreshed = parse_claude_refresh_response(&body, now_secs()).ok_or_else(|| {
-                RefreshOutcome::Transient(
-                    "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
-                )
-            })?;
-
-            let prev_refresh_token = creds.refresh_token.clone();
-            let replaced = {
-                let unsaved = lock(unsaved_sign_in());
-                stored_token(unsaved.as_ref(), creds)
-            };
-            apply_claude_refresh(creds, &refreshed);
-
-            // Written back so Claude Code and later probes share the rotated refresh token. The
-            // old one is spent: when the write fails, the new sign-in is kept here until it is
-            // saved, or the next probe would refresh with a token the server has revoked. Run
-            // the potentially blocking Keychain subprocess outside `unsaved_sign_in()`.
-            let persisted = persist_claude_credentials(creds).is_ok();
-            let mut unsaved = lock(unsaved_sign_in());
-            if persisted {
-                if let Some(ref replaced) = replaced
-                    && unsaved.as_ref().is_some_and(|(stored, held)| {
-                        stored == replaced
-                            && (held.refresh_token == prev_refresh_token
-                                || held.refresh_token == creds.refresh_token)
-                    })
-                {
-                    *unsaved = None;
-                }
-            } else if let Some(replaced) = replaced {
-                *unsaved = Some((replaced, creds.clone()));
-            }
-
-            Ok(())
-        }
-        400 | 401 | 403 => {
-            lock(claude_refresh_backoff()).clear();
-            Err(RefreshOutcome::ReauthRequired)
-        }
-        429 => {
-            let wait =
-                lock(claude_refresh_backoff()).record_rate_limit(refresh_token, Instant::now());
-            Err(RefreshOutcome::RateLimited {
-                message: format_claude_refresh_rate_limit(wait),
-                retry_after: wait,
-            })
-        }
-        other => Err(RefreshOutcome::Transient(format!(
-            "Could not refresh Claude session (HTTP {other}) — click Refresh to try again"
-        ))),
-    }
-}
-
-#[cfg(test)]
-fn parse_claude_refresh_response(body: &str, now_secs: u64) -> Option<ClaudeTokenRefresh> {
-    let json: Value = serde_json::from_str(body).ok()?;
-    let access_token = json
-        .get("access_token")
-        .or_else(|| json.get("accessToken"))
-        .and_then(Value::as_str)?
-        .trim();
-    if access_token.is_empty() {
-        return None;
-    }
-
-    let refresh_token = json
-        .get("refresh_token")
-        .or_else(|| json.get("refreshToken"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let expires_at_ms = json
-        .get("expires_in")
-        .or_else(|| json.get("expiresIn"))
-        .and_then(Value::as_u64)
-        .map(|secs| now_secs.saturating_add(secs).saturating_mul(1000));
-
-    Some(ClaudeTokenRefresh {
-        access_token: access_token.to_owned(),
-        refresh_token,
-        expires_at_ms,
-    })
-}
-
-/// Applies `refreshed` tokens to both the in-memory `creds` fields and its `raw_json` object,
-/// preserving all unrelated fields (`scopes`, `subscriptionType`, `rateLimitTier`, etc.).
-#[cfg(test)]
-fn apply_claude_refresh(creds: &mut ClaudeCredentials, refreshed: &ClaudeTokenRefresh) {
-    creds.access_token.clone_from(&refreshed.access_token);
-    if let Some(refresh) = &refreshed.refresh_token {
-        creds.refresh_token = Some(refresh.clone());
-    }
-    if let Some(expires_at_ms) = refreshed.expires_at_ms {
-        creds.expires_at_ms = Some(expires_at_ms);
-    }
-
-    let target = if let Some(nested) = creds.raw_json.get_mut("claudeAiOauth") {
-        nested
-    } else {
-        &mut creds.raw_json
-    };
-    if let Some(map) = target.as_object_mut() {
-        let use_snake = !map.contains_key("accessToken") && map.contains_key("access_token");
-        let access_key = if use_snake {
-            "access_token"
-        } else {
-            "accessToken"
-        };
-        map.insert(
-            access_key.to_owned(),
-            Value::String(refreshed.access_token.clone()),
-        );
-        if let Some(refresh) = &refreshed.refresh_token {
-            let refresh_key = if use_snake {
-                "refresh_token"
-            } else {
-                "refreshToken"
-            };
-            map.insert(refresh_key.to_owned(), Value::String(refresh.clone()));
-        }
-        if let Some(expires_at_ms) = refreshed.expires_at_ms {
-            let expires_key = if use_snake { "expires_at" } else { "expiresAt" };
-            map.insert(expires_key.to_owned(), Value::from(expires_at_ms));
-        }
-    }
-}
-
-/// Writes `creds` back where they were read from, or says why it could not.
-#[cfg(test)]
-fn persist_claude_credentials(creds: &ClaudeCredentials) -> Result<(), String> {
-    let serialized = serde_json::to_string(&creds.raw_json).map_err(|err| err.to_string())?;
-    match &creds.source {
-        ClaudeCredentialSource::Keychain { service, account } => {
-            let resolved = account.clone().or_else(|| read_keychain_account(service));
-            write_keychain_secret(service, resolved.as_deref(), &serialized)
-        }
-        ClaudeCredentialSource::File(path) => {
-            write_credentials_file_atomic(path, &serialized).map_err(|err| err.to_string())
-        }
-        ClaudeCredentialSource::Env => Ok(()),
-    }
-}
-
-/// A refreshed sign-in whose write-back failed, with the refresh token it replaced: see
-/// [`take_up_unsaved_sign_in`].
-#[cfg(test)]
-fn unsaved_sign_in() -> &'static Mutex<Option<(String, ClaudeCredentials)>> {
-    static UNSAVED: Mutex<Option<(String, ClaudeCredentials)>> = Mutex::new(None);
-    &UNSAVED
-}
-
-/// The refresh token the store holds for `creds` about to be refreshed: their own, unless they
-/// are the unsaved sign-in, taken up in place of what the store holds, which is then the token
-/// that one replaced. Kept as the token a new unsaved sign-in replaced, so a second refresh
-/// whose write fails too is still taken up ([`take_up_unsaved_sign_in`]).
-#[cfg(test)]
-fn stored_token(
-    unsaved: Option<&(String, ClaudeCredentials)>,
-    creds: &ClaudeCredentials,
-) -> Option<String> {
-    match unsaved {
-        Some((replaced, held)) if held.refresh_token == creds.refresh_token => {
-            Some(replaced.clone())
-        }
-        _ => creds.refresh_token.clone(),
-    }
-}
-
-/// Takes the refreshed sign-in kept in `mutex` in place of `creds`, read from the store, when
-/// the store still holds the refresh token that refresh replaced, and tries to save it again;
-/// `save` says whether it was saved, and a sign-in that was not stays kept. A store holding
-/// anything else (a new login, or Claude Code's own refresh) is newer, and the unsaved sign-in
-/// is let go. Returns whether `creds` were replaced. `mutex` is not held while `save` runs: it
-/// may wait on a Keychain subprocess.
-#[cfg(test)]
-fn take_up_unsaved_sign_in(
-    mutex: &Mutex<Option<(String, ClaudeCredentials)>>,
-    creds: &mut ClaudeCredentials,
-    save: impl FnOnce(&ClaudeCredentials) -> bool,
-) -> bool {
-    let matching = {
-        let mut unsaved = lock(mutex);
-        match unsaved.as_ref() {
-            Some((replaced, refreshed))
-                if creds.refresh_token.as_deref() == Some(replaced.as_str()) =>
-            {
-                Some((replaced.clone(), refreshed.clone()))
-            }
-            Some(_) => {
-                *unsaved = None;
-                None
-            }
-            None => None,
-        }
-    };
-    let Some((replaced, refreshed)) = matching else {
-        return false;
-    };
-    *creds = refreshed;
-    if save(creds) {
-        let mut unsaved = lock(mutex);
-        if unsaved.as_ref().is_some_and(|(stored, held)| {
-            stored == &replaced && held.refresh_token == creds.refresh_token
-        }) {
-            *unsaved = None;
-        }
-    }
-
-    true
-}
-
-/// Writes `contents` to `path` atomically, as [`crate::files::write_private_atomically`]
-/// does: a link (into a dotfiles repository, say) stays one and its target gets the new tokens,
-/// the file keeps its mode or is the owner's alone when new, and the rename is synced, so a
-/// power loss does not bring back a refresh token the server has spent.
-#[cfg(test)]
-fn write_credentials_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    crate::files::write_private_atomically(path, contents.as_bytes())
 }
 
 /// Claude Code's OAuth token and plan, from the Keychain, its credentials file, or
@@ -658,21 +247,14 @@ fn read_claude_credentials() -> Result<Option<ClaudeCredentials>, String> {
     // in", so the last good numbers stay.
     let keychain = read_keychain_secret(CLAUDE_KEYCHAIN_SERVICE);
     if let Ok(Some(raw)) = &keychain
-        && let Some(parsed) = parse_claude_credentials(
-            raw,
-            ClaudeCredentialSource::Keychain {
-                service: CLAUDE_KEYCHAIN_SERVICE,
-                // Fetched lazily in `persist_claude_credentials` only when a token is refreshed.
-                account: None,
-            },
-        )
+        && let Some(parsed) = parse_claude_credentials(raw)
     {
         return Ok(Some(parsed));
     }
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
         let path = PathBuf::from(home).join(".claude/.credentials.json");
-        if let Some(parsed) = read_credentials_file(&path)?
-            .and_then(|raw| parse_claude_credentials(&raw, ClaudeCredentialSource::File(path)))
+        if let Some(parsed) =
+            read_credentials_file(&path)?.and_then(|raw| parse_claude_credentials(&raw))
         {
             return Ok(Some(parsed));
         }
@@ -687,8 +269,6 @@ fn read_claude_credentials() -> Result<Option<ClaudeCredentials>, String> {
             refresh_token: None,
             expires_at_ms: None,
             plan: None,
-            raw_json: Value::Null,
-            source: ClaudeCredentialSource::Env,
         }));
     }
 
@@ -749,10 +329,7 @@ fn read_credentials_file(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(raw))
 }
 
-fn parse_claude_credentials(
-    raw: &str,
-    source: ClaudeCredentialSource,
-) -> Option<ClaudeCredentials> {
+fn parse_claude_credentials(raw: &str) -> Option<ClaudeCredentials> {
     let trimmed = raw.trim();
     let decoded = if trimmed.starts_with('{') {
         None
@@ -794,8 +371,6 @@ fn parse_claude_credentials(
         refresh_token,
         expires_at_ms,
         plan,
-        raw_json: value,
-        source,
     })
 }
 
@@ -897,7 +472,6 @@ const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
 fn read_keychain_secret(service: &str) -> Result<Option<String>, String> {
     let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security").args(["find-generic-password", "-s", service, "-w"]),
-        None,
         PROBE_TIMEOUT,
     )?;
     keychain_secret(&output)
@@ -930,166 +504,9 @@ fn read_keychain_secret(_service: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Reads the account attribute (`"acct"<blob>="..."`) of a generic password item in macOS
-/// Keychain so an update targets the exact existing entry.
-#[cfg(all(test, target_os = "macos"))]
-fn read_keychain_account(service: &str) -> Option<String> {
-    let output = run_timed(
-        Command::new("/usr/bin/security").args(["find-generic-password", "-s", service]),
-        None,
-        PROBE_TIMEOUT,
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8(output.stdout).ok()?;
-
-    parse_keychain_account(&stdout)
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-fn read_keychain_account(_service: &str) -> Option<String> {
-    None
-}
-
-#[cfg(test)]
-fn parse_keychain_account(output: &str) -> Option<String> {
-    for line in output.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix(r#""acct"<blob>=""#) else {
-            continue;
-        };
-        let account = rest.strip_suffix('"')?.trim();
-        if !account.is_empty() {
-            return Some(account.to_owned());
-        }
-    }
-    None
-}
-
-/// The longest command `security -i` takes whole, in bytes without its newline. It reads each
-/// line into a buffer of 4096 bytes and runs a longer one cut there, as two commands, and it
-/// takes a quote the cut left open as closed: the first would write the secret cut short over
-/// the item (measured with `help` on macOS 27.2, 2026-12-10: 4095 bytes ran whole, 4096 did not).
-#[cfg(test)]
-const MAX_SECURITY_COMMAND_BYTES: usize = 4095;
-
-/// How much longer a refreshed sign-in may be than the one it replaces and still be known to
-/// fit [`MAX_SECURITY_COMMAND_BYTES`] before the refresh is made. Arbitrary: the tokens and the
-/// expiry time are replaced by others of about their length.
-#[cfg(test)]
-const REFRESH_GROWTH_BYTES: usize = 256;
-
-/// The `security -i` command, without its newline, that writes `secret` to the generic password
-/// item of `service`, under `account` or else the user's name.
-///
-/// # Errors
-///
-/// Says so when the command is longer than [`MAX_SECURITY_COMMAND_BYTES`]: `security` would
-/// write a part of the secret.
-#[cfg(test)]
-fn keychain_write_command(
-    service: &str,
-    account: Option<&str>,
-    secret: &str,
-) -> Result<String, String> {
-    let fallback_user = std::env::var("USER").unwrap_or_default();
-    let acct = account.unwrap_or(fallback_user.as_str());
-
-    let mut cmd = format!("add-generic-password -U -s {}", curl_quote(service));
-    if !acct.is_empty() {
-        cmd.push_str(&format!(" -a {}", curl_quote(acct)));
-    }
-    cmd.push_str(&format!(" -w {}", curl_quote(secret)));
-    if cmd.len() > MAX_SECURITY_COMMAND_BYTES {
-        return Err(format!(
-            "the sign-in is too long for `security -i` to write whole ({} bytes of at most \
-             {MAX_SECURITY_COMMAND_BYTES})",
-            cmd.len()
-        ));
-    }
-
-    Ok(cmd)
-}
-
-/// Why `creds`, once refreshed, could not be written back to the Keychain item they were read
-/// from, when that is known before the refresh: `None` when they fit, or come from elsewhere.
-/// Asked before the refresh token is spent, since a rotated token that cannot be saved signs
-/// Claude Code out.
-#[cfg(test)]
-fn unsavable_after_refresh(creds: &ClaudeCredentials) -> Option<String> {
-    let ClaudeCredentialSource::Keychain { service, account } = &creds.source else {
-        return None;
-    };
-    let serialized = serde_json::to_string(&creds.raw_json).ok()?;
-    let fits = keychain_write_command(service, account.as_deref(), &serialized)
-        .is_ok_and(|cmd| cmd.len() + REFRESH_GROWTH_BYTES <= MAX_SECURITY_COMMAND_BYTES);
-
-    (!fits).then(|| {
-        "Claude's sign-in is too large for Postil to save after a refresh — run `claude` in a \
-         terminal to refresh it"
-            .to_owned()
-    })
-}
-
-/// Updates a generic password secret in macOS Keychain via `security -i` over stdin so the
-/// token payload never appears in process arguments.
-#[cfg(all(test, target_os = "macos"))]
-fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> Result<(), String> {
-    let mut cmd = keychain_write_command(service, account, secret)?;
-    cmd.push('\n');
-    let output = run_timed_keeping_stderr(
-        Command::new("/usr/bin/security").arg("-i"),
-        Some(cmd.as_bytes()),
-        PROBE_TIMEOUT,
-    )?;
-
-    keychain_written(&output)
-}
-
-/// Whether `security -i`, as `output` says, wrote the item. It exits 0 when a command in it
-/// failed: what it printed to stderr says so.
-#[cfg(all(test, target_os = "macos"))]
-fn keychain_written(output: &Output) -> Result<(), String> {
-    let why = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() && why.trim().is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the Keychain could not be written ({}): {}",
-            output.status,
-            why.trim()
-        ))
-    }
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-fn write_keychain_secret(
-    _service: &str,
-    _account: Option<&str>,
-    _secret: &str,
-) -> Result<(), String> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// [`take_up_unsaved_sign_in`] on the unsaved sign-in in `slot`, which holds what is kept
-    /// after it.
-    fn take_up(
-        slot: &mut Option<(String, ClaudeCredentials)>,
-        creds: &mut ClaudeCredentials,
-        save: impl FnOnce(&ClaudeCredentials) -> bool,
-    ) -> bool {
-        let kept = Mutex::new(slot.take());
-        let taken = take_up_unsaved_sign_in(&kept, creds, save);
-        *slot = kept.into_inner().expect("no holder of the lock panicked");
-
-        taken
-    }
 
     #[test]
     fn parses_claude_usage_payload_with_model_windows_and_extra_usage() {
@@ -1113,197 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_is_made_only_when_nobody_refreshed_since_and_says_how_it_failed() {
-        let creds = |refresh: &str, access: &str, expires_at_ms: u64| ClaudeCredentials {
-            access_token: access.to_owned(),
-            refresh_token: Some(refresh.to_owned()),
-            expires_at_ms: Some(expires_at_ms),
-            plan: None,
-            raw_json: Value::Null,
-            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
-        };
-        let later_ms = (now_secs() + 3_600) * 1000;
-        let refreshed = |held: &mut ClaudeCredentials| {
-            held.access_token = "at-refreshed".to_owned();
-            Ok(())
-        };
-
-        // Someone refreshed since: their sign-in is taken, and the old token is not spent.
-        let mut held = creds("rt-old", "at-old", 0);
-        let stored = creds("rt-new", "at-new", later_ms);
-        let result = refresh_unless_refreshed(
-            &mut held,
-            || Ok(Some(stored.clone())),
-            |_| panic!("the old refresh token is spent"),
-        );
-        assert!(result.is_ok());
-        assert_eq!(held.access_token, "at-new");
-
-        // Nobody did, or the stored sign-in cannot be read: the refresh is made.
-        for stored in [
-            Ok(Some(creds("rt-old", "at-old", 0))),
-            Ok(None),
-            Err("locked".to_owned()),
-        ] {
-            let mut held = creds("rt-old", "at-old", 0);
-            assert!(refresh_unless_refreshed(&mut held, || stored.clone(), refreshed).is_ok());
-            assert_eq!(held.access_token, "at-refreshed");
-        }
-
-        // A refresh that fails says why.
-        let mut held = creds("rt-old", "at-old", 0);
-        let failed = refresh_unless_refreshed(
-            &mut held,
-            || Ok(None),
-            |_| Err(RefreshOutcome::ReauthRequired),
-        );
-        assert!(matches!(failed, Err(RefreshOutcome::ReauthRequired)));
-
-        // Refused because Claude Code rotated the token meanwhile: its sign-in is taken.
-        let mut held = creds("rt-old", "at-old", 0);
-        let mut reads = 0;
-        let result = refresh_unless_refreshed(
-            &mut held,
-            || {
-                reads += 1;
-                Ok(Some(if reads == 1 {
-                    creds("rt-old", "at-old", 0)
-                } else {
-                    creds("rt-rotated", "at-rotated", later_ms)
-                }))
-            },
-            |_| Err(RefreshOutcome::ReauthRequired),
-        );
-        assert!(result.is_ok());
-        assert_eq!(held.access_token, "at-rotated");
-    }
-
-    #[test]
-    fn a_refreshed_sign_in_that_was_not_saved_is_used_until_it_is() {
-        let creds = |refresh: &str, access: &str| ClaudeCredentials {
-            access_token: access.to_owned(),
-            refresh_token: Some(refresh.to_owned()),
-            expires_at_ms: None,
-            plan: None,
-            raw_json: Value::Null,
-            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
-        };
-        let unsaved = || Some(("rt-spent".to_owned(), creds("rt-rotated", "at-rotated")));
-
-        // Nothing kept: the stored sign-in is used, and no save is tried.
-        let mut held = creds("rt-spent", "at-old");
-        assert!(!take_up(&mut None, &mut held, |_| panic!("saved")));
-        assert_eq!(held.access_token, "at-old");
-
-        // The store still holds the spent token: the kept sign-in replaces it and is saved.
-        let mut slot = unsaved();
-        let mut held = creds("rt-spent", "at-old");
-        assert!(take_up(&mut slot, &mut held, |c| {
-            c.access_token == "at-rotated"
-        }));
-        assert_eq!(held.access_token, "at-rotated");
-        assert!(slot.is_none());
-
-        // Saving fails again: it is kept for the next probe.
-        let mut slot = unsaved();
-        let mut held = creds("rt-spent", "at-old");
-        assert!(take_up(&mut slot, &mut held, |_| false));
-        assert_eq!(held.access_token, "at-rotated");
-        assert_eq!(
-            slot.map(|(replaced, _)| replaced).as_deref(),
-            Some("rt-spent")
-        );
-
-        // The store holds another sign-in (a new login): that is newer, and the kept one goes.
-        let mut slot = unsaved();
-        let mut held = creds("rt-login", "at-login");
-        assert!(!take_up(&mut slot, &mut held, |_| panic!("saved")));
-        assert_eq!(held.access_token, "at-login");
-        assert!(slot.is_none());
-    }
-
-    #[test]
-    fn a_second_refresh_of_an_unsaved_sign_in_is_kept_for_the_token_the_store_still_holds() {
-        let creds = |refresh: &str| ClaudeCredentials {
-            access_token: format!("at-{refresh}"),
-            refresh_token: Some(refresh.to_owned()),
-            expires_at_ms: None,
-            plan: None,
-            raw_json: Value::Null,
-            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
-        };
-
-        // The store holds rt0; rt1 replaced it and was not saved.
-        let slot = ("rt0".to_owned(), creds("rt1"));
-
-        // Taken up, rt1 is refreshed again: the store still holds rt0, not rt1.
-        assert_eq!(
-            stored_token(Some(&slot), &creds("rt1")).as_deref(),
-            Some("rt0")
-        );
-
-        // A sign-in read from the store replaces its own token.
-        assert_eq!(
-            stored_token(Some(&slot), &creds("rt0")).as_deref(),
-            Some("rt0")
-        );
-        assert_eq!(stored_token(None, &creds("rt5")).as_deref(), Some("rt5"));
-
-        // So the next probe, reading rt0 from the store, takes up rt2.
-        let mut slot = Some(("rt0".to_owned(), creds("rt2")));
-        let mut held = creds("rt0");
-        assert!(take_up(&mut slot, &mut held, |_| true));
-        assert_eq!(held.access_token, "at-rt2");
-    }
-
-    #[test]
-    fn a_refresh_takes_a_sign_in_someone_else_refreshed_instead_of_spending_the_old_token() {
-        let creds =
-            |refresh: Option<&str>, access: &str, expires_at_ms: Option<u64>| ClaudeCredentials {
-                access_token: access.to_owned(),
-                refresh_token: refresh.map(str::to_owned),
-                expires_at_ms,
-                plan: None,
-                raw_json: Value::Null,
-                source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
-            };
-
-        let now = 1_000_000;
-        let later_ms = Some((now + 3_600) * 1000);
-        let past_ms = Some((now - 10) * 1000);
-
-        let mut held = creds(Some("rt-old"), "at-old", past_ms);
-        assert!(adopt_newer_sign_in(
-            &mut held,
-            creds(Some("rt-new"), "at-new", later_ms),
-            now
-        ));
-        assert_eq!(held.access_token, "at-new");
-
-        // The same refresh token: nobody refreshed, so the refresh goes ahead.
-        let mut held = creds(Some("rt-old"), "at-old", past_ms);
-        assert!(!adopt_newer_sign_in(
-            &mut held,
-            creds(Some("rt-old"), "at-old", past_ms),
-            now
-        ));
-
-        // Rotated but already expired, or with no refresh token: not worth taking.
-        assert!(!adopt_newer_sign_in(
-            &mut held,
-            creds(Some("rt-new"), "at-new", past_ms),
-            now
-        ));
-        assert!(!adopt_newer_sign_in(
-            &mut held,
-            creds(None, "at-new", later_ms),
-            now
-        ));
-        assert_eq!(held.access_token, "at-old");
-    }
-
-    #[test]
-    fn claude_refresh_backoff_escalates_and_bypasses_when_token_changes() {
+    fn claude_backoff_escalates_and_bypasses_when_token_changes() {
         let mut backoff = TokenRateLimitBackoff::default();
         let t0 = Instant::now();
         assert_eq!(backoff.remaining("rt-1", t0), None);
@@ -1334,19 +561,13 @@ mod tests {
         backoff.clear();
         assert_eq!(backoff.remaining("rt-1", t1 + w2 + w3), None);
 
-        let refresh_msg = format_claude_refresh_rate_limit(Duration::from_secs(250));
-        assert!(refresh_msg.contains("HTTP 429"));
-        assert!(refresh_msg.contains("~5 min"));
-        assert!(refresh_msg.contains("`claude`"));
-        assert!(!refresh_msg.contains("click Refresh"));
-
         let usage_msg = format_claude_usage_rate_limit(Duration::from_secs(250));
         assert!(usage_msg.contains("HTTP 429"));
         assert!(usage_msg.contains("~5 min"));
     }
 
     #[test]
-    fn claude_status_errors_and_refresh_outcomes_map_retry_after() {
+    fn claude_status_errors_and_an_expired_session_map_retry_after() {
         let forbidden = claude_usage_status_error(403);
         assert_eq!(forbidden.status, QuotaStatus::Unavailable);
         assert_eq!(forbidden.retry_after, None);
@@ -1359,28 +580,9 @@ mod tests {
         assert_eq!(server_err.status, QuotaStatus::Error);
         assert_eq!(server_err.retry_after, None);
 
-        let preserved = preserve_retry_after(server_err, Duration::from_mins(10));
-        assert_eq!(preserved.retry_after, Some(Duration::from_mins(10)));
-        let preserved_max = preserve_retry_after(limited, Duration::from_mins(10));
-        assert_eq!(preserved_max.retry_after, Some(Duration::from_mins(10)));
-        let preserved_unavail = preserve_retry_after(forbidden, Duration::from_mins(10));
-        assert_eq!(preserved_unavail.retry_after, None);
-
-        let reauth = RefreshOutcome::ReauthRequired.into_report();
+        let reauth = session_expired();
         assert_eq!(reauth.status, QuotaStatus::Unavailable);
         assert_eq!(reauth.retry_after, None);
-
-        let rl = RefreshOutcome::RateLimited {
-            message: "slow down".to_owned(),
-            retry_after: Duration::from_mins(10),
-        }
-        .into_report();
-        assert_eq!(rl.status, QuotaStatus::Error);
-        assert_eq!(rl.retry_after, Some(Duration::from_mins(10)));
-
-        let transient = RefreshOutcome::Transient("oops".to_owned()).into_report();
-        assert_eq!(transient.status, QuotaStatus::Error);
-        assert_eq!(transient.retry_after, None);
 
         assert!(!is_token_past_expiry(None, 1_000));
         assert!(is_token_past_expiry(Some(1_000_000), 1_000));
@@ -1397,121 +599,11 @@ mod tests {
             write!(hex, "{byte:02x}").unwrap();
         }
 
-        let parsed = parse_claude_credentials(&hex, ClaudeCredentialSource::Env)
-            .expect("hex-encoded keychain JSON parses");
+        let parsed = parse_claude_credentials(&hex).expect("hex-encoded keychain JSON parses");
         assert_eq!(parsed.access_token, "sk-ant-test");
         assert_eq!(parsed.refresh_token.as_deref(), Some("rt-test"));
         assert_eq!(parsed.expires_at_ms, Some(1_795_789_999_000));
         assert_eq!(parsed.plan.as_deref(), Some("Max"));
-    }
-
-    #[test]
-    fn claude_token_expiry_checks_skew_and_missing_timestamp() {
-        assert!(!is_token_expired(None, 1_000));
-        assert!(is_token_expired(Some(1_000_000), 1_000), "at exact expiry");
-        assert!(
-            is_token_expired(Some(1_060_000), 1_000),
-            "within 60 s skew window"
-        );
-        assert!(
-            !is_token_expired(Some(1_061_000), 1_000),
-            "outside 60 s skew window"
-        );
-    }
-
-    #[test]
-    fn claude_refresh_response_parses_and_updates_credentials_preserving_extra_fields() {
-        let initial = r#"{"claudeAiOauth":{"accessToken":"old-at","refreshToken":"old-rt","expiresAt":1000,"subscriptionType":"max","scopes":["user:profile","user:inference"]},"extraFlag":true}"#;
-        let mut creds =
-            parse_claude_credentials(initial, ClaudeCredentialSource::Env).expect("initial parses");
-
-        let reply = r#"{"access_token":"new-at","refresh_token":"new-rt","expires_in":3600}"#;
-        let refreshed = parse_claude_refresh_response(reply, 10_000).expect("refresh parses");
-        assert_eq!(refreshed.access_token, "new-at");
-        assert_eq!(refreshed.refresh_token.as_deref(), Some("new-rt"));
-        assert_eq!(refreshed.expires_at_ms, Some(13_600_000));
-
-        apply_claude_refresh(&mut creds, &refreshed);
-        assert_eq!(creds.access_token, "new-at");
-        assert_eq!(creds.refresh_token.as_deref(), Some("new-rt"));
-        assert_eq!(creds.expires_at_ms, Some(13_600_000));
-        assert_eq!(creds.raw_json["extraFlag"], Value::Bool(true));
-        assert_eq!(
-            creds.raw_json["claudeAiOauth"]["accessToken"],
-            Value::String("new-at".to_owned())
-        );
-        assert_eq!(
-            creds.raw_json["claudeAiOauth"]["refreshToken"],
-            Value::String("new-rt".to_owned())
-        );
-        assert_eq!(
-            creds.raw_json["claudeAiOauth"]["scopes"],
-            serde_json::json!(["user:profile", "user:inference"])
-        );
-
-        assert_eq!(
-            parse_claude_refresh_response(r#"{"access_token":""}"#, 0),
-            None
-        );
-        assert_eq!(parse_claude_refresh_response("not json", 0), None);
-    }
-
-    #[test]
-    fn claude_credentials_file_writes_atomically_and_parses_keychain_account() {
-        let dir = crate::testing::TempDir::new("claude-creds-write");
-        let path = dir.path().join(".credentials.json");
-        let contents = r#"{"claudeAiOauth":{"accessToken":"fresh-at","refreshToken":"fresh-rt"}}"#;
-        write_credentials_file_atomic(&path, contents).expect("atomic write succeeds");
-        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
-        // A new file holding tokens is the owner's alone.
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions())
-                & 0o777,
-            0o600
-        );
-
-        // Through a link: the link stays, and its target holds the new tokens.
-        let target = dir.path().join("dotfiles-credentials.json");
-        fs::write(&target, "old").unwrap();
-        let link = dir.path().join("linked").join(".credentials.json");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        write_credentials_file_atomic(&link, contents).expect("written through the link");
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), contents);
-
-        // A rename that fails (the target is a folder with something in it) leaves no
-        // temporary file with the tokens behind.
-        let blocked = dir.path().join("blocked");
-        fs::create_dir_all(blocked.join("inside")).unwrap();
-        assert!(write_credentials_file_atomic(&blocked, contents).is_err());
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| {
-                Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
-            })
-            .collect();
-        assert_eq!(names, Vec::<String>::new());
-
-        let keychain_meta = concat!(
-            "keychain: \"/Users/alice/Library/Keychains/login.keychain-db\"\n",
-            "attributes:\n",
-            "    \"acct\"<blob>=\"alice\"\n",
-            "    \"svce\"<blob>=\"Claude Code-credentials\"\n",
-        );
-        assert_eq!(
-            parse_keychain_account(keychain_meta).as_deref(),
-            Some("alice")
-        );
-        assert_eq!(parse_keychain_account("no account line"), None);
     }
 
     #[test]
@@ -1549,23 +641,15 @@ mod tests {
 
     #[test]
     fn claude_tokens_stay_out_of_debug() {
-        let refresh = ClaudeTokenRefresh {
-            access_token: "sk-ant-oat-secret".into(),
-            refresh_token: Some("sk-ant-ort-secret".into()),
-            expires_at_ms: Some(1),
-        };
         let creds = ClaudeCredentials {
             access_token: "sk-ant-oat-secret".into(),
             refresh_token: Some("sk-ant-ort-secret".into()),
             expires_at_ms: Some(1),
             plan: Some("max".into()),
-            raw_json: serde_json::json!({ "claudeAiOauth": { "accessToken": "sk-ant-oat-secret" } }),
-            source: ClaudeCredentialSource::Env,
         };
-        for written in [format!("{refresh:?}"), format!("{creds:?}")] {
-            assert!(!written.contains("secret"), "{written}");
-            assert!(written.contains("expires_at_ms: Some(1)"), "{written}");
-        }
+        let written = format!("{creds:?}");
+        assert!(!written.contains("secret"), "{written}");
+        assert!(written.contains("expires_at_ms: Some(1)"), "{written}");
     }
 
     #[cfg(target_os = "macos")]
@@ -1605,99 +689,31 @@ mod tests {
             keychain_secret(&bytes),
             Err("the Keychain item is not UTF-8".to_owned())
         );
-
-        // A write: only a clean exit with nothing said is one that took.
-        assert_eq!(keychain_written(&output(0, "", "\n")), Ok(()));
-        let said = keychain_written(&output(0, "", "SecKeychainItemModify: denied\n")).unwrap_err();
-        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
-        assert!(keychain_written(&output(1, "", "")).is_err());
     }
 
-    /// `security -i` exits 0 when its command failed, and says so on stderr: a real child's
-    /// stderr reaches [`keychain_written`], and a run that keeps none drops it.
+    /// What a child prints to stderr is kept for `security`, which says there why it failed, and
+    /// dropped for the others.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_write_that_exits_0_but_says_it_failed_is_not_written() {
-        let failing = || {
-            let mut cmd = Command::new("/bin/sh");
-            cmd.args([
-                "-c",
-                "cat >/dev/null; echo 'SecKeychainItemModify: denied' >&2",
-            ]);
-            cmd
-        };
+    fn standard_error_is_kept_only_when_asked_for() {
+        let mut failing = Command::new("/bin/sh");
+        failing.args(["-c", "echo 'denied' >&2; exit 1"]);
 
-        let output = run_timed_keeping_stderr(
-            &mut failing(),
-            Some(b"add-generic-password\n"),
-            PROBE_TIMEOUT,
-        )
-        .unwrap();
-        assert!(output.status.success());
-        let said = keychain_written(&output).unwrap_err();
-        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
+        let kept = run_timed_keeping_stderr(&mut failing, PROBE_TIMEOUT).unwrap();
+        assert!(!kept.status.success());
+        assert_eq!(kept.stderr, b"denied\n");
 
-        let dropped = run_timed(&mut failing(), Some(b"x\n"), PROBE_TIMEOUT).unwrap();
+        let dropped = run_timed(&mut failing, None, PROBE_TIMEOUT).unwrap();
         assert!(dropped.stderr.is_empty(), "curl's stderr is not kept");
 
         // More than is kept, and more than a pipe holds: the child is not blocked on it.
         let loud = run_timed_keeping_stderr(
             Command::new("/bin/sh").args(["-c", "head -c 200000 /dev/zero >&2; echo done"]),
-            None,
             PROBE_TIMEOUT,
         )
         .unwrap();
         assert_eq!(loud.stdout, b"done\n");
         assert_eq!(loud.stderr.len(), 16 * 1024);
-    }
-
-    /// `security -i` runs a command past 4095 bytes cut there, which would write a part of the
-    /// secret over the item: such a sign-in is not written, and one that could not be written
-    /// back is not refreshed, since its rotated token would be lost.
-    #[test]
-    fn a_sign_in_too_long_for_security_is_neither_written_cut_short_nor_refreshed() {
-        let raw = |len: usize| Value::String("x".repeat(len));
-        let command = |len: usize| keychain_write_command("svc", Some("me"), &raw(len).to_string());
-        let room = MAX_SECURITY_COMMAND_BYTES - command(0).unwrap().len();
-        let longest = command(room).unwrap();
-        assert_eq!(longest.len(), MAX_SECURITY_COMMAND_BYTES);
-        assert!(
-            longest.starts_with(r#"add-generic-password -U -s "svc" -a "me" -w "\"x"#),
-            "{}",
-            &longest[..60]
-        );
-
-        let refused = command(room + 1).unwrap_err();
-        assert!(refused.contains("4096 bytes of at most 4095"), "{refused}");
-
-        let creds = |len: usize, source: ClaudeCredentialSource| ClaudeCredentials {
-            access_token: "at".to_owned(),
-            refresh_token: Some("rt".to_owned()),
-            expires_at_ms: Some(0),
-            plan: None,
-            raw_json: raw(len),
-            source,
-        };
-        let keychain = || ClaudeCredentialSource::Keychain {
-            service: "svc",
-            account: Some("me".to_owned()),
-        };
-
-        let fits = room - REFRESH_GROWTH_BYTES;
-        assert_eq!(unsavable_after_refresh(&creds(fits, keychain())), None);
-        assert!(unsavable_after_refresh(&creds(fits + 1, keychain())).is_some());
-
-        // A file takes any length.
-        let file = ClaudeCredentialSource::File(PathBuf::from("/nowhere"));
-        assert_eq!(unsavable_after_refresh(&creds(room + 1, file)), None);
-
-        // Refused before the request is made: the refresh token is not spent.
-        let mut held = creds(room + 1, keychain());
-        let Err(RefreshOutcome::Transient(why)) = refresh_claude_credentials(&mut held) else {
-            panic!("a sign-in that cannot be saved was refreshed");
-        };
-        assert!(why.contains("too large"), "{why}");
-        assert_eq!(held.access_token, "at");
     }
 
     #[test]

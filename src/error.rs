@@ -1,10 +1,12 @@
 //! The crate's error type.
 
 use std::fmt;
+use std::fs::TryLockError;
 use std::io;
 use std::path::PathBuf;
 
 use crate::acp::AUTH_REQUIRED;
+use crate::files;
 
 /// A specialized `Result` for this crate.
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -507,6 +509,23 @@ pub enum Record {
 }
 
 impl Record {
+    /// The error of a lock on this record not taken, naming `path`: held by another process for
+    /// all of [`files::LOCK_WAIT`], or not created or locked.
+    pub(crate) fn not_locked(self, path: PathBuf, error: TryLockError) -> Error {
+        match error {
+            TryLockError::WouldBlock => Error::RecordLocked {
+                record: self,
+                path,
+                seconds: files::LOCK_WAIT.as_secs(),
+            },
+            TryLockError::Error(source) => Error::WriteRecord {
+                record: self,
+                path,
+                source,
+            },
+        }
+    }
+
     /// What moving the file aside starts with, after "move it aside to".
     fn fallback(self) -> &'static str {
         match self {
@@ -710,25 +729,18 @@ impl fmt::Display for Error {
                 write!(f, "{agent} is not started in this repository: {why}")
             }
             Self::ModelNotOffered { model, offered } => {
+                let mut listed = offered[..offered.len().min(MODELS_LISTED)].join(", ");
+                if offered.is_empty() {
+                    listed.push_str("none");
+                } else if offered.len() > MODELS_LISTED {
+                    listed.push_str(&format!(", and {} more", offered.len() - MODELS_LISTED));
+                }
+
                 write!(
                     f,
                     "the agent does not offer the model {model:?}; choose another for it in \
-                     Settings (offered: "
-                )?;
-                if offered.is_empty() {
-                    write!(f, "none")?;
-                }
-
-                for (index, value) in offered.iter().take(MODELS_LISTED).enumerate() {
-                    let comma = if index == 0 { "" } else { ", " };
-                    write!(f, "{comma}{value}")?;
-                }
-
-                if offered.len() > MODELS_LISTED {
-                    write!(f, ", and {} more", offered.len() - MODELS_LISTED)?;
-                }
-
-                write!(f, ")")
+                     Settings (offered: {listed})"
+                )
             }
             Self::ModelNotChoosable { model } => write!(
                 f,
