@@ -181,17 +181,24 @@ fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
         force: false,
     };
 
-    let mut calls = Calls::default();
+    let ending = |error: &str| (Instant::now(), Err(error.to_owned()));
+
+    let mut kept = Calls::default().remembered;
     for n in 0..=REMEMBERED_CAP {
-        calls.insert_remembered(job(n), Err(String::new()));
+        kept.insert(job(n), ending(""));
     }
 
     // Kept again under the same key, an ending is not counted twice.
-    calls.insert_remembered(job(REMEMBERED_CAP), Err("again".to_owned()));
-    assert_eq!(calls.remembered.len(), REMEMBERED_CAP);
-    assert_eq!(calls.remembered_order.len(), REMEMBERED_CAP);
-    assert!(!calls.remembered.contains_key(&job(0)));
-    assert!(calls.remembered.contains_key(&job(1)));
+    kept.insert(job(REMEMBERED_CAP), ending("again"));
+    assert_eq!(kept.len(), REMEMBERED_CAP);
+    assert!(kept.get(&job(0)).is_none());
+    assert!(kept.get(&job(1)).is_some());
+
+    // One read makes room for one more.
+    assert!(kept.take(&job(1)).is_some());
+    kept.insert(job(0), ending(""));
+    assert_eq!(kept.len(), REMEMBERED_CAP);
+    assert!(kept.get(&job(2)).is_some());
 }
 
 /// Two reviews of the same work each wait on their own answer, so each is queued; a full
@@ -201,10 +208,12 @@ fn every_review_s_recall_is_queued_and_never_dropped() {
     let review = |id| {
         let (reply, _answer) = mpsc::sync_channel(1);
         Task::Review(ReviewRecall {
-            id,
             queries: vec!["secret prompt".to_owned(), "a.txt".to_owned()],
-            reply,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            asker: Asker {
+                id,
+                reply,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
         })
     };
 
