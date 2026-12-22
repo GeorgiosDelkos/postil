@@ -17,9 +17,10 @@ use std::fmt;
 use std::io::{BufRead, BufReader, IsTerminal};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use crate::sync::lock;
@@ -132,6 +133,12 @@ pub(crate) enum ProgramLookup {
     Missing,
 }
 
+impl From<Option<PathBuf>> for ProgramLookup {
+    fn from(found: Option<PathBuf>) -> Self {
+        found.map_or(Self::Missing, Self::Found)
+    }
+}
+
 /// The scan state shared by [`Scanner`] handles.
 #[derive(Debug)]
 struct ScanState {
@@ -183,56 +190,50 @@ impl Scanner {
         self.start(&mut lock(&self.state));
     }
 
-    /// The latest scan's search path, or `None` while it runs. The first call starts the
-    /// first scan.
-    pub(crate) fn path(&self) -> Option<OsString> {
+    /// The scan state, locked, with the first scan started when none ran.
+    fn started(&self) -> MutexGuard<'_, ScanState> {
         let mut state = lock(&self.state);
         if state.scan == 0 {
             self.start(&mut state);
         }
-        state.path.clone()
+
+        state
+    }
+
+    /// The latest scan's search path, or `None` while it runs. The first call starts the
+    /// first scan.
+    pub(crate) fn path(&self) -> Option<OsString> {
+        self.started().path.clone()
     }
 
     /// Resolves `program` on the latest scan's search path, caching results per scan generation.
     pub(crate) fn find_program(&self, program: &str) -> ProgramLookup {
         let (scan, search_path) = {
-            let mut state = lock(&self.state);
-            if state.scan == 0 {
-                self.start(&mut state);
-            }
-
-            let Some(path) = state.path.as_ref() else {
+            let state = self.started();
+            let Some(path) = &state.path else {
                 return ProgramLookup::Scanning;
             };
 
             if let Some(cached) = state.programs.get(program) {
-                return match cached {
-                    Some(found) => ProgramLookup::Found(found.clone()),
-                    None => ProgramLookup::Missing,
-                };
+                return cached.clone().into();
             }
 
             (state.scan, path.clone())
         };
+
         let found = find_program(program, &search_path);
         let mut state = lock(&self.state);
         if state.scan == scan {
             state.programs.insert(program.to_owned(), found.clone());
         }
 
-        match found {
-            Some(found) => ProgramLookup::Found(found),
-            None => ProgramLookup::Missing,
-        }
+        found.into()
     }
 
     /// The latest scan's search path, waiting for the scan to finish. Starts the first scan
     /// when none ran. A rescan started while this waits is waited for too.
     pub(crate) fn wait(&self) -> OsString {
-        let mut state = lock(&self.state);
-        if state.scan == 0 {
-            self.start(&mut state);
-        }
+        let mut state = self.started();
         loop {
             if let Some(path) = &state.path {
                 return path.clone();
@@ -256,44 +257,14 @@ impl Scanner {
         let shared = Arc::clone(&self.state);
         let found = Arc::clone(&self.found);
         let finish = move || {
-            // If `find()` panics, release waiters with an empty search path rather than
-            // deadlocking `Scanner::wait()` forever on the condvar.
-            struct ScanGuard {
-                shared: Arc<Mutex<ScanState>>,
-                found: Arc<Condvar>,
-                scan: u64,
-                done: bool,
-            }
-            impl Drop for ScanGuard {
-                fn drop(&mut self) {
-                    if self.done {
-                        return;
-                    }
-                    let mut state = lock(&self.shared);
-                    if state.scan == self.scan && state.path.is_none() {
-                        state.path = Some(OsString::new());
-                        state.programs.clear();
-                        self.found.notify_all();
-                    }
-                }
-            }
-
-            let mut guard = ScanGuard {
-                shared: Arc::clone(&shared),
-                found: Arc::clone(&found),
-                scan,
-                done: false,
-            };
-
-            let path = find();
+            // A `find` that panics leaves an empty path, so that no `Scanner::wait` waits for
+            // ever on a scan that ended (in a debug build: a release build aborts).
+            let path = catch_unwind(AssertUnwindSafe(|| find())).unwrap_or_default();
             let mut state = lock(&shared);
             if state.scan == scan {
                 state.path = Some(path);
-                state.programs.clear();
                 found.notify_all();
             }
-
-            guard.done = true;
         };
         let spawned = std::thread::Builder::new()
             .name("agent-scan".to_owned())
