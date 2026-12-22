@@ -135,6 +135,30 @@ pub(crate) struct CreditInfo {
     pub(crate) unlimited: bool,
 }
 
+impl CreditInfo {
+    /// Credits in US dollars called `label`, with no amount known.
+    fn usd(label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            used: None,
+            limit: None,
+            remaining: None,
+            currency: Some("USD".to_owned()),
+            unlimited: false,
+        }
+    }
+
+    /// Credits in US dollars called `label`, `used` of `limit` spent.
+    fn usd_of_limit(label: &str, used: f64, limit: f64) -> Self {
+        Self {
+            used: Some(used),
+            limit: Some(limit),
+            remaining: Some((limit - used).max(0.0)),
+            ..Self::usd(label)
+        }
+    }
+}
+
 /// Normalized live quota report for one agent.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -168,65 +192,53 @@ pub(crate) struct QuotaReport {
 }
 
 impl QuotaReport {
-    pub(crate) fn loading() -> Self {
+    /// A report of `status` that says nothing more.
+    fn empty(status: QuotaStatus) -> Self {
         Self {
-            status: QuotaStatus::Loading,
+            status,
             plan: None,
             windows: Vec::new(),
             credits: None,
             message: None,
             fetched_at: None,
             retry_after: None,
-            unverified_unavailable: false,
             retry_at: None,
+            unverified_unavailable: false,
         }
+    }
+
+    pub(crate) fn loading() -> Self {
+        Self::empty(QuotaStatus::Loading)
     }
 
     /// A reading taken now: the account's plan, its windows and its credits.
     fn ok(plan: Option<String>, windows: Vec<QuotaWindow>, credits: Option<CreditInfo>) -> Self {
         Self {
-            status: QuotaStatus::Ok,
             plan,
             windows,
             credits,
-            message: None,
             fetched_at: Some(now_secs()),
-            retry_after: None,
-            unverified_unavailable: false,
-            retry_at: None,
+            ..Self::empty(QuotaStatus::Ok)
         }
     }
 
-    /// A `Loading` report that carries forward the last successful snapshot's windows, credits,
-    /// plan, and timestamp so agents stay visible in the UI while a background refresh runs.
-    fn loading_with_cached(last_ok: Option<&Self>) -> Self {
-        let Some(ok) = last_ok else {
-            return Self::loading();
-        };
+    /// A report of `status` that carries forward the plan, windows, credits and time of
+    /// `last_ok`, the last successful one, so the agent stays visible in the UI meanwhile.
+    fn carrying(status: QuotaStatus, last_ok: &Self) -> Self {
         Self {
-            status: QuotaStatus::Loading,
-            plan: ok.plan.clone(),
-            windows: ok.windows.clone(),
-            credits: ok.credits.clone(),
-            message: None,
-            fetched_at: ok.fetched_at,
-            retry_after: None,
-            unverified_unavailable: false,
-            retry_at: None,
+            plan: last_ok.plan.clone(),
+            windows: last_ok.windows.clone(),
+            credits: last_ok.credits.clone(),
+            fetched_at: last_ok.fetched_at,
+            ..Self::empty(status)
         }
     }
 
     pub(crate) fn unavailable(message: impl Into<String>) -> Self {
         Self {
-            status: QuotaStatus::Unavailable,
-            plan: None,
-            windows: Vec::new(),
-            credits: None,
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
-            retry_after: None,
-            unverified_unavailable: false,
-            retry_at: None,
+            ..Self::empty(QuotaStatus::Unavailable)
         }
     }
 
@@ -242,15 +254,9 @@ impl QuotaReport {
 
     pub(crate) fn error(message: impl Into<String>) -> Self {
         Self {
-            status: QuotaStatus::Error,
-            plan: None,
-            windows: Vec::new(),
-            credits: None,
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
-            retry_after: None,
-            unverified_unavailable: false,
-            retry_at: None,
+            ..Self::empty(QuotaStatus::Error)
         }
     }
 
@@ -258,6 +264,36 @@ impl QuotaReport {
         Self {
             retry_after: Some(retry_after),
             ..Self::error(message)
+        }
+    }
+
+    /// Whether Autopilot's quota gate may act on this report at `now`: it is no older than
+    /// [`GATE_MAX_AGE`]. One fetched "later" than now was read before the clock went back: how
+    /// old it is is unknown, so it is not trusted, past [`CLOCK_SKEW`].
+    fn is_current(&self, now: u64) -> bool {
+        self.fetched_at.is_some_and(|at| {
+            at <= now.saturating_add(CLOCK_SKEW.as_secs())
+                && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
+        })
+    }
+
+    /// Puts agent `name`'s most used window in `worst` when it is used more than the one
+    /// there. Only the primary windows count when the report has any, and none that has reset
+    /// by `now`.
+    fn raise_worst(&self, name: &str, now: u64, worst: &mut Option<(String, f64)>) {
+        let has_primary = self.windows.iter().any(|w| w.short_label.is_some());
+        for window in &self.windows {
+            if (has_primary && window.short_label.is_none())
+                || window.resets_at.is_some_and(|at| at <= now)
+            {
+                continue;
+            }
+            if worst
+                .as_ref()
+                .is_none_or(|(_, pct)| window.used_percent > *pct)
+            {
+                *worst = Some((name.to_owned(), window.used_percent));
+            }
         }
     }
 }
@@ -317,6 +353,18 @@ struct CachedQuota {
     probe: u64,
 }
 
+impl CachedQuota {
+    /// The last successful reading, when the quota gate may act on it at `now`.
+    fn current_ok(&self, now: u64) -> Option<&QuotaReport> {
+        let report = if self.report.status == QuotaStatus::Ok {
+            Some(&self.report)
+        } else {
+            self.last_ok.as_ref()
+        };
+        report.filter(|report| report.is_current(now))
+    }
+}
+
 impl QuotaPoller {
     /// A poller using the real provider probes. Starts no background work until asked.
     pub(crate) fn live() -> Self {
@@ -352,39 +400,14 @@ impl QuotaPoller {
     #[cfg(test)]
     fn max_used_percent_at(&self, names: &[&str], now: u64) -> Option<(String, f64)> {
         let state = lock(&self.state);
-        let mut worst: Option<(String, f64)> = None;
+        let mut worst = None;
         for &name in names {
-            let Some(entry) = state.entries.get(name) else {
-                continue;
-            };
-            let report = if entry.report.status == QuotaStatus::Ok {
-                Some(&entry.report)
-            } else {
-                entry.last_ok.as_ref()
-            };
-            let Some(report) = report.filter(|report| {
-                // One fetched "later" than now was read before the clock went back: how old it is
-                // is unknown, so it is not trusted, past a minute's skew.
-                report.fetched_at.is_some_and(|at| {
-                    at <= now.saturating_add(CLOCK_SKEW.as_secs())
-                        && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
-                })
-            }) else {
-                continue;
-            };
-            let has_primary = report.windows.iter().any(|w| w.short_label.is_some());
-            for window in &report.windows {
-                if (has_primary && window.short_label.is_none())
-                    || window.resets_at.is_some_and(|at| at <= now)
-                {
-                    continue;
-                }
-                if worst
-                    .as_ref()
-                    .is_none_or(|(_, pct)| window.used_percent > *pct)
-                {
-                    worst = Some((name.to_owned(), window.used_percent));
-                }
+            if let Some(report) = state
+                .entries
+                .get(name)
+                .and_then(|entry| entry.current_ok(now))
+            {
+                report.raise_worst(name, now, &mut worst);
             }
         }
 
@@ -407,44 +430,15 @@ impl QuotaPoller {
 
         for &name in names {
             let entry = state.entries.get(name);
-            let fresh_ok = entry.and_then(|entry| {
-                let report = if entry.report.status == QuotaStatus::Ok {
-                    Some(&entry.report)
-                } else {
-                    entry.last_ok.as_ref()
-                };
-                report.filter(|report| {
-                    report.fetched_at.is_some_and(|at| {
-                        at <= now.saturating_add(CLOCK_SKEW.as_secs())
-                            && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
-                    })
-                })
-            });
-            if let Some(report) = fresh_ok {
-                let has_primary = report.windows.iter().any(|w| w.short_label.is_some());
-                for window in &report.windows {
-                    if (has_primary && window.short_label.is_none())
-                        || window.resets_at.is_some_and(|at| at <= now)
-                    {
-                        continue;
-                    }
-                    if worst
-                        .as_ref()
-                        .is_none_or(|(_, pct)| window.used_percent > *pct)
-                    {
-                        worst = Some((name.to_owned(), window.used_percent));
-                    }
-                }
+            if let Some(report) = entry.and_then(|entry| entry.current_ok(now)) {
+                report.raise_worst(name, now, &mut worst);
                 continue;
             }
 
             let fresh_unavailable = entry.is_some_and(|entry| {
                 entry.report.status == QuotaStatus::Unavailable
                     && !entry.report.unverified_unavailable
-                    && entry.report.fetched_at.is_some_and(|at| {
-                        at <= now.saturating_add(CLOCK_SKEW.as_secs())
-                            && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
-                    })
+                    && entry.report.is_current(now)
             });
             if !fresh_unavailable && has_live_quota(name) && !stale.iter().any(|seen| seen == name)
             {
@@ -514,7 +508,11 @@ impl QuotaPoller {
                     .and_then(|entry| entry.last_ok.clone());
                 let probe = state.next_probe;
                 state.next_probe += 1;
-                let loading = QuotaReport::loading_with_cached(prev_last_ok.as_ref());
+                let loading = prev_last_ok
+                    .as_ref()
+                    .map_or_else(QuotaReport::loading, |ok| {
+                        QuotaReport::carrying(QuotaStatus::Loading, ok)
+                    });
                 state.entries.insert(
                     name.to_owned(),
                     CachedQuota {
@@ -637,15 +635,10 @@ fn store(
             QuotaStatus::Error => {
                 if let Some(ok) = &entry.last_ok {
                     entry.report = QuotaReport {
-                        status: QuotaStatus::Error,
-                        plan: ok.plan.clone(),
-                        windows: ok.windows.clone(),
-                        credits: ok.credits.clone(),
                         message: report.message,
-                        fetched_at: ok.fetched_at,
                         retry_after: report.retry_after,
-                        unverified_unavailable: false,
                         retry_at: report.retry_at,
+                        ..QuotaReport::carrying(QuotaStatus::Error, ok)
                     };
                 } else {
                     entry.report = report;
@@ -742,22 +735,6 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
         Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
     };
 
-    let mut child = match Command::new(&program)
-        .arg("app-server")
-        .current_dir(cwd.path())
-        .env("PATH", search_path)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return QuotaReport::error(format!("could not start codex app-server: {error}"));
-        }
-    };
-
     let requests = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","#,
         r#""params":{"clientInfo":{"name":"postil","version":""#,
@@ -771,10 +748,15 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
         r#"{"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read","params":{}}"#,
         "\n",
     );
-    let result = query_stdio_server(&mut child, "codex app-server", requests, |_, stdout| {
-        collect_codex_replies(stdout)
-    });
-    drop(child::end(&mut child));
+    let result = query_stdio_server(
+        Command::new(&program)
+            .arg("app-server")
+            .current_dir(cwd.path())
+            .env("PATH", search_path),
+        "codex app-server",
+        requests,
+        |_, stdout| collect_codex_replies(stdout),
+    );
 
     match result {
         Ok((account, limits)) => parse_codex_quota(account.as_ref(), limits.as_ref()),
@@ -782,10 +764,31 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
     }
 }
 
+/// Starts `command`, a JSON-RPC stdio server, in a process group of its own, sends it
+/// `requests`, collects its replies as [`exchange`] says, and ends the group.
+fn query_stdio_server<T: Send + 'static>(
+    command: &mut Command,
+    server_name: &'static str,
+    requests: &str,
+    collect: impl FnOnce(&mut ChildStdin, ChildStdout) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not start {server_name}: {error}"))?;
+    let reply = exchange(&mut child, server_name, requests, collect);
+    drop(child::end(&mut child));
+
+    reply
+}
+
 /// Sends `requests` to a running JSON-RPC stdio server and collects its replies within
 /// [`PROBE_TIMEOUT`]. `collect` gets the child's stdin too, to send a request that must wait
 /// for an earlier reply; stdin stays open until `collect` returns. Does not stop the child.
-fn query_stdio_server<T: Send + 'static>(
+fn exchange<T: Send + 'static>(
     child: &mut Child,
     server_name: &'static str,
     requests: &str,
@@ -872,19 +875,27 @@ fn read_jsonrpc_replies(
     Ok(())
 }
 
+/// What `read` takes from the first of `keys` in `json` that holds such a value.
+fn first_of<'a, T>(
+    json: &'a Value,
+    keys: &[&str],
+    read: impl Fn(&'a Value) -> Option<T>,
+) -> Option<T> {
+    keys.iter().find_map(|key| json.get(key).and_then(&read))
+}
+
+/// The text of `value`, trimmed; `None` when it is blank or not a string.
+fn trimmed_str(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
 /// Extracts an `initialize` error message when `"error"` is present and non-null.
 fn rpc_init_error(msg: &Value, server_name: &str) -> Option<String> {
     let err = msg.get("error").filter(|v| !v.is_null())?;
-    Some(
-        err.get("message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || format!("{server_name} refused initialize"),
-                bounded_provider_text,
-            ),
-    )
+    Some(err.get("message").and_then(trimmed_str).map_or_else(
+        || format!("{server_name} refused initialize"),
+        bounded_provider_text,
+    ))
 }
 
 /// Reads `codex app-server` replies until both the account and the rate-limit reply arrived,
@@ -910,20 +921,14 @@ fn collect_codex_replies(stdout: ChildStdout) -> Result<(Option<Value>, Option<V
 }
 
 fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaReport {
-    let auth_mode = account
-        .and_then(|msg| msg.get("result"))
-        .and_then(|res| {
-            res.get("authMode")
-                .or_else(|| res.get("account").and_then(|acc| acc.get("type")))
-        })
-        .and_then(Value::as_str);
-    let plan = account
-        .and_then(|msg| msg.get("result"))
-        .and_then(|res| {
-            res.get("planType")
-                .or_else(|| res.get("account").and_then(|acc| acc.get("planType")))
-        })
-        .and_then(Value::as_str)
+    let account = account.and_then(|msg| msg.get("result"));
+    let named = |key: &str, in_account: &str| {
+        account
+            .and_then(|res| res.get(key).or_else(|| res.get("account")?.get(in_account)))
+            .and_then(Value::as_str)
+    };
+    let auth_mode = named("authMode", "type");
+    let plan = named("planType", "planType")
         .filter(|s| !s.is_empty())
         .map(title_case);
 
@@ -932,8 +937,7 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
     }
 
     // An account read that names no account: signed out, so there is no quota to read.
-    let account_result = account.and_then(|msg| msg.get("result"));
-    if account_result
+    if account
         .and_then(|res| res.get("account"))
         .is_some_and(Value::is_null)
     {
@@ -1242,17 +1246,11 @@ fn collect_antigravity_group(group: &Value, is_primary: bool, out: &mut Vec<Quot
 
     let mut group_windows: Vec<(u8, QuotaWindow)> = Vec::new();
     for bucket in buckets {
-        let used = ["remaining_fraction", "remainingFraction"]
-            .into_iter()
-            .find_map(|key| bucket.get(key).and_then(Value::as_f64))
-            .filter(|val| val.is_finite())
+        let finite =
+            |keys: &[&str]| first_of(bucket, keys, Value::as_f64).filter(|val| val.is_finite());
+        let used = finite(&["remaining_fraction", "remainingFraction"])
             .map(|rem| (1.0 - rem) * 100.0)
-            .or_else(|| {
-                ["used_percent", "usedPercent"]
-                    .into_iter()
-                    .find_map(|key| bucket.get(key).and_then(Value::as_f64))
-                    .filter(|val| val.is_finite())
-            });
+            .or_else(|| finite(&["used_percent", "usedPercent"]));
         let Some(used) = used else {
             continue;
         };
@@ -1263,9 +1261,8 @@ fn collect_antigravity_group(group: &Value, is_primary: bool, out: &mut Vec<Quot
         );
         // Unused buckets report `"1970-01-01T00:00:00Z"` (epoch 0), which means no timer has
         // started yet rather than an imminent reset.
-        let resets_at = ["reset_time", "resetTime", "resets_at", "resetsAt"]
-            .into_iter()
-            .find_map(|key| bucket.get(key).and_then(Value::as_str))
+        let reset_keys = ["reset_time", "resetTime", "resets_at", "resetsAt"];
+        let resets_at = first_of(bucket, &reset_keys, Value::as_str)
             .and_then(parse_rfc3339_secs)
             .filter(|&ts| ts > 0);
         group_windows.push((
@@ -1357,15 +1354,12 @@ fn probe_grok_usage_cli(
 /// Parses the JSON object returned by `grok usage --json` (Grok 2.x). Returns `None` for
 /// non-matching JSON (such as JSON-RPC lines from older shims).
 fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport> {
-    let obj = value.as_object()?;
-    if obj.contains_key("jsonrpc") {
+    if !value.is_object() || value.get("jsonrpc").is_some() {
         return None;
     }
-    let status = obj.get("status").and_then(Value::as_str);
-    let used = ["usedPercent", "used_percent"]
-        .into_iter()
-        .find_map(|key| obj.get(key).and_then(Value::as_f64));
-    if status.is_none() && used.is_none() && !obj.contains_key("plan") {
+    let status = value.get("status").and_then(Value::as_str);
+    let used = first_of(value, &["usedPercent", "used_percent"], Value::as_f64);
+    if status.is_none() && used.is_none() && value.get("plan").is_none() {
         return None;
     }
 
@@ -1373,11 +1367,8 @@ fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport>
         && !st.eq_ignore_ascii_case("ok")
         && used.is_none()
     {
-        let explicit_message = ["message", "error", "detail", "reason"]
-            .into_iter()
-            .filter_map(|key| obj.get(key).and_then(Value::as_str))
-            .map(str::trim)
-            .find(|s| !s.is_empty());
+        let message_keys = ["message", "error", "detail", "reason"];
+        let explicit_message = first_of(value, &message_keys, trimmed_str);
         let is_unauth = st.eq_ignore_ascii_case("unavailable")
             || st.eq_ignore_ascii_case("unauthenticated")
             || explicit_message.is_some_and(says_signed_out);
@@ -1394,58 +1385,77 @@ fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport>
         });
     }
 
-    let plan = obj
+    let plan = value
         .get("plan")
         .and_then(Value::as_str)
-        .map(|s| s.replace(['\r', '\n'], " "))
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| title_case(&bounded_provider_text(s)));
+        .and_then(grok_plan);
+    let window = used.map(|used| {
+        let resets_at = first_of(value, &["resetsAt", "resets_at"], Value::as_str);
+        grok_window(
+            used,
+            value.get("period").and_then(Value::as_str),
+            resets_at.and_then(parse_rfc3339_secs),
+        )
+    });
+    let credits = first_of(value, &["payAsYouGo", "pay_as_you_go"], |payg| {
+        payg.is_object().then_some(payg)
+    })
+    .and_then(parse_grok_pay_as_you_go);
 
-    let mut windows = Vec::new();
-    if let Some(used) = used {
-        let (label, short_label) = grok_period_labels(obj.get("period").and_then(Value::as_str));
-        let resets_at = ["resetsAt", "resets_at"]
-            .into_iter()
-            .find_map(|key| obj.get(key).and_then(Value::as_str))
-            .and_then(parse_rfc3339_secs);
-        windows.push(QuotaWindow {
-            label: label.to_owned(),
-            short_label: Some(short_label.to_owned()),
-            model: None,
-            used_percent: clamp_percent(used),
-            resets_at,
-            detail: None,
-        });
+    Some(grok_report(plan, window, credits, has_api_key))
+}
+
+/// The name of a Grok plan as the page shows it, on one line; `None` when it is blank.
+fn grok_plan(name: &str) -> Option<String> {
+    let name = name.replace(['\r', '\n'], " ");
+    let name = name.trim();
+    (!name.is_empty()).then(|| title_case(&bounded_provider_text(name)))
+}
+
+/// The account's one Grok window, of which `used` percent is spent.
+fn grok_window(used: f64, period: Option<&str>, resets_at: Option<u64>) -> QuotaWindow {
+    let (label, short_label) = grok_period_labels(period);
+
+    QuotaWindow {
+        label: label.to_owned(),
+        short_label: Some(short_label.to_owned()),
+        model: None,
+        used_percent: clamp_percent(used),
+        resets_at,
+        detail: None,
     }
+}
 
-    let credits = ["payAsYouGo", "pay_as_you_go"]
-        .into_iter()
-        .find_map(|key| obj.get(key).and_then(Value::as_object))
-        .and_then(parse_grok_pay_as_you_go);
-
-    if windows.is_empty() && credits.is_none() {
+/// The report of a Grok reply that was read: `Unavailable` when it names neither a window nor
+/// credits.
+fn grok_report(
+    plan: Option<String>,
+    window: Option<QuotaWindow>,
+    credits: Option<CreditInfo>,
+    has_api_key: bool,
+) -> QuotaReport {
+    if window.is_none() && credits.is_none() {
         let message = if plan.is_none() && has_api_key {
             "API key mode — no subscription quota window"
         } else {
             "Grok reported no active quota windows"
         };
 
-        return Some(QuotaReport {
+        return QuotaReport {
             plan,
             ..QuotaReport::unavailable(message)
-        });
+        };
     }
 
-    Some(QuotaReport::ok(plan, windows, credits))
+    QuotaReport::ok(plan, window.into_iter().collect(), credits)
 }
 
-fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<CreditInfo> {
+fn parse_grok_pay_as_you_go(payg: &Value) -> Option<CreditInfo> {
+    const LABEL: &str = "Pay-as-you-go";
+
     let mode = payg.get("mode").and_then(Value::as_str).unwrap_or("");
     let cents = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| payg.get(*k).and_then(Value::as_f64))
+        first_of(payg, keys, Value::as_f64)
             .filter(|v| v.is_finite() && *v >= 0.0)
             .map(|c| c / 100.0)
     };
@@ -1453,37 +1463,22 @@ fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<Cre
 
     if mode.eq_ignore_ascii_case("unlimited") {
         return Some(CreditInfo {
-            label: "Pay-as-you-go".to_owned(),
             used,
-            limit: None,
-            remaining: None,
-            currency: Some("USD".to_owned()),
             unlimited: true,
+            ..CreditInfo::usd(LABEL)
         });
     }
 
     if let Some(limit) = cents(&["limitCents", "limit_cents"]).filter(|&cap| cap > 0.0) {
-        let spent = used.unwrap_or(0.0);
-
-        return Some(CreditInfo {
-            label: "Pay-as-you-go".to_owned(),
-            used: Some(spent),
-            limit: Some(limit),
-            remaining: Some((limit - spent).max(0.0)),
-            currency: Some("USD".to_owned()),
-            unlimited: false,
-        });
+        return Some(CreditInfo::usd_of_limit(LABEL, used.unwrap_or(0.0), limit));
     }
 
     let remaining = cents(&["remainingCents", "remaining_cents"]).filter(|&bal| bal > 0.0)?;
 
     Some(CreditInfo {
-        label: "Pay-as-you-go".to_owned(),
         used,
-        limit: None,
         remaining: Some(remaining),
-        currency: Some("USD".to_owned()),
-        unlimited: false,
+        ..CreditInfo::usd(LABEL)
     })
 }
 
@@ -1493,22 +1488,6 @@ fn probe_grok_stdio(
     search_path: &OsStr,
     has_api_key: bool,
 ) -> QuotaReport {
-    let mut child = match Command::new(program)
-        .args(["agent", "stdio"])
-        .current_dir(cwd)
-        .env("PATH", search_path)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return QuotaReport::error(format!("could not start grok agent stdio: {error}"));
-        }
-    };
-
     let initialize = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","#,
         r#""params":{"protocolVersion":1,"clientCapabilities":"#,
@@ -1517,12 +1496,14 @@ fn probe_grok_stdio(
         "\n",
     );
     let result = query_stdio_server(
-        &mut child,
+        Command::new(program)
+            .args(["agent", "stdio"])
+            .current_dir(cwd)
+            .env("PATH", search_path),
         "grok agent stdio",
         initialize,
         collect_grok_reply,
     );
-    drop(child::end(&mut child));
 
     match result {
         Ok(billing) => parse_grok_quota(billing.as_ref(), has_api_key),
@@ -1593,11 +1574,7 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
             );
         }
         // Grok's `message` can be a bare "Internal error" whose `data` says what went wrong.
-        let message = ["data", "message"]
-            .into_iter()
-            .filter_map(|key| error.get(key).and_then(Value::as_str))
-            .map(str::trim)
-            .find(|s| !s.is_empty())
+        let message = first_of(error, &["data", "message"], trimmed_str)
             .unwrap_or("Not signed in — run `grok login` in a terminal");
 
         // Only signing in again ends an error about credentials: there is no quota to read.
@@ -1612,59 +1589,31 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
         return QuotaReport::error("Grok did not return billing data");
     };
 
-    let plan = ["subscription_tier", "subscriptionTier"]
-        .into_iter()
-        .find_map(|key| result.get(key).and_then(Value::as_str))
-        .map(|s| s.replace(['\r', '\n'], " "))
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| title_case(&bounded_provider_text(s)));
+    let plan_keys = ["subscription_tier", "subscriptionTier"];
+    let plan = first_of(result, &plan_keys, Value::as_str).and_then(grok_plan);
 
-    let mut windows = Vec::new();
+    let mut window = None;
     let mut credits = None;
     if let Some(config) = result.get("config").filter(|v| v.is_object()) {
         // Only emit a window when `creditUsagePercent` is explicitly present: omitting it is
         // not 0% consumption.
-        let used = ["creditUsagePercent", "credit_usage_percent"]
-            .into_iter()
-            .find_map(|key| config.get(key).and_then(Value::as_f64));
-        if let Some(used) = used {
-            let period = ["currentPeriod", "current_period"]
-                .into_iter()
-                .find_map(|key| config.get(key).filter(|v| v.is_object()));
-            let (label, short_label) =
-                grok_period_labels(period.and_then(|p| p.get("type")).and_then(Value::as_str));
+        let used_keys = ["creditUsagePercent", "credit_usage_percent"];
+        window = first_of(config, &used_keys, Value::as_f64).map(|used| {
+            let period = first_of(config, &["currentPeriod", "current_period"], |period| {
+                period.is_object().then_some(period)
+            });
             let resets_at = period
                 .and_then(|p| p.get("end").and_then(Value::as_str))
                 .or_else(|| config.get("billingPeriodEnd").and_then(Value::as_str))
                 .and_then(parse_rfc3339_secs);
-            windows.push(QuotaWindow {
-                label: label.to_owned(),
-                short_label: Some(short_label.to_owned()),
-                model: None,
-                used_percent: clamp_percent(used),
-                resets_at,
-                detail: None,
-            });
-        }
+            let kind = period.and_then(|p| p.get("type")).and_then(Value::as_str);
+
+            grok_window(used, kind, resets_at)
+        });
         credits = parse_grok_credits(config);
     }
 
-    if windows.is_empty() && credits.is_none() {
-        let message = if plan.is_none() && has_api_key {
-            "API key mode — no subscription quota window"
-        } else {
-            "Grok reported no active quota windows"
-        };
-
-        return QuotaReport {
-            plan,
-            ..QuotaReport::unavailable(message)
-        };
-    }
-
-    QuotaReport::ok(plan, windows, credits)
+    grok_report(plan, window, credits, has_api_key)
 }
 
 fn grok_period_labels(period_type: Option<&str>) -> (&'static str, &'static str) {
@@ -1684,24 +1633,13 @@ fn parse_grok_credits(config: &Value) -> Option<CreditInfo> {
     if let Some(limit) = amount(&["onDemandCap", "on_demand_cap"]).filter(|&cap| cap > 0.0) {
         let used = amount(&["onDemandUsed", "on_demand_used"]).unwrap_or(0.0);
 
-        return Some(CreditInfo {
-            label: "On-demand".to_owned(),
-            used: Some(used),
-            limit: Some(limit),
-            remaining: Some((limit - used).max(0.0)),
-            currency: Some("USD".to_owned()),
-            unlimited: false,
-        });
+        return Some(CreditInfo::usd_of_limit("On-demand", used, limit));
     }
     let remaining = amount(&["prepaidBalance", "prepaid_balance"]).filter(|&bal| bal > 0.0)?;
 
     Some(CreditInfo {
-        label: "Prepaid credits".to_owned(),
-        used: None,
-        limit: None,
         remaining: Some(remaining),
-        currency: Some("USD".to_owned()),
-        unlimited: false,
+        ..CreditInfo::usd("Prepaid credits")
     })
 }
 

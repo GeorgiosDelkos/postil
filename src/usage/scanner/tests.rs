@@ -11,8 +11,8 @@ fn resume_of<A: 'static>(stamp: &FileStamp) -> Option<&Resume<A>> {
         .and_then(<dyn std::any::Any + Send + Sync>::downcast_ref::<Resume<A>>)
 }
 
-fn test_session() -> ClaudeSession<'static> {
-    ClaudeSession {
+fn test_session() -> Session<'static> {
+    Session {
         id: "s",
         postil_dir: Path::new("/none"),
     }
@@ -93,7 +93,7 @@ fn a_postil_session_s_transcript_stays_uncounted_as_it_grows() {
     let dir = TempDir::new("scanner-resume-skip");
     let path = dir.path().join("s.jsonl");
     let postil = dir.path().join(".postil");
-    let session = ClaudeSession {
+    let session = Session {
         id: "s",
         postil_dir: &postil,
     };
