@@ -1439,11 +1439,11 @@ fn extract_antigravity_workspace_from_json_prefix(raw: &[u8]) -> Option<String> 
 }
 
 fn extract_antigravity_workspace(content: &str) -> Option<String> {
-    if let Some((_, rest)) = content.split_once("Command Working Directory:") {
-        let line = rest.lines().next()?.trim();
-        if line.starts_with('/') {
-            return Some(line.to_owned());
-        }
+    if let Some((_, rest)) = content.split_once("Command Working Directory:")
+        && let Some(line) = rest.lines().next().map(str::trim)
+        && line.starts_with('/')
+    {
+        return Some(line.to_owned());
     }
     if let Some((_, rest)) = content.split_once("Active Workspaces:") {
         for line in rest.lines().take(4) {
