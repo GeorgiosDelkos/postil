@@ -50,17 +50,23 @@ const USD_TICKS_PER_DOLLAR: f64 = 10_000_000_000.0;
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
-    /// The `(modified, len)` of each companion file the records were also parsed from, `None`
-    /// for one that did not exist: see [`cached_or_parse`].
-    companions: Vec<Option<(Option<SystemTime>, u64)>>,
+    /// The stamp of each companion file the records were also parsed from, `None` for one that
+    /// did not exist: see [`cached_or_parse`].
+    companions: Vec<Option<Stamp>>,
     records: Arc<[LedgerRecord]>,
     /// Where a large transcript's read stopped, to go on from when it grows: a [`Resume`] of
     /// the state its parser keeps (see [`cached_resumable`]).
-    resume: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    resume: Option<Kept>,
 }
 
-/// The `(modified, len)` of each of `files`, `None` for one that is not a file.
-fn companion_stamps(files: &[PathBuf]) -> Vec<Option<(Option<SystemTime>, u64)>> {
+/// When a file was last modified, and its length.
+type Stamp = (Option<SystemTime>, u64);
+
+/// A [`Resume`] of any parser's state.
+type Kept = Arc<dyn std::any::Any + Send + Sync>;
+
+/// The stamp of each of `files`, `None` for one that is not a file.
+fn companion_stamps(files: &[PathBuf]) -> Vec<Option<Stamp>> {
     files
         .iter()
         .map(|file| {
@@ -72,6 +78,7 @@ fn companion_stamps(files: &[PathBuf]) -> Vec<Option<(Option<SystemTime>, u64)>>
         .collect()
 }
 
+#[derive(Default)]
 struct ScanState {
     in_flight: bool,
     /// A Refresh asked for while a scan ran, which may have read a transcript before it
@@ -85,16 +92,11 @@ struct ScanState {
     newer_cache_file: bool,
 }
 
-impl Default for ScanState {
-    fn default() -> Self {
-        Self {
-            in_flight: false,
-            again: false,
-            updated: None,
-            records: Arc::new(Vec::new()),
-            cache: HashMap::new(),
-            newer_cache_file: false,
-        }
+impl ScanState {
+    /// Says that no scan runs, after one that did not end as it should.
+    fn abandon(&mut self) {
+        self.in_flight = false;
+        self.again = false;
     }
 }
 
@@ -357,11 +359,7 @@ impl SessionScanner {
             #[cfg(not(test))]
             Ok(handle) => drop(handle),
             // No scan ran: the next query tries again, rather than after `CACHE_TTL`.
-            Err(_) => {
-                let mut state = lock(&self.state);
-                state.in_flight = false;
-                state.again = false;
-            }
+            Err(_) => lock(&self.state).abandon(),
         }
     }
 
@@ -404,24 +402,23 @@ impl<'a> ScanEnded<'a> {
 
 impl Drop for ScanEnded<'_> {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
+        if self.armed {
+            lock(self.state).abandon();
         }
-        let mut state = lock(self.state);
-        state.in_flight = false;
-        state.again = false;
     }
 }
 
-/// Scans one agent's sessions directory: the directory, `~/.postil`, the last scan's stamps,
-/// this scan's, and the records found.
-type ScanDir = fn(
-    &Path,
-    &Path,
-    &HashMap<PathBuf, FileStamp>,
-    &mut HashMap<PathBuf, FileStamp>,
-    &mut Vec<LedgerRecord>,
-);
+/// One agent's part of a scan.
+struct Scan<'a> {
+    /// `~/.postil`: a session that ran inside it is Postil's own, and not counted.
+    postil_dir: &'a Path,
+    /// The last scan's stamps.
+    prev: &'a HashMap<PathBuf, FileStamp>,
+    /// This scan's stamps, of the files read.
+    next: HashMap<PathBuf, FileStamp>,
+    /// The records found.
+    out: Vec<LedgerRecord>,
+}
 
 fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<LedgerRecord> {
     let postil_dir = PathBuf::from(normalize_cwd(&home.join(".postil").to_string_lossy()));
@@ -432,12 +429,16 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
     let agy_dir = home.join(".gemini/antigravity-cli/brain");
 
     // One agent's sessions under `dir`: the stamps of the files read, and their records.
-    let run = |scan: ScanDir, dir: &Path| {
-        let mut next = HashMap::new();
-        let mut out = Vec::new();
-        scan(dir, &postil_dir, prev, &mut next, &mut out);
+    let run = |scan_dir: fn(&Path, &mut Scan<'_>), dir: &Path| {
+        let mut scan = Scan {
+            postil_dir: &postil_dir,
+            prev,
+            next: HashMap::new(),
+            out: Vec::new(),
+        };
+        scan_dir(dir, &mut scan);
 
-        (next, out)
+        (scan.next, scan.out)
     };
     let (claude, codex, grok, agy) = std::thread::scope(|scope| {
         let h_claude = scope.spawn(|| run(scan_claude_projects, &claude_dir));
@@ -482,32 +483,47 @@ fn cached_or_parse(
     next: &mut HashMap<PathBuf, FileStamp>,
     parse: impl FnOnce(u64) -> Vec<LedgerRecord>,
 ) -> Arc<[LedgerRecord]> {
-    let Ok(meta) = fs::metadata(stamp_file) else {
+    cached(stamp_file, companions, prev, next, |_, _, fallback_ts| {
+        (parse(fallback_ts), None)
+    })
+}
+
+/// The records of `stamp_file`, from `prev` when neither it nor any of `companions` changed,
+/// else from `parse`, which gets the file's metadata, its stamp in `prev`, and the time to use
+/// when the file names none (its modification time), and returns the records and what a later
+/// read of a grown file goes on from. Either way they are stamped in `next`, unless a read
+/// failed partway.
+fn cached(
+    stamp_file: &Path,
+    companions: &[PathBuf],
+    prev: &HashMap<PathBuf, FileStamp>,
+    next: &mut HashMap<PathBuf, FileStamp>,
+    parse: impl FnOnce(&fs::Metadata, Option<&FileStamp>, u64) -> (Vec<LedgerRecord>, Option<Kept>),
+) -> Arc<[LedgerRecord]> {
+    let Some(meta) = fs::metadata(stamp_file).ok().filter(fs::Metadata::is_file) else {
         return Arc::from([]);
     };
-    if !meta.is_file() {
-        return Arc::from([]);
-    }
 
     let modified = meta.modified().ok();
     let len = meta.len();
     let companions = companion_stamps(companions);
-    if let Some(hit) = prev.get(stamp_file)
+    let known = prev.get(stamp_file);
+    if let Some(hit) = known
         && hit.len == len
         && hit.modified == modified
         && hit.companions == companions
     {
-        let records = Arc::clone(&hit.records);
         next.insert(stamp_file.to_owned(), hit.clone());
 
-        return records;
+        return Arc::clone(&hit.records);
     }
 
     let fallback_ts = modified
-        .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     READ_FAILED.set(false);
-    let records: Arc<[LedgerRecord]> = Arc::from(parse(fallback_ts));
+    let (records, resume) = parse(&meta, known, fallback_ts);
+    let records: Arc<[LedgerRecord]> = Arc::from(records);
     // Records from a read that failed partway are used this once, not kept: kept, the file's
     // usage would stay short until it changed again, which a finished session never does.
     if READ_FAILED.replace(false) {
@@ -521,7 +537,7 @@ fn cached_or_parse(
             len,
             companions,
             records: Arc::clone(&records),
-            resume: None,
+            resume,
         },
     );
 
@@ -599,64 +615,27 @@ fn cached_resumable<A: Clone + Send + Sync + 'static>(
 ) -> Arc<[LedgerRecord]> {
     use std::os::unix::fs::MetadataExt;
 
-    let Ok(meta) = fs::metadata(path) else {
-        return Arc::from([]);
-    };
-    if !meta.is_file() {
-        return Arc::from([]);
-    }
+    cached(path, &[], prev, next, |meta, known, fallback_ts| {
+        let file = (meta.dev(), meta.ino());
+        let from = known
+            .and_then(|known| known.resume.as_deref())
+            .and_then(<dyn std::any::Any + Send + Sync>::downcast_ref::<Resume<A>>)
+            .filter(|resume| resume.file == file && resume.offset <= meta.len())
+            .cloned();
+        let (records, resume) = match from {
+            Some(resume) if resume.skipped => (Vec::new(), Some(resume)),
+            from => parse(fallback_ts, from, meta.len() >= RESUME_MIN_BYTES),
+        };
 
-    let modified = meta.modified().ok();
-    let len = meta.len();
-    let file = (meta.dev(), meta.ino());
-    let hit = prev.get(path);
-    if let Some(hit) = hit
-        && hit.len == len
-        && hit.modified == modified
-    {
-        let records = Arc::clone(&hit.records);
-        next.insert(path.to_owned(), hit.clone());
+        let resume = resume.map(|resume| Arc::new(Resume { file, ..resume }) as Kept);
 
-        return records;
-    }
-
-    let fallback_ts = modified
-        .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let from = hit
-        .and_then(|hit| hit.resume.as_deref())
-        .and_then(<dyn std::any::Any + Send + Sync>::downcast_ref::<Resume<A>>)
-        .filter(|resume| resume.file == file && resume.offset <= len)
-        .cloned();
-    READ_FAILED.set(false);
-    let (records, resume) = match from {
-        Some(resume) if resume.skipped => (Vec::new(), Some(resume)),
-        from => parse(fallback_ts, from, len >= RESUME_MIN_BYTES),
-    };
-    let records: Arc<[LedgerRecord]> = Arc::from(records);
-    if READ_FAILED.replace(false) {
-        return records;
-    }
-
-    let resume = resume
-        .map(|resume| Arc::new(Resume { file, ..resume }) as Arc<dyn std::any::Any + Send + Sync>);
-    next.insert(
-        path.to_owned(),
-        FileStamp {
-            modified,
-            len,
-            companions: Vec::new(),
-            records: Arc::clone(&records),
-            resume,
-        },
-    );
-
-    records
+        (records, resume)
+    })
 }
 
-/// Whose transcript a Claude file is: the session's id, and `~/.postil`, inside which a
-/// session is Postil's own and not counted.
-struct ClaudeSession<'a> {
+/// Whose transcript a file is: the session's id, and `~/.postil`, inside which a session is
+/// Postil's own and not counted.
+struct Session<'a> {
     id: &'a str,
     postil_dir: &'a Path,
 }
@@ -665,7 +644,7 @@ struct ClaudeSession<'a> {
 /// subagent's (see [`scan_claude_subagents`]).
 fn cached_claude(
     path: &Path,
-    session: &ClaudeSession<'_>,
+    session: &Session<'_>,
     secondary: bool,
     prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,

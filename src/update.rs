@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::sync::lock;
+use crate::usage::hex_nibble;
 
 /// Where the latest published release is asked for. GitHub leaves drafts and prereleases out
 /// of `latest`; [`parse_release`] refuses them all the same.
@@ -98,7 +99,7 @@ impl Version {
                 && part.len() <= 9
                 && part.bytes().all(|byte| byte.is_ascii_digit())
                 && (part == "0" || !part.starts_with('0'));
-            plain.then(|| part.parse::<u64>().ok()).flatten()
+            if plain { part.parse().ok() } else { None }
         });
         let version = Self {
             major: parts.next()??,
@@ -243,9 +244,7 @@ fn parse_digest(text: &str) -> Option<Digest> {
     }
     let mut digest = [0; 32];
     for (byte, [high, low]) in digest.iter_mut().zip(bytes.as_chunks::<2>().0) {
-        let high = char::from(*high).to_digit(16)?;
-        let low = char::from(*low).to_digit(16)?;
-        *byte = u8::try_from(high * 16 + low).ok()?;
+        *byte = (hex_nibble(*high)? << 4) | hex_nibble(*low)?;
     }
 
     Some(digest)
@@ -260,10 +259,7 @@ fn checksum_for(sums: &str, name: &str) -> Result<Digest, String> {
         let Some((digest, file)) = line.split_once(' ') else {
             continue;
         };
-        let file = file
-            .strip_prefix(' ')
-            .or_else(|| file.strip_prefix('*'))
-            .unwrap_or(file);
+        let file = file.strip_prefix([' ', '*']).unwrap_or(file);
         if file != name {
             continue;
         }
@@ -1011,22 +1007,19 @@ fn only_app(unpacked: &Path) -> Result<PathBuf, String> {
 /// folders and links, following no link: a download that unpacks to far more than an app is
 /// refused before any tool reads it.
 fn check_size(root: &Path, max_bytes: u64, max_entries: usize) -> Result<(), String> {
-    let too_large = || "the update unpacks to far more than Postil is".to_owned();
+    let unreadable = |error: io::Error| format!("the update cannot be read: {error}");
     let mut bytes = 0u64;
     let mut entries = 0usize;
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop() {
-        let listed =
-            fs::read_dir(&folder).map_err(|error| format!("the update cannot be read: {error}"))?;
-        for entry in listed {
-            let entry = entry.map_err(|error| format!("the update cannot be read: {error}"))?;
-            let found = fs::symlink_metadata(entry.path())
-                .map_err(|error| format!("the update cannot be read: {error}"))?;
+        for entry in fs::read_dir(&folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let found = fs::symlink_metadata(entry.path()).map_err(unreadable)?;
 
             entries += 1;
             bytes = bytes.saturating_add(found.len());
             if entries > max_entries || bytes > max_bytes {
-                return Err(too_large());
+                return Err("the update unpacks to far more than Postil is".to_owned());
             }
 
             if found.is_dir() {
