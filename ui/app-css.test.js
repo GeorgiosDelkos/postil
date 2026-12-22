@@ -202,6 +202,15 @@ test("the welcome screen hides project switching and view navigation when no pro
 test("project tiles have enough spacing so hover graphics do not crowd each other", () => {
   const gap = Number(rule(".project-tiles").match(/gap: (\d+)px;/)?.[1]);
   assert.ok(gap >= 8, `expected .project-tiles gap >= 8px, got ${gap}`);
+  const rightPad = Number(
+    rule(".project-slot .project-tile").match(/padding-right: (\d+)px;/)?.[1],
+  );
+  assert.ok(
+    rightPad >= 48,
+    `expected .project-slot .project-tile padding-right >= 48px, got ${rightPad}`,
+  );
+  const orbGlow = Number(rule(".project-tile .orb").match(/0 0 (\d+)px /)?.[1]);
+  assert.ok(orbGlow <= 16, `expected .project-tile .orb glow <= 16px, got ${orbGlow}`);
 });
 
 test("the dock's Find says only Find when too narrow for its words (#376)", () => {
