@@ -35,7 +35,7 @@ import { whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
-import { collectPrPipelines, commenterOf } from "./reviews-overview.js";
+import { asSent, collectPrPipelines, commenterOf } from "./reviews-overview.js";
 import {
   contextFill,
   elapsed,
@@ -3148,12 +3148,18 @@ export function runsView({
           icon: "bolt",
           key: `address:${root.id}`,
         });
+        if (extras.comments.some((c) => !commenterOf(c).ours)) {
+          const hint =
+            "Comments from outside the repository are shown as the agent gets them. Read one before you tick it.";
+          cBox.append(el("p", "hub-insp-hint", hint));
+        }
+
         for (const c of extras.comments) {
           const commenter = commenterOf(c);
           const row = el("div", "proposal-item");
           const cb = postilCheckbox({
             checked: extras.selectedComments.has(c.id),
-            ariaLabel: `Select comment by ${c.author || "reviewer"}`,
+            ariaLabel: `Select comment by ${c.author || "reviewer"}, ${commenter.says}`,
             onChange: (checked) => {
               if (checked) extras.selectedComments.add(c.id);
               else extras.selectedComments.delete(c.id);
@@ -3167,7 +3173,10 @@ export function runsView({
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
             el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
-            markdownView(c.body, "md-small"),
+            // Read before it is ticked, so whole: Markdown would hide a part of it.
+            commenter.ours
+              ? markdownView(c.body, "md-small")
+              : el("div", "comment-source", asSent(c.body)),
           );
           row.append(cb, infoEl);
           cBox.append(row);

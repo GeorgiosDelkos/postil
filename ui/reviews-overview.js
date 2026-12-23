@@ -159,7 +159,7 @@ const COMMENTERS = {
   OWNER: ["owner of the repository", true],
   MEMBER: ["member of its organization", true],
   COLLABORATOR: ["collaborator", true],
-  CONTRIBUTOR: ["contributed before, no other link", false],
+  CONTRIBUTOR: ["contributed before", false],
   FIRST_TIME_CONTRIBUTOR: ["first contribution here", false],
   FIRST_TIMER: ["first contribution on GitHub", false],
   NONE: ["no link to the repository", false],
@@ -171,6 +171,19 @@ export function commenterOf(c) {
   const [says, ours] = COMMENTERS[c?.association] ?? ["link to the repository unknown", false];
 
   return { says, ours };
+}
+
+// What a comment may hold that no page draws: format characters (zero-width spaces, direction
+// marks, tag characters) and variation selectors, but for the two that join and color emoji.
+const UNSEEN = /(?!\u200d|\ufe0f)(?:\p{Cf}|\p{Variation_Selector})/gu;
+
+// A comment's `text` as the agent is sent it, with what cannot be seen written out: a comment
+// drawn as Markdown leaves out what it hides (`<!-- -->`, a link's definition).
+export function asSent(text) {
+  return text.replace(
+    UNSEEN,
+    (unseen) => `[U+${unseen.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`,
+  );
 }
 
 // How many of the files left out of a review's diff are named on the page.

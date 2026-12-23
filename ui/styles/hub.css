@@ -1576,6 +1576,11 @@ body.hub-mode > .divider {
   background: var(--raised);
 }
 
+.comment-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .proposal-text {
   flex: 1;
   display: flex;

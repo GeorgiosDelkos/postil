@@ -4,6 +4,7 @@ import {
   REVIEWS_PANE_DEFAULTS,
   REVIEWS_PANE_LIMITS,
   autoPrVerdict,
+  asSent,
   commenterOf,
   collectPrPipelines,
   collectReviewRuns,
@@ -422,4 +423,10 @@ test("a commenter's link to the repository is said, and only its own people coun
   for (const unknown of [{}, { association: "" }, { association: "MANNEQUIN" }]) {
     assert.deepEqual(commenterOf(unknown), { says: "link to the repository unknown", ours: false });
   }
+});
+
+test("a comment from outside is shown as it is sent, with what cannot be seen written out", () => {
+  assert.equal(asSent("Fix it. <!-- and more -->\n[a]: b"), "Fix it. <!-- and more -->\n[a]: b");
+  assert.equal(asSent("a\u200bb\u202ec\u{e0041}d\ufe01"), "a[U+200B]b[U+202E]c[U+E0041]d[U+FE01]");
+  assert.equal(asSent("👩\u200d💻 ❤\ufe0f é"), "👩\u200d💻 ❤\ufe0f é");
 });
