@@ -617,14 +617,16 @@ fn conclude(tree: &Repo) -> Result<Option<String>> {
 /// in it perhaps, which the commit would put in the branch. A turn that ends well is checked
 /// before its commit ([`unfinished`]); this keeps the commit of one stopped by force out too,
 /// and settles a merge that turn took back ([`standing`]), whose leftovers must not be
-/// committed either.
+/// committed either. A merge git cannot be asked about blocks the commit too.
 pub(super) fn blocks_commit(tree: &Repo) -> Option<String> {
-    match standing(tree, true) {
-        Ok(Standing::UnderWay(note)) => {
-            let open = note.open_paths(tree).ok()?;
-            (!open.is_empty()).then(|| format!("unresolved merge conflicts in {}", named(&open)))
-        }
-        Ok(_) => None,
+    let open = standing(tree, true).and_then(|stood| match stood {
+        Standing::UnderWay(note) => note.open_paths(tree),
+        _ => Ok(Vec::new()),
+    });
+
+    match open {
+        Ok(open) if open.is_empty() => None,
+        Ok(open) => Some(format!("unresolved merge conflicts in {}", named(&open))),
         Err(error) => Some(unchecked(&error)),
     }
 }
@@ -1395,6 +1397,31 @@ mod tests {
         assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
         assert_eq!(repo.head().unwrap().unwrap(), ours);
         assert!(MergeNote::read(&repo).is_none());
+    }
+
+    /// A merge under way whose unmerged paths git cannot list blocks the commit: the paths may
+    /// be marked resolved with their conflict markers in them.
+    #[test]
+    fn a_merge_whose_open_paths_cannot_be_read_blocks_the_commit() {
+        let (dir, repo, theirs) = parted("conflicts-unread");
+        let root = dir.path();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["add", "--all"]);
+        let index = root.join(".git/index");
+        let whole = fs::read(&index).unwrap();
+
+        fs::write(&index, "no index").unwrap();
+        let said = blocks_commit(&repo).expect("nothing says the paths are resolved");
+        assert!(
+            said.starts_with("the merge Postil started could not be checked: "),
+            "{said}"
+        );
+
+        fs::write(&index, whole).unwrap();
+        assert_eq!(
+            blocks_commit(&repo).as_deref(),
+            Some("unresolved merge conflicts in a.txt")
+        );
     }
 
     #[test]
