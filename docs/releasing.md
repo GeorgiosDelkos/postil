@@ -27,32 +27,40 @@ around it. What an installed copy accepts as an update is in [updates.md](update
 
 ## Each release
 
-1. Everything meant for it is on `main`, with its checks green, and a dry run of `main` passed.
-2. The version in `Cargo.toml` is the new one (and in `Cargo.lock`: `cargo check` writes it), merged
-   by a pull request. The first release is `0.1.0`, which it already says.
-3. When a stored file changed its format since the last release, the notes say so, with the link
-   to [Going back](updates.md#going-back-to-the-previous-version).
-4. Tag the commit of `main` and push the tag:
+1. The version in `Cargo.toml` is the new one (and in `Cargo.lock`: `cargo check` writes it), merged
+   to `main` by a pull request. The first release is `0.1.0`, which it already says.
+2. `main` is green, and a dry run of that commit passed. Note the commit: it is the one to tag.
+3. Write the notes in a draft release. The update sheet shows them as soon as the release is out,
+   so they cannot wait. When a stored file changed its format since the last release, they say so,
+   with the link to [Going back](updates.md#going-back-to-the-previous-version).
 
    ```sh
-   git fetch origin
-   git tag v0.1.0 origin/main
+   gh release create v0.1.0 --draft --title "Postil v0.1.0" --notes-file notes.md
+   ```
+
+4. Tag that commit and push the tag:
+
+   ```sh
+   git tag v0.1.0 <commit>
    git push origin v0.1.0
    ```
 
-5. Approve the `release` deployment. The release is a draft until the zip and its checksum are on
-   it, then public.
+5. Approve the `release` deployment. The workflow puts the zip and its checksum on the draft, and
+   then publishes it.
 6. Download it from the releases page in a browser, so macOS marks it as downloaded, and open it:
    Gatekeeper asks once and names no unknown developer. Try dictation, and an agent run: both
    depend on what the signed app may do, which an unsigned build does not show.
-7. Edit the release's notes.
+
+When a run of the tag fails for a passing reason, run its failed jobs again within 7 days, while
+the built app is kept. When the code must change, release a higher version: a tag is never moved.
 
 The first release does not reach copies built with `scripts/install.sh`: such a copy never replaces
 itself, and one that is also `0.1.0` sees nothing newer. Install the first one by hand.
 
 ## When a release is bad
 
-- Mark it as a prerelease (`gh release edit vX.Y.Z --prerelease`), or delete it: Postil asks for the
-  latest full release, so it is offered to nobody else.
+- Delete the release (`gh release delete vX.Y.Z`), and leave its tag. Postil then offers it to
+  nobody new, and a copy that had already found it cannot download it. Marking it as a prerelease
+  only stops new offers: its files can still be downloaded.
 - Copies that already updated stay on it, since Postil never offers an older version. Fix it with a
-  higher version. Never move a tag or replace a published zip.
+  higher version. Never replace a published zip.

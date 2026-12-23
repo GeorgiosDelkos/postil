@@ -94,26 +94,38 @@ seconds, nothing is opened, then or at a later quit.
 one's place in Applications, named `Postil.app`; or download that version from the releases page.
 The older app then says that the newer one exists; it installs nothing by itself.
 
-**Your files.** Each file Postil keeps has a format version, and an older Postil never writes over
-a file of a newer format. If no format changed between the two versions, there is nothing to do.
-If one did, the older app says so, or shows nothing where that file's content was:
+**Your files.** Each file Postil keeps has a format version, and an older Postil never saves over
+a file of a newer format, but for Settings › "Reset to defaults…", which asks first. If no format
+changed between the two versions, there is nothing to do. If one did, the older app says so, or
+shows nothing where that file's content was:
 
 | File of a newer format | What the older app does |
 | --- | --- |
 | `~/.config/postil/settings.json` | Uses the defaults, says so, and saves no setting |
-| `review.json` (notes), `threads.json` | Says the file's version, and cannot open notes or threads |
+| `review.json` (notes), `threads.json`, `analysis.json` (diagrams) | Says the file's version, and cannot open them |
 | `runs/R<n>.jsonl` | Does not read that run |
 | `pipelines.json`, plans, Autopilot's files, the Hub's | Shows none, and saves none |
 
-So **before opening a version whose notes say that a format changed**, quit Postil and copy
-`~/.config/postil` and, for each repository, the folder `postil` in its git directory
-(`git rev-parse --git-dir` names it). To go back, quit Postil, move the newer folders aside, and put
-the copies in their place.
+**Before opening a version whose notes say that a format changed:** quit Postil, and copy
+`~/.config/postil` and, for each folder you open in Postil, linked worktrees included, the folder
+`postil` in its git directory (`git rev-parse --git-dir`, run in that folder, names it).
 
-What was done in the newer version is then not in the older one's lists, but its commits are still
-in git, on the branches `postil/…`. The worktree of a thread the older record does not name is freed
-only when it is clean and holds nothing found nowhere else; any other stays in
-`~/.postil/worktrees`. Keep the newer folders until that work is applied or no longer wanted.
+**To go back to those copies:**
+
+1. Turn Autopilot off: the older records do not know what it started since, so it could start the
+   same work again. Apply, push or finish what is open. Then quit Postil.
+2. Move the newer folders aside, and put the copies in their place.
+3. Copy `runs/active.lock` from each newer `postil` folder over the restored one. It holds the last
+   run number given; without it a new run takes a number already used, and can fail on the
+   worktree that number still has.
+4. Put the older app in place, open it, and turn Autopilot off there too until you have looked at
+   what waits.
+
+Notes, plans, settings and runs made in the newer version are then only in the folders moved
+aside. Keep those to read, but do not put them back once the older app has run. The commits of
+threads made since are still in git, on the branches `postil/…`. The older app frees such a
+thread's worktree only when it is clean and holds nothing found nowhere else; any other stays in
+`~/.postil/worktrees`, or in `.postil/worktrees` at the root of the repository's own volume.
 
 ## For a release
 
