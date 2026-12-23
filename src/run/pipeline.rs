@@ -2343,17 +2343,19 @@ impl Runner {
 
     /// Fails stage `stage`, which `advance_pipeline` moved the pipeline to and which could
     /// not start, with `why`. Not once the pipeline moved on meanwhile: a pipeline stopped
-    /// while its next stage was launching stays stopped.
-    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, why: String) {
+    /// while its next stage was launching stays stopped. Returns whether it failed the stage.
+    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, why: String) -> bool {
         let mut map = lock(&self.pipelines);
         let Some(pipeline) = map
             .get_mut(thread_id)
             .filter(|pipeline| awaits_launch(pipeline, stage))
         else {
-            return;
+            return false;
         };
         pipeline.fail_at(stage, why);
         self.persist_pipelines(&mut map);
+
+        true
     }
 
     /// Starts a new Lane pipeline (`Easy`, `Middle`, or `Hard`) for a GitHub Issue or PR.
@@ -3723,6 +3725,7 @@ impl Runner {
         }
 
         let effort = ended.state().effort.clone();
+        let stopped = ended.state().cancel_asked.is_some();
         let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
@@ -3776,7 +3779,8 @@ impl Runner {
             let on_stage =
                 pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
             let before = (on_stage || turn.answers(pipeline)).then(|| pipeline.clone());
-            let concerned = before.is_some();
+            // A turn the engineer stopped may end before the Stop has marked its pipeline.
+            let concerned = before.is_some() && !stopped;
 
             let settled = panics::catch(|| self.take_in_turn(&mut map, thread_id, turn))
                 .unwrap_or_else(|why| {
@@ -4021,9 +4025,11 @@ impl Runner {
                     launched.err().map(|error| error_chain(&error))
                 });
                 if let Some(why) = refused {
-                    self.fail_unstarted_stage(thread_id, next, why);
+                    let failed = self.fail_unstarted_stage(thread_id, next, why);
                     self.pipeline_changed();
-                    self.tell_where_it_stopped(thread_id);
+                    if failed {
+                        self.tell_where_it_stopped(thread_id);
+                    }
                 }
             }
             Step::Done { read_only } => {

@@ -575,6 +575,7 @@ impl Runner {
             index_cache: Mutex::new(HashMap::new()),
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
+            pipeline_waits: Mutex::new(stage_limits::waits_in(&pipelines)),
             pipelines: Mutex::new(pipelines),
             pipelines_stamp: Mutex::new(pipelines_stamp),
             space_reclaimer: Mutex::new(None),
@@ -589,7 +590,6 @@ impl Runner {
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             stage_limits: Mutex::new(StageLimits::DEFAULT),
             quota_check: Mutex::new(None),
-            pipeline_waits: Mutex::default(),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
@@ -675,6 +675,14 @@ impl Runner {
     /// pipeline's next stage ([`Runner::over_quota`]).
     pub(crate) fn set_quota_check(&self, check: QuotaCheck) {
         *lock(&self.quota_check) = Some(check);
+    }
+
+    /// What the wired quota check says of `agent`; `None` with none wired.
+    #[cfg(test)]
+    pub(crate) fn quota_says(&self, agent: &str) -> Option<String> {
+        let check = lock(&self.quota_check).clone()?;
+
+        check(agent)
     }
 
     /// How many answer-wait timers are under way ([`Runner::request_opened`]).

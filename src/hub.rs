@@ -297,7 +297,8 @@ pub(crate) enum IssueRelevance {
 pub(crate) struct IssueEvaluation {
     /// Unix timestamp (seconds) when this evaluation completed.
     pub(crate) evaluated_at: u64,
-    /// Repository `HEAD` commit OID at evaluation time (changes mark the evaluation stale).
+    /// Repository `HEAD` commit OID at evaluation time. A later commit leaves the evaluation as
+    /// it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repo_head: Option<String>,
     /// Item `revision` (`updated_at` for issues, `updated_at:head_oid` for PRs) when evaluated.
@@ -1544,6 +1545,28 @@ impl HubManager {
         let key = (repo_path.to_owned(), run_id.to_owned(), number);
         let raised = lock(&self.inner).waits.remove(&key);
         if let Some(id) = raised {
+            self.mark_events_read(Some(&id));
+        }
+    }
+
+    /// The pipeline of `item` of `repo_path` waits at its gate or for a decision no more: each
+    /// entry that said so is marked read, one kept from before Postil last started too, which
+    /// [`Self::close_request`] does not know of. Not those of an agent's own request.
+    pub(crate) fn close_pipeline_waits(&self, repo_path: &str, (kind, number): (WorkKind, u64)) {
+        let canonical = canonical_or_raw(repo_path);
+        let ids: Vec<String> = {
+            let inner = lock(&self.inner);
+            let of_repo = |path: &str| path == repo_path || path == canonical;
+            inner
+                .events
+                .iter()
+                .filter(|event| !event.read && event.kind == kind && event.number == number)
+                .filter(|event| of_repo(&event.repo_path))
+                .filter(|event| crate::autopilot::tells_of_a_pipeline_s_wait(event))
+                .map(|event| event.id.clone())
+                .collect()
+        };
+        for id in ids {
             self.mark_events_read(Some(&id));
         }
     }

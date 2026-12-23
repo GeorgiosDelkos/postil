@@ -3214,6 +3214,40 @@ fn a_plan_at_its_gate_and_a_decision_are_told_of_until_answered() {
     site.shutdown();
 }
 
+/// A gate settled after Postil started again, which no longer knows which entry said it waits,
+/// marks that entry read, and leaves an agent's own open request of the same item.
+#[test]
+fn a_settled_gate_s_entry_is_read_also_after_a_restart() {
+    let repo = TempRepo::new("lane-gate-restart");
+    let (site, _nudges) = run_site(&repo, "plain");
+    let root = site_root(&repo.root);
+    site.hub.seed_snapshot(
+        &root,
+        vec![super::hub::sample_auto_issue(&root, 33, "Split")],
+    );
+    let request = |number, state| crate::run::RunRequest {
+        run_id: "R2".to_owned(),
+        request: crate::run::OpenRequest {
+            number,
+            kind: crate::run::RequestKind::Question,
+            title: "Which one?".to_owned(),
+        },
+        item: Some((WorkKind::Issue, 33)),
+        state,
+    };
+    site.on_run_request(Path::new(&root), &request(0, RequestState::Asked));
+    // Under a number the closing does not name, as if raised before the restart.
+    site.on_run_request(Path::new(&root), &request(7, RequestState::Gate));
+    site.on_run_request(Path::new(&root), &request(usize::MAX, RequestState::Closed));
+
+    let events = site.hub.view().events;
+    let read: Vec<_> = events
+        .iter()
+        .map(|event| (event.summary.starts_with("A plan"), event.read))
+        .collect();
+    assert_eq!(read, [(true, true), (false, false)], "{events:?}");
+}
+
 /// A stage's request answered is told of as closed at once, and its answer-wait timer ends
 /// then, not once the wait is over (issue #286).
 #[test]

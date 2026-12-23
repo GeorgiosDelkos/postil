@@ -3131,7 +3131,8 @@ engineer turns on one by one.
   repository, and no setting. The Activity feed and a notification tell the engineer when a
   stage fails (`agentStopped`, "A pipeline failed at …"), and when a plan waits at its gate or a
   pipeline needs a decision (`agentWaits`), under the rules of a request above; the entry of the
-  last two is marked read once the pipeline waits no more. A Stop, which is the engineer's own,
+  last two is marked read once the pipeline waits no more, also when Postil started again since
+  (`HubManager::close_pipeline_waits`). A Stop, which is the engineer's own,
   tells nothing. They use the kinds of event there were, so an older Postil reads the feed.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a

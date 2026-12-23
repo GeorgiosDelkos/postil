@@ -4636,6 +4636,28 @@ fn a_decision_answered_in_another_window_is_not_answered_again() {
     assert!(runner.taking_answer("R1").is_none());
 }
 
+/// A gate that waited when the project was last closed is told of as closed once it is settled.
+#[test]
+fn a_gate_read_from_the_file_is_told_of_as_closed_once_settled() {
+    let dir = TempDir::new("pipeline-gate-reopened");
+    let file = runner(&dir).repo.pipelines_file();
+    let mut gated = sample("R1", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD);
+    gated.owner_pid = None;
+    write_file(&file, &[gated]);
+
+    let reopened = runner(&dir);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = Arc::clone(&told);
+    reopened.set_request_callback(Arc::new(move |_, request| {
+        lock(&kept).push(request.state);
+    }));
+    reopened.pipeline_changed();
+    assert!(lock(&told).is_empty(), "it waits still");
+
+    reopened.stop_pipeline("R1");
+    assert_eq!(*lock(&told), [RequestState::Closed]);
+}
+
 /// Another Postil that is running holds the pipeline: it alone may run its reviews.
 #[test]
 fn a_decision_another_window_holds_is_not_answered_here() {

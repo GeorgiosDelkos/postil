@@ -156,6 +156,10 @@ impl EventStore {
         }
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &HubEvent> {
+        self.events.iter()
+    }
+
     /// Prepends `new_events` (newest first) and trims to [`MAX_EVENTS`].
     pub(crate) fn push_many(&mut self, mut new_events: Vec<HubEvent>) {
         if new_events.is_empty() {

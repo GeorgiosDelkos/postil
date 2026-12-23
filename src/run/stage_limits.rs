@@ -1,6 +1,7 @@
 //! What keeps a pipeline from going on with nobody watching it: how long one of its stages may run,
 //! the quota Autopilot checks before each, and what the engineer is told when it stops for them.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,6 +58,24 @@ impl StageLimits {
 /// The number, in the request callback, of what a pipeline itself waits for: no agent's request has
 /// it.
 const PIPELINE_WAITS: usize = usize::MAX;
+
+impl RunRequest {
+    /// Whether it is what a pipeline itself waits for, or stopped with, and no agent's request.
+    pub(crate) fn is_pipeline_s(&self) -> bool {
+        self.request.number == PIPELINE_WAITS
+    }
+}
+
+/// The gates and decisions that wait in `pipelines`, as read when the project opens: told of before
+/// it last closed, they are told of as closed once settled ([`Runner::close_settled_waits`]).
+pub(super) fn waits_in(pipelines: &HashMap<String, PipelineRun>) -> HashMap<String, RunRequest> {
+    let waits = pipelines.iter().filter_map(|(id, pipeline)| {
+        let wait = stopped_for_the_engineer(pipeline)?;
+        (wait.state != RequestState::Failed).then(|| (id.clone(), wait))
+    });
+
+    waits.collect()
+}
 
 /// What the engineer is told of `pipeline`, which stopped for them: that a stage failed, or that
 /// its plan or a decision waits. `None` for one that did not.
@@ -148,8 +167,9 @@ impl Runner {
 
                 if runner.stop_stage(&thread, &run_id, why) {
                     runner.tell_where_it_stopped(&thread);
-                    let runner = Arc::downgrade(&runner);
-                    force_stop(&runner, &run_id);
+                    let weak = Arc::downgrade(&runner);
+                    drop(runner);
+                    force_stop(&weak, &run_id);
                 }
 
                 return;
@@ -191,7 +211,8 @@ impl Runner {
     /// Why Autopilot does not start stage `stage` of the pipeline of thread `thread_id`, which it
     /// launched: its agent is over the quota limit. `None` for a pipeline of the engineer's, and
     /// when the quota is not known: work under way is not given up for a reading that failed. A
-    /// stage the engineer starts themselves (an approval, a Retry) is not asked about.
+    /// stage the engineer starts themselves (an approval, a Retry) is not asked about; one that
+    /// follows another is, an answered decision's work included.
     pub(super) fn over_quota(&self, thread_id: &str, stage: usize) -> Option<String> {
         let pipeline = self.pipeline(thread_id)?;
         pipeline.autopilot?;
@@ -203,8 +224,13 @@ impl Runner {
 
     /// Tells the request callback that the pipeline of thread `thread_id` stopped for the engineer,
     /// if it did ([`stopped_for_the_engineer`]). A gate or a decision is told of as closed once it
-    /// waits no more ([`Runner::close_settled_waits`]). Called with no lock held.
+    /// waits no more ([`Runner::close_settled_waits`]). Nothing once the project closes, which is
+    /// the engineer's doing. Called with no lock held.
     pub(super) fn tell_where_it_stopped(&self, thread_id: &str) {
+        if self.slots().closed {
+            return;
+        }
+
         let told = lock(&self.pipelines)
             .get(thread_id)
             .and_then(stopped_for_the_engineer);
@@ -221,8 +247,13 @@ impl Runner {
         }
         self.tell_request(&told);
 
-        // Answered while it was told of, its closing found nothing to tell of.
+        // Answered while it was told of, its closing may have come before what it was told made:
+        // it is told again, now that it is there.
         self.close_settled_waits();
+        let waits = told.state != RequestState::Failed;
+        if waits && !lock(&self.pipeline_waits).contains_key(thread_id) {
+            self.tell_wait_closed(Some(told));
+        }
     }
 
     /// Tells the request callback of each gate and decision it was told of that waits no more:

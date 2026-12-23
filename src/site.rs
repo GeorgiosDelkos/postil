@@ -1392,6 +1392,12 @@ impl Site {
                 }
             }) as crate::run::RunRequestCallback
         };
+
+        let make_quota_check = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(move |agent: &str| weak_site.upgrade()?.stage_over_quota(agent, QUOTA_WAIT))
+                as crate::run::QuotaCheck
+        };
         if let Some(project) = self
             .project
             .read()
@@ -1402,6 +1408,7 @@ impl Site {
             project.runner.set_pr_merged_callback(make_merge_cb());
             project.runner.set_pr_opened_callback(make_open_cb());
             project.runner.set_request_callback(make_request_cb());
+            project.runner.set_quota_check(make_quota_check());
         }
 
         for project in lock(&self.background_projects).values() {
@@ -1409,6 +1416,7 @@ impl Site {
             project.runner.set_pr_merged_callback(make_merge_cb());
             project.runner.set_pr_opened_callback(make_open_cb());
             project.runner.set_request_callback(make_request_cb());
+            project.runner.set_quota_check(make_quota_check());
         }
     }
 
@@ -1425,6 +1433,11 @@ impl Site {
         let Some((kind, summary)) = crate::autopilot::request_summary(request) else {
             self.hub
                 .close_request(&root, &request.run_id, request.request.number);
+            if request.is_pipeline_s()
+                && let Some(item) = request.item
+            {
+                self.hub.close_pipeline_waits(&root, item);
+            }
 
             return;
         };

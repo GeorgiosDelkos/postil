@@ -3351,6 +3351,20 @@ fn a_next_stage_reads_the_quota_afresh_and_is_held_only_past_the_limit() {
     assert_eq!(site.stage_over_quota("Claude", WAIT), None);
 }
 
+/// The project open before the background services start asks for the quota as one opened later.
+#[test]
+fn the_project_open_at_start_asks_for_the_quota_too() {
+    let repo = TempRepo::new("autopilot-quota-at-start");
+    repo.write("a.txt", "a\n");
+    let (site, _) = site_over_quota(&repo, &[6]);
+    let site = Arc::new(site);
+    let runner = site.runner().unwrap();
+    assert_eq!(runner.quota_says("Fake"), None);
+
+    site.attach_space_reclaimer_to_existing();
+    assert!(runner.quota_says("Fake").is_some());
+}
+
 /// A launch held back for the quota keeps its place in the queue and the time it began to
 /// wait, however often the queue is retried, and the sheet says whose quota holds it while
 /// Autopilot runs. A retry once took the queue out and put each plan back, a second on: the

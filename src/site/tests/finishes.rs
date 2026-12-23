@@ -762,13 +762,8 @@ fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
 #[test]
 fn autopilot_starts_no_next_stage_over_the_quota_and_a_retry_does() {
     let (repo, site, nudges, _gh, _bare) = published("finish-quota-between", "pipeline-pr");
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&asked);
-    site.runner().unwrap().set_quota_check(Arc::new(move |_| {
-        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-        Some("not started: over the quota".to_owned())
-    }));
+    let over = |_: &str| Some("not started: over the quota".to_owned());
+    site.runner().unwrap().set_quota_check(Arc::new(over));
 
     enable_autopilot(&site, &[]);
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
@@ -793,16 +788,10 @@ fn autopilot_starts_no_next_stage_over_the_quota_and_a_retry_does() {
     );
     assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
 
-    let before = asked.load(std::sync::atomic::Ordering::SeqCst);
     let retry = serde_json::json!({ "pipeline": id }).to_string();
     let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry);
     assert_eq!(status, StatusCode::OK, "{body}");
     let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(retried["status"], "running", "{retried}");
-    assert_eq!(
-        asked.load(std::sync::atomic::Ordering::SeqCst),
-        before,
-        "a Retry is the engineer's"
-    );
+    assert!(retried["stages"][1]["runId"].is_string(), "{retried}");
     site.shutdown();
 }

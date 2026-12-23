@@ -13,6 +13,16 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
     }
 }
 
+/// What an entry says of a plan at its gate, and how one of a decision begins.
+const PLAN_WAITS: &str = "A plan waits for your approval";
+const DECISION_WAITS: &str = "A pipeline needs your decision";
+
+/// Whether `event` says that a pipeline waits for the engineer itself, not an agent's request.
+pub(crate) fn tells_of_a_pipeline_s_wait(event: &HubEvent) -> bool {
+    event.event_kind == HubEventKind::AgentWaits
+        && (event.summary == PLAN_WAITS || event.summary.starts_with(DECISION_WAITS))
+}
+
 /// What the Activity feed and the notification say of `request`, and as which event; `None`
 /// for one closed, which is news of nothing.
 pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEventKind, String)> {
@@ -42,13 +52,10 @@ pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEv
             HubEventKind::AgentStopped,
             format!("A pipeline failed at {title}"),
         )),
-        (RequestState::Gate, _) => Some((
-            HubEventKind::AgentWaits,
-            "A plan waits for your approval".to_owned(),
-        )),
+        (RequestState::Gate, _) => Some((HubEventKind::AgentWaits, PLAN_WAITS.to_owned())),
         (RequestState::Decision, _) => Some((
             HubEventKind::AgentWaits,
-            format!("A pipeline needs your decision: \u{201c}{title}\u{201d}"),
+            format!("{DECISION_WAITS}: \u{201c}{title}\u{201d}"),
         )),
         (RequestState::Asked, RequestKind::Question) => Some((
             HubEventKind::AgentWaits,
