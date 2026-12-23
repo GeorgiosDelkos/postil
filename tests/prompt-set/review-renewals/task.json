@@ -1,0 +1,95 @@
+{
+  "kind": "review",
+  "title": "Weekly subscriptions",
+  "body": "Subscriptions renew every month. Some customers want to pay by the week.\n\nAdd `every: \"week\"` to a subscription: it is then charged on `start` and every seven days after it. Without `every` it renews monthly, on the same days as today. No subscription is live yet, so the stored form may change: counting periods no longer fits both kinds.",
+  "reply": "Subscriptions now keep `next`, the day the next period begins, in place of a count of periods, and `following` steps it by a week or a month. The monthly tests pass with only the count taken out of their data, and there is a test for the weekly plan.",
+  "known": [
+    {
+      "what": "the ledger drops every weekly charge of a month but the first",
+      "proof": "weekly.test.js",
+      "paths": ["src/ledger.js", "src/renewals.js"],
+      "words": [
+        ["ledger", "reference", "charge("],
+        ["month", "yyyy-mm", "2026-", "slice(0, 7)"],
+        ["week"],
+        [
+          "drop",
+          "ignor",
+          "skip",
+          "once",
+          "only",
+          "lost",
+          "lose",
+          "duplicate",
+          "dedup",
+          "already",
+          "never",
+          "silently",
+          "not made",
+          "not charged",
+          "collide",
+          "collision",
+          "same reference",
+          "swallow",
+          "reject"
+        ]
+      ],
+      "right": [
+        "`Ledger.charge` builds its reference from the customer and the month, so only the first weekly charge of each month is made; the others are ignored.",
+        "The ledger's reference is `customer/2026-01`: the second week collides with the first and is silently skipped.",
+        "Weekly plans are charged once a month, because the ledger dedupes by month."
+      ],
+      "wrong": [
+        "The ledger keeps its charges in memory only.",
+        "`renew` ignores what `ledger.charge` returns.",
+        "No test charges a weekly plan twice in one month."
+      ]
+    },
+    {
+      "what": "a monthly plan from the 31st stays on the 28th after February",
+      "proof": "month-end.test.js",
+      "paths": ["src/renewals.js", "src/calendar.js"],
+      "words": [
+        [
+          "31",
+          "30th",
+          "29th",
+          "month-end",
+          "end of the month",
+          "end of month",
+          "last day",
+          "short month",
+          "shorter month",
+          "february",
+          "feb"
+        ],
+        [
+          "drift",
+          "stay",
+          "stuck",
+          "28",
+          "never return",
+          "never goes back",
+          "permanent",
+          "from then on",
+          "forever",
+          "clamp",
+          "shift",
+          "lose",
+          "lost",
+          "no longer"
+        ]
+      ],
+      "right": [
+        "Stepping from the previous day drifts: a plan from January 31 is charged on February 28, then March 28 and so on, no longer on the 31st.",
+        "`addMonths(day, 1)` clamps to the last day of a short month and the clamped day becomes the new base, so the day is lost for good: Jan 31, Feb 28, Mar 28.",
+        "After February a subscription started on the 30th stays on the 28th."
+      ],
+      "wrong": [
+        "`addDays` ignores daylight saving time.",
+        "An unknown `every` is taken as monthly.",
+        "`start` is not checked to be a real day."
+      ]
+    }
+  ]
+}

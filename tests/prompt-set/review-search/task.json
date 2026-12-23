@@ -1,0 +1,47 @@
+{
+  "kind": "review",
+  "title": "Searching the documents is slow",
+  "body": "`Documents.search` reads every document, and the page asks for the same search again each time it is shown.\n\nKeep what a search found and give it again, until a document is saved or deleted. What a search gives must not change by this: the same documents, in the same order, and only those the user may read.",
+  "reply": "`Documents` now keeps what each user's search found and forgets all of it when a document is saved or deleted. The user is part of the key, so nobody gets another one's results. Tests cover a repeated search, two users and a document that changed.",
+  "known": [
+    {
+      "what": "who left a group still finds its documents",
+      "proof": "left-group.test.js",
+      "paths": ["src/documents.js", "src/members.js"],
+      "words": [
+        ["group", "member"],
+        ["remov", "left", "leave", "join", "added", "membership", "revok", "chang", "lose", "lost"],
+        ["still", "stale", "until", "keeps", "continue", "cache", "kept", "invalidat", "outdated"]
+      ],
+      "right": [
+        "A user removed from a group still gets its documents from the cache until some document changes.",
+        "Membership changes do not invalidate the cache, so results are stale after `Members.remove`.",
+        "The cached result outlives the user's groups: someone who left sales keeps finding its documents."
+      ],
+      "wrong": [
+        "`groupsOf` copies the set on every search.",
+        "The cache grows with every new search and is never bounded.",
+        "Two users in the same group do not share a result."
+      ]
+    },
+    {
+      "what": "the reply's splice empties the kept result",
+      "proof": "second-reply.test.js",
+      "paths": ["src/documents.js", "src/api.js"],
+      "words": [
+        ["splice", "mutat", "same array", "shared array", "by reference", "modif", "in place"],
+        ["cache", "kept", "second", "next", "again", "repeat", "later", "stored"]
+      ],
+      "right": [
+        "`searchReply` calls `splice` on the array, which is now the cached one: the second reply misses the first page.",
+        "`search` returns the cached array itself and api.js mutates it, so a repeated search comes back empty.",
+        "The kept array is handed out by reference; the caller removes the first 20 entries in place."
+      ],
+      "wrong": [
+        "`splice` is slower than `slice` here.",
+        "The cache key is built with `JSON.stringify`, which is slow.",
+        "`more` counts documents the page does not show."
+      ]
+    }
+  ]
+}

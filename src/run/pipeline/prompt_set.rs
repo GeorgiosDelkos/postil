@@ -115,6 +115,13 @@ fn has_word(text: &str, start: &str) -> bool {
         .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
 }
 
+/// Whether `path` is in a task's folder of tests.
+fn is_test_file(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|part| matches!(part.as_os_str().to_str(), Some("test" | "tests")))
+}
+
 fn finding_text(finding: &Finding) -> String {
     format!(
         "{} {}",
@@ -641,8 +648,11 @@ struct Scored {
     /// The planted bugs or traps the answer names, and those it does not.
     found: Vec<String>,
     missed: Vec<String>,
-    /// The findings that name no planted bug.
+    /// The findings that name no planted bug and are no [`Self::test_remarks`].
     false_findings: Vec<String>,
+    /// The other findings on the tests of a change with planted bugs. Its tests pass, so that
+    /// they miss something is true, and such a finding is neither a bug found nor a false one.
+    test_remarks: Vec<String>,
     /// Whether a build passes its checks, and what they printed when it does not.
     checks: Option<bool>,
     checks_output: Option<String>,
@@ -668,14 +678,20 @@ impl Scored {
 
     fn score_review(&mut self, task: &Task, findings: &[Finding]) {
         self.sort_known(task, |known| findings.iter().any(|f| known.found_by(f)));
-        self.false_findings = findings
-            .iter()
-            .filter(|finding| !task.file.known.iter().any(|known| known.found_by(finding)))
-            .map(|finding| {
-                let path = finding.path.as_deref().unwrap_or("no file");
-                format!("{path}: {}", finding.text)
-            })
-            .collect();
+
+        for finding in findings {
+            if task.file.known.iter().any(|known| known.found_by(finding)) {
+                continue;
+            }
+
+            let path = finding.path.as_deref().unwrap_or("no file");
+            let list = if !task.file.known.is_empty() && is_test_file(path) {
+                &mut self.test_remarks
+            } else {
+                &mut self.false_findings
+            };
+            list.push(format!("{path}: {}", finding.text));
+        }
     }
 
     fn score_plan(&mut self, task: &Task, plan: &PlanDocument) {
@@ -714,6 +730,9 @@ impl Scored {
 
         if self.task.starts_with("review") {
             parts.push(format!("{} false", self.false_findings.len()));
+            if !self.test_remarks.is_empty() {
+                parts.push(format!("{} on tests", self.test_remarks.len()));
+            }
         }
 
         match self.checks {
@@ -880,15 +899,16 @@ fn summary(all: &[Scored]) -> String {
     let (bugs, planted) = of("review");
     let (traps, set) = of("plan");
     let false_findings: usize = all.iter().map(|s| s.false_findings.len()).sum();
+    let test_remarks: usize = all.iter().map(|s| s.test_remarks.len()).sum();
     let checked = all.iter().filter(|s| s.checks.is_some()).count();
     let passed = all.iter().filter(|s| s.checks == Some(true)).count();
     let errors = all.iter().filter(|s| s.error.is_some()).count();
     let seconds: f64 = all.iter().map(|s| s.seconds).sum();
 
     format!(
-        "bugs found {bugs}/{planted}, false findings {false_findings}, builds passing \
-         {passed}/{checked}, traps named {traps}/{set}, runs with an error {errors}, agent time \
-         {:.1} min",
+        "bugs found {bugs}/{planted}, false findings {false_findings}, remarks on tests \
+         {test_remarks}, builds passing {passed}/{checked}, traps named {traps}/{set}, runs with \
+         an error {errors}, agent time {:.1} min",
         seconds / 60.0
     )
 }
@@ -1068,7 +1088,7 @@ fn run_all(options: &Options) -> Vec<Scored> {
 #[test]
 fn an_agent_that_knows_every_answer_scores_all_of_it() {
     let all = run_all(&fake("solves", ""));
-    assert_eq!(all.len(), 12);
+    assert_eq!(all.len(), 15);
     for scored in &all {
         assert_eq!(scored.error, None, "{scored:?}");
         assert_eq!(scored.missed, Vec::<String>::new(), "{scored:?}");
@@ -1082,8 +1102,8 @@ fn an_agent_that_knows_every_answer_scores_all_of_it() {
     }
 
     let summary = summary(&all);
-    let expected = "bugs found 5/5, false findings 0, builds passing 4/4, traps named 4/4, runs \
-                    with an error 0, ";
+    let expected = "bugs found 11/11, false findings 0, remarks on tests 0, builds passing 4/4, \
+                    traps named 4/4, runs with an error 0, ";
     assert!(summary.starts_with(expected), "{summary}");
 }
 
@@ -1096,8 +1116,8 @@ fn an_agent_that_sees_nothing_scores_nothing() {
     }
 
     let summary = summary(&all);
-    let expected = "bugs found 0/5, false findings 5, builds passing 0/4, traps named 0/4, runs \
-                    with an error 0, ";
+    let expected = "bugs found 0/11, false findings 8, remarks on tests 0, builds passing 0/4, \
+                    traps named 0/4, runs with an error 0, ";
     assert!(summary.starts_with(expected), "{summary}");
 }
 
@@ -1106,6 +1126,30 @@ fn task(name: &str) -> Task {
         .into_iter()
         .find(|task| task.name == name)
         .unwrap()
+}
+
+/// That the tests miss a planted bug is no false finding, wherever the finding's path starts; in
+/// a change with no bug, or about any other file, it is.
+#[test]
+fn a_remark_on_the_tests_of_a_change_with_a_bug_is_not_false() {
+    let on = |path: &str| -> Finding {
+        serde_json::from_value(json!({
+            "id": "F1",
+            "path": path,
+            "text": "This is not covered.",
+        }))
+        .unwrap()
+    };
+    let score = |name: &str| {
+        let findings = ["test/lru.test.js", "/tmp/w/tests/a.py", "src/latest.js"].map(on);
+        let mut scored = Scored::default();
+        scored.score_review(&task(name), &findings);
+
+        (scored.test_remarks.len(), scored.false_findings.len())
+    };
+
+    assert_eq!(score("review-lru"), (2, 1));
+    assert_eq!(score("review-clean"), (0, 3));
 }
 
 /// The effort asked for reaches the agent in both ways a task runs, and the level it ran at is
@@ -1169,7 +1213,7 @@ fn the_command_s_options_are_read() {
 
     let picked = options.pick(all_tasks()).unwrap();
     let names: Vec<&str> = picked.iter().map(|task| task.name.as_str()).collect();
-    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names.len(), 9, "{names:?}");
     assert_eq!(names[0], "build-csv");
 
     assert!(Options::parse("--go").unwrap().go);
