@@ -167,9 +167,30 @@ body.hub-mode > .divider {
 
 .hub-wb-stage-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* The agent, its model and the effort, whose longest choice is "medium (model default)". */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 150px);
   gap: 8px;
   align-items: center;
+}
+
+/* The roster is as wide as the team over it, so that a stage's three pickers show their values
+   whole; in a narrow window they go under its name. */
+.team-roster {
+  width: 100%;
+}
+
+.team-roster .team-member {
+  grid-template-columns: 32px minmax(120px, 1fr) minmax(0, 560px);
+}
+
+@media (max-width: 760px) {
+  .team-roster .team-member {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .team-roster .hub-wb-stage-controls {
+    grid-column: 2;
+  }
 }
 
 .hub-wb-stage-controls > .model-select {

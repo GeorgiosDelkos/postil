@@ -3,6 +3,7 @@ use std::process::Command;
 
 use super::*;
 use crate::agents::Scanner;
+use crate::effort::EffortChoice;
 use crate::memory::Memory;
 use crate::repo::Repo;
 use crate::run::log::{Entry, InThread, Opening, Origin, Run};
@@ -39,6 +40,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
                 tier: CapabilityTier::Standard,
                 agent: "Fake".to_owned(),
                 model: None,
+                effort: EffortChoice::default(),
+                effort_ran: crate::effort::EffortRan::default(),
                 command: "fake".to_owned(),
                 read_only: kind != StageKind::Implement,
                 diverse: false,
@@ -2272,6 +2275,7 @@ fn a_review_shows_the_files_a_command_wrote() {
         Run::create(&runs, InThread::New, None, |_| {
             Ok(Opening {
                 agent: "Fake",
+                effort: EffortChoice::default(),
                 notes: Vec::new(),
                 prompt: "p".to_owned(),
                 origin: Origin::Notes,

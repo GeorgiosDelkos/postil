@@ -83,7 +83,15 @@ import {
   syncRecommendedLane,
 } from "./hub.js";
 import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
+import {
+  effortSelect,
+  modelReports,
+  modelSelect,
+  picker,
+  selectBox,
+  toggleSwitch,
+} from "./settings-controls.js";
+import { effortAsk, settleEfforts, stageWord } from "./effort.js";
 import { laneOf, laneTag, lanesOf, nextLabel, nextLanes, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
 import { lineView } from "./line-view.js";
@@ -328,6 +336,7 @@ export function hubView({
   const models = modelReports({
     onChange: () => {
       ui.modelsSeq += 1;
+      if (ui.customStages) ui.customStages = settleEfforts(ui.customStages, models.models);
       if (ui.shown) render();
     },
     onError: () => {},
@@ -1080,11 +1089,17 @@ export function hubView({
     return ui.stagePreview?.stages ?? null;
   }
 
+  // Who runs a stage, in the words of a tooltip: its agent, model, and effort when one is named.
+  const stageWho = (stage, level) =>
+    [stage.agent, stage.model || "default model", level].filter(Boolean).join(", ");
+
   function editStage(index, patch, recommendedLane = null) {
     const current = activeStages();
     if (!current || index < 0 || index >= current.length) return;
 
-    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane), { userEdit: true });
+    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane, models.models), {
+      userEdit: true,
+    });
     render();
   }
 
@@ -1175,6 +1190,7 @@ export function hubView({
           payload.stageOverrides = ui.customStages.map((st) => ({
             agent: st.agent,
             model: st.model ?? null,
+            effort: st.effort ?? null,
           }));
         }
       }
@@ -1598,7 +1614,11 @@ export function hubView({
     const dom = ensureShell();
     const settingsView = getSettingsView?.() ?? null;
     if (settingsView?.settings) {
-      models.request(settingsView.settings);
+      // The effort of the roster's models, while it is open to be changed.
+      const open = ui.chosenLane === "custom" || ui.rosterExpanded;
+      const roster = open ? (activeStages() ?? []) : [];
+      const slots = roster.map((stage) => ({ name: stage.agent, model: stage.model ?? null }));
+      models.request(settingsView.settings, effortAsk(slots));
     }
 
     pruneItemMaps(model);
@@ -2394,6 +2414,7 @@ export function hubView({
       ui.rosterExpanded,
       [...ui.discarding],
       ui.customStages,
+      getSettingsView?.()?.settings?.effort,
       ui.humanGate,
       ui.stagePreview,
       ui.stagePreviewError,
@@ -2417,12 +2438,20 @@ export function hubView({
       selected.pipeline?.id ?? null,
       selected.pipeline?.status ?? null,
       selected.pipeline?.currentStage ?? null,
-      (selected.pipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      (selected.pipeline?.stages ?? []).map((s) => [
+        s.status,
+        s.runId ?? null,
+        s.effortRan ?? null,
+      ]),
       selected.pipeline?.waiting ?? null,
       selected.prReviewPipeline?.id ?? null,
       selected.prReviewPipeline?.status ?? null,
       selected.prReviewPipeline?.currentStage ?? null,
-      (selected.prReviewPipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      (selected.prReviewPipeline?.stages ?? []).map((s) => [
+        s.status,
+        s.runId ?? null,
+        s.effortRan ?? null,
+      ]),
       selected.thread?.state ?? null,
       selected.thread?.tip ?? null,
       selected.thread?.pullRequest ?? null,
@@ -3600,7 +3629,7 @@ export function hubView({
         });
         button.classList.add(`tone-${toneName ?? "rest"}`);
         button.disabled = !stage.runId;
-        button.title = `${stage.label}: ${stage.agent}, ${stage.model || "default model"}, ${stage.status}`;
+        button.title = `${stage.label}: ${stageWho(stage, stage.effortRan?.level)}, ${stage.status}`;
         button.setAttribute("aria-label", `${stage.label}, ${stage.status}`);
         const logo = agentLogoIcon(stage.agent);
         if (logo) button.prepend(logo);
@@ -3732,7 +3761,7 @@ export function hubView({
         for (const [index, st] of stages.entries()) {
           const bead = el("button", "bead");
           bead.type = "button";
-          bead.title = `${st.label}: ${st.agent}, ${st.model || "default model"}`;
+          bead.title = `${st.label}: ${stageWho(st, st.effort)}`;
           bead.setAttribute("aria-label", bead.title);
           bead.dataset.focusKey = `team:${index}`;
           bead.append(agentLogoIcon(st.agent) ?? uiIcon("bolt"));
@@ -3788,7 +3817,7 @@ export function hubView({
         factorySec.append(inlineBar);
 
         if (showCards) {
-          const stageList = el("div", "row-card");
+          const stageList = el("div", "row-card team-roster");
           for (const [idx, st] of stages.entries()) {
             const card = el("div", "row-line team-member");
             const name = el("span", "row-name", st.label);
@@ -3817,7 +3846,16 @@ export function hubView({
               { of: `stage ${idx + 1}` },
             );
 
-            controlsRow.append(agentCell, modelCell);
+            const effortCell = effortSelect(
+              `hub-stage-${idx}-effort`,
+              { name: st.agent, model: st.model ?? null, effort: st.effort ?? null },
+              models.models[st.agent],
+              stageWord(settingsView?.settings, st),
+              (effort) => editStage(idx, { effort }, item.recommendedLane),
+              { of: `stage ${idx + 1}` },
+            );
+
+            controlsRow.append(agentCell, modelCell, effortCell);
             card.append(el("span", "row-number num", `${idx + 1}`), name, controlsRow);
             stageList.append(card);
           }

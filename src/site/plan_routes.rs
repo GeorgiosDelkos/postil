@@ -7,6 +7,7 @@ use serde::Deserialize;
 use wry::http::{Method, StatusCode};
 
 use crate::agents::AgentChoice;
+use crate::effort::{EffortChoice, EffortJob};
 use crate::error::{Error, Result};
 use crate::github::{self, NewIssue};
 use crate::lane::{self, Lane, StageKind, WorkKind};
@@ -18,7 +19,7 @@ use crate::plans::{
 };
 use crate::profile::PromptProfile;
 use crate::repo::Repo;
-use crate::run::PlanRunRequest;
+use crate::run::{PlanRunEnd, PlanRunRequest};
 use crate::settings::Settings;
 use crate::site::Site;
 use crate::site::http::{
@@ -317,18 +318,19 @@ impl Site {
             prompt: full_prompt,
             memory: settings.team_memory(),
             fork,
-            on_done: Box::new(move |run_id, ok, reply, err| {
+            on_done: Box::new(move |end: PlanRunEnd| {
                 if plans_store
                     .finish_run(FinishPlanRun {
                         id: &plan_id,
-                        run_id: &run_id,
+                        run_id: &end.run_id,
                         launch_token: &cb_token,
                         role,
-                        ok,
-                        reply: &reply,
-                        error: err,
+                        ok: end.ok,
+                        reply: &end.reply,
+                        error: end.error,
                         agent: cb_agent,
                         model: cb_model,
+                        effort: end.effort,
                     })
                     .is_some()
                 {
@@ -398,6 +400,13 @@ impl Site {
             None,
             &installed,
         )?;
+        let choice = AgentChoice {
+            effort: EffortChoice::picked_or(
+                plan.effort.as_deref().filter(|_| same_agent),
+                settings.effort_word(EffortJob::Plan),
+            ),
+            ..choice
+        };
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
 
@@ -494,6 +503,7 @@ impl Site {
             plan.agent.as_deref(),
             &installed,
         )?;
+        let choice = settings.for_job(choice, EffortJob::Judge);
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());

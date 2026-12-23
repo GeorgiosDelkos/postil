@@ -16,6 +16,7 @@ mod definitions;
 mod dialog;
 mod dictation;
 mod disk;
+mod effort;
 mod error;
 mod files;
 mod folders;

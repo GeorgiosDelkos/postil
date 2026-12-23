@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
 use crate::autopilot::AutopilotRule;
+use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
@@ -166,6 +167,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) tier: CapabilityTier,
     pub(crate) agent: String,
     pub(crate) model: Option<String>,
+    /// The effort asked for, which a retry asks for again. A record written before there was a
+    /// choice asks for none.
+    #[serde(default, skip_serializing_if = "EffortChoice::asks_nothing")]
+    pub(crate) effort: EffortChoice,
+    /// The effort the stage's last run had in effect ([`Runner::stage_effort`]).
+    #[serde(default, skip_serializing_if = "EffortRan::is_empty")]
+    pub(crate) effort_ran: EffortRan,
     pub(crate) command: String,
     pub(crate) read_only: bool,
     pub(crate) diverse: bool,
@@ -182,12 +190,13 @@ pub(crate) struct PipelineStageRecord {
 }
 
 impl PipelineStageRecord {
-    /// The agent the stage runs, with its model.
+    /// The agent the stage runs, with its model and effort.
     fn choice(&self) -> AgentChoice {
         AgentChoice {
             name: self.agent.clone(),
             command: self.command.clone(),
             model: self.model.clone(),
+            effort: self.effort.clone(),
         }
     }
 }
@@ -550,6 +559,7 @@ impl PipelineRun {
 
         stage.status = StageStatus::Running;
         stage.error = None;
+        stage.effort_ran = EffortRan::default();
         stage.started_at = None;
         stage.ended_at = None;
     }
@@ -709,13 +719,16 @@ impl PipelineRun {
     }
 }
 
-/// Per-stage agent/model override sent when launching a customized lane roster.
+/// Per-stage agent, model and effort override sent when launching a customized lane roster.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StageOverride {
     pub(crate) agent: String,
     #[serde(default)]
     pub(crate) model: Option<String>,
+    /// An exact effort level; none leaves the stage to its job's word.
+    #[serde(default)]
+    pub(crate) effort: Option<String>,
 }
 
 /// Request payload to start a new Lane pipeline (`POST /api/lane/start`).
@@ -800,6 +813,8 @@ fn initial_stage_records(resolved: &[lane::ResolvedStage]) -> Vec<PipelineStageR
             tier: s.tier,
             agent: s.agent.clone(),
             model: s.model.clone(),
+            effort: s.choice.effort.clone(),
+            effort_ran: EffortRan::default(),
             command: s.choice.command.clone(),
             read_only: s.read_only,
             diverse: s.diverse,
@@ -931,6 +946,8 @@ struct EndedTurn {
     pull_text: Option<PullText>,
     /// Why it implemented nothing ([`Runner::unimplemented`]).
     unimplemented: Option<String>,
+    /// The effort it had in effect.
+    effort: EffortRan,
     /// Why its pipeline may not go on, when it waited for this turn's answer
     /// ([`Runner::refuse_going_on`]).
     refused: Option<Error>,
@@ -1304,10 +1321,10 @@ fn stopped_before_launch(id: &str) -> Error {
 }
 
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
-/// based on, for an issue's work when `writable_pr`; each with the agent and model the request
-/// names in its place, when it names any. A review of a pull request `authors` wrote prefers
-/// other agents ([`lane::resolve_review_stages`]), of those only ones that can start from the
-/// search path `agents` found; the agents a request names are run as named.
+/// based on, for an issue's work when `writable_pr`; each with the agent, model and effort the
+/// request names in its place, when it names any. A review of a pull request `authors` wrote
+/// prefers other agents ([`lane::resolve_review_stages`]), of those only ones that can start
+/// from the search path `agents` found; the agents a request names are run as named.
 ///
 /// # Errors
 ///
@@ -1380,7 +1397,13 @@ fn stages_to_start(
 
         // The tier is the chosen agent's, not the one it replaced.
         stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
-        stage.choice = choice;
+
+        crate::effort::check_level(ov.effort.as_deref()).map_err(Error::BadRequest)?;
+        let word = settings.effort_word(stage.kind.effort_job());
+        stage.choice = AgentChoice {
+            effort: EffortChoice::picked_or(ov.effort.as_deref(), word),
+            ..choice
+        };
     }
 
     for idx in 1..resolved.len() {
@@ -1564,6 +1587,7 @@ impl Runner {
                     name: agent,
                     command: String::new(),
                     model: None,
+                    effort: EffortChoice::default(),
                 });
             }
         }
@@ -2287,6 +2311,31 @@ impl Runner {
 
         // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
         (self.hub_notify)();
+    }
+
+    /// Keeps the effort run `run_id` has in effect with its stage of pipeline `thread_id`, for
+    /// the page to show beside the stage's model. Nothing for a run that is no stage's, or an
+    /// agent that reports no effort. Called once the run began, outside the slots' lock.
+    pub(super) fn stage_effort(&self, thread_id: &str, run_id: &str, ran: EffortRan) {
+        if ran.is_empty() {
+            return;
+        }
+
+        let mut map = lock(&self.pipelines);
+        let stage = map.get_mut(thread_id).and_then(|pipeline| {
+            pipeline
+                .stages
+                .iter_mut()
+                .find(|stage| stage.run_id.as_deref() == Some(run_id))
+        });
+        if let Some(stage) = stage {
+            stage.effort_ran = ran;
+            self.persist_pipelines(&mut map);
+            drop(map);
+
+            // The Hub alone: the caller tells of the run.
+            (self.hub_notify)();
+        }
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -3654,6 +3703,7 @@ impl Runner {
             return;
         }
 
+        let effort = ended.state().effort.clone();
         let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
@@ -3688,6 +3738,7 @@ impl Runner {
             denied,
             pull_text,
             unimplemented,
+            effort,
             refused: self.refuse_going_on(thread_id).err(),
         };
         let settled = {
@@ -3877,6 +3928,8 @@ impl Runner {
         }
 
         let current = pipeline.current_stage;
+        // Kept as the run began too, unless it was so quick that its stage did not name it.
+        pipeline.stages[current].effort_ran = turn.effort;
         let denied = turn.denied.as_ref();
 
         let outcome = if turn.ended_well {

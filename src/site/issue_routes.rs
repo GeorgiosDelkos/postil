@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::github::NewIssue;
 use crate::hub::HubItem;
 use crate::panics;
-use crate::run::PlanRunRequest;
+use crate::run::{PlanRunEnd, PlanRunRequest};
 use crate::sync::lock;
 use crate::written;
 
@@ -100,6 +100,11 @@ impl Site {
         let installed =
             |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
         let choice = Self::resolve_plan_agent(&settings, None, None, None, &installed)?;
+        // The planner's agent, for a job that is no planning: it asks for no effort.
+        let choice = crate::agents::AgentChoice {
+            effort: crate::effort::EffortChoice::default(),
+            ..choice
+        };
         let runner = self.runner_for_repo(Path::new(&request.repo))?;
 
         let id = format!(
@@ -134,24 +139,8 @@ impl Site {
             prompt: issue_prompt(context, &request.labels),
             memory: settings.team_memory(),
             fork: None,
-            on_done: Box::new(move |_run, ok, reply, failure| {
-                // Its run is over, so nothing else would move the draft on.
-                let issue = panics::catch(|| parse_issue(&reply));
-                let next = match (ok, issue) {
-                    (true, Err(problem)) => DraftState::Failed(problem),
-                    (true, Ok(Some((title, body)))) => DraftState::Written {
-                        labels,
-                        title,
-                        body,
-                    },
-                    (true, Ok(None)) => DraftState::Failed(
-                        "the agent's reply held no issue to open; try again, or say more"
-                            .to_owned(),
-                    ),
-                    (false, _) => DraftState::Failed(failure.unwrap_or_else(|| {
-                        "the agent stopped before it wrote the issue".to_owned()
-                    })),
-                };
+            on_done: Box::new(move |end: PlanRunEnd| {
+                let next = draft_after(end, labels);
                 {
                     // One stopped from the page is gone, and stays gone.
                     let mut drafts = lock(&drafts);
@@ -418,6 +407,27 @@ End your reply with the issue between marks, and nothing after them. {marks}
 {context}
 "
     )
+}
+
+/// What becomes of a draft with `labels` whose run came to `end`.
+fn draft_after(end: PlanRunEnd, labels: Vec<String>) -> DraftState {
+    if !end.ok {
+        let why = "the agent stopped before it wrote the issue";
+        return DraftState::Failed(end.error.unwrap_or_else(|| why.to_owned()));
+    }
+
+    // Its run is over, so nothing else would move the draft on.
+    match panics::catch(|| parse_issue(&end.reply)) {
+        Ok(Some((title, body))) => DraftState::Written {
+            labels,
+            title,
+            body,
+        },
+        Ok(None) => DraftState::Failed(
+            "the agent's reply held no issue to open; try again, or say more".to_owned(),
+        ),
+        Err(problem) => DraftState::Failed(problem),
+    }
 }
 
 /// The title and the body of the issue a reply holds between its marks ([`written::parse`]),
