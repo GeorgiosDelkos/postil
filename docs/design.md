@@ -494,7 +494,9 @@ enum NoteState {
   The line numbers are a cache: whenever the notes are read, `locate` keeps a note where its
   snippet still is, moves it to the only other copy, or marks its anchor `Lost`. It never picks
   the nearest of several copies (see "Notes and their status"). A file or folder note is found
-  while its path is still a file or folder of that kind; a rename is not followed.
+  while its path is still a file or folder of that kind; a rename is not followed. A folder
+  note whose path is empty is on the whole repository: a review's finding that names no file is
+  saved as one, never on a file it does not name.
 - **The target is an enum** because a file or folder note has no lines and no snippet, and
   optional fields would let a note have one without the other. Decided 2026-11-24 with the
   owner, over a separate kind of run that sends a path with no note: a note keeps every view
@@ -2050,7 +2052,9 @@ act on it.
    counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
-   request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
+   request, Discard and Apply at its end, Apply last and the main one. Once the thread has a
+   pull request the work goes on there, as in the Hub: its link is last, and the main one while
+   it is open, and Apply stands before Discard. Review is split: its ▾ opens a picker of
    the reviewers for this review, the settings' reviewers ticked and every other enabled agent
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the

@@ -207,7 +207,8 @@ pub(crate) fn add(repo: &Repo, new: NewNote) -> Result<Review> {
 ///
 /// For a line note, the snippet is the text the page showed on its lines. When the file
 /// changed since, the note goes where that text is now, by the same rule as [`current`]. A
-/// file or folder note needs its path to be a file or a folder now.
+/// file or folder note needs its path to be a file or a folder now; the empty path is the
+/// repository's root, a folder.
 ///
 /// # Errors
 ///
@@ -282,7 +283,11 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
             Target::Lines { lines, snippet }
         }
         Target::Path(kind) => {
-            if repo.kind(&new.path)? != Some(kind) {
+            let found = match kind {
+                PathKind::File => repo.kind(&new.path)?,
+                PathKind::Folder => kind_of(repo, &new.path)?,
+            };
+            if found != Some(kind) {
                 return Err(Error::InvalidNote(format!(
                     "{} is not a {kind} in the repository",
                     new.path
@@ -1067,12 +1072,25 @@ impl Note {
                     format!("{}:{start}-{end}", self.path)
                 }
             }
+            Target::Path(PathKind::Folder) if self.path.is_empty() => {
+                "the whole repository".to_owned()
+            }
             Target::Path(kind) => {
                 let slash = if *kind == PathKind::Folder { "/" } else { "" };
                 format!("{}{slash} ({kind})", self.path)
             }
         }
     }
+}
+
+/// What `path`, a note's, is now ([`Repo::kind`]). The empty path is the repository's root, which
+/// a note on the whole repository names and git writes no path for.
+fn kind_of(repo: &Repo, path: &str) -> Result<Option<PathKind>> {
+    if path.is_empty() {
+        return Ok(Some(PathKind::Folder));
+    }
+
+    repo.kind(path)
 }
 
 /// Where a note is in the loop. Kept apart from [`Anchor`] (module docs). Always an object
@@ -1391,7 +1409,7 @@ impl Review {
                 Target::Path(kind) => {
                     let actual = *path_kinds
                         .entry(note.path.as_str())
-                        .or_insert_with(|| repo.kind(&note.path).ok().flatten());
+                        .or_insert_with(|| kind_of(repo, &note.path).ok().flatten());
                     actual == Some(*kind)
                 }
             };

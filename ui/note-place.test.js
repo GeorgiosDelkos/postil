@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { covers, fullPlace, lineText, noteMarks, shortPlace } from "./note-place.js";
+import { covers, fullPlace, lineText, noteMarks, openNoteLike, shortPlace } from "./note-place.js";
 
 const lines = (path, start, end) => ({ path, target: "lines", lines: { start, end } });
 const file = (path) => ({ path, target: "file" });
@@ -27,6 +27,34 @@ test("a folder note covers every file below its folder, and no file beside it", 
   assert.equal(covers(note, "src/acpx/a.rs"), false);
   assert.equal(covers(note, "src/acp"), false);
   assert.equal(covers(note, "src/a.rs"), false);
+});
+
+test("a folder note on the root is on the whole repository", () => {
+  const note = folder("");
+  assert.equal(shortPlace(note), "whole repository");
+  assert.equal(fullPlace(note), "whole repository");
+  assert.equal(covers(note, "src/a.rs"), true);
+});
+
+test("a finding finds the open change note made for it, and no other", () => {
+  const draft = { path: "src/a.rs", lines: { start: 2, end: 2 }, snippet: "x", body: "Fix. " };
+  const made = note("N2", 2, 2, "Fix.");
+  assert.equal(openNoteLike([note("N1", 3, 3, "Fix."), made], draft), made);
+
+  for (const other of [
+    { state: { kind: "sent", run: "R1" } },
+    { state: { kind: "resolved" } },
+    { intent: "ask" },
+    { path: "src/b.rs" },
+    { target: "file", lines: undefined },
+    { body: "Fix it." },
+  ]) {
+    assert.equal(openNoteLike([{ ...made, ...other }], draft), undefined, JSON.stringify(other));
+  }
+
+  const whole = { path: "", target: "folder", body: "Split it." };
+  const onRoot = { ...folder(""), body: "Split it.", state: { kind: "open" } };
+  assert.equal(openNoteLike([made, onRoot], whole), onRoot);
 });
 
 test("a file or line note covers its own file only", () => {

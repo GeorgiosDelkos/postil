@@ -813,10 +813,10 @@ export function runDialog({
   }
 
   // What the thread's work is and where (docs/design.md, "Ending a thread"), and the buttons
-  // that end it, added to `end`: Open pull request (or the pull request's link), Discard, and
-  // Apply. Apply writes the changes into the working tree, uncommitted; Discard, on a second
-  // click, drops them. Either frees the thread's worktree. An evicted thread, whose worktree
-  // was freed for disk space, ends the same way from its branch.
+  // that end it, added to `end`: Open pull request, Discard and Apply, or once there is a pull
+  // request Apply, Discard and its link. Apply writes the changes into the working tree,
+  // uncommitted; Discard, on a second click, drops them. Either frees the thread's worktree. An
+  // evicted thread, whose worktree was freed for disk space, ends the same way from its branch.
   function threadLine(root, record, latest, end, rereading = false) {
     const line = el("div", "run-thread-line");
     const branch = () => el("code", "run-thread-branch", record.branch);
@@ -866,7 +866,8 @@ export function runDialog({
     // With nothing to write, Apply is not what to do next: Discard ends the thread. It stays
     // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
     // record does not know of and the server applies; with none, the server refuses it.
-    const apply = el("button", noCommit ? "button" : "button primary", "Apply");
+    // Once there is a pull request, the work goes on there, as in the Hub: Apply stays at hand.
+    const apply = el("button", noCommit || pull ? "button" : "button primary", "Apply");
     apply.type = "button";
     apply.title = noCommit
       ? "The thread left no commit: Apply writes only a commit you made in its worktree"
@@ -876,7 +877,7 @@ export function runDialog({
     const discard = discardButton(root, record, busy, [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
     const pullRequest = pullRequestButton(root, record, busy);
-    end.append(pullRequest, discard, apply);
+    end.append(...(pull ? [apply, discard, pullRequest] : [pullRequest, discard, apply]));
     if (rereading) saysRereading(line, [pullRequest, discard, apply]);
 
     // The branch alone; what the buttons do is their hover text, and where it is, its own.
@@ -927,7 +928,12 @@ export function runDialog({
       const number = prNumberOf(pull.url);
       const href = webUrl(pull.url);
       const tag = href ? "a" : "span";
-      const link = el(tag, "button run-thread-link", number ? `PR #${number}` : "Pull request");
+      const leads = href && pull.state === "open" ? " primary" : "";
+      const link = el(
+        tag,
+        `button${leads} run-thread-link`,
+        number ? `PR #${number}` : "Pull request",
+      );
       if (href) {
         link.href = href;
         link.rel = "noopener noreferrer";

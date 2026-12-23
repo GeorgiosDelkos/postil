@@ -57,7 +57,7 @@ import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import { fullPlace, lineText, noteMarks } from "./note-place.js";
+import { fullPlace, lineText, noteMarks, onRepo, openNoteLike } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -416,7 +416,7 @@ function rememberNote(note) {
 function showNoteInCode(note) {
   if (note.target === "folder") {
     showFiles();
-    files.showFolder(note.path);
+    if (!onRepo(note)) files.showFolder(note.path);
   } else {
     showCode();
     code.showNote(note);
@@ -1041,14 +1041,12 @@ const finder = palette({
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
 let inbox = null;
 
+// Saves `finding` as a note: on its line as the file reads now, else on its file, and on the
+// whole repository when it names no file. One saved before and still open is used again: a fix run
+// that failed to start is asked for once more with the same findings.
 async function saveNoteForFinding(finding) {
   const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
-  const noteBody = `${finding.text}${fix}`;
-  const prevIds = new Set(state.notes.map((n) => n.id));
-  const newestId = () => state.notes.findLast((n) => !prevIds.has(n.id))?.id ?? null;
-
-  // The finding's line as the file reads now, if it can be read: a note on it, or else on
-  // the whole file (or the repo root when the finding names no file).
+  const body = `${finding.text}${fix}`;
   let snippet = null;
   if (finding.path && finding.line && finding.line >= 1) {
     try {
@@ -1062,45 +1060,35 @@ async function saveNoteForFinding(finding) {
     }
   }
 
+  let draft;
   if (snippet !== null) {
-    try {
-      const save = await noteChange(() =>
-        fetch("api/notes", {
-          method: "POST",
-          body: JSON.stringify({
-            path: finding.path,
-            lines: { start: finding.line, end: finding.line },
-            snippet,
-            body: noteBody,
-          }),
-        }),
-      );
-      if (!save.ok) return { err: save.text || "The note was not saved.", id: null };
-      if (save.taken) redrawNotes();
-    } catch (error) {
-      return { err: `The note may not have been saved: ${error?.message ?? error}`, id: null };
-    }
-
-    return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
+    const lines = { start: finding.line, end: finding.line };
+    draft = { path: finding.path, lines, snippet, body };
+  } else if (finding.path) {
+    const line = finding.line ? `Line ${finding.line}: ` : "";
+    draft = { path: finding.path, target: "file", body: `${line}${body}` };
+  } else {
+    draft = { path: "", target: "folder", body };
   }
 
-  const targetPath = finding.path || state.file?.path || state.repo?.files?.[0] || null;
-  if (!targetPath) {
-    return {
-      err: "Open a repository with files before saving a whole-change finding as a note.",
-      id: null,
-    };
+  const place = fullPlace({ target: "lines", ...draft });
+  const saved = openNoteLike(state.notes, draft);
+  if (saved) return { err: null, id: saved.id, place };
+
+  const before = new Set(state.notes.map((note) => note.id));
+  try {
+    const save = await noteChange(() =>
+      fetch("api/notes", { method: "POST", body: JSON.stringify(draft) }),
+    );
+    if (!save.ok) return { err: save.text || "The note was not saved.", id: null };
+    if (save.taken) redrawNotes();
+  } catch (error) {
+    return { err: `The note may not have been saved: ${error?.message ?? error}`, id: null };
   }
 
-  const targetKind = "file";
-  const prefix = finding.path
-    ? finding.line
-      ? `Line ${finding.line}: `
-      : ""
-    : "Whole-change finding: ";
-  const err = await addPathNote(targetPath, targetKind, `${prefix}${noteBody}`);
+  const made = state.notes.findLast((note) => !before.has(note.id));
 
-  return { err, id: err ? null : newestId(), place: finding.path || "whole change" };
+  return { err: null, id: made?.id ?? null, place };
 }
 
 async function createNoteFromFinding(finding) {
@@ -1118,7 +1106,7 @@ async function fixFindingsWithNewRun(findings) {
   for (const finding of findings) {
     const { err, id } = await saveNoteForFinding(finding);
     if (err) return err;
-    if (id) createdIds.push(id);
+    if (id && !createdIds.includes(id)) createdIds.push(id);
   }
 
   if (createdIds.length === 0) return "Could not create notes for the selected findings.";

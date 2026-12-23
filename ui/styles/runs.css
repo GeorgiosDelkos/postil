@@ -363,8 +363,15 @@
 }
 
 .run-actions .run-thread-link {
-  color: var(--text-soft);
   text-decoration: none;
+}
+
+.run-actions .run-thread-link:not(.primary) {
+  color: var(--text-soft);
+}
+
+.run-actions .run-thread-link.primary .run-thread-state {
+  color: inherit;
 }
 
 .run-thread-state.pr-open {
