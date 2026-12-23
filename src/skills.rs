@@ -18,6 +18,7 @@
 use crate::acp::AvailableCommand;
 use crate::lane::{StageKind, WorkKind};
 use crate::notes;
+use crate::profile::PromptProfile;
 use crate::report;
 use crate::standards;
 
@@ -79,11 +80,11 @@ pub(crate) const fn for_pipeline_stage(
 fn preferred_skills(agent: &str, task: SkillTask, access: SkillAccess) -> &'static [&'static str] {
     match agent {
         "Claude" => match task {
-            SkillTask::IssuePlan => &[],
+            SkillTask::IssuePlan | SkillTask::IssueImplement => &[],
             // Not `verify`: Claude Code lists it over ACP, but its Skill tool refuses it to the
             // model, as one only the user may start (seen 2026-12-17). The standards ask for the
             // verification itself.
-            SkillTask::IssueImplement | SkillTask::Implement => &["simplify"],
+            SkillTask::Implement => &["simplify"],
             SkillTask::PrReview => &["code-review", "security-review"],
             SkillTask::Review => &["code-review"],
         },
@@ -96,7 +97,8 @@ fn preferred_skills(agent: &str, task: SkillTask, access: SkillAccess) -> &'stat
         },
         "Grok" => match task {
             SkillTask::IssuePlan => &["design"],
-            SkillTask::IssueImplement | SkillTask::Implement => &["implement"],
+            SkillTask::IssueImplement => &[],
+            SkillTask::Implement => &["implement"],
             SkillTask::PrReview => &["review", "code-review"],
             SkillTask::Review => match access {
                 SkillAccess::ReadOnly => &["review", "code-review"],
@@ -105,6 +107,15 @@ fn preferred_skills(agent: &str, task: SkillTask, access: SkillAccess) -> &'stat
         },
         _ => &[],
     }
+}
+
+/// Whether `agent` is named no skill when it implements in a pipeline, one it lists included:
+/// the discovery below would otherwise find Grok's own `/implement` again. Those skills start
+/// agents of their own beside the pipeline's reviewers. Claude's `/simplify` started four review
+/// agents in 12 of 13 implement runs that changed code, one of them for a one-line comment, and
+/// Grok's `/implement` starts an implementer and a reviewer.
+fn implements_alone(agent: &str) -> bool {
+    matches!(agent, "Claude" | "Grok")
 }
 
 /// Fallback skill names looked up in a live `available_commands_update` snapshot when an agent
@@ -179,6 +190,10 @@ pub(crate) fn resolve_skills(
     access: SkillAccess,
     available: Option<&[AvailableCommand]>,
 ) -> Vec<String> {
+    if task == SkillTask::IssueImplement && implements_alone(agent) {
+        return Vec::new();
+    }
+
     let preferred = preferred_skills(agent, task, access);
     let Some(available) = available else {
         return preferred.iter().map(|&name| name.to_owned()).collect();
@@ -242,12 +257,12 @@ pub(crate) fn directive(
     let list = format_skill_list(&skills);
     let noun = if skills.len() == 1 { "skill" } else { "skills" };
 
+    let shell = PromptProfile::of(agent).read_only_skill_rule();
     let body = match (task, access) {
         (SkillTask::IssuePlan, _) => format!(
             "Load and follow the planning methodology from your {list} {noun}. \
-             Stay strictly read-only (do not edit or create any files, and do not run shell or \
-             terminal commands because they are disabled in read-only mode), and still end your \
-             reply with the required JSON block below."
+             Stay strictly read-only (do not edit or create any files, and {shell}), and still \
+             end your reply with the required JSON block below."
         ),
         (SkillTask::IssueImplement | SkillTask::Implement, _) => {
             // A prompt of notes asks for the report before this paragraph (`insertion_offset`),
@@ -272,15 +287,15 @@ pub(crate) fn directive(
         }
         (SkillTask::PrReview, _) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do not edit any files (`--fix`), do not run shell or terminal commands, do not merge \
+             Do not edit any files (`--fix`), {shell}, do not merge \
              any pull request, and do not post comments or reviews directly to GitHub \
              (`--comment`, `--submit`, `--approve`, or pending reviews): return your findings \
              strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadOnly) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do not edit any files (`--fix`), do not run shell or terminal commands, and do not \
-             post comments externally: return your findings strictly in the format required below."
+             Do not edit any files (`--fix`), {shell}, and do not post comments \
+             externally: return your findings strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadWrite) => format!(
             "Load and apply the review methodology from your {list} {noun} to verify each \
@@ -438,8 +453,12 @@ mod tests {
 
     #[test]
     fn every_directive_written_is_recognized_as_one() {
-        let available = [cmd("code-review"), cmd("simplify"), cmd("plan")];
-        let mut written_any = 0;
+        let available = [
+            cmd("code-review"),
+            cmd("simplify"),
+            cmd("plan"),
+            cmd("implement"),
+        ];
         for agent in ["Claude", "Codex"] {
             for task in [
                 SkillTask::IssuePlan,
@@ -449,18 +468,15 @@ mod tests {
                 SkillTask::Review,
             ] {
                 for access in [SkillAccess::ReadOnly, SkillAccess::ReadWrite] {
-                    if let Some(written) = directive(agent, task, access, Some(&available)) {
+                    let written = directive(agent, task, access, Some(&available));
+                    // Codex, with no skills of its own named here, finds one for every task.
+                    assert!(written.is_some() || agent == "Claude", "{task:?}");
+                    if let Some(written) = written {
                         assert!(is_directive(&written), "{written}");
-                        written_any += 1;
                     }
                 }
             }
         }
-
-        assert!(
-            written_any >= 5,
-            "only {written_any} directives were written"
-        );
     }
 
     fn cmd(name: &str) -> AvailableCommand {
@@ -521,12 +537,7 @@ mod tests {
     #[test]
     fn built_in_agents_resolve_distinct_skills_for_issues_prs_implement_and_review() {
         assert_eq!(
-            resolve_skills(
-                "Claude",
-                SkillTask::IssueImplement,
-                SkillAccess::ReadWrite,
-                None
-            ),
+            resolve_skills("Claude", SkillTask::Implement, SkillAccess::ReadWrite, None),
             vec!["simplify"]
         );
         assert_eq!(
@@ -580,12 +591,7 @@ mod tests {
             vec!["design"]
         );
         assert_eq!(
-            resolve_skills(
-                "Grok",
-                SkillTask::IssueImplement,
-                SkillAccess::ReadWrite,
-                None
-            ),
+            resolve_skills("Grok", SkillTask::Implement, SkillAccess::ReadWrite, None),
             vec!["implement"]
         );
         assert_eq!(
@@ -627,7 +633,7 @@ mod tests {
         assert_eq!(
             resolve_skills(
                 "Claude",
-                SkillTask::IssueImplement,
+                SkillTask::Implement,
                 SkillAccess::ReadWrite,
                 Some(&claude_partial)
             ),
@@ -702,9 +708,32 @@ mod tests {
             "{claude_review}"
         );
         assert!(
-            claude_review.contains("do not run shell or terminal commands"),
+            claude_review.contains("do not run commands that do more than read"),
             "{claude_review}"
         );
+        assert!(
+            !claude_review.contains("shell or terminal"),
+            "the skill must not take back the reading its stage allows: {claude_review}"
+        );
+    }
+
+    /// The skills that start agents of their own stay out of a pipeline's implement stage, when
+    /// the agent lists them too (the discovery would find Grok's `/implement`), and stay in runs
+    /// from notes.
+    #[test]
+    fn a_pipeline_names_no_implementer_skill_that_starts_agents() {
+        let listed = [cmd("simplify"), cmd("implement"), cmd("code-review")];
+        for (agent, skill) in [("Claude", "simplify"), ("Grok", "implement")] {
+            for available in [None, Some(&listed[..])] {
+                let named = |task| resolve_skills(agent, task, SkillAccess::ReadWrite, available);
+                assert_eq!(
+                    named(SkillTask::IssueImplement),
+                    Vec::<String>::new(),
+                    "{agent}"
+                );
+                assert_eq!(named(SkillTask::Implement), vec![skill], "{agent}");
+            }
+        }
     }
 
     #[test]

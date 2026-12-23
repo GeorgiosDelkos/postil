@@ -422,6 +422,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
+| `src/profile.rs` | What a prompt says differently to each agent, in one place: how a stage that only reads may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, asked of the agent itself. |
@@ -2646,9 +2647,14 @@ engineer turns on one by one.
   evaluation tells a duplicate by the other issues' titles, not their bodies,
   and only among the newest 50; what it misses is built.
 
-  Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
-  every code change without weakening existing assertions); when an issue or CI failure requires
-  human judgment, the agent stops without editing files and returns a structured `needsDecision`
+  A writable pipeline stage does its task whatever its size, and writes and runs tests for every
+  code change without weakening existing assertions. With an approved plan it follows the plan,
+  and stops only when the code proves the plan wrong or a decision comes up that the plan does
+  not cover. A plan no engineer saw (the Plan Gate was off) is followed too, but the decisions
+  it makes by itself may be asked about. Without a plan, ordinary choices are its own, and it stops only for a decision that
+  is the engineer's and that neither the task nor the repository settles (owner decision,
+  2026-12-23; before, every lane was told to implement only trivial fixes, one with an approved
+  plan too). It then leaves no edits behind and returns a structured `needsDecision`
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
   holding a concurrency slot). PR reviews separate mechanical findings from `[Decision]` items and
   summarize decisions for the engineer separately from the overall recommendation.

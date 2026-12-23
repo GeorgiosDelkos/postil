@@ -108,6 +108,7 @@ use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
+use crate::profile::PromptProfile;
 use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
 #[cfg(test)]
@@ -2027,7 +2028,7 @@ impl Runner {
             )
         } else {
             (
-                review::propose_prompt(&chain.work),
+                review::propose_prompt(&chain.work, PromptProfile::of(&reviewer.name)),
                 SkillAccess::ReadOnly,
                 standards::Role::ReviewPropose,
             )
