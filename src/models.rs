@@ -79,8 +79,8 @@ impl ModelReport {
 }
 
 /// A probe: the agent's command, the models whose effort is asked and the search path in, its
-/// report out. It hands the agent's [`Stopper`] to the callback once the agent's process runs, so [`ModelProber::close`] can
-/// stop it.
+/// report out. It hands the agent's [`Stopper`] to the callback once the agent's process runs,
+/// so [`ModelProber::close`] can stop it.
 type ProbeFn = Arc<dyn Fn(&str, &[String], &OsStr, &dyn Fn(Stopper)) -> ModelReport + Send + Sync>;
 
 /// Probes agents for their models in the background, and keeps what they reported (module

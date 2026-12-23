@@ -1236,8 +1236,8 @@ fn stopped_before_launch(id: &str) -> Error {
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
 /// based on, for an issue's work when `writable_pr`; each with the agent, model and effort the
 /// request names in its place, when it names any. A review of a pull request `authors` wrote
-/// prefers other agents ([`lane::resolve_review_stages`]), of those only ones that can start from the
-/// search path `agents` found; the agents a request names are run as named.
+/// prefers other agents ([`lane::resolve_review_stages`]), of those only ones that can start
+/// from the search path `agents` found; the agents a request names are run as named.
 ///
 /// # Errors
 ///

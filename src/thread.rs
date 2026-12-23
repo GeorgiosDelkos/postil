@@ -57,12 +57,12 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, the one written; read too are versions 6 to 9,
-/// which lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8), a pull
+/// The format version of `threads.json`, the one written; read too are versions 6 to 9, which
+/// lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8), a pull
 /// request's `isDraftAt` (added in 9) and a session's `effort` (added in 10). A record of
-/// another version is refused and left as it is, never read as no threads, since the sweep would then free the worktrees its threads
-/// use; an older Postil refuses a record of version 10 so, by its version, where its own fields
-/// would fail it.
+/// another version is refused and left as it is, never read as no threads, since the sweep
+/// would then free the worktrees its threads use; an older Postil refuses a record of version
+/// 10 so, by its version, where its own fields would fail it.
 const THREADS_VERSION: u32 = 10;
 
 /// The older versions read as they are: their shape is version 10's, without the optional
