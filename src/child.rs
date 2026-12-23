@@ -154,7 +154,10 @@ pub(crate) enum ShellEnd {
 /// What the shell of [`run_shell`] runs: the command, its output all on standard error, then what
 /// it exited with on standard output, which nothing the command starts holds. Then it stays, so
 /// that its group is still its own when that is killed; not for long, should nobody be left to.
-const SHELL_LEADER: &str = r#"/bin/sh -c "$1" </dev/null >&2; echo "$?"; exec /bin/sleep 60"#;
+/// The signals a script ends its own group with (`trap 'kill 0' EXIT`, to stop a server it started)
+/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back.
+const SHELL_LEADER: &str = r#"trap : HUP INT TERM
+/bin/sh -c "$1" </dev/null >&2; echo "$?"; exec /bin/sleep 60"#;
 
 /// The arguments of `/bin/sh` for [`run_shell`] to run `script`.
 pub(crate) const fn shell_args(script: &str) -> [&str; 4] {
@@ -553,6 +556,36 @@ mod tests {
                 assert_eq!(String::from_utf8_lossy(&said), prints, "{script}");
             }
         }
+    }
+
+    /// A test script that ends its own group as it exits, to stop what it started, still tells its
+    /// code, and what it runs still ends by those signals.
+    #[test]
+    fn a_shell_s_script_that_ends_its_group_still_tells_its_code() {
+        let dir = crate::testing::TempDir::new("child-shell-group");
+        let file = dir.path().join("test.sh");
+        for (exits, wants) in [(0, Some(0)), (3, Some(3))] {
+            let script = format!("trap 'kill 0' EXIT\nsleep 60 &\nexit {exits}\n");
+            std::fs::write(&file, script).unwrap();
+
+            let ended = shell(
+                &format!("/bin/sh '{}'", file.display()),
+                Duration::from_secs(20),
+            );
+            assert!(
+                matches!(ended, ShellEnd::Ended { code, .. } if code == wants),
+                "{ended:?}"
+            );
+        }
+
+        let ended = shell("sh -c 'kill -TERM $$'", Duration::from_secs(20));
+        assert!(matches!(
+            ended,
+            ShellEnd::Ended {
+                code: Some(143),
+                ..
+            }
+        ));
     }
 
     #[test]
