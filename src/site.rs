@@ -1017,7 +1017,7 @@ impl Site {
                     .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
         };
         let is_open = |root: &Path| open_root.as_deref().is_some_and(|open| same(open, root));
-        if !is_open(given) && !self.hub.holds_repo(path) {
+        if !is_open(given) && !self.hub.is_monitored(path) {
             return Err(Error::NotWatched {
                 path: given.to_path_buf(),
             });
@@ -1027,7 +1027,7 @@ impl Site {
         // The root too, not only the folder given: a subdirectory is refused unless its
         // repository's root is followed.
         let root = repo.root();
-        if !is_open(root) && !self.hub.holds_repo(&root.to_string_lossy()) {
+        if !is_open(root) && !self.hub.is_monitored(&root.to_string_lossy()) {
             return Err(Error::NotWatched {
                 path: given.to_path_buf(),
             });

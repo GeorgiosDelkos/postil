@@ -293,7 +293,7 @@ pub(crate) fn extract_actions_run_id(details_url: &str) -> Option<String> {
 }
 
 /// An open GitHub pull request returned by `gh pr list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GhPr {
     pub(crate) number: u64,

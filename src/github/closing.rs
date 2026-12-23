@@ -1,7 +1,7 @@
 //! GitHub's closing keywords (`Fixes #12`, `closes: owner/repo#3`, `Resolved
 //! https://github.com/o/r/issues/4`) in text Postil writes to GitHub. Merging a pull request
 //! closes every issue its title, body or commits name that way, and the Hub reads the same
-//! words to say an issue already has a pull request ([`crate::hub::closing_issue_numbers`]).
+//! words to say an issue already has a pull request (`hub::links::closing_issue_numbers`).
 //! An agent's account of its work may mention another issue with such words ("whoever fixes
 //! #1 should shorten the comment"), so [`defuse`] breaks each keyword that does not point at
 //! the one issue the pull request is meant to close (docs/design.md, "Closing keywords").

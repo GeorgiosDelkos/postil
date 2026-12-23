@@ -2,8 +2,11 @@
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
 pub(crate) mod blocked;
+mod cache;
 pub(crate) mod eval;
 pub(crate) mod events;
+mod follow;
+mod links;
 mod pipelines;
 mod triage;
 
@@ -16,7 +19,20 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use blocked::{BlockerSource, IssueBlocker};
+#[cfg(test)]
+use cache::cache_path;
+use cache::{
+    Reread, SyncFetch, canonical_or_raw, carry_sync_state, collect_recall_jobs, load_monitored,
+    load_repo_cache, open_with_caches, recall_query, repo_components, resolve_item_memories,
+    save_repo_cache,
+};
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
+pub(crate) use links::HubLinkedPr;
+#[cfg(test)]
+pub(crate) use links::closing_issue_numbers;
+use links::{
+    linked_prs_by_issue, pr_closing_issues, pr_number_of_target, stamp_link, stamp_linked_prs,
+};
 pub(crate) use pipelines::{
     HubPipelineSummary, HubPipelineWaiting, PipelineBrief, attach_pipelines_with_repos,
     index_best_pipeline_briefs, local_open_pr_for_issue,
@@ -27,9 +43,6 @@ pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
 use crate::agents::{self, Scanner};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{Stored, load_versioned, save_json_relaxed};
-use crate::github::closing::{
-    KEYWORDS, is_closing_fence, parse_opening_fence, skip_inline_code_span,
-};
 use crate::github::{self, GhCheck};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
@@ -219,6 +232,11 @@ pub(crate) struct HubItem {
 }
 
 impl HubItem {
+    /// Whether this is the issue or pull request `number` of its repository.
+    fn is(&self, kind: WorkKind, number: u64) -> bool {
+        self.kind == kind && self.number == number
+    }
+
     /// Whether this is an issue something holds back ([`Self::blocked_by`]): Up next does not
     /// recommend starting it, and Autopilot leaves it.
     pub(crate) fn is_blocked(&self) -> bool {
@@ -257,15 +275,6 @@ impl HubItem {
 pub(crate) struct CloseIssueOutcome {
     pub(crate) comment_url: Option<String>,
     pub(crate) comment_error: Option<String>,
-}
-
-/// Open GitHub pull request in the same repository that links and closes a Hub issue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HubLinkedPr {
-    pub(crate) number: u64,
-    pub(crate) url: String,
-    pub(crate) is_draft: bool,
 }
 
 /// Relevance assessment produced by a background read-only AI issue evaluation.
@@ -333,8 +342,10 @@ pub(crate) struct SettledChecks {
 impl SettledChecks {
     /// The checks of a pull request at `head_oid` that are `state` now, if that is settled.
     pub(crate) fn of(state: Option<&str>, head_oid: Option<&String>) -> Option<Self> {
-        matches!(state, Some("passing" | "failing")).then(|| Self {
-            state: state.unwrap_or_default().to_owned(),
+        let state = state.filter(|state| matches!(*state, "passing" | "failing"))?;
+
+        Some(Self {
+            state: state.to_owned(),
             head_oid: head_oid.cloned(),
         })
     }
@@ -574,6 +585,9 @@ impl SyncPace {
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// Why nothing that asks GitHub works without its CLI.
+const GH_MISSING: &str = "GitHub CLI (`gh`) is not installed on PATH";
+
 /// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
 const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
 
@@ -597,25 +611,26 @@ fn adopt_cache(repo: &Repo, held: Option<u64>, full_refresh_secs: u64) -> Option
     })
 }
 
+/// Whether a change made here `at` is less than [`CREATED_GRACE_SECS`] old at `now`. A time
+/// ahead of `now` is a clock set back since: how long has passed is unknown, so the grace is
+/// over rather than lasting until the clock catches up.
+fn in_grace(at: u64, now: u64) -> bool {
+    now.checked_sub(at)
+        .is_some_and(|passed| passed < CREATED_GRACE_SECS)
+}
+
 /// Strips from `items`, a full fetch, issues or PRs closed/merged here less than
 /// [`CREATED_GRACE_SECS`] ago so an in-flight sync that ran before the close/merge cannot
 /// resurrect them or raise a spurious opened event. Entries are dropped once a full fetch omits
 /// them or the grace expires.
 fn prune_closed(pending: &mut Vec<(WorkKind, u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
     pending.retain(|&(kind, number, at)| {
-        let still_present = items.iter().any(|i| i.kind == kind && i.number == number);
-        if !still_present {
+        let listed = items.iter().any(|item| item.is(kind, number));
+        if !listed || !in_grace(at, now) {
             return false;
         }
 
-        if now
-            .checked_sub(at)
-            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
-        {
-            return false;
-        }
-
-        items.retain(|i| !(i.kind == kind && i.number == number));
+        items.retain(|item| !item.is(kind, number));
 
         true
     });
@@ -626,19 +641,10 @@ fn prune_closed(pending: &mut Vec<(WorkKind, u64, u64)>, items: &mut Vec<HubItem
 /// [`CREATED_GRACE_SECS`] before `now`.
 fn merge_created(pending: &mut Vec<(HubItem, u64)>, items: &mut Vec<HubItem>, now: u64) {
     pending.retain(|(created, at)| {
-        if items
+        let listed = items
             .iter()
-            .any(|i| i.kind == created.kind && i.number == created.number)
-        {
-            return false;
-        }
-
-        // A time ahead of now is a clock set back since: how long has passed is unknown, so
-        // the grace is over rather than lasting until the clock catches up.
-        if now
-            .checked_sub(*at)
-            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
-        {
+            .any(|item| item.is(created.kind, created.number));
+        if listed || !in_grace(*at, now) {
             return false;
         }
 
@@ -659,15 +665,12 @@ fn keep_ready(pending: &mut Vec<(u64, u64)>, items: &mut [HubItem], now: u64) {
     pending.retain(|&(number, at)| {
         let Some(item) = items
             .iter_mut()
-            .find(|i| i.kind == WorkKind::PullRequest && i.number == number && i.is_draft)
+            .find(|item| item.is(WorkKind::PullRequest, number) && item.is_draft)
         else {
             return false;
         };
 
-        if now
-            .checked_sub(at)
-            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
-        {
+        if !in_grace(at, now) {
             return false;
         }
 
@@ -775,6 +778,79 @@ impl RepoSyncState {
                 .last_full_fetch
                 .map(|landed| (self.heads_read_at.unwrap_or(landed), landed)),
         }
+    }
+
+    /// Its pull requests, to find the one that closes an issue outside the lock
+    /// ([`stamp_link`]).
+    fn prs(&self) -> Vec<HubItem> {
+        self.items
+            .iter()
+            .filter(|item| item.kind == WorkKind::PullRequest)
+            .cloned()
+            .collect()
+    }
+
+    /// What [`stamp_link`] needs to stamp an item of `kind`: the pull requests, for an issue.
+    fn prs_to_link(&self, kind: WorkKind) -> Vec<HubItem> {
+        if kind == WorkKind::Issue {
+            self.prs()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The next sync fetches in full, for a change made here that the events feed may not
+    /// tell, and trusts no `ETag` read while the change was in flight.
+    fn want_full_fetch(&mut self) {
+        self.events_etag = None;
+        self.full_fetch_wanted = true;
+    }
+
+    /// Adds `item`, just created here, in place of any it holds under the same number, and
+    /// keeps it through the full fetches that do not list it yet ([`merge_created`]).
+    fn record_created(&mut self, mut item: HubItem) {
+        let (kind, number) = (item.kind, item.number);
+        item.created_here = true;
+
+        self.items.retain(|held| !held.is(kind, number));
+        self.items.push(item.clone());
+        self.pending_closed
+            .retain(|&(k, n, _)| (k, n) != (kind, number));
+        self.pending_created
+            .retain(|(created, _)| !created.is(kind, number));
+        self.pending_created.push((item, now_secs()));
+    }
+
+    /// Drops item `number`, just closed or merged here, and keeps it out of the full fetches
+    /// that still list it ([`prune_closed`]).
+    fn record_closed(&mut self, kind: WorkKind, number: u64) {
+        self.items.retain(|held| !held.is(kind, number));
+        self.pending_created
+            .retain(|(created, _)| !created.is(kind, number));
+        self.pending_closed
+            .retain(|&(k, n, _)| (k, n) != (kind, number));
+        self.pending_closed.push((kind, number, now_secs()));
+    }
+
+    /// The issues that pull request `number` closes: by its own words, and by the issues'
+    /// stamps.
+    fn issues_closed_by(&self, number: u64) -> Vec<u64> {
+        let mut issues = Vec::new();
+        for item in &self.items {
+            if item.is(WorkKind::PullRequest, number) {
+                issues.extend(&item.linked_issues);
+                issues.extend(pr_closing_issues(item));
+            } else if item.kind == WorkKind::Issue
+                && item
+                    .linked_pr
+                    .as_ref()
+                    .is_some_and(|pr| pr.number == number)
+            {
+                issues.push(item.number);
+            }
+        }
+
+        issues
     }
 
     /// Whether a sync is due at `now`: not in flight, past any backoff, and older than
@@ -912,6 +988,41 @@ impl Inner {
             && !self.by_path.get(path).is_some_and(|e| e.syncing)
     }
 
+    /// The selected repositories whose folder is there: those the scheduler syncs.
+    fn watchable(&self) -> impl Iterator<Item = &MonitoredRepo> {
+        self.repos
+            .iter()
+            .filter(|repo| repo.selected && Path::new(&repo.path).is_dir())
+    }
+
+    /// The path the repository at `repo_path` is listed under, if it is: its `canonical` one
+    /// or the one given.
+    fn listed_path(&self, canonical: &str, repo_path: &str) -> Option<&str> {
+        self.repos
+            .iter()
+            .map(|repo| repo.path.as_str())
+            .find(|path| *path == canonical || *path == repo_path)
+    }
+
+    /// The state of `path` while its sync is still sync `generation`; `None` once the
+    /// repository was removed, or synced anew.
+    fn state_of_sync(&mut self, path: &str, generation: u64) -> Option<&mut RepoSyncState> {
+        self.by_path
+            .get_mut(path)
+            .filter(|state| state.generation == generation)
+    }
+
+    /// The items of each selected repository that holds an issue.
+    fn items_with_issues(&self) -> Vec<Vec<HubItem>> {
+        self.repos
+            .iter()
+            .filter(|repo| repo.selected)
+            .filter_map(|repo| self.by_path.get(&repo.path))
+            .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
+            .map(|state| state.items.clone())
+            .collect()
+    }
+
     /// The key the state of the repository at `repo_path` is kept under, if one is: its
     /// `canonical` path first, so a path written another way still reaches it.
     fn state_key<'a>(&self, canonical: &'a str, repo_path: &'a str) -> Option<&'a str> {
@@ -1000,6 +1111,26 @@ impl std::fmt::Debug for HubManager {
             .field("repos", &inner.repos.len())
             .finish_non_exhaustive()
     }
+}
+
+/// What a sync that ended leaves to write and to tell once the Hub's state is let go: nothing
+/// more than telling the pages for one that found nothing new or failed.
+#[derive(Default)]
+struct Synced {
+    /// The items of a full fetch, and the events their changes raised.
+    items: Vec<HubItem>,
+    events: Vec<HubEvent>,
+    /// When the read of GitHub the items came from started ([`ItemsCallback`]).
+    read_at: u64,
+    /// When the sync landed and its marks, for the cache; `None` for another window's fetch,
+    /// which the cache holds already.
+    to_cache: Option<(u64, SyncMarks)>,
+    events_to_save: Option<Vec<HubEvent>>,
+}
+
+/// Writes `snapshot` to `repo`'s cache.
+fn save_snapshot(repo: &Repo, (synced_at, items, marks): &CacheSnapshot) {
+    save_repo_cache(repo, *synced_at, items, marks.clone());
 }
 
 /// Where [`HubManager::create_issue`] left the issue it made.
@@ -1177,14 +1308,7 @@ impl HubManager {
         // which would read as a clock gone back, and so as due.
         let now = now_secs();
         let mut min_wait = interval_secs.max(30);
-        let mut any_selected = false;
-        for repo in &inner.repos {
-            if !repo.selected || !Path::new(&repo.path).is_dir() {
-                continue;
-            }
-
-            any_selected = true;
-
+        for repo in inner.watchable() {
             let state = inner.by_path.get(&repo.path);
             if state.is_some_and(|s| s.syncing) {
                 min_wait = min_wait.min(5);
@@ -1203,11 +1327,7 @@ impl HubManager {
             min_wait = min_wait.min(remaining.max(1));
         }
 
-        if !any_selected {
-            return Duration::from_secs(interval_secs.max(30));
-        }
-
-        Duration::from_secs(min_wait.clamp(1, interval_secs.max(30)))
+        Duration::from_secs(min_wait)
     }
 
     /// Whether the scheduler thread is running, and whether a listener takes the events.
@@ -1235,8 +1355,7 @@ impl HubManager {
     /// Signals the background scheduler thread to exit cleanly.
     pub(crate) fn stop_scheduler(&self) {
         self.scheduler.stop.store(true, Ordering::SeqCst);
-        *lock(&self.scheduler.wake_lock) = true;
-        self.scheduler.wake_cv.notify_all();
+        self.wake_scheduler();
     }
 
     /// Returns the current unread Hub event count without cloning items or inspecting repos.
@@ -1267,15 +1386,33 @@ impl HubManager {
             let to_save = changed.then(|| inner.events.snapshot()).flatten();
             (changed, to_save)
         };
-        if let Some(snapshot) = to_save
-            && let Some(file) = &self.events_file
-        {
-            events::save_events_file(file, snapshot, &[]);
-        }
+        self.save_events(to_save, &[]);
 
         drop(writing_events);
         if changed {
             (self.notify)();
+        }
+    }
+
+    /// Writes `snapshot`, if there is one, to the events file, with nothing kept there of the
+    /// `removed` repositories. For a caller that holds [`Self::events_writes`].
+    fn save_events(&self, snapshot: Option<Vec<HubEvent>>, removed: &[String]) {
+        if let Some(snapshot) = snapshot
+            && let Some(file) = &self.events_file
+        {
+            events::save_events_file(file, snapshot, removed);
+        }
+    }
+
+    /// Writes `snapshot`, if there is one, to the cache of the repository listed as `path`,
+    /// through the handle kept for it: opening one runs `git`, which every other repository's
+    /// cache write would wait for. For a caller that holds [`Self::cache_writes`] since it
+    /// took the snapshot.
+    fn save_cache(&self, path: &str, snapshot: Option<&CacheSnapshot>) {
+        if let Some(snapshot) = snapshot
+            && let Some(repo) = self.cached_repo(path)
+        {
+            save_snapshot(&repo, snapshot);
         }
     }
 
@@ -1289,11 +1426,7 @@ impl HubManager {
     ) {
         self.change_item(
             repo_path,
-            |i| {
-                i.kind == WorkKind::PullRequest
-                    && i.number == number
-                    && i.head_oid.as_deref() == Some(head_oid)
-            },
+            |i| i.is(WorkKind::PullRequest, number) && i.head_oid.as_deref() == Some(head_oid),
             |slot| slot.ci_failure_excerpt = Some(excerpt),
         );
     }
@@ -1341,8 +1474,8 @@ impl HubManager {
         let canonical = canonical_or_raw(repo_path);
         {
             let mut inner = lock(&self.inner);
-            let key = inner.state_key(&canonical, repo_path).map(str::to_owned);
-            if let Some(state) = key.and_then(|key| inner.by_path.get_mut(&key)) {
+            let key = inner.state_key(&canonical, repo_path);
+            if let Some(state) = key.and_then(|key| inner.by_path.get_mut(key)) {
                 state.marked_ready.retain(|&(number, _)| number != marked);
                 state.marked_ready.push((marked, now_secs()));
             }
@@ -1430,39 +1563,29 @@ impl HubManager {
         let canonical = canonical_or_raw(repo_path);
         let writing_events = lock(&self.events_writes);
         let (event, items, to_save) = {
-            let mut inner = lock(&self.inner);
-            let key = inner.state_key(&canonical, repo_path)?.to_owned();
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let key = inner.state_key(&canonical, repo_path)?;
             if !inner.repos.iter().any(|r| r.selected && r.path == key) {
                 return None;
             }
 
-            let state = inner.by_path.get(&key)?;
+            let state = inner.by_path.get(key)?;
             if !state.has_synced_once || state.unwatched {
                 return None;
             }
 
-            let item = state
-                .items
-                .iter()
-                .find(|i| i.kind == kind && i.number == number)?;
-
-            let items = state.items.clone();
-            let mut seq = inner.event_seq;
-            let mut event = events::make_event(item, event_kind, now_secs(), &mut seq);
+            let item = state.items.iter().find(|i| i.is(kind, number))?;
+            let mut event = events::make_event(item, event_kind, now_secs(), &mut inner.event_seq);
             match summary {
                 Some(summary) => event.summary = summary,
                 None => event.read = true,
             }
 
-            inner.event_seq = seq;
             inner.events.push_many(vec![event.clone()]);
-            (event, items, inner.events.snapshot())
+            (event, state.items.clone(), inner.events.snapshot())
         };
-        if let Some(snapshot) = to_save
-            && let Some(file) = &self.events_file
-        {
-            events::save_events_file(file, snapshot, &[]);
-        }
+        self.save_events(to_save, &[]);
 
         drop(writing_events);
         (self.notify)();
@@ -1480,7 +1603,7 @@ impl HubManager {
     ) {
         let canonical = canonical_or_raw(repo_path);
         let writing = lock(&self.cache_writes);
-        let to_save = {
+        let (key, to_save) = {
             let mut inner = lock(&self.inner);
             let Some(key) = inner.state_key(&canonical, repo_path) else {
                 return;
@@ -1492,15 +1615,9 @@ impl HubManager {
                 return;
             };
             change(slot);
-            state.cache_snapshot().map(|snapshot| (key, snapshot))
+            (key, state.cache_snapshot())
         };
-        // The handle kept for the repository: opening one runs `git`, which every other
-        // repository's cache write would wait for.
-        if let Some((key, (ts, items, etag))) = to_save
-            && let Some(repo) = self.cached_repo(key)
-        {
-            save_repo_cache(&repo, ts, &items, etag);
-        }
+        self.save_cache(key, to_save.as_ref());
 
         drop(writing);
         (self.notify)();
@@ -1520,21 +1637,16 @@ impl HubManager {
 
             // Under the lock, as in `next_due_wait`.
             let now = now_secs();
-            let mut selected_due = Vec::new();
-            for repo in &inner.repos {
-                if !repo.selected || !Path::new(&repo.path).is_dir() {
-                    continue;
-                }
-                let due = inner
-                    .by_path
-                    .get(&repo.path)
-                    .is_none_or(|s| s.is_due(now, interval_secs));
-                if due {
-                    selected_due.push(repo.path.clone());
-                }
-            }
-
-            selected_due
+            inner
+                .watchable()
+                .filter(|repo| {
+                    inner
+                        .by_path
+                        .get(&repo.path)
+                        .is_none_or(|state| state.is_due(now, interval_secs))
+                })
+                .map(|repo| repo.path.clone())
+                .collect()
         };
         self.sync_paths(due_paths, use_memory, false);
     }
@@ -1651,33 +1763,21 @@ impl HubManager {
     fn list_repo(&self, repo: &Arc<Repo>, select_listed: bool) -> bool {
         let canonical = repo.root().to_string_lossy().into_owned();
         let cached = load_repo_cache(repo);
-        let (added, listed_now) = {
-            let held = self.lock_file();
-            let mut inner = lock(&self.inner);
-            let added = self.reread(&mut inner);
-            let listed_at = inner
-                .repos
-                .iter()
-                .find(|r| r.path == canonical)
-                .map(|r| r.added_at);
-
-            if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
-                if !select_listed {
-                    drop(inner);
-                    drop(held);
-                    self.finish_reread(added);
-
-                    return false;
-                }
-                existing.selected = true;
-            } else {
-                inner.repos.push(MonitoredRepo {
+        let mut listed_now = false;
+        self.change_list(|inner| {
+            let listed = inner.repos.iter_mut().find(|r| r.path == canonical);
+            let listed_at = listed.as_ref().map(|r| r.added_at);
+            match listed {
+                Some(_) if !select_listed => return false,
+                Some(listed) => listed.selected = true,
+                None => inner.repos.push(MonitoredRepo {
                     path: canonical.clone(),
                     selected: true,
                     added_at: now_secs(),
-                });
+                }),
             }
 
+            listed_now = listed_at.is_none();
             inner.repo_cache.insert(canonical.clone(), Arc::clone(repo));
             if let Some(cache) = cached {
                 // Shown at once; but a cache written before the repository was listed
@@ -1691,12 +1791,25 @@ impl HubManager {
                     .or_insert_with(|| RepoSyncState::from_cache(cache, trusted));
             }
 
-            self.save_locked(&mut inner, held.as_ref());
-            (added, listed_at.is_none())
-        };
-        self.finish_reread(added);
+            true
+        });
 
         listed_now
+    }
+
+    /// Makes `change` to the monitored list as the file holds it, under the file's lock, and
+    /// saves the list when `change` says it is to be saved.
+    fn change_list(&self, change: impl FnOnce(&mut Inner) -> bool) {
+        let held = self.lock_file();
+        let mut inner = lock(&self.inner);
+        let added = self.reread(&mut inner);
+        if change(&mut inner) {
+            self.save_locked(&mut inner, held.as_ref());
+        }
+
+        drop(inner);
+        drop(held);
+        self.finish_reread(added);
     }
 
     /// Removes `path` from the monitored list.
@@ -1715,38 +1828,24 @@ impl HubManager {
         // Collect every stored key that resolves to the same directory (e.g., symlink or
         // case-insensitive filesystem differences between `recent.json`, `hub.json`, and
         // `hub-events.json`) so all caches and events for it are dropped together.
+        let stored = inner
+            .repos
+            .iter()
+            .map(|r| r.path.clone())
+            .chain(inner.by_path.keys().cloned())
+            .chain(inner.repo_cache.keys().cloned())
+            .chain(inner.events.all().into_iter().map(|ev| ev.repo_path))
+            .filter(|stored| matches(stored));
         let mut matched_paths = Vec::new();
-        let mut push_unique = |candidate: String| {
-            if !matched_paths.contains(&candidate) {
-                matched_paths.push(candidate);
-            }
-        };
-        let mut had_repo = false;
-        for repo in &inner.repos {
-            if matches(&repo.path) {
-                had_repo = true;
-                push_unique(repo.path.clone());
+        for stored in stored.chain([path.to_owned(), canonical.clone()]) {
+            if !matched_paths.contains(&stored) {
+                matched_paths.push(stored);
             }
         }
-        for key in inner.by_path.keys() {
-            if matches(key) {
-                push_unique(key.clone());
-            }
-        }
-        for key in inner.repo_cache.keys() {
-            if matches(key) {
-                push_unique(key.clone());
-            }
-        }
-        for ev in inner.events.all() {
-            if matches(&ev.repo_path) {
-                push_unique(ev.repo_path);
-            }
-        }
-        push_unique(path.to_owned());
-        push_unique(canonical.clone());
 
+        let listed_before = inner.repos.len();
         inner.repos.retain(|r| !matched_paths.contains(&r.path));
+        let had_repo = inner.repos.len() != listed_before;
         for key in &matched_paths {
             inner.by_path.remove(key);
             inner.repo_cache.remove(key);
@@ -1762,21 +1861,14 @@ impl HubManager {
         // Saved even when nothing was dropped here: the file may hold events of the repository
         // that another window recorded and this one never read.
         let reread_removed = added.events_to_save.take().map(|(_, repos)| repos);
-        let events_to_save = inner.events.snapshot().map(|snapshot| {
-            let mut removed = reread_removed.unwrap_or_default();
-            removed.extend(matched_paths);
-
-            (snapshot, removed)
-        });
+        let mut removed = reread_removed.unwrap_or_default();
+        removed.extend(matched_paths);
+        let events_to_save = inner.events.snapshot();
 
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);
         drop(held);
-        if let Some((snapshot, removed)) = events_to_save
-            && let Some(file) = &self.events_file
-        {
-            events::save_events_file(file, snapshot, &removed);
-        }
+        self.save_events(events_to_save, &removed);
 
         drop(writing_events);
         self.finish_reread(added);
@@ -1788,27 +1880,23 @@ impl HubManager {
     /// Selects or unselects `path` for the active priority queue filter.
     pub(crate) fn set_selected(&self, path: &str, selected: bool) {
         let canonical = canonical_or_raw(path);
-        let held = self.lock_file();
-        let mut inner = lock(&self.inner);
-        let added = self.reread(&mut inner);
+        self.change_list(|inner| {
+            let listed = inner
+                .repos
+                .iter_mut()
+                .find(|r| r.path == path || r.path == canonical);
+            let Some(repo) = listed else {
+                return false;
+            };
 
-        if let Some(repo) = inner
-            .repos
-            .iter_mut()
-            .find(|r| r.path == path || r.path == canonical)
-        {
             repo.selected = selected;
-            let path = repo.path.clone();
             if !selected {
+                let path = repo.path.clone();
                 inner.by_path.entry(path).or_default().unwatched = true;
             }
 
-            self.save_locked(&mut inner, held.as_ref());
-        }
-
-        drop(inner);
-        drop(held);
-        self.finish_reread(added);
+            true
+        });
         if selected {
             self.wake_scheduler();
         }
@@ -1816,25 +1904,17 @@ impl HubManager {
 
     /// Selects or unselects all monitored repositories.
     pub(crate) fn set_all_selected(&self, selected: bool) {
-        let held = self.lock_file();
-        let mut inner = lock(&self.inner);
-        let added = self.reread(&mut inner);
-
-        for repo in &mut inner.repos {
-            repo.selected = selected;
-        }
-
-        if !selected {
-            let paths: Vec<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
-            for path in paths {
-                inner.by_path.entry(path).or_default().unwatched = true;
+        self.change_list(|inner| {
+            for repo in &mut inner.repos {
+                repo.selected = selected;
+                if !selected {
+                    let path = repo.path.clone();
+                    inner.by_path.entry(path).or_default().unwatched = true;
+                }
             }
-        }
 
-        self.save_locked(&mut inner, held.as_ref());
-        drop(inner);
-        drop(held);
-        self.finish_reread(added);
+            true
+        });
         if selected {
             self.wake_scheduler();
         }
@@ -1882,7 +1962,7 @@ impl HubManager {
 
         let workers = jobs.len().min(MAX_CONCURRENT_SYNCS);
         let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(jobs)));
-        let mut spawned_count = 0usize;
+        let mut any_spawned = false;
         for _ in 0..workers {
             let manager = self.clone();
             let worker_queue = Arc::clone(&queue);
@@ -1898,11 +1978,9 @@ impl HubManager {
                         }));
                         if res.is_err() {
                             let mut inner = lock(&manager.inner);
-                            if let Some(entry) = inner.by_path.get_mut(&path)
-                                && entry.generation == generation
-                            {
-                                entry.syncing = false;
-                                entry.failed("hub sync worker panicked".to_owned());
+                            if let Some(state) = inner.state_of_sync(&path, generation) {
+                                state.syncing = false;
+                                state.failed("hub sync worker panicked".to_owned());
                             }
 
                             drop(inner);
@@ -1910,20 +1988,14 @@ impl HubManager {
                         }
                     }
                 });
-            if spawned.is_ok() {
-                spawned_count += 1;
-            }
+            any_spawned |= spawned.is_ok();
         }
 
-        if spawned_count == 0 {
-            let next = || lock(&queue).pop_front();
-            while let Some((path, generation)) = next() {
-                let mut inner = lock(&self.inner);
-                if let Some(entry) = inner.by_path.get_mut(&path)
-                    && entry.generation == generation
-                {
-                    entry.syncing = false;
-                    entry.error = Some("failed to spawn sync worker thread".to_owned());
+        if !any_spawned {
+            for (path, generation) in std::mem::take(&mut *lock(&queue)) {
+                if let Some(state) = lock(&self.inner).state_of_sync(&path, generation) {
+                    state.syncing = false;
+                    state.error = Some("failed to spawn sync worker thread".to_owned());
                 }
             }
             (self.notify)();
@@ -1950,40 +2022,28 @@ impl HubManager {
     ) -> eval::AiEvalApply {
         let canonical = canonical_or_raw(repo_path);
         let writing = lock(&self.cache_writes);
-        let (key_used, to_save) = {
+        let (key, to_save) = {
             let mut inner = lock(&self.inner);
-            let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
+            let Some(key) = inner.state_key(&canonical, repo_path) else {
+                return eval::AiEvalApply::SupersededOrMissing;
+            };
+            let Some(state) = inner.by_path.get_mut(key) else {
                 return eval::AiEvalApply::SupersededOrMissing;
             };
 
-            let mut applied = false;
-            let snapshot = inner.by_path.get_mut(&key).and_then(|state| {
-                // The agent's word for which issue this one repeats is kept only when it names
-                // an older issue that is open here now.
-                eval.duplicate_of =
-                    eval::valid_duplicate(kind, number, eval.duplicate_of, &state.items);
-                if let Some(slot) = state
-                    .items
-                    .iter_mut()
-                    .find(|i| i.kind == kind && i.number == number)
-                    && slot.revision == eval.issue_revision
-                {
-                    slot.apply_ai_evaluation(eval);
-                    applied = true;
-                }
-                applied.then(|| state.cache_snapshot()).flatten()
-            });
-            (applied.then_some(key), snapshot)
+            // The agent's word for which issue this one repeats is kept only when it names
+            // an older issue that is open here now.
+            eval.duplicate_of =
+                eval::valid_duplicate(kind, number, eval.duplicate_of, &state.items);
+            let slot = state.items.iter_mut().find(|i| i.is(kind, number));
+            let Some(slot) = slot.filter(|slot| slot.revision == eval.issue_revision) else {
+                return eval::AiEvalApply::SupersededOrMissing;
+            };
+
+            slot.apply_ai_evaluation(eval);
+            (key, state.cache_snapshot())
         };
-        let Some(key_used) = key_used else {
-            return eval::AiEvalApply::SupersededOrMissing;
-        };
-        // Reuse the cached repository handle rather than spawning `git` under `cache_writes`.
-        if let Some((ts, items_snapshot, etag)) = to_save
-            && let Some(repo) = self.cached_repo(&key_used)
-        {
-            save_repo_cache(&repo, ts, &items_snapshot, etag);
-        }
+        self.save_cache(key, to_save.as_ref());
 
         drop(writing);
         (self.notify)();
@@ -1992,7 +2052,7 @@ impl HubManager {
         let listener = lock(&self.on_evaluated).clone();
         if kind == WorkKind::Issue
             && let Some(listener) = listener
-            && let Some(item) = self.find_item(&key_used, kind, number)
+            && let Some(item) = self.find_item(key, kind, number)
         {
             listener(&item);
         }
@@ -2003,17 +2063,7 @@ impl HubManager {
     /// Returns all currently cached open issues across selected monitored repositories, stamped
     /// with any open pull request in the same repository that already closes the issue.
     pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
-        let per_repo: Vec<Vec<HubItem>> = {
-            let inner = lock(&self.inner);
-            inner
-                .repos
-                .iter()
-                .filter(|repo| repo.selected)
-                .filter_map(|repo| inner.by_path.get(&repo.path))
-                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
-                .map(|state| state.items.clone())
-                .collect()
-        };
+        let per_repo = lock(&self.inner).items_with_issues();
 
         let mut out = Vec::new();
         for mut repo_items in per_repo {
@@ -2054,7 +2104,7 @@ impl HubManager {
             state
                 .items
                 .iter()
-                .any(|item| item.kind == WorkKind::Issue && item.number == number)
+                .any(|item| item.is(WorkKind::Issue, number))
         })
         .unwrap_or(false)
     }
@@ -2062,17 +2112,7 @@ impl HubManager {
     /// Cheap check (no repo opening or pipeline disk I/O) for whether any selected repository
     /// currently holds an open issue without a linked open pull request.
     pub(crate) fn has_open_issue_without_linked_pr(&self) -> bool {
-        let per_repo: Vec<Vec<HubItem>> = {
-            let inner = lock(&self.inner);
-            inner
-                .repos
-                .iter()
-                .filter(|repo| repo.selected)
-                .filter_map(|repo| inner.by_path.get(&repo.path))
-                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
-                .map(|state| state.items.clone())
-                .collect()
-        };
+        let per_repo = lock(&self.inner).items_with_issues();
         per_repo.into_iter().any(|repo_items| {
             let linked = linked_prs_by_issue(&repo_items);
             repo_items
@@ -2088,15 +2128,9 @@ impl HubManager {
         repo_path: &str,
         issue_number: u64,
     ) -> Option<HubLinkedPr> {
-        let prs: Vec<HubItem> = self.read_state(repo_path, |state| {
-            state
-                .items
-                .iter()
-                .filter(|item| item.kind == WorkKind::PullRequest)
-                .cloned()
-                .collect()
-        })?;
-        linked_pr_for_issue_in_prs(&prs, issue_number)
+        let prs = self.read_state(repo_path, RepoSyncState::prs)?;
+
+        linked_prs_by_issue(&prs).remove(&issue_number)
     }
 
     /// Re-evaluates a single item with fresh `hippius-mem` recall and architecture map matching.
@@ -2112,20 +2146,20 @@ impl HubManager {
         use_memory: bool,
     ) -> Result<HubItem> {
         let canonical = canonical_or_raw(repo_path);
-        let (key_used, existing) = {
+        let (key, existing) = {
             let inner = lock(&self.inner);
             inner.state_key(&canonical, repo_path).and_then(|key| {
                 inner.by_path[key]
                     .items
                     .iter()
-                    .find(|i| i.kind == kind && i.number == number)
+                    .find(|i| i.is(kind, number))
                     .cloned()
                     .map(|item| (key.to_owned(), item))
             })
         }
         .ok_or_else(|| Error::BadRequest(format!("item #{number} not found in {repo_path}")))?;
 
-        let repo = self.open_repo(&key_used)?;
+        let repo = self.open_repo(&key)?;
         let components = repo_components(&repo);
         let query = recall_query(&existing.title, &existing.labels);
         let (memories, memories_checked) = self.recall_now(&repo, &query, 4, use_memory);
@@ -2133,57 +2167,35 @@ impl HubManager {
         updated.memories_checked = memories_checked;
 
         let writing = lock(&self.cache_writes);
-        let (to_save, prs_for_link) = {
-            let mut inner = lock(&self.inner);
-            inner
-                .by_path
-                .get_mut(&key_used)
-                .map_or((None, Vec::new()), |state| {
-                    if let Some(slot) = state
-                        .items
-                        .iter_mut()
-                        .find(|i| i.kind == kind && i.number == number)
-                    {
-                        // The item as it is now is scored with the memories found, not the copy
-                        // read before the recall: a sync may have landed meanwhile with a newer
-                        // revision, or a CI log been stored on it, which the copy would put back
-                        // without. At a newer revision (retitled, relabelled), the recall asked
-                        // after the old one: the item keeps its own memories and is asked again.
-                        if slot.revision == updated.revision {
-                            updated =
-                                re_score_item(slot.clone(), updated.memories.clone(), &components);
-                            updated.memories_checked = memories_checked;
-                        } else {
-                            updated =
-                                re_score_item(slot.clone(), slot.memories.clone(), &components);
-                            updated.memories_checked = false;
-                        }
-                        *slot = updated.clone();
-                    }
-                    let prs = if kind == WorkKind::Issue {
-                        state
-                            .items
-                            .iter()
-                            .filter(|i| i.kind == WorkKind::PullRequest)
-                            .cloned()
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    (state.cache_snapshot(), prs)
-                })
-        };
-        if let Some((ts, items_snapshot, etag)) = to_save {
-            save_repo_cache(&repo, ts, &items_snapshot, etag);
+        let mut to_save = None;
+        let mut prs = Vec::new();
+        if let Some(state) = lock(&self.inner).by_path.get_mut(&key) {
+            if let Some(slot) = state.items.iter_mut().find(|i| i.is(kind, number)) {
+                // The item as it is now is scored with the memories found, not the copy
+                // read before the recall: a sync may have landed meanwhile with a newer
+                // revision, or a CI log been stored on it, which the copy would put back
+                // without. At a newer revision (retitled, relabelled), the recall asked
+                // after the old one: the item keeps its own memories and is asked again.
+                let same_revision = slot.revision == updated.revision;
+                let memories = if same_revision {
+                    updated.memories
+                } else {
+                    slot.memories.clone()
+                };
+                updated = re_score_item(slot.clone(), memories, &components);
+                updated.memories_checked = same_revision && memories_checked;
+                *slot = updated.clone();
+            }
+
+            to_save = state.cache_snapshot();
+            prs = state.prs_to_link(kind);
+        }
+        if let Some(snapshot) = &to_save {
+            save_snapshot(&repo, snapshot);
         }
 
         drop(writing);
-        if kind == WorkKind::Issue {
-            updated.linked_pr = linked_pr_for_issue_in_prs(&prs_for_link, number);
-        } else {
-            updated.linked_issues = pr_closing_issues(&updated);
-        }
-
+        stamp_link(&mut updated, &prs);
         (self.notify)();
 
         Ok(updated)
@@ -2215,14 +2227,33 @@ impl HubManager {
         recalled.map_or_else(|_| (Vec::new(), false), |memories| (memories, true))
     }
 
-    /// Whether `repo_path` is one of the Hub's repositories, by the path given or the one it
-    /// resolves to.
-    pub(crate) fn holds_repo(&self, repo_path: &str) -> bool {
+    /// The path the repository at `repo_path` is listed under.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when the Hub does not list it.
+    fn listed_path(&self, repo_path: &str) -> Result<String> {
         let canonical = canonical_or_raw(repo_path);
+
         lock(&self.inner)
-            .repos
-            .iter()
-            .any(|r| r.path == canonical || r.path == repo_path)
+            .listed_path(&canonical, repo_path)
+            .map(str::to_owned)
+            .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))
+    }
+
+    /// `gh`, and the search path it was found on, for `command` (`gh issue create`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::GitHub`] when `gh` is not installed.
+    fn gh_for(&self, command: &str) -> Result<(PathBuf, std::ffi::OsString)> {
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or_else(|| Error::GitHub {
+            command: command.to_owned(),
+            message: GH_MISSING.to_owned(),
+        })?;
+
+        Ok((gh, search_path))
     }
 
     /// Creates a new GitHub issue in a monitored repository via `gh issue create`, evaluates it
@@ -2243,25 +2274,9 @@ impl HubManager {
             return Err(Error::BadRequest("issue title cannot be empty".to_owned()));
         }
 
-        let canonical = canonical_or_raw(repo_path);
-        let key_used = {
-            let inner = lock(&self.inner);
-            inner
-                .repos
-                .iter()
-                .find(|r| r.path == canonical || r.path == repo_path)
-                .map(|r| r.path.clone())
-        }
-        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
-
-        let repo = self.open_repo(&key_used)?;
-        let search_path = self.agents.wait();
-        let Some(gh) = agents::find_program("gh", &search_path) else {
-            return Err(Error::GitHub {
-                command: "gh issue create".to_owned(),
-                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
-            });
-        };
+        let key = self.listed_path(repo_path)?;
+        let repo = self.open_repo(&key)?;
+        let (gh, search_path) = self.gh_for("gh issue create")?;
 
         let created = github::create_issue(
             &gh,
@@ -2278,7 +2293,7 @@ impl HubManager {
         let components = repo_components(&repo);
         let query = recall_query(&created.title, &created.labels);
         let (memories, memories_checked) = self.recall_now(&repo, &query, 3, use_memory);
-        let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
+        let mut item = evaluate_issue(&key, &repo_name, created, memories, &components);
         item.memories_checked = memories_checked;
 
         // The file's lock only when the list is to change (the repository to be selected): it
@@ -2287,29 +2302,25 @@ impl HubManager {
         // are let go, the file's lock taken first, as the lock order has it, and all done
         // again under it: a save without it could undo the other window's change.
         let mut needs_select = false;
-        let (held, writing, to_save, added) = loop {
+        let kept = loop {
             let held = if needs_select { self.lock_file() } else { None };
             let writing = lock(&self.cache_writes);
-            let (to_save, added) = self.keep_created(&key_used, &item, needs_select, held.as_ref());
-            if matches!(to_save, Kept::LockFirst) {
-                // Unselected meanwhile: again, with the file's lock.
-                drop(writing);
-                drop(held);
-                self.finish_reread(added);
-                needs_select = true;
-                continue;
+            let (kept, added) = self.keep_created(&key, &item, needs_select, held.as_ref());
+            if let Kept::Listed(Some(snapshot)) = &kept {
+                save_snapshot(&repo, snapshot);
             }
 
-            break (held, writing, to_save, added);
-        };
-        if let Kept::Listed(Some((ts, items, etag))) = &to_save {
-            save_repo_cache(&repo, *ts, items, etag.clone());
-        }
+            drop(writing);
+            drop(held);
+            self.finish_reread(added);
+            if !matches!(kept, Kept::LockFirst) {
+                break kept;
+            }
 
-        drop(writing);
-        drop(held);
-        self.finish_reread(added);
-        if matches!(to_save, Kept::Listed(_)) {
+            // Unselected meanwhile: again, with the file's lock.
+            needs_select = true;
+        };
+        if matches!(kept, Kept::Listed(_)) {
             (self.notify)();
         }
 
@@ -2341,39 +2352,23 @@ impl HubManager {
             ));
         }
 
-        let trimmed_comment = comment.trim_end();
-        if trimmed_comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
+        let comment = comment.trim_end();
+        if comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
             return Err(Error::BadRequest(format!(
                 "closing comment exceeds GitHub's {MAX_GITHUB_COMMENT_CHARS}-character limit"
             )));
         }
 
-        let canonical = canonical_or_raw(repo_path);
-        let key_used = {
-            let inner = lock(&self.inner);
-            inner
-                .repos
-                .iter()
-                .find(|r| r.path == canonical || r.path == repo_path)
-                .map(|r| r.path.clone())
-        }
-        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
-
-        let repo = self.open_repo(&key_used)?;
-        let search_path = self.agents.wait();
-        let Some(gh) = agents::find_program("gh", &search_path) else {
-            return Err(Error::GitHub {
-                command: "gh issue close".to_owned(),
-                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
-            });
-        };
+        let key = self.listed_path(repo_path)?;
+        let repo = self.open_repo(&key)?;
+        let (gh, search_path) = self.gh_for("gh issue close")?;
 
         github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
 
-        let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
+        let (comment_url, comment_error) = if comment.is_empty() {
             (None, None)
         } else {
-            match github::comment_issue(&gh, repo.root(), &search_path, number, trimmed_comment) {
+            match github::comment_issue(&gh, repo.root(), &search_path, number, comment) {
                 Ok(url) => ((!url.is_empty()).then_some(url), None),
                 Err(err) => (None, Some(error_chain(&err))),
             }
@@ -2382,34 +2377,18 @@ impl HubManager {
         let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
-            inner.by_path.get_mut(&key_used).and_then(|state| {
-                let prev_len = state.items.len();
+            inner.by_path.get_mut(&key).and_then(|state| {
+                let held = state.items.len();
+                state.record_closed(WorkKind::Issue, number);
+                state.want_full_fetch();
 
-                state.items.retain(|existing| {
-                    !(existing.kind == WorkKind::Issue && existing.number == number)
-                });
-                state.pending_created.retain(|(existing, _)| {
-                    !(existing.kind == WorkKind::Issue && existing.number == number)
-                });
-                state
-                    .pending_closed
-                    .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == number));
-                state
-                    .pending_closed
-                    .push((WorkKind::Issue, number, now_secs()));
-
-                // Force the next background sync to perform a full refresh rather than trusting
-                // an ETag captured while this close was in flight.
-                state.events_etag = None;
-                state.full_fetch_wanted = true;
-
-                (state.items.len() != prev_len)
+                (state.items.len() != held)
                     .then(|| state.cache_snapshot())
                     .flatten()
             })
         };
-        if let Some((ts, items, etag)) = to_save {
-            save_repo_cache(&repo, ts, &items, etag);
+        if let Some(snapshot) = &to_save {
+            save_snapshot(&repo, snapshot);
         }
 
         drop(writing);
@@ -2486,88 +2465,41 @@ impl HubManager {
 
         let mut closed_issues: Vec<u64> = extra_issues.to_vec();
         let writing = lock(&self.cache_writes);
-        let mut mutated = false;
-        let to_save = {
+        let mut found = false;
+        let mut to_save = None;
+        {
             let mut inner = lock(&self.inner);
-            Self::resolve_state_key(&inner.by_path, repo_path).and_then(|key| {
-                let state = inner.by_path.get_mut(&key)?;
-                if let Some(pr_num) = pr_number {
-                    for item in &state.items {
-                        if item.kind == WorkKind::PullRequest && item.number == pr_num {
-                            for issue_num in item
-                                .linked_issues
-                                .iter()
-                                .copied()
-                                .chain(pr_closing_issues(item))
-                            {
-                                if !closed_issues.contains(&issue_num) {
-                                    closed_issues.push(issue_num);
-                                }
-                            }
-                        } else if item.kind == WorkKind::Issue
-                            && item.linked_pr.as_ref().is_some_and(|l| l.number == pr_num)
-                            && !closed_issues.contains(&item.number)
-                        {
-                            closed_issues.push(item.number);
-                        }
+            let key = Self::resolve_state_key(&inner.by_path, repo_path);
+            if let Some(state) = key.and_then(|key| inner.by_path.get_mut(&key)) {
+                found = true;
+                for issue in pr_number.map_or_default(|pr| state.issues_closed_by(pr)) {
+                    if !closed_issues.contains(&issue) {
+                        closed_issues.push(issue);
                     }
                 }
 
-                let prev_len = state.items.len();
-                let now = now_secs();
-
-                state.items.retain(|item| {
-                    let drop_pr = pr_number
-                        .is_some_and(|n| item.kind == WorkKind::PullRequest && item.number == n);
-                    let drop_issue =
-                        item.kind == WorkKind::Issue && closed_issues.contains(&item.number);
-                    !(drop_pr || drop_issue)
-                });
-                if let Some(pr_num) = pr_number {
-                    state
-                        .pending_closed
-                        .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == pr_num));
-                    state
-                        .pending_closed
-                        .push((WorkKind::PullRequest, pr_num, now));
-                    mutated = true;
+                let held = state.items.len();
+                if let Some(pr) = pr_number {
+                    state.record_closed(WorkKind::PullRequest, pr);
                 }
-
-                for &issue_num in &closed_issues {
-                    state.pending_created.retain(|(existing, _)| {
-                        !(existing.kind == WorkKind::Issue && existing.number == issue_num)
-                    });
-                    state
-                        .pending_closed
-                        .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == issue_num));
-                    state.pending_closed.push((WorkKind::Issue, issue_num, now));
-                    mutated = true;
+                for &issue in &closed_issues {
+                    state.record_closed(WorkKind::Issue, issue);
                 }
+                state.want_full_fetch();
 
-                if let Some(pr_num) = pr_number {
-                    state.pending_created.retain(|(existing, _)| {
-                        !(existing.kind == WorkKind::PullRequest && existing.number == pr_num)
-                    });
+                if state.items.len() != held {
+                    to_save = state.cache_snapshot();
                 }
-
-                if mutated {
-                    state.events_etag = None;
-                    state.full_fetch_wanted = true;
-                }
-
-                (state.items.len() != prev_len)
-                    .then(|| state.cache_snapshot())
-                    .flatten()
-            })
-        };
-        if let Some((ts, items, etag)) = to_save
+            }
+        }
+        if let Some(snapshot) = &to_save
             && let Ok(repo) = Repo::open(repo_path)
         {
-            save_repo_cache(&repo, ts, &items, etag);
+            save_snapshot(&repo, snapshot);
         }
 
         drop(writing);
-        if mutated {
+        if found {
             (self.notify)();
         }
 
@@ -2601,18 +2533,18 @@ impl HubManager {
                                 || Path::new(&r.path).canonicalize().ok().as_ref() == Some(c)
                         })
                 })
-                .map(|r| r.path.clone());
-            let key = key?;
+                .map(|r| r.path.clone())?;
             let state = inner.by_path.entry(key.clone()).or_default();
+            state.want_full_fetch();
+
             // If `gh pr create` recovered an already-existing PR that Hub already tracks (e.g. a
             // non-draft PR with real checks/reviews), keep the richer entry intact and just mark
             // the repo for an immediate full refresh so we never emit a bogus draft->ready event.
-            let already_tracked = state.items.iter().any(|existing| {
-                existing.kind == WorkKind::PullRequest && existing.number == opened.number
-            });
+            let already_tracked = state
+                .items
+                .iter()
+                .any(|held| held.is(WorkKind::PullRequest, opened.number));
             if already_tracked {
-                state.events_etag = None;
-                state.full_fetch_wanted = true;
                 (key, false, None)
             } else {
                 let repo_name = Path::new(&key)
@@ -2628,39 +2560,18 @@ impl HubManager {
                         title: opened.title.clone(),
                         body: opened.body.clone(),
                         url: opened.url.clone(),
-                        labels: Vec::new(),
-                        assignees: Vec::new(),
-                        author: String::new(),
                         head_ref: opened.head_ref.clone(),
                         head_oid: opened.head_oid.clone(),
                         base_ref: opened.base_ref.clone(),
                         is_draft: opened.is_draft,
-                        is_cross_repository: false,
-                        mergeable: String::new(),
-                        review_decision: String::new(),
-                        checks_state: String::new(),
-                        checks: Vec::new(),
-                        additions: 0,
-                        deletions: 0,
                         changed_files: opened.changed_files,
-                        created_at: String::new(),
-                        updated_at: String::new(),
+                        ..github::GhPr::default()
                     },
                     Vec::new(),
                     &[],
                 );
-                item.created_here = true;
                 item.linked_issues = pr_closing_issues(&item);
-                state.items.push(item.clone());
-                state.pending_created.retain(|(existing, _)| {
-                    !(existing.kind == WorkKind::PullRequest && existing.number == item.number)
-                });
-                state
-                    .pending_closed
-                    .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == item.number));
-                state.pending_created.push((item, now_secs()));
-                state.events_etag = None;
-                state.full_fetch_wanted = true;
+                state.record_created(item);
                 let snapshot = state
                     .has_synced_once
                     .then(|| state.cache_snapshot())
@@ -2668,11 +2579,7 @@ impl HubManager {
                 (key, true, snapshot)
             }
         };
-        if let Some((ts, items, etag)) = to_save
-            && let Some(repo) = self.cached_repo(&matched_key)
-        {
-            save_repo_cache(&repo, ts, &items, etag);
-        }
+        self.save_cache(&matched_key, to_save.as_ref());
 
         drop(writing);
         if inserted {
@@ -2714,22 +2621,7 @@ impl HubManager {
         }
 
         let state = inner.by_path.entry(key.to_owned()).or_default();
-        state.items.retain(|existing| {
-            !(existing.kind == WorkKind::Issue && existing.number == item.number)
-        });
-
-        let created = HubItem {
-            created_here: true,
-            ..item.clone()
-        };
-        state.items.push(created.clone());
-        state.pending_created.retain(|(existing, _)| {
-            !(existing.kind == item.kind && existing.number == item.number)
-        });
-        state
-            .pending_closed
-            .retain(|&(k, n, _)| !(k == item.kind && n == item.number));
-        state.pending_created.push((created, now_secs()));
+        state.record_created(item.clone());
 
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
@@ -2740,10 +2632,10 @@ impl HubManager {
     /// Whether `repo_path` is one of the repositories the Hub monitors.
     pub(crate) fn is_monitored(&self, repo_path: &str) -> bool {
         let canonical = canonical_or_raw(repo_path);
+
         lock(&self.inner)
-            .repos
-            .iter()
-            .any(|r| r.path == repo_path || r.path == canonical)
+            .listed_path(&canonical, repo_path)
+            .is_some()
     }
 
     /// Each selected repository, and whether its snapshot is GitHub's as read in this process:
@@ -2832,11 +2724,10 @@ impl HubManager {
     pub(crate) fn is_settling(&self, repo_path: &str, number: u64) -> bool {
         let now = now_secs();
         self.read_state(repo_path, |state| {
-            state.items.iter().any(|item| {
-                item.kind == WorkKind::PullRequest
-                    && item.number == number
-                    && state.is_settling(item, now)
-            })
+            state
+                .items
+                .iter()
+                .any(|item| item.is(WorkKind::PullRequest, number) && state.is_settling(item, now))
         })
         .unwrap_or(false)
     }
@@ -2849,26 +2740,12 @@ impl HubManager {
         number: u64,
     ) -> Option<HubItem> {
         let (mut item, prs) = self.read_state(repo_path, |state| {
-            let found = |item: &&HubItem| item.kind == kind && item.number == number;
-            let item = state.items.iter().find(found)?.clone();
-            let prs = if item.kind == WorkKind::Issue {
-                state
-                    .items
-                    .iter()
-                    .filter(|i| i.kind == WorkKind::PullRequest)
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let item = state.items.iter().find(|item| item.is(kind, number))?;
 
-            Some((item, prs))
+            Some((item.clone(), state.prs_to_link(kind)))
         })??;
-        if item.kind == WorkKind::Issue {
-            item.linked_pr = linked_pr_for_issue_in_prs(&prs, item.number);
-        } else {
-            item.linked_issues = pr_closing_issues(&item);
-        }
+        stamp_link(&mut item, &prs);
+
         Some(item)
     }
 
@@ -3012,7 +2889,13 @@ impl HubManager {
 
         drop(fetching);
 
-        let Some((emitted_events, items, read_at)) = synced else {
+        let Some(Synced {
+            items,
+            events,
+            read_at,
+            ..
+        }) = synced
+        else {
             return;
         };
         // Items only from a full fetch: one that found nothing new kept those it held.
@@ -3024,23 +2907,23 @@ impl HubManager {
 
         // Before the events listener, which may take long: the page shows the sync's end at once.
         (self.notify)();
-        if !emitted_events.is_empty()
+        if !events.is_empty()
             && let Some(listener) = lock(&self.on_events).clone()
         {
-            listener(&emitted_events, &items);
+            listener(&events, &items);
         }
     }
 
     /// Fetches `path`'s items and stores them as its snapshot, cached on disk, with the events
-    /// the change raised. Returns those events and the items they are of; `None` when the sync
-    /// is no longer the repository's (it was removed meanwhile), and nothing was stored.
+    /// the change raised. Returns what it read and raised; `None` when the sync is no longer the
+    /// repository's (it was removed meanwhile), and nothing was stored.
     fn sync_once(
         &self,
         path: &str,
         generation: u64,
         use_memory: bool,
         force: bool,
-    ) -> Option<(Vec<HubEvent>, Vec<HubItem>, u64)> {
+    ) -> Option<Synced> {
         let started = now_secs();
         let result = self.fetch_repo_items(path, generation, use_memory, force);
         if matches!(result, Ok(SyncFetch::Stale)) {
@@ -3053,7 +2936,7 @@ impl HubManager {
 
         let writing = lock(&self.cache_writes);
         let writing_events = lock(&self.events_writes);
-        let (cache_to_write, emitted_events, items_snapshot, events_to_save, read_at) = {
+        let mut synced = {
             let mut inner = lock(&self.inner);
             // One no longer listed has its events dropped below, as the other window removed it.
             let selected = inner
@@ -3062,11 +2945,7 @@ impl HubManager {
                 .find(|r| r.path == path)
                 .is_none_or(|r| r.selected);
 
-            let state = inner.by_path.get_mut(path)?;
-            if state.generation != generation {
-                return None;
-            }
-
+            let state = inner.state_of_sync(path, generation)?;
             state.syncing = false;
             let taken = std::mem::take(&mut state.full_fetch_taken);
             match result {
@@ -3081,7 +2960,7 @@ impl HubManager {
                     if selected {
                         state.unwatched = false;
                     }
-                    (None, Vec::new(), Vec::new(), None, 0)
+                    Synced::default()
                 }
                 Ok(SyncFetch::Updated {
                     mut items,
@@ -3117,23 +2996,21 @@ impl HubManager {
                         state.events_etag.clone_from(&etag);
                     }
 
-                    let marks = adopted.is_none().then(|| (ts, state.sync_marks()));
-                    let (emitted, events_snapshot) = if had_synced {
-                        let mut seq = inner.event_seq;
-                        let diff = events::diff_items(&prev_items, &items, ts, &mut seq);
-
-                        inner.event_seq = seq;
-                        let snap = if diff.is_empty() {
-                            None
-                        } else {
-                            inner.events.push_many(diff.clone());
-                            inner.events.snapshot()
-                        };
-                        (diff, snap)
-                    } else {
-                        (Vec::new(), None)
+                    let mut synced = Synced {
+                        read_at: heads_read_at,
+                        to_cache: adopted.is_none().then(|| (ts, state.sync_marks())),
+                        ..Synced::default()
                     };
-                    (marks, emitted, items, events_snapshot, heads_read_at)
+                    if had_synced {
+                        synced.events =
+                            events::diff_items(&prev_items, &items, ts, &mut inner.event_seq);
+                        if !synced.events.is_empty() {
+                            inner.events.push_many(synced.events.clone());
+                            synced.events_to_save = inner.events.snapshot();
+                        }
+                    }
+                    synced.items = items;
+                    synced
                 }
                 Err(error) => {
                     state.failed(error);
@@ -3143,26 +3020,22 @@ impl HubManager {
                     // forced one (Sync all), which takes no flag. One not asked for is not
                     // owed: the retry may take the shortcut as this sync could.
                     state.full_fetch_wanted |= taken || force;
-                    (None, Vec::new(), Vec::new(), None, 0)
+                    Synced::default()
                 }
             }
         };
-        if let Some(snapshot) = events_to_save
-            && let Some(file) = &self.events_file
-        {
-            events::save_events_file(file, snapshot, &[]);
-        }
+        self.save_events(synced.events_to_save.take(), &[]);
 
         drop(writing_events);
-        if let Some((ts, marks)) = cache_to_write
+        if let Some((ts, marks)) = synced.to_cache.take()
             && let Some(repo) = self.cached_repo(path)
         {
-            save_repo_cache(&repo, ts, &items_snapshot, marks);
+            save_repo_cache(&repo, ts, &synced.items, marks);
         }
 
         drop(writing);
 
-        Some((emitted_events, items_snapshot, read_at))
+        Some(synced)
     }
 
     /// Takes the lock on `path`'s fetch ([`cache::hold_fetch`]), held until what the sync
@@ -3211,18 +3084,15 @@ impl HubManager {
         let repo = self.open_repo(path).map_err(|e| error_chain(&e))?;
         let search_path = self.agents.wait();
         let Some(gh) = agents::find_program("gh", &search_path) else {
-            return Err("GitHub CLI (`gh`) is not installed on PATH".to_owned());
+            return Err(GH_MISSING.to_owned());
         };
 
         let (prev_by_key, prev_etag, shortcut, adoptable) = {
             let mut inner = lock(&self.inner);
             let full_refresh_secs = inner.full_refresh_secs();
-            let Some(state) = inner.by_path.get_mut(path) else {
+            let Some(state) = inner.state_of_sync(path, generation) else {
                 return Ok(SyncFetch::Stale);
             };
-            if state.generation != generation {
-                return Ok(SyncFetch::Stale);
-            }
 
             let wanted = std::mem::take(&mut state.full_fetch_wanted);
             state.full_fetch_taken = wanted;
@@ -3281,7 +3151,13 @@ impl HubManager {
         // highest-priority items instead of spawning 50+ CLI subprocesses at once.
         let mut items = Vec::with_capacity(issues.len() + prs.len());
         for issue in issues {
-            items.push(evaluate_issue(path, &repo_name, issue, vec![], &components));
+            items.push(evaluate_issue(
+                path,
+                &repo_name,
+                issue,
+                Vec::new(),
+                &components,
+            ));
         }
 
         // A pull request's CI excerpt is given back as the items land (`carry_sync_state`).
@@ -3495,11 +3371,9 @@ impl HubManager {
     }
 
     fn finish_reread(&self, reread: Reread) {
-        if let Some((snapshot, removed_repos)) = reread.events_to_save
-            && let Some(events_file) = &self.events_file
-        {
+        if let Some((snapshot, removed_repos)) = reread.events_to_save {
             let _writing_events = lock(&self.events_writes);
-            events::save_events_file(events_file, snapshot, &removed_repos);
+            self.save_events(Some(snapshot), &removed_repos);
         }
         self.hydrate(reread.added);
     }
@@ -3585,303 +3459,6 @@ impl HubManager {
         }
     }
 }
-
-/// Extracts unique issue numbers closed by a pull request's body or title in the same repository.
-fn pr_closing_issues(pr: &HubItem) -> Vec<u64> {
-    let repo = pr_repo_identity(&pr.url);
-    let mut issues = closing_issue_numbers(&pr.body, repo);
-    for num in closing_issue_numbers(&pr.title, repo) {
-        if !issues.contains(&num) {
-            issues.push(num);
-        }
-    }
-
-    issues
-}
-
-/// Stamps `linked_issues` on pull requests and `linked_pr` on every open issue in `items` that
-/// is closed by an open pull request in the same list.
-fn stamp_linked_prs(items: &mut [HubItem]) {
-    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
-    for item in items.iter_mut() {
-        if item.kind != WorkKind::PullRequest {
-            continue;
-        }
-
-        let issues = pr_closing_issues(item);
-        item.linked_issues.clone_from(&issues);
-        let candidate = HubLinkedPr {
-            number: item.number,
-            url: item.url.clone(),
-            is_draft: item.is_draft,
-        };
-        for issue_num in issues {
-            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
-                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
-            });
-            if replace {
-                by_issue.insert(issue_num, candidate.clone());
-            }
-        }
-    }
-
-    if by_issue.is_empty() {
-        return;
-    }
-
-    for item in items.iter_mut() {
-        if item.kind == WorkKind::Issue {
-            item.linked_pr = by_issue.get(&item.number).cloned();
-        }
-    }
-}
-
-/// Maps open issue numbers in one repository's item list to the best open pull request that
-/// references them with a GitHub closing keyword (preferring ready-for-review over draft, then
-/// newest PR number).
-fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
-    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
-    for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {
-        let issues = pr_closing_issues(pr);
-        let candidate = HubLinkedPr {
-            number: pr.number,
-            url: pr.url.clone(),
-            is_draft: pr.is_draft,
-        };
-        for issue_num in issues {
-            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
-                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
-            });
-            if replace {
-                by_issue.insert(issue_num, candidate.clone());
-            }
-        }
-    }
-    by_issue
-}
-
-/// Returns the best open pull request in `prs` that closes `issue_number`.
-fn linked_pr_for_issue_in_prs(prs: &[HubItem], issue_number: u64) -> Option<HubLinkedPr> {
-    let mut best: Option<HubLinkedPr> = None;
-    for pr in prs.iter().filter(|i| i.kind == WorkKind::PullRequest) {
-        let repo = pr_repo_identity(&pr.url);
-        let closes = closing_issue_numbers(&pr.body, repo).contains(&issue_number)
-            || closing_issue_numbers(&pr.title, repo).contains(&issue_number);
-        if !closes {
-            continue;
-        }
-
-        let replace = best
-            .as_ref()
-            .is_none_or(|cur| (!pr.is_draft, pr.number) > (!cur.is_draft, cur.number));
-        if replace {
-            best = Some(HubLinkedPr {
-                number: pr.number,
-                url: pr.url.clone(),
-                is_draft: pr.is_draft,
-            });
-        }
-    }
-    best
-}
-
-/// Extracts `(host, owner/repo)` from a GitHub pull request URL
-/// (`https://<host>/<owner>/<repo>/pull/<n>`).
-fn pr_repo_identity(url: &str) -> Option<(&str, &str)> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let (host, path) = rest.split_once('/')?;
-    if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace()) {
-        return None;
-    }
-
-    let (slug, _) = path.split_once("/pull/")?;
-    if slug.bytes().any(|b| b.is_ascii_whitespace()) {
-        return None;
-    }
-
-    let mut parts = slug.split('/');
-    let owner = parts.next().filter(|s| !s.is_empty())?;
-    let repo = parts.next().filter(|s| !s.is_empty())?;
-
-    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some((host, slug))
-}
-
-/// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
-/// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
-/// blocks, inline code spans, and cross-repository references that do not match `repo`
-/// (`(host, owner/repo)`). A keyword Postil defused ([`github::closing::defuse`]) is no
-/// keyword here either, as it is none to GitHub.
-pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> Vec<u64> {
-    let mut out = Vec::new();
-    let mut active_fence: Option<(u8, usize)> = None;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if let Some(fence) = active_fence {
-            if is_closing_fence(trimmed, fence) {
-                active_fence = None;
-            }
-            continue;
-        }
-
-        if let Some(fence) = parse_opening_fence(trimmed) {
-            active_fence = Some(fence);
-            continue;
-        }
-
-        collect_line_closing_issues(line, repo, &mut out);
-    }
-
-    out
-}
-
-fn collect_line_closing_issues(line: &str, repo: Option<(&str, &str)>, out: &mut Vec<u64>) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            i = skip_inline_code_span(bytes, i);
-            continue;
-        }
-
-        let at_word_start =
-            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        if !at_word_start || !bytes[i].is_ascii_alphabetic() {
-            i += 1;
-            continue;
-        }
-
-        let rest = &line[i..];
-        let matched = KEYWORDS.iter().find_map(|kw| {
-            let prefix = rest.get(..kw.len())?;
-            prefix.eq_ignore_ascii_case(kw).then_some(kw.len())
-        });
-        let Some(kw_len) = matched else {
-            i += 1;
-            continue;
-        };
-        let after_kw = &rest[kw_len..];
-        let mut sep = after_kw;
-        let had_colon = sep.starts_with(':');
-        if had_colon {
-            sep = &sep[1..];
-        }
-
-        let ws_len = sep
-            .bytes()
-            .take_while(|b| matches!(b, b' ' | b'\t'))
-            .count();
-        if !had_colon && ws_len == 0 {
-            i += kw_len;
-            continue;
-        }
-
-        let target = &sep[ws_len..];
-        if let Some((num, consumed)) = parse_closing_issue_ref(target, repo) {
-            if !out.contains(&num) {
-                out.push(num);
-            }
-            i += kw_len + usize::from(had_colon) + ws_len + consumed;
-        } else {
-            i += kw_len;
-        }
-    }
-}
-
-fn parse_closing_issue_ref(target: &str, repo: Option<(&str, &str)>) -> Option<(u64, usize)> {
-    if let Some(after_hash) = target.strip_prefix('#') {
-        let (num, digits_len) = parse_issue_digits(after_hash, false)?;
-
-        return Some((num, 1 + digits_len));
-    }
-
-    if target.starts_with("https://") || target.starts_with("http://") {
-        let (expected_host, expected_slug) = repo?;
-        let scheme_len = if target.starts_with("https://") { 8 } else { 7 };
-        let after_scheme = &target[scheme_len..];
-        let host_end = after_scheme.find('/')?;
-        let host = &after_scheme[..host_end];
-        if host.is_empty()
-            || host.bytes().any(|b| b.is_ascii_whitespace())
-            || !host.eq_ignore_ascii_case(expected_host)
-        {
-            return None;
-        }
-
-        let path = &after_scheme[host_end + 1..];
-        let issues_pos = path.find("/issues/")?;
-        let slug = &path[..issues_pos];
-        if slug.bytes().any(|b| b.is_ascii_whitespace())
-            || slug.split('/').count() != 2
-            || !slug.eq_ignore_ascii_case(expected_slug)
-        {
-            return None;
-        }
-
-        let after_issues = &path[issues_pos + "/issues/".len()..];
-        let (num, digits_len) = parse_issue_digits(after_issues, true)?;
-        let consumed = scheme_len + host_end + 1 + issues_pos + "/issues/".len() + digits_len;
-
-        return Some((num, consumed));
-    }
-
-    // Same-repo shorthand `<owner>/<repo>#<n>`.
-    let (_, expected_slug) = repo?;
-    let hash_pos = target.find('#')?;
-    let slug = &target[..hash_pos];
-    if slug.is_empty()
-        || slug.bytes().any(|b| b.is_ascii_whitespace())
-        || slug.split('/').count() != 2
-        || !slug.eq_ignore_ascii_case(expected_slug)
-    {
-        return None;
-    }
-
-    let (num, digits_len) = parse_issue_digits(&target[hash_pos + 1..], false)?;
-
-    Some((num, hash_pos + 1 + digits_len))
-}
-
-fn parse_issue_digits(s: &str, is_url: bool) -> Option<(u64, usize)> {
-    let digits_len = s.bytes().take_while(u8::is_ascii_digit).count();
-    if digits_len == 0 {
-        return None;
-    }
-
-    if let Some(&next) = s.as_bytes().get(digits_len)
-        && (next.is_ascii_alphanumeric() || next == b'_' || (is_url && next == b'#'))
-    {
-        return None;
-    }
-
-    let num = s[..digits_len].parse::<u64>().ok().filter(|&n| n >= 1)?;
-
-    Some((num, digits_len))
-}
-
-/// Extracts a PR number from either a bare numeric string (`"42"`) or a GitHub PR URL
-/// (`"https://github.com/o/r/pull/42/files?..."`).
-fn pr_number_of_target(target: &str) -> Option<u64> {
-    if let Ok(n) = target.trim().parse::<u64>() {
-        return Some(n);
-    }
-
-    let after = target.split_once("/pull/")?.1;
-    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-
-    digits.parse::<u64>().ok()
-}
-
-mod cache;
-mod follow;
-#[cfg(test)]
-use cache::cache_path;
-use cache::{
-    Reread, SyncFetch, canonical_or_raw, carry_sync_state, collect_recall_jobs, load_monitored,
-    load_repo_cache, open_with_caches, recall_query, repo_components, resolve_item_memories,
-    save_repo_cache,
-};
 
 #[cfg(test)]
 mod tests;
