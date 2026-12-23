@@ -965,7 +965,7 @@ impl IssueEvaluator {
 
         // One under way for an older revision does not answer for this one: what it finds is
         // dropped as superseded, so another waits behind it. One still queued reads the item
-        // as it is now instead.
+        // as it is now instead, with the agent and model asked for now.
         if state.running.as_ref() == Some(&key) && state.running_revision == item.revision {
             return true;
         }
@@ -976,6 +976,7 @@ impl IssueEvaluator {
             .find(|job| same_item(&job.item, &item))
         {
             queued.item = item;
+            queued.ctx = ctx;
 
             return true;
         }
@@ -2198,6 +2199,28 @@ mod tests {
 
         let issue = sample_issue(98, "A backlog's", "t1");
         assert!(roomy.enqueue_urgent_if_room(issue, dummy_ctx("postil-no-such-bin")));
+    }
+
+    #[test]
+    fn a_queued_evaluation_asked_for_again_runs_with_the_agent_asked_for_last() {
+        let eval = IssueEvaluator::new();
+        let issue = sample_issue(7, "Waits its turn", "t1");
+        // Queued by hand: no worker runs to take it out before it is asked for again.
+        lock(&eval.state).urgent.push_front(EvalJob {
+            item: issue.clone(),
+            ctx: dummy_ctx("old-agent"),
+            urgent: true,
+        });
+
+        assert!(eval.enqueue_urgent(issue, dummy_ctx("new-agent"), false));
+
+        let state = lock(&eval.state);
+        let queued: Vec<&str> = state
+            .urgent
+            .iter()
+            .map(|job| job.ctx.agent.command.as_str())
+            .collect();
+        assert_eq!(queued, ["new-agent"]);
     }
 
     #[test]
