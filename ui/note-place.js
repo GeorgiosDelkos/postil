@@ -3,6 +3,8 @@
 // come from a selection in the code, file and folder notes from the file list's right-click
 // menu (path-note-dialog.js).
 
+import { isAsk, isOpen } from "./run.js";
+
 // The text of one line of `/api/file`'s `lines`, as a line note's `snippet` holds it: the line's
 // tokens are `[className, text]` pairs (src/highlight.rs), joined. Anything else is no text.
 export function lineText(tokens) {
@@ -12,6 +14,11 @@ export function lineText(tokens) {
 // Whether the note is on lines of its file, and so has `lines` and `snippet`.
 export function onLines(note) {
   return note.target === "lines";
+}
+
+// Whether the note is on the whole repository: a folder note on its root, whose path is empty.
+export function onRepo(note) {
+  return note.target === "folder" && note.path === "";
 }
 
 // Where the note is, short, for a card: "a.rs:3-5", "README.md", or "acp/" for a folder.
@@ -25,6 +32,7 @@ export function fullPlace(note) {
 }
 
 function place(note, name) {
+  if (onRepo(note)) return "whole repository";
   if (note.target === "folder") return `${name}/`;
   if (note.target === "file") return name;
 
@@ -36,7 +44,42 @@ function place(note, name) {
 // Whether a change to the file at `path` concerns the note: its own file, or for a folder
 // note any file below its folder, at any depth.
 export function covers(note, path) {
+  if (onRepo(note)) return true;
+
   return note.target === "folder" ? path.startsWith(`${note.path}/`) : path === note.path;
+}
+
+// Whether `note` still waits to ask for the change `draft` asks for: open, on code that is there,
+// with the same text. Where it is now is not looked at.
+export function asksStill(note, draft) {
+  return (
+    isOpen(note) &&
+    !isAsk(note) &&
+    note.anchor === "found" &&
+    note.path === draft.path &&
+    note.target === (draft.target ?? "lines") &&
+    note.body === draft.body.trim()
+  );
+}
+
+// The drafts of a note for a finding at `path` and `line` that says `body`: on its line, and on its
+// file, which names the line in words.
+export function findingDrafts({ path, line }, body) {
+  const said = line ? `Line ${line}: ${body}` : body;
+
+  return { onLine: { path, body }, onFile: { path, target: "file", body: said } };
+}
+
+// The note of `notes` (`api/notes`) that still asks for `draft`, a new note, on the very same
+// place.
+export function openNoteLike(notes, draft) {
+  return notes.find(
+    (note) =>
+      asksStill(note, draft) &&
+      note.lines?.start === draft.lines?.start &&
+      note.lines?.end === draft.lines?.end &&
+      note.snippet === draft.snippet,
+  );
 }
 
 // How the open file's notes are drawn on its lines, as a Map from each covered 0-based line

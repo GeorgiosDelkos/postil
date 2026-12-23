@@ -342,7 +342,7 @@
 }
 
 /* What can be done with a thread's work, in one row: read-only actions at the start, the ones
-   that decide at the end, Apply last. Every button is one height. */
+   that decide at the end, the main one last. Every button is one height. */
 .run-actions {
   display: flex;
   flex-wrap: wrap;
@@ -363,8 +363,15 @@
 }
 
 .run-actions .run-thread-link {
-  color: var(--text-soft);
   text-decoration: none;
+}
+
+.run-actions .run-thread-link:not(.primary) {
+  color: var(--text-soft);
+}
+
+.run-actions .run-thread-link.primary .run-thread-state {
+  color: inherit;
 }
 
 .run-thread-state.pr-open {

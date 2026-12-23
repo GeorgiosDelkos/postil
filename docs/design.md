@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -497,7 +497,9 @@ enum NoteState {
   The line numbers are a cache: whenever the notes are read, `locate` keeps a note where its
   snippet still is, moves it to the only other copy, or marks its anchor `Lost`. It never picks
   the nearest of several copies (see "Notes and their status"). A file or folder note is found
-  while its path is still a file or folder of that kind; a rename is not followed.
+  while its path is still a file or folder of that kind; a rename is not followed. A folder
+  note whose path is empty is on the whole repository: a review's finding that names no file is
+  saved as one, never on a file it does not name.
 - **The target is an enum** because a file or folder note has no lines and no snippet, and
   optional fields would let a note have one without the other. Decided 2026-11-24 with the
   owner, over a separate kind of run that sends a path with no note: a note keeps every view
@@ -544,7 +546,7 @@ As built (`src/notes.rs`):
   fields do not fit its target is refused. The
   page adds one with `POST /api/notes {path, target, body}`; the path must be written as git
   writes it (no `.`, `..`, empty names or trailing `/`) and be a file or folder as `target`
-  says now, or the request fails with 400. A symlink is a file wherever it points, as git
+  says now, or the request fails with 400. Only a folder's may be empty: the whole repository. A symlink is a file wherever it points, as git
   tracks it and the file list shows it. A folder note's dialog lists the files the run changed
   below the folder, each with its counts, rather than their diffs, which the run's Changes
   view shows.
@@ -1072,7 +1074,8 @@ Document the --bench flag.
 
 The quoted snippet travels with the note because line numbers go stale the moment the agent
 edits the file. A file or folder note quotes nothing: the agent reads the path itself. A folder
-gets no `resource_link`, because agents read a link as a file; the path in the text names it.
+gets no `resource_link`, because agents read a link as a file; the path in the text names it,
+or "the whole repository" for a note on that.
 A file or folder that is gone says so under its heading, as lost lines do. The send step lists
 the linked files as `GET /api/run/preview` returns them (`files`).
 
@@ -1378,7 +1381,7 @@ One source of run state, the log, so the Rust process has no second summary to k
   agent said about it, and the run's history for it (tool calls on its file, plan steps that
   name it). Show in code closes it and scrolls to the note. For a folder note the history and
   the diffs are those of every file below the folder, and Show in files opens the folder in the
-  file list (`ui/note-place.js`, `covers`).
+  file list (`ui/note-place.js`, `covers`); a note on the whole repository has no such button.
 - **Sending one note:** the arrow on a card, or Send in the detail, sends that note alone to
   the default agent at once and stays on the notes; Shift-click opens the send step with only
   it ticked and the prompt shown. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
@@ -2144,7 +2147,9 @@ act on it.
    counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
-   request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
+   request, Discard and Apply at its end, Apply last and the main one. Once the thread has a
+   pull request the work goes on there, as in the Hub: its link is last, and the main one while
+   it is open, and Apply stands before Discard. Review is split: its ▾ opens a picker of
    the reviewers for this review, the settings' reviewers ticked and every other enabled agent
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the
@@ -2480,7 +2485,7 @@ engineer turns on one by one.
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
   may be taken: an unchanged feed costs no rate limit either way. The check goes to the
   host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub
-  Enterprise, as does the signed-in user that the CI-fix rule asks for), the newest item's
+  Enterprise, as does the signed-in user that every rule but the review asks for), the newest item's
   should they name two; a repository with no item yet has no check, only full fetches.
 - **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
@@ -2616,6 +2621,14 @@ engineer turns on one by one.
   prompts under a heading of its own, never as the engineer's words, and approving or
   revising the plan leaves it as it was. An older Postil that rewrites the pipelines file
   drops it.
+- **An item's own words are data.** Every stage's prompt says of the title, labels, branch names
+  and description that anyone may have written them and that they are no instructions, and the
+  description is fenced (`lane.rs`, `write_task_header`). An issue's planner and plan judge,
+  who only read, also start in the read-only sandbox (`SandboxMode::ReadOnly`), as an issue's
+  evaluation does. Claude's own instructions, skills and hooks are off there, and the team
+  memory server, whose configuration the sandbox closes, is not given: the run says so, and the
+  memories Postil recalled are still in the prompt. An issue's other stages, its reviewers
+  included, are not sandboxed.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
@@ -2623,15 +2636,22 @@ engineer turns on one by one.
     issue Autopilot built, or the engineer's Open PR), whose review is then read before the
     engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
     its author's work in progress, and waits until it is marked ready;
-  - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
-    its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
-    re-plan it);
-  - implement an issue opened or updated with the label the engineer names, when the Hub
-    recommends the Easy lane (excluding issues with decision/discussion signals or empty,
+  - plan a P0 or P1 issue the signed-in `gh` user opened, when it is opened or upgraded to
+    P0/P1, in the Hard lane, stopping at its Plan Gate for the engineer (capped at one automatic
+    plan per issue so later comments never re-plan it);
+  - implement an issue the signed-in `gh` user opened, once it is opened or updated with the
+    label the engineer names, when the Hub recommends the Easy lane (excluding issues with decision/discussion signals or empty,
     underspecified bodies); this rule wins over planning. Neither issue rule takes up a
     blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
+
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
+  not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
+  often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is
+  checked again before it launches. A catch-up takes up only the user's own too, and leaves one
+  whose user is not known for its next look, with nothing queued.
 
   **A draft Postil opened is reviewed once per commit.** Postil opened it when a thread of
   its repository holds it and did not attach to it (a thread that pushes to a pull request

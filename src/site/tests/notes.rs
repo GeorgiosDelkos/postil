@@ -955,6 +955,29 @@ fn notes_on_a_whole_file_or_folder_are_stored_beside_line_notes() {
     );
 }
 
+/// A folder note with an empty path is on the whole repository, and its prompt says so. A file
+/// has a path.
+#[test]
+fn a_folder_note_on_the_root_is_on_the_whole_repository() {
+    let repo = TempRepo::new("notes-root");
+    repo.write("a.rs", "a\n");
+    let site = repo.site();
+    let review = post_path_note(&site, "", "folder", "Nothing is documented.");
+    assert_eq!(targets(&review), [target("N1", "", "folder", "found")]);
+    assert_eq!(targets(&get_json(&repo.site(), NOTES)), targets(&review));
+
+    let file = serde_json::json!({ "path": "", "target": "file", "body": "x" }).to_string();
+    assert_eq!(post(&site, NOTES, &file).0, StatusCode::BAD_REQUEST);
+
+    let preview = get_json(&site, "postil://localhost/api/run/preview?notes=N1");
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("\n[N1] the whole repository\nNothing is documented.\n"),
+        "{preview}"
+    );
+    assert_eq!(preview["files"], serde_json::json!([]));
+}
+
 #[test]
 fn a_file_or_folder_note_is_lost_while_its_path_is_gone_or_of_another_kind() {
     let repo = TempRepo::new("notes-path-anchor");
@@ -1040,7 +1063,7 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
         (path_note("./src", "folder", "b"), "inside the repository"),
         (path_note("src//a.rs", "file", "b"), "inside the repository"),
         (path_note("..", "folder", "b"), "inside the repository"),
-        (path_note("", "folder", "b"), "inside the repository"),
+        (path_note("", "file", "b"), "inside the repository"),
         (path_note("src", "dir", "b"), "unknown variant `dir`"),
         (
             serde_json::json!({

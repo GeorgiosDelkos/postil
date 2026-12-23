@@ -119,6 +119,7 @@ impl Site {
         batch: Batch<'_>,
     ) -> std::collections::HashMap<String, String> {
         let needs_user = ap.auto_fix_my_failing_ci
+            || ap.auto_plan_high_priority_issues
             || ap
                 .auto_implement_label
                 .as_deref()
@@ -263,18 +264,16 @@ impl Site {
             else {
                 continue;
             };
+            let gh_user = crate::github::url_host(&item.url)
+                .and_then(|h| gh_users.get(h))
+                .map(String::as_str);
             if matches!(batch, Batch::Changes) {
-                self.await_evaluation(item, ap);
+                self.await_evaluation(item, ap, gh_user);
             }
 
-            let gh_user = crate::github::url_host(&item.url).and_then(|h| gh_users.get(h));
-            let Some(matched) = autopilot::evaluate_event(
-                event,
-                item,
-                ap,
-                gh_user.map(String::as_str),
-                self.draft_opened_here(item),
-            ) else {
+            let Some(matched) =
+                autopilot::evaluate_event(event, item, ap, gh_user, self.draft_opened_here(item))
+            else {
                 continue;
             };
             match batch {
@@ -290,22 +289,11 @@ impl Site {
                         continue;
                     }
 
-                    // What the issue's evaluation made the rule pass over is said once, as
-                    // its event would.
-                    if matches!(batch, Batch::Evaluated { .. })
-                        && matches!(matched, RuleMatch::Skip { .. })
-                    {
-                        changed |= self.take_up(item, matched, &settings, &mut room);
-                        continue;
-                    }
-
-                    // What the evaluation makes a rule launch is launched, or queued, as its
-                    // event's launch would be: an event awaited it, so it is no backlog, and
-                    // what waits for Resume or a free slot must show in the sheet and outlast
-                    // a restart.
-                    if matches!(batch, Batch::Evaluated { .. })
-                        && matches!(matched, RuleMatch::Launch(_))
-                    {
+                    // What the issue's evaluation makes of a rule is taken up as its event's
+                    // would be: passed over, it is said once; launched, it is no backlog, as an
+                    // event awaited it, and what waits, for Resume, a free slot or the user's
+                    // name, must show in the sheet and outlast a restart.
+                    if matches!(batch, Batch::Evaluated { .. }) {
                         changed |= self.take_up(item, matched, &settings, &mut room);
                         continue;
                     }
@@ -344,6 +332,14 @@ impl Site {
                 outcome,
                 detail,
             } => {
+                // Someone else's issue is said once, not at each comment on it: the history
+                // holds few entries, and others' issues may be many.
+                if outcome == AutopilotOutcome::SkippedNotMyIssue
+                    && self.autopilot.said_before(item, rule, outcome)
+                {
+                    return false;
+                }
+
                 self.autopilot.record(
                     item,
                     AutopilotRecord {
@@ -360,6 +356,10 @@ impl Site {
                 outcome,
                 detail,
             } => {
+                if self.autopilot.already_launched_for_item(item, plan.rule) {
+                    return false;
+                }
+
                 self.autopilot.record(
                     item,
                     AutopilotRecord {
@@ -590,20 +590,12 @@ impl Site {
             // Authorship-gated plans queued until the signed-in user was known: asked again before
             // the lock (at most every few minutes, `cached_gh_user`), read here from what that
             // found, and left queued while it is still not.
-            if matches!(
-                entry.plan.rule,
-                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
-            ) {
+            if let Some(skip) = autopilot::not_mine(entry.plan.rule, &item) {
                 let me = crate::github::url_host(&item.url)
                     .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        let skip = if entry.plan.rule == AutopilotRule::FixFailingCi {
-                            autopilot::not_my_pr(&item)
-                        } else {
-                            autopilot::not_my_issue(&item)
-                        };
                         if self.autopilot.settle_pending(&entry) {
                             self.autopilot.record(&item, skip);
                             changed = true;
