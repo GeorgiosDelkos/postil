@@ -88,6 +88,33 @@ After an install the sheet offers **Relaunch**: a draft note is asked about firs
 quits as its menu's Quit does and the new version opens. If Postil has not quit within 20
 seconds, nothing is opened, then or at a later quit.
 
+## Going back to the previous version
+
+**The app.** Quit Postil, and put the previous `Postil <its version>.app` from the Trash in the new
+one's place in Applications, named `Postil.app`; or download that version from the releases page.
+The older app then says that the newer one exists; it installs nothing by itself.
+
+**Your files.** Each file Postil keeps has a format version, and an older Postil never writes over
+a file of a newer format. If no format changed between the two versions, there is nothing to do.
+If one did, the older app says so, or shows nothing where that file's content was:
+
+| File of a newer format | What the older app does |
+| --- | --- |
+| `~/.config/postil/settings.json` | Uses the defaults, says so, and saves no setting |
+| `review.json` (notes), `threads.json` | Says the file's version, and cannot open notes or threads |
+| `runs/R<n>.jsonl` | Does not read that run |
+| `pipelines.json`, plans, Autopilot's files, the Hub's | Shows none, and saves none |
+
+So **before opening a version whose notes say that a format changed**, quit Postil and copy
+`~/.config/postil` and, for each repository, the folder `postil` in its git directory
+(`git rev-parse --git-dir` names it). To go back, quit Postil, move the newer folders aside, and put
+the copies in their place.
+
+What was done in the newer version is then not in the older one's lists, but its commits are still
+in git, on the branches `postil/…`. The worktree of a thread the older record does not name is freed
+only when it is clean and holds nothing found nowhere else; any other stays in
+`~/.postil/worktrees`. Keep the newer folders until that work is applied or no longer wanted.
+
 ## For a release
 
 `.github/workflows/release.yml` publishes `SHA256SUMS.txt` beside
