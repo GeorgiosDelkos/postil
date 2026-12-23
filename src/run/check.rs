@@ -228,15 +228,12 @@ impl Runner {
             .map_err(|error| {
                 format!(
                     "your check did not run: its copy of the work could not be made: {}",
-                    error_chain(&error)
+                    last_words(&error_chain(&error))
                 )
             })?;
 
         self.run_check(copy.thread(), command, search_path, groups)
-            .map_err(|why| match copy.lacks() {
-                [] => why,
-                lacks => format!("{why} (its copy of the work lacks {})", lacks.join("; ")),
-            })
+            .map_err(|why| lacking(why, copy.lacks()))
     }
 
     /// Stops the engineer's check of the work of thread `id`, when one is under way: the thread
@@ -363,6 +360,18 @@ fn passed(shown: &str, code: Option<i32>, said: &[u8]) -> std::result::Result<()
     })
 }
 
+/// `why` a check failed, with what its copy of the work `lacks`, which can be git's own words.
+fn lacking(why: String, lacks: &[String]) -> String {
+    if lacks.is_empty() {
+        return why;
+    }
+
+    format!(
+        "{why} (its copy of the work lacks {})",
+        last_words(&lacks.join("; "))
+    )
+}
+
 /// The end of `text` on one line, its secrets masked, at most [`TOLD`] characters.
 fn last_words(text: &str) -> String {
     let masked = redact::tokens(text);
@@ -415,6 +424,20 @@ mod tests {
             assert!(!own.contains(&secret.to_owned()), "{secret}");
             assert!(theirs.contains(&secret.to_owned()), "{secret}");
         }
+    }
+
+    #[test]
+    fn what_a_copy_lacks_is_said_on_one_masked_line() {
+        let why = || "it failed".to_owned();
+        assert_eq!(lacking(why(), &[]), "it failed");
+
+        let lacks = [
+            "submodules: git said\nTOKEN=abc".to_owned(),
+            "env: b".to_owned(),
+        ];
+        let said = lacking(why(), &lacks);
+        assert!(!said.contains("abc") && !said.contains('\n'), "{said}");
+        assert!(said.ends_with("env: b)"), "{said}");
     }
 
     #[test]
