@@ -3332,7 +3332,7 @@ impl Runner {
     }
 
     /// The record of thread `id`; `None` when there is none, or it cannot be read.
-    fn thread_record(&self, id: &str) -> Option<Thread> {
+    pub(super) fn thread_record(&self, id: &str) -> Option<Thread> {
         thread::find(&self.repo, id).ok().flatten()
     }
 

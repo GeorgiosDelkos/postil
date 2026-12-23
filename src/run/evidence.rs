@@ -5,6 +5,7 @@
 //! earlier one's check found, or change files after it passed.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use super::log::{Entry, contains_sensitive_token, shortened};
 use crate::acp::{ToolCallStatus, ToolKind};
@@ -14,7 +15,7 @@ use crate::report::{Claimed, Report};
 use crate::review;
 
 mod shell;
-use shell::Line;
+use shell::{Line, Work, work_of};
 
 /// `text` on one line, its runs of spaces collapsed: how a claim and a logged command compare. A
 /// shell's line continuation is a space.
@@ -33,6 +34,8 @@ const MAX_UNCLAIMED: usize = 8;
 pub(super) struct Evidence {
     calls: Vec<Call>,
     claims: Vec<Claim>,
+    /// The folder the turns' shells start in, when known.
+    root: Option<String>,
     /// How many entries were read, which orders the ends of the calls.
     read: usize,
 }
@@ -107,6 +110,14 @@ impl Call {
 }
 
 impl Evidence {
+    /// For turns whose agents work in `root`.
+    pub(super) fn of_work_in(root: Option<PathBuf>) -> Self {
+        Self {
+            root: root.map(|root| root.to_string_lossy().into_owned()),
+            ..Self::default()
+        }
+    }
+
     /// Reads the next turn: its log's `entries`, and the `report` it ended on.
     pub(super) fn read(&mut self, entries: &[Entry], report: Option<&Report>) {
         // An agent's ids are its own: another turn may use them again.
@@ -201,30 +212,41 @@ impl Evidence {
     }
 
     /// The checks: those claimed, then the commands no agent claimed that run a check of a kind
-    /// Postil knows ([`shell::runs_a_check`]), each once, by its last call. One of the latter that
+    /// Postil knows ([`work_of`]), each once, by its last call. One of the latter that
     /// did not pass and is settled since is left out: it was a step on the way.
     pub(super) fn checks(&self) -> Vec<Check> {
         let runs: Vec<Execution<'_>> = self.executions();
         let last_run = |command: &str| runs.iter().rfind(|run| run.command == command);
-        let settled = |line: Option<&Line>, after: usize| {
-            let passed: Vec<&Line> = runs
+        let settled = |work: &[Work], after: usize| {
+            let passed: Vec<Work> = runs
                 .iter()
                 .filter(|run| run.passed() && run.call.ended_at.is_some_and(|ended| ended > after))
-                .filter_map(|run| run.line.as_ref())
+                .flat_map(|run| run.work.iter().cloned())
                 .collect();
 
-            line.is_some_and(|line| line.is_covered_by(&passed))
+            Work::all_covered(work, &passed)
         };
 
         // A claim is its turn's last word on the work: only a later turn's pass settles it.
         let mut checks: Vec<Check> = self
             .claims
             .iter()
-            .map(|claim| Check {
-                command: claim.command.clone(),
-                claim: Some(claim.result.clone()),
-                state: last_run(&claim.command).map_or(State::NotSeen, |run| run.state),
-                settled: settled(Line::read(&claim.command).as_ref(), claim.at),
+            .map(|claim| {
+                let run = last_run(&claim.command);
+                let (state, work) = run.map_or_else(
+                    || {
+                        let (work, _) = work_of(&claim.command, self.root.as_deref());
+                        (State::NotSeen, work)
+                    },
+                    |run| (run.state, run.work.clone()),
+                );
+
+                Check {
+                    command: claim.command.clone(),
+                    claim: Some(claim.result.clone()),
+                    state,
+                    settled: settled(&work, claim.at),
+                }
             })
             .collect();
         for run in runs.iter().filter(|run| run.checks) {
@@ -236,7 +258,7 @@ impl Evidence {
                 continue;
             };
             let after = run.call.ended_at.unwrap_or(run.call.began);
-            if !run.passed() && settled(run.line.as_ref(), after) {
+            if !run.passed() && settled(&run.work, after) {
                 continue;
             }
 
@@ -267,7 +289,8 @@ impl Evidence {
             .max();
 
         let runs = self.calls.iter().filter(|c| c.tool == ToolKind::Execute);
-        runs.map(|call| Execution::of(call, last_edit)).collect()
+        runs.map(|call| Execution::of(call, last_edit, self.root.as_deref()))
+            .collect()
     }
 }
 
@@ -276,24 +299,25 @@ struct Execution<'a> {
     call: &'a Call,
     /// Its command on one line, as a claim names it.
     command: String,
-    /// Its command as a shell reads it, when Postil can.
-    line: Option<Line>,
+    /// What must pass for it to be settled, and whether that is a check of a known kind.
+    work: Vec<Work>,
     checks: bool,
     state: State,
 }
 
 impl<'a> Execution<'a> {
     /// Reads `call`, with the last edit of the work ending at entry `last_edit`.
-    fn of(call: &'a Call, last_edit: Option<usize>) -> Self {
+    fn of(call: &'a Call, last_edit: Option<usize>, root: Option<&str>) -> Self {
         let ran = call.ran();
-        let line = Line::read(ran);
+        let shows = || Line::read(ran).is_some_and(|line| line.shows_its_result());
+        let (work, checks) = work_of(ran, root);
         let state =
             if call.status == ToolCallStatus::Failed || call.exit.is_some_and(|code| code != 0) {
                 State::Failed
             } else {
                 match call.ended_at {
                     None => State::Unfinished,
-                    Some(_) if !line.as_ref().is_some_and(Line::shows_its_result) => State::Hidden,
+                    Some(_) if !shows() => State::Hidden,
                     Some(ended) if last_edit.is_some_and(|edit| edit > ended) => State::Stale,
                     Some(_) => State::Passed,
                 }
@@ -302,8 +326,8 @@ impl<'a> Execution<'a> {
         Self {
             call,
             command: spaced(ran),
-            line,
-            checks: shell::runs_a_check(ran),
+            work,
+            checks,
             state,
         }
     }

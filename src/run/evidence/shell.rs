@@ -18,10 +18,13 @@ enum Then {
     Background,
 }
 
-/// One command of a line: its words, with no quotes and no redirections, and what follows it.
+/// One command of a line, and what follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
+    /// Its words, with no quotes and no redirections; none for a script.
     words: Vec<String>,
+    /// The script it hands a shell: `bash -lc '…'`.
+    script: Option<Line>,
     then: Option<Then>,
 }
 
@@ -29,58 +32,152 @@ struct Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Line {
     parts: Vec<Part>,
+    /// Whether the shell was started with `-o pipefail`.
+    pipefail: bool,
+}
+
+/// A command that did a line's work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Work {
+    /// The variables set for it alone, and the options of an `env` before it.
+    set: Vec<String>,
+    /// Its words, less those that only start it ([`bare`]).
+    words: Vec<String>,
+    /// What ran before it in the line and changes what it checks: the folder, the environment,
+    /// the commit.
+    context: Vec<Vec<String>>,
 }
 
 /// Words that begin what this reader does not follow: compound commands, and those that run or
 /// end something else.
-const BEYOND: [&str; 21] = [
+const BEYOND: [&str; 22] = [
     "if", "for", "while", "until", "case", "select", "function", "{", "}", "!", "[[", "do", "then",
-    "eval", "exec", "exit", "return", "trap", "alias", "wait", "xargs",
+    "else", "eval", "exec", "exit", "return", "trap", "alias", "wait", "xargs",
 ];
 
 /// Commands beside a check whose own result says nothing of the work.
-const HARMLESS: [&str; 22] = [
+const HARMLESS: [&str; 28] = [
     "cd", "export", "set", "source", ".", "echo", "printf", "pwd", "ls", "cat", "head", "tail",
-    "grep", "rg", "wc", "true", "sleep", "mkdir", "which", "date", "sort", "tee",
+    "grep", "rg", "wc", "true", "sleep", "mkdir", "which", "date", "sort", "tee", "sed", "awk",
+    "uniq", "cut", "tr", "jq",
 ];
 
 const HARMLESS_GIT: [&str; 6] = ["status", "diff", "log", "show", "add", "rev-parse"];
 
+/// Those that are work, but leave the files as they are.
+const FILES_KEPT: [&str; 3] = ["commit", "push", "fetch"];
+
+/// Commands that change what those after them check.
+const CONTEXT: [&str; 7] = ["cd", "pushd", "popd", "export", "unset", "source", "."];
+
+/// How an agent goes to the root of its worktree, where its shell starts.
+const TO_THE_ROOT: [&str; 2] = [
+    "\"$(git rev-parse --show-toplevel)\"",
+    "$(git rev-parse --show-toplevel)",
+];
+
+fn is_shell(word: &str) -> bool {
+    let bin = word.rsplit('/').next().unwrap_or_default();
+
+    matches!(bin, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")
+}
+
+fn sets(word: &str) -> bool {
+    let name = word.split_once('=').map_or("", |(name, _)| name);
+
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `words` from the command itself on: past the variables set for it, and past what starts it and
+/// ends as it does, such as `timeout 60`.
+fn bare(mut words: &[String]) -> &[String] {
+    /// The words of `words` from the first that is no option on, an option in `valued` with its
+    /// value.
+    fn past_options<'a>(mut words: &'a [String], valued: &[&str]) -> &'a [String] {
+        while let [first, rest @ ..] = words {
+            if !first.starts_with('-') {
+                break;
+            }
+
+            words = if valued.contains(&first.as_str()) {
+                rest.get(1..).unwrap_or_default()
+            } else {
+                rest
+            };
+        }
+
+        words
+    }
+
+    while let [first, rest @ ..] = words {
+        words = match first.rsplit('/').next().unwrap_or_default() {
+            _ if sets(first) => rest,
+            "env" => past_options(rest, &["-u", "--unset", "-C", "--chdir"]),
+            "nice" => past_options(rest, &["-n"]),
+            "npx" => past_options(rest, &["-p", "--package"]),
+            "time" | "nohup" | "command" => past_options(rest, &[]),
+            "timeout" | "gtimeout" => {
+                let limit = past_options(rest, &["-k", "--kill-after", "-s", "--signal"]);
+
+                limit.get(1..).unwrap_or_default()
+            }
+            _ => break,
+        };
+    }
+
+    words
+}
+
+fn is_check(words: &[String]) -> bool {
+    names_a_check(bare(words).iter().map(String::as_str))
+}
+
+/// The `words` of a shell's own command: its script, and whether it was started with
+/// `-o pipefail`. `None` for a shell started in any other way.
+fn script_of(words: &[String]) -> Option<(&str, bool)> {
+    let mut rest = words.get(1..)?.iter().map(String::as_str);
+    let (mut script, mut pipefail) = (false, false);
+    loop {
+        let word = rest.next()?;
+        let Some(flags) = word.strip_prefix('-') else {
+            return (script && rest.next().is_none()).then_some((word, pipefail));
+        };
+        if flags.is_empty() || !flags.chars().all(|c| "ceilou".contains(c)) {
+            return None;
+        }
+
+        script |= flags.contains('c');
+        if flags.contains('o') {
+            pipefail |= rest.next()? == "pipefail";
+        }
+    }
+}
+
 impl Part {
     fn first(&self) -> &str {
-        self.words.first().map_or("", String::as_str)
+        bare(&self.words).first().map_or("", String::as_str)
     }
 
     fn harmless(&self) -> bool {
+        if let Some(script) = &self.script {
+            return script.parts.iter().all(Self::harmless);
+        }
+
+        let command = bare(&self.words);
         let git = self.first() == "git"
-            && (self.words.get(1)).is_some_and(|word| HARMLESS_GIT.contains(&word.as_str()));
+            && (command.get(1)).is_some_and(|word| HARMLESS_GIT.contains(&word.as_str()));
 
-        git || HARMLESS.contains(&self.first()) || self.words.iter().all(|word| word.contains('='))
+        command.is_empty() || git || HARMLESS.contains(&self.first())
     }
 
-    fn is_check(&self) -> bool {
-        names_a_check(self.words.iter().map(String::as_str))
-    }
+    /// Whether it changes what a command after it checks.
+    fn is_context(&self) -> bool {
+        let kept = |word: &String| FILES_KEPT.contains(&word.as_str());
+        let git = self.first() == "git"
+            && !self.harmless()
+            && !bare(&self.words).get(1).is_some_and(kept);
 
-    /// The script it hands a shell: `bash -lc '…'`. `Err` for a shell run any other way than on a
-    /// file.
-    fn script(&self) -> Result<Option<&str>, ()> {
-        let bin = self.first().rsplit('/').next().unwrap_or_default();
-        if !matches!(bin, "sh" | "bash" | "zsh" | "dash") {
-            return Ok(None);
-        }
-
-        let flags = self.words.get(1).map_or("", String::as_str);
-        if !flags.starts_with('-') {
-            return Ok(None);
-        }
-
-        let plain = flags.ends_with('c') && !flags.starts_with("--");
-
-        match self.words.get(2) {
-            Some(script) if plain => Ok(Some(script)),
-            _ => Err(()),
-        }
+        bare(&self.words).is_empty() || git || CONTEXT.contains(&self.first())
     }
 }
 
@@ -92,105 +189,138 @@ impl Line {
             return None;
         }
 
-        let mut parts = Vec::new();
-        for part in Reader::new(command).parts()? {
-            if BEYOND.contains(&part.first()) {
+        let command = TO_THE_ROOT
+            .iter()
+            .fold(command.to_owned(), |command, root| {
+                command.replace(&format!("cd {root}"), "cd .")
+            });
+        let mut parts = Reader::new(&command).parts()?;
+        for part in &mut parts {
+            let words = bare(&part.words);
+            let first = words.first().map_or("", String::as_str);
+            if BEYOND.contains(&first) {
                 return None;
             }
 
-            let Some(script) = part.script().ok()? else {
-                parts.push(part);
-                continue;
-            };
-            let mut inner = Self::read(script)?;
-            if !inner.shows_its_result() {
+            if is_shell(first) {
+                // A shell run on a file is a command like any other.
+                if words.get(1).is_some_and(|file| !file.starts_with('-')) {
+                    continue;
+                }
+
+                let (script, pipefail) = script_of(words)?;
+                let mut script = Self::read(script)?;
+                script.pipefail = pipefail;
+                part.script = Some(script);
+            } else if part.words.iter().any(|word| is_shell(word)) {
                 return None;
             }
-
-            // The script succeeds only when each of its commands did.
-            let last = inner.parts.len().checked_sub(1)?;
-            for (at, each) in inner.parts.iter_mut().enumerate() {
-                each.then = if at == last {
-                    part.then
-                } else {
-                    Some(Then::And)
-                };
-            }
-            parts.append(&mut inner.parts);
         }
 
-        (!parts.is_empty()).then_some(Self { parts })
-    }
-
-    /// The commands that do the work: all but the harmless ones, or all when there is no other.
-    fn work(&self) -> impl Iterator<Item = (usize, &Part)> {
-        let any = self.parts.iter().any(|part| !part.harmless());
-
-        let parts = self.parts.iter().enumerate();
-        parts.filter(move |(_, part)| !any || !part.harmless())
+        (!parts.is_empty()).then_some(Self {
+            parts,
+            pipefail: false,
+        })
     }
 
     /// Whether its success says that each command that does its work succeeded. After `&&` it does;
     /// not once `;`, `&` or a line break lets it go on, `||` stands in the same list, or its output
     /// is piped on without `pipefail`.
     pub(super) fn shows_its_result(&self) -> bool {
-        self.work().all(|(at, part)| {
-            let ends = |then: Option<Then>| matches!(then, Some(Then::Next | Then::Background));
-            let from = self.parts[..at]
-                .iter()
-                .rposition(|before| ends(before.then))
-                .map_or(0, |end| end + 1);
-            let after = &self.parts[at..];
-            let alone = after
-                .iter()
-                .all(|each| !ends(each.then) && each.then != Some(Then::Or));
-            let chosen = self.parts[from..at]
-                .iter()
-                .any(|before| before.then == Some(Then::Or));
+        let any = self.parts.iter().any(|part| !part.harmless());
 
-            alone && !chosen && (part.then != Some(Then::Pipe) || self.pipes_fail_at(at))
-        })
+        let mut parts = self.parts.iter().enumerate();
+        parts.all(|(at, part)| (any && part.harmless()) || self.shows(at, part))
+    }
+
+    fn shows(&self, at: usize, part: &Part) -> bool {
+        let ends = |then: Option<Then>| matches!(then, Some(Then::Next | Then::Background));
+        let from = self.parts[..at]
+            .iter()
+            .rposition(|before| ends(before.then))
+            .map_or(0, |end| end + 1);
+        let alone = self.parts[at..]
+            .iter()
+            .all(|each| !ends(each.then) && each.then != Some(Then::Or));
+        let chosen = self.parts[from..at]
+            .iter()
+            .any(|before| before.then == Some(Then::Or));
+        let piped = part.then == Some(Then::Pipe) && !self.pipes_fail_at(at);
+
+        alone && !chosen && !piped && part.script.as_ref().is_none_or(Self::shows_its_result)
     }
 
     /// Whether `set -o pipefail`, or `set -euo pipefail`, was run before the command at `at`.
     fn pipes_fail_at(&self, at: usize) -> bool {
-        self.parts[..at].iter().any(|part| {
-            let words: Vec<&str> = part.words.iter().map(String::as_str).collect();
+        self.pipefail
+            || self.parts[..at].iter().any(|part| {
+                let words: Vec<&str> = part.words.iter().map(String::as_str).collect();
 
-            matches!(words[..], ["set", flags, "pipefail"]
-                if flags.starts_with('-') && flags.ends_with('o'))
-                && matches!(part.then, Some(Then::Next | Then::And))
-        })
+                matches!(words[..], ["set", flags, "pipefail"]
+                    if flags.starts_with('-') && flags.ends_with('o'))
+                    && matches!(part.then, Some(Then::Next | Then::And))
+            })
     }
 
-    pub(super) fn has_check(&self) -> bool {
-        self.parts.iter().any(Part::is_check)
-    }
+    /// Adds to `work` what the line did after `context`: every command of it that is not harmless.
+    fn work_after(&self, mut context: Vec<Vec<String>>, work: &mut Vec<Work>) {
+        for part in &self.parts {
+            if let Some(script) = &part.script {
+                script.work_after(context.clone(), work);
+                continue;
+            }
 
-    fn folders(&self) -> impl Iterator<Item = &[String]> {
-        self.parts
-            .iter()
-            .filter(|part| part.first() == "cd")
-            .map(|part| &part.words[..])
-    }
+            if !part.harmless() {
+                work.push(Work::of(&part.words, &context));
+            }
 
-    /// Whether each command that does its work ran in one of `passed`, or a wider one did: in the
-    /// same folder, the same command, or the same with fewer names of tests to run.
-    pub(super) fn is_covered_by(&self, passed: &[&Self]) -> bool {
-        self.work().all(|(_, part)| {
-            passed
-                .iter()
-                .filter(|line| line.folders().eq(self.folders()))
-                .any(|line| {
-                    line.work()
-                        .any(|(_, wide)| covers(&wide.words, &part.words))
-                })
-        })
+            if part.is_context() && !part.words.is_empty() && part.words != ["cd", "."] {
+                context.push(part.words.clone());
+            }
+        }
     }
 }
 
-/// Whether `wide` checks all that `narrow` does.
-fn covers(wide: &[String], narrow: &[String]) -> bool {
+impl Work {
+    fn of(words: &[String], context: &[Vec<String>]) -> Self {
+        let command = bare(words);
+        let before = &words[..words.len() - command.len()];
+        let env = before.iter().any(|word| word == "env");
+        let kept = before
+            .iter()
+            .filter(|w| sets(w) || (env && w.as_str() != "env"));
+
+        Self {
+            set: kept.cloned().collect(),
+            words: command.to_vec(),
+            context: context.to_vec(),
+        }
+    }
+
+    /// Whether it checks all that `narrow` does: in the same folder and environment, the same
+    /// command, or the same with fewer names of tests to run. What git did before `narrow` is
+    /// done; what it did before this one may be undone after it, as a `git stash` is.
+    fn covers(&self, narrow: &Self) -> bool {
+        let lasting = narrow
+            .context
+            .iter()
+            .filter(|words| words.first().is_some_and(|word| word != "git"));
+
+        self.set == narrow.set && self.context.iter().eq(lasting) && covers(&self.words, narrow)
+    }
+
+    /// Whether each of `work` passed in one of `passed`. Of nothing, that is not known.
+    pub(super) fn all_covered(work: &[Self], passed: &[Self]) -> bool {
+        !work.is_empty()
+            && work
+                .iter()
+                .all(|narrow| passed.iter().any(|wide| wide.covers(narrow)))
+    }
+}
+
+/// Whether the command `wide` checks all that `narrow` does.
+fn covers(wide: &[String], narrow: &Work) -> bool {
+    let narrow = &narrow.words[..];
     if wide == narrow {
         return true;
     }
@@ -210,20 +340,95 @@ fn covers(wide: &[String], narrow: &[String]) -> bool {
         && !narrow.iter().any(|word| word.starts_with(['-', '+']))
 }
 
-/// Whether `command` runs a check of a kind Postil knows. One that is not understood does when any
-/// piece of it may.
-pub(super) fn runs_a_check(command: &str) -> bool {
-    if let Some(line) = Line::read(command) {
-        return line.has_check();
+/// What must be seen to pass for `command` to be: the checks of a kind Postil knows in it, else all
+/// it does. The `bool` is whether it runs such a check. A `cd` to `root`, where its shell starts,
+/// goes nowhere.
+pub(super) fn work_of(command: &str, root: Option<&str>) -> (Vec<Work>, bool) {
+    let mut work = match Line::read(command) {
+        Some(line) => {
+            let mut work = Vec::new();
+            line.work_after(Vec::new(), &mut work);
+
+            work
+        }
+        None => pieces(command),
+    };
+    for each in &mut work {
+        each.context.retain(
+            |words| !matches!(&words[..], [cd, to] if cd == "cd" && Some(to.as_str()) == root),
+        );
     }
 
-    command
-        .split(['\n', ';', '|', '&', '(', ')', '{', '}', '\'', '"'])
-        .any(|piece| {
-            let led = |word: &&str| BEYOND.contains(word) || *word == "else";
+    let checks = work.iter().any(|each| is_check(&each.words));
+    if checks {
+        work.retain(|each| is_check(&each.words));
+    }
 
-            names_a_check(piece.split_whitespace().skip_while(led))
-        })
+    (work, checks)
+}
+
+/// The checks in `command`, which is not understood: every piece of it that would be one on its
+/// own, wherever it stands.
+fn pieces(command: &str) -> Vec<Work> {
+    let text = without_heredocs(command);
+    let mut context = Vec::new();
+    let mut work = Vec::new();
+    let mut rest = &text[..];
+    while !rest.is_empty() {
+        let end = rest.find(['\n', ';', '|', '&', '(', ')', '{', '}', '\'', '"', '`']);
+        let (piece, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let sign = after.chars().next();
+        rest = after.get(1..).unwrap_or_default();
+
+        let words = piece.split_whitespace().map(str::to_owned);
+        let mut words: Vec<String> = words.skip_while(|w| BEYOND.contains(&&w[..])).collect();
+        // Cut short where a quoted word or a substitution begins: what it asks for is not known.
+        let opens = matches!(sign, Some('\'' | '"' | '`')) && piece.ends_with(char::is_whitespace);
+        if opens || piece.ends_with('$') {
+            words.push("\0".to_owned());
+        }
+
+        let part = Part {
+            words,
+            script: None,
+            then: None,
+        };
+        if is_check(&part.words) {
+            work.push(Work::of(&part.words, &context));
+        } else if part.is_context() && !part.words.is_empty() {
+            context.push(part.words);
+        }
+    }
+
+    work
+}
+
+/// `command` less the bodies of its here-documents, which run nothing. Those handed to a shell
+/// stay.
+fn without_heredocs(command: &str) -> String {
+    let mut kept = String::new();
+    let mut lines = command.lines();
+    while let Some(line) = lines.next() {
+        kept.push_str(line);
+        kept.push('\n');
+        let Some((before, after)) = line.split_once("<<") else {
+            continue;
+        };
+        let end = after.trim_start_matches('-').trim_start();
+        let end = end.trim_start_matches(['\'', '"', '\\']);
+        let end: String = end
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if end.is_empty() || line.split_whitespace().any(is_shell) || before.ends_with('<') {
+            continue;
+        }
+
+        // One with no end was cut from the log with the rest of the command.
+        lines.by_ref().find(|line| line.trim() == end);
+    }
+
+    kept
 }
 
 struct Reader<'a> {
@@ -280,6 +485,7 @@ impl<'a> Reader<'a> {
         let words = std::mem::take(&mut self.words);
         self.parts.push(Part {
             words,
+            script: None,
             then: Some(then),
         });
 
@@ -339,7 +545,11 @@ impl<'a> Reader<'a> {
             }
         } else {
             let words = std::mem::take(&mut self.words);
-            self.parts.push(Part { words, then: None });
+            self.parts.push(Part {
+                words,
+                script: None,
+                then: None,
+            });
         }
 
         Some(self.parts)
@@ -444,6 +654,12 @@ mod tests {
             "set -o pipefail; cargo test | tail",
             "set -euo pipefail\ncargo test 2>&1 | tail -5",
             "bash -lc 'cd ui && npm test'",
+            "bash -o pipefail -c 'cargo test | tail'",
+            "bash scripts/check.sh",
+            "bash scripts/check.sh fast",
+            "CI=1 timeout 600 bash -c 'cargo test'",
+            "cd \"$(git rev-parse --show-toplevel)\" && cargo test",
+            "> out.txt; cargo test",
             "cat > a.txt <<'EOF'\ncargo test || true\nEOF\ncargo test",
             "RUST_LOG=debug cargo test",
         ] {
@@ -459,6 +675,7 @@ mod tests {
             "cargo test\ngit diff",
             "cargo test # don't stop\ngit diff",
             "cargo test &",
+            "cargo test # all of them\n&",
             "cargo test & wait",
             "make test; cargo fmt --check",
             "python -m pytest; ruff check .",
@@ -468,7 +685,16 @@ mod tests {
             "cargo test -- \"a\\\"b\" | tail",
             "sh -c 'cd ui && npm test || true'",
             "bash -c 'cd ui; npm test | tail'",
-            "bash -x -c 'cargo test'",
+            "bash -lc 'cargo test && echo ok' 2>&1 | tail -5",
+            "bash -c 'set -o pipefail; cargo test | tail' | cat",
+            "bash -c 'set -o pipefail; cargo fmt | cat' && cargo test | tail",
+            "CI=1 bash -lc 'cargo test | tail'",
+            "timeout 600 bash -c 'cargo test | tail'",
+            "env bash -c 'cargo test; true'",
+            "A=1 eval 'cargo test; true'",
+            "sudo bash -c 'cargo test | tail'",
+            "echo 'cargo test' | bash",
+            "bash <<'EOF'\ncargo test | tail\nEOF",
             "for i in 1 2; do cargo test; done",
             "! cargo test",
             "(cargo test)",
@@ -493,11 +719,22 @@ mod tests {
             "git status\ncargo test",
             "bash -c 'cd ui && npm test'",
             "sh -c 'cargo test | tail'",
+            "CI=1 timeout -k 5 600 bash -c 'cargo test | tail'",
+            "sudo bash -c 'cargo test | tail'",
+            "echo 'cargo test' | bash",
+            "bash <<'EOF'\ncargo test | tail\nEOF",
             "for i in 1 2; do cargo test; done",
             "(cargo test)",
             "if cargo clippy; then echo ok; fi",
+            "timeout 600 cargo test",
+            "cargo +nightly fmt --check",
+            "npx -y eslint .",
+            "env -u X cargo test",
+            "nice -n 5 cargo test",
+            "time -p cargo test",
+            "cargo test install",
         ] {
-            assert!(runs_a_check(check), "{check}");
+            assert!(work_of(check, None).1, "{check}");
         }
 
         for other in [
@@ -505,18 +742,23 @@ mod tests {
             "echo cargo test",
             "rg 'cargo test' docs",
             "cat > run.sh <<'EOF'\ncargo test\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nFix it\n\ncargo test passes\nEOF\n)\"",
+            "cat > README.md <<'EOF'\nnpm test\nand so on… (9000 bytes in all)",
+            "npx tsc --version",
+            "npx playwright install",
+            "cargo test --no-run",
         ] {
-            assert!(!runs_a_check(other), "{other}");
+            assert!(!work_of(other, None).1, "{other}");
         }
     }
 
     #[test]
     fn only_the_same_check_or_all_the_tests_cover_one() {
         let covered = |narrow: &str, passed: &[&str]| {
-            let passed: Vec<Line> = passed.iter().map(|p| Line::read(p).unwrap()).collect();
-            let passed: Vec<&Line> = passed.iter().collect();
+            let root = Some("/w/app");
+            let passed: Vec<Work> = passed.iter().flat_map(|p| work_of(p, root).0).collect();
 
-            Line::read(narrow).unwrap().is_covered_by(&passed)
+            Work::all_covered(&work_of(narrow, root).0, &passed)
         };
         for (narrow, passed) in [
             ("cargo test 2>&1 | tail", &["cargo test"][..]),
@@ -528,6 +770,18 @@ mod tests {
                 &["cargo clippy", "cargo test"],
             ),
             ("cd ui && npm test", &["cd ui; npm test"]),
+            ("(cd ui && npm test)", &["cd ui && npm test"]),
+            ("for i in 1 2; do cargo test; done", &["cargo test"]),
+            ("cargo test | tail; exit ${PIPESTATUS[0]}", &["cargo test"]),
+            ("sed -i s/a/b/ f && cargo test 2>&1 | tail", &["cargo test"]),
+            ("cargo test && git commit -m a", &["cargo test"]),
+            ("cd /w/app && cargo test | tail", &["cargo test"]),
+            ("timeout 600 cargo test", &["cargo test"]),
+            ("bash -c 'cargo test | tail'", &["cargo test"]),
+            ("make check", &["make check"]),
+            ("> out.txt; cargo test | tail", &["cargo test"]),
+            ("cargo test", &["git commit -m a && cargo test"]),
+            ("git pull && cargo test | tail", &["cargo test"]),
         ] {
             assert!(covered(narrow, passed), "{narrow}");
         }
@@ -540,7 +794,14 @@ mod tests {
             ("cargo test -p one", &["cargo test"]),
             ("cargo test", &["cargo test one"]),
             ("cd ui && npm test", &["npm test"]),
+            ("npm test && cd ui && npm test", &["cd ui && npm test"]),
+            ("cargo test", &["git stash && cargo test && git stash pop"]),
+            ("cargo test", &["export SKIP=1; cargo test"]),
+            ("cargo test", &["SKIP=1 cargo test"]),
+            ("npm test", &["env -C ui npm test"]),
+            ("cargo clippy \"$(flags)\"", &["cargo clippy"]),
             ("pytest a.py", &["pytest"]),
+            ("make check | tail", &["cargo test"]),
         ] {
             assert!(!covered(narrow, passed), "{narrow}");
         }

@@ -324,11 +324,11 @@ fn a_log_that_cannot_be_read_is_said() {
 fn a_command_run_in_the_background_is_no_pass() {
     let input =
         |apart: bool| serde_json::json!({ "command": "cargo test", "run_in_background": apart });
-    for (apart, logged) in [(true, "cargo test &"), (false, "cargo test")] {
+    for (apart, logged) in [(true, "cargo test\n&"), (false, "cargo test")] {
         let command = crate::run::log::logged_command(&input(apart));
         assert_eq!(command.as_deref(), Some(logged));
     }
 
-    let checks = checks_of(&[(&[ran("1", "cargo test &", 0)], &[])]);
+    let checks = checks_of(&[(&[ran("1", "cargo test # all\n&", 0)], &[])]);
     assert_eq!(checks[0].state, State::Hidden);
 }

@@ -2655,8 +2655,9 @@ pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
         })
 }
 
-/// Whether the `words` of one shell command run a test, lint, format, or build check: they start
-/// with it, rather than merely name one as `rg`, `echo` or `git log` may.
+/// Whether the `words` of one shell command, with nothing before the command itself, run a test,
+/// lint, format, or build check: they start with it, rather than merely name one as `rg`, `echo`
+/// or `git log` may.
 pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
     const TWO_WORD: &[(&str, &str)] = &[
         ("cargo", "test"),
@@ -2693,9 +2694,16 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "jest",
     ];
 
-    let mut words = words.skip_while(|w| {
-        w.contains('=') || matches!(*w, "env" | "npx" | "--yes" | "--no-install" | "time")
-    });
+    // It says of itself, lists or builds, and checks nothing.
+    const NO_CHECK: &[&str] = &["--version", "-V", "--help", "-h", "--no-run", "--list"];
+
+    let words: Vec<&str> = words.collect();
+    if words.get(1) == Some(&"install") || words.iter().any(|word| NO_CHECK.contains(word)) {
+        return false;
+    }
+
+    // `cargo +nightly test`.
+    let mut words = words.into_iter().filter(|word| !word.starts_with('+'));
     let Some(first) = words.next() else {
         return false;
     };

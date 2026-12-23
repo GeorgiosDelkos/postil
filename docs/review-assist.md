@@ -195,13 +195,16 @@ knows (`cargo test`, `eslint`), which here it does look for.
 - **A result its command hides is no pass.** `cargo test | tail`, `cargo test || true` and
   `cargo test; git diff` succeed when the tests fail. After `&&`, after a harmless command such as
   `cd`, or as the last command, a check's result shows; so does one piped on under
-  `set -o pipefail`, and one in the script of a `bash -c`. The command is read as a shell would,
-  as far as `src/run/evidence/shell.rs` goes: a loop, a substitution or anything else it does not
-  follow counts as hidden. So does a command the agent ran in the background, logged with ` &`.
-- **A check that did not pass gives way** when the same one passed after it, in the same folder:
-  the same command, `cargo test` after `cargo test one`, or `cargo fmt` after `cargo fmt --check`.
-  One with other options is another check. What a turn's report names stands until a later turn's
-  pass settles it.
+  `set -o pipefail`. The script of a `bash -c` counts as one command: what follows it can hide its
+  result too. The command is read as a shell would, as far as `src/run/evidence/shell.rs` goes: a
+  loop, a substitution or anything else it does not follow counts as hidden. So does a command the
+  agent ran in the background, logged with an `&` after it.
+- **A check that did not pass gives way** when each check in its command passed after it, in the
+  same folder and environment: the same command, `cargo test` after `cargo test one`, or
+  `cargo fmt` after `cargo fmt --check`. The rest of the command, such as a `sed` before the check,
+  need not run again. One with other options is another check, and a pass after a `git stash` or
+  `git checkout` in its own command settles none. What a turn's report names stands until a later
+  turn's pass settles it.
 - **Autopilot leaves the step to the engineer** when a check failed, had not ended or hides its
   result and none of that was settled since, whether a report names it or not; when the log does
   not show that one a report names passed; or when no check ran to its end. A pass before a later

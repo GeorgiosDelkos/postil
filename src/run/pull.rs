@@ -1185,7 +1185,9 @@ impl Runner {
     ///
     /// As [`Runner::run_by_id`], for the first log that cannot be read.
     pub(super) fn checks_of(&self, ids: Vec<String>) -> Result<Vec<Check>> {
-        let mut evidence = Evidence::default();
+        let thread = ids.first().map(|id| self.thread_of_first_run(id.clone()));
+        let thread = thread.and_then(|id| self.thread_record(&id));
+        let mut evidence = Evidence::of_work_in(thread.map(|thread| thread.path));
         for id in self.with_later_turns(ids) {
             self.run_by_id(&id)?.state().add_evidence(&mut evidence);
         }
