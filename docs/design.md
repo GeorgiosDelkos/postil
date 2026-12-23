@@ -424,7 +424,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
-| `src/profile.rs` | What a prompt says differently to each agent, in one place: how a stage that only reads may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
+| `src/profile.rs` | What a prompt says differently to each agent, in one place: how a run that only reads (a stage, an ask, a memory draft, an analysis, a Hub evaluation) may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, and the effort levels of those in use, asked of the agent itself. |
@@ -3597,6 +3597,38 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
   Development).
 - **The page's look and the rest of its input handling** are checked by eye. Pixel tests are
   not planned for version 1.
+
+### The prompt set
+
+The other tests prove that a prompt is sent and its answer read, not that the prompt is any good.
+The prompt set measures that, for one agent, model and effort at a time: 12 small tasks with known
+answers, each a folder of `tests/prompt-set/`.
+
+- **Five reviews** of a change whose own tests pass: four hold planted bugs (five in all), one has
+  none. Counted: bugs found, and findings that name none of them.
+- **Four builds**, tested afterwards with checks the agent never saw and with the tests it was
+  given, put back as they were.
+- **Three plans** for issues with a trap in the code that the issue does not mention: files
+  already saved in the old shape, rows that depend on earlier ones, writes that go around a cache.
+  Counted: traps the plan names.
+
+`scripts/prompt-set.sh` runs it by hand; it is no part of CI, and without `--go` it only says how
+many runs it would start. One run is one turn of the agent in a throwaway repository. The app's
+`Runner` starts it, with the prompt the lane would send (`src/run/pipeline/prompt_set.rs`): a
+review and a plan as a run that only reads, a build as an issue's Easy lane, with the app's
+permission gates, skills, effort and reply reading. Team memory is off, and Postil's own settings are not
+read; the agent's own (its global instructions, say) apply as they do in the app. The driver is
+compiled for tests only, so nothing of it is in the app. Answers and scores go to
+`target/prompt-set/`.
+
+A bug or trap counts as named when the answer has the words `task.json` lists for it, so the
+score needs no second model, and is rough: a finding in unforeseen words reads as false, a stray
+remark may read as the bug, and a real remark on something nobody planted, such as a missing
+test, reads as false although the prompt asks for it. Each `task.json` holds right and wrong
+phrasings the words are tested with: add one there when an answer was misread. Compare settings
+by more than one run each (`--runs`), and read the answers. The set's own tests prove each known
+answer: every planted bug fails a proof that the fixed code passes, and every build's checks fail
+before the solution and pass after it.
 
 ### Dictation
 
