@@ -926,7 +926,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           ),
           settingRow(
             "Plan urgent issues",
-            "Plans P0 and P1 issues, then waits for your approval",
+            "Plans P0 and P1 issues you opened, then waits for your approval",
             planToggle,
             { icon: "note" },
           ),
@@ -938,7 +938,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           ),
           settingRow(
             "Build issues labelled",
-            "Writes code: builds Easy issues that carry this label. Empty is off.",
+            "Writes code: builds Easy issues you opened that carry this label. Empty is off.",
             implLabelInput,
             { icon: "tag" },
           ),

@@ -362,6 +362,8 @@ test("a node's notes are those on the code its found references point at", () =>
     { id: "N3", path: "src/a.rs", target: "file" },
     { id: "N4", path: "src", target: "folder" },
     { id: "N5", path: "src/ab.rs", target: "file" },
+    // On the whole repository, which would put it on every node.
+    { id: "N6", path: "", target: "folder" },
   ];
   const ids = (anchors) => notesOn(notes, anchors).map((note) => note.id);
   assert.deepEqual(ids([{ ...lines(2, 4), state: "found" }]), ["N1", "N3", "N4"]);

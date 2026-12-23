@@ -155,7 +155,8 @@ pub(crate) enum SandboxMode {
     /// Untrusted PR worktree: blocks credential reads and persistent home config writes, while
     /// allowing writes to `cwd` (and linked worktree git metadata excluding hooks/config).
     UntrustedWorktree,
-    /// Strictly read-only repository inspection (background Hub issue evaluation): blocks
+    /// Strictly read-only repository inspection (background Hub issue evaluation, an issue's
+    /// planning stages): blocks
     /// credential reads, persistent home config writes, and all writes to `cwd` and git metadata.
     ReadOnly,
 }
