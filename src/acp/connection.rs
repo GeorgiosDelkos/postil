@@ -31,7 +31,7 @@ use crate::acp::{grok, opencode};
 use crate::agents::{self, AgentChoice};
 use crate::child;
 use crate::effort::{EffortChoice, EffortOffer, EffortRan, EffortWord};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, error_chain};
 use crate::sync::lock;
 
 /// How much of the agent's standard error is kept, from the end: enough for the last few
@@ -229,6 +229,16 @@ const GROK_SETTINGS_LIMIT: Duration = if cfg!(test) {
     Duration::from_secs(10)
 };
 
+/// The longest the agent's reply to a session's effort is waited for: past it the process is
+/// replaced ([`Error::EffortNotSet`]), so a start waits this long for an effort, not its whole
+/// timeout. Arbitrary: every agent probed on 2026-12-23 answered within a second; shorter in
+/// tests, whose fake agent answers at once or never.
+const EFFORT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(30)
+};
+
 /// How long an agent that reopened a session with `session/load` must have sent no session
 /// update before the session counts as replayed: Antigravity sends some of its replay after
 /// its reply (probed 2026-12-18), and an update that came once a prompt was sent would show
@@ -259,7 +269,7 @@ impl Stopper {
 }
 
 /// What a session is set to as it opens, before any prompt.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SessionAsk<'a> {
     /// The model; `None` for the agent's own default.
     pub(crate) model: Option<&'a str>,
@@ -367,9 +377,10 @@ impl Starting {
     /// Introduces the app (`initialize`) and opens a session in the repository
     /// (`session/new`) with the launch's MCP servers, then sets the session to the model `ask`
     /// gives, if any, and to its effort (`session/set_config_option`), so no prompt can reach
-    /// the agent before they are set. An effort that cannot be set fails nothing
-    /// ([`Agent::effort`]). Blocks until each step is answered, up to the launch's timeout each. An
-    /// agent that refuses the servers is asked once more without them ([`new_session`]).
+    /// the agent before they are set. An effort the agent does not take leaves the session at
+    /// its default ([`Agent::effort`]). Blocks until each step is answered, up to the launch's
+    /// timeout each. An agent that refuses the servers is asked once more without them
+    /// ([`new_session`]).
     ///
     /// The model is checked against the ones the agent offers first: an agent may take an id
     /// it does not know and fall back to another model without a word.
@@ -382,7 +393,8 @@ impl Starting {
     /// time, when it refused the servers); [`Error::AgentProtocol`] when it speaks another
     /// version or replies in a shape the app cannot read; [`Error::ModelNotChoosable`] when
     /// a model is given and the agent offers no model choice, and [`Error::ModelNotOffered`]
-    /// when it does not offer that model.
+    /// when it does not offer that model; [`Error::EffortNotSet`] when the agent exited or fell
+    /// silent as its effort was set, which a new process asked for none is to make good.
     pub(crate) fn open_session(self, ask: &SessionAsk<'_>) -> Result<Opened> {
         let (session_capabilities, grok) = initialize(&self.process, self.timeout)?;
         self.open_new(ask, session_capabilities, grok, Reopened::New)
@@ -414,6 +426,10 @@ impl Starting {
             ("session/load", Reopened::Loaded)
         } else {
             let why = "the agent offers neither session/resume nor session/load".to_owned();
+            let ask = &SessionAsk {
+                ran_at: None,
+                ..ask.clone()
+            };
 
             return self.open_new(ask, capabilities, grok, Reopened::Refused(why));
         };
@@ -444,8 +460,7 @@ impl Starting {
                             &reply,
                             &SessionAsk {
                                 model: None,
-                                effort: ask.effort.clone(),
-                                ran_at: ask.ran_at,
+                                ..ask.clone()
                             },
                             self.timeout,
                         )?
@@ -461,11 +476,20 @@ impl Starting {
 
         let (settings, asking) = match reopened {
             Ok(reopened) => reopened,
-            Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
+            Err(
+                error @ (Error::AgentExited { .. }
+                | Error::AgentSilent { .. }
+                | Error::EffortNotSet { .. }),
+            ) => {
                 return Err(error);
             }
             Err(error) => {
                 let why = format!("{method} failed: {error}");
+                // A new session steps from the model's default, not from the old one's level.
+                let ask = &SessionAsk {
+                    ran_at: None,
+                    ..ask.clone()
+                };
 
                 return self.open_new(ask, capabilities, grok, Reopened::Refused(why));
             }
@@ -772,7 +796,7 @@ fn new_session(
 ///
 /// # Errors
 ///
-/// As [`set_model`]. The effort fails nothing ([`set_effort`]).
+/// As [`set_model`] and [`set_effort`].
 fn set_up(
     process: &Process,
     reply: &NewSessionResult,
@@ -790,7 +814,13 @@ fn set_up(
     };
 
     let offer = wire::effort_offer(options.as_ref().unwrap_or(&reply.config_options));
-    let effort = set_effort(process, session, offer.as_ref(), ask, timeout);
+    let effort = set_effort(
+        process,
+        session,
+        offer.as_ref(),
+        ask,
+        timeout.min(EFFORT_TIMEOUT),
+    )?;
 
     Ok(SessionSettings {
         model,
@@ -801,18 +831,22 @@ fn set_up(
 }
 
 /// Sets session `session` to the effort `ask` gives, one of the levels `offer` holds, and
-/// returns the one in effect. It never fails: a run is worth more than its effort, so a level
-/// that is not offered, or that the agent refuses, leaves the session at its default and says
-/// so. An agent that exited meanwhile fails the start at its next step.
+/// returns the one in effect. A run is worth more than its effort, so a level that is not
+/// offered, or that the agent refuses, leaves the session as it is and says so.
+///
+/// # Errors
+///
+/// [`Error::EffortNotSet`] when the agent exits, or does not answer within `timeout`: the
+/// process is of no more use, or may yet take the level.
 fn set_effort(
     process: &Process,
     session: &str,
     offer: Option<&EffortOffer>,
     ask: &SessionAsk<'_>,
     timeout: Duration,
-) -> EffortRan {
+) -> Result<EffortRan> {
     let Some(offer) = offer else {
-        return EffortRan {
+        return Ok(EffortRan {
             level: None,
             notice: match &ask.effort {
                 EffortChoice::Auto(_) => None,
@@ -820,14 +854,14 @@ fn set_effort(
                     "This model has no effort setting, so it ran without {level}"
                 )),
             },
-        };
+        });
     };
 
     let wanted = match &ask.effort {
         EffortChoice::Level(level) if !offer.offers(level) => {
             let why = format!("This model no longer offers {level}");
 
-            return EffortRan::at_default(offer, &why);
+            return Ok(EffortRan::unchanged(offer, &why, ask.ran_at.is_some()));
         }
         EffortChoice::Level(level) => Some(level.as_str()),
         EffortChoice::Auto(EffortWord::Normal) => None,
@@ -837,10 +871,10 @@ fn set_effort(
             .or_else(|| offer.step(*word)),
     };
     let Some(wanted) = wanted.filter(|wanted| offer.current.as_deref() != Some(wanted)) else {
-        return EffortRan {
+        return Ok(EffortRan {
             level: offer.current.clone(),
             notice: None,
-        };
+        });
     };
 
     let params = SetConfigOptionParams {
@@ -859,13 +893,21 @@ fn set_effort(
             let notice = (level != wanted)
                 .then(|| format!("The agent was set to {wanted} and reports {level}"));
 
-            EffortRan {
+            Ok(EffortRan {
                 level: Some(level),
                 notice,
-            }
+            })
+        }
+        Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
+            Err(Error::EffortNotSet {
+                level: wanted.to_owned(),
+                why: error_chain(&error),
+            })
         }
         Err(error) => {
-            EffortRan::at_default(offer, &format!("Setting it to {wanted} failed ({error})"))
+            let why = format!("Setting the effort to {wanted} failed ({error})");
+
+            Ok(EffortRan::unchanged(offer, &why, ask.ran_at.is_some()))
         }
     }
 }
@@ -927,6 +969,19 @@ impl Agent {
     /// The effort the session opened at.
     pub(crate) fn effort(&self) -> &EffortRan {
         &self.settings.effort
+    }
+
+    /// Says of a session opened without the effort asked for why it has none: `why`, what an
+    /// earlier process of the agent did as it was set ([`Error::EffortNotSet`]).
+    pub(crate) fn effort_not_set(&mut self, why: &str) {
+        let settings = &mut *self.settings;
+        settings.effort = settings.offer.as_ref().map_or_else(
+            || EffortRan {
+                level: None,
+                notice: Some(why.to_owned()),
+            },
+            |offer| EffortRan::unchanged(offer, why, false),
+        );
     }
 
     /// The effort select of the model the session opened on; `None` when it has none.

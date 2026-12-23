@@ -308,6 +308,41 @@ fn a_follow_up_keeps_the_effort_of_its_run_through_a_restart() {
     assert_eq!(header["effort"], serde_json::json!({ "auto": "deep" }));
 }
 
+/// An agent that exits as its effort is set is started again without it, and the run ends as
+/// any does, saying why it ran at the model's default.
+#[test]
+fn a_run_whose_agent_exits_over_its_effort_runs_at_the_default() {
+    let repo = TempRepo::new("effort-exits");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain effort-exits");
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["effort"]["build"] = "deep".into();
+    let (status, body) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+
+    let run = wait_for(&site, &nudges, "ended");
+    assert_eq!(run["effort"]["level"], "medium", "{run}");
+    let notice = run["effort"]["notice"].as_str().unwrap();
+    assert!(
+        notice.starts_with("Setting the effort to high failed (the agent exited"),
+        "{notice}"
+    );
+    assert!(
+        notice.ends_with("so it ran at its default, medium"),
+        "{notice}"
+    );
+    let log = fs::read_to_string(repo.root.join(".git/postil/runs/R1.jsonl")).unwrap();
+    assert!(
+        log.lines()
+            .next()
+            .unwrap()
+            .contains(r#""effort":{"auto":"deep"}"#),
+        "{log}"
+    );
+}
+
 /// A reviewer's session is never kept, even one of the author's very agent: after a review of
 /// R1, which ran beside the parked author, and a restart, a follow-up of R1 reopens the
 /// author's session, not the reviewer's, and is told the review ran since the author's last

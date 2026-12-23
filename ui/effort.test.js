@@ -13,6 +13,7 @@ import {
   whoRuns,
 } from "./effort.js";
 import { applyStageOverride } from "./hub.js";
+import { buildItemTimeline } from "./timeline-model.js";
 
 const VIEW = {
   levels: ["low", "medium", "high", "max"],
@@ -107,6 +108,17 @@ test("who runs is said with the level the run had, and without one when none was
   assert.equal(whoRuns("Claude", "opus", { level: "xhigh" }), "Claude · opus · xhigh");
   assert.equal(whoRuns("Grok", null, { level: "high" }), "Grok · high");
   assert.equal(whoRuns("Codex", null, undefined), "Codex");
+});
+
+test("a plan's card names who drafted it, at the effort of that turn, not who is picked since", () => {
+  const plan = { id: "P1", agent: "Claude", model: "haiku", effort: "max", turns: [] };
+  const item = { id: "plan:P1", kind: "plan", plan, repoPath: "/r" };
+  const said = () => buildItemTimeline(item).stages[0].subline;
+  assert.equal(said(), "Claude · haiku");
+
+  const ran = { level: "xhigh" };
+  plan.turns.push({ role: "planner", agent: "Claude", model: "opus", effort: ran });
+  assert.equal(said(), "Claude · opus · xhigh");
 });
 
 test("the models in use are each named once, and asked for by agent", () => {

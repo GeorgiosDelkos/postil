@@ -591,7 +591,14 @@ impl PlanManager {
         }
 
         if let Some(agent) = patch.agent {
-            plan.agent = clean_opt(agent);
+            let agent = clean_opt(agent);
+            // A level picked for one agent says nothing of another's; one picked in this same
+            // change is taken below.
+            if agent != plan.agent && plan.agent.is_some() {
+                plan.effort = None;
+            }
+
+            plan.agent = agent;
         }
 
         if let Some(model) = patch.model {

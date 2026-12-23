@@ -212,15 +212,20 @@ impl EffortRan {
         *self == Self::default()
     }
 
-    /// The session stayed at the level of `offer`'s default, for the reason `why`.
-    pub(crate) fn at_default(offer: &EffortOffer, why: &str) -> Self {
-        let at = offer
-            .default_level()
-            .map_or_else(String::new, |level| format!(", {level}"));
+    /// The session stayed at the level `offer` has as current, for the reason `why`: the
+    /// model's default, unless it was `reopened`, which leaves it where it was.
+    pub(crate) fn unchanged(offer: &EffortOffer, why: &str, reopened: bool) -> Self {
+        let at = offer.default_level();
+        let stayed = match at {
+            Some(level) if reopened => format!("it stayed at {level}"),
+            None if reopened => "it stayed as it was".to_owned(),
+            Some(level) => format!("it ran at its default, {level}"),
+            None => "it ran at its default".to_owned(),
+        };
 
         Self {
             level: offer.current.clone(),
-            notice: Some(format!("{why}, so it ran at its default{at}")),
+            notice: Some(format!("{why}, so {stayed}")),
         }
     }
 }

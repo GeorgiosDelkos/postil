@@ -32,6 +32,8 @@ use crate::acp::{
 };
 use crate::agents::{AgentChoice, Scanner};
 use crate::analysis;
+use crate::effort::EffortChoice;
+use crate::error::Error;
 use crate::hub::{HubItem, HubManager, IssueEvaluation, IssueRelevance, Priority};
 use crate::lane::{EvaluationNote, Lane, WorkKind};
 use crate::repo::Repo;
@@ -1179,6 +1181,47 @@ fn worker_loop(
     }
 }
 
+/// The reply of an evaluation's turn as its agent's events build it, and the signal that it
+/// changed.
+type EvalReply = Arc<(Mutex<TurnCollector>, Condvar)>;
+
+/// Starts an evaluation's agent as `launch` says and opens a session set to `ask`; `None` when
+/// the evaluations were closed meanwhile.
+///
+/// # Errors
+///
+/// As [`Agent::spawn`] and [`crate::acp::Starting::open_session`].
+fn open_eval_agent(
+    launch: &Launch<'_>,
+    ask: &SessionAsk<'_>,
+    closed: &Arc<AtomicBool>,
+    active_stopper: &Arc<Mutex<Option<Stopper>>>,
+) -> crate::error::Result<Option<(Agent, EvalReply)>> {
+    let reply_state = Arc::new((Mutex::new(TurnCollector::new()), Condvar::new()));
+    let collector = Arc::clone(&reply_state);
+    let responder_slot: Arc<Mutex<Option<PermissionResponder>>> = Arc::new(Mutex::new(None));
+    let responder_cb = Arc::clone(&responder_slot);
+
+    let starting = Agent::spawn(launch, move |event| {
+        handle_eval_event(event, &collector, &responder_cb);
+    })?;
+    *lock(active_stopper) = Some(starting.stopper());
+    if closed.load(Ordering::Acquire) {
+        if let Some(stopper) = lock(active_stopper).take() {
+            stopper.stop();
+        }
+
+        return Ok(None);
+    }
+
+    let opened = starting
+        .open_session(ask)
+        .inspect_err(|_| *lock(active_stopper) = None)?;
+    *lock(&responder_slot) = Some(opened.agent.permission_responder());
+
+    Ok(Some((opened.agent, reply_state)))
+}
+
 /// Runs `job` to its end and stores what it found on its item. An evaluator that closes before
 /// the turn ends, or an item that moved on meanwhile, is no failure: nothing is stored then.
 ///
@@ -1216,11 +1259,6 @@ fn run_single_evaluation(
         return Ok(());
     }
 
-    let reply_state = Arc::new((Mutex::new(TurnCollector::new()), Condvar::new()));
-    let collector = Arc::clone(&reply_state);
-    let responder_slot: Arc<Mutex<Option<PermissionResponder>>> = Arc::new(Mutex::new(None));
-    let responder_cb = Arc::clone(&responder_slot);
-
     let launch = Launch {
         command: &job.ctx.agent.command,
         cwd: repo.root(),
@@ -1231,30 +1269,25 @@ fn run_single_evaluation(
         sandbox: SandboxMode::ReadOnly,
         read_only: true,
     };
-    let starting = Agent::spawn(&launch, move |event| {
-        handle_eval_event(event, &collector, &responder_cb);
-    })
-    .map_err(|err| format!("failed to spawn agent: {err}"))?;
-    *lock(active_stopper) = Some(starting.stopper());
-    if closed.load(Ordering::Acquire) {
-        if let Some(stopper) = lock(active_stopper).take() {
-            stopper.stop();
+    let ask = SessionAsk::of(&job.ctx.agent);
+    let opened = match open_eval_agent(&launch, &ask, closed, active_stopper) {
+        // An agent lost as its effort was set is started once more, asked for none.
+        Err(Error::EffortNotSet { .. }) => {
+            let ask = SessionAsk {
+                effort: EffortChoice::default(),
+                ..ask
+            };
+
+            open_eval_agent(&launch, &ask, closed, active_stopper)
         }
-
-        return Ok(());
-    }
-
-    let opened = match starting.open_session(&SessionAsk::of(&job.ctx.agent)) {
-        Ok(opened) => opened,
-        Err(err) => {
-            *lock(active_stopper) = None;
-
-            return Err(format!("failed to open session: {err}"));
-        }
+        opened => opened,
     };
-    let agent = opened.agent;
+    let Some((agent, reply_state)) =
+        opened.map_err(|err| format!("failed to start agent: {err}"))?
+    else {
+        return Ok(());
+    };
     let effort = agent.effort().level.clone();
-    *lock(&responder_slot) = Some(agent.permission_responder());
 
     let blocks = [ContentBlock::Text { text: prompt_text }];
     if let Err(err) = agent.prompt(&blocks) {
@@ -2295,7 +2328,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(err) = evaluator.error_for(&repo_path, WorkKind::Issue, 77) {
-                assert!(err.contains("failed to spawn agent"), "{err}");
+                assert!(err.contains("failed to start agent"), "{err}");
                 break;
             }
             assert!(Instant::now() < deadline, "timed out waiting for error");

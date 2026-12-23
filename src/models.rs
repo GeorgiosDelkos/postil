@@ -123,6 +123,9 @@ struct Cached {
     probe: u64,
     /// The models whose effort that probe reads, while it runs.
     reading: Option<Vec<String>>,
+    /// The models whose effort could not be read as their probe failed, or its agent went:
+    /// served as unread, and asked for again once the report is [`FAILED_TTL`] old.
+    retry: Vec<String>,
     /// When the report was last stored.
     updated: Instant,
     /// The running probe's agent, from its start until its report is stored.
@@ -155,7 +158,8 @@ impl ModelProber {
     /// asked. Starts a probe for a command never probed, or whose last probe failed more than
     /// [`FAILED_TTL`] ago; a first probe in flight reports [`ModelReport::Loading`]. A report
     /// that lacks the effort of a model is served as it is, and a probe started for the
-    /// models it lacks unless one runs. Does not wait for a probe or for the agent scan.
+    /// models it lacks unless one runs, and again for one whose probe failed more than
+    /// [`FAILED_TTL`] ago. Does not wait for a probe or for the agent scan.
     pub(crate) fn query(&self, asked: &[(&str, &[String])]) -> Vec<ModelReport> {
         let mut to_start = Vec::new();
         let reports: Vec<ModelReport> = {
@@ -169,13 +173,20 @@ impl ModelProber {
                     });
                     let report = kept.map_or(ModelReport::Loading, |entry| entry.report.clone());
                     let reading = kept.is_some_and(|entry| entry.reading.is_some());
-                    if reading || kept.is_some() && !report.lacks(models) {
+                    let unread = kept.map_or_default(|entry| entry.retry.clone());
+                    let retry = kept
+                        .filter(|entry| entry.updated.elapsed() >= self.failed_ttl)
+                        .map_or(&[][..], |_| unread.as_slice());
+                    let again = models.iter().any(|model| retry.contains(model));
+                    let kept = kept.is_some();
+                    if reading || kept && !again && !report.lacks(models) {
                         return report;
                     }
 
                     let mut lacking = models.to_vec();
                     if let ModelReport::Ready { effort, .. } = &report {
-                        lacking.retain(|model| !effort.contains_key(model));
+                        lacking
+                            .retain(|model| retry.contains(model) || !effort.contains_key(model));
                     }
 
                     let probe = state.next_probe;
@@ -183,6 +194,7 @@ impl ModelProber {
                     let entry = Cached {
                         probe,
                         reading: Some(lacking.clone()),
+                        retry: unread,
                         updated: Instant::now(),
                         stopper: None,
                         report: report.clone(),
@@ -306,22 +318,34 @@ fn keep_stopper(state: &Mutex<State>, command: &str, probe: u64, stopper: Stoppe
 
 /// Stores `report` as `command`'s when probe number `probe` is still the entry's latest, and
 /// drops it otherwise. The effort read before is kept, and a probe that failed for more of it
-/// leaves the report there was, with the models it was to read marked unread.
+/// leaves the report there was. A model the probe was to read and did not is marked unread,
+/// to be asked for again.
 fn store(state: &Mutex<State>, command: &str, probe: u64, report: ModelReport) {
     if let Some(entry) = lock(state).current(command, probe) {
         let read = entry.reading.take().unwrap_or_default();
         let before = std::mem::replace(&mut entry.report, report);
-        if let ModelReport::Ready { effort: known, .. } = &before {
-            let mut known = known.clone();
-            if let ModelReport::Ready { effort, .. } = &mut entry.report {
-                known.append(effort);
-                *effort = known;
-            } else {
+        let mut found = BTreeMap::new();
+        if let ModelReport::Ready { effort, .. } = &mut entry.report {
+            found = std::mem::take(effort);
+        }
+
+        let mut known = BTreeMap::new();
+        if let ModelReport::Ready { effort, .. } = &before {
+            known.clone_from(effort);
+            if matches!(entry.report, ModelReport::Failed { .. }) {
                 entry.report = before;
-                if let ModelReport::Ready { effort, .. } = &mut entry.report {
-                    effort.extend(read.into_iter().map(|model| (model, None)));
-                }
             }
+        }
+
+        if let ModelReport::Ready { effort, .. } = &mut entry.report {
+            entry.retry.retain(|model| !read.contains(model));
+            for model in read.into_iter().filter(|model| !found.contains_key(model)) {
+                known.insert(model.clone(), None);
+                entry.retry.push(model);
+            }
+
+            known.append(&mut found);
+            *effort = known;
         }
 
         entry.updated = Instant::now();
@@ -409,33 +433,29 @@ fn probe_models(
     }
 }
 
-/// The effort setting of each of `models`, asked of `agent`, whose session is as it opened. An
-/// agent that exits or falls silent is asked about no further model.
+/// The effort setting of each of `models`, asked of `agent`, whose session is as it opened:
+/// `None` for a model the agent does not take. One that exits or falls silent is asked about no
+/// further model, and those are left out, to be read by another probe.
 fn effort_of(agent: &Agent, models: &[String]) -> BTreeMap<String, Option<EffortView>> {
     let view = |offer: Option<&EffortOffer>| offer.map_or_default(EffortOffer::view);
-    let mut gone = false;
     // The agent's own default first: the session is on it until a model is set.
     let default = view(agent.effort_offer());
 
-    models
-        .iter()
-        .map(|model| {
-            if model.is_empty() {
-                return (model.clone(), Some(default.clone()));
-            }
-            if gone {
-                return (model.clone(), None);
-            }
+    let mut read = BTreeMap::new();
+    if models.iter().any(String::is_empty) {
+        read.insert(String::new(), Some(default));
+    }
 
-            let read = agent.effort_offer_of(model, PROBE_TIMEOUT);
-            gone = matches!(
-                read,
-                Err(Error::AgentExited { .. } | Error::AgentSilent { .. })
-            );
+    for model in models.iter().filter(|model| !model.is_empty()) {
+        let offer = match agent.effort_offer_of(model, PROBE_TIMEOUT) {
+            Ok(offer) => Some(view(offer.as_ref())),
+            Err(Error::AgentExited { .. } | Error::AgentSilent { .. }) => break,
+            Err(_) => None,
+        };
+        read.insert(model.clone(), offer);
+    }
 
-            (model.clone(), read.ok().map(|offer| view(offer.as_ref())))
-        })
-        .collect()
+    read
 }
 
 #[cfg(test)]
@@ -514,6 +534,56 @@ mod tests {
         assert_eq!(expiring.query(&[("a", &[])]), [ModelReport::Loading]);
         expiring.join_probes();
         assert_eq!(*lock(&calls), 2, "an expired failure is probed again");
+    }
+
+    /// A model a probe was to read and did not is served as unread, and asked for again once
+    /// that is old; one the agent does not take is not.
+    #[test]
+    fn an_effort_a_lost_probe_left_unread_is_asked_for_again() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let asked = Arc::clone(&calls);
+        let prober = ModelProber::new(Scanner::new(OsString::new), move |_, models, _, _| {
+            let mut calls = lock(&asked);
+            calls.push(models.to_vec());
+            let effort = match calls.len() {
+                1 => vec![("gone", None)],
+                2 => return failed(),
+                _ => vec![("pro", Some(EffortView::default()))],
+            };
+
+            ModelReport::Ready {
+                current: None,
+                options: Vec::new(),
+                effort: effort
+                    .into_iter()
+                    .map(|(model, view)| (model.to_owned(), view))
+                    .collect(),
+            }
+        })
+        .with_failed_ttl(Duration::ZERO);
+        let models = ["gone", "pro"].map(str::to_owned);
+        let ask = || {
+            let report = prober.query(&[("a", &models)]).remove(0);
+            prober.join_probes();
+
+            report
+        };
+
+        assert_eq!(ask(), ModelReport::Loading);
+        for _ in 0..2 {
+            let ModelReport::Ready { effort, .. } = ask() else {
+                panic!("the report there was stays");
+            };
+            assert_eq!(effort["pro"], None);
+        }
+        let ModelReport::Ready { effort, .. } = ask() else {
+            panic!("a report");
+        };
+        assert_eq!(effort["pro"], Some(EffortView::default()));
+        assert_eq!(effort["gone"], None);
+
+        let pro = || vec!["pro".to_owned()];
+        assert_eq!(*lock(&calls), [models.to_vec(), pro(), pro()]);
     }
 
     #[test]

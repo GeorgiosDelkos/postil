@@ -158,6 +158,15 @@ fn same_conversation_prompt(text: &str, mode: Mode, reviewed: bool) -> Prompt {
 /// answers). Stop ends the wait sooner.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The effort a fresh agent starts a follow-up at ([`Runner::follow_up_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowEffort {
+    /// What the followed run asked for: the engineer goes on with its work.
+    Followed,
+    /// The agent choice's own: the follow-up is a job of its own, a pull request's fixes.
+    OfChoice,
+}
+
 /// How long after the first Stop a second one kills the agent. Arbitrary: longer than a double
 /// click or a second Escape, short enough that a hung agent is not waited on. The page learns
 /// when from [`RunView`]'s `force_in`.
@@ -1338,7 +1347,26 @@ impl Runner {
     }
 
     /// Sends `text`, the engineer's follow-up to run `of`, to `agent` as a new run that
-    /// follows it (docs/design.md, "Follow-ups"). It goes to the same conversation when the
+    /// follows it (docs/design.md, "Follow-ups"), at the effort `of` asked for, whatever the
+    /// settings now say. After a stage that only read it is another job, the building, and
+    /// `agent`'s effort holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::follow_up_at`].
+    pub(crate) fn follow_up(
+        self: &Arc<Self>,
+        of: &str,
+        agent: AgentChoice,
+        text: &str,
+        memory: TeamMemory,
+    ) -> Result<()> {
+        self.follow_up_at(of, (agent, FollowEffort::Followed), text, memory)
+    }
+
+    /// Sends `text` to `agent` as a new run that follows run `of`; `effort` says at which
+    /// effort a fresh agent starts, while one that goes on in the same conversation keeps the
+    /// effort that has. It goes to the same conversation when the
     /// kept agent is `agent` and ran `of`, this window's latest run. Otherwise a fresh agent
     /// gets the thread's earlier prompts and replies before the text. On a pipeline's thread
     /// it is told the pipeline ([`Runner::pipeline_so_far`]) in place of the stage `of` names,
@@ -1358,10 +1386,10 @@ impl Runner {
     /// follows a run that is not older; [`Error::ReadRun`] when the runs directory cannot be
     /// listed; [`Error::WriteRun`] when the run log cannot be created; and as
     /// [`Runner::open_thread`] for the thread, and [`Runner::launch`].
-    pub(crate) fn follow_up(
+    fn follow_up_at(
         self: &Arc<Self>,
         of: &str,
-        agent: AgentChoice,
+        (agent, effort): (AgentChoice, FollowEffort),
         text: &str,
         memory: TeamMemory,
     ) -> Result<()> {
@@ -1400,16 +1428,6 @@ impl Runner {
         // the judge that fixes was skipped). A follow-up asks for work, so it never goes on in
         // that conversation: a fresh agent starts, told what the pipeline did.
         let told_to_change_nothing = record.mode == Mode::Work && followed.state().header.read_only;
-        // The effort asked for goes on with the thread, as its agent does, whatever the
-        // settings now say; what follows a stage that only read is another job, the building.
-        let agent = if told_to_change_nothing {
-            agent
-        } else {
-            AgentChoice {
-                effort: followed.state().header.effort.clone(),
-                ..agent
-            }
-        };
         let refused = self.keeps_refused_opencode(&first, evicted, followed);
         let keeps = |slots: &Slots| {
             kept_agent(slots, &first, evicted, followed)
@@ -1480,7 +1498,16 @@ impl Runner {
             (None, None) => Conversation::Fresh,
         };
 
-        let agent = kept.map_or(agent, |kept| kept.choice);
+        let followed_effort =
+            same_conversation || (effort == FollowEffort::Followed && !told_to_change_nothing);
+        let agent = match kept {
+            Some(kept) => kept.choice,
+            None if followed_effort => AgentChoice {
+                effort: followed.state().header.effort.clone(),
+                ..agent
+            },
+            None => agent,
+        };
         let origin = Origin::FollowUp(FollowUp {
             of: of.to_owned(),
             text: text.to_owned(),

@@ -105,8 +105,8 @@ export function planView({
     loadPromise: null,
     loadEpoch: 0,
     modelsSeq: 0,
-    // The plan whose level was carried to a model before that model's levels were known.
-    effortUnsure: null,
+    // The plans whose level was carried to a model before that model's levels were known.
+    effortUnsure: new Set(),
     lastJson: null,
     mainDigest: null,
     // What each plan was before its last turn (`turnState`), and the talk last scrolled to.
@@ -119,7 +119,7 @@ export function planView({
   const models = modelReports({
     onChange: () => {
       ui.modelsSeq += 1;
-      settleEffort();
+      settleEfforts();
       if (isRendered()) render();
     },
     onError: () => {},
@@ -135,25 +135,42 @@ export function planView({
   }
 
   // Another model for `plan`'s planner, which keeps the level picked only when it offers it.
+  // Queued with the plan's other changes, so that a level picked just before is not undone.
   function pickModel(plan, agent, model) {
-    const { effort, unsure } = carriedEffort(plan.effort, effortView(models.models[agent], model));
-    // Once saved: until then the plan on screen names the model before.
-    void updatePlanPatch(plan.id, { agent, model, effort }).then(() => {
-      ui.effortUnsure = unsure ? plan.id : null;
+    void queuePlanPatch(plan.id, (latest) => {
+      const view = effortView(models.models[agent], model);
+      const { effort, unsure } = carriedEffort(latest.effort, view);
+      if (unsure) ui.effortUnsure.add(plan.id);
+      else ui.effortUnsure.delete(plan.id);
+
+      return { agent, model, effort };
+    }).then(settleEfforts);
+  }
+
+  // The level picked for `plan`'s planner, null for Auto.
+  function pickEffort(plan, agent, effort) {
+    void queuePlanPatch(plan.id, () => {
+      ui.effortUnsure.delete(plan.id);
+
+      return { agent, effort };
     });
   }
 
-  // Drops the level carried to a model that turned out not to offer it.
-  function settleEffort() {
-    const plan = ui.plans.find((each) => each.id === ui.effortUnsure);
-    if (!plan) return;
+  // Drops each level carried to a model that turned out not to offer it.
+  function settleEfforts() {
+    for (const id of ui.effortUnsure) {
+      void queuePlanPatch(id, (latest) => {
+        if (!ui.effortUnsure.has(id)) return null;
 
-    const view = effortView(models.models[plannerOf(plan).agent], plan.model);
-    const { effort, unsure } = carriedEffort(plan.effort, view);
-    if (unsure) return;
+        const view = effortView(models.models[plannerOf(latest).agent], latest.model);
+        const { effort, unsure } = carriedEffort(latest.effort, view);
+        if (unsure) return null;
 
-    ui.effortUnsure = null;
-    if (effort !== (plan.effort ?? null)) void updatePlanPatch(plan.id, { effort });
+        ui.effortUnsure.delete(id);
+
+        return effort === (latest.effort ?? null) ? null : { effort };
+      });
+    }
   }
 
   function mdOptsFor(plan) {
@@ -1067,7 +1084,7 @@ export function planView({
         "Planner agent",
         choices.map((name) => [name, name]),
         agent,
-        (next) => void updatePlanPatch(plan.id, { agent: next, model: null, effort: null }),
+        (next) => void queuePlanPatch(plan.id, () => ({ agent: next, model: null, effort: null })),
       );
       const agentCell = el("span", "slot-agent");
       const logo = agentLogoIcon(agent);
@@ -1084,7 +1101,7 @@ export function planView({
         { name: agent, model: plan.model ?? null, effort: plan.effort ?? null },
         models.models[agent],
         effortWord(getSettingsView?.()?.settings, "plan"),
-        (effort) => void updatePlanPatch(plan.id, { agent, effort }),
+        (effort) => pickEffort(plan, agent, effort),
         { of: "the planner" },
       );
       controls.append(agentCell, modelCell, effortCell);

@@ -2164,7 +2164,7 @@ The settings give each job a word, `light`, `normal` or `deep` (`effort` in `set
 | --- | --- | --- |
 | `plan` | `deep` | A Hard lane's Plan stage, Planning Mode's planner |
 | `judge` | `deep` | The judges of a plan, of a lane's reviews, of a plan in Planning Mode, of a review of notes |
-| `build` | `normal` | Implementing stages, a pull request's fixes, runs of notes |
+| `build` | `normal` | Implementing stages, runs of notes, a pull request's fixes by a fresh agent |
 | `review` | `normal` | A lane's reviewers, the reviewers of a run of notes |
 | `map` | `normal` | The analyzer |
 | `triage` | `light` | The Hub's evaluation of an issue |
@@ -2188,15 +2188,20 @@ A run that drafts a new issue or a memory asks for no effort.
   default. Another agent drops the pick, and another model keeps it only when it offers it.
 - **Effort never fails a run.** A model with no effort setting runs as it is. A level picked that
   is no longer offered, or that the agent refuses, leaves the session at its default, and the
-  stage says so. A missing model still fails the run.
+  stage says so. An agent that exits as the level is set, or does not answer within 30 s, is
+  replaced by a new process that is asked for none (`Error::EffortNotSet`). A missing model still
+  fails the run.
 - **What ran is what the agent reports**: the run log keeps the level in effect and the notice
   (`Entry::Effort`), and its header the choice asked for. A follow-up and a retry ask for the
   same choice again, not for the level it came to. A session reopened goes on at the level it ran
   at (`session.effort` in `threads.json`), since its current level is then no default to step from.
-  A follow-up of a stage that only read builds, so it takes the Build word.
+  A follow-up of a stage that only read builds, so it takes the Build word. So do a pull
+  request's fixes (Fix CI, conflicts, comments), unless they go on in a conversation: that keeps
+  its effort, as its default is no longer known to step from.
 - **The page asks for levels only of the models in sight** (`effortOf` in the body of
   `POST /api/agents/models`, model ids by agent, `""` for the agent's default). Each is read by
-  setting a probe's session to that model, with no prompt, and kept as the model list is.
+  setting a probe's session to that model, with no prompt, and kept as the model list is; one a
+  failed probe left unread is asked for again after 5 s.
 
 Seen on 2026-12-23, without a prompt: Claude's adapter 0.119.2 (`effort`), Grok
 (`reasoning_effort`), Antigravity 1.6.3 (`thought_level`) and OpenCode 1.19.6, for some of its

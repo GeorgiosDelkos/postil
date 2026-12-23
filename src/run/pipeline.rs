@@ -2237,6 +2237,10 @@ impl Runner {
         if let Some(stage) = stage {
             stage.effort_ran = ran;
             self.persist_pipelines(&mut map);
+            drop(map);
+
+            // The Hub alone: the caller tells of the run.
+            (self.hub_notify)();
         }
     }
 

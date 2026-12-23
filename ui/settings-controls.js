@@ -476,7 +476,11 @@ export function modelReports({ onChange, onError }) {
 
       const changed = !sameJson(reply.models, models);
       models = reply.models;
-      const failed = Object.values(models).some((report) => report.status === "failed");
+      // One whose effort could not be read is asked again too, as a failed agent is.
+      const unread = (report) => Object.values(report.effort ?? {}).includes(null);
+      const failed = Object.values(models).some(
+        (report) => report.status === "failed" || unread(report),
+      );
       if (reply.loading) {
         failedRetries = 0;
         schedule(body, id, SCAN_POLL_MS);

@@ -40,7 +40,7 @@ use crate::repo::{PushTarget, Repo};
 use crate::review::one_line;
 use crate::run::conflicts::{self, Prepared};
 use crate::run::log::hold_thread_lock;
-use crate::run::{PrChange, Runner};
+use crate::run::{FollowEffort, PrChange, Runner};
 use crate::settings::{Settings, TeamMemory};
 use crate::standards;
 use crate::sync::lock;
@@ -932,7 +932,7 @@ impl Runner {
             let program = gh(search_path)?;
             let prompt =
                 runner.fix_ci_prompt(&program, search_path, &pull.url, (untrusted, memory))?;
-            runner.follow_up(&latest, agent, &prompt, memory)
+            runner.follow_up_at(&latest, (agent, FollowEffort::OfChoice), &prompt, memory)
         });
 
         Ok(())
@@ -1018,7 +1018,12 @@ impl Runner {
                     let mut prompt =
                         runner.conflict_prompt(&base, &oid, (&paths, started), (untrusted, memory));
                     prompt.push_str(&said);
-                    let sent = runner.follow_up(&latest, agent, &prompt, memory);
+                    let sent = runner.follow_up_at(
+                        &latest,
+                        (agent, FollowEffort::OfChoice),
+                        &prompt,
+                        memory,
+                    );
                     if sent.is_err()
                         && started
                         && let Ok(_held) = runner.hold_idle_thread(&id)
@@ -1153,7 +1158,12 @@ impl Runner {
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         let agent = settings.for_job(agent, EffortJob::Build);
 
-        self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
+        self.follow_up_at(
+            latest_run_id,
+            (agent, FollowEffort::OfChoice),
+            &prompt,
+            settings.team_memory(),
+        )
     }
 
     /// Reads summary inputs (cleaned agent reply, structured author report, and passing

@@ -591,12 +591,13 @@ const MODELS = [
 // The effort levels each model offers, in a scenario followed by the word "effort": as real
 // agents do (probed 2026-12-23), highest first, and not the same for each model. A model not
 // named here has no effort setting. "effort-refused" in
-// its place offers the same and refuses every change.
+// its place offers the same and refuses every change; "effort-exits" ends the process at one,
+// and "effort-silent" never answers one.
 const EFFORTS = {
   m: { offered: ["max", "xhigh", "high", "medium", "low"], normal: "medium" },
   pro: { offered: ["low", "minimal"], normal: "low" },
 };
-const offersEffort = extra.includes("effort") || extra.includes("effort-refused");
+const offersEffort = extra.some((word) => /^effort(-|$)/.test(word));
 const effortOf = (current) => (offersEffort ? EFFORTS[current] : undefined);
 // The level set, until another model is.
 let effort = null;
@@ -2527,6 +2528,8 @@ const handle = (line) => {
       }
 
       const levels = effortOf(model ?? "m");
+      if (configId === "effort" && extra.includes("effort-exits")) return process.exit(3);
+      if (configId === "effort" && extra.includes("effort-silent")) return;
       if (configId === "effort" && levels?.offered.includes(value) && extra.includes("effort")) {
         effort = value;
 

@@ -123,7 +123,7 @@ fn the_effort_is_set_for_the_model_in_effect_and_never_fails_the_start() {
     let auto = EffortChoice::Auto;
     let level = |level: &str| EffortChoice::Level(level.to_owned());
     let not_offered = "This model no longer offers high, so it ran at its default, low";
-    let refused = "Setting it to high failed (the agent refused \
+    let refused = "Setting the effort to high failed (the agent refused \
                    session/set_config_option: no option effort=high (-32602)), so it ran at its default, medium";
     let none = "This model has no effort setting, so it ran without high";
     for (scenario, model, effort, set, ran, notice) in [
@@ -175,6 +175,32 @@ fn the_effort_is_set_for_the_model_in_effect_and_never_fails_the_start() {
 
         let said = turn(&opened.agent, &events, "go");
         assert_eq!(said[1], format!("effort {set}"), "{ask:?}");
+    }
+}
+
+/// An agent that exits, or never answers, as its effort is set fails with an error of its own,
+/// for the caller to start another that is asked for none.
+#[test]
+fn an_agent_lost_as_its_effort_is_set_says_so() {
+    let deep = SessionAsk {
+        model: None,
+        effort: EffortChoice::Auto(EffortWord::Deep),
+        ran_at: None,
+    };
+    for (scenario, why) in [
+        ("effort-exits", "exited"),
+        ("effort-silent", "did not answer"),
+    ] {
+        let command = format!("node {} plain {scenario}", fake_agent().display());
+        let error = open_asking(&command, None, &deep).unwrap_err();
+        assert!(matches!(error, Error::EffortNotSet { .. }), "{error}");
+
+        let said = error.to_string();
+        assert!(
+            said.starts_with("Setting the effort to high failed ("),
+            "{said}"
+        );
+        assert!(said.contains(why), "{said}");
     }
 }
 

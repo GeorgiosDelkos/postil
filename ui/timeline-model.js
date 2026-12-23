@@ -115,8 +115,13 @@ function isPlanningPhase(pipeline) {
   return false;
 }
 
-// The planner's last answer in `plan`, whose effort is the one it was drafted with.
-const lastPlannerTurn = (plan) => plan.turns?.findLast((turn) => turn.role === "planner");
+// Who drafted `plan` last, as it ran; before the first draft, who is picked to.
+function plannedBy(plan) {
+  const { agent, model, effort } =
+    plan.turns?.findLast((turn) => turn.role === "planner" && turn.agent) ?? plan;
+
+  return whoRuns(agent, model, typeof effort === "object" ? effort : null);
+}
 
 function runAgentSubline(run, stage, nowMs) {
   const parts = [];
@@ -1703,11 +1708,7 @@ function buildPlanTimeline(item) {
     title: "Draft & Refine",
     state: draftState,
     headline: draftHeadline,
-    subline: running
-      ? (plan.live?.activity ?? "")
-      : plan?.agent
-        ? whoRuns(plan.agent, plan.model, lastPlannerTurn(plan)?.effort)
-        : "",
+    subline: running ? (plan.live?.activity ?? "") : plan?.agent ? plannedBy(plan) : "",
     chips: draftChips,
     preview: truncateText(plan?.lastError || doc?.summary || plan?.goal || "", 140),
     actionHint: draftHint,
