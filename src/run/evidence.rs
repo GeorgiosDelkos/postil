@@ -15,7 +15,7 @@ use crate::report::{Claimed, Report};
 use crate::review;
 
 mod shell;
-use shell::{Line, Work, work_of};
+use shell::{Line, Stashes, Work, may_stash, work_of};
 
 /// `text` on one line, its runs of spaces collapsed: how a claim and a logged command compare. A
 /// shell's line continuation is a space.
@@ -238,12 +238,12 @@ impl Evidence {
             .map(|claim| {
                 let (work, _) = work_of(&claim.command, self.root.as_deref());
                 // `cargo test`, run as `cd <the worktree> && cargo test`.
-                let same = || {
-                    runs.iter()
-                        .rfind(|run| !work.is_empty() && run.work == work)
-                };
-                let run = last_run(&claim.command).or_else(same);
-                let state = run.map_or(State::NotSeen, |run| run.state);
+                let run = runs.iter().rfind(|run| {
+                    run.command == claim.command || (!work.is_empty() && run.work == work)
+                });
+                // The run's own work: a claim has lost its line breaks.
+                let (state, work) =
+                    run.map_or((State::NotSeen, work), |run| (run.state, run.work.clone()));
 
                 Check {
                     command: claim.command.clone(),
@@ -292,22 +292,35 @@ impl Evidence {
             .filter_map(|edit| edit.ended_at)
             .max();
 
-        // A command run while the work's changes were put away says nothing of them.
+        // A pass without the work's changes, put away or perhaps so, says nothing of them. What did
+        // not pass stays: it may have run with them.
         let mut away = false;
-        let runs = self.calls.iter().filter(|call| {
-            if call.tool != ToolKind::Execute {
-                return false;
+        let mut runs = Vec::new();
+        for call in self.calls.iter().filter(|c| c.tool == ToolKind::Execute) {
+            let stashes = Line::read(call.ran()).map_or_else(
+                || {
+                    let puts = may_stash(call.ran());
+                    Stashes {
+                        away: away || puts,
+                        puts,
+                        apart: away,
+                    }
+                },
+                |line| line.stashes(away),
+            );
+            away = if call.succeeded() {
+                stashes.away
+            } else {
+                away || stashes.puts
+            };
+
+            let run = Execution::of(call, last_edit, self.root.as_deref());
+            if !(run.passed() && stashes.apart) {
+                runs.push(run);
             }
+        }
 
-            let line = Line::read(call.ran()).filter(|_| call.succeeded());
-            let (puts, after) = line.map_or((false, away), |line| line.stashes(away));
-            away = after;
-
-            !puts && !after
-        });
-
-        runs.map(|call| Execution::of(call, last_edit, self.root.as_deref()))
-            .collect()
+        runs
     }
 }
 

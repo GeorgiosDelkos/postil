@@ -2655,6 +2655,39 @@ pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
         })
 }
 
+/// The program that `word` starts, less its folder.
+fn program(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase()
+}
+
+/// The `words` of a command from the tool it runs on: past `uv run` and the like, and its options.
+fn past_runners<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
+    /// What runs the command after it.
+    const RUNNERS: &[(&str, &str)] = &[
+        ("uv", "run"),
+        ("poetry", "run"),
+        ("python", "-m"),
+        ("python3", "-m"),
+        ("pnpm", "exec"),
+        ("pnpm", "dlx"),
+        ("yarn", "exec"),
+        ("npm", "exec"),
+    ];
+
+    while let [first, rest @ ..] = words {
+        let bin = program(first);
+        words = match rest {
+            [second, rest @ ..] if RUNNERS.contains(&(bin.as_str(), *second)) => rest,
+            _ if matches!(bin.as_str(), "sudo" | "bunx") => rest,
+            _ => break,
+        };
+        let options = words.iter().take_while(|word| word.starts_with('-'));
+        words = &words[options.count()..];
+    }
+
+    words
+}
+
 /// Whether the `words` of one shell command, with nothing before the command itself, run a test,
 /// lint, format, or build check: they start with it, rather than merely name one as `rg`, `echo`
 /// or `git log` may.
@@ -2674,17 +2707,6 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "vitest",
         "jest",
     ];
-    /// What runs the command after it.
-    const RUNNERS: &[(&str, &str)] = &[
-        ("uv", "run"),
-        ("poetry", "run"),
-        ("python", "-m"),
-        ("python3", "-m"),
-        ("pnpm", "exec"),
-        ("pnpm", "dlx"),
-        ("yarn", "exec"),
-        ("npm", "exec"),
-    ];
     /// It says of itself, lists or builds the tests, and checks nothing.
     const NO_CHECK: &[&str] = &[
         "--version",
@@ -2702,29 +2724,24 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
     const NAMES: &[&str] = &["test", "lint", "check", "typecheck", "type-check", "build"];
 
     let words: Vec<&str> = words.collect();
-    if words.get(1) == Some(&"install") || words.iter().any(|word| NO_CHECK.contains(word)) {
+    if words.iter().any(|word| NO_CHECK.contains(word)) {
         return false;
     }
 
-    let mut words = &words[..];
-    let mut bin = String::new();
-    while let [first, rest @ ..] = words {
-        bin = first
-            .rsplit('/')
-            .next()
-            .unwrap_or(first)
-            .to_ascii_lowercase();
-        let runs = |second: &&str| RUNNERS.contains(&(bin.as_str(), *second));
-        words = match rest {
-            [second, rest @ ..] if runs(second) => rest,
-            _ if matches!(bin.as_str(), "sudo" | "bunx") => rest,
-            _ => break,
-        };
-    }
-
-    let Some((first, rest)) = words.split_first() else {
+    let Some((first, rest)) = past_runners(&words).split_first() else {
         return false;
     };
+    let bin = program(first);
+    // `bash -n` only parses the script, and `make -n` prints what it would do.
+    let dry = || {
+        rest.iter().any(|word| {
+            matches!(*word, "--dry-run" | "--just-print")
+                || (word.starts_with('-') && !word.starts_with("--") && word.contains('n'))
+        })
+    };
+    if rest.first() == Some(&"install") {
+        return false;
+    }
     // `test:unit`, `check.sh`.
     let named = |word: &str| {
         let name = word.rsplit('/').next().unwrap_or(word);
@@ -2759,10 +2776,12 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
             "run" => named(next()),
             script => named(script),
         },
-        "make" | "just" | "gradle" | "gradlew" | "mvn" => named(next()),
+        "make" | "just" | "gradle" | "gradlew" | "mvn" => !dry() && named(next()),
         "sh" | "bash" | "zsh" => {
             let script = next();
-            script.contains('.') && (named(script) || script.ends_with("comment-width.sh"))
+            !dry()
+                && script.contains('.')
+                && (named(script) || script.ends_with("comment-width.sh"))
         }
         _ => first.ends_with("scripts/comment-width.sh") || (first.contains(".sh") && named(first)),
     }

@@ -36,6 +36,17 @@ pub(super) struct Line {
     pipefail: bool,
 }
 
+/// What a line does with `git stash`.
+#[derive(Debug, Default)]
+pub(super) struct Stashes {
+    /// Whether the work's changes are put away once it ends.
+    pub(super) away: bool,
+    /// Whether one of its commands puts them away.
+    pub(super) puts: bool,
+    /// Whether one of its commands does its work without them.
+    pub(super) apart: bool,
+}
+
 /// A command that did a line's work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Work {
@@ -91,27 +102,27 @@ fn sets(word: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The words of `words` from the first that is no option on, an option in `valued` with its
+/// value.
+fn past_options<'a>(mut words: &'a [String], valued: &[&str]) -> &'a [String] {
+    while let [first, rest @ ..] = words {
+        if !first.starts_with('-') {
+            break;
+        }
+
+        words = if valued.contains(&first.as_str()) {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+
+    words
+}
+
 /// `words` from the command itself on: past the variables set for it, and past what starts it and
 /// ends as it does, such as `timeout 60`.
 fn bare(mut words: &[String]) -> &[String] {
-    /// The words of `words` from the first that is no option on, an option in `valued` with its
-    /// value.
-    fn past_options<'a>(mut words: &'a [String], valued: &[&str]) -> &'a [String] {
-        while let [first, rest @ ..] = words {
-            if !first.starts_with('-') {
-                break;
-            }
-
-            words = if valued.contains(&first.as_str()) {
-                rest.get(1..).unwrap_or_default()
-            } else {
-                rest
-            };
-        }
-
-        words
-    }
-
     while let [first, rest @ ..] = words {
         words = match first.rsplit('/').next().unwrap_or_default() {
             _ if sets(first) => rest,
@@ -131,6 +142,27 @@ fn bare(mut words: &[String]) -> &[String] {
     }
 
     words
+}
+
+/// The words of a `git` command from its own command on, past `-C <folder>`; none of another.
+fn git_words(words: &[String]) -> &[String] {
+    let [git, rest @ ..] = words else {
+        return &[];
+    };
+    if git != "git" {
+        return &[];
+    }
+
+    past_options(rest, &["-C", "-c", "--git-dir", "--work-tree"])
+}
+
+/// Whether `command`, which is not understood, may stash the work's changes.
+pub(super) fn may_stash(command: &str) -> bool {
+    let words: Vec<&str> = command
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .collect();
+
+    words.contains(&"git") && words.contains(&"stash")
 }
 
 fn is_check(words: &[String]) -> bool {
@@ -169,8 +201,9 @@ impl Part {
         }
 
         let command = bare(&self.words);
-        let git = self.first() == "git"
-            && (command.get(1)).is_some_and(|word| HARMLESS_GIT.contains(&word.as_str()));
+        let git = git_words(command)
+            .first()
+            .is_some_and(|word| HARMLESS_GIT.contains(&word.as_str()));
 
         command.is_empty() || git || HARMLESS.contains(&self.first())
     }
@@ -302,7 +335,7 @@ impl Line {
         let last = self.parts[at..]
             .iter()
             .find(|each| each.then != Some(Then::Pipe));
-        let stops = self.was_set(at, 'e') && last.is_some_and(|last| last.then == Some(Then::Next));
+        let stops = self.stops_at(at) && last.is_some_and(|last| last.then == Some(Then::Next));
         let alone = stops
             || self.parts[at..]
                 .iter()
@@ -315,50 +348,75 @@ impl Line {
         alone && !chosen && !piped && part.script.as_ref().is_none_or(Self::shows_its_result)
     }
 
-    /// Whether `set -o pipefail`, or `set -euo pipefail`, was run before the command at `at`.
+    /// Whether pipes fail with any of their commands at the one at `at`: `set -o pipefail`, or
+    /// `set -euo pipefail`, ran before it.
     fn pipes_fail_at(&self, at: usize) -> bool {
-        self.pipefail
-            || self.parts[..at].iter().any(|part| {
-                let words: Vec<&str> = part.words.iter().map(String::as_str).collect();
-
-                matches!(words[..], ["set", flags, "pipefail"]
-                    if flags.starts_with('-') && flags.ends_with('o'))
-                    && matches!(part.then, Some(Then::Next | Then::And))
-            })
+        self.last_set(at, |words| match words {
+            [flags, option] if option == "pipefail" && flags.ends_with('o') => Some(flags),
+            _ => None,
+        })
+        .unwrap_or(self.pipefail)
     }
 
-    /// Whether a `set` before the command at `at` turned `flag` on.
-    fn was_set(&self, at: usize, flag: char) -> bool {
-        self.parts[..at].iter().any(|part| {
-            matches!(&part.words[..], [set, flags, ..]
-                if set == "set" && flags.starts_with('-') && flags.contains(flag))
-                && matches!(part.then, Some(Then::Next | Then::And))
+    /// Whether the line ends at a command that fails, at the one at `at`: `set -e` ran before it.
+    fn stops_at(&self, at: usize) -> bool {
+        self.last_set(at, |words| {
+            words.first().filter(|flags| flags.contains('e'))
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether the last `set` before the command at `at` with the flags `of` finds in its words
+    /// turned them on, surely; `None` when there is no such `set`.
+    fn last_set(&self, at: usize, of: impl Fn(&[String]) -> Option<&String>) -> Option<bool> {
+        self.parts[..at].iter().rev().find_map(|part| {
+            let [set, words @ ..] = &part.words[..] else {
+                return None;
+            };
+            let flags = of(words).filter(|_| set == "set")?;
+            let surely = matches!(part.then, Some(Then::Next | Then::And));
+
+            Some(flags.starts_with('-') && surely)
         })
     }
 
-    /// What it does to the work's changes: whether one of its commands puts them away with
-    /// `git stash`, and whether they are away once it ends, given that they `were`.
-    pub(super) fn stashes(&self, were: bool) -> (bool, bool) {
-        self.parts.iter().fold((false, were), |(puts, away), part| {
+    /// What it does with `git stash`, run while the work's changes were `away` or not.
+    pub(super) fn stashes(&self, away: bool) -> Stashes {
+        let mut stashes = Stashes {
+            away,
+            ..Stashes::default()
+        };
+        for part in &self.parts {
             if let Some(script) = &part.script {
-                let (inner, away) = script.stashes(away);
-
-                return (puts || inner, away);
+                let inner = script.stashes(stashes.away);
+                stashes = Stashes {
+                    away: inner.away,
+                    puts: stashes.puts || inner.puts,
+                    apart: stashes.apart || inner.apart,
+                };
+                continue;
             }
 
-            let words: Vec<&str> = bare(&part.words).iter().map(String::as_str).collect();
+            let words: Vec<&str> = git_words(bare(&part.words))
+                .iter()
+                .map(String::as_str)
+                .collect();
             match words[..] {
-                ["git", "stash", "pop" | "apply" | "branch", ..] => (puts, false),
+                ["stash", "pop" | "apply" | "branch", ..] => stashes.away = false,
                 [
-                    "git",
                     "stash",
                     "list" | "show" | "drop" | "clear" | "create" | "store",
                     ..,
-                ] => (puts, away),
-                ["git", "stash", ..] => (true, true),
-                _ => (puts, away),
+                ] => {}
+                ["stash", ..] => {
+                    stashes.away = true;
+                    stashes.puts = true;
+                }
+                _ => stashes.apart |= stashes.away && !part.harmless(),
             }
-        })
+        }
+
+        stashes
     }
 
     /// Adds to `work` what the line did after `context`: every command of it that is not harmless.
@@ -510,7 +568,7 @@ fn pieces(command: &str, root: Option<&str>) -> Vec<Work> {
 
         match sign {
             Some('(') => outside.push(context.clone()),
-            Some(')') => context = outside.pop().unwrap_or_default(),
+            Some(')') => context = outside.pop().unwrap_or(context),
             _ => {}
         }
     }
@@ -794,6 +852,8 @@ mod tests {
             "set -e\ncargo test && echo ok\ngit diff",
             "set -e\ncargo test | tail\ngit diff",
             "cargo test\nset -e\ngit diff",
+            "set -e\ncd ui\nset +e\nnpm test\necho $?",
+            "set -o pipefail; set +o pipefail; cargo test | tail",
             "cargo test\ngit diff",
             "cargo test # don't stop\ngit diff",
             "cargo test &",
@@ -856,6 +916,8 @@ mod tests {
             "time -p cargo test",
             "cargo test install",
             "uv run pytest",
+            "uv run --frozen pytest",
+            "npm exec -- eslint .",
             "python3 -m pytest tests",
             "poetry run ruff check .",
             "npm run build",
@@ -888,6 +950,10 @@ mod tests {
             "command -v pytest",
             "command -v ruff || echo none",
             "pytest --collect-only",
+            "bash -n scripts/check.sh",
+            "pnpm exec playwright install",
+            "python -m playwright install",
+            "make -n test",
             "npm run dev",
             "make install",
             "python fix.py",
@@ -928,6 +994,7 @@ mod tests {
             ("(cd ui && npm test 2>&1) | tail", &["cd ui && npm test"]),
             ("cd /w/app/ui && npm test", &["cd ui && npm test"]),
             ("cd ui && cd /w/app && npm test", &["npm test"]),
+            ("git -C /w/app status && npm test | tail", &["npm test"]),
             (
                 "(cd ui && npm test); cargo clippy | tail",
                 &["cd ui && npm test", "cargo clippy"],

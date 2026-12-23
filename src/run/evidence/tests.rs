@@ -333,24 +333,65 @@ fn a_command_run_in_the_background_is_no_pass() {
     assert_eq!(checks[0].state, State::Hidden);
 }
 
-/// A check run while the work's changes were stashed says nothing of them, passed or not.
+/// A pass while the work's changes were stashed says nothing of them; what did not pass counts.
 #[test]
-fn a_check_of_the_stashed_away_tree_is_not_the_work_s() {
-    let stashed = [
-        ran("1", "cargo test", 1),
-        ran("2", "git stash -u", 0),
-        ran("3", "cargo test", 0),
-        ran("4", "git stash pop", 0),
-    ];
-    assert!(unproven(&checks_of(&[(&stashed, &[])])).is_some());
+fn a_pass_of_the_stashed_away_tree_is_not_the_work_s() {
+    let why = |calls: &[(&str, i64)]| {
+        let entries: Vec<Entry> = calls
+            .iter()
+            .enumerate()
+            .map(|(at, (command, exit))| ran(&at.to_string(), command, *exit))
+            .collect();
 
-    let one = [ran("1", "git stash && cargo test && git stash pop", 0)];
-    let why = unproven(&checks_of(&[(&one, &[])])).unwrap();
-    assert!(why.contains("shows no check"), "{why}");
+        unproven(&checks_of(&[(&entries, &[])]))
+    };
+    let (test, stash, pop) = ("cargo test", "git stash -u", "git stash pop");
+    for refused in [
+        &[(test, 1), (stash, 0), (test, 0), (pop, 0)][..],
+        &[(test, 1), ("git -C /w stash", 0), (test, 0), (pop, 0)],
+        &[(test, 1), ("git stash push -m \"$(date)\"", 0), (test, 0)],
+        &[
+            (test, 1),
+            ("git stash && cargo clippy", 1),
+            (test, 0),
+            (pop, 0),
+        ],
+        &[
+            (test, 0),
+            (stash, 0),
+            (test, 0),
+            ("git stash pop && cargo test", 1),
+        ],
+        &[(test, 0), (stash, 0), (test, 1)],
+        &[
+            (test, 0),
+            (
+                "git stash && cargo test | tail; git stash pop && cargo test | tail",
+                0,
+            ),
+        ],
+        &[("git stash && cargo test && git stash pop", 0)],
+        &[(stash, 0), ("cargo test && git stash pop", 0)],
+    ] {
+        assert!(why(refused).is_some(), "{refused:?}");
+    }
 
-    let mut again = stashed.to_vec();
-    again.push(ran("5", "cargo test", 0));
-    assert_eq!(unproven(&checks_of(&[(&again, &[])])), None);
+    for proven in [
+        &[(test, 1), (stash, 0), (test, 0), (pop, 0), (test, 0)][..],
+        &[(stash, 0), ("git stash pop && cargo test", 0)],
+        &[("git stash list", 0), (test, 0)],
+    ] {
+        assert_eq!(why(proven), None, "{proven:?}");
+    }
+}
+
+/// A claim of a command of several lines is settled by all it ran, though it is named on one.
+#[test]
+fn a_claim_of_several_lines_is_settled_by_each_of_them() {
+    let claims = [("cargo test one npm test", Claimed::Failed)];
+    let first = [ran("1", "cargo test one\nnpm test", 1)];
+    let checks = checks_of(&[(&first, &claims), (&[ran("2", "cargo test", 0)], &[])]);
+    assert!(unproven(&checks).is_some());
 }
 
 /// A claim is found in the log also when the command there first went where the shell was.
