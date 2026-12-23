@@ -1188,7 +1188,8 @@ pub(crate) fn empty_trash(trash: &Path) {
         .name("empty-trash".to_owned())
         .spawn(move || {
             loop {
-                empty(&dir);
+                // One that panicked must not leave the folder marked as being emptied.
+                drop(crate::panics::catch(|| empty(&dir)));
 
                 let mut active = lock(&ACTIVE);
                 if active.remove(&dir) != Some(true) {

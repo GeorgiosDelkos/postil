@@ -921,6 +921,14 @@ impl Site {
         }
     }
 
+    /// Panics when a test asked the open project's runner for it at `at`.
+    #[cfg(test)]
+    pub(crate) fn panic_if(&self, at: &'static str) {
+        if let Ok(runner) = self.runner() {
+            runner.panic_if(at);
+        }
+    }
+
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
     /// lazily constructing a pooled background project without switching the UI's open repo).
     pub(crate) fn runner_for_repo(&self, path: &Path) -> Result<Arc<Runner>> {

@@ -13,10 +13,12 @@ use serde::Serialize;
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
+use crate::panics;
 use crate::repo::{Clashes, Repo};
+use crate::run::events::undo_if_live;
 use crate::run::log::{
-    Header, Run, cannot_read, held_threads, hold_thread_lock, log_file, read_header, remove_log,
-    remove_thread_lock, run_number, run_numbers,
+    Entry, Header, Run, cannot_read, held_threads, hold_thread_lock, log_file, read_header,
+    remove_log, remove_thread_lock, run_number, run_numbers,
 };
 use crate::run::pipeline::PipelineStatus;
 use crate::run::{Released, Runner, Slot};
@@ -275,6 +277,99 @@ impl Runner {
         if notes.iter().all(|note| !left.contains(note)) {
             drop(self.delete_runs_without_notes(None));
         }
+    }
+
+    /// Fails `run`, of `thread`, and its pipeline's stage, after work on it panicked, saying
+    /// `problem` ([`Runner::end_run_after_panic`]).
+    pub(super) fn end_after_panic(&self, run: &Arc<Run>, thread: &Thread, problem: &str) {
+        self.end_run_after_panic(run, &thread.id, Some(thread), problem);
+
+        let run_id = run.state().header.id.clone();
+        let fail = || self.fail_pipeline_run(&thread.id, &run_id, problem.to_owned());
+        drop(panics::catch(fail));
+        drop(panics::catch(|| (self.notify)()));
+    }
+
+    /// Leaves `thread`'s worktree as the end of `run`'s turn does, for a run that ends without its
+    /// agent saying so: what a run that may only read changed is undone, and the snapshot after
+    /// any other is taken. Called once its agent is gone and before its end is logged, which lets
+    /// go of the thread. A panic in either stops neither the other nor the caller, which still
+    /// has to end the run.
+    pub(super) fn settle_worktree(&self, run: &Run, thread: &Thread) {
+        drop(panics::catch(|| undo_if_live(self, run, thread)));
+        drop(panics::catch(|| self.record_end_snapshot(run, thread)));
+    }
+
+    /// Takes thread `id` out of the record when `run`, live and its first, never got a worktree.
+    /// One that is on disk all the same keeps its thread, by which the engineer can discard it.
+    fn drop_unmade_thread(&self, run: &Run, id: &str) {
+        let first = {
+            let state = run.state();
+            state.live() && state.header.id == id
+        };
+        // A record that cannot be read may be of a thread with work: it stays.
+        let unmade = || {
+            thread::find(&self.repo, id)
+                .is_ok_and(|thread| thread.is_none_or(|thread| !thread.path.exists()))
+        };
+        if first && unmade() {
+            self.drop_new_thread(id);
+        }
+    }
+
+    /// Fails `run`, of thread `id`, after work on it panicked, saying `problem`: nothing else
+    /// would end it, and it would hold its thread and its agent for ever. `thread` is its record,
+    /// once it has one. Does what a turn that fails does: the agent goes before the run's end lets
+    /// another into the worktree. Called with no lock held, on the thread that caught the panic.
+    /// Each step runs whatever becomes of the others, as the panic may have come from one of them.
+    pub(super) fn end_run_after_panic(
+        &self,
+        run: &Arc<Run>,
+        id: &str,
+        thread: Option<&Thread>,
+        problem: &str,
+    ) {
+        let step = |step: &dyn Fn()| drop(panics::catch(step));
+
+        // The thread as its slot has it, once its worktree was there for the run to work in: one
+        // made again is at another commit than the caller's record says.
+        let worked_in = panics::catch(|| {
+            let (released, thread) = {
+                let mut slots = self.slots();
+                let slot = slots.by_thread.get_mut(id).filter(|slot| slot.holds(run))?;
+                let thread = (!slot.making).then(|| slot.thread.clone());
+                slot.chain = None;
+                slot.making = false;
+                (slot.release(), thread)
+            };
+            // Its thread is told all the same when ending the agent is what panics.
+            drop(panics::catch(|| drop(released)));
+
+            thread
+        });
+
+        // Both while the run is live, and so holds the thread's lock.
+        if let Ok(Some(thread)) = worked_in {
+            self.settle_worktree(run, &thread);
+        } else {
+            step(&|| self.drop_unmade_thread(run, id));
+        }
+
+        step(&|| {
+            run.record(Entry::Failed {
+                error: problem.to_owned(),
+            });
+        });
+
+        let run_id = run.state().header.id.clone();
+        step(&|| self.request_closed(id, &run_id, None));
+        if let Some(thread) = thread {
+            step(&|| self.forget_deleted_ask(run, thread));
+            step(&|| self.end_analysis_thread(run, thread));
+        }
+
+        step(&|| self.finish_plan_run(run));
+        step(&|| (self.notify)());
     }
 
     /// When `run`, in `thread`, is an analysis run that has ended, ends its thread

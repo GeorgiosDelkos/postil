@@ -546,7 +546,8 @@ impl QuotaPoller {
         let spawned = std::thread::Builder::new()
             .name(format!("quota-{name}"))
             .spawn(move || {
-                let report = probe_fn(&agent_name, &path);
+                let report = crate::panics::catch(|| probe_fn(&agent_name, &path))
+                    .unwrap_or_else(QuotaReport::error);
                 store(&shared, &agent_name, probe, report, error_ttl);
             });
         match spawned {
