@@ -124,13 +124,18 @@ Rules for this app:
   and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
-  goes by itself after 5 s, what went wrong after 9.
+  goes by itself after 5 s, what asks for the engineer after 9. What went wrong stays until it is
+  dismissed: another signal takes its place only while it stands, and the latest 5 are kept, one
+  after the other. A read that Postil tries again by itself is told once, and taken back when it
+  succeeds. A dialog opened after a signal lies over it, and takes the presses there.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
   ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
-  four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
+  four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
+  its head, and by the repository when there are more; Up, Down, Home and End move the focus
+  between the lanes. Left of the Now line is when each stage ran, right of
   it the stages to come. State comes first, then the repository (asked for by the owner on
   2026-12-20, #278): with more than one repository, a group's lanes stand together by
   repository under a small head with its name (`ui/line-groups.js`), the open project's first
@@ -159,7 +164,9 @@ Rules for this app:
   while a broken lane waits harmlessly; the timeline keeps its grouping by state, then
   repository. The keyboard focus goes with the lane opened, to the
   item's title. A lane opens into the item: its stages in one row
-  (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
+  (`ui/spine-view.js`) over the chosen stage's content. While it runs, the time it says it has
+  run is written each second as text alone (`tickTimeline`); the Hub is drawn again as the minute
+  turns, for its ages, and when something changed. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what
   its state line asks for: at the Review stage, the step the stage gives as next (Push, Mark
@@ -1864,7 +1871,8 @@ Three things end a thread, each one of the engineer's clicks:
   the engineer's git config, piped to `git apply --whitespace=nowarn`. Plain `git apply`
   changes files only and is atomic ("fails the whole patch and does not touch the working
   tree when some of the hunks do not apply", `git help apply`), so a patch that does not fit
-  is refused (409) with the files that clash, and the thread stays open. It is not
+  is refused (409) with the files that clash, and the thread stays open; the page knows that refusal
+  by its `x-postil-refused: no-fit` header, not by its words. `git apply` is not
   atomic once it writes: it removes the files it changes first, and a folder where a file goes,
   a locked file or a full disk then stops it halfway. Postil refuses the first before it starts
   (`Repo::check_room`), and for the rest keeps copies of the files in `<git dir>/postil/apply/`
@@ -3210,7 +3218,14 @@ engineer turns on one by one.
   engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
   launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after
-  failed reads, to 15), so one that starts shows without a reload. Its sheet lists the last
+  failed reads, to 15), so one that starts shows without a reload.
+
+  A background read that fails (the Hub, Autopilot, the projects, the open project's pipelines)
+  leaves what was drawn, and a banner over the Hub names what could not be read again and why
+  (`staleText`, `ui/hub-model.js`). It is read again by itself after 1 second, then less often, to
+  15, with the Hub hidden too, and the banner goes once it is read.
+
+  Autopilot's sheet lists the last
   12 things Autopilot did, each a row that opens its item: the item, then what the rule was
   for, in the words of its switch in Settings, and the server's reason, drawn as one line of
   Markdown (a failure's as plain text, being an error's own words); then the outcome in

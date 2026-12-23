@@ -899,3 +899,28 @@ export function buildUnifiedHubModel({
     badge,
   };
 }
+
+const READ_NAMES = {
+  hub: "the Hub",
+  autopilot: "Autopilot",
+  projects: "your projects",
+  pipelines: "the open project's pipelines",
+};
+
+/**
+ * What the page says while a background read fails (`reads`, a map of what could not be read to
+ * the reason): "" for none.
+ */
+export function staleText(reads) {
+  if (reads.size === 0) return "";
+
+  const names = Object.keys(READ_NAMES)
+    .filter((what) => reads.has(what))
+    .map((what) => READ_NAMES[what]);
+  const last = names.pop();
+  const named = names.length > 0 ? `${names.join(", ")} and ${last}` : last;
+  const why = [...new Set(reads.values())].filter(Boolean).join("; ");
+  const says = `Postil could not read ${named}, so what you see may be old or missing. It keeps trying.`;
+
+  return why ? `${says} (${why})` : says;
+}

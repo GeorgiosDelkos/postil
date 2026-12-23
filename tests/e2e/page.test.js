@@ -938,6 +938,73 @@ test("the Hub says that a repository's pipelines are not being saved, and why", 
   await page.locator(".hub-main-banner").filter({ hasText: why }).waitFor();
 });
 
+test("the Hub says what it could not read again, until it can", async (t) => {
+  const { page } = await openProject(t);
+  await openWorkView(page);
+  await page.locator(".line-all-clear, .line-lane").first().waitFor();
+  const banner = page.locator("#hub .hub-stale");
+  assert.equal(await banner.isVisible(), false);
+
+  const down = ["hub", "autopilot", "pipelines"].map((name) => `**/api/${name}`);
+  const refuse = (route) => route.fulfill({ status: 500, body: "the disk is gone" });
+  for (const route of down) await page.route(route, refuse);
+  await page.evaluate(() => {
+    window.postil.hubChanged();
+    window.postil.runChanged();
+  });
+  await banner
+    .filter({
+      hasText: /the Hub, Autopilot and the open project's pipelines, .*\(the disk is gone\)/,
+    })
+    .waitFor();
+
+  // Read again with nothing told: the banner names what is left, then goes.
+  await page.unroute(down[0], refuse);
+  await banner.filter({ hasText: /read Autopilot and the open project's pipelines/ }).waitFor();
+  await page.unroute(down[1], refuse);
+  await page.unroute(down[2], refuse);
+  await banner.waitFor({ state: "hidden" });
+});
+
+test("Autopilot that cannot be read does not slow the other reads of the Hub", async (t) => {
+  const { page } = await openProject(t);
+  await openWorkView(page);
+  await page.route("**/api/autopilot", (route) => route.fulfill({ status: 500, body: "busy" }));
+  let reads = 0;
+  await page.route("**/api/hub", async (route) => {
+    reads += 1;
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), ghScanning: true } });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await page
+    .locator("#hub .hub-stale")
+    .filter({ hasText: /read Autopilot, .*busy/ })
+    .waitFor();
+
+  // Each 400 ms while the search for gh goes on; slowed as the failed reads are, the sixth would
+  // come after 12 s.
+  const deadline = Date.now() + 8000;
+  while (reads < 6 && Date.now() < deadline) await page.waitForTimeout(100);
+  assert.ok(reads >= 6, `read ${reads} times`);
+});
+
+test("with no project open, a background project's run asks for no pipelines", async (t) => {
+  const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
+  const site = new URL((await created.json()).base, bridge);
+  const page = await newPage(t);
+  await page.goto(site.href);
+  await page.locator("#hub").waitFor();
+  let asked = 0;
+  await page.route("**/api/pipelines", (route) => {
+    asked += 1;
+    return route.continue();
+  });
+  await page.evaluate(() => window.postil.runChanged());
+  await page.waitForTimeout(500);
+  assert.equal(asked, 0);
+});
+
 test("notes that failed to read show why until a read brings the same notes back", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");
@@ -1384,7 +1451,42 @@ test("a message to a lane's thread is brought into view, under its findings", as
   await inView(page, "R3");
 });
 
-// The timeline mounts the plan again with each redraw, every second while an agent works: that
+test("a running item's clock goes on without drawing the Hub again", async (t) => {
+  const { page, api } = await openProject(t, "hang");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const says = page.locator("#hub .spine-say");
+  await says.filter({ hasText: / · \d+s/ }).waitFor({ state: "attached" });
+
+  // Each draw of the Hub sets whether its timeline is hidden, as it was or not.
+  await page.evaluate(() => {
+    window.draws = { count: 0, last: performance.now() };
+    const count = (records) => {
+      window.draws.count += records.length;
+      window.draws.last = performance.now();
+    };
+    new MutationObserver(count).observe(document.querySelector("#hub .hub-home"), {
+      attributeFilter: ["hidden"],
+    });
+  });
+
+  // The run's start draws it a few times, on a slow machine for a while. Drawn by the clock too, it
+  // would never be still for longer than a second.
+  await until(page, async () => (await (await fetch("api/run")).json())?.status === "running");
+  await page.waitForFunction(() => performance.now() - window.draws.last > 2500);
+  await page.evaluate(() => (window.draws.count = 0));
+  const before = await says.textContent();
+  await page.waitForTimeout(4200);
+  assert.notEqual(await says.textContent(), before);
+
+  // One at most: the minute may turn, which the ages shown follow.
+  const draws = await page.evaluate(() => window.draws.count);
+  assert.ok(draws <= 1, `drawn ${draws} times`);
+});
+
+// The timeline mounts the plan again with each redraw, many a second while an agent works: that
 // put off the next reading of the plans each time, and "Preparing…" stayed for the whole turn.
 test("a planner's turn is followed while the timeline redraws", async (t) => {
   const { page, api } = await openProject(t, "plain");
@@ -1853,7 +1955,7 @@ async function timelineByRepository(t, repos, issues) {
     .nth(issues.length - 1)
     .waitFor();
   const drawn = await lanes.evaluate((host) =>
-    [...host.children].map((node) => {
+    [...host.querySelectorAll(":scope > :not(.line-list), .line-lane")].map((node) => {
       if (node.classList.contains("line-repo-group")) {
         return {
           repo: node.textContent,
@@ -1879,6 +1981,55 @@ async function timelineByRepository(t, repos, issues) {
 
   return { page, drawn };
 }
+
+test("the timeline's lanes are lists, and the arrows step through them", async (t) => {
+  const { page } = await timelineByRepository(
+    t,
+    ["api", "web"],
+    [
+      ["api", 1],
+      ["api", 2],
+      ["web", 3],
+    ],
+  );
+  const hub = page.locator("#hub");
+  const names = (repo) =>
+    hub
+      .getByRole("list", { name: `Up next, ${repo}` })
+      .getByRole("listitem")
+      .count();
+  assert.deepEqual([await names("api"), await names("web")], [2, 1]);
+
+  const at = () =>
+    page.evaluate(() => {
+      const lane = document.activeElement.closest(".line-lane");
+      return [lane?.dataset.unifiedId, document.activeElement.className];
+    });
+  const lanes = await hub
+    .locator(".line-lane")
+    .evaluateAll((nodes) => nodes.map((node) => node.dataset.unifiedId));
+  await hub.locator(".line-title").first().focus();
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual(await at(), [lanes[0], "line-title"], "nothing over the first");
+  for (const [key, to] of [
+    ["ArrowDown", 1],
+    ["ArrowDown", 2],
+    ["ArrowDown", 2],
+    ["ArrowUp", 1],
+    ["End", 2],
+    ["Home", 0],
+  ]) {
+    await page.keyboard.press(key);
+    assert.deepEqual(await at(), [lanes[to], "line-title"], key);
+  }
+
+  // From a lane that has the focus itself, as one come back to does, to the next lane itself.
+  await hub.locator(".line-lane").first().focus();
+  await page.keyboard.press("ArrowDown");
+  const [lane, className] = await at();
+  assert.equal(lane, lanes[1]);
+  assert.match(className, /^line-lane/);
+});
 
 test("with two repositories a group's lanes stand by repository, each under its head in its colour", async (t) => {
   const { page, drawn: all } = await timelineByRepository(
@@ -4062,6 +4213,29 @@ test("what only a thread's folder holds is said before what deletes it, and a fa
   await page.locator("#tab-run").click();
   const failed = await openRunDetail(page);
   await failed.getByText("Postil could not read what is only in this thread's own").waitFor();
+});
+
+test("changes that do not fit offer a merge of both, whatever words refuse them", async (t) => {
+  const { page, api } = await openProject(t, "writes");
+  const { root } = await api("api/repo");
+  const note = await addNote(api, "Write the files.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => (await (await fetch("api/run")).json())?.status === "ended");
+  writeFileSync(join(root, "a.txt"), "mine\n");
+  await page.route("**/api/thread/apply", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: response.ok() ? await response.text() : "It clashes." });
+  });
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const hub = page.locator("#hub");
+  await hub.getByRole("button", { name: "Apply", exact: true }).click();
+  await hub.locator(".runs-conflict-banner", { hasText: "It clashes." }).waitFor();
+  await hub.getByRole("button", { name: "Merge both" }).click();
+  await until(
+    page,
+    async () => (await (await fetch("api/thread?id=R1")).json()).state === "applied",
+  );
 });
 
 test("the run dialog's Discard stays armed when the thread is read again between its clicks (#328)", async (t) => {
@@ -10365,6 +10539,133 @@ test("a signal over a dialog is dismissed by its button and leaves the dialog op
   await press("button");
   await toast.waitFor({ state: "hidden" });
   assert.ok(await settings.isVisible(), "the dialog under it stays");
+});
+
+test("what went wrong stays until it is dismissed, under the signals that pass", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  const says = (text) => toast.locator(".toast-text", { hasText: text }).waitFor();
+  const dismiss = toast.getByRole("button", { name: "Dismiss" });
+  const show = (how, ...given) =>
+    page.evaluate(
+      ([name, args]) => import("./dom.js").then((dom) => dom[name](...args)),
+      [how, given],
+    );
+  await page.locator("#toggle-files").focus();
+  await show("showError", "The first went wrong");
+  await show("showError", "The second went wrong");
+  await show("showError", "The second went wrong");
+
+  // Longer than any other signal without a button of its own stands (`SIGNAL_MS`).
+  await page.waitForTimeout(9500);
+  await says("The second went wrong");
+
+  // One that passes gives the place back as it goes.
+  await show("showToast", "Saved");
+  await says("Saved");
+  await says("The second went wrong");
+
+  await dismiss.focus();
+  await page.keyboard.press("Enter");
+  await says("The first went wrong");
+  assert.ok(await dismiss.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Enter");
+  await toast.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
+});
+
+test("a failure keeps the focus as others come, is taken back once over, and no more than 5 stay", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  const says = (text) => toast.locator(".toast-text", { hasText: text }).waitFor();
+  const dismiss = toast.getByRole("button", { name: "Dismiss" });
+  const onDismiss = () => dismiss.evaluate((node) => node === document.activeElement);
+  const fail = (text) =>
+    page.evaluate(
+      (said) => import("./dom.js").then((dom) => void (window.takeBack = dom.showError(said))),
+      text,
+    );
+  await page.locator("#toggle-files").focus();
+  await fail("Failure 1");
+  await dismiss.focus();
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) await fail(`Failure ${n}`);
+  await says("Failure 7");
+  assert.ok(await onDismiss(), "the focus is on the new signal's button");
+
+  await page.evaluate(() => window.takeBack());
+  for (const n of [6, 5, 4, 3]) {
+    await says(`Failure ${n}`);
+    assert.ok(await onDismiss());
+    await page.keyboard.press("Enter");
+  }
+  await toast.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
+
+  // Told by something else before, it is not known to be over.
+  await fail("Load failed");
+  await fail("Load failed");
+  await page.evaluate(() => window.takeBack());
+  await says("Load failed");
+});
+
+test("a dialog opened after a failure takes the presses where it lies over it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.style.cssText = "inset: 0; width: 100%; height: 100%; max-width: none; max-height: none";
+    const button = document.createElement("button");
+    button.style.cssText = "position: absolute; inset: 0";
+    window.presses = 0;
+    button.addEventListener("click", () => (window.presses += 1));
+    dialog.append(button);
+    document.body.append(dialog);
+    window.overlay = dialog;
+
+    return import("./dom.js").then((dom) => void dom.showError("It went wrong"));
+  });
+  // On the signal's button, once it stands still: it slides in, and lower while a dialog is open.
+  const press = async () => {
+    const { x, y } = await toast.evaluate(async (node) => {
+      const top = () => node.getBoundingClientRect().top;
+      for (let last = null; last !== top();) {
+        last = top();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      const box = node.querySelector(".dialog-close").getBoundingClientRect();
+
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.click(x, y);
+  };
+  const presses = () => page.evaluate(() => window.presses);
+  await page.evaluate(() => window.overlay.showModal());
+  await press();
+  assert.equal(await presses(), 1);
+  assert.ok(await toast.isVisible(), "the failure waits under the dialog");
+
+  // Raised over the dialog, it takes them, until the dialog is opened again.
+  const raise = () =>
+    page.evaluate(() => import("./dom.js").then((dom) => void dom.showError("It went wrong")));
+  await raise();
+  await page.evaluate(() => window.overlay.close());
+  await page.evaluate(() => window.overlay.showModal());
+  await press();
+  assert.equal(await presses(), 2);
+  await raise();
+  await press();
+  assert.equal(await presses(), 2);
+  await toast.waitFor({ state: "hidden" });
+
+  // One that waited under a passing signal comes back where that was: under the dialog.
+  await page.evaluate(() => window.overlay.close());
+  await raise();
+  await page.evaluate(() => import("./dom.js").then((dom) => dom.showToast("Saved")));
+  await page.evaluate(() => window.overlay.showModal());
+  await toast.locator(".toast-text", { hasText: "It went wrong" }).waitFor();
+  await press();
+  assert.equal(await presses(), 3);
+  assert.ok(await toast.isVisible());
 });
 
 test("an agent half written waits while Settings shows another page", async (t) => {

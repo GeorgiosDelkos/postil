@@ -616,6 +616,9 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
   },
 });
 
+// What Space presses or chooses where it has the focus: a list and its rows are no controls.
+const PRESSED_BY_SPACE = 'button, a, summary, [role]:not([role="list"], [role="listitem"])';
+
 // Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, whether beside
 // the code or alone, and which of the two shows while they do not share the window.
 const MAP_BESIDE_KEY = "postil.mapBeside";
@@ -925,6 +928,8 @@ const hub = hubView({
   getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
   getActiveRepo: () => (state.projectOpen ? (state.repo ?? null) : null),
   getPipelines: () => pipelineGate.pipelines(),
+  // With no project open there is none to read them of.
+  getPipelinesFailure: () => (state.projectOpen ? pipelineGate.failure() : null),
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),
@@ -1825,7 +1830,7 @@ window.addEventListener("keydown", (event) => {
       event.preventDefault();
     } else if (
       event.key === " " &&
-      (!event.target.closest("button, a, summary, [role]") || hub.leavesSpace(event.target))
+      (!event.target.closest(PRESSED_BY_SPACE) || hub.leavesSpace(event.target))
     ) {
       event.preventDefault();
       hub.openNext();
@@ -2585,7 +2590,8 @@ window.postil = {
   // The run changed (src/run.rs); fetch what is new.
   runChanged: () => {
     void runs.sync();
-    void pipelineGate.sync();
+    // Told of by a project in the background too: with none open there are none to read.
+    if (state.projectOpen) void pipelineGate.sync();
   },
   // The Hub changed (src/hub.rs): a sync ended, an event was raised or read, Autopilot launched
   // or was paused. Not told by `runChanged`, which comes with a run's every chunk.

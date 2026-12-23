@@ -1481,7 +1481,7 @@ export function planView({
       ui.dirtyWhenHidden = false;
       void load({ background: ui.loaded });
     } else if (ui.pollTimer === null) {
-      // Not one that waits already: the Hub mounts this again with each of its redraws, every
+      // Not one that waits already: the Hub mounts this again with each of its redraws, many a
       // second while an agent works, and a poll put off each time would never come.
       syncPoll();
     }
