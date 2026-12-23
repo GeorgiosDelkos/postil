@@ -344,6 +344,8 @@ export function pullWorkText(work) {
 export function autopilotStepNote(pipeline, { hasPr, ahead }) {
   const end = pipeline?.autopilotEnd;
   if (end?.state !== "left" && end?.state !== "failed") return null;
+  // Left as the engineer answered its decision: its reviews still run, or did not get through.
+  if (pipeline.status !== "completed") return null;
 
   const opens = pipeline.kind === "issue";
   if (opens ? hasPr : !ahead) return null;

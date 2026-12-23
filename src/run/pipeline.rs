@@ -422,19 +422,27 @@ impl PipelineRun {
         }
     }
 
-    /// Leaves the step of the pipeline, one Autopilot launched for a step, to the engineer
-    /// when it completed with no step taken: by the engineer's answer to its decision, which
-    /// made the work theirs, as a pipeline that runs to its end marks its step under way in
-    /// the save that completes it. Returns the pipeline so left.
-    fn leave_to_its_engineer(&mut self) -> Option<Self> {
-        let left = self.status == PipelineStatus::Completed
-            && self.autopilot_step().is_some()
-            && self.autopilot_end.is_none();
-        left.then(|| {
+    /// Leaves the step of the pipeline, one Autopilot launched for a step, to the engineer, whose
+    /// answer to its decision made the work theirs: a pipeline that runs to its end with no
+    /// question marks its step under way in the save that completes it. Returns whether it was
+    /// left now.
+    fn leave_to_its_engineer(&mut self) -> bool {
+        let left = self.autopilot_step().is_some() && self.autopilot_end.is_none();
+        if left {
             let why = "it stopped for your decision".to_owned();
             self.autopilot_end = Some(AutopilotEnd::Left { why });
-            self.clone()
-        })
+        }
+
+        left
+    }
+
+    /// The pipeline, when `step` completed it with Autopilot's step left to the engineer: what
+    /// Autopilot is told.
+    fn left_when_done(&self, step: Step) -> Option<Box<Self>> {
+        let left = matches!(step, Step::Done { .. })
+            && matches!(self.autopilot_end, Some(AutopilotEnd::Left { .. }));
+
+        left.then(|| Box::new(self.clone()))
     }
 
     /// The title of the pull request an issue's pipeline opens: the agent's when it wrote
@@ -923,6 +931,18 @@ struct EndedTurn {
     pull_text: Option<PullText>,
     /// Why it implemented nothing ([`Runner::unimplemented`]).
     unimplemented: Option<String>,
+    /// Why its pipeline may not go on, when it waited for this turn's answer
+    /// ([`Runner::refuse_going_on`]).
+    refused: Option<Error>,
+}
+
+impl EndedTurn {
+    /// Whether it may be the engineer's answer to `pipeline`'s decision, carried out.
+    fn answers(&self, pipeline: &PipelineRun) -> bool {
+        pipeline.status == PipelineStatus::NeedsDecision
+            && self.ended_well
+            && self.writable_follow_up
+    }
 }
 
 /// What the end of a turn changed in its thread's pipeline.
@@ -932,8 +952,9 @@ enum Settled {
     /// The pipeline, with no stage to carry on from. Holds the pipeline when it is left to its
     /// engineer now, which Autopilot is told.
     Changed(Option<Box<PipelineRun>>),
-    /// The end of its current stage, and what follows.
-    Stage(Step),
+    /// The end of its current stage, or the engineer's answer it waited for, and what follows.
+    /// Holds the pipeline as [`Settled::Changed`] does.
+    Stage(Step, Option<Box<PipelineRun>>),
 }
 
 /// Takes in the reply of the current stage of `pipeline`, whose run `ended_id` ended its turn
@@ -1620,6 +1641,13 @@ impl Runner {
         {
             pipeline.status = next;
             pipeline.decision = None;
+            // The engineer took the work as it is: what waited for the answer never runs.
+            for stage in &mut pipeline.stages {
+                if stage.status == StageStatus::Pending {
+                    stage.status = StageStatus::Skipped;
+                }
+            }
+
             self.persist_pipelines(&mut map);
             drop(map);
             self.pipeline_changed();
@@ -3638,6 +3666,7 @@ impl Runner {
             denied,
             pull_text,
             unimplemented,
+            refused: self.refuse_going_on(thread_id).err(),
         };
         let settled = {
             let mut map = lock(&self.pipelines);
@@ -3646,7 +3675,7 @@ impl Runner {
             };
             let on_stage =
                 pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
-            let before = on_stage.then(|| pipeline.clone());
+            let before = (on_stage || turn.answers(pipeline)).then(|| pipeline.clone());
 
             panics::catch(|| self.take_in_turn(&mut map, thread_id, turn)).unwrap_or_else(|why| {
                 // Under the same lock, so nothing came between.
@@ -3666,8 +3695,52 @@ impl Runner {
                     self.tell_autopilot_end(&ended);
                 }
             }
-            Settled::Stage(step) => self.carry_on(thread_id, step),
+            Settled::Stage(step, left) => {
+                if let Some(ended) = left {
+                    self.tell_autopilot_end(&ended);
+                }
+
+                self.carry_on(thread_id, step);
+            }
         }
+    }
+
+    /// Refuses that pipeline `id`, which waits for the engineer's decision, runs again: one that
+    /// waits is not active, so another may have been started for its issue or pull request since.
+    /// Passes for a pipeline that does not wait for one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineActive`] when another is active for the same item, in this window or
+    /// another; and as [`Runner::claim_owner`].
+    fn refuse_going_on(&self, id: &str) -> Result<()> {
+        let waiting = self
+            .pipeline(id)
+            .filter(|pipeline| pipeline.status == PipelineStatus::NeedsDecision);
+        let Some(waiting) = waiting else {
+            return Ok(());
+        };
+
+        let key = waiting.item();
+        self.refuse_if_active_in_file(key, Some(id))?;
+
+        let starting = lock(&self.starting_pipelines);
+        let map = lock(&self.pipelines);
+        if starting.contains(&key) {
+            return Err(starting_already(key.1));
+        }
+
+        let other = map
+            .values()
+            .find(|other| other.id != id && other.item() == key && other.status.is_active());
+        if let Some(other) = other {
+            return Err(held_by(other, key.1));
+        }
+
+        drop(map);
+        drop(starting);
+
+        self.claim_owner().map(drop)
     }
 
     /// Puts `before` back in `map`, a pipeline as it was until taking in the end of its stage's run
@@ -3700,6 +3773,7 @@ impl Runner {
         let Some(pipeline) = map.get_mut(thread_id) else {
             return Settled::Unchanged;
         };
+        let answers = turn.answers(pipeline);
         let history_updated =
             record_pipeline_follow_up(pipeline, &turn.id, turn.writable_follow_up);
 
@@ -3710,23 +3784,40 @@ impl Runner {
             pipeline.pull_text = turn.pull_text;
         }
 
+        if answers
+            && let Some(mut step) = apply_decision_follow_up(
+                pipeline,
+                &turn.id,
+                &turn.reply,
+                turn.unimplemented.clone(),
+            )
+        {
+            if let Step::Launch(next) = step {
+                pipeline.owner_pid = Some(std::process::id());
+                if let Some(refused) = &turn.refused {
+                    // The answer's work is kept, and Retry runs the reviews it waits for.
+                    pipeline.fail_at(next, error_chain(refused));
+                    step = Step::Rest;
+                }
+            }
+
+            let left = pipeline.left_when_done(step);
+            self.persist_pipelines(map);
+
+            return Settled::Stage(step, left);
+        }
+
         if pipeline.status != PipelineStatus::Running {
-            let decision_updated = pipeline.status == PipelineStatus::NeedsDecision
-                && apply_decision_follow_up(
-                    pipeline,
-                    &turn.id,
-                    &turn.reply,
-                    turn.ended_well && turn.writable_follow_up,
-                    turn.unimplemented,
-                );
-            let left = pipeline.leave_to_its_engineer();
-            if !(decision_updated || history_updated || text_updated || left.is_some()) {
+            let left = (pipeline.status == PipelineStatus::Completed
+                && pipeline.leave_to_its_engineer())
+            .then(|| Box::new(pipeline.clone()));
+            if !(history_updated || text_updated || left.is_some()) {
                 return Settled::Unchanged;
             }
 
             self.persist_pipelines(map);
 
-            return Settled::Changed(left.map(Box::new));
+            return Settled::Changed(left);
         }
 
         if !pipeline.is_on_run(&turn.id) {
@@ -3757,16 +3848,22 @@ impl Runner {
         let step = apply_stage_outcome(pipeline, current, outcome);
         // Saved with the pipeline's end: a Postil that closes before the step is taken
         // leaves it said, never a completed pipeline that will be finished some day.
-        if matches!(step, Step::Done { read_only: false }) && pipeline.autopilot_step().is_some() {
+        // One that stopped for a decision on the way was left to the engineer then.
+        if matches!(step, Step::Done { read_only: false })
+            && pipeline.autopilot_step().is_some()
+            && pipeline.autopilot_end.is_none()
+        {
             pipeline.autopilot_end = Some(AutopilotEnd::UnderWay);
         }
+
+        let left = pipeline.left_when_done(step);
 
         #[cfg(test)]
         self.panic_if("stage end");
 
         self.persist_pipelines(map);
 
-        Settled::Stage(step)
+        Settled::Stage(step, left)
     }
 
     /// Does what `step` says once a stage's end is recorded for the pipeline of `thread_id`:
@@ -4448,42 +4545,51 @@ fn record_pipeline_follow_up(
     is_new
 }
 
-/// Applies a writable follow-up turn to an escalated `NeedsDecision` pipeline: either updates the
-/// decision card if the agent escalated again, or marks the pipeline completed once the engineer's
-/// answer was carried out, or failed, with `unimplemented` as its implementer's error, when the
-/// turn left nothing ([`Runner::unimplemented`]). Read-only runs must never clear
-/// `NeedsDecision`.
+/// Takes a follow-up turn that could write and ended well into a pipeline at `NeedsDecision`, as
+/// the engineer's answer carried out, and returns what follows; `None` when it answers nothing.
+/// One that asks again puts its question on the decision card. One that left nothing
+/// ([`Runner::unimplemented`]) fails the pipeline, with `unimplemented` as its implementer's error.
+/// Any other is the implementer's work, so the stages after the implementer's run on it.
 fn apply_decision_follow_up(
     pipeline: &mut PipelineRun,
     ended_id: &str,
     reply_text: &str,
-    completed_writable_follow_up: bool,
     unimplemented: Option<String>,
-) -> bool {
-    if !completed_writable_follow_up || pipeline.implement_run_id.as_deref() == Some(ended_id) {
-        return false;
+) -> Option<Step> {
+    if pipeline.implement_run_id.as_deref() == Some(ended_id) {
+        return None;
     }
 
     pipeline.decision = lane::parse_decision_request(reply_text);
     if pipeline.decision.is_some() {
-        return true;
+        return Some(Step::Rest);
     }
 
+    // Without an implementer's stage nothing asked, and nothing is left to run.
     let implementer = pipeline
         .stages
         .iter()
-        .position(|stage| stage.kind == StageKind::Implement);
-    if let Some(why) = unimplemented
-        && let Some(index) = implementer
-    {
+        .position(|stage| stage.kind == StageKind::Implement)
+        .unwrap_or(pipeline.current_stage);
+    if let Some(why) = unimplemented {
         // The answer was carried out in words only: the edits made before the question were
         // put back, so the thread holds nothing, and its implementer's stage says so.
-        pipeline.fail_at(index, why);
-    } else {
-        pipeline.status = PipelineStatus::Completed;
+        pipeline.fail_at(implementer, why);
+
+        return Some(Step::Rest);
     }
 
-    true
+    // The reviewers are given this turn's work: the one that asked left none.
+    pipeline.implement_run_id = Some(ended_id.to_owned());
+    pipeline.leave_to_its_engineer();
+    // A Postil from before 2026-12-23 marked them skipped as the implementer asked.
+    for later in pipeline.stages.iter_mut().skip(implementer + 1) {
+        later.status = StageStatus::Pending;
+    }
+
+    pipeline.status = PipelineStatus::Running;
+
+    Some(pipeline.move_on(implementer))
 }
 
 /// `text` when it is at most `max` bytes, else its start and its end with a line of dots
@@ -4583,11 +4689,8 @@ fn apply_stage_outcome(pipeline: &mut PipelineRun, current: usize, outcome: Stag
             Step::Rest
         }
         StageOutcome::NeedsDecision => {
+            // The stages after it wait for the answer ([`apply_decision_follow_up`]).
             pipeline.stages[current].status = StageStatus::Completed;
-            for later in &mut pipeline.stages[current + 1..] {
-                later.status = StageStatus::Skipped;
-            }
-
             pipeline.status = PipelineStatus::NeedsDecision;
             Step::Rest
         }
