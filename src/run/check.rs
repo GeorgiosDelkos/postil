@@ -106,8 +106,8 @@ impl Runner {
     }
 
     /// Runs `command` in the worktree of `thread`: in the sandbox, and without the credentials a
-    /// shell may have exported, when the thread is of a pull request's checkout. The error says
-    /// why the work is not known to hold.
+    /// shell may have exported, when the thread is an untrusted one, as each that Autopilot
+    /// launched is. The error says why the work is not known to hold.
     fn run_check(
         &self,
         thread: &Thread,

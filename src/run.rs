@@ -574,14 +574,14 @@ impl Runner {
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
 
-        let pull_requests: HashSet<&str> = pipelines
+        let untrusted: HashSet<&str> = pipelines
             .values()
-            .filter(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+            .filter(|pipeline| pipeline.is_untrusted())
             .map(|pipeline| pipeline.id.as_str())
             .collect();
         // One that cannot be written keeps its flag, and its runs are sandboxed all the same
-        // ([`Runner::is_pr_thread`]).
-        drop(thread::mark_untrusted(&repo, &pull_requests));
+        // ([`Runner::is_untrusted`]).
+        drop(thread::mark_untrusted(&repo, &untrusted));
 
         Arc::new(Self {
             repo,
@@ -1600,7 +1600,7 @@ impl Runner {
         });
         let new = NewRun {
             conversation,
-            untrusted_checkout: self.is_pr_thread(&record),
+            untrusted_checkout: self.is_untrusted(&record),
             ..NewRun::new(agent, memory, origin, Place::Open(Box::new(record)))
         };
 
@@ -1622,15 +1622,15 @@ impl Runner {
         opencode_in.is_some_and(|folder| crate::acp::opencode_refused_in(&folder))
     }
 
-    /// Returns whether `thread` belongs to a pull-request checkout that must be treated as
+    /// Returns whether `thread`, of a pull request or launched by Autopilot, must be treated as
     /// untrusted (Seatbelt sandbox + safe mode): checks the persisted `Thread::untrusted` flag
     /// first (surviving pipeline pruning and cross-window opens), then falls back to both
     /// in-memory and on-disk pipelines for legacy threads created before `untrusted` existed.
-    fn is_pr_thread(&self, thread: &Thread) -> bool {
+    fn is_untrusted(&self, thread: &Thread) -> bool {
         thread.untrusted
             || self
                 .pipeline_or_on_disk(&thread.id)
-                .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+                .is_some_and(|pipeline| pipeline.is_untrusted())
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1736,7 +1736,7 @@ impl Runner {
 
         let origin = Origin::Remember(Remember { of: of.to_owned() });
         let new = NewRun {
-            untrusted_checkout: self.is_pr_thread(&record),
+            untrusted_checkout: self.is_untrusted(&record),
             ..NewRun::new(
                 agent,
                 TeamMemory::Off,
@@ -2164,7 +2164,7 @@ impl Runner {
             )
         };
 
-        let untrusted_checkout = self.is_pr_thread(&record);
+        let untrusted_checkout = self.is_untrusted(&record);
         let guidance = self.guidance(role, untrusted_checkout, chain.memory);
         let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
         let text = skills::apply_to_prompt(

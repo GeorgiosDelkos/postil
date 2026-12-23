@@ -3487,7 +3487,7 @@ fn unlocked_stamped_save_never_caches_or_trusts_file_stamp() {
 }
 
 #[test]
-fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_pipelines() {
+fn a_thread_stays_untrusted_once_marked_or_by_another_window_s_pipeline() {
     let dir = TempDir::new("pipeline-pr-thread-untrusted");
     let runner = runner(&dir);
 
@@ -3496,7 +3496,7 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
         crate::thread::plan(&runner.repo, Some(dir.path()), "R1", "deadbeef", "pr").unwrap();
     pruned_thread.untrusted = true;
     assert!(
-        runner.is_pr_thread(&pruned_thread),
+        runner.is_untrusted(&pruned_thread),
         "persisted untrusted flag must keep thread sandboxed after pipeline pruning"
     );
 
@@ -3514,7 +3514,7 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
         crate::thread::plan(&runner.repo, Some(dir.path()), "R2", "deadbeef", "pr").unwrap();
     assert!(!legacy_thread.untrusted);
     assert!(
-        runner.is_pr_thread(&legacy_thread),
+        runner.is_untrusted(&legacy_thread),
         "PR pipeline on disk from another window must keep thread sandboxed"
     );
 }

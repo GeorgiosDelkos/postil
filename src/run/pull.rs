@@ -940,7 +940,7 @@ impl Runner {
     ) -> Result<()> {
         // An open one: a fix pushed to a merged or closed pull request would go unmerged.
         let (thread, pull) = self.thread_with_open_pull(thread_id)?;
-        let untrusted = self.is_pr_thread(&thread);
+        let untrusted = self.is_untrusted(&thread);
 
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
         self.refuse_unless_turn_of(latest_run_id, thread_id)?;
@@ -989,7 +989,7 @@ impl Runner {
         settings: &Settings,
     ) -> Result<()> {
         let (thread, pull) = self.thread_with_open_pull(thread_id)?;
-        let untrusted = self.is_pr_thread(&thread);
+        let untrusted = self.is_untrusted(&thread);
 
         if thread.mode == Mode::Read {
             return Err(Error::BadRequest(format!(
@@ -1173,7 +1173,7 @@ impl Runner {
             )));
         }
 
-        let untrusted = thread.as_ref().is_some_and(|t| self.is_pr_thread(t));
+        let untrusted = thread.as_ref().is_some_and(|t| self.is_untrusted(t));
 
         self.refuse_during_pull_work(&thread_id)?;
 

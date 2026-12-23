@@ -434,6 +434,13 @@ impl PipelineRun {
         }
     }
 
+    /// Whether the pipeline's thread is an untrusted one ([`Thread::untrusted`]): of a pull
+    /// request, whose code others wrote, or launched by Autopilot, on words others may have
+    /// written and with nobody watching.
+    pub(super) fn is_untrusted(&self) -> bool {
+        self.kind == WorkKind::PullRequest || self.autopilot.is_some()
+    }
+
     /// Leaves the step of the pipeline, one Autopilot launched for a step, to the engineer once it
     /// asks for their decision, which makes the work theirs, whatever a Retry does later: a
     /// pipeline that runs to its end with no question marks its step under way in the save that
@@ -1469,7 +1476,7 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
             stage.kind,
             stage.read_only,
         )),
-        untrusted_checkout: pipeline.kind == WorkKind::PullRequest,
+        untrusted_checkout: pipeline.is_untrusted(),
         read_only_sandbox: pipeline.kind == WorkKind::Issue
             && stage.read_only
             && matches!(stage.kind, StageKind::Plan | StageKind::PlanJudge),

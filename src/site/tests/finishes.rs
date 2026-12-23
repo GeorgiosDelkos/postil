@@ -106,6 +106,16 @@ fn history(site: &Site) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the record of thread `id` of `repo` says of its being untrusted: nothing when it is not.
+fn marked_untrusted(repo: &TempRepo, id: &str) -> Option<bool> {
+    let file = repo.root.join(".git/postil/threads.json");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let threads = record["threads"].as_array().unwrap();
+    let thread = threads.iter().find(|thread| thread["id"] == id).unwrap();
+
+    thread["untrusted"].as_bool()
+}
+
 /// Makes `command` the check of `repo`'s work in the settings.
 fn set_check(site: &Site, repo: &TempRepo, command: &str) {
     set_autopilot(site, |ap| {
@@ -164,6 +174,7 @@ fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
     );
     assert!(done["autopilot"].is_null(), "{done}");
     assert!(done["autopilotEnd"].is_null(), "{done}");
+    assert_eq!(marked_untrusted(&repo, &id), None);
 
     // The run logs both blocks: the pull request's as the reply holds it, and the report.
     let implement = done["implementRunId"].as_str().unwrap();
@@ -426,6 +437,7 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{record}"
     );
     assert_eq!(record["pullRequest"]["isDraft"], true, "{record}");
+    assert_eq!(marked_untrusted(&repo, id), Some(true));
 
     let branch = record["branch"].as_str().unwrap();
     assert_eq!(
