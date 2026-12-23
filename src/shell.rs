@@ -16,7 +16,7 @@ use std::process;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SendError, Sender};
+use std::sync::mpsc::{SendError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::{Theme, Window, WindowBuilder};
-use wry::http::{Request, StatusCode};
+use wry::http::{Method, StatusCode};
 use wry::{DragDropEvent, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::dialog;
@@ -39,8 +39,11 @@ use crate::error::{Error, Result};
 use crate::menu::Command;
 use crate::run::{Notify, Signals};
 use crate::settings;
-use crate::site::{Reply, Site, page_asset, reply, start_site};
-use crate::sync::lock;
+use crate::site::{page_asset, reply, start_site};
+
+mod workers;
+
+use workers::{Answer, Job, spawn_site_worker};
 
 /// The `--canvas` colors of `ui/app.css`, painted behind the page so the window does not
 /// flash white before the first frame.
@@ -111,6 +114,12 @@ enum FolderPurpose {
     Open,
     /// Add a monitored repository in Postil Hub.
     Hub,
+}
+
+/// Sends `event` to the event loop. That fails only once the loop is gone, when nobody is left
+/// to act on it.
+fn send(proxy: &EventLoopProxy<AppEvent>, event: AppEvent) {
+    drop(proxy.send_event(event));
 }
 
 /// What reaches the event loop: the page's messages (through `window.ipc.postMessage`),
@@ -207,10 +216,7 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     }
 
     let closed = event_loop.create_proxy();
-    let jobs = spawn_site_worker(site, move || {
-        // Fails only once the event loop is gone, when nobody waits for it.
-        drop(closed.send_event(AppEvent::SiteClosed));
-    })?;
+    let jobs = spawn_site_worker(site, move || send(&closed, AppEvent::SiteClosed))?;
     let window = match build_window(&event_loop, settings.theme(), bench.is_none()) {
         Ok(window) => window,
         Err(error) => {
@@ -231,12 +237,11 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
 
         let proxy = event_loop.create_proxy();
         drop(
-            std::thread::Builder::new()
+            thread::Builder::new()
                 .name("bench-limit".to_owned())
                 .spawn(move || {
-                    std::thread::sleep(BENCH_LIMIT);
-                    // Fails only once the event loop is gone: the benchmark ended first.
-                    drop(proxy.send_event(AppEvent::BenchTimedOut));
+                    thread::sleep(BENCH_LIMIT);
+                    send(&proxy, AppEvent::BenchTimedOut);
                 }),
         );
     }
@@ -245,14 +250,11 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     #[cfg(target_os = "macos")]
     let _menu = {
         let menu_proxy = event_loop.create_proxy();
-        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(
-            move |event: muda::MenuEvent| {
-                if let Some(command) = crate::menu::Command::from_id(event.id.as_ref()) {
-                    // Fails only once the event loop is gone.
-                    drop(menu_proxy.send_event(AppEvent::Menu(command)));
-                }
-            },
-        )));
+        muda::MenuEvent::set_event_handler(Some(Arc::new(move |event: muda::MenuEvent| {
+            if let Some(command) = crate::menu::Command::from_id(event.id.as_ref()) {
+                send(&menu_proxy, AppEvent::Menu(command));
+            }
+        })));
         crate::menu::install()
     };
 
@@ -273,13 +275,9 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     let dict_event_proxy = event_loop.create_proxy();
     let dict_internal_proxy = event_loop.create_proxy();
     let dictation = Dictation::new(dictation::Callbacks {
-        on_event: Arc::new(move |event| {
-            // Fails only once the event loop is gone.
-            drop(dict_event_proxy.send_event(AppEvent::DictationEvent(event)));
-        }),
+        on_event: Arc::new(move |event| send(&dict_event_proxy, AppEvent::DictationEvent(event))),
         on_internal: Arc::new(move |internal| {
-            // Fails only once the event loop is gone.
-            drop(dict_internal_proxy.send_event(AppEvent::DictationInternal(internal)));
+            send(&dict_internal_proxy, AppEvent::DictationInternal(internal));
         }),
     });
 
@@ -340,8 +338,7 @@ fn nudger(proxy: EventLoopProxy<AppEvent>, event: fn() -> AppEvent) -> (Notify, 
         // recorded before this swap. SeqCst puts the swap and that store in one order, so a
         // swap that read `true` came before the store, and the fetch after it.
         if !nudged.swap(true, Ordering::SeqCst) {
-            // Fails only once the event loop is gone, when no page is left to tell.
-            drop(proxy.send_event(event()));
+            send(&proxy, event());
         }
     });
 
@@ -353,12 +350,8 @@ fn nudger(proxy: EventLoopProxy<AppEvent>, event: fn() -> AppEvent) -> (Notify, 
 fn tell_page(page: &Page<'_>, pending: &AtomicBool, hook: &str) {
     // Cleared before the page is told, so a change during its fetch nudges again.
     pending.store(false, Ordering::SeqCst);
-    // A page that has not loaded yet fetches everything when it starts. Fails only when the
-    // webview is being torn down.
-    drop(
-        page.webview
-            .evaluate_script(&format!("window.postil?.{hook}?.()")),
-    );
+    // A page that has not loaded yet fetches everything when it starts.
+    run_script(page.webview, &format!("window.postil?.{hook}?.()"));
 }
 
 /// What the event loop's handler ([`on_event`]) reads and changes while the window is open.
@@ -393,39 +386,44 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             event: WindowEvent::CloseRequested,
             ..
         } => ask_page(&app.page, "close-window", Unanswered::Quit),
-        Event::UserEvent(AppEvent::Quit) => {
+        Event::WindowEvent {
+            event: WindowEvent::Focused(false),
+            ..
+        } => app.dictation.on_focus_lost(),
+        // The system switched between light and dark while the window follows it.
+        Event::WindowEvent {
+            event: WindowEvent::ThemeChanged(theme),
+            ..
+        } => drop(app.page.webview.set_background_color(canvas_color(theme))),
+        Event::UserEvent(event) => on_app_event(app, event, control_flow),
+        _ => {}
+    }
+}
+
+/// Handles one of the app's own events.
+fn on_app_event(app: &mut App<'_>, event: AppEvent, control_flow: &mut ControlFlow) {
+    match event {
+        AppEvent::Quit => {
             app.dictation.cancel();
             // Gone from the screen at once: closing the site can take a while (a slow git
             // call queued ahead of it, the snapshot after a live run).
             app.window.set_visible(false);
             close_site(app.jobs, &mut app.quit_by, control_flow);
         }
-        Event::WindowEvent {
-            event: WindowEvent::Focused(false),
-            ..
-        } => app.dictation.on_focus_lost(),
-        Event::UserEvent(AppEvent::SiteClosed) => *control_flow = ControlFlow::Exit,
-        // The system switched between light and dark while the window follows it.
-        Event::WindowEvent {
-            event: WindowEvent::ThemeChanged(theme),
-            ..
-        } => drop(app.page.webview.set_background_color(canvas_color(theme))),
-        Event::UserEvent(AppEvent::DragWindow) => {
+        AppEvent::SiteClosed => *control_flow = ControlFlow::Exit,
+        AppEvent::DragWindow => {
             // Fails when the pointer button is already up again: there is then nothing
             // to drag.
             drop(app.window.drag_window());
         }
-        Event::UserEvent(AppEvent::Maximize) => app.window.set_maximized(true),
-        Event::UserEvent(AppEvent::ChooseFolder(purpose)) => {
+        AppEvent::Maximize => app.window.set_maximized(true),
+        AppEvent::ChooseFolder(purpose) => {
             if let Some(folder) = dialog::choose_folder() {
-                match purpose {
-                    FolderPurpose::Open => offer_folder(app.page.webview, &folder),
-                    FolderPurpose::Hub => offer_hub_folder(app.page.webview, &folder),
-                }
+                offer_folder(app.page.webview, purpose, &folder);
             }
         }
-        Event::UserEvent(AppEvent::Dropped(path)) => offer_folder(app.page.webview, &path),
-        Event::UserEvent(AppEvent::SetTheme(theme)) => {
+        AppEvent::Dropped(path) => offer_folder(app.page.webview, FolderPurpose::Open, &path),
+        AppEvent::SetTheme(theme) => {
             app.window.set_theme(window_theme(theme));
             // Behind the page, seen where it has not painted yet, such as during a resize.
             // Fails only when the webview is being torn down.
@@ -436,7 +434,7 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             );
         }
         #[cfg(target_os = "macos")]
-        Event::UserEvent(AppEvent::Menu(command)) => {
+        AppEvent::Menu(command) => {
             // The app must stay closable whatever state the page is in. The cost: an
             // exception in the page's draft guard quits and loses the draft, accepted over
             // a window that cannot be closed.
@@ -456,38 +454,36 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             };
             ask_page(&app.page, command.id(), unanswered);
         }
-        Event::UserEvent(AppEvent::RunChanged) => {
+        AppEvent::RunChanged => {
             tell_page(&app.page, app.run_nudged, "runChanged");
         }
-        Event::UserEvent(AppEvent::HubChanged) => {
+        AppEvent::HubChanged => {
             tell_page(&app.page, app.hub_nudged, "hubChanged");
         }
-        Event::UserEvent(AppEvent::DictationStart(options)) => app.dictation.start(options),
-        Event::UserEvent(AppEvent::DictationStop) => app.dictation.stop(),
-        Event::UserEvent(AppEvent::DictationCancel) => app.dictation.cancel(),
-        Event::UserEvent(AppEvent::DictationInternal(internal)) => {
+        AppEvent::DictationStart(options) => app.dictation.start(options),
+        AppEvent::DictationStop => app.dictation.stop(),
+        AppEvent::DictationCancel => app.dictation.cancel(),
+        AppEvent::DictationInternal(internal) => {
             app.dictation.handle_internal(internal);
         }
-        Event::UserEvent(AppEvent::DictationEvent(event)) => {
+        AppEvent::DictationEvent(event) => {
             let json =
                 serde_json::to_string(&event).expect("a dictation event always serializes to JSON");
-            // Fails only when the webview is being torn down.
-            drop(
-                app.page
-                    .webview
-                    .evaluate_script(&format!("window.postil?.dictation?.emit?.({json})")),
+            run_script(
+                app.page.webview,
+                &format!("window.postil?.dictation?.emit?.({json})"),
             );
         }
-        Event::UserEvent(AppEvent::BenchPainted) => {
+        AppEvent::BenchPainted => {
             app.launch_to_paint = Some(app.started.elapsed());
         }
-        Event::UserEvent(AppEvent::BenchTimedOut) => {
+        AppEvent::BenchTimedOut => {
             if app.report.is_none() && !app.bench_timed_out {
                 app.bench_timed_out = true;
                 close_site(app.jobs, &mut app.quit_by, control_flow);
             }
         }
-        Event::UserEvent(AppEvent::BenchDone(page)) => {
+        AppEvent::BenchDone(page) => {
             app.report = Some(BenchReport {
                 // The page posts `bench-painted` before `bench:`; if it somehow did
                 // not, the time until now is the honest upper bound.
@@ -496,256 +492,7 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             });
             close_site(app.jobs, &mut app.quit_by, control_flow);
         }
-        _ => {}
     }
-}
-
-/// How a page worker hands an answer back: to wry's responder in the app, to a channel
-/// in the tests.
-type Answer = Box<dyn FnOnce(Reply) + Send>;
-
-/// What the dispatcher thread is asked to do ([`spawn_site_worker`]).
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a handful of jobs is queued at a time; boxing would save a few hundred bytes"
-)]
-enum Job {
-    /// Answer a request from the page.
-    Answer(Request<Vec<u8>>, Answer),
-    /// Start Hub scheduler, Autopilot, and background services once the window/webview exist.
-    StartBackground,
-    /// Drop the site, which stops the agent of a run under way, then say so. Later requests
-    /// are dropped unanswered: the page is closing.
-    Close,
-}
-
-impl fmt::Debug for Job {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Answer(request, _) => f
-                .debug_tuple("Answer")
-                .field(&request.uri())
-                .finish_non_exhaustive(),
-            Self::StartBackground => f.write_str("StartBackground"),
-            Self::Close => f.write_str("Close"),
-        }
-    }
-}
-
-/// Routes that call `gh` over the network or run heavy git/worktree/search operations, sent to
-/// their own worker pool so they never head-of-line block fast local reads or interactive
-/// control actions (`/api/file`, `/api/notes`, `/api/run/cancel`, `/api/run/permission`, ...).
-fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
-    let path = request.uri().path();
-    let method = request.method();
-
-    if (path.starts_with("/api/pr/") && path != "/api/pr/draft-comments")
-        || path.starts_with("/api/thread/pr")
-    {
-        return true;
-    }
-
-    if method == wry::http::Method::DELETE && path == "/api/notes" {
-        return true;
-    }
-
-    let is_post = method == wry::http::Method::POST;
-
-    matches!(
-        (is_post, path),
-        (
-            true,
-            "/api/hub/sync"
-                | "/api/hub/evaluate"
-                | "/api/hub/issues"
-                | "/api/hub/issues/close"
-                | "/api/hub/repos"
-                | "/api/hub/events/read"
-                | "/api/plans/turn"
-                | "/api/plans/judge"
-                | "/api/plans/publish"
-                | "/api/open"
-                | "/api/init"
-                | "/api/open-editor"
-                | "/api/update/check"
-                | "/api/update/install"
-                | "/api/analysis"
-                | "/api/analysis/update"
-                | "/api/analysis/check"
-                | "/api/analysis/start-over"
-                | "/api/memory/draft"
-                | "/api/notes/resolve"
-                | "/api/lane/start"
-                | "/api/lane/resolve-conflicts"
-                | "/api/lane/gate/approve"
-                | "/api/lane/gate/revise"
-                | "/api/lane/gate/discard"
-                | "/api/lane/retry"
-                | "/api/work/delete"
-                | "/api/work/clear-done"
-                | "/api/run"
-                | "/api/run/ask"
-                | "/api/run/follow"
-                | "/api/run/review"
-                | "/api/thread/apply"
-                | "/api/thread/discard"
-                | "/api/thread/fix-ci"
-                | "/api/thread/resolve-conflicts"
-                | "/api/thread/take-back-merge"
-                | "/api/thread/address-comments"
-                | "/api/usage/refresh"
-                | "/api/highlight/batch"
-        ) | (
-            false,
-            "/api/hub"
-                | "/api/search"
-                | "/api/working-diff"
-                | "/api/file/commits"
-                | "/api/file/commit"
-                | "/api/image"
-                | "/api/welcome/quote"
-                | "/api/run/changes"
-                | "/api/run/preview"
-                | "/api/run/uncommitted"
-                | "/api/analysis"
-        )
-    )
-}
-
-/// How long `Job::Close` waits for in-flight workers to finish before running `site.shutdown()`,
-/// so a hung `gh` or git call on either pool never prevents live agents and `hippius-mem` from
-/// being shut down cleanly within [`QUIT_WAIT`].
-const WORKER_DRAIN_WAIT: Duration = Duration::from_secs(2);
-
-/// A request queued for a pool of page workers, with the way to answer it.
-type Queued = (Request<Vec<u8>>, Answer);
-
-/// Starts `count` page workers named after `prefix`, which answer the requests sent to the
-/// returned sender until it is dropped and the queue is empty. The returned receiver is never
-/// sent anything: each worker holds its sender until its thread ends, a panic included, so it
-/// disconnects once every worker is done ([`wait_for_workers`]).
-fn spawn_worker_pool(
-    site: &Arc<Site>,
-    prefix: &str,
-    count: usize,
-) -> Result<(Sender<Queued>, Receiver<()>)> {
-    let (tx, rx) = mpsc::channel::<Queued>();
-    let rx = Arc::new(std::sync::Mutex::new(rx));
-    let (working, done) = mpsc::channel::<()>();
-    for index in 0..count {
-        let site = Arc::clone(site);
-        let rx = Arc::clone(&rx);
-        let working = working.clone();
-        thread::Builder::new()
-            .name(format!("{prefix}-{index}"))
-            .spawn(move || {
-                let _working = working;
-                loop {
-                    let next = lock(&rx).recv();
-                    let Ok((request, answer)) = next else {
-                        break;
-                    };
-                    answer(site.respond(&request));
-                }
-            })
-            .map_err(Error::SpawnWorker)?;
-    }
-
-    Ok((tx, done))
-}
-
-/// Waits until `deadline` for the workers of a pool whose sender was dropped to answer what was
-/// queued and end: `done` is their pool's receiver ([`spawn_worker_pool`]).
-fn wait_for_workers(done: &Receiver<()>, deadline: Instant) {
-    let left = deadline.saturating_duration_since(Instant::now());
-    // Nothing is sent: this returns when the last worker drops its sender, or at the deadline.
-    let ended = done.recv_timeout(left);
-    debug_assert!(
-        ended.is_err(),
-        "a page worker sent on the channel it only holds"
-    );
-}
-
-/// Starts the threads that answer the page's requests and returns the way to send them jobs.
-/// A dispatcher thread owns `site` and hands each request to one of two pools of four page
-/// workers, the slow routes to their own ([`is_slow_route`]); on [`Job::Close`] it stops taking
-/// requests, waits for the workers ([`WORKER_DRAIN_WAIT`]), shuts the site down
-/// ([`Site::shutdown`]), then calls `closed`.
-///
-/// wry calls the URL scheme handler on the main thread, and answering there would stop the
-/// window (input, redraws, Stop) for as long as git, a file read or highlighting takes, so
-/// the handler only queues the request. Four workers a pool rather than one, so a slow request (a
-/// big file's highlighting, a commit) does not hold the others; rather than one per request,
-/// so a burst of fetches does not start a burst of threads. Requests can therefore be
-/// answered out of order: `Site` guards its state with locks (its project is behind an
-/// `RwLock`, a settings save under `settings_lock`), and the page sends saves of one kind one
-/// at a time (`ui/dom.js`, `latestOnly`). The queue is unbounded: its sender is the page's
-/// fetches, a handful at a time, and a bounded queue that filled up would block the main
-/// thread.
-///
-/// An answer may come from any thread (wry's `RequestAsyncResponder` exists for that), but
-/// WebKit delivers it on the main thread's run loop and waits for that. So the main thread
-/// must never wait for this one while its run loop is stopped: the site is closed by a job
-/// while the event loop still runs, and the event loop exits once `closed` tells it.
-fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
-    const FAST_WORKERS: usize = 4;
-    const SLOW_WORKERS: usize = 4;
-
-    let site = Arc::new(site);
-    let (fast_tx, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
-    let (slow_tx, slow_done) = spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
-
-    let (sender, jobs) = mpsc::channel::<Job>();
-    thread::Builder::new()
-        .name("page-requests".to_owned())
-        .spawn(move || {
-            let mut site = Some(site);
-            let mut fast_tx = Some(fast_tx);
-            let mut slow_tx = Some(slow_tx);
-            for job in jobs {
-                match job {
-                    Job::Answer(request, answer) => {
-                        // After a close the request is dropped unanswered: answering goes
-                        // through the main run loop, which may have stopped by then.
-                        let tx = if is_slow_route(&request) {
-                            slow_tx.as_ref()
-                        } else {
-                            fast_tx.as_ref()
-                        };
-                        if let Some(tx) = tx {
-                            drop(tx.send((request, answer)));
-                        }
-                    }
-                    Job::StartBackground => {
-                        if let Some(site) = site.as_ref() {
-                            site.start_background_services();
-                        }
-                    }
-                    Job::Close => {
-                        drop(fast_tx.take());
-                        drop(slow_tx.take());
-
-                        // Bound draining of BOTH pools so a stuck worker on either cannot
-                        // prevent `site.shutdown()` from terminating live agents and
-                        // `hippius-mem` well within `QUIT_WAIT`.
-                        let deadline = Instant::now() + WORKER_DRAIN_WAIT;
-                        wait_for_workers(&fast_done, deadline);
-                        wait_for_workers(&slow_done, deadline);
-
-                        // Closed here, not by the drop: a background service may hold the
-                        // site a moment longer, past the app's exit.
-                        if let Some(site) = site.take() {
-                            site.shutdown();
-                        }
-
-                        closed();
-                    }
-                }
-            }
-        })
-        .map_err(Error::SpawnWorker)?;
-
-    Ok(sender)
 }
 
 /// How the event loop waits for its next event: until `quit_by` once the app is quitting, and
@@ -840,21 +587,23 @@ impl FileDrag {
     }
 }
 
-/// Hands a chosen or dropped folder to the page, which opens it through `/api/open`: the
-/// page decides what to show for a folder that is not a repository.
-fn offer_folder(webview: &WebView, folder: &Path) {
-    let path = serde_json::to_string(&folder.to_string_lossy())
-        .expect("a string always serializes to JSON");
-    // Fails only when the webview is being torn down, when there is no page to tell.
-    drop(webview.evaluate_script(&format!("window.postil?.openFolder({path})")));
+/// Runs `script` in the page, its result not waited for. That fails only when the webview is
+/// being torn down, when there is no page to tell.
+fn run_script(webview: &WebView, script: &str) {
+    drop(webview.evaluate_script(script));
 }
 
-/// Hands a folder chosen for Postil Hub to the page without routing through `openFolder`.
-fn offer_hub_folder(webview: &WebView, folder: &Path) {
+/// Hands a chosen or dropped folder to the page: to open, through `/api/open`, where the page
+/// decides what to show for a folder that is not a repository, or to add to the Hub.
+fn offer_folder(webview: &WebView, purpose: FolderPurpose, folder: &Path) {
+    let hook = match purpose {
+        FolderPurpose::Open => "openFolder",
+        FolderPurpose::Hub => "addHubFolder",
+    };
     let path = serde_json::to_string(&folder.to_string_lossy())
         .expect("a string always serializes to JSON");
-    // Fails only when the webview is being torn down, when there is no page to tell.
-    drop(webview.evaluate_script(&format!("window.postil?.addHubFolder({path})")));
+
+    run_script(webview, &format!("window.postil?.{hook}({path})"));
 }
 
 /// The webview that shows the page in `window`, its requests sent to `jobs` (see
@@ -876,7 +625,7 @@ fn build_webview(
         .with_asynchronous_custom_protocol("postil".to_owned(), move |_webview, request, answer| {
             // The page's own files are static bytes, answered here (owner decision D1 in
             // docs/review-2026-11-23.md): a page reload is never queued behind a slow request.
-            if *request.method() == wry::http::Method::GET
+            if *request.method() == Method::GET
                 && let Some(asset) = page_asset(request.uri().path())
             {
                 answer.respond(asset);
@@ -902,20 +651,15 @@ fn build_webview(
             // does not parse is a bug in one of them.
             debug_assert!(event.is_some(), "unknown page message");
             if let Some(event) = event {
-                // Sending fails only once the event loop is gone, when nobody is left to
-                // act on the message.
-                drop(page_proxy.send_event(event));
+                send(&page_proxy, event);
             }
         })
-        .with_drag_drop_handler(move |event| {
-            match file_drag.borrow_mut().handle(event) {
-                DragOutcome::Pass => false,
-                DragOutcome::Take => true,
-                DragOutcome::Open(path) => {
-                    // As above: fails only once the event loop is gone.
-                    drop(drop_proxy.send_event(AppEvent::Dropped(path)));
-                    true
-                }
+        .with_drag_drop_handler(move |event| match file_drag.borrow_mut().handle(event) {
+            DragOutcome::Pass => false,
+            DragOutcome::Take => true,
+            DragOutcome::Open(path) => {
+                send(&drop_proxy, AppEvent::Dropped(path));
+                true
             }
         })
         // The page never navigates. Should it ever be sent elsewhere, the other origin must
@@ -944,7 +688,7 @@ fn build_webview(
                 committed.set(true);
                 // Switching or reloading a project stops any active dictation and releases the
                 // microphone.
-                drop(load_proxy.send_event(AppEvent::DictationCancel));
+                send(&load_proxy, AppEvent::DictationCancel);
             }
         })
         .with_url("postil://localhost/")
@@ -1007,16 +751,11 @@ fn decides_to_quit(decided: &AtomicBool, done: bool, unanswered: Unanswered) -> 
 /// unanswered quits after [`PAGE_ANSWER_WAIT`] with no answer.
 fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     let proxy = page.quit.clone();
-
     // Set by whichever comes first, the answer or the wait's end; the other does nothing.
     let decided = Arc::new(AtomicBool::new(false));
-    let carried_out = {
-        let decided = Arc::clone(&decided);
-        move |done: bool| {
-            if decides_to_quit(&decided, done, unanswered) {
-                // Fails only once the event loop is gone, when the app is quitting anyway.
-                drop(proxy.send_event(AppEvent::Quit));
-            }
+    let carried_out = move |done: bool| {
+        if decides_to_quit(&decided, done, unanswered) {
+            send(&proxy, AppEvent::Quit);
         }
     };
     if !page.committed.get() {
@@ -1026,35 +765,28 @@ fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     }
 
     if matches!(unanswered, Unanswered::Quit) {
-        let proxy = page.quit.clone();
-        let decided = Arc::clone(&decided);
+        let carried_out = carried_out.clone();
         // Without a thread to wait, the app quits only on an answer: as before.
         drop(
             thread::Builder::new()
                 .name("page-answer-wait".to_owned())
                 .spawn(move || {
                     thread::sleep(PAGE_ANSWER_WAIT);
-                    if decides_to_quit(&decided, false, Unanswered::Quit) {
-                        drop(proxy.send_event(AppEvent::Quit));
-                    }
+                    carried_out(false);
                 }),
         );
     }
 
     // `id` is one of the fixed ASCII command names, safe inside quotes.
     let script = format!("window.postil.menu(\"{id}\"); true");
-    let err_proxy = page.quit.clone();
-    let err_decided = Arc::clone(&decided);
-    let answered = move |answer: String| carried_out(answer == "true");
+    let answered = carried_out.clone();
+    let asked = page
+        .webview
+        .evaluate_script_with_callback(&script, move |answer| answered(answer == "true"));
     // If dispatching the script fails immediately (e.g. webview teardown), do not stall for
     // `PAGE_ANSWER_WAIT` before quitting.
-    if page
-        .webview
-        .evaluate_script_with_callback(&script, answered)
-        .is_err()
-        && decides_to_quit(&err_decided, false, unanswered)
-    {
-        drop(err_proxy.send_event(AppEvent::Quit));
+    if asked.is_err() {
+        carried_out(false);
     }
 }
 
@@ -1123,6 +855,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::site::tests::{APP_CSS, plain_folder};
 
     #[test]
     fn the_first_of_the_answer_and_the_wait_decides_and_only_an_undone_quit_quits() {
@@ -1141,10 +874,6 @@ mod tests {
         // A command that is only a convenience never quits.
         assert!(!decides_to_quit(&fresh(false), false, Unanswered::Ignore));
     }
-    use crate::site::tests::{
-        APP_CSS, TempRepo, plain_folder, post_note, run_site, send, wait_for,
-    };
-
     fn drag(paths: &[&Path]) -> Vec<PathBuf> {
         paths.iter().map(|path| path.to_path_buf()).collect()
     }
@@ -1346,122 +1075,5 @@ mod tests {
         assert_eq!(window_theme(settings::Theme::System), None);
         assert_eq!(window_theme(settings::Theme::Light), Some(Theme::Light));
         assert_eq!(window_theme(settings::Theme::Dark), Some(Theme::Dark));
-    }
-
-    #[test]
-    fn the_request_thread_answers_in_order_then_closes_the_site_before_saying_so() {
-        let repo = TempRepo::new("worker-close");
-        repo.write("a.txt", "a\n");
-
-        let (site, nudges) = run_site(&repo, "ask");
-        post_note(&site, "a.txt", 1, 1, "one");
-        send(&site, &["N1"]);
-        wait_for(&site, &nudges, "waiting");
-
-        let (closed_sender, closed) = mpsc::channel();
-        let jobs =
-            spawn_site_worker(site, move || closed_sender.send(()).unwrap_or_default()).unwrap();
-        let (answer_sender, answers) = mpsc::channel();
-        let ask = |uri: &str, tag: &'static str| {
-            let answers = answer_sender.clone();
-            let request = Request::builder().uri(uri).body(Vec::new()).unwrap();
-            let answer: Answer =
-                Box::new(move |reply| answers.send((tag, reply.status())).unwrap());
-            jobs.send(Job::Answer(request, answer)).unwrap();
-        };
-        ask("postil://localhost/api/repo", "first");
-        ask("postil://localhost/api/notes", "second");
-        jobs.send(Job::Close).unwrap();
-        ask("postil://localhost/api/repo", "after");
-
-        // Every answer now held is the request thread's: once it has answered or dropped each,
-        // the channel closes.
-        drop(answer_sender);
-
-        closed
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the request thread says it closed the site");
-
-        // Said only once the site is gone: the live run has already ended, stopped.
-        let log = fs::read_to_string(repo.root.join(".git/postil/runs/R1.jsonl")).unwrap();
-        let end = log.lines().last().unwrap();
-        assert!(
-            end.contains("Postil closed the project while it ran"),
-            "{end}"
-        );
-
-        // The request after the close is dropped unanswered: answering it could wait on a
-        // main run loop that has stopped. The two requests before the close run on the worker
-        // pool and may finish in either order.
-        let mut answered: Vec<_> = answers.iter().collect();
-        answered.sort_by_key(|(tag, _)| *tag);
-        assert_eq!(
-            answered,
-            [("first", StatusCode::OK), ("second", StatusCode::OK)]
-        );
-    }
-
-    #[test]
-    fn is_slow_route_routes_heavy_work_off_the_fast_pool() {
-        let req = |method: &str, uri: &str| {
-            Request::builder()
-                .method(method)
-                .uri(uri)
-                .body(Vec::new())
-                .unwrap()
-        };
-
-        let slow = [
-            ("GET", "postil://localhost/api/hub"),
-            ("GET", "postil://localhost/api/search?q=foo"),
-            ("GET", "postil://localhost/api/working-diff"),
-            ("GET", "postil://localhost/api/image?path=docs/pic.png"),
-            ("GET", "postil://localhost/api/pr/diff?number=1"),
-            ("POST", "postil://localhost/api/pr/submit-review"),
-            ("POST", "postil://localhost/api/thread/pr"),
-            ("POST", "postil://localhost/api/thread/apply"),
-            ("POST", "postil://localhost/api/thread/discard"),
-            ("POST", "postil://localhost/api/open"),
-            ("POST", "postil://localhost/api/init"),
-            ("POST", "postil://localhost/api/lane/start"),
-            ("POST", "postil://localhost/api/lane/resolve-conflicts"),
-            ("POST", "postil://localhost/api/thread/resolve-conflicts"),
-            ("POST", "postil://localhost/api/thread/take-back-merge"),
-            ("POST", "postil://localhost/api/lane/gate/approve"),
-            ("POST", "postil://localhost/api/lane/gate/revise"),
-            ("POST", "postil://localhost/api/lane/gate/discard"),
-            ("POST", "postil://localhost/api/lane/retry"),
-            ("POST", "postil://localhost/api/run"),
-            ("POST", "postil://localhost/api/run/review"),
-            ("POST", "postil://localhost/api/hub/sync"),
-            ("POST", "postil://localhost/api/hub/issues/close"),
-            ("POST", "postil://localhost/api/usage/refresh"),
-            ("POST", "postil://localhost/api/update/check?background=1"),
-            ("POST", "postil://localhost/api/update/install"),
-        ];
-        for (method, uri) in slow {
-            assert!(
-                is_slow_route(&req(method, uri)),
-                "expected slow: {method} {uri}"
-            );
-        }
-
-        let fast = [
-            ("GET", "postil://localhost/api/repo"),
-            ("GET", "postil://localhost/api/notes"),
-            ("GET", "postil://localhost/api/file?path=src/lib.rs"),
-            ("GET", "postil://localhost/api/pr/draft-comments?number=1"),
-            ("POST", "postil://localhost/api/pr/draft-comments"),
-            ("POST", "postil://localhost/api/run/cancel"),
-            ("POST", "postil://localhost/api/run/permission"),
-            ("POST", "postil://localhost/api/run/question"),
-            ("GET", "postil://localhost/api/hub/badge"),
-        ];
-        for (method, uri) in fast {
-            assert!(
-                !is_slow_route(&req(method, uri)),
-                "expected fast: {method} {uri}"
-            );
-        }
     }
 }
