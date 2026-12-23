@@ -730,7 +730,11 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
     if (!response.ok) {
       await noteRefused(body?.thread, response);
-      throw new Error(await response.text());
+      const error = new Error(await response.text());
+
+      // Why, by the name the server gives what the page has an answer to (src/site/http.rs).
+      error.refused = response.headers.get("x-postil-refused");
+      throw error;
     }
 
     await sync();

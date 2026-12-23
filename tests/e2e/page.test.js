@@ -4064,6 +4064,29 @@ test("what only a thread's folder holds is said before what deletes it, and a fa
   await failed.getByText("Postil could not read what is only in this thread's own").waitFor();
 });
 
+test("changes that do not fit offer a merge of both, whatever words refuse them", async (t) => {
+  const { page, api } = await openProject(t, "writes");
+  const { root } = await api("api/repo");
+  const note = await addNote(api, "Write the files.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => (await (await fetch("api/run")).json())?.status === "ended");
+  writeFileSync(join(root, "a.txt"), "mine\n");
+  await page.route("**/api/thread/apply", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: response.ok() ? await response.text() : "It clashes." });
+  });
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const hub = page.locator("#hub");
+  await hub.getByRole("button", { name: "Apply", exact: true }).click();
+  await hub.locator(".runs-conflict-banner", { hasText: "It clashes." }).waitFor();
+  await hub.getByRole("button", { name: "Merge both" }).click();
+  await until(
+    page,
+    async () => (await (await fetch("api/thread?id=R1")).json()).state === "applied",
+  );
+});
+
 test("the run dialog's Discard stays armed when the thread is read again between its clicks (#328)", async (t) => {
   const { page, api } = await openProject(t, "echo-session");
   const note = await addNote(api, "Reply OK and change nothing.");

@@ -2754,7 +2754,7 @@ export function runsView({
         // Only changes that do not fit the files (src/error.rs, `ApplyConflict`) have a
         // three-way merge to offer; a thread that left no commit, or changed in its worktree,
         // has not.
-        if (!threeWay && msg.includes("do not fit your working tree")) {
+        if (!threeWay && error?.refused === "no-fit") {
           ui.applyConflict.set(threadId, msg);
           redrawDetail();
         } else {
