@@ -994,7 +994,7 @@ impl Run {
                 Ok(None) => {}
                 Err(problem) => {
                     skipped.get_or_insert(format!(
-                        "{} is not shown: {problem} (move it aside to hide this)",
+                        "{} is not shown: {problem} (Postil leaves it as it is)",
                         file.display()
                     ));
                 }

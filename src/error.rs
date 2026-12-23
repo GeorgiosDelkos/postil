@@ -501,7 +501,7 @@ pub enum Error {
 }
 
 /// Which of the repository's record files under `.git/postil` an error is about: each tells
-/// differently what moving it aside loses, and what a refused write did not save.
+/// differently what to do about one that cannot be used, and what a refused write did not save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record {
     /// The review file, `review.json`: the notes.
@@ -534,14 +534,14 @@ impl Record {
         }
     }
 
-    /// What moving the file aside starts with, after "move it aside to".
-    fn fallback(self) -> &'static str {
+    /// What to do about a file that cannot be used. Moving it aside starts anew, which is advised
+    /// only where nothing but a new analysis is lost: the notes, threads and plans hold work.
+    fn way_out(self) -> &'static str {
         match self {
-            Self::Review => "start with no notes",
-            Self::Analysis => "start over",
-            Self::Threads => "clear the thread list",
-            Self::Plans => "start with no plans",
-            Self::PrDrafts => "clear the draft comments",
+            Self::Analysis => "fix it, or move it aside to start over",
+            Self::Review | Self::Threads | Self::Plans | Self::PrDrafts => {
+                "Postil leaves the file as it is until it can read it"
+            }
         }
     }
 
@@ -621,29 +621,21 @@ impl fmt::Display for Error {
                  were shown (copy the note, press Escape, and select the lines again)"
             ),
             // The app never rewrites a record it cannot read, so what it holds is safe until the
-            // engineer fixes or moves it.
+            // engineer fixes it.
             Self::ReadRecord { record, path, .. } => write!(
                 f,
-                "cannot read {} (fix its permissions or encoding, or move it aside to {})",
+                "cannot read {} (check its permissions and encoding; {})",
                 path.display(),
-                record.fallback()
+                record.way_out()
             ),
-            Self::ParseRecord { record, path, .. } => write!(
-                f,
-                "cannot parse {} (fix it, or move it aside to {})",
-                path.display(),
-                record.fallback()
-            ),
+            Self::ParseRecord { record, path, .. } => {
+                write!(f, "cannot parse {} ({})", path.display(), record.way_out())
+            }
             Self::InvalidRecord {
                 record,
                 path,
                 problem,
-            } => write!(
-                f,
-                "{}: {problem} (fix it, or move it aside to {})",
-                path.display(),
-                record.fallback()
-            ),
+            } => write!(f, "{}: {problem} ({})", path.display(), record.way_out()),
             Self::WriteRecord { record, path, .. } => write!(
                 f,
                 "cannot write {} (check that its directory is writable; {} was not saved)",
@@ -893,8 +885,8 @@ impl fmt::Display for Error {
             ),
             Self::ReadThreads { path, problem } => write!(
                 f,
-                "cannot read the threads in {}: {problem} (fix the file, or move it aside: \
-                 Postil then forgets its threads, and their worktrees stay on disk)",
+                "cannot read the threads in {}: {problem} (Postil leaves the file and its \
+                 threads' worktrees as they are until it can read it)",
                 path.display()
             ),
             Self::WriteThreads { path, .. } => write!(

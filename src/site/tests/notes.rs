@@ -178,6 +178,43 @@ fn a_note_on_a_repeated_line_is_told_from_its_copies_by_the_lines_around_it() {
     );
 }
 
+/// A review file of the version before is read, and copied beside it before the first write.
+#[test]
+fn an_older_review_file_is_read_and_kept_beside_the_new_one() {
+    let repo = TempRepo::new("notes-older");
+    repo.write("a.txt", "x\ny\n");
+    let site = repo.site();
+    let file = site.repo().unwrap().review_file();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let older = r#"{"version": 7, "nextId": 4, "notes": [{"id": "N2", "path": "a.txt",
+        "target": "lines", "lines": {"start": 1, "end": 1}, "snippet": "x", "body": "b",
+        "state": {"kind": "open"}, "intent": "change"}]}"#;
+    fs::write(&file, older).unwrap();
+
+    let notes = get_json(&site, NOTES);
+    assert_eq!(notes["notes"][0]["id"], "N2");
+    assert_eq!(notes["notes"][0]["anchor"], "found");
+    let copy = file.with_file_name("review.json.v7");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        older,
+        "a read writes nothing"
+    );
+    assert!(!copy.exists());
+
+    for line in [2, 2] {
+        let (status, reply) = post(&site, NOTES, &new_note("a.txt", line, line, "y", "c"));
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(stored["version"], 8);
+    assert_eq!(stored["notes"].as_array().unwrap().len(), 3);
+    assert_eq!(stored["notes"][1]["id"], "N4");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), older);
+    assert!(!file.with_file_name("review.json.v8").exists());
+}
+
 #[test]
 fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step() {
     let repo = TempRepo::new("notes-io");
@@ -193,7 +230,7 @@ fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step()
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(reply.contains("cannot read"), "{reply}");
     assert!(reply.contains(&*file.to_string_lossy()), "{reply}");
-    assert!(reply.contains("move it aside"), "{reply}");
+    assert!(reply.contains("leaves the file as it is"), "{reply}");
     assert!(
         reply.contains("os error"),
         "the cause reaches the page: {reply}"
@@ -591,11 +628,11 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
         // Another version, newer or older, whether or not the rest reads as this one.
         (
             r#"{"version": 9, "notes": []}"#.to_owned(),
-            "version 9, and this build of Postil reads version 8",
+            "version 9, and this build of Postil reads version 8: update Postil",
         ),
         (
-            holding(note).replace(r#""version": 8"#, r#""version": 7"#),
-            "version 7, and this build of Postil reads version 8",
+            holding(note).replace(r#""version": 8"#, r#""version": 6"#),
+            "version 6, and this build of Postil reads version 8",
         ),
         (
             r#"{"version": 0, "notes": []}"#.to_owned(),
@@ -663,7 +700,7 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
         assert!(reply.contains(*expected), "{contents}: {reply}");
         assert!(reply.contains(&*file.to_string_lossy()), "{reply}");
-        assert!(reply.contains("move it aside"), "{reply}");
+        assert!(reply.contains("leaves the file as it is"), "{reply}");
 
         let request = &new_note("a.txt", 1, 1, "x", "b");
         let (status, _) = post(&site, NOTES, request);
@@ -751,7 +788,7 @@ fn a_review_with_the_highest_id_refuses_another_note_and_is_left_alone() {
         reply.contains("no note id is left after N4294967295"),
         "{reply}"
     );
-    assert!(reply.contains("move it aside"), "{reply}");
+    assert!(reply.contains("leaves the file as it is"), "{reply}");
     assert_eq!(fs::read_to_string(&file).unwrap(), full);
 }
 

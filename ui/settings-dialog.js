@@ -366,7 +366,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const actions = el("div", "settings-actions");
     if (ui.confirmReset) {
       actions.append(
-        el("span", "settings-hint", "Replace the file with the defaults?"),
+        el(
+          "span",
+          "settings-hint",
+          "Replace the file with the defaults? A copy of it stays beside it.",
+        ),
         controlButton("Cancel", "reset-cancel", () => {
           ui.confirmReset = false;
           render();

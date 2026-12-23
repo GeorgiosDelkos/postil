@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use crate::clone::clone_folder;
 use crate::disk;
 use crate::error::{Error, Record, Result, error_chain};
-use crate::files::{Versioned, other_version, parse_versioned, save_json};
+use crate::files::{Versioned, other_version, parse_versioned, save_versioned};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
@@ -1354,12 +1354,14 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     let mut threads = read(&file)?;
     update(&mut threads.threads)?;
 
-    save_json(&file, &threads).map_err(|source| Error::WriteThreads { path: file, source })
+    save_versioned(&file, THREADS_VERSION, &threads)
+        .map_err(|source| Error::WriteThreads { path: file, source })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::save_json;
     use crate::testing::TempDir;
     use std::time::{Duration, Instant};
 
@@ -1645,6 +1647,8 @@ mod tests {
             follow_drafts(&repo, &read, Some(100)).unwrap(),
             ["R1", "R2", "R5"]
         );
+        let kept = fs::read_to_string(file.with_file_name("threads.json.v9")).unwrap();
+        assert!(kept.starts_with(r#"{"version": 9,"#), "{kept}");
         assert_eq!(draft_of("R1"), Some(false));
         assert_eq!(draft_of("R2"), Some(true));
         assert_eq!(draft_of("R3"), Some(true), "a merged one keeps its own");
@@ -1970,13 +1974,14 @@ mod tests {
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 10"
+            "version 99, and this build of Postil reads version 10: update Postil to read it"
         );
 
         let older = problem(r#"{"version":5,"threads":[]}"#);
         assert_eq!(
             older,
-            "version 5, and this build of Postil reads version 10"
+            "version 5, and this build of Postil reads version 10: a Postil from before this one can \
+             read it"
         );
 
         // No file: no threads.

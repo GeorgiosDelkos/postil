@@ -393,9 +393,33 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     assert_eq!(view["problem"], serde_json::Value::Null);
     assert_eq!(view["firstRun"], false);
     assert_eq!(view["settings"]["tabWidth"], 4);
+    let kept = file.with_file_name("settings.json.before-reset");
+    assert_eq!(fs::read_to_string(kept).unwrap(), broken);
 
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::OK, "saving works again: {reply}");
+}
+
+/// Settings of the version before are copied beside the file before the first save over them.
+#[test]
+fn older_settings_are_kept_beside_the_first_save_over_them() {
+    let repo = TempRepo::new("settings-older");
+    let site = repo.empty_site();
+    let file = repo.config().join("settings.json");
+    fs::create_dir_all(repo.config()).unwrap();
+    let older = r#"{"version": 6, "settings": {"tabWidth": 2}}"#;
+    fs::write(&file, older).unwrap();
+    assert_eq!(get_json(&site, SETTINGS)["settings"]["tabWidth"], 2);
+
+    let (status, reply) = save(&site, &custom_settings().to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .contains("\"version\": 7")
+    );
+    let kept = file.with_file_name("settings.json.v6");
+    assert_eq!(fs::read_to_string(kept).unwrap(), older);
 }
 
 /// A file that cannot be read for its mode is seen again once its mode is fixed: the fix

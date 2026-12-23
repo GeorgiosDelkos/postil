@@ -1282,6 +1282,9 @@ fn a_version_1_file_with_string_options_is_read_and_saved_as_version_2() {
     );
     save_pipelines(&file, &mut map);
 
+    let kept = fs::read_to_string(file.with_file_name("pipelines.json.v1")).unwrap();
+    assert_eq!(kept, json.to_string());
+
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["version"], PIPELINES_VERSION, "{saved}");

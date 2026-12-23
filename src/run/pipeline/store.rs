@@ -14,7 +14,8 @@ use super::{
 };
 use crate::error::{Error, Result};
 use crate::files::{
-    self, Stored, load_versioned, load_versioned_migrating, save_json, write_atomically,
+    self, Stored, load_versioned, load_versioned_migrating, save_json, save_versioned,
+    write_atomically,
 };
 use crate::lane::WorkKind;
 use crate::sync::lock;
@@ -782,7 +783,7 @@ fn save_pipelines_dropping_with_stamp(
         version: PIPELINES_VERSION,
         pipelines,
     };
-    let saved = save_json(file, &stored).is_ok();
+    let saved = save_versioned(file, PIPELINES_VERSION, &stored).is_ok();
     if saved {
         remember_reviewed_heads(file, &pruned);
         let pruned: Vec<String> = pruned.iter().map(|p| p.id.clone()).collect();

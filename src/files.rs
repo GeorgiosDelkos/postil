@@ -94,9 +94,100 @@ pub(crate) fn parse_versioned<T: DeserializeOwned>(
 }
 
 /// What a reader that refuses a file of version `stored` says of it, after naming the file:
-/// the one wording for it. `reads` is the version this build reads.
+/// the one wording for it, with the way to read it. `reads` is the newest version this build
+/// reads.
 pub(crate) fn other_version(stored: u32, reads: u32) -> String {
-    format!("version {stored}, and this build of Postil reads version {reads}")
+    let way = if stored > reads {
+        "update Postil to read it"
+    } else {
+        "a Postil from before this one can read it"
+    };
+
+    format!("version {stored}, and this build of Postil reads version {reads}: {way}")
+}
+
+/// Copies the file at `file` beside it, before it is replaced for good, as `<file>.<why>`, or
+/// `<file>.<why>-2` and on when a copy with other contents has that name: no copy is ever
+/// replaced. It takes the file's permissions, so a private file's copy is private. Nothing with
+/// no file, or with a copy that holds the same already.
+///
+/// # Errors
+///
+/// When `file` cannot be read, or the copy cannot be written: what is there is then not to be
+/// replaced.
+pub(crate) fn keep_copy(file: &Path, why: &str) -> io::Result<()> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let permissions = fs::metadata(file)?.permissions();
+
+    for number in 1_u32.. {
+        let mut name = file.as_os_str().to_owned();
+        name.push(format!(".{why}"));
+        if number > 1 {
+            name.push(format!("-{number}"));
+        }
+
+        let copy = PathBuf::from(name);
+        let created = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(permissions.mode() & 0o7777)
+            .open(&copy);
+        let mut out = match created {
+            Ok(out) => out,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
+                    return Ok(());
+                }
+
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+
+        let written = out.write_all(&bytes).and_then(|()| out.sync_all());
+        if written.is_err() {
+            // A part of a copy would pass for one.
+            drop(fs::remove_file(&copy));
+        }
+
+        return written;
+    }
+
+    Ok(())
+}
+
+/// Writes `value`, of format version `version`, to `file` as [`save_json`] does. A file there of
+/// an older version is first copied beside it ([`keep_copy`]) as `<file>.v<its version>`: an older
+/// Postil cannot read what replaces it.
+///
+/// # Errors
+///
+/// As [`keep_copy`] and [`write_atomically`]; the file is then as it was.
+pub(crate) fn save_versioned<T: Serialize>(file: &Path, version: u32, value: &T) -> io::Result<()> {
+    if let Some(stored) = version_at(file).filter(|stored| *stored < version) {
+        keep_copy(file, &format!("v{stored}"))?;
+    }
+
+    save_json(file, value)
+}
+
+/// The `version` of the file at `file`, of which only the start is read where that tells it;
+/// `None` when there is no file, or none can be told.
+fn version_at(file: &Path) -> Option<u32> {
+    use std::io::Read as _;
+
+    let mut head = Vec::new();
+    File::open(file)
+        .ok()?
+        .take(64)
+        .read_to_end(&mut head)
+        .ok()?;
+
+    peek_leading_version(&head).or_else(|| version_of(&fs::read(file).ok()?).ok())
 }
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
@@ -190,27 +281,7 @@ fn version_of(json: &[u8]) -> serde_json::Result<u32> {
 /// Whether `file` exists and holds a JSON object whose `version` is newer than `version`,
 /// peeking the leading bytes first so common versioned files are checked in O(1) I/O.
 pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
-    use std::io::Read as _;
-
-    let mut head = Vec::new();
-    if File::open(file)
-        .and_then(|handle| handle.take(64).read_to_end(&mut head))
-        .is_err()
-    {
-        return false;
-    }
-
-    if let Some(stored) = peek_leading_version(&head)
-        && stored <= version
-    {
-        return false;
-    }
-
-    let Ok(bytes) = fs::read(file) else {
-        return false;
-    };
-
-    version_of(&bytes).is_ok_and(|stored| stored > version)
+    version_at(file).is_some_and(|stored| stored > version)
 }
 
 /// Writes `value` to `file` as pretty JSON ending in a newline, through [`write_atomically`].
@@ -518,6 +589,63 @@ fn config_dir_from(xdg_config_home: Option<OsString>, home: Option<OsString>) ->
 mod tests {
     use super::*;
     use crate::testing::{TempDir, skip_as_root};
+    use std::os::unix::fs::MetadataExt as _;
+
+    /// Each copy stays: another with the same name has a number, and the same is kept once.
+    #[test]
+    fn a_copy_kept_replaces_no_other_and_is_as_private_as_its_file() {
+        let dir = crate::testing::TempDir::new("files-keep-copy");
+        let file = dir.path().join("a.json");
+        let copy = |name: &str| fs::read_to_string(dir.path().join(name)).ok();
+        keep_copy(&file, "v1").unwrap();
+        assert_eq!(copy("a.json.v1"), None, "no file, no copy");
+
+        for text in ["one", "one", "two", "one"] {
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            keep_copy(&file, "v1").unwrap();
+        }
+        assert_eq!(copy("a.json.v1").as_deref(), Some("one"));
+        assert_eq!(copy("a.json.v1-2").as_deref(), Some("two"));
+        assert_eq!(copy("a.json.v1-3"), None);
+        let mode = fs::metadata(dir.path().join("a.json.v1")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Only a file of an older version is copied, whatever the order of its keys; one whose copy
+    /// cannot be made is not replaced.
+    #[test]
+    fn a_save_over_an_older_version_keeps_it_or_writes_nothing() {
+        let dir = crate::testing::TempDir::new("files-save-versioned");
+        let file = dir.path().join("a.json");
+        let names = || fs::read_dir(dir.path()).unwrap().count();
+        let new = serde_json::json!({ "version": 3 });
+        for same_or_none in [None, Some(r#"{"version": 3}"#), Some("not json")] {
+            if let Some(text) = same_or_none {
+                fs::write(&file, text).unwrap();
+            }
+            save_versioned(&file, 3, &new).unwrap();
+            assert_eq!(names(), 1, "{same_or_none:?}");
+        }
+
+        let older = r#"{"notes": [], "version": 2}"#;
+        fs::write(&file, older).unwrap();
+        save_versioned(&file, 3, &new).unwrap();
+        let kept = fs::read_to_string(dir.path().join("a.json.v2")).unwrap();
+        assert_eq!(kept, older);
+
+        if crate::testing::skip_as_root() {
+            return;
+        }
+
+        let locked = r#"{"version": 1}"#;
+        fs::write(&file, locked).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let saved = save_versioned(&file, 3, &new);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(saved.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), locked);
+    }
 
     #[test]
     fn config_dir_prefers_an_absolute_xdg_config_home_and_falls_back_to_home() {

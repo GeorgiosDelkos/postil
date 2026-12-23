@@ -532,10 +532,19 @@ As built (`src/notes.rs`):
   note, `body`, `anchor` (`found` or `lost`, optional on read because every read recomputes
   it), `state`, `intent`, and `memory` and `context` when it has them. Unknown fields are
   refused, so a typo in a hand edit fails loudly instead of being dropped on the next write.
-- **Every new field is a new format version, and a build reads only its own** (decided with
-  the owner on 2026-12-10: no migration and no reading of older shapes). A file of any other
-  version, older or newer, is refused with its version named and left as it is: it is never
-  read as empty, since the next note would then replace every note in it.
+- **Every new field is a new format version, and a build reads its own and the one before**
+  (decided with the owner on 2026-12-23, for the notes, the settings, the run logs, the threads
+  and the pipelines; it reverses the decision of 2026-12-10, "no migration and no reading of
+  older shapes", made while Postil had no users). So a build reads what the last one wrote:
+  version 7 here, which lacks only `context`. Before the first write over an older file, that
+  file is copied beside it as `review.json.v7` (`files::save_versioned`); without the copy
+  nothing is written. No copy is ever replaced or removed by Postil: to go back to the older
+  Postil, quit, and put the copy back under the file's own name. What was written since is not
+  in it.
+- **A file of any other version is refused** with its version named and left as it is, and one of a
+  newer version is never written to: it is never read as empty, since the next note would then
+  replace every note in it. No message advises moving such a file away, which would start with no
+  notes, threads or plans and could cost work; only an analysis, which can be drawn again, may be.
 - **`target`** is `"lines"`, `"file"` or `"folder"`, written for every note. A
   line note has `lines` and `snippet`; a file or folder note has neither, and a note whose
   fields do not fit its target is refused. The
@@ -1198,9 +1207,9 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   a restart the newest readable log is shown; one without an end reads as unfinished (the
   app quit during it, or another window runs it). Lines are decoded one by one, so a torn
   write spoils only its line, which is reported; an unreadable newer log is skipped and
-  named. Nothing is synced: a crash costs at most the last lines. Only the current version
-  of the log is read (10; decided with the owner on 2026-12-10): a log of any other version
-  is skipped and named as an unreadable one is, and never deleted. The header holds
+  named. Nothing is synced: a crash costs at most the last lines. The current version
+  of the log is read (11) and the one before it (10; "Every new field is a new format version"
+  above): a log of any other version is skipped and named as an unreadable one is, and never deleted. The header holds
   `readOnly` for every run in a thread that only reads (an ask and its
   follow-ups: no snapshot, no report, every tool call but a read refused), and the `undone`
   entry is logged before the end of a read-only run whose edits Postil put back, which becomes
@@ -1607,9 +1616,8 @@ patterns.
   was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Its `effort`
   is the level it ran at. Only version 10 is read, and versions 6 to 9, which lack only
   `lastPushedAt` (added in 7), `session` (added in 8), `isDraftAt` (added in 9) and the session's
-  `effort` (added in 10) and are read as they are (decided with the owner on 2026-12-10 that
-  no older shape is read; each is the shape of 10 with optional fields fewer, an exception the owner approved on 2026-12-19,
-  as an older Postil, whose record denies unknown fields, would otherwise fail on the new field
+  `effort` (added in 10) and are read as they are (each is the shape of 10 with optional fields
+  fewer; a new field takes a new version, as an older Postil, whose record denies unknown fields, would otherwise fail on the new field
   rather than refuse the version): a record of any other version, older or newer, is refused
   with its version named and left as it is, never read as no threads, since the sweep would
   then free the worktrees its threads use.
@@ -3236,8 +3244,9 @@ it started from; a file changed since (another window, a hand edit) refuses the 
 dialog shows the file as it now is. Without that, saving the whole settings would drop the
 other change. The check and the write are not one step: saves in one Postil take turns, but
 two Postil processes saving in the same instant can both pass the check, and the later wins.
-Reset names no revision: it writes the defaults over whatever the file holds, which is what
-it is for.
+Reset names the revision too, and writes the defaults over whatever the file holds, which is
+what it is for, once a copy of it stands beside it as `settings.json.before-reset`. A file that
+cannot be read cannot be copied, so it is not reset: its permissions come first.
 
 When `~/.config/postil/settings.json` does not exist yet (first launch, outside `--bench`),
 a modal startup wizard (`ui/wizard.js`, `ui/wizard-dialog.js`) opens over the window and walks

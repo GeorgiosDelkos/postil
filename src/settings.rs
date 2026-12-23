@@ -3,10 +3,10 @@
 //!
 //! The file is the engineer's own choices, so it is never replaced behind their back. A file
 //! that cannot be read, does not parse, or breaks a rule below (a hand edit gone wrong) leaves
-//! the defaults in effect and blocks saving: the dialog says why and offers Reset, which
-//! writes the defaults over it on purpose. A file of another format version is treated the same
-//! way, so running an older build cannot drop a newer build's settings. A missing file is the
-//! defaults, and the first save creates it.
+//! the defaults in effect and blocks saving: the dialog says why and offers Reset, which writes
+//! the defaults over it on purpose, with a copy of it kept beside it. A file of a format
+//! version not read here is treated the same way, so running an older build cannot drop a newer
+//! build's settings. A missing file is the defaults, and the first save creates it.
 //!
 //! The agent notes are sent to, the analyzer, each reviewer and each entry of a capability tier
 //! is a slot: an agent's name and the model it runs (`{"name": "Claude", "model": "opus"}`,
@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::effort::{EffortChoice, EffortJob, EffortWord};
 use crate::error::{Error, Result};
-use crate::files::{Versioned, other_version, parse_versioned, save_json};
+use crate::files::{Versioned, keep_copy, other_version, parse_versioned, save_versioned};
 
 /// The format version this build writes.
 const VERSION: u32 = 7;
@@ -909,16 +909,25 @@ pub(crate) fn save(file: &Path, settings: &Settings, revision: &str) -> Result<(
 
 /// Writes the defaults to `file`, over whatever it holds, if it is still at `revision`, as
 /// the engineer saw it: a fix made since by hand or in another window is not reset unseen.
-/// A file that cannot be used is reset all the same: that is what Reset is for.
+/// A file that cannot be used is reset all the same: that is what Reset is for. What it held is
+/// kept beside it, as `settings.json.before-reset` ([`keep_copy`]).
 ///
 /// # Errors
 ///
 /// [`Error::SettingsChanged`] when the file is no longer at `revision`, and nothing is
-/// written; [`Error::WriteSettings`] when the file cannot be written.
+/// written; [`Error::WriteSettings`] when the file or its copy cannot be written, and the file is
+/// then as it was.
 pub(crate) fn reset(file: &Path, revision: &str) -> Result<()> {
     if read(file).1 != revision {
         return Err(Error::SettingsChanged);
     }
+
+    let unwritten = |source| Error::WriteSettings {
+        path: file.to_owned(),
+        source,
+    };
+    keep_copy(file, "before-reset").map_err(unwritten)?;
+
     write(file, &Settings::default())
 }
 
@@ -927,7 +936,7 @@ fn write(file: &Path, settings: &Settings) -> Result<()> {
         version: VERSION,
         settings,
     };
-    save_json(file, &stored).map_err(|source| Error::WriteSettings {
+    save_versioned(file, VERSION, &stored).map_err(|source| Error::WriteSettings {
         path: file.to_owned(),
         source,
     })

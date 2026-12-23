@@ -38,15 +38,17 @@
 //! it does not freeze the window. A script that edits `review.json` without taking that lock
 //! can still lose an edit made during a write, a window of milliseconds.
 //!
-//! The format has a version, and a build reads only its own: a file of any other version is
-//! refused and left as it is, never read as empty, since the next note would then replace
-//! every note in it. A build also refuses fields it does not know, so a typo in a hand edit
-//! fails loudly instead of being dropped on the next write. The file holds `nextId`, the id
-//! the next note gets, so a deleted note's id is never given again. Each note has a `target`
-//! (`lines`, `file` or `folder`; a file or folder note has no `lines` or `snippet`), a
-//! `state`, an `intent` (`change` or `ask`), a `memory` when a team memory was remembered
-//! from it, and for a line note a `context`, the lines around its snippet where it was last
-//! placed ([`Context`]), which tells copies of the snippet apart.
+//! The format has a version, and a build reads its own and the one before
+//! ([`VERSION_BEFORE_CONTEXT`]): a file of any other version is refused and left as it is,
+//! never read as empty, since the next note would then replace every note in it. The first
+//! write over an older file keeps a copy of it beside it (`files::save_versioned`). A build
+//! also refuses fields it does not know, so a typo in a hand edit fails loudly instead of being
+//! dropped on the next write. The file holds `nextId`, the id the next note gets, so a deleted
+//! note's id is never given again. Each note has a `target` (`lines`, `file` or `folder`; a
+//! file or folder note has no `lines` or `snippet`), a `state`, an `intent` (`change` or
+//! `ask`), a `memory` when a team memory was remembered from it, and for a line note a
+//! `context`, the lines around its snippet where it was last placed ([`Context`]), which tells
+//! copies of the snippet apart.
 //!
 //! A path in the file must be written as git writes paths (`Repo::kind`): one written another
 //! way (`./a.rs`, `src//a.rs`), which the page never sent, reads as lost.
@@ -73,7 +75,7 @@ use crate::anchor::{
     CONTEXT_LINES, Context, LineRange, Target, TargetKind, is_at, locate, locate_in_context,
 };
 use crate::error::{Error, Record, Result};
-use crate::files::{self, Versioned, other_version, parse_versioned, save_json};
+use crate::files::{self, Versioned, other_version, parse_versioned, save_versioned};
 use crate::memory::MemoryId;
 use crate::profile::PromptProfile;
 use crate::repo::{PathKind, Repo};
@@ -81,9 +83,13 @@ use crate::report;
 use crate::settings::TeamMemory;
 use crate::standards;
 
-/// The format version this build writes, and the only one it reads: a file of another
-/// version is refused, not rewritten.
+/// The format version this build writes. It reads this one and [`VERSION_BEFORE_CONTEXT`]: a file
+/// of another version is refused, not rewritten.
 const VERSION: u32 = 8;
+
+/// The version before a line note's `context`, read as it is: that field may be absent, and is
+/// taken as the note is placed.
+const VERSION_BEFORE_CONTEXT: u32 = 7;
 
 /// Reads the review file and places every note: a line note where its snippet is now, a file
 /// or folder note by whether its path is still there, calling `before_placing` with the notes
@@ -1230,8 +1236,14 @@ impl Review {
 
         // A file of another version is refused, and so never written over: read as empty,
         // the next note would replace every note in it.
-        let mut review: Self =
-            parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
+        let mut review: Self = parse_versioned(json.as_bytes(), VERSION)
+            .or_else(|error| match error {
+                Versioned::Other(VERSION_BEFORE_CONTEXT) => {
+                    parse_versioned(json.as_bytes(), VERSION_BEFORE_CONTEXT)
+                }
+                other => Err(other),
+            })
+            .map_err(|error| match error {
                 Versioned::Other(version) => invalid(other_version(version, VERSION)),
                 Versioned::Parse(source) => Error::ParseRecord {
                     record: Record::Review,
@@ -1239,6 +1251,7 @@ impl Review {
                     source,
                 },
             })?;
+        review.version = VERSION;
         let mut seen = HashSet::with_capacity(review.notes.len());
         for note in &review.notes {
             if !seen.insert(note.id) {
@@ -1253,9 +1266,9 @@ impl Review {
         Ok(review)
     }
 
-    /// Replaces the review file with this review (`files::save_json`).
+    /// Replaces the review file with this review (`files::save_versioned`).
     fn save(&self, file: &Path) -> Result<()> {
-        save_json(file, self).map_err(|source| Error::WriteRecord {
+        save_versioned(file, VERSION, self).map_err(|source| Error::WriteRecord {
             record: Record::Review,
             path: file.to_owned(),
             source,
