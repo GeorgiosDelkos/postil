@@ -2,8 +2,8 @@
 //!
 //! Runs automatically regardless of Autopilot state so open issues are re-evaluated against the
 //! live repository whenever their cached evaluation is missing, older than the configured
-//! freshness timer (`lanes.issueEvalIntervalHours`), or invalidated by a new repo `HEAD` commit
-//! or updated issue revision.
+//! freshness timer (`lanes.issueEvalIntervalHours`), or invalidated by an updated issue revision.
+//! A new commit alone does not: every push would have every open issue evaluated again.
 //!
 //! Safety guarantees:
 //! - Strictly read-only: ACP permission requests allow only [`crate::run::is_read_only_tool_call`]
@@ -208,14 +208,9 @@ pub(crate) fn issue_has_pr_or_active_work(item: &HubItem) -> bool {
 }
 
 /// Returns `true` when `item` is an open issue whose background AI evaluation is missing, past
-/// `interval_secs`, or invalidated by a newer issue revision or repository `HEAD` commit.
+/// `interval_secs`, or invalidated by a newer issue revision.
 /// Always returns `false` when [`issue_has_pr_or_active_work`] is true.
-pub(crate) fn is_evaluation_stale(
-    item: &HubItem,
-    current_repo_head: Option<&str>,
-    interval_secs: u64,
-    now: u64,
-) -> bool {
+pub(crate) fn is_evaluation_stale(item: &HubItem, interval_secs: u64, now: u64) -> bool {
     if item.kind != WorkKind::Issue || issue_has_pr_or_active_work(item) {
         return false;
     }
@@ -227,18 +222,11 @@ pub(crate) fn is_evaluation_stale(
         return true;
     }
 
-    if let Some(head) = current_repo_head
-        && eval.repo_head.as_deref() != Some(head)
-    {
-        return true;
-    }
-
     now.saturating_sub(eval.evaluated_at) >= interval_secs
 }
 
 /// Inputs needed to check staleness and skip busy or backed-off issues.
 pub(crate) struct StaleSearch<'a> {
-    pub(crate) repo_heads: &'a HashMap<String, Option<String>>,
     pub(crate) interval_secs: u64,
     pub(crate) now: u64,
     pub(crate) failed_until: &'a HashMap<EvalKey, u64>,
@@ -269,12 +257,7 @@ pub(crate) fn pick_next_stale_issue(
                 return false;
             }
 
-            let head = search
-                .repo_heads
-                .get(&item.repo_path)
-                .and_then(Option::as_deref);
-
-            is_evaluation_stale(item, head, search.interval_secs, search.now)
+            is_evaluation_stale(item, search.interval_secs, search.now)
         })
         .max_by_key(|item| {
             let never_evaluated = u8::from(item.ai_evaluation.is_none());
@@ -1026,7 +1009,6 @@ impl IssueEvaluator {
     pub(crate) fn enqueue_background_if_idle(
         &self,
         items: &[HubItem],
-        repo_heads: &HashMap<String, Option<String>>,
         interval_secs: u64,
         ctx: EvalContext,
     ) -> bool {
@@ -1042,7 +1024,6 @@ impl IssueEvaluator {
         }
 
         let search = StaleSearch {
-            repo_heads,
             interval_secs,
             now,
             failed_until: &state.failed_until,
@@ -1766,24 +1747,21 @@ mod tests {
     }
 
     #[test]
-    fn staleness_tracks_missing_age_repo_head_and_issue_revision() {
+    fn staleness_tracks_missing_age_and_issue_revision() {
         let mut item = sample_issue(10, "Cache race", "2026-12-10T00:00:00Z");
         let day = 24 * 3600;
         let now = 100_000;
-        assert!(is_evaluation_stale(&item, Some("abc"), day, now));
+        assert!(is_evaluation_stale(&item, day, now));
 
         item.apply_ai_evaluation(eval_at(now - 3600, Some("abc"), "2026-12-10T00:00:00Z"));
-        assert!(!is_evaluation_stale(&item, Some("abc"), day, now));
+        assert!(!is_evaluation_stale(&item, day, now));
 
         // Past freshness timer -> stale.
-        assert!(is_evaluation_stale(&item, Some("abc"), day, now + day));
-
-        // New repo HEAD commit -> stale even within timer.
-        assert!(is_evaluation_stale(&item, Some("def"), day, now));
+        assert!(is_evaluation_stale(&item, day, now + day));
 
         // Updated issue revision -> stale even within timer.
         item.revision = "2026-12-11T00:00:00Z".to_owned();
-        assert!(is_evaluation_stale(&item, Some("abc"), day, now));
+        assert!(is_evaluation_stale(&item, day, now));
     }
 
     #[test]
@@ -1967,14 +1945,12 @@ mod tests {
         let mut never = sample_issue(3, "Brand new issue", "t1");
         never.priority_score = 40;
 
-        let heads = HashMap::from([("/tmp/repo".to_owned(), Some("h1".to_owned()))]);
         let backoff = HashMap::new();
 
         // Unevaluated issue #3 comes before already-evaluated stale #2.
         let picked = pick_next_stale_issue(
             &[fresh.clone(), stale_old.clone(), never.clone()],
             &StaleSearch {
-                repo_heads: &heads,
                 interval_secs: day,
                 now,
                 failed_until: &backoff,
@@ -1989,7 +1965,6 @@ mod tests {
         let picked = pick_next_stale_issue(
             &[fresh, stale_old, never],
             &StaleSearch {
-                repo_heads: &heads,
                 interval_secs: day,
                 now,
                 failed_until: &backoff,
@@ -2127,13 +2102,11 @@ mod tests {
         lock(&eval.state).last_background_finished = Some(std::time::Instant::now());
 
         let stale = sample_issue(1, "Still stale", "t1");
-        let heads = HashMap::from([(stale.repo_path.clone(), Some("h1".to_owned()))]);
 
         // Inside cooldown with a stale issue waiting: do NOT start yet, but return `true` so the
         // Hub scheduler stays on its short retry tick instead of sleeping for 10 minutes.
         assert!(eval.enqueue_background_if_idle(
             std::slice::from_ref(&stale),
-            &heads,
             3600,
             dummy_ctx("true"),
         ));
@@ -2142,7 +2115,7 @@ mod tests {
         // When no stale issues exist during cooldown, return `false` so the scheduler can sleep.
         let mut fresh = stale;
         fresh.apply_ai_evaluation(eval_at(now_secs(), Some("h1"), "t1"));
-        assert!(!eval.enqueue_background_if_idle(&[fresh], &heads, 3600, dummy_ctx("true"),));
+        assert!(!eval.enqueue_background_if_idle(&[fresh], 3600, dummy_ctx("true"),));
         eval.close();
     }
 
@@ -2815,12 +2788,7 @@ rl.on('line', (line) => {{
             url: "https://github.com/o/r/pull/50".to_owned(),
             is_draft: true,
         });
-        assert!(!is_evaluation_stale(
-            &with_linked_pr,
-            Some("h1"),
-            3600,
-            10_000
-        ));
+        assert!(!is_evaluation_stale(&with_linked_pr, 3600, 10_000));
 
         let mut with_pipe_pr = sample_issue(2, "Has pipeline PR", "2026-01-01T00:00:00Z");
         with_pipe_pr.pipeline = Some(pipe_with(
@@ -2834,12 +2802,7 @@ rl.on('line', (line) => {{
                 out_of_date: false,
             }),
         ));
-        assert!(!is_evaluation_stale(
-            &with_pipe_pr,
-            Some("h1"),
-            3600,
-            10_000
-        ));
+        assert!(!is_evaluation_stale(&with_pipe_pr, 3600, 10_000));
 
         let mut ready_to_open = sample_issue(3, "Completed worktree", "2026-01-01T00:00:00Z");
         ready_to_open.pipeline = Some(pipe_with(
@@ -2847,12 +2810,7 @@ rl.on('line', (line) => {{
             Some(ThreadState::Open),
             None,
         ));
-        assert!(!is_evaluation_stale(
-            &ready_to_open,
-            Some("h1"),
-            3600,
-            10_000
-        ));
+        assert!(!is_evaluation_stale(&ready_to_open, 3600, 10_000));
 
         // A closed (unmerged) PR whose thread was discarded resumes automatic evaluation.
         let mut closed_pr = sample_issue(4, "Closed unmerged PR", "2026-01-01T00:00:00Z");
@@ -2867,7 +2825,7 @@ rl.on('line', (line) => {{
                 out_of_date: false,
             }),
         ));
-        assert!(is_evaluation_stale(&closed_pr, Some("h1"), 3600, 10_000));
+        assert!(is_evaluation_stale(&closed_pr, 3600, 10_000));
     }
 
     #[test]
@@ -2917,8 +2875,8 @@ rl.on('line', (line) => {{
 
         assert_eq!(i42.linked_pr.as_ref().map(|p| p.number), Some(101));
         assert!(i43.linked_pr.is_none());
-        assert!(!is_evaluation_stale(i42, Some("h1"), 3600, 10_000));
-        assert!(is_evaluation_stale(i43, Some("h1"), 3600, 10_000));
+        assert!(!is_evaluation_stale(i42, 3600, 10_000));
+        assert!(is_evaluation_stale(i43, 3600, 10_000));
 
         let view = hub.view();
         let pr_view = view

@@ -187,6 +187,7 @@ impl Runner {
                 }
                 Ok(opened) => {
                     let effort = opened.agent.effort().clone();
+                    let started = Arc::clone(&pending.run);
                     Self::finish_opened_session(
                         slot,
                         pending,
@@ -196,6 +197,7 @@ impl Runner {
                     );
                     drop(slots);
                     runner.stage_effort(&id, &run_id, effort);
+                    runner.watch_stage(&id, &started);
                 }
             }
 

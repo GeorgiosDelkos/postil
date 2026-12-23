@@ -4898,6 +4898,35 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
   assert.equal(await page.locator("#run .run-label").textContent(), "Run");
 });
 
+test("a run's dialog leads with the pull request once its thread has one", async (t) => {
+  const { page, api } = await openProject(t);
+  let standing = "open";
+  await page.route("**/api/thread?id=R1", async (route) => {
+    const response = await route.fetch();
+    const thread = await response.json();
+    const pull = { url: "https://github.com/o/r/pull/7", state: standing, isDraft: true };
+    const json = thread && { ...thread, tip: "bbb", pullRequest: pull };
+    await route.fulfill({ response, json });
+  });
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const detail = await openRunDetail(page);
+  await stopTwice(page, detail);
+  await detail.getByRole("button", { name: "Apply", disabled: false }).waitFor();
+
+  const ends = detail.locator(".run-actions-end > *");
+  assert.deepEqual((await ends.allTextContents()).slice(-3), ["Apply", "Discard", "PR #7open"]);
+  const main = detail.locator(".run-actions-end > .primary");
+  assert.deepEqual(await main.allTextContents(), ["PR #7open"]);
+
+  // Merged, there is nothing left to lead with.
+  standing = "merged";
+  await page.reload();
+  await page.locator("#tab-run").click();
+  await openRunDetail(page);
+  await ends.filter({ hasText: "PR #7merged" }).waitFor();
+  assert.equal(await main.count(), 0);
+});
+
 test("the run's dialog shows its branch, and Apply ends the thread once the run stops", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
@@ -10678,6 +10707,85 @@ test("the Work Tree deletes a finished ask, Clear keeps the open ones, and no lo
   await page.locator("#toggle-files").waitFor();
   await page.waitForTimeout(1000);
   assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
+});
+
+test("a fix run of findings asked for again after it failed to start makes no note twice", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  // Its thread was applied, so the findings go to a new run, as notes.
+  const pipeline = {
+    id: "R80",
+    kind: "issue",
+    number: 80,
+    title: "Applied issue with findings",
+    lane: "easy",
+    status: "completed",
+    implementRunId: "R80",
+    stages: ["implement", "reviewJudge"].map((kind, index) => ({
+      index,
+      kind,
+      label: kind,
+      agent: "Claude",
+      status: "completed",
+      runId: "R80",
+    })),
+    findings: [
+      { id: "F1", severity: "medium", text: "Rename one.", path: "src/a.rs", line: 1 },
+      { id: "F2", severity: "medium", text: "Nothing is documented." },
+    ],
+  };
+  const thread = {
+    id: "R80",
+    state: "applied",
+    mode: "work",
+    branch: "b",
+    fork: "aaa",
+    tip: "bbb",
+  };
+  const run = { id: "R80", agent: "Claude", title: pipeline.title, status: "ended" };
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: ["R80"], index: [run], live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route("**/api/thread?id=R80", (route) => route.fulfill({ json: thread }));
+  const sent = [];
+  await page.route("**/api/run", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(JSON.parse(route.request().postData()).notes);
+
+    return route.fulfill({ status: 409, contentType: "text/plain", body: "busy right now" });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Applied issue with findings" });
+  const fix = page.locator("#hub").getByRole("button", { name: "Fix All Findings (2)" });
+  for (const times of [1, 2]) {
+    await fix.click();
+    const deadline = Date.now() + 4000;
+    while (sent.length < times && Date.now() < deadline) await page.waitForTimeout(50);
+    assert.equal(sent.length, times);
+  }
+
+  const { notes } = await api("api/notes");
+  assert.deepEqual(
+    notes.map((note) => [note.path, note.target, note.body]),
+    [
+      ["src/a.rs", "lines", "Rename one."],
+      ["", "folder", "Nothing is documented."],
+    ],
+  );
+  assert.deepEqual(sent[1], sent[0]);
+
+  // A note on the whole repository has no place to show.
+  await page.reload();
+  // The Work view comes back; the notes are beside the code.
+  await page.locator("#hub").waitFor({ state: "visible" });
+  await page.locator("#toggle-files").click();
+  await page.locator("#notes .note", { hasText: "Nothing is documented." }).click();
+  const detail = page.locator("#note-dialog");
+  await detail.getByText("whole repository").first().waitFor();
+  assert.equal(await detail.locator(".note-dialog-show").count(), 0);
 });
 
 test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {

@@ -5,7 +5,7 @@
 //! state in `<git dir>/postil/pipelines.json` so Plan Gates and stage history survive restarts,
 //! and executes every stage as a real Postil [`Run`] in the thread's worktree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -30,9 +30,11 @@ use crate::panics;
 use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
+use crate::run::evidence;
 use crate::run::log::{
     DeniedPermission, Origin, Run, log_file, read_header, run_number, run_numbers,
 };
+use crate::run::stage_limits::{force_stop, is_news};
 use crate::run::{
     Content, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest, Runner,
 };
@@ -373,7 +375,7 @@ pub(crate) struct PipelineRun {
 
 impl PipelineRun {
     /// The issue or pull request it works on.
-    fn item(&self) -> (WorkKind, u64) {
+    pub(super) fn item(&self) -> (WorkKind, u64) {
         (self.kind, self.number)
     }
 
@@ -390,7 +392,7 @@ impl PipelineRun {
     }
 
     /// Whether `run_id` is the run of its current stage.
-    fn is_on_run(&self, run_id: &str) -> bool {
+    pub(super) fn is_on_run(&self, run_id: &str) -> bool {
         self.stages
             .get(self.current_stage)
             .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id))
@@ -411,7 +413,7 @@ impl PipelineRun {
     }
 
     /// Fails the pipeline at its stage `index`, which says `why`.
-    fn fail_at(&mut self, index: usize, why: String) {
+    pub(super) fn fail_at(&mut self, index: usize, why: String) {
         self.status = PipelineStatus::Failed;
         let stage = &mut self.stages[index];
         stage.status = StageStatus::Failed;
@@ -531,6 +533,46 @@ impl PipelineRun {
         std::iter::once(self.id.as_str())
             .chain(self.history_run_ids.iter().map(String::as_str))
             .chain(stages)
+    }
+
+    /// The run of the stage that did the pipeline's work, never a planner's.
+    fn implementer_run(&self) -> Option<&str> {
+        self.implement_run_id.as_deref().or_else(|| {
+            self.stages
+                .iter()
+                .rev()
+                .find(|s| s.kind == StageKind::Implement && s.status == StageStatus::Completed)
+                .and_then(|s| s.run_id.as_deref())
+        })
+    }
+
+    /// The runs of the pipeline's work: the implementer's, from its first try on, as a retry goes
+    /// on in the same worktree, and every one after it.
+    fn work_runs(&self) -> Vec<String> {
+        let Some(implementer) = self.implementer_run().and_then(run_number) else {
+            return Vec::new();
+        };
+
+        let implements = |index: usize| {
+            let stage = self.stages.get(index);
+            stage.is_some_and(|stage| stage.kind == StageKind::Implement)
+        };
+        let first = self
+            .earlier_tries
+            .iter()
+            .filter(|done| implements(done.stage))
+            .filter_map(|done| run_number(&done.run_id))
+            .fold(implementer, u64::min);
+        let later = self.run_ids().filter_map(run_number);
+        let numbers: BTreeSet<u64> = later
+            .filter(|number| *number > first)
+            .chain([first, implementer])
+            .collect();
+
+        numbers
+            .into_iter()
+            .map(|number| format!("R{number}"))
+            .collect()
     }
 
     /// Stops the pipeline, failing a stage that was running with `why`.
@@ -1761,7 +1803,7 @@ impl Runner {
 
     /// Saves `map` to the pipelines file; whether it was saved. A save that fails is kept as
     /// [`Runner::pipelines_not_saved`], which the Hub says, so a caller need not look.
-    fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
+    pub(super) fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
         let now = now_secs();
         // Another process's pipelines get their times from it.
         for pipeline in map
@@ -2100,6 +2142,7 @@ impl Runner {
     /// pipeline's own change: a run's part is no change of the Hub's
     /// ([`super::Signals::hub`]).
     pub(super) fn pipeline_changed(&self) {
+        self.close_settled_waits();
         (self.notify)();
         (self.hub_notify)();
     }
@@ -2198,15 +2241,7 @@ impl Runner {
                     return;
                 }
 
-                // An agent that does not stop when asked would keep its place among the
-                // repository's agents, and the thread's lock that Retry needs, with nobody
-                // there to press Stop again: the second Stop, which kills it, is made here.
-                std::thread::sleep(crate::run::FORCE_AFTER);
-                if let Some(runner) = runner.upgrade()
-                    && runner.slots().live_slot(&run_id).is_some()
-                {
-                    drop(runner.cancel(&run_id));
-                }
+                force_stop(&runner, &run_id);
             });
         // No thread: the stage waits for as long as it takes, as before.
         drop(timer);
@@ -2232,31 +2267,15 @@ impl Runner {
         }) else {
             return false;
         };
-        let item = {
-            let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map.get_mut(thread_id) else {
-                return false;
-            };
-            if pipeline.status != PipelineStatus::Running || !pipeline.is_on_run(run_id) {
-                return false;
-            }
+        let item = lock(&self.pipelines).get(thread_id).map(PipelineRun::item);
+        if !self.stop_stage(thread_id, run_id, unanswered(&request, waited)) {
+            return false;
+        }
 
-            pipeline.fail_at(pipeline.current_stage, unanswered(&request, waited));
-
-            let item = pipeline.item();
-            self.persist_pipelines(&mut map);
-            item
-        };
-
-        self.pipeline_changed();
-
-        // The pipeline failed first: a Stop of its running stage would say the engineer
-        // stopped it.
-        drop(self.cancel(run_id));
         self.tell_request(&RunRequest {
             run_id: run_id.to_owned(),
             request,
-            item: Some(item),
+            item,
             state: RequestState::Unanswered(waited),
         });
 
@@ -2284,7 +2303,7 @@ impl Runner {
     }
 
     /// Tells the request callback of `request`, if one is wired.
-    fn tell_request(&self, request: &RunRequest) {
+    pub(super) fn tell_request(&self, request: &RunRequest) {
         let told = lock(&self.request_callback).clone();
         if let Some(tell) = told {
             tell(self.repo.root(), request);
@@ -2375,6 +2394,7 @@ impl Runner {
 
         // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
         (self.hub_notify)();
+        self.tell_where_it_stopped(thread_id);
     }
 
     /// Keeps the effort run `run_id` has in effect with its stage of pipeline `thread_id`, for
@@ -2427,18 +2447,20 @@ impl Runner {
     }
 
     /// Fails stage `stage`, which `advance_pipeline` moved the pipeline to and which could
-    /// not start, with `error`. Not once the pipeline moved on meanwhile: a pipeline stopped
-    /// while its next stage was launching stays stopped.
-    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, error: &Error) {
+    /// not start, with `why`. Not once the pipeline moved on meanwhile: a pipeline stopped
+    /// while its next stage was launching stays stopped. Returns whether it failed the stage.
+    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, why: String) -> bool {
         let mut map = lock(&self.pipelines);
         let Some(pipeline) = map
             .get_mut(thread_id)
             .filter(|pipeline| awaits_launch(pipeline, stage))
         else {
-            return;
+            return false;
         };
-        pipeline.fail_at(stage, error_chain(error));
+        pipeline.fail_at(stage, why);
         self.persist_pipelines(&mut map);
+
+        true
     }
 
     /// Starts a new Lane pipeline (`Easy`, `Middle`, or `Hard`) for a GitHub Issue or PR.
@@ -3476,7 +3498,7 @@ impl Runner {
     }
 
     /// The record of thread `id`; `None` when there is none, or it cannot be read.
-    fn thread_record(&self, id: &str) -> Option<Thread> {
+    pub(super) fn thread_record(&self, id: &str) -> Option<Thread> {
         thread::find(&self.repo, id).ok().flatten()
     }
 
@@ -3808,6 +3830,7 @@ impl Runner {
         }
 
         let effort = ended.state().effort.clone();
+        let stopped = ended.state().cancel_asked.is_some();
         let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
@@ -3845,7 +3868,7 @@ impl Runner {
             effort,
             refused: self.refuse_going_on(thread_id).err(),
         };
-        let settled = {
+        let (settled, concerned) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
             let mut map = lock(&self.pipelines);
@@ -3861,15 +3884,19 @@ impl Runner {
             let on_stage =
                 pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
             let before = (on_stage || turn.answers(pipeline)).then(|| pipeline.clone());
+            let concerned = before.is_some();
 
-            panics::catch(|| self.take_in_turn(&mut map, thread_id, turn)).unwrap_or_else(|why| {
-                // Under the same lock, so nothing came between.
-                if let Some(before) = before {
-                    self.fail_after_panic(&mut map, before, why);
-                }
+            let settled = panics::catch(|| self.take_in_turn(&mut map, thread_id, turn))
+                .unwrap_or_else(|why| {
+                    // Under the same lock, so nothing came between.
+                    if let Some(before) = before {
+                        self.fail_after_panic(&mut map, before, why);
+                    }
 
-                Settled::Changed(None)
-            })
+                    Settled::Changed(None)
+                });
+
+            (settled, concerned)
         };
 
         // From here on the pipeline's status says whether it goes on.
@@ -3888,8 +3915,18 @@ impl Runner {
                     self.tell_autopilot_end(&ended);
                 }
 
+                // One that goes on is told of there, should its next stage not start.
+                let rests = matches!(step, Step::Rest);
                 self.carry_on(thread_id, step);
+                if !rests {
+                    return;
+                }
             }
+        }
+
+        let status = self.pipeline(thread_id).map(|pipeline| pipeline.status);
+        if concerned && status.is_some_and(|status| is_news(status, stopped)) {
+            self.tell_where_it_stopped(thread_id);
         }
     }
 
@@ -4088,9 +4125,16 @@ impl Runner {
         match step {
             // A stage that starts tells the page itself.
             Step::Launch(next) => {
-                if let Err(error) = self.launch_next_pipeline_stage(thread_id, next, None) {
-                    self.fail_unstarted_stage(thread_id, next, &error);
+                let refused = self.over_quota(thread_id, next).or_else(|| {
+                    let launched = self.launch_next_pipeline_stage(thread_id, next, None);
+                    launched.err().map(|error| error_chain(&error))
+                });
+                if let Some(why) = refused {
+                    let failed = self.fail_unstarted_stage(thread_id, next, why);
                     self.pipeline_changed();
+                    if failed {
+                        self.tell_where_it_stopped(thread_id);
+                    }
                 }
             }
             Step::Done { read_only } => {
@@ -4192,8 +4236,9 @@ impl Runner {
     /// Why Autopilot does not take `step` for `pipeline`, which completed, and leaves its
     /// work where an engineer's own pipeline stops; `None` when it takes it. A finding no
     /// judge ruled on is unreviewed work; a pull request with no text of the agent's would
-    /// be opened with one Postil put together; and a thread that holds nothing its pull
-    /// request lacks has nothing to push.
+    /// be opened with one Postil put together; a thread that holds nothing its pull request
+    /// lacks has nothing to push; and work whose checks failed, or that ran none, by its run
+    /// logs is not known to hold ([`evidence::unproven`]).
     fn left_to_the_engineer(&self, pipeline: &PipelineRun, step: AutopilotStep) -> Option<String> {
         let unruled = pipeline
             .findings
@@ -4211,7 +4256,7 @@ impl Runner {
             return Some(why);
         }
 
-        match step {
+        let nothing_to_send = match step {
             AutopilotStep::Open => pipeline
                 .pull_text
                 .is_none()
@@ -4222,7 +4267,15 @@ impl Runner {
                     .is_some_and(|thread| Self::has_unapplied_or_unpushed(&thread));
                 (!ahead).then(|| "its thread holds no commit the pull request lacks".to_owned())
             }
-        }
+        };
+
+        nothing_to_send.or_else(|| match self.checks_of(pipeline.work_runs()) {
+            Ok(checks) => evidence::unproven(&checks),
+            Err(error) => Some(format!(
+                "its checks could not be read: {}",
+                error_chain(&error)
+            )),
+        })
     }
 
     /// Tells Autopilot's history what came of the step for `ended`, its end set.
@@ -4654,14 +4707,7 @@ impl Runner {
         // Resolve the Implement stage run strictly (never fall back to a Plan stage run) and look
         // up only the latest completed writable follow-up *after* `impl_id` (skipping revised
         // plans, failed retries, and read-only reviews stored in `history_run_ids`).
-        let impl_id = pipeline.implement_run_id.as_deref().or_else(|| {
-            pipeline
-                .stages
-                .iter()
-                .rev()
-                .find(|s| s.kind == StageKind::Implement && s.status == StageStatus::Completed)
-                .and_then(|s| s.run_id.as_deref())
-        });
+        let impl_id = pipeline.implementer_run();
         let impl_num = impl_id.and_then(run_number).unwrap_or(0);
         let impl_summary = impl_id.and_then(|id| self.read_pr_run_summary(id));
         let followup_summary = pipeline.history_run_ids.iter().rev().find_map(|id| {
@@ -4746,21 +4792,9 @@ impl Runner {
         }
 
         // 3. Verification: executed verification commands + report checks + plan test checklist.
-        let mut verified_cmds: Vec<String> = Vec::new();
-        for command in [&impl_summary, &followup_summary]
-            .into_iter()
-            .flatten()
-            .flat_map(|summary| &summary.verified_commands)
-        {
-            if !verified_cmds.contains(command) {
-                verified_cmds.push(command.clone());
-            }
-        }
-
+        let checks = self.checks_of(pipeline.work_runs()).ok();
         let plan_tests: &[String] = pipeline.plan.as_ref().map_or(&[], |p| p.tests.as_slice());
-        if let Some(verify_md) =
-            super::pull::format_pr_verification(report, &verified_cmds, plan_tests)
-        {
+        if let Some(verify_md) = evidence::verification(checks.as_deref(), plan_tests) {
             push_section(&mut body, "Verification", &verify_md);
         }
 
