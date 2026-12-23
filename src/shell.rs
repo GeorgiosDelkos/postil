@@ -1,9 +1,9 @@
 //! The window, the webview, and the URL scheme the page talks to.
 //!
 //! The page is served from `postil://localhost/`. It is compiled into the binary, and it
-//! gets its data by `fetch` on the same scheme, which [`Site::respond`] (`site.rs`) answers
-//! in this process, on the page workers this module starts ([`spawn_site_worker`]). No
-//! socket is opened.
+//! gets its data by `fetch` on the same scheme, which
+//! [`Site::respond`](crate::site::Site::respond) answers in this process, on the page workers
+//! this module starts ([`spawn_site_worker`]). No socket is opened.
 //!
 //! One window shows one project at a time. Without one, the page shows the welcome screen
 //! (open a folder, the recent projects, or a folder dropped on the window); opening another
@@ -114,12 +114,6 @@ enum FolderPurpose {
     Open,
     /// Add a monitored repository in Postil Hub.
     Hub,
-}
-
-/// Sends `event` to the event loop. That fails only once the loop is gone, when nobody is left
-/// to act on it.
-fn send(proxy: &EventLoopProxy<AppEvent>, event: AppEvent) {
-    drop(proxy.send_event(event));
 }
 
 /// What reaches the event loop: the page's messages (through `window.ipc.postMessage`),
@@ -324,6 +318,12 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     }
 
     Ok(report)
+}
+
+/// Sends `event` to the event loop. That fails only once the loop is gone, when nobody is left
+/// to act on it.
+fn send(proxy: &EventLoopProxy<AppEvent>, event: AppEvent) {
+    drop(proxy.send_event(event));
 }
 
 /// A notifier that sends `event` to the event loop, which tells the page ([`tell_page`]), and

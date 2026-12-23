@@ -10,7 +10,7 @@ exclude_re = [
     # --no-config -j 1 -f src/shell.rs -- --test window -- --ignored`), it
     # catches a window that never opens, paints or closes; each menu, drag, theme or dictation
     # event's own arm would need the window driven through Accessibility, which it is not.
-    '^src/shell\.rs:\d+:\d+: .*\b(in|replace) (serve|on_event|has_screen)\b',
+    '^src/shell\.rs:\d+:\d+: .*\b(in|replace) (serve|on_event|on_app_event|has_screen)\b',
     # Equivalent: the highlight time budget is crossed at `>` and at `>=` alike, as the clock
     # never reads exactly the budget at a check.
     '^src/highlight\.rs:\d+:\d+: replace > with >= in Highlighter::lines_of$',
