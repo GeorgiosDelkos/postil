@@ -86,20 +86,39 @@ async function newPage(t, { asShipped = false } = {}) {
   const said = [];
   const pageErrors = [];
   let closing = false;
+
+  // Whether a reload is on its way: from its start until the new page arrives, WebKit fails the
+  // requests of the page it leaves, with the "Load failed" of a server that cannot be reached.
+  let leaving = false;
+  const reload = page.reload.bind(page);
+  page.reload = async (...options) => {
+    leaving = true;
+    try {
+      return await reload(...options);
+    } finally {
+      leaving = false;
+    }
+  };
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) leaving = false;
+  });
+
   page.on("console", (message) => {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
   // With where it was thrown: a fetch that fails says only "Load failed".
   // WebKit's benign ResizeObserver loop warning and its synthetic "due to access control checks."
   // message when `page.reload()`/`page.close()` aborts a background fetch are still logged in
-  // `said` for diagnostics, without failing the uncaught-error check.
+  // `said` for diagnostics, without failing the uncaught-error check. So is the "Load failed" of
+  // a fetch that a reload cut off; at any other time it is an error nobody caught.
   page.on("pageerror", (error) => {
     const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
     const msg = `thrown: ${error.message}${where ? ` at ${where}` : ""}`;
     said.push(msg);
     const benign =
       /^ResizeObserver loop\b/.test(error.message ?? "") ||
-      /\bdue to access control checks\./.test(error.message ?? "");
+      /\bdue to access control checks\./.test(error.message ?? "") ||
+      (leaving && /^(TypeError: )?Load failed$/.test(error.message ?? ""));
     if (!closing && !benign) pageErrors.push(msg);
   });
   page.on("response", async (response) => {
@@ -316,6 +335,20 @@ async function stopTwice(page, view) {
   await page.waitForTimeout(450);
   await stop.click();
 }
+
+// `newPage` fails the test for an error the page throws and nobody catches, but for those.
+test("a request that a reload cuts off is no error of the page", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const thrown = [];
+  page.on("pageerror", (error) => thrown.push(error.message));
+  await page.route("**/api/held", () => {});
+  const held = page.waitForRequest("**/api/held");
+  await page.evaluate(() => void fetch("api/held"));
+  await held;
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  assert.match(thrown.join("\n"), /Load failed/);
+});
 
 test("two clicks on Stop stop a run that streams, its node kept while it draws (JS1)", async (t) => {
   const { page, api } = await openProject(t);

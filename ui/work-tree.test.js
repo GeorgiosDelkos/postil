@@ -147,6 +147,25 @@ describe("buildWorkTree", () => {
     assert.deepEqual(marks.get("thread:R3"), ["R", true]);
   });
 
+  it("shows the latest six of what is done, and how many there are, until all are asked for", () => {
+    const runIndex = [3, 8, 1, 6, 2, 7, 5, 4].map((number) => ({
+      id: `R${number}`,
+      agent: "Claude",
+      status: "ended",
+      endReason: "end_turn",
+    }));
+    const keys = (tree) => tree.done.map((node) => node.key);
+    const latest = ["R8", "R7", "R6", "R5", "R4", "R3"].map((id) => `thread:${id}`);
+
+    const some = buildWorkTree({ runIndex });
+    assert.deepEqual(keys(some), latest);
+    assert.equal(some.doneCount, 8);
+
+    const all = buildWorkTree({ runIndex, everything: true });
+    assert.deepEqual(keys(all), [...latest, "thread:R2", "thread:R1"]);
+    assert.equal(all.doneCount, 8);
+  });
+
   it("nests Plan Gate, Run, and Review sub-work under an Issue pipeline", () => {
     const tree = buildWorkTree({
       pipelines: [issuePipeline()],
