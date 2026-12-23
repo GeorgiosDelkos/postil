@@ -789,7 +789,7 @@ fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
         .collect();
     // Give item #1 the highest score to verify sorting by priority_score, not number.
     items[0].priority_score = 99;
-    let jobs = collect_recall_jobs(&items, &HashMap::new(), true, Some(5));
+    let jobs = collect_recall_jobs(&items, &HashMap::new(), true, 5);
     assert_eq!(jobs.len(), 5);
 
     let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();

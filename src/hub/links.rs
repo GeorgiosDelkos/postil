@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use super::HubItem;
+use super::blocked::issue_number;
 use crate::github::closing::{
     KEYWORDS, is_closing_fence, parse_opening_fence, skip_inline_code_span,
 };
@@ -239,23 +240,10 @@ fn is_slug(slug: &str, expected: &str) -> bool {
         && !slug.bytes().any(|b| b.is_ascii_whitespace())
 }
 
-/// The issue number `s` starts with, and its length in bytes. `None` when a word goes on from
-/// it, or, in a URL (`is_url`), a fragment.
+/// The issue number `s` starts with, and its length in bytes ([`issue_number`]). In a URL
+/// (`is_url`), one a fragment follows names no issue.
 fn parse_issue_digits(s: &str, is_url: bool) -> Option<(u64, usize)> {
-    let digits_len = s.bytes().take_while(u8::is_ascii_digit).count();
-    if digits_len == 0 {
-        return None;
-    }
-
-    if let Some(&next) = s.as_bytes().get(digits_len)
-        && (next.is_ascii_alphanumeric() || next == b'_' || (is_url && next == b'#'))
-    {
-        return None;
-    }
-
-    let num = s[..digits_len].parse::<u64>().ok().filter(|&n| n >= 1)?;
-
-    Some((num, digits_len))
+    issue_number(s).filter(|(_, digits)| !(is_url && s[*digits..].starts_with('#')))
 }
 
 /// Extracts a PR number from either a bare numeric string (`"42"`) or a GitHub PR URL

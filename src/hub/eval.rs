@@ -98,6 +98,14 @@ const MAX_NOTE_SUMMARY_BYTES: usize = 600;
 const MAX_NOTE_CONSIDERATIONS: usize = 6;
 const MAX_NOTE_CONSIDERATION_BYTES: usize = 300;
 
+/// `item`'s evaluation when it read the item as it is now: `None` for one of another revision,
+/// or with either revision unknown.
+fn current_evaluation(item: &HubItem) -> Option<&IssueEvaluation> {
+    item.ai_evaluation
+        .as_ref()
+        .filter(|eval| !eval.issue_revision.is_empty() && eval.issue_revision == item.revision)
+}
+
 /// The note of `item`'s evaluation for a later agent's prompt, read from the Hub's own item and
 /// never from a request: each part one line and bounded, as it goes into the prompt of an
 /// agent that may write. `None` when the item has no evaluation, when it changed on GitHub
@@ -106,11 +114,7 @@ const MAX_NOTE_CONSIDERATION_BYTES: usize = 300;
 /// here has none until `gh` lists it, and two unknowns are not the same issue), and when the
 /// evaluation says nothing.
 pub(crate) fn evaluation_note(item: &HubItem) -> Option<EvaluationNote> {
-    let eval = item.ai_evaluation.as_ref()?;
-    if eval.issue_revision.is_empty() || eval.issue_revision != item.revision {
-        return None;
-    }
-
+    let eval = current_evaluation(item)?;
     let line = |text: &str, max| truncate_bytes(review::one_line(text).trim(), max, "…");
     let summary = line(&eval.summary, MAX_NOTE_SUMMARY_BYTES);
     let considerations: Vec<String> = eval
@@ -146,9 +150,7 @@ pub(crate) fn valid_duplicate(
     claimed.filter(|&older| {
         kind == WorkKind::Issue
             && older < number
-            && open
-                .iter()
-                .any(|item| item.kind == WorkKind::Issue && item.number == older)
+            && open.iter().any(|item| item.is(WorkKind::Issue, older))
     })
 }
 
@@ -156,14 +158,9 @@ pub(crate) fn valid_duplicate(
 /// now: one of an older revision, or with either revision unknown, says nothing of it (as
 /// [`evaluation_note`]). Whether that issue is open still is the caller's to ask.
 pub(crate) fn duplicate_of(item: &HubItem) -> Option<u64> {
-    let eval = item.ai_evaluation.as_ref()?;
-    if item.kind != WorkKind::Issue
-        || eval.issue_revision.is_empty()
-        || eval.issue_revision != item.revision
-    {
-        return None;
-    }
-    eval.duplicate_of
+    current_evaluation(item)
+        .filter(|_| item.kind == WorkKind::Issue)?
+        .duplicate_of
 }
 
 /// Whether `item` is an issue with no evaluation of what it is now: none at all, or one that
@@ -179,6 +176,10 @@ pub(crate) fn lacks_evaluation(item: &HubItem) -> bool {
 /// Key uniquely identifying one open Hub item in a monitored repository.
 pub(crate) type EvalKey = (String, WorkKind, u64);
 
+fn key_of(item: &HubItem) -> EvalKey {
+    (item.repo_path.clone(), item.kind, item.number)
+}
+
 /// Returns `true` when an open issue already has an open/merged PR (either linked from the repo's
 /// open PRs or attached to its local pipeline), a completed pipeline ready to open a PR, or an
 /// actively running pipeline — so automatic background/on-open re-evaluation should be skipped.
@@ -191,23 +192,16 @@ pub(crate) fn issue_has_pr_or_active_work(item: &HubItem) -> bool {
         return true;
     }
 
-    let Some(pipe) = &item.pipeline else {
-        return false;
-    };
-    if pipe
-        .pull_request
-        .as_ref()
-        .is_some_and(|pr| pr.state != crate::thread::PullState::Closed)
-    {
-        return true;
-    }
+    item.pipeline.as_ref().is_some_and(|pipe| {
+        let has_pr = pipe
+            .pull_request
+            .as_ref()
+            .is_some_and(|pr| pr.state != crate::thread::PullState::Closed);
+        let awaits_its_pr = pipe.status == crate::run::pipeline::PipelineStatus::Completed
+            && pipe.thread_state == Some(crate::thread::State::Open);
 
-    if pipe.status.is_active() {
-        return true;
-    }
-
-    pipe.status == crate::run::pipeline::PipelineStatus::Completed
-        && pipe.thread_state == Some(crate::thread::State::Open)
+        has_pr || pipe.status.is_active() || awaits_its_pr
+    })
 }
 
 /// Returns `true` when `item` is an open issue whose background AI evaluation is missing, past
@@ -261,7 +255,7 @@ pub(crate) fn pick_next_stale_issue(
                 return false;
             }
 
-            let key = (item.repo_path.clone(), item.kind, item.number);
+            let key = key_of(item);
             if search.active_key == Some(&key) {
                 return false;
             }
@@ -366,21 +360,21 @@ fn strip_ansi_escapes(raw: &str) -> String {
 /// only the first non-empty line, collapses whitespace, and bounds length.
 fn sanitize_eval_error(raw: &str) -> String {
     let cleaned = strip_ansi_escapes(raw);
-    let first_line = cleaned
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("evaluation failed");
-    truncate_bytes(&review::one_line(first_line), MAX_NOTE_BYTES, "…")
+    let first = first_line(&cleaned).unwrap_or("evaluation failed");
+
+    truncate_bytes(&review::one_line(first), MAX_NOTE_BYTES, "…")
 }
 
 fn summarize_agent_exit(stderr: &str) -> String {
-    let cleaned = strip_ansi_escapes(stderr);
-    let first_line = cleaned.lines().map(str::trim).find(|line| !line.is_empty());
-    match first_line {
-        Some(line) => format!("agent exited: {line}"),
-        None => "agent exited unexpectedly".to_owned(),
-    }
+    first_line(&strip_ansi_escapes(stderr)).map_or_else(
+        || "agent exited unexpectedly".to_owned(),
+        |line| format!("agent exited: {line}"),
+    )
+}
+
+/// The first line of `text` that is not blank, trimmed.
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
 fn append_pr_metadata(text: &mut String, item: &HubItem, local_branch: Option<&str>) {
@@ -687,25 +681,17 @@ pub(crate) fn parse_issue_evaluation(
             }
         });
 
-    let priority_reason = {
-        let trimmed = raw.priority_reason.trim();
-        if trimmed.is_empty() {
-            truncate_bytes(&summary, MAX_NOTE_BYTES, "…")
-        } else {
-            truncate_bytes(trimmed, MAX_NOTE_BYTES, "…")
-        }
+    let priority_reason = match raw.priority_reason.trim() {
+        "" => truncate_bytes(&summary, MAX_NOTE_BYTES, "…"),
+        reason => truncate_bytes(reason, MAX_NOTE_BYTES, "…"),
     };
 
-    let lane_reason = {
-        let trimmed = raw.lane_reason.trim();
-        if trimmed.is_empty() {
-            format!(
-                "{} lane recommended by AI evaluation",
-                recommended_lane.label()
-            )
-        } else {
-            truncate_bytes(trimmed, MAX_NOTE_BYTES, "…")
-        }
+    let lane_reason = match raw.lane_reason.trim() {
+        "" => format!(
+            "{} lane recommended by AI evaluation",
+            recommended_lane.label()
+        ),
+        reason => truncate_bytes(reason, MAX_NOTE_BYTES, "…"),
     };
 
     let considerations = raw
@@ -748,6 +734,11 @@ struct EvalJob {
     urgent: bool,
 }
 
+/// Whether `a` and `b` are the same issue or pull request, whatever their revisions.
+fn same_item(a: &HubItem, b: &HubItem) -> bool {
+    a.repo_path == b.repo_path && a.is(b.kind, b.number)
+}
+
 #[derive(Default)]
 struct EvalState {
     urgent: VecDeque<EvalJob>,
@@ -768,6 +759,28 @@ impl EvalState {
             .retain(|_, until| *until > now && until.saturating_sub(now) <= FAILURE_BACKOFF_SECS);
         self.errors
             .retain(|key, _| self.failed_until.contains_key(key));
+    }
+
+    /// Whether an evaluation runs or waits for its turn.
+    fn is_active(&self) -> bool {
+        self.running.is_some() || !self.urgent.is_empty() || self.background.is_some()
+    }
+
+    /// Why the last evaluation of `key` failed, while its backoff holds at `now`.
+    fn error(&self, key: &EvalKey, now: u64) -> Option<&String> {
+        self.failed_until.get(key).filter(|until| **until > now)?;
+
+        self.errors.get(key)
+    }
+
+    /// Lets go of what waits for its turn, or failed, of the items `matches` picks by their
+    /// repository's path, kind and number.
+    fn forget(&mut self, matches: impl Fn(&str, WorkKind, u64) -> bool) {
+        let of_job = |job: &EvalJob| matches(&job.item.repo_path, job.item.kind, job.item.number);
+        self.urgent.retain(|job| !of_job(job));
+        self.background.take_if(|job| of_job(job));
+        self.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
+        self.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
     }
 }
 
@@ -820,28 +833,18 @@ impl IssueEvaluator {
         let state = lock(&self.state);
         let has_errors = !state.errors.is_empty();
         for item in items {
-            let busy = state.running.as_ref().is_some_and(|key| {
-                key.0 == item.repo_path && key.1 == item.kind && key.2 == item.number
-            }) || state.urgent.iter().any(|j| {
-                j.item.repo_path == item.repo_path
-                    && j.item.kind == item.kind
-                    && j.item.number == item.number
-            }) || state.background.as_ref().is_some_and(|j| {
-                j.item.repo_path == item.repo_path
-                    && j.item.kind == item.kind
-                    && j.item.number == item.number
-            });
+            let busy = state.running.as_ref().is_some_and(|(path, kind, number)| {
+                *path == item.repo_path && item.is(*kind, *number)
+            }) || state
+                .urgent
+                .iter()
+                .chain(&state.background)
+                .any(|job| same_item(&job.item, item));
             item.ai_evaluating = busy;
             item.ai_eval_error = if busy || !has_errors {
                 None
             } else {
-                let key = (item.repo_path.clone(), item.kind, item.number);
-                state
-                    .failed_until
-                    .get(&key)
-                    .is_some_and(|&until| until > now)
-                    .then(|| state.errors.get(&key).cloned())
-                    .flatten()
+                state.error(&key_of(item), now).cloned()
             };
         }
     }
@@ -854,18 +857,7 @@ impl IssueEvaluator {
                 || path == canonical
                 || super::cache::canonical_or_raw(path) == canonical
         };
-        let mut state = lock(&self.state);
-        state.urgent.retain(|j| !matches_repo(&j.item.repo_path));
-        if state
-            .background
-            .as_ref()
-            .is_some_and(|j| matches_repo(&j.item.repo_path))
-        {
-            state.background = None;
-        }
-
-        state.failed_until.retain(|k, _| !matches_repo(&k.0));
-        state.errors.retain(|k, _| !matches_repo(&k.0));
+        lock(&self.state).forget(|path, _, _| matches_repo(path));
     }
 
     /// Removes queued/backoff/error state for a single Hub item (e.g. after closing an issue).
@@ -873,45 +865,17 @@ impl IssueEvaluator {
         let canonical = std::fs::canonicalize(repo_path)
             .ok()
             .and_then(|p| p.to_str().map(str::to_owned));
-        let matches = |path: &str, k: WorkKind, n: u64| {
+        lock(&self.state).forget(|path, k, n| {
             k == kind && n == number && (path == repo_path || canonical.as_deref() == Some(path))
-        };
-
-        let mut state = lock(&self.state);
-        state
-            .urgent
-            .retain(|j| !matches(&j.item.repo_path, j.item.kind, j.item.number));
-        if state
-            .background
-            .as_ref()
-            .is_some_and(|j| matches(&j.item.repo_path, j.item.kind, j.item.number))
-        {
-            state.background = None;
-        }
-
-        state.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
-        state.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
+        });
     }
 
     /// Returns the last non-expired evaluation failure reason for `(repo_path, kind, number)`.
     #[cfg(test)]
     pub(crate) fn error_for(&self, repo_path: &str, kind: WorkKind, number: u64) -> Option<String> {
-        let now = now_secs();
-        let state = lock(&self.state);
-        if state.errors.is_empty() {
-            return None;
-        }
-
         let key = (repo_path.to_owned(), kind, number);
-        if state
-            .failed_until
-            .get(&key)
-            .is_none_or(|&until| until <= now)
-        {
-            return None;
-        }
 
-        state.errors.get(&key).cloned()
+        lock(&self.state).error(&key, now_secs()).cloned()
     }
 
     /// Whether the urgent queue is full, so that one more evaluation asked for without
@@ -952,8 +916,7 @@ impl IssueEvaluator {
 
     /// True while any evaluation is running or queued.
     pub(crate) fn has_active(&self) -> bool {
-        let state = lock(&self.state);
-        state.running.is_some() || !state.urgent.is_empty() || state.background.is_some()
+        lock(&self.state).is_active()
     }
 
     /// Enqueues a user-triggered (on-open or manual Re-evaluate click) evaluation at urgent
@@ -985,7 +948,7 @@ impl IssueEvaluator {
             return false;
         }
 
-        let key = (item.repo_path.clone(), item.kind, item.number);
+        let key = key_of(&item);
         let now = now_secs();
         let mut state = lock(&self.state);
         state.prune_expired(now);
@@ -1010,7 +973,7 @@ impl IssueEvaluator {
         if let Some(queued) = state
             .urgent
             .iter_mut()
-            .find(|j| j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2)
+            .find(|job| same_item(&job.item, &item))
         {
             queued.item = item;
 
@@ -1021,12 +984,7 @@ impl IssueEvaluator {
             return false;
         }
 
-        if state.background.as_ref().is_some_and(|j| {
-            j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2
-        }) {
-            state.background = None;
-        }
-
+        state.background.take_if(|job| same_item(&job.item, &item));
         if state.urgent.len() >= MAX_URGENT_QUEUE {
             state.urgent.pop_back();
         }
@@ -1034,16 +992,13 @@ impl IssueEvaluator {
         state.errors.remove(&key);
 
         let notify = Arc::clone(&ctx.notify);
-
         state.urgent.push_front(EvalJob {
             item,
             ctx,
             urgent: true,
         });
         drop(state);
-        self.ensure_worker();
-        self.wake.notify_one();
-        notify();
+        self.start_queued(&*notify);
 
         true
     }
@@ -1065,7 +1020,7 @@ impl IssueEvaluator {
         let now = now_secs();
         let mut state = lock(&self.state);
         state.prune_expired(now);
-        if state.running.is_some() || !state.urgent.is_empty() || state.background.is_some() {
+        if state.is_active() {
             return true;
         }
 
@@ -1089,20 +1044,17 @@ impl IssueEvaluator {
             return true;
         }
 
-        let key = (next.repo_path.clone(), next.kind, next.number);
+        let key = key_of(&next);
         state.errors.remove(&key);
 
         let notify = Arc::clone(&ctx.notify);
-
         state.background = Some(EvalJob {
             item: next,
             ctx,
             urgent: false,
         });
         drop(state);
-        self.ensure_worker();
-        self.wake.notify_one();
-        notify();
+        self.start_queued(&*notify);
 
         true
     }
@@ -1124,6 +1076,13 @@ impl IssueEvaluator {
         if let Some(handle) = lock(&self.worker).take() {
             drop(handle.join());
         }
+    }
+
+    /// Has the worker take the job just queued, and tells the pages that it waits.
+    fn start_queued(&self, notify: &dyn Fn()) {
+        self.ensure_worker();
+        self.wake.notify_one();
+        notify();
     }
 
     fn ensure_worker(&self) {
@@ -1155,12 +1114,6 @@ impl IssueEvaluator {
     }
 }
 
-enum EvalOutcome {
-    Applied,
-    SupersededOrMissing,
-    Failed(String),
-}
-
 fn worker_loop(
     state: &Arc<Mutex<EvalState>>,
     wake: &Arc<Condvar>,
@@ -1178,8 +1131,7 @@ fn worker_loop(
                     return;
                 }
                 if let Some(job) = guard.urgent.pop_front().or_else(|| guard.background.take()) {
-                    guard.running =
-                        Some((job.item.repo_path.clone(), job.item.kind, job.item.number));
+                    guard.running = Some(key_of(&job.item));
                     guard.running_revision.clone_from(&job.item.revision);
                     break job;
                 }
@@ -1187,13 +1139,13 @@ fn worker_loop(
             }
         };
 
-        let key = (job.item.repo_path.clone(), job.item.kind, job.item.number);
+        let key = key_of(&job.item);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_single_evaluation(&job, closed, active_stopper)
         }))
         .unwrap_or_else(|_| {
             *lock(active_stopper) = None;
-            EvalOutcome::Failed("evaluation panicked".to_owned())
+            Err("evaluation panicked".to_owned())
         });
         {
             let mut guard = lock(state);
@@ -1206,11 +1158,11 @@ fn worker_loop(
             }
 
             match outcome {
-                EvalOutcome::Applied | EvalOutcome::SupersededOrMissing => {
+                Ok(()) => {
                     guard.failed_until.remove(&key);
                     guard.errors.remove(&key);
                 }
-                EvalOutcome::Failed(reason) => {
+                Err(reason) => {
                     if !closed.load(Ordering::Acquire) {
                         guard
                             .failed_until
@@ -1226,19 +1178,23 @@ fn worker_loop(
     }
 }
 
+/// Runs `job` to its end and stores what it found on its item. An evaluator that closes before
+/// the turn ends, or an item that moved on meanwhile, is no failure: nothing is stored then.
+///
+/// # Errors
+///
+/// Why the evaluation failed, as the page is to say it.
 fn run_single_evaluation(
     job: &EvalJob,
     closed: &Arc<AtomicBool>,
     active_stopper: &Arc<Mutex<Option<Stopper>>>,
-) -> EvalOutcome {
+) -> Result<(), String> {
     if closed.load(Ordering::Acquire) {
-        return EvalOutcome::SupersededOrMissing;
+        return Ok(());
     }
 
-    let repo = match Repo::open(Path::new(&job.item.repo_path)) {
-        Ok(repo) => repo,
-        Err(err) => return EvalOutcome::Failed(format!("failed to open repo: {err}")),
-    };
+    let repo = Repo::open(Path::new(&job.item.repo_path))
+        .map_err(|err| format!("failed to open repo: {err}"))?;
     let repo_head = repo.head().ok().flatten();
     let local_branch = repo.branch().ok();
     let recent_commits = repo.recent_commits(RECENT_COMMITS_LIMIT);
@@ -1256,7 +1212,7 @@ fn run_single_evaluation(
     let search_path = job.ctx.agents.wait();
 
     if closed.load(Ordering::Acquire) {
-        return EvalOutcome::SupersededOrMissing;
+        return Ok(());
     }
 
     let reply_state = Arc::new((Mutex::new(TurnCollector::new()), Condvar::new()));
@@ -1274,19 +1230,17 @@ fn run_single_evaluation(
         sandbox: SandboxMode::ReadOnly,
         read_only: true,
     };
-    let starting = match Agent::spawn(&launch, move |event| {
+    let starting = Agent::spawn(&launch, move |event| {
         handle_eval_event(event, &collector, &responder_cb);
-    }) {
-        Ok(starting) => starting,
-        Err(err) => return EvalOutcome::Failed(format!("failed to spawn agent: {err}")),
-    };
+    })
+    .map_err(|err| format!("failed to spawn agent: {err}"))?;
     *lock(active_stopper) = Some(starting.stopper());
     if closed.load(Ordering::Acquire) {
         if let Some(stopper) = lock(active_stopper).take() {
             stopper.stop();
         }
 
-        return EvalOutcome::SupersededOrMissing;
+        return Ok(());
     }
 
     let opened = match starting.open_session(job.ctx.agent.model.as_deref()) {
@@ -1294,7 +1248,7 @@ fn run_single_evaluation(
         Err(err) => {
             *lock(active_stopper) = None;
 
-            return EvalOutcome::Failed(format!("failed to open session: {err}"));
+            return Err(format!("failed to open session: {err}"));
         }
     };
     let agent = opened.agent;
@@ -1305,7 +1259,7 @@ fn run_single_evaluation(
         *lock(active_stopper) = None;
         drop(agent);
 
-        return EvalOutcome::Failed(format!("failed to send prompt: {err}"));
+        return Err(format!("failed to send prompt: {err}"));
     }
 
     lock(&reply_state.0).last_activity = Instant::now();
@@ -1315,14 +1269,14 @@ fn run_single_evaluation(
     *lock(active_stopper) = None;
     drop(agent);
     if closed.load(Ordering::Acquire) {
-        return EvalOutcome::SupersededOrMissing;
+        return Ok(());
     }
 
     let agent_label = match &job.ctx.agent.model {
         Some(model) if !model.trim().is_empty() => format!("{} · {}", job.ctx.agent.name, model),
         _ => job.ctx.agent.name.clone(),
     };
-    let eval = match finish_eval_reply(
+    let eval = finish_eval_reply(
         turn.ok,
         &turn.reply,
         turn.failure_reason,
@@ -1332,19 +1286,14 @@ fn run_single_evaluation(
             issue_revision: job.item.revision.clone(),
             agent_label,
         },
-    ) {
-        Ok(eval) => eval,
-        Err(reason) => return EvalOutcome::Failed(reason),
-    };
+    )?;
 
-    match job
-        .ctx
+    // Whether it was applied is not asked: one the item moved on from is dropped, no failure.
+    job.ctx
         .hub
-        .set_ai_evaluation(&job.item.repo_path, job.item.kind, job.item.number, eval)
-    {
-        AiEvalApply::Applied => EvalOutcome::Applied,
-        AiEvalApply::SupersededOrMissing => EvalOutcome::SupersededOrMissing,
-    }
+        .set_ai_evaluation(&job.item.repo_path, job.item.kind, job.item.number, eval);
+
+    Ok(())
 }
 
 struct EvalMeta {
@@ -1362,36 +1311,28 @@ fn finish_eval_reply(
     denied_tool: Option<BlockedTool>,
     meta: EvalMeta,
 ) -> Result<IssueEvaluation, String> {
-    if ok {
-        return parse_issue_evaluation(
-            reply,
-            now_secs(),
-            meta.repo_head,
-            meta.issue_revision,
-            meta.agent_label,
-        )
-        .map_err(|err| match denied_tool {
-            Some(BlockedTool::Named(tool)) => {
-                format!("evaluation aborted after read-only mode blocked tool call `{tool}`")
-            }
-            Some(BlockedTool::Unnamed) => {
-                "evaluation aborted after read-only mode blocked a tool call".to_owned()
-            }
-            None => format!("invalid evaluation JSON: {err}"),
-        });
+    let parsed = parse_issue_evaluation(
+        reply,
+        now_secs(),
+        meta.repo_head,
+        meta.issue_revision,
+        meta.agent_label,
+    );
+
+    match (parsed, denied_tool) {
+        (Ok(eval), _) => Ok(eval),
+        (Err(_), _) if !ok => {
+            Err(failure_reason
+                .unwrap_or_else(|| "evaluation turn did not complete cleanly".to_owned()))
+        }
+        (Err(_), Some(BlockedTool::Named(tool))) => Err(format!(
+            "evaluation aborted after read-only mode blocked tool call `{tool}`"
+        )),
+        (Err(_), Some(BlockedTool::Unnamed)) => {
+            Err("evaluation aborted after read-only mode blocked a tool call".to_owned())
+        }
+        (Err(err), None) => Err(format!("invalid evaluation JSON: {err}")),
     }
-    if !reply.trim().is_empty()
-        && let Ok(eval) = parse_issue_evaluation(
-            reply,
-            now_secs(),
-            meta.repo_head,
-            meta.issue_revision,
-            meta.agent_label,
-        )
-    {
-        return Ok(eval);
-    }
-    Err(failure_reason.unwrap_or_else(|| "evaluation turn did not complete cleanly".to_owned()))
 }
 
 enum BlockedTool {
@@ -1399,6 +1340,7 @@ enum BlockedTool {
     Named(String),
 }
 
+#[derive(Default)]
 struct EvalTurnResult {
     ok: bool,
     reply: String,
@@ -1581,12 +1523,7 @@ fn wait_for_eval_turn(
             drop(state);
             drop(agent.cancel());
 
-            return EvalTurnResult {
-                ok: false,
-                reply: String::new(),
-                failure_reason: None,
-                denied_tool: None,
-            };
+            return EvalTurnResult::default();
         }
 
         if state.go_on {
@@ -1610,13 +1547,12 @@ fn wait_for_eval_turn(
             state = lock(&collector.0);
             if let Err(error) = sent {
                 return EvalTurnResult {
-                    ok: false,
                     reply: std::mem::take(&mut state.reply),
                     failure_reason: Some(format!(
                         "the agent stopped after Postil refused {refused}, and could not be \
                          asked to go on: {error}"
                     )),
-                    denied_tool: None,
+                    ..EvalTurnResult::default()
                 };
             }
 
@@ -1647,10 +1583,9 @@ fn wait_for_eval_turn(
             };
 
             return EvalTurnResult {
-                ok: false,
                 reply: partial,
                 failure_reason: Some(reason),
-                denied_tool: None,
+                ..EvalTurnResult::default()
             };
         }
 

@@ -81,6 +81,18 @@ pub(crate) struct IssueBlocker {
     pub(crate) unknown: bool,
 }
 
+impl IssueBlocker {
+    /// `issue` as `source` says it blocks an issue of `own`, in `state`.
+    fn of(source: BlockerSource, issue: &IssueRef, own: &RepoId, state: RefState) -> Self {
+        Self {
+            source,
+            reference: issue.said_from(own),
+            url: Some(issue.url()),
+            unknown: state == RefState::Unknown,
+        }
+    }
+}
+
 /// A repository on a GitHub host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RepoId {
@@ -380,7 +392,7 @@ fn parse_ref(rest: &str, own: &RepoId) -> Option<(IssueRef, usize)> {
 
 /// The issue number at the start of `rest`, and how many digits it has: one not followed by
 /// a letter, a digit or `_` (a URL's may go on, as `/4#issuecomment-1` or `/4/files`).
-fn issue_number(rest: &str) -> Option<(u64, usize)> {
+pub(super) fn issue_number(rest: &str) -> Option<(u64, usize)> {
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let next = rest.as_bytes().get(digits);
     if digits == 0 || next.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
@@ -444,6 +456,17 @@ struct Found {
     states: HashMap<String, RefState>,
 }
 
+impl Found {
+    /// What a query that answered nothing found.
+    fn nothing(dependencies_asked: bool) -> Self {
+        Self {
+            dependencies: None,
+            dependencies_asked,
+            states: HashMap::new(),
+        }
+    }
+}
+
 /// Marks each issue of `items`, a repository's, with what blocks it ([`HubItem::blocked_by`]),
 /// asking GitHub what is open as `asking` says. What a failed query could not tell is as
 /// `prev` (the items before) held it: a blocker GitHub did not answer of is not taken as
@@ -452,17 +475,10 @@ struct Found {
 pub(crate) fn mark_blocked<F>(
     items: &mut [HubItem],
     prev: &HashMap<(WorkKind, u64), HubItem>,
-    asking: Asking<'_, F>,
+    mut asking: Asking<'_, F>,
 ) where
     F: FnMut(&str, &str) -> Option<Value>,
 {
-    let Asking {
-        mut ask,
-        cache,
-        keep_secs,
-        now,
-    } = asking;
-
     let own = items
         .iter()
         .filter(|item| item.kind == WorkKind::Issue)
@@ -479,15 +495,9 @@ pub(crate) fn mark_blocked<F>(
         .iter()
         .map(|(number, refs)| (*number, refs.iter().take(MAX_NAMED).cloned().collect()))
         .collect();
-    let found = own.as_ref().map(|own| {
-        let asking = Asking {
-            ask: &mut ask,
-            cache,
-            keep_secs,
-            now,
-        };
-        ask_github(own, &asked_of, asking)
-    });
+    let found = own
+        .as_ref()
+        .map(|own| ask_github(own, &asked_of, &mut asking));
     for item in items.iter_mut().filter(|item| item.kind == WorkKind::Issue) {
         let before = prev.get(&(item.kind, item.number));
         item.blocked_by = blockers_of(item, own.as_ref(), &named, found.as_ref(), before);
@@ -500,7 +510,7 @@ pub(crate) fn mark_blocked<F>(
 fn ask_github<F>(
     own: &RepoId,
     named: &HashMap<u64, Vec<IssueRef>>,
-    asking: Asking<'_, &mut F>,
+    asking: &mut Asking<'_, F>,
 ) -> Found
 where
     F: FnMut(&str, &str) -> Option<Value>,
@@ -511,6 +521,7 @@ where
         keep_secs,
         now,
     } = asking;
+    let (keep_secs, now) = (*keep_secs, *now);
     let (known, to_ask, mut dependencies) = {
         let cache = lock(cache);
         let mut known: HashMap<String, RefState> = HashMap::new();
@@ -550,11 +561,7 @@ where
     }
 
     let mut found = reply.map_or_else(
-        || Found {
-            dependencies: None,
-            dependencies_asked: dependencies,
-            states: HashMap::new(),
-        },
+        || Found::nothing(dependencies),
         |reply| read_reply(&reply, own, dependencies, &to_ask),
     );
     {
@@ -666,14 +673,10 @@ fn state_of(node: &Value) -> RefState {
 /// reply answered nothing.
 fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRef]) -> Found {
     let Some(data) = reply.get("data").filter(|data| data.is_object()) else {
-        return Found {
-            dependencies: None,
-            dependencies_asked: dependencies,
-            states: HashMap::new(),
-        };
+        return Found::nothing(dependencies);
     };
     let native = dependencies
-        .then(|| data.get("own")?.get("issues")?.get("nodes")?.as_array())
+        .then(|| data.pointer("/own/issues/nodes")?.as_array())
         .flatten()
         .map(|nodes| {
             nodes
@@ -681,8 +684,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
                 .filter_map(|node| {
                     let number = node.get("number").and_then(Value::as_u64)?;
                     let blockers = node
-                        .get("blockedBy")
-                        .and_then(|b| b.get("nodes"))
+                        .pointer("/blockedBy/nodes")
                         .and_then(Value::as_array)
                         .map_or_else(Vec::new, |nodes| {
                             nodes
@@ -721,8 +723,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
 fn native_blocker(node: &Value, own: &RepoId) -> Option<(IssueRef, RefState)> {
     let number = node.get("number").and_then(Value::as_u64)?;
     let slug = node
-        .get("repository")
-        .and_then(|r| r.get("nameWithOwner"))
+        .pointer("/repository/nameWithOwner")
         .and_then(Value::as_str)?;
     let (owner, name) = slug.split_once('/')?;
     if !valid_owner(owner) || !valid_name(name) {
@@ -768,34 +769,26 @@ fn blockers_of(
         return out;
     };
 
-    let held_before = |source: BlockerSource, reference: &str| {
+    let held_before = |source: BlockerSource| {
         before
             .into_iter()
             .flat_map(|b| &b.blocked_by)
-            .find(|b| b.source == source && b.reference == reference)
-            .cloned()
+            .filter(move |b| b.source == source)
     };
 
     let refs = named.get(&item.number).map_or(&[][..], Vec::as_slice);
     for found_ref in refs.iter().take(MAX_NAMED) {
-        let reference = found_ref.said_from(own);
         let state = found.and_then(|f| f.states.get(&found_ref.key()).copied());
-        let blocker = match state {
-            Some(RefState::Closed) => continue,
-            Some(state) => IssueBlocker {
-                source: BlockerSource::Reference,
-                reference,
-                url: Some(found_ref.url()),
-                unknown: state == RefState::Unknown,
-            },
-            None => held_before(BlockerSource::Reference, &reference).unwrap_or(IssueBlocker {
-                source: BlockerSource::Reference,
-                reference,
-                url: Some(found_ref.url()),
-                unknown: true,
-            }),
-        };
-        add_once(&mut out, blocker);
+        if state == Some(RefState::Closed) {
+            continue;
+        }
+
+        let source = BlockerSource::Reference;
+        let blocker = IssueBlocker::of(source, found_ref, own, state.unwrap_or(RefState::Unknown));
+        let held = held_before(source)
+            .find(|b| state.is_none() && b.reference == blocker.reference)
+            .cloned();
+        add_once(&mut out, held.unwrap_or(blocker));
     }
 
     if refs.len() > MAX_NAMED {
@@ -807,23 +800,14 @@ fn blockers_of(
             if *state == RefState::Closed {
                 continue;
             }
-            let blocker = IssueBlocker {
-                source: BlockerSource::Dependency,
-                reference: blocker.said_from(own),
-                url: Some(blocker.url()),
-                unknown: *state == RefState::Unknown,
-            };
-            add_once(&mut out, blocker);
+            let source = BlockerSource::Dependency;
+            add_once(&mut out, IssueBlocker::of(source, blocker, own, *state));
         }
     } else if found.is_none_or(|f| f.dependencies_asked) {
         // Asked, not read: what was known before holds, and an issue not seen before might be
         // blocked, and so it is held until a query reads its dependencies, never taken as
         // ready. A host without issue dependencies has none to hold.
-        for kept in before
-            .into_iter()
-            .flat_map(|b| &b.blocked_by)
-            .filter(|b| b.source == BlockerSource::Dependency)
-        {
+        for kept in held_before(BlockerSource::Dependency) {
             add_once(&mut out, kept.clone());
         }
         if before.is_none() {

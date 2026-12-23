@@ -224,19 +224,26 @@ impl ThreadBrief {
     }
 }
 
-struct CachedDiskPipelines {
-    stamp: FileStamp,
-    has_running: bool,
-    used: u64,
-    /// The pipeline the Hub shows for each issue or pull request.
-    best: Arc<BestBriefsMap>,
+/// What was last read of each file, by its path, given back while the file's stamp is the same:
+/// of [`MAX_FILES_READ`] files at most.
+struct FilesRead<T> {
+    by_path: OnceLock<Mutex<HashMap<PathBuf, FileRead<T>>>>,
 }
 
-struct CachedDiskThreads {
+struct FileRead<T> {
     stamp: FileStamp,
+    /// When it was last asked for, as [`next_cache_tick`] counts.
     used: u64,
-    by_id: Arc<HashMap<String, ThreadBrief>>,
+    value: Arc<T>,
 }
+
+const MAX_FILES_READ: usize = 64;
+
+/// The pipeline the Hub shows for each issue or pull request, by `pipelines.json`.
+static PIPELINES_READ: FilesRead<BestBriefsMap> = FilesRead::new();
+
+/// The threads, by id, of each `threads.json`.
+static THREADS_READ: FilesRead<HashMap<String, ThreadBrief>> = FilesRead::new();
 
 fn next_cache_tick() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -244,34 +251,54 @@ fn next_cache_tick() -> u64 {
     TICK.fetch_add(1, Ordering::Relaxed)
 }
 
-fn disk_pipelines_cache() -> &'static Mutex<HashMap<PathBuf, CachedDiskPipelines>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDiskPipelines>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn disk_threads_cache() -> &'static Mutex<HashMap<PathBuf, CachedDiskThreads>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDiskThreads>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Keeps `entry` for `file` in `cache`, which holds 64 files at most: a file past that takes
-/// the place of the one whose entry was `used` longest ago.
-fn insert_bounded<V>(
-    cache: &mut HashMap<PathBuf, V>,
-    file: PathBuf,
-    entry: V,
-    used: impl Fn(&V) -> u64,
-) {
-    if cache.len() >= 64
-        && !cache.contains_key(&file)
-        && let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, kept)| used(kept))
-            .map(|(path, _)| path.clone())
-    {
-        cache.remove(&oldest);
+impl<T> FilesRead<T> {
+    const fn new() -> Self {
+        Self {
+            by_path: OnceLock::new(),
+        }
     }
-    cache.insert(file, entry);
+
+    fn by_path(&self) -> &Mutex<HashMap<PathBuf, FileRead<T>>> {
+        self.by_path.get_or_init(Mutex::default)
+    }
+
+    /// What was read of `file` when it was as `stamp` says.
+    fn get(&self, file: &Path, stamp: FileStamp) -> Option<Arc<T>> {
+        let mut by_path = lock(self.by_path());
+        let hit = by_path.get_mut(file).filter(|hit| hit.stamp == stamp)?;
+        hit.used = next_cache_tick();
+
+        Some(Arc::clone(&hit.value))
+    }
+
+    /// Lets go of what was read of `file`.
+    fn forget(&self, file: &Path) {
+        lock(self.by_path()).remove(file);
+    }
+
+    /// Keeps `value`, read of `file` as `stamp` says. A file past the most kept takes the place
+    /// of the one asked for longest ago.
+    fn keep(&self, file: PathBuf, stamp: FileStamp, value: Arc<T>) {
+        let mut by_path = lock(self.by_path());
+        if by_path.len() >= MAX_FILES_READ
+            && !by_path.contains_key(&file)
+            && let Some(oldest) = by_path
+                .iter()
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(path, _)| path.clone())
+        {
+            by_path.remove(&oldest);
+        }
+
+        by_path.insert(
+            file,
+            FileRead {
+                stamp,
+                used: next_cache_tick(),
+                value,
+            },
+        );
+    }
 }
 
 /// The pipeline the Hub shows for each issue or pull request, of those in `file`, a
@@ -281,58 +308,37 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
     let Some(stamp) = FileStamp::at(file) else {
         return Arc::default();
     };
-    {
-        let mut cache = lock(disk_pipelines_cache());
-        // Only reuse cached entries without `Running` status: a `Running` entry's effective
-        // status can flip to `Failed` when its owner PID exits without modifying `pipelines.json`.
-        if let Some(hit) = cache.get_mut(file)
-            && hit.stamp == stamp
-            && !hit.has_running
-        {
-            hit.used = next_cache_tick();
-
-            return Arc::clone(&hit.best);
-        }
+    if let Some(best) = PIPELINES_READ.get(file, stamp) {
+        return best;
     }
 
     let disk = pipeline::read_pipelines_summary(file);
-    let has_running = disk.iter().any(|p| p.status == PipelineStatus::Running);
     let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
-    insert_bounded(
-        &mut lock(disk_pipelines_cache()),
-        file.to_path_buf(),
-        CachedDiskPipelines {
-            stamp,
-            has_running,
-            used: next_cache_tick(),
-            best: Arc::clone(&best),
-        },
-        |entry| entry.used,
-    );
+    // One that runs is read each time: its status can flip to `Failed`, when the process that
+    // owns it exits, with no change to `pipelines.json`.
+    if disk.iter().any(|p| p.status == PipelineStatus::Running) {
+        PIPELINES_READ.forget(file);
+    } else {
+        PIPELINES_READ.keep(file.to_path_buf(), stamp, Arc::clone(&best));
+    }
 
     best
 }
 
+/// The threads of `repo` by id, read again only when `threads.json` changed.
 fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
     let file = repo.postil_dir().join("threads.json");
     let Some(stamp) = FileStamp::at(&file) else {
-        return Arc::new(HashMap::new());
+        return Arc::default();
     };
-    {
-        let mut cache = lock(disk_threads_cache());
-        if let Some(hit) = cache.get_mut(&file)
-            && hit.stamp == stamp
-        {
-            hit.used = next_cache_tick();
-
-            return Arc::clone(&hit.by_id);
-        }
+    if let Some(by_id) = THREADS_READ.get(&file, stamp) {
+        return by_id;
     }
 
     // Never cache an error as an empty map: a transient read/parse failure must retry on the
     // next request rather than pinning missing PR URLs and thread states until rewrite.
     let Ok(list) = crate::thread::all(repo) else {
-        return Arc::new(HashMap::new());
+        return Arc::default();
     };
     let by_id: HashMap<String, ThreadBrief> = list
         .into_iter()
@@ -348,16 +354,7 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         })
         .collect();
     let by_id = Arc::new(by_id);
-    insert_bounded(
-        &mut lock(disk_threads_cache()),
-        file,
-        CachedDiskThreads {
-            stamp,
-            used: next_cache_tick(),
-            by_id: Arc::clone(&by_id),
-        },
-        |entry| entry.used,
-    );
+    THREADS_READ.keep(file, stamp, Arc::clone(&by_id));
 
     by_id
 }
@@ -391,16 +388,12 @@ pub(crate) fn local_open_pr_for_issue(
         let Some(pr) = threads.get(&id).and_then(|t| t.pr_summary(None, None)) else {
             continue;
         };
-        if pr.state == crate::thread::PullState::Closed {
-            continue;
-        }
-
-        if pr.state == crate::thread::PullState::Open {
-            return Some(pr);
-        }
-
-        if best.is_none() {
-            best = Some(pr);
+        match pr.state {
+            crate::thread::PullState::Open => return Some(pr),
+            crate::thread::PullState::Merged => {
+                best.get_or_insert(pr);
+            }
+            crate::thread::PullState::Closed => {}
         }
     }
 
@@ -474,30 +467,19 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// The pipeline shown for the item `key` names, if it has one.
+    /// The pipeline shown for the item `key` names, if it has one. When both the runner and the
+    /// file have one, it is the file's, unless this process owns the runner's and the file's is
+    /// the same pipeline or ranks no higher ([`brief_rank`]).
     fn best(&self, key: (WorkKind, u64)) -> Option<&PipelineBrief> {
         let live = self.live.and_then(|map| map.get(&key));
         let disk = self.disk.get(&key);
-        match (live, disk) {
-            (Some(live), Some(disk)) => {
-                if live.id == disk.id {
-                    if live.owner == PipelineOwner::Here {
-                        Some(live)
-                    } else {
-                        Some(disk)
-                    }
-                } else if brief_rank(disk) > brief_rank(live) {
-                    Some(disk)
-                } else if live.owner == PipelineOwner::Here {
-                    Some(live)
-                } else {
-                    Some(disk)
-                }
-            }
-            (Some(live), None) => Some(live),
-            (None, Some(disk)) => Some(disk),
-            (None, None) => None,
-        }
+        let (Some(live), Some(disk)) = (live, disk) else {
+            return live.or(disk);
+        };
+        let live_stands = live.owner == PipelineOwner::Here
+            && (live.id == disk.id || brief_rank(live) >= brief_rank(disk));
+
+        Some(if live_stands { live } else { disk })
     }
 }
 
