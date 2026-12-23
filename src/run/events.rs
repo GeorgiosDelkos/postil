@@ -405,7 +405,7 @@ fn unfinished_merge(runner: &Runner, thread: &Thread) -> Option<String> {
     super::conflicts::unfinished(&worktree(runner, thread)?)
 }
 
-/// Whether a merge Postil started is under way in `thread`'s worktree as the live `run`
+/// Whether `thread`'s worktree is left as it is, for a merge Postil started, as the live `run`
 /// ends its turn asking the engineer for a decision ([`super::conflicts::kept_for_decision`]).
 fn merge_kept_for_decision(runner: &Runner, run: &Run, thread: &Thread) -> bool {
     run.state().live()
