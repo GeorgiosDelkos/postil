@@ -514,6 +514,33 @@ fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
     assert!(!first.exists(), "named by no working tree, it is freed");
 }
 
+/// A copy of a thread's work that a check runs in is swept only once no process uses it, with
+/// what the check left in it; its thread's worktree stays.
+#[test]
+fn a_sweep_frees_the_copy_a_crash_left_and_none_in_use() {
+    let (repo, _site, _nudges, first) = written("room-sweep-copy");
+    let home = first.ancestors().nth(3).unwrap();
+    let opened = crate::repo::Repo::open(&repo.root).unwrap();
+    let stored = crate::thread::find(&opened, "R1").unwrap().unwrap();
+
+    let copy = crate::thread::Scratch::of(&opened, home, &stored, &stored.tip).unwrap();
+    let used = copy.thread().path.clone();
+    assert_eq!(fs::read_to_string(used.join("new.txt")).unwrap(), "new\n");
+
+    let left = first.with_file_name("r1-check-1-0");
+    let path = left.to_str().unwrap();
+    repo.git(&["worktree", "add", "--quiet", "--detach", path, &stored.tip]);
+    fs::write(left.join("new.txt"), "left\n").unwrap();
+
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(!left.exists(), "nobody uses it");
+    assert!(used.is_dir() && first.is_dir());
+
+    drop(copy);
+    assert!(!used.exists());
+    assert!(!git_out(&repo.root, &["worktree", "list"]).contains("-check-"));
+}
+
 #[test]
 fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refused() {
     let (repo, site, nudges, first) = written("room-elsewhere");

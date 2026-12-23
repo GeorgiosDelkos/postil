@@ -21,7 +21,7 @@ use crate::run::pipeline::wait_words;
 use crate::run::pull::PullWork;
 use crate::sandbox::{INHERITED_SECRETS, SandboxMode, agent_command};
 use crate::sync::lock;
-use crate::thread::{self, Thread};
+use crate::thread::{self, Scratch, Thread};
 
 /// How long a check may run (the owner's choice, 2026-12-23).
 pub(super) const CHECK_LIMIT: Duration = Duration::from_mins(15);
@@ -44,18 +44,32 @@ pub(super) enum Checked {
     Not(String),
 }
 
-/// How the engineer's check of their own pipeline's work went, kept with the pipeline until its
-/// work changes ([`Runner::check_own_work`]).
+/// The engineer's check of the work of a pipeline that is theirs to go on from, kept with the
+/// pipeline ([`Runner::check_own_work`]). It speaks of one commit: the page shows it while the
+/// thread is at that commit, and no longer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OwnCheck {
+    /// The command, its secrets masked.
+    pub(crate) command: String,
+    /// The commit it ran on.
+    pub(crate) commit: String,
+    #[serde(flatten)]
+    pub(crate) state: CheckState,
+}
+
+/// How an [`OwnCheck`] stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
-pub(crate) enum OwnCheck {
+pub(crate) enum CheckState {
     /// Running. One a load finds with no live Postil behind it was cut short.
     UnderWay,
-    /// It passed at `commit`.
-    Passed { command: String, commit: String },
+    Passed,
     /// The work is not known to hold, and why.
-    Failed { why: String },
-    /// Stopped before it was done: the engineer went on with the thread, or closed the project.
+    Failed {
+        why: String,
+    },
+    /// Stopped before it was done: its thread ended, or the project closed.
     Stopped,
 }
 
@@ -129,54 +143,77 @@ impl Runner {
         Ok(())
     }
 
-    /// Runs the check on the work of pipeline `id`, which completed and is the engineer's to
-    /// finish, and keeps with the pipeline how it went (the owner's choice, 2026-12-23). It tells
-    /// them, and never holds them up: it takes no lock of the thread, which would count as one of
-    /// the repository's live runs, and is stopped by whatever they do there next
-    /// ([`Runner::stop_own_check`]). Nothing runs with no command set.
+    /// Runs the check on the work of pipeline `id`, which completed and is the engineer's to go
+    /// on from, and keeps with the pipeline how it went (the owner's choice, 2026-12-23). It tells
+    /// them, and never holds them up: it runs in a copy of the work ([`Scratch`]), so whatever they
+    /// do with the thread meanwhile neither waits for it nor meets what it writes, and it takes no
+    /// lock of the thread, which would count as one of the repository's live runs. Nothing runs
+    /// with no command set.
     pub(super) fn check_own_work(self: &Arc<Self>, id: &str) {
         let Some(command) = self.check_command() else {
             return;
         };
+        let Some(thread) = self.thread_record(id) else {
+            return;
+        };
 
         let groups = Arc::new(Mutex::default());
-        lock(&self.own_checks).insert(id.to_owned(), Arc::clone(&groups));
+        let earlier = lock(&self.own_checks).insert(id.to_owned(), Arc::clone(&groups));
+        if let Some(earlier) = earlier {
+            lock(&earlier).close();
+        }
         // A project that closed before this check was listed did not stop it.
         if self.slots().closed {
             self.stop_own_check(id);
         }
-        self.keep_own_check(id, OwnCheck::UnderWay);
 
-        let (runner, thread, mine) = (Arc::clone(self), id.to_owned(), Arc::clone(&groups));
-        let job = move |search_path: &std::ffi::OsStr| {
-            runner.run_own_check(&thread, &command, search_path, &mine)
+        let check = OwnCheck {
+            command: redact::tokens(&command),
+            commit: thread.tip.clone(),
+            state: CheckState::UnderWay,
         };
-        let (runner, thread) = (Arc::clone(self), id.to_owned());
-        let after = move |ended: Option<OwnCheck>| {
-            let ended = match ended {
-                Some(passed @ OwnCheck::Passed { .. }) => passed,
-                _ if lock(&groups).is_closed() => OwnCheck::Stopped,
-                Some(ended) => ended,
-                None => OwnCheck::Failed {
+        self.keep_own_check(id, check.clone());
+
+        let (runner, mine) = (Arc::clone(self), Arc::clone(&groups));
+        let job = move |search_path: &std::ffi::OsStr| {
+            let home = runner.home.as_deref().ok_or(Error::NoHome)?;
+
+            Ok(
+                match Scratch::of(&runner.repo, home, &thread, &thread.tip) {
+                    Ok(copy) => runner.run_check(copy.thread(), &command, search_path, &mine),
+                    Err(error) => Err(format!(
+                        "your check did not run: its copy of the work could not be made: {}",
+                        error_chain(&error)
+                    )),
+                },
+            )
+        };
+        let (runner, id_after) = (Arc::clone(self), id.to_owned());
+        let after = move |ran: Option<std::result::Result<(), String>>| {
+            let state = match ran {
+                Some(Ok(())) => CheckState::Passed,
+                _ if lock(&groups).is_closed() => CheckState::Stopped,
+                Some(Err(why)) => CheckState::Failed { why },
+                None => CheckState::Failed {
                     why: "Postil could not run your check".to_owned(),
                 },
             };
             {
                 // A pipeline that completed again since has another check, which says how it is.
                 let mut checks = lock(&runner.own_checks);
-                let latest = checks.get(&thread);
+                let latest = checks.get(&id_after);
                 if latest.is_some_and(|latest| !Arc::ptr_eq(latest, &groups)) {
                     return;
                 }
-                checks.remove(&thread);
+                checks.remove(&id_after);
             }
-            runner.keep_own_check(&thread, ended);
+            runner.keep_own_check(&id_after, OwnCheck { state, ..check });
         };
         self.spawn_job(id, false, job, after);
     }
 
-    /// Stops the engineer's check of the work of thread `id`, when one is under way: what they do
-    /// there next neither waits for it nor finds it at work in the worktree.
+    /// Stops the engineer's check of the work of thread `id`, when one is under way: the thread
+    /// ends, and nobody is told of its work any more.
     pub(super) fn stop_own_check(&self, id: &str) {
         let check = lock(&self.own_checks).get(id).cloned();
         if let Some(check) = check {
@@ -208,51 +245,6 @@ impl Runner {
         }
 
         self.pipeline_changed();
-    }
-
-    /// Runs `command` on the work of thread `id`, and says how it went: nothing of the work when
-    /// it moved on meanwhile, as another window can make it.
-    fn run_own_check(
-        &self,
-        id: &str,
-        command: &str,
-        search_path: &std::ffi::OsStr,
-        groups: &Mutex<Groups>,
-    ) -> Result<OwnCheck> {
-        if self.thread_busy(id) || self.pull_work_under_way(id) {
-            return Ok(OwnCheck::Stopped);
-        }
-
-        let home = self.home.clone().ok_or(Error::NoHome)?;
-        let Some(thread) = thread::find(&self.repo, id)?
-            .filter(|thread| !thread.state.ended() && thread.path.is_dir())
-        else {
-            return Ok(OwnCheck::Stopped);
-        };
-        let tip = match thread::check(&self.repo, &home, &thread) {
-            Ok(tip) => tip,
-            Err(error) => {
-                let why = format!("your check did not run: {}", error_chain(&error));
-
-                return Ok(OwnCheck::Failed { why });
-            }
-        };
-
-        let ran = self.run_check(&thread, command, search_path, groups);
-        let moved = !thread.path.is_dir()
-            || thread::check(&self.repo, &home, &thread).is_ok_and(|now| now != tip);
-
-        Ok(match ran {
-            Err(_) if moved => OwnCheck::Stopped,
-            Err(why) => OwnCheck::Failed { why },
-            Ok(()) => match left_as_it_was(self, &home, &thread, tip) {
-                Checked::Passed(commit) => OwnCheck::Passed {
-                    command: redact::tokens(command),
-                    commit,
-                },
-                Checked::Not(why) => OwnCheck::Failed { why },
-            },
-        })
     }
 
     /// Runs `command` in the worktree of `thread`, stopped when `groups` is closed: in the sandbox,

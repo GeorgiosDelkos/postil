@@ -17,7 +17,7 @@ use crate::files::{
     self, Stored, load_versioned, load_versioned_migrating, save_json, write_atomically,
 };
 use crate::lane::WorkKind;
-use crate::run::check::OwnCheck;
+use crate::run::check::CheckState;
 use crate::sync::lock;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -485,9 +485,13 @@ pub(super) fn mark_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
     let stopped = stop_if_interrupted(file, p);
     let ended = end_if_interrupted(file, p);
 
-    let unchecked = p.own_check == Some(OwnCheck::UnderWay) && !p.owned_elsewhere(file);
-    if unchecked {
-        p.own_check = Some(OwnCheck::Stopped);
+    let unchecked = p
+        .own_check
+        .as_ref()
+        .is_some_and(|check| check.state == CheckState::UnderWay)
+        && !p.owned_elsewhere(file);
+    if unchecked && let Some(check) = &mut p.own_check {
+        check.state = CheckState::Stopped;
     }
 
     stopped || ended || unchecked

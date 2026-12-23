@@ -370,8 +370,8 @@ pub(crate) struct PipelineRun {
     /// What came of that step, once the pipeline completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) autopilot_end: Option<AutopilotEnd>,
-    /// How the engineer's check of its work went, when no step of Autopilot's followed its end
-    /// ([`Runner::check_own_work`]); `None` once a later turn changed the work.
+    /// How the engineer's check of its work went, when its end was theirs to go on from
+    /// ([`Runner::check_own_work`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) own_check: Option<OwnCheck>,
     /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
@@ -4205,6 +4205,8 @@ impl Runner {
             .or_else(|| self.left_to_the_engineer(&pipeline, step));
         if let Some(why) = left {
             self.end_autopilot_step(id, AutopilotEnd::Left { why });
+            // The work is the engineer's now, as their own pipeline's is.
+            self.check_own_work(id);
 
             return;
         }
@@ -4925,8 +4927,7 @@ fn within_body(mut body: String, goes_on: &str) -> String {
 }
 
 /// Keeps writable pipeline follow-ups (`NeedsDecision` answers, Fix CI, Address Comments) in
-/// `history_run_ids` so `delete_runs_without_notes` never prunes them, and drops what the check
-/// said of the work before them.
+/// `history_run_ids` so `delete_runs_without_notes` never prunes them.
 fn record_pipeline_follow_up(
     pipeline: &mut PipelineRun,
     ended_id: &str,
@@ -4935,7 +4936,6 @@ fn record_pipeline_follow_up(
     let is_new = writable_follow_up && !pipeline.run_ids().any(|id| id == ended_id);
     if is_new {
         pipeline.history_run_ids.push(ended_id.to_owned());
-        pipeline.own_check = None;
     }
 
     is_new

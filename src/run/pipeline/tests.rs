@@ -6,6 +6,7 @@ use crate::agents::Scanner;
 use crate::effort::EffortChoice;
 use crate::memory::Memory;
 use crate::repo::Repo;
+use crate::run::check::CheckState;
 use crate::run::log::{Entry, InThread, Opening, Origin, Run};
 use crate::run::{MAX_DIFF_FILES, Point, Signals};
 use crate::testing::TempDir;
@@ -5355,19 +5356,19 @@ fn a_pull_request_postil_writes_resolves_its_issue_and_closes_no_other() {
 }
 
 #[test]
-fn a_check_postil_closed_on_was_stopped_and_a_later_turn_drops_what_one_said() {
+fn a_check_postil_closed_on_was_stopped() {
     let dir = TempDir::new("pipeline-own-check");
     let file = dir.path().join("pipelines.json");
     let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &HARD);
-
-    pipeline.own_check = Some(OwnCheck::UnderWay);
     pipeline.owner_pid = None;
-    assert!(store::mark_interrupted(&file, &mut pipeline));
-    assert_eq!(pipeline.own_check, Some(OwnCheck::Stopped));
-    assert!(!store::mark_interrupted(&file, &mut pipeline));
+    pipeline.own_check = Some(OwnCheck {
+        command: "npm test".to_owned(),
+        commit: "abc".to_owned(),
+        state: CheckState::UnderWay,
+    });
 
-    assert!(!record_pipeline_follow_up(&mut pipeline, "R2", false));
-    assert_eq!(pipeline.own_check, Some(OwnCheck::Stopped));
-    assert!(record_pipeline_follow_up(&mut pipeline, "R3", true));
-    assert_eq!(pipeline.own_check, None);
+    assert!(store::mark_interrupted(&file, &mut pipeline));
+    let state = |pipeline: &PipelineRun| pipeline.own_check.clone().map(|check| check.state);
+    assert_eq!(state(&pipeline), Some(CheckState::Stopped));
+    assert!(!store::mark_interrupted(&file, &mut pipeline));
 }

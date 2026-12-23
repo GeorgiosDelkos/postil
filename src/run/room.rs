@@ -317,9 +317,6 @@ impl Runner {
             return Taken::Kept(error_chain(&error));
         }
 
-        // The engineer's check tells of the work, and is worth no worktree another thread needs.
-        self.stop_own_check(&thread.id);
-
         Taken::Idle {
             thread: Box::new(thread),
             lock,

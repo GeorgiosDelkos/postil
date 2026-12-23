@@ -396,6 +396,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
 | `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
+| `src/thread/scratch.rs` | A copy of a thread's work at one commit, for the check of the engineer's own pipeline. |
 | `src/run/check.rs` | The engineer's check command, run on a thread's work before Autopilot opens its pull request or pushes to it, and to tell the engineer how their own pipeline's work stands. |
 | `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
 | `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
@@ -2972,15 +2973,18 @@ engineer turns on one by one.
   printed, its secrets masked. Closing the project ends a check under way, with what it started.
   The page's own Open PR and Push run no check: they are the engineer's word.
 
-  The same command also runs once a writing pipeline completes with no step of Autopilot's to
-  follow, the engineer's own or one Autopilot left to them for a decision (the owner's choice,
-  2026-12-23), since nobody reviews what its judge changed last. That run only tells: how it went
-  is kept with the pipeline (`ownCheck`) and said in its thread, and nothing waits for it. It holds
-  no lock, as a thread's lock counts as one of the repository's live runs, and it is stopped,
-  with what it started, by whatever the engineer does next in the thread: a follow-up, Open PR,
-  Push, Apply, Discard. The project can be left while it runs, and is kept open until it is
-  done; closing it stops the check. A later turn that changes the work drops what it said. What
-  a check leaves in the worktree stays there, and Open PR refuses a worktree with changes, as ever.
+  The same command also runs once a writing pipeline completes with its work the engineer's to go
+  on from: their own, or one Autopilot left to them for a decision or before its check (the
+  owner's choice, 2026-12-23), since nobody reviews what its judge changed last. That run only
+  tells. It works in a copy (`src/thread/scratch.rs`): a worktree beside the thread's, on no
+  branch, at the commit the pipeline ended on, with the thread's build folders cloned into it, and
+  no other file git ignores. So what the check writes, or leaves as it is stopped, is never in the
+  way of Open PR, Push, Apply, Discard or a follow-up, and none of those waits for it. It takes no
+  thread lock, which would count as one of the repository's live runs. How it went is kept with
+  the pipeline (`ownCheck`) with its commit, and said in the thread while that is at the commit.
+  Ending the thread or closing the project stops it, with what it started; a project left while
+  it runs is kept open until it is done. The copy goes when the check is over; one a crash left
+  goes as the repository opens.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,

@@ -1097,8 +1097,20 @@ fn own_check(site: &Site, id: &str) -> serde_json::Value {
     }
 }
 
+/// The folders of the worktrees of `repo`'s threads, and of the copies its checks run in.
+fn worktrees(repo: &TempRepo) -> Vec<String> {
+    let list = git_out(&repo.root, &["worktree", "list", "--porcelain"]);
+
+    list.lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .filter_map(|path| path.rsplit('/').next())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// An engineer's own pipeline is checked too once it completes: how that went is told, a failure
-/// with its reason, and Open PR opens the work whatever it says.
+/// with its reason, and Open PR opens the work whatever it says. The check runs in a copy of the
+/// work, so what it leaves is not in the way.
 #[test]
 fn your_own_pipeline_is_checked_once_it_completes_and_opens_whatever_the_check_said() {
     let (repo, site, nudges, gh, _bare) = published("finish-own-check", "pipeline-pr");
@@ -1112,29 +1124,38 @@ fn your_own_pipeline_is_checked_once_it_completes_and_opens_whatever_the_check_s
         serde_json::json!({ "state": "passed", "command": "test -f a.txt", "commit": tip });
     assert_eq!(passed, expected);
 
-    set_check(&site, &repo, "echo 2 broke; exit 3");
+    let command = "echo left > a.txt; echo left > new.txt; echo 2 broke; exit 3";
+    set_check(&site, &repo, command);
     let id = start(&site, &issue("easy", 62, false));
     wait_for_pipeline(&site, &nudges, &id, "completed");
-    let why = "your check `echo 2 broke; exit 3` failed (exit 3): 2 broke";
+    let failed = own_check(&site, &id);
+    assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(
-        own_check(&site, &id),
-        serde_json::json!({ "state": "failed", "why": why })
+        failed["why"],
+        format!("your check `{command}` failed (exit 3): 2 broke")
     );
     assert!(pipeline(&site, &id)["autopilotEnd"].is_null());
 
     assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
-    settled(&site, &nudges, &id);
+    let record = settled(&site, &nudges, &id);
+    assert!(!record["pullRequest"].is_null(), "{record}");
     assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+
+    let left = worktrees(&repo);
+    assert!(
+        !left.iter().any(|name| name.contains("-check-")),
+        "{left:?}"
+    );
 }
 
-/// A check of the engineer's own work holds nothing up: Open PR goes on at once, and stops it with
-/// what it started.
+/// A check of the engineer's own work holds nothing up: Open PR goes on beside it, and ending the
+/// thread stops it, with what it started.
 #[test]
-fn a_check_of_your_own_work_is_stopped_by_what_you_do_next() {
-    let (repo, site, nudges, gh, _bare) = published("finish-own-check-stops", "pipeline-pr");
+fn a_check_of_your_own_work_goes_on_beside_what_you_do_and_ends_with_its_thread() {
+    let (repo, site, nudges, gh, _bare) = published("finish-own-check-beside", "pipeline-pr");
     let (mark, late) = (repo.home().join("mark"), repo.home().join("late"));
     let slow = format!(
-        "(sleep 2; touch '{}') & touch '{}'; sleep 60",
+        "echo left > new.txt; (sleep 3; touch '{}') & touch '{}'; sleep 60",
         late.display(),
         mark.display()
     );
@@ -1147,16 +1168,32 @@ fn a_check_of_your_own_work_is_stopped_by_what_you_do_next() {
         assert!(Instant::now() < deadline, "the check never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(pipeline(&site, &id)["ownCheck"]["state"], "underWay");
 
+    let started = Instant::now();
     assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
     settled(&site, &nudges, &id);
     assert_eq!(opened(&gh), 1, "{}", calls(&gh));
-    assert_eq!(
-        own_check(&site, &id),
-        serde_json::json!({ "state": "stopped" })
-    );
+    assert_eq!(pipeline(&site, &id)["ownCheck"]["state"], "underWay");
 
-    std::thread::sleep(Duration::from_millis(2300));
+    let (status, body) = super::threads::end(&site, "discard", &id);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(own_check(&site, &id)["state"], "stopped");
+
+    std::thread::sleep(Duration::from_millis(3300).saturating_sub(started.elapsed()));
     assert!(!late.exists(), "what the check started outlived it");
+}
+
+/// Work Autopilot leaves to the engineer before its own check is theirs, and is checked as their
+/// own pipeline's is.
+#[test]
+fn work_autopilot_leaves_to_you_is_checked_too() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-own-check-left", "pipeline");
+    let done = built_by_autopilot(&site, &repo, 5);
+    assert_eq!(done["autopilotEnd"]["state"], "left", "{done}");
+
+    assert_eq!(
+        own_check(&site, done["id"].as_str().unwrap())["state"],
+        "passed"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
 }

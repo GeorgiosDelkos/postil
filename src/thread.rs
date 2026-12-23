@@ -35,6 +35,8 @@
 //! folder whose `.git` names a worktree record of this repository, and branches under
 //! `postil/`. The record is a file a hand edit can change.
 
+mod scratch;
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, TryLockError};
@@ -56,6 +58,7 @@ use crate::error::{Error, Record, Result, error_chain};
 use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
+pub(crate) use scratch::Scratch;
 
 /// The format version of `threads.json`, the one written; read too are versions 6 to 9, which
 /// lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8), a pull
@@ -866,7 +869,8 @@ pub(crate) fn available_space(repo: &Repo, home: &Path) -> Option<u64> {
 
 /// Frees each folder in this repository's worktrees folder that no thread of the record names,
 /// when it is a worktree of this repository that [`free`] would free: no work Postil did not
-/// commit, on a branch under `postil/`. A thread taken out of the record by hand leaves one,
+/// commit, on a branch under `postil/`. Also each copy a check was run in that no process uses
+/// ([`Scratch`]). A thread taken out of the record by hand leaves one,
 /// and nothing else would ever free it. Any other folder is left as it is. Deletes on a
 /// background thread.
 ///
@@ -908,6 +912,15 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         // A folder whose `.git` names no record of this repository is not known to be
         // Postil's; checked before `Repo::open`, which would search up out of it.
         if !matches!(repo.worktree_record(&path), Ok(Some(_))) {
+            continue;
+        }
+
+        if scratch::left_behind(&path) {
+            let copy = Thread::new("", path, String::new(), "");
+            if let Ok(Some(trashed)) = free_checked(repo, &home, &copy) {
+                trashed.delete_later();
+            }
+
             continue;
         }
 

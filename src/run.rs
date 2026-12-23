@@ -2450,10 +2450,6 @@ impl Runner {
         // `hold_thread_lock` (preserving `hold_thread_lock -> slots` order everywhere).
         drop(slots);
 
-        if let Place::Open(thread) = &place {
-            self.stop_own_check(&thread.id);
-        }
-
         let snapshot = place.mode() == Mode::Work
             && !stage_read_only
             && !matches!(&origin, Origin::Review(stage) if !stage.judges())

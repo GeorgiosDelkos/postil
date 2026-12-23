@@ -698,7 +698,6 @@ impl Runner {
                     if let Some(stored) = stored
                         && !self.thread_busy(&stored.id)
                     {
-                        self.stop_own_check(&stored.id);
                         held.push((stored, lock));
                     }
                 }
@@ -1155,8 +1154,6 @@ impl Runner {
             if !eligible {
                 return None;
             }
-
-            self.stop_own_check(id);
 
             if let Some(home) = self.home.as_deref()
                 && (thread::check_place(&self.repo, home, stored).is_err()

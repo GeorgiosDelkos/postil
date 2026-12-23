@@ -1034,7 +1034,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           "Autopilot opens a pull request or pushes a fix only once this command passes on the " +
             "work, within 15 minutes. With none, it leaves both to you. There it runs in a sandbox, " +
             "and can write only to the work's own folder and temporary ones. It also runs once a " +
-            "pipeline you started is done, only to tell you the result: nothing waits for it.",
+            "pipeline whose work is yours to go on from is done, on a copy, only to tell you the result.",
         ),
       ),
       settingSection(

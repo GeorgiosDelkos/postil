@@ -3075,7 +3075,7 @@ export function runsView({
       sections.push(note);
     }
 
-    const checked = ownCheckNote(pipeline, standsAt);
+    const checked = ownCheckNote(pipeline, { ...standsAt, tip: record.tip });
     if (checked)
       sections.push(el("div", `hub-banner tone-${checked.tone} own-check`, checked.text));
 
