@@ -1853,7 +1853,7 @@ async function timelineByRepository(t, repos, issues) {
     .nth(issues.length - 1)
     .waitFor();
   const drawn = await lanes.evaluate((host) =>
-    [...host.children].map((node) => {
+    [...host.querySelectorAll(":scope > :not(.line-list), .line-lane")].map((node) => {
       if (node.classList.contains("line-repo-group")) {
         return {
           repo: node.textContent,
@@ -1879,6 +1879,55 @@ async function timelineByRepository(t, repos, issues) {
 
   return { page, drawn };
 }
+
+test("the timeline's lanes are lists, and the arrows step through them", async (t) => {
+  const { page } = await timelineByRepository(
+    t,
+    ["api", "web"],
+    [
+      ["api", 1],
+      ["api", 2],
+      ["web", 3],
+    ],
+  );
+  const hub = page.locator("#hub");
+  const names = (repo) =>
+    hub
+      .getByRole("list", { name: `Up next, ${repo}` })
+      .getByRole("listitem")
+      .count();
+  assert.deepEqual([await names("api"), await names("web")], [2, 1]);
+
+  const at = () =>
+    page.evaluate(() => {
+      const lane = document.activeElement.closest(".line-lane");
+      return [lane?.dataset.unifiedId, document.activeElement.className];
+    });
+  const lanes = await hub
+    .locator(".line-lane")
+    .evaluateAll((nodes) => nodes.map((node) => node.dataset.unifiedId));
+  await hub.locator(".line-title").first().focus();
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual(await at(), [lanes[0], "line-title"], "nothing over the first");
+  for (const [key, to] of [
+    ["ArrowDown", 1],
+    ["ArrowDown", 2],
+    ["ArrowDown", 2],
+    ["ArrowUp", 1],
+    ["End", 2],
+    ["Home", 0],
+  ]) {
+    await page.keyboard.press(key);
+    assert.deepEqual(await at(), [lanes[to], "line-title"], key);
+  }
+
+  // From a lane that has the focus itself, as one come back to does, to the next lane itself.
+  await hub.locator(".line-lane").first().focus();
+  await page.keyboard.press("ArrowDown");
+  const [lane, className] = await at();
+  assert.equal(lane, lanes[1]);
+  assert.match(className, /^line-lane/);
+});
 
 test("with two repositories a group's lanes stand by repository, each under its head in its colour", async (t) => {
   const { page, drawn: all } = await timelineByRepository(
@@ -10332,6 +10381,39 @@ test("a signal over a dialog is dismissed by its button and leaves the dialog op
   await press("button");
   await toast.waitFor({ state: "hidden" });
   assert.ok(await settings.isVisible(), "the dialog under it stays");
+});
+
+test("what went wrong stays until it is dismissed, under the signals that pass", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  const says = (text) => toast.locator(".toast-text", { hasText: text }).waitFor();
+  const dismiss = toast.getByRole("button", { name: "Dismiss" });
+  const show = (how, ...given) =>
+    page.evaluate(
+      ([name, args]) => import("./dom.js").then((dom) => dom[name](...args)),
+      [how, given],
+    );
+  await page.locator("#toggle-files").focus();
+  await show("showError", "The first went wrong");
+  await show("showError", "The second went wrong");
+  await show("showError", "The second went wrong");
+
+  // Longer than any other signal without a button of its own stands (`SIGNAL_MS`).
+  await page.waitForTimeout(9500);
+  await says("The second went wrong");
+
+  // One that passes gives the place back as it goes.
+  await show("showToast", "Saved");
+  await says("Saved");
+  await says("The second went wrong");
+
+  await dismiss.focus();
+  await page.keyboard.press("Enter");
+  await says("The first went wrong");
+  assert.ok(await dismiss.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Enter");
+  await toast.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
 });
 
 test("an agent half written waits while Settings shows another page", async (t) => {

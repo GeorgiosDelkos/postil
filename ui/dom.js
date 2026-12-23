@@ -634,23 +634,45 @@ export async function copyText(text) {
 }
 
 const SIGNAL_ICON = { work: "bell", you: "alertCircle", fail: "alertCircle" };
-// How long a signal stands, in ms: what went wrong longer, to be read.
-const SIGNAL_MS = { work: 5000, you: 9000, fail: 9000 };
+// How long a signal stands, in ms. What went wrong stands until it is dismissed.
+const SIGNAL_MS = { work: 5000, you: 9000 };
 
 // How long a signal with an action stands: long enough to reach its button by the keyboard.
 const ACTION_MS = 12000;
+
+// What went wrong and was not dismissed yet, `{ text, action }`, the latest last: another signal
+// takes its place only while it stands. No more than the latest few, so that what fails again and
+// again, each time in other words, is not a pile to dismiss.
+const failures = [];
+const MAX_FAILURES = 5;
+
+// Where the focus was when the signals came, for a closed one to give it back.
+let toastOpener = null;
 
 // The signal elements that already keep their timer stopped while the focus is in them.
 const TOASTS_HELD = new WeakSet();
 
 // A signal: a few words over the dock, in the colour of what they mean (`tone`, as in
-// `tone-<it>`), for what has no better place to show. It goes by itself, or by its button.
+// `tone-<it>`), for what has no better place to show. It goes by itself, or by its button; one that
+// says what went wrong (`fail`) by its button alone.
 // `action` (`{ label, run }`) adds a button before Dismiss, such as Open for work started in
 // another repository (issue #301): a button in the tab order, which closes the signal and
 // runs. Closed while the focus is in it, the signal gives the focus back to where it was when
 // the signal came. While the focus is in it, it does not go by itself: a keyboard reaching
 // Open would otherwise see it vanish under it.
 export function showToast(text, tone = "work", action = null) {
+  if (tone === "fail") {
+    // Said again, it is one message still.
+    const same = failures.findIndex((failure) => failure.text === text);
+    if (same >= 0) failures.splice(same, 1);
+    failures.push({ text, action });
+    if (failures.length > MAX_FAILURES) failures.shift();
+  }
+
+  drawToast(text, tone, action);
+}
+
+function drawToast(text, tone, action) {
   const toast = $("toast");
   if (toast.addEventListener && !TOASTS_HELD.has(toast)) {
     TOASTS_HELD.add(toast);
@@ -658,21 +680,33 @@ export function showToast(text, tone = "work", action = null) {
     toast.addEventListener("focusout", (event) => {
       if (toast.hidden || toast.contains(event.relatedTarget)) return;
       clearTimeout(showToast.timer);
-      showToast.timer = setTimeout(showToast.close, showToast.ms);
+      if (showToast.ms !== null) showToast.timer = setTimeout(showToast.close, showToast.ms);
     });
   }
 
   const before = document.activeElement;
-  const opener = before && before !== document.body && !toast.contains(before) ? before : null;
+  if (!before || !toast.contains(before)) toastOpener = before === document.body ? null : before;
   const close = () => {
     clearTimeout(showToast.timer);
     const hadFocus = toast.contains(document.activeElement);
+    const said = failures.findIndex((failure) => failure.text === text);
+    if (tone === "fail" && said >= 0) failures.splice(said, 1);
+
+    // What went wrong before this, and is not dismissed, is there again.
+    const left = failures.at(-1);
+    if (left) {
+      drawToast(left.text, "fail", left.action);
+      if (hadFocus) toast.querySelector(".dialog-close")?.focus();
+
+      return;
+    }
+
     toast.hidden = true;
     if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
       toast.hidePopover();
     }
 
-    if (hadFocus && opener?.isConnected) opener.focus();
+    if (hadFocus && toastOpener?.isConnected) toastOpener.focus();
   };
   const said = el("span", "toast-text", text);
 
@@ -701,7 +735,9 @@ export function showToast(text, tone = "work", action = null) {
 
   clearTimeout(showToast.timer);
   showToast.close = close;
-  showToast.ms = action ? Math.max(ACTION_MS, SIGNAL_MS[tone]) : SIGNAL_MS[tone];
+  showToast.ms = SIGNAL_MS[tone] ?? null;
+  if (showToast.ms === null) return;
+  if (action) showToast.ms = Math.max(ACTION_MS, showToast.ms);
 
   // A signal shown while the focus is in the last one waits for the focus to leave.
   const focused = document.activeElement;

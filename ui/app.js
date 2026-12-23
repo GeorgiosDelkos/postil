@@ -616,6 +616,9 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
   },
 });
 
+// What Space presses or chooses where it has the focus: a list and its rows are no controls.
+const PRESSED_BY_SPACE = 'button, a, summary, [role]:not([role="list"], [role="listitem"])';
+
 // Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, whether beside
 // the code or alone, and which of the two shows while they do not share the window.
 const MAP_BESIDE_KEY = "postil.mapBeside";
@@ -1825,7 +1828,7 @@ window.addEventListener("keydown", (event) => {
       event.preventDefault();
     } else if (
       event.key === " " &&
-      (!event.target.closest("button, a, summary, [role]") || hub.leavesSpace(event.target))
+      (!event.target.closest(PRESSED_BY_SPACE) || hub.leavesSpace(event.target))
     ) {
       event.preventDefault();
       hub.openNext();

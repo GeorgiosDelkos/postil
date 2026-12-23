@@ -124,13 +124,17 @@ Rules for this app:
   and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
-  goes by itself after 5 s, what went wrong after 9.
+  goes by itself after 5 s, what asks for the engineer after 9. What went wrong stays until it is
+  dismissed: another signal takes its place only while it stands, and the latest 5 are kept, one
+  after the other.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
   ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
-  four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
+  four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
+  its head, and by the repository when there are more; Up, Down, Home and End move the focus
+  between the lanes. Left of the Now line is when each stage ran, right of
   it the stages to come. State comes first, then the repository (asked for by the owner on
   2026-12-20, #278): with more than one repository, a group's lanes stand together by
   repository under a small head with its name (`ui/line-groups.js`), the open project's first
