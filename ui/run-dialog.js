@@ -904,7 +904,10 @@ export function runDialog({
     }
 
     const onlyHere = onlyHereText(onlyHereOf(record));
-    if (onlyHere) notes.push(onlyHere);
+    if (onlyHere) {
+      notes.push(onlyHere);
+      store.saidOnlyHere(record.id);
+    }
 
     if (work && work.kind !== "failed") {
       const label = pullWorkText(work);

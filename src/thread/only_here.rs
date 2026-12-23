@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::repo::Repo;
 use crate::thread::{self, Thread};
 
@@ -93,13 +93,20 @@ pub(crate) fn only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<Vec
     }
 
     let tree = thread::open(repo, home, thread)?;
-    let mut found = tree.ignored_entries()?;
+    let unmade = |path: &Path| {
+        let mut entries = Repo::open(path)?.ignored_entries()?;
+        entries.retain(|entry| !made_again(entry) && !empty_folder(path, entry));
 
-    // Checked out only as `.gitmodules` says (`thread::make`): with none, git is not asked.
-    let head = tree.head()?;
-    let submodules = match &head {
-        Some(head) if thread.path.join(".gitmodules").exists() => tree.submodules_at(head)?,
-        _ => Vec::new(),
+        Ok::<_, Error>(entries)
+    };
+    let mut found = tree.ignored_entries()?;
+    found.retain(|entry| !made_again(entry) && !empty_folder(&thread.path, entry));
+
+    // Whatever `.gitmodules` says: a repository the agent made in the worktree is committed as a
+    // submodule with no word there.
+    let submodules = match tree.head()? {
+        Some(head) => tree.submodules_at(&head)?,
+        None => Vec::new(),
     };
     let submodules: Vec<_> = submodules
         .into_iter()
@@ -109,25 +116,26 @@ pub(crate) fn only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<Vec
     // Postil's git does not run in one its agent made.
     if !thread.untrusted {
         for (path, _) in &submodules {
-            let entries = Repo::open(&thread.path.join(path))?.ignored_entries()?;
+            let entries = unmade(&thread.path.join(path))?;
             found.extend(entries.iter().map(|entry| format!("{path}/{entry}")));
         }
     }
 
-    found.retain(|entry| !made_again(entry) && !empty_folder(&thread.path, entry));
     drop_held(repo, thread, &mut found);
 
     // A commit an agent made in a submodule is in the worktree's own copy of it: whether it was
-    // pushed too is asked of the engineer's copy alone. One the thread started with is GitHub's;
-    // of a worktree no thread names, which has no start, none is known to be.
-    let started = if submodules.is_empty() || thread.fork.is_empty() {
+    // pushed too is asked of the engineer's copy alone. One the thread started with is GitHub's.
+    // A worktree no thread names has no start, and is not trusted to be read: each of its
+    // submodules counts.
+    let orphan = thread.fork.is_empty();
+    let started = if submodules.is_empty() || orphan {
         Vec::new()
     } else {
         tree.submodules_at(&thread.fork)?
     };
     let here = submodules
         .into_iter()
-        .filter(|at| !started.contains(at) && !repo.submodule_has(&at.0, &at.1));
+        .filter(|at| orphan || !started.contains(at) && !repo.submodule_has(&at.0, &at.1));
     found.extend(here.map(|(path, _)| format!("commits in the submodule {path}")));
 
     Ok(found)
@@ -140,12 +148,16 @@ fn empty_folder(path: &Path, entry: &str) -> bool {
 }
 
 /// Whether the ignored `entry`, a folder's with its trailing `/`, is one a tool makes again, or is
-/// in a folder of that kind.
+/// in a folder of that kind. A `.env` file never is, wherever it is.
 pub(super) fn made_again(entry: &str) -> bool {
     let (above, name) = match entry.strip_suffix('/') {
         Some(folder) => (folder, folder.rsplit('/').next().unwrap_or(folder)),
         None => entry.rsplit_once('/').unwrap_or(("", entry)),
     };
+
+    if name.starts_with(".env") && !entry.ends_with('/') {
+        return false;
+    }
 
     REBUILT_ENDS.iter().any(|end| name.ends_with(end))
         || above.split('/').any(|name| REBUILT_FOLDERS.contains(&name))
@@ -221,6 +233,7 @@ mod tests {
             "target",
             "targets/",
             "target.d/.env",
+            "build/.env.local",
         ] {
             assert!(!made_again(entry), "{entry}");
         }

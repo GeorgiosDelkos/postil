@@ -939,7 +939,7 @@ fn a_merge_keeps_a_worktree_that_holds_what_is_nowhere_else() {
     // Its page says what is there, and it ends all the same once the engineer was told.
     let (status, body) = ask(&site, "discard", "R1");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let told = serde_json::json!({ "thread": "R1", "lose": true });
+    let told = serde_json::json!({ "thread": "R1", "seen": [".env"] });
     let (status, body) = ask_with(&site, "discard", &told);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!path.exists());

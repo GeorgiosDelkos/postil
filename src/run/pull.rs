@@ -274,27 +274,38 @@ impl Runner {
 
     /// Refuses the engineer's ending or delete of thread `id` while its worktree holds what is
     /// nowhere else, or it is not known whether it does, so that they are told by name first and
-    /// ask again. Nothing for a thread at work, which is refused for that.
+    /// ask again: `seen` is what the page named to them, nothing of it when it could not be read.
+    /// Refused again for anything it does not name. Nothing for a thread at work, which is refused
+    /// for that.
     ///
     /// # Errors
     ///
     /// [`Error::ThreadChanged`], and as [`thread::find`].
-    pub(crate) fn tell_only_here(&self, id: &str) -> Result<()> {
+    pub(crate) fn tell_only_here(&self, id: &str, seen: Option<&[String]>) -> Result<()> {
         if self.thread_busy(id) {
             return Ok(());
         }
-        let Some(thread) = thread::find(&self.repo, id)? else {
+        let (Some(home), Some(thread)) = (self.home.as_deref(), thread::find(&self.repo, id)?)
+        else {
             return Ok(());
         };
 
-        self.refuse_only_here(&thread).map_err(|error| match error {
-            Error::ThreadChanged { .. } => error,
-            unread => Error::ThreadChanged {
+        match thread::only_here(&self.repo, home, &thread) {
+            Ok(found)
+                if found
+                    .iter()
+                    .all(|entry| seen.unwrap_or_default().contains(entry)) =>
+            {
+                Ok(())
+            }
+            Ok(found) => Err(thread::holds_only_here(&thread, &found)),
+            Err(_) if seen.is_some() => Ok(()),
+            Err(unread) => Err(Error::ThreadChanged {
                 path: thread.path,
                 found: format!("Postil could not read it: {}", error_chain(&unread)),
                 only_here: true,
-            },
-        })
+            }),
+        }
     }
 
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue

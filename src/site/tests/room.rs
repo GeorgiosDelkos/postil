@@ -243,20 +243,22 @@ fn a_worktree_with_an_ignored_file_that_is_nowhere_else_is_not_evicted() {
     assert!(first.join(".env").exists());
 
     // Told by name first, whichever button it was; asked again, it goes.
-    let delete = |lose: bool| {
-        let body = serde_json::json!({ "id": "R1", "lose": lose }).to_string();
+    let delete = |seen: &[&str]| {
+        let body = serde_json::json!({ "id": "R1", "seen": seen }).to_string();
         post(&site, "postil://localhost/api/work/delete", &body)
     };
     for (status, body) in [
         end(&site, "discard", "R1"),
         end(&site, "apply", "R1"),
-        delete(false),
+        delete(&[]),
+        // Told of one, and the other is new since.
+        delete(&["sub/.env"]),
     ] {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert!(body.contains("nowhere else: .env, sub/.env"), "{body}");
     }
     assert!(first.join(".env").exists());
-    let (status, body) = delete(true);
+    let (status, body) = delete(&[".env", "sub/.env"]);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!first.exists());
 }
@@ -288,6 +290,14 @@ fn a_folder_the_engineer_s_tree_has_too_counts_only_when_it_was_cloned_from_ther
         trashed.delete_now();
     }
     assert!(!first.join("target").exists() && !first.join("data").exists());
+    // Its clone gone, one of that name is the agent's.
+    fs::create_dir(first.join("data")).unwrap();
+    fs::write(first.join("data/new"), "2\n").unwrap();
+    assert_eq!(
+        only_here(&site, "R1"),
+        serde_json::json!(["data/", "mine/"])
+    );
+    fs::remove_dir_all(first.join("data")).unwrap();
     assert!(first.join("mine/notes").is_file());
 
     // Deleting another note leaves the thread its log and its worktree.
@@ -324,8 +334,7 @@ fn a_submodule_s_ignored_files_and_new_commits_keep_its_worktree() {
         git_out(dir, &args);
     };
 
-    // As a checkout with its submodule leaves it: a gitlink, `.gitmodules`, and the submodule's
-    // own repository there.
+    // As a turn that made a repository there leaves it: a gitlink, with no `.gitmodules`.
     let sub = first.join("sub");
     git_out(&first, &["init", "--quiet", "sub"]);
     fs::write(sub.join(".gitignore"), ".env\n").unwrap();
@@ -333,12 +342,6 @@ fn a_submodule_s_ignored_files_and_new_commits_keep_its_worktree() {
     commit(&sub);
     let made = git_out(&sub, &["rev-parse", "HEAD"]);
     let gitlink = format!("160000,{},sub", made.trim());
-    fs::write(
-        first.join(".gitmodules"),
-        "[submodule \"sub\"]\n\tpath = sub\n",
-    )
-    .unwrap();
-    git_out(&first, &["add", ".gitmodules"]);
     git_out(&first, &["update-index", "--add", "--cacheinfo", &gitlink]);
     commit(&first);
     fs::write(sub.join(".env"), "KEY=mine\n").unwrap();
@@ -349,26 +352,17 @@ fn a_submodule_s_ignored_files_and_new_commits_keep_its_worktree() {
     );
 
     let (theirs, home) = (repo.root.join("sub"), first.ancestors().nth(3).unwrap());
-    let fetch = || {
-        let (from, to) = (sub.to_str().unwrap(), theirs.to_str().unwrap());
-        git_out(&repo.root, &["clone", "--quiet", from, to]);
-    };
-    fetch();
+    let (from, to) = (sub.to_str().unwrap(), theirs.to_str().unwrap());
+    git_out(&repo.root, &["clone", "--quiet", from, to]);
     assert_eq!(only_here(&site, "R1"), serde_json::json!(["sub/.env"]));
 
-    // No thread names it, so what it started from is not known.
-    fs::remove_file(sub.join(".env")).unwrap();
-    fs::remove_dir_all(&theirs).unwrap();
+    // No thread names it: what is in the submodule is neither read nor known to be elsewhere.
     drop(site);
     let threads = repo.root.join(".git/postil/threads.json");
     fs::write(&threads, r#"{"version": 6, "threads": []}"#).unwrap();
     let opened = crate::repo::Repo::open(&repo.root).unwrap();
     crate::thread::sweep(&opened, home).unwrap();
-    assert!(sub.is_dir());
-
-    fetch();
-    crate::thread::sweep(&opened, home).unwrap();
-    assert!(!first.exists());
+    assert!(sub.join(".env").is_file());
 }
 
 #[test]

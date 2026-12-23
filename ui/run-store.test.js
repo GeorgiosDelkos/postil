@@ -603,23 +603,37 @@ test("an ending refused for what only the folder holds goes on when it is asked 
     if (init?.method === "POST") {
       const body = JSON.parse(init.body);
       posts.push(body);
-      if (body.lose) return new Response("{}");
+      if (body.seen) return new Response("{}");
 
       const headers = { "x-postil-refused": "only-here" };
+
       return new Response("nowhere else: .env", { status: 409, headers });
     }
 
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+    if (url.startsWith("api/thread/only-here")) return new Response('[".env"]');
 
     return new Response("null");
   });
   const { store, errors } = quietStore();
 
+  // Read, and not drawn: not told.
+  store.onlyHere("R1");
+  await settle();
   assert.equal(await store.endThread("R1", "discard"), false);
   assert.deepEqual(errors, ["nowhere else: .env"]);
   assert.equal(await store.endThread("R1", "discard"), true);
   assert.equal(await store.endThread("R2", "discard"), false, "each thread is told of its own");
-  assert.deepEqual(posts, [{ thread: "R1" }, { thread: "R1", lose: true }, { thread: "R2" }]);
+  store.onlyHere("R3");
+  await settle();
+  store.saidOnlyHere("R3");
+  assert.equal(await store.endThread("R3", "discard"), true, "its page said so");
+  assert.deepEqual(posts, [
+    { thread: "R1" },
+    { thread: "R1", seen: [".env"] },
+    { thread: "R2" },
+    { thread: "R3", seen: [".env"] },
+  ]);
 });
 
 test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {

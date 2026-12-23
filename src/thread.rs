@@ -786,13 +786,19 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
 ///
 /// [`Error::ThreadChanged`] naming it, and as [`only_here()`].
 pub(crate) fn refuse_only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
-    /// How many of what is there are named.
-    const NAMED: usize = 5;
-
     let found = only_here(repo, home, thread)?;
     if found.is_empty() {
         return Ok(());
     }
+
+    Err(holds_only_here(thread, &found))
+}
+
+/// The refusal to free `thread`'s worktree, which holds `found` and nowhere else does, a few of
+/// them by name.
+pub(crate) fn holds_only_here(thread: &Thread, found: &[String]) -> Error {
+    /// How many of what is there are named.
+    const NAMED: usize = 5;
 
     let named = found[..found.len().min(NAMED)].join(", ");
     let more = match found.len().saturating_sub(NAMED) {
@@ -800,11 +806,11 @@ pub(crate) fn refuse_only_here(repo: &Repo, home: &Path, thread: &Thread) -> Res
         more => format!(" and {more} more"),
     };
 
-    Err(Error::ThreadChanged {
+    Error::ThreadChanged {
         path: thread.path.clone(),
         found: format!("{named}{more}"),
         only_here: true,
-    })
+    }
 }
 
 /// Frees `thread`'s worktree: renames its folder into the trash beside the worktrees, drops
@@ -894,11 +900,13 @@ pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Resul
 /// and whatever the agent's builds made) into the trash, and returns them for
 /// the caller to delete: build output a build makes again, and most of a worktree's size. One that
 /// may be more than that ([`only_here()`]) stays. A symlink is not followed, and a folder that
-/// cannot be moved is left where it is. Opens the worktree only through [`open`].
+/// cannot be moved is left where it is. Opens the worktree only through [`open`]. The thread's
+/// record no longer calls them cloned: one of the same name there later is its agent's.
 ///
 /// # Errors
 ///
-/// As [`open`], and the git error when the ignored folders cannot be listed.
+/// As [`open`] and [`update`], nothing then moved, and the git error when the ignored folders
+/// cannot be listed.
 pub(crate) fn trash_build_folders(
     repo: &Repo,
     home: &Path,
@@ -910,6 +918,11 @@ pub(crate) fn trash_build_folders(
     kept.retain(|entry| !only_here::made_again(entry));
     only_here::drop_held(repo, thread, &mut kept);
     folders.retain(|name| !kept.contains(&format!("{name}/")));
+    if thread.cloned.iter().any(|name| folders.contains(name)) {
+        update(repo, &thread.id, |stored| {
+            stored.cloned.retain(|name| !folders.contains(name));
+        })?;
+    }
 
     Ok(folders
         .into_iter()

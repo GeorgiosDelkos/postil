@@ -44,9 +44,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   const onlyHeres = new Map();
   const onlyHereAsk = new Map();
 
-  // The threads whose ending or delete was refused for what only their worktrees hold: the
-  // engineer was told what is there, and asking again goes on (`endingBody`).
-  const toldOnlyHere = new Set();
+  // What the engineer was told is only in the worktree of each thread, by the note drawn on its
+  // page or by a refusal: sent with an ending or a delete (`endingBody`), which the server
+  // refuses for anything else it finds, so an old answer deletes nothing that was not named.
+  const toldOnlyHere = new Map();
 
   // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
   // before the change that made it stale, so its answer is dropped, though none newer was asked.
@@ -54,7 +55,6 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     threads.delete(id);
     threadAsk.delete(id);
     onlyHereAsk.delete(id);
-    toldOnlyHere.delete(id);
   }
 
   // The same for every thread, after a change to which ones is not known.
@@ -62,7 +62,6 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     threads.clear();
     threadAsk.clear();
     onlyHereAsk.clear();
-    toldOnlyHere.clear();
   }
   let fetching = false;
   let again = false;
@@ -606,19 +605,27 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     return onlyHeres.get(id);
   }
 
-  // `body`, of a request that ends or deletes thread `id`, saying whether the engineer was told
-  // what is only in its worktree: by a refusal, or by the note drawn on its page. Not told, the
-  // server refuses, naming it.
-  function endingBody(id, body) {
-    const read = onlyHeres.get(id);
-    const told = toldOnlyHere.has(id) || Boolean(read?.failed || read?.found?.length);
-    return told ? { ...body, lose: true } : body;
+  // Notes that the page drew what `onlyHere` last read of thread `id`.
+  function saidOnlyHere(id) {
+    toldOnlyHere.set(id, onlyHeres.get(id)?.found ?? []);
   }
 
-  // Notes from `response` to a request that ends or deletes thread `id` that it was refused for
-  // what is only in the worktree (src/site/http.rs, `x-postil-refused`).
-  function noteRefused(id, response) {
-    if (response.headers.get("x-postil-refused") === "only-here") toldOnlyHere.add(id);
+  // `body`, of a request that ends or deletes thread `id`, with what the engineer was told is only
+  // in its worktree. Not told, the server refuses, naming it.
+  function endingBody(id, body) {
+    return toldOnlyHere.has(id) ? { ...body, seen: toldOnlyHere.get(id) } : body;
+  }
+
+  // Once `response` refused to end or delete thread `id` for what is only in its worktree
+  // (src/site/http.rs, `x-postil-refused`), which its words name: reads all of it, for the next
+  // ask to send. None when it cannot be read, which the refusal says.
+  async function noteRefused(id, response) {
+    if (response.headers.get("x-postil-refused") !== "only-here") return;
+
+    const read = await fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`)
+      .then((reply) => (reply.ok ? reply.json() : []))
+      .catch(() => []);
+    toldOnlyHere.set(id, read ?? []);
   }
 
   // Ends thread `id`: `"apply"` writes its changes into the working tree, `"discard"` drops
@@ -718,7 +725,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     }
 
     if (!response.ok) {
-      noteRefused(body?.thread, response);
+      await noteRefused(body?.thread, response);
       throw new Error(await response.text());
     }
 
@@ -812,6 +819,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     startReview,
     thread,
     onlyHere,
+    saidOnlyHere,
     endingBody,
     noteRefused,
     endThread,

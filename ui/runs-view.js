@@ -273,7 +273,7 @@ export function runsView({
         body: JSON.stringify(runs.endingBody(id, { id })),
       });
       if (!response.ok) {
-        runs.noteRefused(id, response);
+        await runs.noteRefused(id, response);
         throw new Error(await response.text());
       }
 
@@ -3091,7 +3091,10 @@ export function runsView({
     }
 
     const onlyHere = onlyHereText(onlyHereOf(record));
-    if (onlyHere) sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
+    if (onlyHere) {
+      sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
+      runs.saidOnlyHere(record.id);
+    }
 
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));

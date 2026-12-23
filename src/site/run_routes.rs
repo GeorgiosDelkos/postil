@@ -422,9 +422,7 @@ impl Site {
             Ending::Apply
         };
         let runner = self.runner()?;
-        if !request.lose {
-            runner.tell_only_here(&request.thread)?;
-        }
+        runner.tell_only_here(&request.thread, request.seen.as_deref())?;
 
         Ok(to_json(&runner.end_thread(&request.thread, ending)?))
     }
@@ -434,9 +432,7 @@ impl Site {
     fn discard_thread(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         let runner = self.runner_of_thread(query, &request)?;
-        if !request.lose {
-            runner.tell_only_here(&request.thread)?;
-        }
+        runner.tell_only_here(&request.thread, request.seen.as_deref())?;
         runner.end_thread(&request.thread, Ending::Discard)?;
 
         Ok(b"{}".to_vec())

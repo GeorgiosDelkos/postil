@@ -279,8 +279,8 @@ pub(super) fn json_or_error(body: Result<Vec<u8>>) -> Reply {
         Err(error) => {
             let status = status_of(&error);
             let mut refused = reply(status, "text/plain", error_chain(&error).into_bytes());
-            // What the page acts on by name, not by the error's words: asked again with `lose`,
-            // the ending or the delete goes on.
+            // What the page acts on by name, not by the error's words: asked again with
+            // what it names as `seen`, the ending or the delete goes on.
             if let Error::ThreadChanged {
                 only_here: true, ..
             } = error

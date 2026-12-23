@@ -157,6 +157,7 @@ export function runPanel({
     liveThread: store.liveThread,
     thread: store.thread,
     onlyHere: store.onlyHere,
+    saidOnlyHere: store.saidOnlyHere,
     endingBody: store.endingBody,
     noteRefused: store.noteRefused,
     endThread: store.endThread,
