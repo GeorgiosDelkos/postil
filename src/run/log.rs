@@ -2659,28 +2659,8 @@ pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
 /// lint, format, or build check: they start with it, rather than merely name one as `rg`, `echo`
 /// or `git log` may.
 pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
-    const TWO_WORD: &[(&str, &str)] = &[
-        ("cargo", "test"),
-        ("cargo", "clippy"),
-        ("cargo", "check"),
-        ("cargo", "fmt"),
-        ("cargo", "build"),
-        ("node", "--test"),
-        ("npm", "test"),
-        ("pnpm", "test"),
-        ("yarn", "test"),
-        ("go", "test"),
-        ("go", "vet"),
-    ];
-    const THREE_WORD: &[(&str, &str, &str)] = &[
-        ("npm", "run", "test"),
-        ("npm", "run", "lint"),
-        ("npm", "run", "check"),
-        ("pnpm", "run", "test"),
-        ("pnpm", "run", "lint"),
-        ("yarn", "run", "test"),
-    ];
-    const SINGLE_BIN: &[&str] = &[
+    /// A check, whatever follows.
+    const TOOLS: &[&str] = &[
         "pytest",
         "oxlint",
         "oxfmt",
@@ -2689,43 +2669,103 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         "tsc",
         "ruff",
         "mypy",
+        "pyright",
         "playwright",
         "vitest",
         "jest",
     ];
-
-    // It says of itself, lists or builds, and checks nothing.
-    const NO_CHECK: &[&str] = &["--version", "-V", "--help", "-h", "--no-run", "--list"];
+    /// What runs the command after it.
+    const RUNNERS: &[(&str, &str)] = &[
+        ("uv", "run"),
+        ("poetry", "run"),
+        ("python", "-m"),
+        ("python3", "-m"),
+        ("pnpm", "exec"),
+        ("pnpm", "dlx"),
+        ("yarn", "exec"),
+        ("npm", "exec"),
+    ];
+    /// It says of itself, lists or builds the tests, and checks nothing.
+    const NO_CHECK: &[&str] = &[
+        "--version",
+        "-V",
+        "--help",
+        "-h",
+        "--no-run",
+        "--list",
+        "-list",
+        "--collect-only",
+        "--listTests",
+        "show-report",
+    ];
+    /// How the scripts and targets of a repository that check it are named.
+    const NAMES: &[&str] = &["test", "lint", "check", "typecheck", "type-check", "build"];
 
     let words: Vec<&str> = words.collect();
     if words.get(1) == Some(&"install") || words.iter().any(|word| NO_CHECK.contains(word)) {
         return false;
     }
 
-    // `cargo +nightly test`.
-    let mut words = words.into_iter().filter(|word| !word.starts_with('+'));
-    let Some(first) = words.next() else {
+    let mut words = &words[..];
+    let mut bin = String::new();
+    while let [first, rest @ ..] = words {
+        bin = first
+            .rsplit('/')
+            .next()
+            .unwrap_or(first)
+            .to_ascii_lowercase();
+        let runs = |second: &&str| RUNNERS.contains(&(bin.as_str(), *second));
+        words = match rest {
+            [second, rest @ ..] if runs(second) => rest,
+            _ if matches!(bin.as_str(), "sudo" | "bunx") => rest,
+            _ => break,
+        };
+    }
+
+    let Some((first, rest)) = words.split_first() else {
         return false;
     };
-    let bin = first
-        .rsplit('/')
-        .next()
-        .unwrap_or(first)
-        .to_ascii_lowercase();
-    if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
+    // `test:unit`, `check.sh`.
+    let named = |word: &str| {
+        let name = word.rsplit('/').next().unwrap_or(word);
+
+        NAMES.contains(&name.split([':', '.']).next().unwrap_or(name))
+    };
+    // The tool's own command: past `+nightly`, options, and the folder one names.
+    let mut own = rest.iter().enumerate().filter(|(at, word)| {
+        let folder = at.checked_sub(1).is_some_and(|before| {
+            matches!(
+                rest[before],
+                "--prefix" | "-C" | "--dir" | "--cwd" | "--manifest-path"
+            )
+        });
+
+        !folder && !word.starts_with(['+', '-'])
+    });
+    let mut next = || own.next().map_or("", |(_, word)| *word);
+    // `prettier@3`.
+    if TOOLS.contains(&bin.split('@').next().unwrap_or(&bin)) {
         return true;
     }
 
-    let second = words.next().map(str::to_ascii_lowercase);
-    let third = words.next().map(str::to_ascii_lowercase);
-    let Some(second) = second else {
-        return false;
-    };
-
-    TWO_WORD.contains(&(bin.as_str(), second.as_str()))
-        || third.is_some_and(|third| {
-            THREE_WORD.contains(&(bin.as_str(), second.as_str(), third.as_str()))
-        })
+    match bin.as_str() {
+        "cargo" => matches!(
+            next(),
+            "test" | "clippy" | "check" | "fmt" | "build" | "nextest"
+        ),
+        "go" => matches!(next(), "test" | "vet" | "build"),
+        "node" => rest.contains(&"--test"),
+        "npm" | "pnpm" | "yarn" | "bun" => match next() {
+            "run" => named(next()),
+            script => named(script),
+        },
+        "make" | "just" | "gradle" | "gradlew" | "mvn" => named(next()),
+        "sh" | "bash" | "zsh" => {
+            let script = next();
+            script.contains('.') && (named(script) || script.ends_with("comment-width.sh"))
+        }
+        _ => first.ends_with("scripts/comment-width.sh") || (first.contains(".sh") && named(first)),
+    }
 }
 
 mod storage;

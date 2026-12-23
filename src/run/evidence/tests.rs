@@ -332,3 +332,39 @@ fn a_command_run_in_the_background_is_no_pass() {
     let checks = checks_of(&[(&[ran("1", "cargo test # all\n&", 0)], &[])]);
     assert_eq!(checks[0].state, State::Hidden);
 }
+
+/// A check run while the work's changes were stashed says nothing of them, passed or not.
+#[test]
+fn a_check_of_the_stashed_away_tree_is_not_the_work_s() {
+    let stashed = [
+        ran("1", "cargo test", 1),
+        ran("2", "git stash -u", 0),
+        ran("3", "cargo test", 0),
+        ran("4", "git stash pop", 0),
+    ];
+    assert!(unproven(&checks_of(&[(&stashed, &[])])).is_some());
+
+    let one = [ran("1", "git stash && cargo test && git stash pop", 0)];
+    let why = unproven(&checks_of(&[(&one, &[])])).unwrap();
+    assert!(why.contains("shows no check"), "{why}");
+
+    let mut again = stashed.to_vec();
+    again.push(ran("5", "cargo test", 0));
+    assert_eq!(unproven(&checks_of(&[(&again, &[])])), None);
+}
+
+/// A claim is found in the log also when the command there first went where the shell was.
+#[test]
+fn a_claim_is_found_by_what_its_command_checks() {
+    let seen = |command: &str| {
+        let mut evidence = Evidence::of_work_in(Some(PathBuf::from("/w/app")));
+        let claims = report(&[("cargo test", Claimed::Passed)]);
+        evidence.read(&[ran("1", command, 0)], Some(&claims));
+
+        evidence.checks()[0].state
+    };
+
+    assert_eq!(seen("cd /w/app && cargo test"), State::Passed);
+    assert_eq!(seen("cd /w/app && cargo test | tail"), State::Hidden);
+    assert_eq!(seen("cd ui && cargo test"), State::NotSeen);
+}

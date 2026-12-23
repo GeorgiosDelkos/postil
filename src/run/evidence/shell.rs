@@ -56,10 +56,10 @@ const BEYOND: [&str; 22] = [
 ];
 
 /// Commands beside a check whose own result says nothing of the work.
-const HARMLESS: [&str; 28] = [
+const HARMLESS: [&str; 29] = [
     "cd", "export", "set", "source", ".", "echo", "printf", "pwd", "ls", "cat", "head", "tail",
     "grep", "rg", "wc", "true", "sleep", "mkdir", "which", "date", "sort", "tee", "sed", "awk",
-    "uniq", "cut", "tr", "jq",
+    "uniq", "cut", "tr", "jq", "command",
 ];
 
 const HARMLESS_GIT: [&str; 6] = ["status", "diff", "log", "show", "add", "rev-parse"];
@@ -70,7 +70,10 @@ const FILES_KEPT: [&str; 3] = ["commit", "push", "fetch"];
 /// Commands that change what those after them check.
 const CONTEXT: [&str; 7] = ["cd", "pushd", "popd", "export", "unset", "source", "."];
 
-/// How an agent goes to the root of its worktree, where its shell starts.
+/// How this reader writes the root of the worktree, where an agent's shell starts.
+const ROOT: &str = "//";
+
+/// How an agent names it.
 const TO_THE_ROOT: [&str; 2] = [
     "\"$(git rev-parse --show-toplevel)\"",
     "$(git rev-parse --show-toplevel)",
@@ -115,6 +118,8 @@ fn bare(mut words: &[String]) -> &[String] {
             "env" => past_options(rest, &["-u", "--unset", "-C", "--chdir"]),
             "nice" => past_options(rest, &["-n"]),
             "npx" => past_options(rest, &["-p", "--package"]),
+            // `command -v pytest` asks where it is.
+            "command" if rest.first().is_some_and(|word| word.starts_with('-')) => break,
             "time" | "nohup" | "command" => past_options(rest, &[]),
             "timeout" | "gtimeout" => {
                 let limit = past_options(rest, &["-k", "--kill-after", "-s", "--signal"]);
@@ -142,7 +147,7 @@ fn script_of(words: &[String]) -> Option<(&str, bool)> {
         let Some(flags) = word.strip_prefix('-') else {
             return (script && rest.next().is_none()).then_some((word, pipefail));
         };
-        if flags.is_empty() || !flags.chars().all(|c| "ceilou".contains(c)) {
+        if flags.is_empty() || !flags.chars().all(|c| "ceilouvx".contains(c)) {
             return None;
         }
 
@@ -179,6 +184,54 @@ impl Part {
 
         bare(&self.words).is_empty() || git || CONTEXT.contains(&self.first())
     }
+
+    /// Adds to `context` what it changes for the commands after it. A folder named from `root` on
+    /// is the same however it is written, and takes the place of those gone to before.
+    fn leave_in(&self, context: &mut Vec<Vec<String>>, root: Option<&str>) {
+        if self.words.is_empty() || !self.is_context() {
+            return;
+        }
+
+        let [cd, to] = &self.words[..] else {
+            return context.push(self.words.clone());
+        };
+        if cd != "cd" || !to.starts_with('/') {
+            if to != "." {
+                context.push(self.words.clone());
+            }
+
+            return;
+        }
+
+        context.retain(|words| words.first().is_none_or(|word| word != "cd"));
+        let to = to.trim_end_matches('/');
+        let below = root.and_then(|root| to.strip_prefix(root.trim_end_matches('/')));
+        let to = match below {
+            Some(below) if below.is_empty() || below.starts_with('/') => {
+                below.trim_start_matches('/')
+            }
+            _ => to,
+        };
+        if !to.is_empty() {
+            context.push(vec![cd.clone(), to.to_owned()]);
+        }
+    }
+
+    /// Whether it is work that is surely no check: what a clean run after it need not do again.
+    fn is_chore(words: &[String]) -> bool {
+        let words: Vec<&str> = words.iter().take(2).map(String::as_str).collect();
+
+        matches!(
+            words[..],
+            [
+                "git" | "gh" | "cp" | "mv" | "rm" | "touch" | "chmod" | "ln" | "kill" | "pkill",
+                ..
+            ] | [
+                "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3",
+                "install" | "ci" | "i" | "add"
+            ]
+        )
+    }
 }
 
 impl Line {
@@ -192,7 +245,7 @@ impl Line {
         let command = TO_THE_ROOT
             .iter()
             .fold(command.to_owned(), |command, root| {
-                command.replace(&format!("cd {root}"), "cd .")
+                command.replace(&format!("cd {root}"), &format!("cd {ROOT}"))
             });
         let mut parts = Reader::new(&command).parts()?;
         for part in &mut parts {
@@ -204,7 +257,13 @@ impl Line {
 
             if is_shell(first) {
                 // A shell run on a file is a command like any other.
-                if words.get(1).is_some_and(|file| !file.starts_with('-')) {
+                let plain = |flag: &&String| {
+                    let flags = flag.strip_prefix('-');
+
+                    flags.is_some_and(|f| !f.is_empty() && f.chars().all(|c| "eilnuvx".contains(c)))
+                };
+                let file = words.iter().skip(1).find(|word| !plain(word));
+                if file.is_some_and(|file| !file.starts_with(['-', '+'])) {
                     continue;
                 }
 
@@ -239,9 +298,15 @@ impl Line {
             .iter()
             .rposition(|before| ends(before.then))
             .map_or(0, |end| end + 1);
-        let alone = self.parts[at..]
+        // Under `set -e` the line ends where its pipe fails, unless it stands before an `&&`.
+        let last = self.parts[at..]
             .iter()
-            .all(|each| !ends(each.then) && each.then != Some(Then::Or));
+            .find(|each| each.then != Some(Then::Pipe));
+        let stops = self.was_set(at, 'e') && last.is_some_and(|last| last.then == Some(Then::Next));
+        let alone = stops
+            || self.parts[at..]
+                .iter()
+                .all(|each| !ends(each.then) && each.then != Some(Then::Or));
         let chosen = self.parts[from..at]
             .iter()
             .any(|before| before.then == Some(Then::Or));
@@ -262,11 +327,45 @@ impl Line {
             })
     }
 
+    /// Whether a `set` before the command at `at` turned `flag` on.
+    fn was_set(&self, at: usize, flag: char) -> bool {
+        self.parts[..at].iter().any(|part| {
+            matches!(&part.words[..], [set, flags, ..]
+                if set == "set" && flags.starts_with('-') && flags.contains(flag))
+                && matches!(part.then, Some(Then::Next | Then::And))
+        })
+    }
+
+    /// What it does to the work's changes: whether one of its commands puts them away with
+    /// `git stash`, and whether they are away once it ends, given that they `were`.
+    pub(super) fn stashes(&self, were: bool) -> (bool, bool) {
+        self.parts.iter().fold((false, were), |(puts, away), part| {
+            if let Some(script) = &part.script {
+                let (inner, away) = script.stashes(away);
+
+                return (puts || inner, away);
+            }
+
+            let words: Vec<&str> = bare(&part.words).iter().map(String::as_str).collect();
+            match words[..] {
+                ["git", "stash", "pop" | "apply" | "branch", ..] => (puts, false),
+                [
+                    "git",
+                    "stash",
+                    "list" | "show" | "drop" | "clear" | "create" | "store",
+                    ..,
+                ] => (puts, away),
+                ["git", "stash", ..] => (true, true),
+                _ => (puts, away),
+            }
+        })
+    }
+
     /// Adds to `work` what the line did after `context`: every command of it that is not harmless.
-    fn work_after(&self, mut context: Vec<Vec<String>>, work: &mut Vec<Work>) {
+    fn work_after(&self, mut context: Vec<Vec<String>>, root: Option<&str>, work: &mut Vec<Work>) {
         for part in &self.parts {
             if let Some(script) = &part.script {
-                script.work_after(context.clone(), work);
+                script.work_after(context.clone(), root, work);
                 continue;
             }
 
@@ -274,9 +373,7 @@ impl Line {
                 work.push(Work::of(&part.words, &context));
             }
 
-            if part.is_context() && !part.words.is_empty() && part.words != ["cd", "."] {
-                context.push(part.words.clone());
-            }
+            part.leave_in(&mut context, root);
         }
     }
 }
@@ -311,10 +408,19 @@ impl Work {
 
     /// Whether each of `work` passed in one of `passed`. Of nothing, that is not known.
     pub(super) fn all_covered(work: &[Self], passed: &[Self]) -> bool {
+        // Formatting beside a check is no check: it finds nothing.
+        let alone = work.iter().all(Self::formats);
+
         !work.is_empty()
             && work
                 .iter()
+                .filter(|narrow| alone || !narrow.formats())
                 .all(|narrow| passed.iter().any(|wide| wide.covers(narrow)))
+    }
+
+    fn formats(&self) -> bool {
+        self.words.iter().take(2).eq(["cargo", "fmt"].iter())
+            && !self.words.iter().any(|word| word == "--check")
     }
 }
 
@@ -340,28 +446,22 @@ fn covers(wide: &[String], narrow: &Work) -> bool {
         && !narrow.iter().any(|word| word.starts_with(['-', '+']))
 }
 
-/// What must be seen to pass for `command` to be: the checks of a kind Postil knows in it, else all
-/// it does. The `bool` is whether it runs such a check. A `cd` to `root`, where its shell starts,
-/// goes nowhere.
+/// What must be seen to pass for `command` to be: all it does, less what is surely no check when
+/// more is left. Of a command not understood, only the checks of a kind Postil knows. The `bool` is
+/// whether it runs such a check. Its shell starts in `root`.
 pub(super) fn work_of(command: &str, root: Option<&str>) -> (Vec<Work>, bool) {
     let mut work = match Line::read(command) {
         Some(line) => {
             let mut work = Vec::new();
-            line.work_after(Vec::new(), &mut work);
+            line.work_after(Vec::new(), root, &mut work);
 
             work
         }
-        None => pieces(command),
+        None => pieces(command, root),
     };
-    for each in &mut work {
-        each.context.retain(
-            |words| !matches!(&words[..], [cd, to] if cd == "cd" && Some(to.as_str()) == root),
-        );
-    }
-
     let checks = work.iter().any(|each| is_check(&each.words));
-    if checks {
-        work.retain(|each| is_check(&each.words));
+    if work.iter().any(|each| !Part::is_chore(&each.words)) {
+        work.retain(|each| !Part::is_chore(&each.words));
     }
 
     (work, checks)
@@ -369,8 +469,17 @@ pub(super) fn work_of(command: &str, root: Option<&str>) -> (Vec<Work>, bool) {
 
 /// The checks in `command`, which is not understood: every piece of it that would be one on its
 /// own, wherever it stands.
-fn pieces(command: &str) -> Vec<Work> {
-    let text = without_heredocs(command);
+fn pieces(command: &str, root: Option<&str>) -> Vec<Work> {
+    let mut text = without_heredocs(command);
+    for sent in ["2>&1", ">&2", "&>", "2>/dev/null", ">/dev/null"] {
+        text = text.replace(sent, " ");
+    }
+    for to_the_root in TO_THE_ROOT {
+        text = text.replace(&format!("cd {to_the_root}"), &format!("cd {ROOT}"));
+    }
+
+    // What each subshell was started after, which holds again once it ends.
+    let mut outside = Vec::new();
     let mut context = Vec::new();
     let mut work = Vec::new();
     let mut rest = &text[..];
@@ -395,8 +504,14 @@ fn pieces(command: &str) -> Vec<Work> {
         };
         if is_check(&part.words) {
             work.push(Work::of(&part.words, &context));
-        } else if part.is_context() && !part.words.is_empty() {
-            context.push(part.words);
+        } else {
+            part.leave_in(&mut context, root);
+        }
+
+        match sign {
+            Some('(') => outside.push(context.clone()),
+            Some(')') => context = outside.pop().unwrap_or_default(),
+            _ => {}
         }
     }
 
@@ -662,6 +777,10 @@ mod tests {
             "> out.txt; cargo test",
             "cat > a.txt <<'EOF'\ncargo test || true\nEOF\ncargo test",
             "RUST_LOG=debug cargo test",
+            "set -e\ncargo test\ncargo clippy",
+            "set -euo pipefail\ncargo test | tail\ncargo clippy",
+            "bash -n scripts/x.sh",
+            "bash -x scripts/x.sh",
         ] {
             assert!(shows(shown), "{shown}");
         }
@@ -672,6 +791,9 @@ mod tests {
             "true || cargo test",
             "cargo fmt && cargo test || true",
             "cargo test; git diff",
+            "set -e\ncargo test && echo ok\ngit diff",
+            "set -e\ncargo test | tail\ngit diff",
+            "cargo test\nset -e\ngit diff",
             "cargo test\ngit diff",
             "cargo test # don't stop\ngit diff",
             "cargo test &",
@@ -733,6 +855,22 @@ mod tests {
             "nice -n 5 cargo test",
             "time -p cargo test",
             "cargo test install",
+            "uv run pytest",
+            "python3 -m pytest tests",
+            "poetry run ruff check .",
+            "npm run build",
+            "npm run test:unit",
+            "npm --prefix ui test",
+            "pnpm lint",
+            "pnpm exec vitest run",
+            "npx prettier@3 --check .",
+            "cargo nextest run",
+            "cargo -q test",
+            "go build ./...",
+            "make test",
+            "./gradlew test",
+            "bash scripts/check.sh fast",
+            "scripts/check.sh",
         ] {
             assert!(work_of(check, None).1, "{check}");
         }
@@ -747,6 +885,12 @@ mod tests {
             "npx tsc --version",
             "npx playwright install",
             "cargo test --no-run",
+            "command -v pytest",
+            "command -v ruff || echo none",
+            "pytest --collect-only",
+            "npm run dev",
+            "make install",
+            "python fix.py",
         ] {
             assert!(!work_of(other, None).1, "{other}");
         }
@@ -780,6 +924,14 @@ mod tests {
             ("bash -c 'cargo test | tail'", &["cargo test"]),
             ("make check", &["make check"]),
             ("> out.txt; cargo test | tail", &["cargo test"]),
+            ("cargo fmt && cargo test | tail", &["cargo test"]),
+            ("(cd ui && npm test 2>&1) | tail", &["cd ui && npm test"]),
+            ("cd /w/app/ui && npm test", &["cd ui && npm test"]),
+            ("cd ui && cd /w/app && npm test", &["npm test"]),
+            (
+                "(cd ui && npm test); cargo clippy | tail",
+                &["cd ui && npm test", "cargo clippy"],
+            ),
             ("cargo test", &["git commit -m a && cargo test"]),
             ("git pull && cargo test | tail", &["cargo test"]),
         ] {
@@ -799,6 +951,10 @@ mod tests {
             ("cargo test", &["export SKIP=1; cargo test"]),
             ("cargo test", &["SKIP=1 cargo test"]),
             ("npm test", &["env -C ui npm test"]),
+            ("pytest", &["command -v pytest"]),
+            ("node build.js && npm test", &["npm test"]),
+            ("python -m pytest && ruff check .", &["ruff check ."]),
+            ("cd ui && npm test", &["cd ui && cd /w/app && npm test"]),
             ("cargo clippy \"$(flags)\"", &["cargo clippy"]),
             ("pytest a.py", &["pytest"]),
             ("make check | tail", &["cargo test"]),

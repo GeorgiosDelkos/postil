@@ -98,6 +98,10 @@ impl Call {
         self.ended_at = over.then(|| self.ended_at.unwrap_or(at));
     }
 
+    fn succeeded(&self) -> bool {
+        self.status == ToolCallStatus::Completed && self.exit.is_none_or(|code| code == 0)
+    }
+
     /// The command it ran. One whose agent gave none goes by its title, less its backticks.
     fn ran(&self) -> &str {
         self.command.as_deref().unwrap_or_else(|| {
@@ -232,14 +236,14 @@ impl Evidence {
             .claims
             .iter()
             .map(|claim| {
-                let run = last_run(&claim.command);
-                let (state, work) = run.map_or_else(
-                    || {
-                        let (work, _) = work_of(&claim.command, self.root.as_deref());
-                        (State::NotSeen, work)
-                    },
-                    |run| (run.state, run.work.clone()),
-                );
+                let (work, _) = work_of(&claim.command, self.root.as_deref());
+                // `cargo test`, run as `cd <the worktree> && cargo test`.
+                let same = || {
+                    runs.iter()
+                        .rfind(|run| !work.is_empty() && run.work == work)
+                };
+                let run = last_run(&claim.command).or_else(same);
+                let state = run.map_or(State::NotSeen, |run| run.state);
 
                 Check {
                     command: claim.command.clone(),
@@ -288,7 +292,20 @@ impl Evidence {
             .filter_map(|edit| edit.ended_at)
             .max();
 
-        let runs = self.calls.iter().filter(|c| c.tool == ToolKind::Execute);
+        // A command run while the work's changes were put away says nothing of them.
+        let mut away = false;
+        let runs = self.calls.iter().filter(|call| {
+            if call.tool != ToolKind::Execute {
+                return false;
+            }
+
+            let line = Line::read(call.ran()).filter(|_| call.succeeded());
+            let (puts, after) = line.map_or((false, away), |line| line.stashes(away));
+            away = after;
+
+            !puts && !after
+        });
+
         runs.map(|call| Execution::of(call, last_edit, self.root.as_deref()))
             .collect()
     }
