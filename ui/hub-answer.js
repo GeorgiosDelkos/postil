@@ -12,7 +12,7 @@
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
-import { el, isComposing } from "./dom.js";
+import { el, isComposing, showToast } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
@@ -348,7 +348,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     const revise = pill("Ask for another plan", () => {
       const feedback = field.value.trim();
       if (!feedback) {
-        onError("Say what to change first.");
+        showToast("Say what to change first.", "you");
         field.focus();
         return;
       }

@@ -212,6 +212,23 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   const tools = el("div", "line-tools");
   ruler.append(ranges, ticks, tools);
   const lanesEl = el("div", "line-lanes");
+  // Up and Down step through the lanes, from one's name to the next one's, or from lane to lane
+  // where the lane itself has the focus (`backToLine`, hub-view.js); Home and End go to the ends.
+  lanesEl.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+
+    const lanes = [...lanesEl.querySelectorAll(".line-lane")];
+    const at = lanes.indexOf(event.target.closest(".line-lane"));
+    if (at < 0) return;
+
+    const to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: lanes.length - 1 }[event.key];
+    if (to === undefined) return;
+
+    event.preventDefault();
+    const next = lanes[to];
+    if (event.target === lanes[at]) next?.focus();
+    else next?.querySelector(".line-title").focus();
+  });
   const now = el("div", "line-now");
   now.setAttribute("aria-hidden", "true");
   root.append(ruler, lanesEl, now);
@@ -321,6 +338,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       node.style.setProperty("--rise", String(rise));
     }
 
+    node.setAttribute("role", "listitem");
     node.dataset.unifiedId = lane.id;
     // Coming back to the timeline focuses the lane itself, not a button, so Space still goes to
     // the next thing that waits; Enter opens it.
@@ -453,7 +471,11 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
 
           return laneNode(lane, nowMs / 1000, repo, at - above, section.lanes[above]);
         });
-        parts.push(...rows);
+        const list = el("div", "line-list");
+        list.setAttribute("role", "list");
+        list.setAttribute("aria-label", [group.label, section.repo].filter(Boolean).join(", "));
+        list.append(...rows);
+        parts.push(list);
       }
     }
 
