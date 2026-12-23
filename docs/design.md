@@ -2349,9 +2349,11 @@ engineer turns on one by one.
   the one `reopenLastProject` opens; removing it in either place removes it from both. The
   list of projects has no limit, or opening one more would unfollow the oldest. At start
   (`Site::link_projects`) the projects win: a repository of `hub.json` that is no project is
-  taken off, and a project not listed is added if opening it would list it. A `recent.json`
-  missing or unreadable is made again from `hub.json` instead, and a newer Postil's is left
-  alone, with the Hub.
+  taken off, and a project not listed is added if opening it would list it. Two kinds become
+  projects instead, being off the list by no choice of the engineer's: any, when the list
+  holds exactly the 10 an older Postil cut it to, and a clone one of whose worktrees is a
+  project. A `recent.json` missing or unreadable is made again from `hub.json`, at start and
+  before each write, and a newer Postil's is left alone, with the Hub.
 - **Opening a project lists it** (owner decision, issue #277): a project opened from the page
   (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
   to `hub.json`, selected, under the file's lock as every list change is, so the page,
@@ -2362,7 +2364,8 @@ engineer turns on one by one.
     and opening it costs no fetch.
   - One the engineer removed is listed again when they open it again: opening is an act of
     their own, as removing was, and the newer act wins. One removed does not come back at the
-    next start: it is no project any more, so nothing reopens or lists it.
+    next start: it is no project any more, so nothing reopens or lists it. If another
+    working tree of its clone is a project, the Hub follows that one from then on.
   - A linked worktree of a listed clone is not listed, nor a clone one of whose worktrees is
     listed: its issues are on the Hub already, and would show, and be synced, twice.
   - One with no remote on GitHub is not listed: `gh` lists nothing for it, and every sync

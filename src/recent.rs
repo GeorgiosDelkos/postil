@@ -20,6 +20,10 @@ use crate::hub::canonical_or_raw;
 /// The format version this build reads and writes.
 const VERSION: u32 = 1;
 
+/// How many projects an older Postil kept, dropping the oldest. A list of exactly as many may be
+/// one it cut, and so miss a project the Hub still follows.
+pub(crate) const OLD_LIMIT: usize = 10;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecentFile {

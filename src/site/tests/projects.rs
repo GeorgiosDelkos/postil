@@ -1107,3 +1107,94 @@ fn a_start_makes_the_hub_follow_the_projects_and_a_damaged_list_does_not_empty_i
     fs::write(&recent, "{ not json").unwrap();
     assert_eq!(start(), linked, "made again from the Hub");
 }
+
+/// A followed repository missing from a list an older Postil may have cut is made a project; from
+/// a shorter list it is missing because the engineer never made it one.
+#[test]
+fn a_start_keeps_what_an_older_postil_may_have_cut_from_the_projects() {
+    let followed = TempRepo::new("link-cut");
+    let path = site_root(&followed.root);
+    let recent = followed.config().join("recent.json");
+    let start_with = |count: usize| {
+        drop(fs::remove_file(&recent));
+        for index in 0..count {
+            recent::record(&recent, Path::new(&format!("/no/such/{index}"))).unwrap();
+        }
+
+        let site = followed.empty_site();
+        site.hub.add_repo(&followed.root, false).unwrap();
+        open_at_start(&site, None, &Settings::default()).unwrap();
+
+        projects_and_followed(&site)
+    };
+
+    let (projects, hub) = start_with(10);
+    assert_eq!(projects.last(), Some(&path));
+    assert_eq!(hub, [path]);
+
+    let (projects, hub) = start_with(9);
+    assert_eq!(projects.len(), 9);
+    assert!(hub.is_empty(), "{hub:?}");
+}
+
+#[test]
+fn a_list_damaged_while_postil_runs_is_made_again_before_a_project_is_written_to_it() {
+    let opened = TempRepo::new("link-damaged-opened");
+    let added = TempRepo::new("link-damaged-added");
+    let followed = TempRepo::new("link-damaged-followed");
+    let recent = opened.config().join("recent.json");
+    let site = opened.empty_site();
+    site.hub.add_repo(&followed.root, false).unwrap();
+    let [opened_path, added_path, followed_path] =
+        [&opened, &added, &followed].map(|repo| site_root(&repo.root));
+
+    fs::create_dir_all(opened.config()).unwrap();
+    fs::write(&recent, "{ not json").unwrap();
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&opened.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(recent::list(&recent), [opened_path, followed_path.clone()]);
+
+    fs::write(&recent, "{ not json").unwrap();
+    let add = serde_json::json!({ "action": "add", "path": added.root }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/hub/repos", &add);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(recent::list(&recent), [followed_path, added_path]);
+}
+
+/// The Hub lists one working tree of a clone. A listed clone whose worktree is a project becomes
+/// one too; once it is removed, the worktree, still a project, is followed at once.
+#[test]
+fn a_clone_and_its_worktree_stay_linked_at_start_and_when_one_is_removed() {
+    let clone = TempRepo::new("link-clone");
+    clone.write("a.txt", "a\n");
+    clone.git(&["add", "-A"]);
+    clone.git(&["commit", "-qm", "first"]);
+    clone.git(&["remote", "add", "origin", "https://github.com/o/clone.git"]);
+
+    let dir = crate::testing::TempDir::new("link-worktree");
+    let linked = dir.path().join("side");
+    clone.git(&["worktree", "add", "-b", "side", linked.to_str().unwrap()]);
+
+    let clone_path = site_root(&clone.root);
+    let linked_path = site_root(&linked);
+    let recent = clone.config().join("recent.json");
+    recent::record(&recent, Path::new(&linked_path)).unwrap();
+    let site = clone.empty_site();
+    site.hub.add_repo(&clone.root, false).unwrap();
+
+    open_at_start(&site, None, &Settings::default()).unwrap();
+    let (projects, hub) = projects_and_followed(&site);
+    assert_eq!(projects, [linked_path.clone(), clone_path.clone()]);
+    assert_eq!(hub, std::slice::from_ref(&clone_path));
+
+    let remove = serde_json::json!({ "action": "remove", "path": clone_path }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/hub/repos", &remove);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (projects, hub) = projects_and_followed(&site);
+    assert_eq!(projects, std::slice::from_ref(&linked_path));
+    assert_eq!(hub, [linked_path]);
+}
