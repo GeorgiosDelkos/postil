@@ -224,8 +224,8 @@ impl ThreadBrief {
     }
 }
 
-/// What was read of a file, by its path, for as long as the file's stamp stays the same: at
-/// most [`MAX_FILES_READ`] files.
+/// What was last read of each file, by its path, given back while the file's stamp is the same:
+/// of [`MAX_FILES_READ`] files at most.
 struct FilesRead<T> {
     by_path: OnceLock<Mutex<HashMap<PathBuf, FileRead<T>>>>,
 }
@@ -271,6 +271,11 @@ impl<T> FilesRead<T> {
         Some(Arc::clone(&hit.value))
     }
 
+    /// Lets go of what was read of `file`.
+    fn forget(&self, file: &Path) {
+        lock(self.by_path()).remove(file);
+    }
+
     /// Keeps `value`, read of `file` as `stamp` says. A file past the most kept takes the place
     /// of the one asked for longest ago.
     fn keep(&self, file: PathBuf, stamp: FileStamp, value: Arc<T>) {
@@ -311,7 +316,9 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
     let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
     // One that runs is read each time: its status can flip to `Failed`, when the process that
     // owns it exits, with no change to `pipelines.json`.
-    if !disk.iter().any(|p| p.status == PipelineStatus::Running) {
+    if disk.iter().any(|p| p.status == PipelineStatus::Running) {
+        PIPELINES_READ.forget(file);
+    } else {
         PIPELINES_READ.keep(file.to_path_buf(), stamp, Arc::clone(&best));
     }
 
@@ -460,8 +467,9 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// The pipeline shown for the item `key` names, if it has one: the runner's own word on a
-    /// pipeline this process owns, unless the file holds a better one, else the file's.
+    /// The pipeline shown for the item `key` names, if it has one. When both the runner and the
+    /// file have one, it is the file's, unless this process owns the runner's and the file's is
+    /// the same pipeline or ranks no higher ([`brief_rank`]).
     fn best(&self, key: (WorkKind, u64)) -> Option<&PipelineBrief> {
         let live = self.live.and_then(|map| map.get(&key));
         let disk = self.disk.get(&key);

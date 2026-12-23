@@ -81,14 +81,6 @@ pub(crate) struct IssueBlocker {
     pub(crate) unknown: bool,
 }
 
-/// A repository on a GitHub host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RepoId {
-    host: String,
-    owner: String,
-    name: String,
-}
-
 impl IssueBlocker {
     /// `issue` as `source` says it blocks an issue of `own`, in `state`.
     fn of(source: BlockerSource, issue: &IssueRef, own: &RepoId, state: RefState) -> Self {
@@ -99,6 +91,14 @@ impl IssueBlocker {
             unknown: state == RefState::Unknown,
         }
     }
+}
+
+/// A repository on a GitHub host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RepoId {
+    host: String,
+    owner: String,
+    name: String,
 }
 
 impl RepoId {

@@ -100,7 +100,7 @@ const MAX_NOTE_CONSIDERATION_BYTES: usize = 300;
 
 /// `item`'s evaluation when it read the item as it is now: `None` for one of another revision,
 /// or with either revision unknown.
-fn evaluation_as_it_is(item: &HubItem) -> Option<&IssueEvaluation> {
+fn current_evaluation(item: &HubItem) -> Option<&IssueEvaluation> {
     item.ai_evaluation
         .as_ref()
         .filter(|eval| !eval.issue_revision.is_empty() && eval.issue_revision == item.revision)
@@ -114,7 +114,7 @@ fn evaluation_as_it_is(item: &HubItem) -> Option<&IssueEvaluation> {
 /// here has none until `gh` lists it, and two unknowns are not the same issue), and when the
 /// evaluation says nothing.
 pub(crate) fn evaluation_note(item: &HubItem) -> Option<EvaluationNote> {
-    let eval = evaluation_as_it_is(item)?;
+    let eval = current_evaluation(item)?;
     let line = |text: &str, max| truncate_bytes(review::one_line(text).trim(), max, "…");
     let summary = line(&eval.summary, MAX_NOTE_SUMMARY_BYTES);
     let considerations: Vec<String> = eval
@@ -158,7 +158,7 @@ pub(crate) fn valid_duplicate(
 /// now: one of an older revision, or with either revision unknown, says nothing of it (as
 /// [`evaluation_note`]). Whether that issue is open still is the caller's to ask.
 pub(crate) fn duplicate_of(item: &HubItem) -> Option<u64> {
-    evaluation_as_it_is(item)
+    current_evaluation(item)
         .filter(|_| item.kind == WorkKind::Issue)?
         .duplicate_of
 }
@@ -1178,8 +1178,8 @@ fn worker_loop(
     }
 }
 
-/// Runs `job` to its end and stores what it found on its item: nothing is stored, and nothing
-/// failed, when the evaluator closed or the item moved on meanwhile.
+/// Runs `job` to its end and stores what it found on its item. An evaluator that closes before
+/// the turn ends, or an item that moved on meanwhile, is no failure: nothing is stored then.
 ///
 /// # Errors
 ///
@@ -1288,7 +1288,7 @@ fn run_single_evaluation(
         },
     )?;
 
-    // One the item moved on from meanwhile is dropped, which is no failure.
+    // Whether it was applied is not asked: one the item moved on from is dropped, no failure.
     job.ctx
         .hub
         .set_ai_evaluation(&job.item.repo_path, job.item.kind, job.item.number, eval);
