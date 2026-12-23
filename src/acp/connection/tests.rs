@@ -110,15 +110,22 @@ fn open_asking(
     session: Option<&str>,
     ask: &SessionAsk<'_>,
 ) -> Result<(Opened, Receiver<Event>)> {
-    open_in(command, session, ask, crate::sandbox::SandboxMode::None)
+    open_in(
+        command,
+        session,
+        ask,
+        crate::sandbox::SandboxMode::None,
+        &[],
+    )
 }
 
-/// As [`open_asking`], the agent started in `sandbox`.
+/// As [`open_asking`], the agent started in `sandbox` and its session given `mcp_servers`.
 fn open_in(
     command: &str,
     session: Option<&str>,
     ask: &SessionAsk<'_>,
     sandbox: crate::sandbox::SandboxMode,
+    mcp_servers: &[McpServer],
 ) -> Result<(Opened, Receiver<Event>)> {
     let (sender, events) = mpsc::channel();
     let search_path = std::env::var_os("PATH").expect("PATH is set");
@@ -126,7 +133,7 @@ fn open_in(
         command,
         cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
         search_path: &search_path,
-        mcp_servers: &[],
+        mcp_servers,
         timeout: WAIT,
         sandbox,
         branch: None,
@@ -179,7 +186,8 @@ fn claude_s_own_sandbox_is_off_only_inside_postil_s() {
         let command = format!("{} {}", command("resumable-exits"), store.display());
         let mut session: Option<String> = None;
         for how in ["new", "reopened"] {
-            let (opened, events) = open_in(&command, session.as_deref(), &on_pro(), mode).unwrap();
+            let (opened, events) =
+                open_in(&command, session.as_deref(), &on_pro(), mode, &[]).unwrap();
             let told = turn(&opened.agent, &events, how);
             let sessions = told
                 .iter()
@@ -191,6 +199,38 @@ fn claude_s_own_sandbox_is_off_only_inside_postil_s() {
             assert_eq!(sessions[0].get("_meta"), meta, "{agent} {mode:?} {how}");
             session = Some(opened.agent.session.clone());
         }
+    }
+}
+
+/// A session asked for again without its MCP servers is told so too.
+#[test]
+fn claude_s_own_sandbox_stays_off_when_its_servers_are_refused() {
+    let dir = TempDir::new("acp-inner-sandbox-servers");
+    let store = dir.path().join("claude.json");
+    let command = format!(
+        "{} {}",
+        command("resumable-refuses-servers"),
+        store.display()
+    );
+    let server = McpServer {
+        name: "memory".to_owned(),
+        command: "/bin/memory".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let sandbox = crate::sandbox::SandboxMode::ReadOnly;
+    let (opened, events) = open_in(&command, None, &on_pro(), sandbox, &[server]).unwrap();
+    assert!(opened.servers_refused.is_some());
+
+    let told = turn(&opened.agent, &events, "one");
+    let sessions = told
+        .iter()
+        .find_map(|text| text.strip_prefix("sessions "))
+        .unwrap();
+    let sessions: Vec<Value> = serde_json::from_str(sessions).unwrap();
+    assert_eq!(sessions.len(), 2);
+    for session in sessions {
+        assert_eq!(session["_meta"], wire::claude_unsandboxed());
     }
 }
 

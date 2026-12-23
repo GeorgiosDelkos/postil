@@ -69,8 +69,9 @@ pub(crate) struct Launch<'a> {
     /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for PR checkouts, `ReadOnly` for
     /// background Hub issue evaluation and an issue's planning stages). Any sandboxed mode also
     /// sets `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers,
-    /// and auto-loaded repo instructions inside the checkout, and turns Claude Code's own
-    /// sandbox off, which cannot start inside this one ([`wire::claude_unsandboxed`]).
+    /// and auto-loaded repo instructions inside the checkout. Where it wraps Claude, Claude
+    /// Code's own sandbox, which cannot start inside this one, is turned off
+    /// ([`crate::sandbox::wraps_claude`]).
     pub(crate) sandbox: crate::sandbox::SandboxMode,
     /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
     pub(crate) branch: Option<&'a str>,

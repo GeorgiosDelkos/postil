@@ -1793,10 +1793,13 @@ Claude Code has a sandbox of its own for the commands it runs, which an engineer
 on. It cannot start inside Postil's, so every command failed there, and Claude's request to run it
 without one is refused in a run that only reads. Postil therefore turns it off for each session it
 opens or reopens with Claude in its own sandbox (`_meta` of `session/new`, `session/resume` and
-`session/load`; the engineer's settings are not changed). Claude's commands there may then reach any
-site, and read what Postil's sandbox leaves open, whatever the engineer's own sandbox settings say.
-It stays as the engineer set it in every other run, and when `POSTIL_NO_SANDBOX` turns Postil's off.
-An organization's managed settings still win.
+`session/load`; the engineer's settings are not changed). What the engineer's own sandbox
+settings limit is then open there, as it is for an engineer who has that sandbox off: a command the
+engineer's own rules allow runs unasked and may reach any site, and so may a web fetch, which those
+settings can also hold to a list of sites. The rules of the checkout's settings files allow nothing
+unasked (seen on 2026-12-23). Claude's sandbox stays as the engineer set it in every other run, and
+when `POSTIL_NO_SANDBOX` turns Postil's off. An organization's managed settings that turn it on
+still win.
 
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
