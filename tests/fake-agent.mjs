@@ -832,6 +832,7 @@ async function prompt(id, params) {
 
   switch (scenario) {
     case "pipeline":
+    case "pipeline-checks":
     case "pipeline-describes":
     case "pipeline-decides":
     case "pipeline-decides-unreadable":
@@ -844,6 +845,8 @@ async function prompt(id, params) {
     case "pipeline-pr-finds":
     case "pipeline-pr-refused":
     case "pipeline-pr-strays":
+    case "pipeline-pr-fails":
+    case "pipeline-pr-unchecked":
     case "pipeline-asks-github":
     case "pipeline-grok":
     case "pipeline-grok-exits":
@@ -863,6 +866,8 @@ async function prompt(id, params) {
         "pipeline-pr-finds",
         "pipeline-pr-refused",
         "pipeline-pr-strays",
+        "pipeline-pr-fails",
+        "pipeline-pr-unchecked",
       ].includes(scenario);
       const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
 
@@ -995,6 +1000,20 @@ async function prompt(id, params) {
         // judges of a pull request, which only read, get here too.
         const implementing = promptText.includes("You are implementing a GitHub issue");
         if (implementing) writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        // The check it reports as passed: seen in its log, unless it never ran it or it failed.
+        const checked = writesPr || scenario === "pipeline-checks";
+        if (implementing && checked && scenario !== "pipeline-pr-unchecked") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "check",
+            title: "cargo test",
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: "cargo test" },
+            rawOutput: { exit_code: scenario === "pipeline-pr-fails" ? 101 : 0 },
+          });
+        }
+
         if (implementing && writesPr) {
           // What it says in the middle of its turn, then the message it ends on: the pull
           // request between its marks, and the author's report last.

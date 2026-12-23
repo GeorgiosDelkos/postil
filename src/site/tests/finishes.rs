@@ -527,6 +527,54 @@ fn autopilot_opens_no_pull_request_its_agent_wrote_no_text_for() {
     );
 }
 
+/// Whatever the agent says of its checks, Autopilot opens nothing when its log shows one that
+/// failed, or none: the work waits at Open PR, and says why.
+#[test]
+fn autopilot_opens_no_pull_request_whose_checks_failed_or_never_ran() {
+    let cases = [
+        ("pipeline-pr-fails", "the check `cargo test` failed"),
+        (
+            "pipeline-pr-unchecked",
+            "the run log shows no check that ran to its end",
+        ),
+    ];
+    for (scenario, why) in cases {
+        let (repo, site, _nudges, gh, _bare) = published(&format!("finish-{scenario}"), scenario);
+        let done = built_by_autopilot(&site, &repo, 5);
+        assert_eq!(done["status"], "completed", "{done}");
+        assert_eq!(
+            done["autopilotEnd"],
+            serde_json::json!({ "state": "left", "why": why })
+        );
+        assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+        assert_eq!(
+            history(&site)[0],
+            (
+                "skippedPullRequest".to_owned(),
+                format!("Left for you to open the draft pull request: {why}")
+            )
+        );
+    }
+}
+
+/// A fix of failing checks is not pushed either when its agent ran no check.
+#[test]
+fn autopilot_pushes_no_fix_that_ran_no_check() {
+    let (repo, site, _nudges, gh, bare) = published("finish-fix-unchecked", "pipeline");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    let why = "the run log shows no check that ran to its end";
+    assert_eq!(
+        done["autopilotEnd"],
+        serde_json::json!({ "state": "left", "why": why })
+    );
+    assert_eq!(
+        git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]),
+        pr.head_oid.unwrap()
+    );
+}
+
 /// A pull request `gh` refuses to open is not tried again: the pipeline keeps why, the
 /// thread shows it as any failed opening, and the engineer's Open PR opens it later.
 #[test]
@@ -623,7 +671,7 @@ fn failing_pull_request(
 /// for their Push.
 #[test]
 fn a_fix_autopilot_makes_of_failing_checks_is_pushed_once() {
-    let (repo, site, nudges, gh, bare) = published("finish-autopilot-pushes", "pipeline");
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-pushes", "pipeline-checks");
     let (pr, failed) = failing_pull_request(&repo, &site, &gh);
     let head = pr.head_oid.clone().unwrap();
     let on_remote = || git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]);
@@ -687,7 +735,7 @@ fn a_fix_autopilot_makes_of_failing_checks_is_pushed_once() {
 /// refused as the Push button's is, never forced, and not tried again.
 #[test]
 fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
-    let (repo, site, nudges, gh, bare) = published("finish-autopilot-refused", "pipeline");
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-refused", "pipeline-checks");
     let (pr, failed) = failing_pull_request(&repo, &site, &gh);
 
     // Pushed to from elsewhere, and `gh` still gives the head before that.
@@ -739,7 +787,7 @@ fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
 /// is refused, and the branch is not made again.
 #[test]
 fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
-    let (repo, site, _nudges, gh, bare) = published("finish-autopilot-gone", "pipeline");
+    let (repo, site, _nudges, gh, bare) = published("finish-autopilot-gone", "pipeline-checks");
     let (pr, failed) = failing_pull_request(&repo, &site, &gh);
 
     git_out(&bare, &["branch", "--quiet", "-D", "feature/fix"]);

@@ -39,7 +39,8 @@ use crate::notes;
 use crate::repo::{PushTarget, Repo};
 use crate::review::one_line;
 use crate::run::conflicts::{self, Prepared};
-use crate::run::log::hold_thread_lock;
+use crate::run::evidence::{self, Evidence};
+use crate::run::log::{hold_thread_lock, log_file, read_header, run_number, run_numbers};
 use crate::run::{FollowEffort, PrChange, Runner};
 use crate::settings::{Settings, TeamMemory};
 use crate::standards;
@@ -1166,8 +1167,8 @@ impl Runner {
         )
     }
 
-    /// Reads summary inputs (cleaned agent reply, structured author report, and passing
-    /// verification commands) for run `run_id` via [`Runner::run_by_id`] (validated + cached).
+    /// Reads summary inputs (cleaned agent reply and structured author report) for run `run_id`
+    /// via [`Runner::run_by_id`] (validated + cached).
     pub(super) fn read_pr_run_summary(
         &self,
         run_id: &str,
@@ -1175,6 +1176,47 @@ impl Runner {
         self.run_by_id(run_id)
             .ok()
             .map(|run| run.state().pr_run_summary())
+    }
+
+    /// What the turns `ids`, in the order they ran, show of the checks of their work
+    /// ([`Evidence`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::run_by_id`], for the first that cannot be read.
+    pub(super) fn evidence_of(&self, ids: &[String]) -> Result<Evidence> {
+        let mut evidence = Evidence::default();
+        for id in ids {
+            self.run_by_id(id)?.state().add_evidence(&mut evidence);
+        }
+
+        Ok(evidence)
+    }
+
+    /// The runs of thread `id`, one of notes, oldest first: its first run, its reviews and its
+    /// follow-ups. A log that cannot be read is passed over, as [`Runner::followed_by`] does.
+    fn turns_of(&self, id: &str) -> Vec<String> {
+        let first = run_number(id);
+        let dir = self.repo.runs_dir();
+        let mut turns = vec![id.to_owned()];
+        for number in run_numbers(&dir).unwrap_or_default() {
+            if Some(number) <= first {
+                continue;
+            }
+
+            let Ok(header) = read_header(&log_file(&dir, &format!("R{number}"))) else {
+                continue;
+            };
+            let of = header
+                .follow_up
+                .map(|follow_up| follow_up.of)
+                .or_else(|| header.review.map(|stage| stage.of));
+            if of.is_some_and(|of| turns.contains(&of)) {
+                turns.push(header.id);
+            }
+        }
+
+        turns
     }
 
     /// Like [`Runner::read_pr_run_summary`], returning `Some` only when `run_id` is a completed
@@ -1229,10 +1271,8 @@ impl Runner {
             push_section(&mut sections, "Changes", &changes);
         }
 
-        let verified_cmds = run_summary
-            .as_ref()
-            .map_or(&[][..], |s| s.verified_commands.as_slice());
-        if let Some(verification) = format_pr_verification(report, verified_cmds, &[]) {
+        let evidence = self.evidence_of(&self.turns_of(id)).unwrap_or_default();
+        if let Some(verification) = evidence::verification(&evidence.checks(), &[]) {
             push_section(&mut sections, "Verification", &verification);
         }
 
@@ -1647,47 +1687,6 @@ pub(super) fn format_pr_changes(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// Formats verification commands (from author report checks, passing tool executions, and plan
-/// test items) for the `### Verification` section of a prefilled PR description.
-pub(super) fn format_pr_verification(
-    report: Option<&crate::report::Report>,
-    verified_commands: &[String],
-    plan_tests: &[String],
-) -> Option<String> {
-    use crate::report::Claimed;
-
-    let checks = report.map_or(&[][..], |report| report.checks.as_slice());
-    let claimed = checks.iter().map(|check| {
-        let status = match check.result {
-            Claimed::Passed => "Passed",
-            Claimed::Failed => "Failed",
-        };
-
-        (status, &check.command)
-    });
-
-    let mut lines: Vec<String> = Vec::new();
-    let mut seen = HashSet::new();
-    for (status, command) in claimed.chain(verified_commands.iter().map(|cmd| ("Passed", cmd))) {
-        let command = one_line(command);
-        if command.is_empty() || seen.contains(&command) {
-            continue;
-        }
-
-        lines.push(format!("- {status}: {}", notes::code_span(&command)));
-        seen.insert(command);
-    }
-
-    for test in plan_tests {
-        let clean = one_line(test);
-        if !clean.is_empty() {
-            lines.push(format!("- [ ] {clean}"));
-        }
-    }
-
-    (!lines.is_empty()).then(|| lines.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,16 +1843,12 @@ mod tests {
     }
 
     #[test]
-    fn pr_changes_and_verification_escape_embedded_backticks() {
+    fn pr_changes_escape_embedded_backticks() {
         let changed = vec![crate::repo::ChangedPath {
             change: crate::repo::Change::Modified,
             path: "docs/weird`path.md".to_owned(),
         }];
         let changes_md = format_pr_changes(&changed, None).unwrap();
         assert_eq!(changes_md, "- `M` ``docs/weird`path.md``");
-
-        let cmds = vec!["cargo test -- `backtick`".to_owned()];
-        let verify_md = format_pr_verification(None, &cmds, &[]).unwrap();
-        assert_eq!(verify_md, "- Passed: `` cargo test -- `backtick` ``");
     }
 }

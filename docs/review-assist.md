@@ -183,6 +183,11 @@ a command as `completed` ("Open questions", 5). With no exit code, the states re
   and under it every other command the run ran.
 - A claim matches a logged command when the texts are equal after trimming and collapsing
   spaces. Anything looser would show a claim as seen that was not.
+- A pull request's prefilled Verification section, and Autopilot before it opens or pushes, read
+  the same evidence (`src/run/evidence.rs`), over every turn that did the work: a later turn's
+  edit makes an earlier check stale. The section gives the log's state of each claimed check,
+  then of each other command of a kind Postil knows for a check. It leaves out one of those that
+  failed, and any command that may hold a secret.
 
 ### Ask without changing
 

@@ -48,6 +48,7 @@ use crate::notes;
 use crate::report::Report;
 use crate::review::{Diff, Finding, MemoryBlock, Stage, Work};
 use crate::run::FORCE_AFTER;
+use crate::run::evidence::Evidence;
 use crate::sync::lock;
 use crate::usage::ledger::{self, LedgerRecord, LedgerSink, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::now_secs;
@@ -2224,12 +2225,17 @@ impl RunState {
             }
         }
 
-        let verified_commands = collect_verified_commands(&self.entries);
-
         PrRunSummary {
             reply: reply.trim().to_owned(),
             report,
-            verified_commands,
+        }
+    }
+
+    /// Adds what this turn ran and claims to `evidence`, when it may write: one that only reads
+    /// changes nothing, and its checks are not the author's.
+    pub(super) fn add_evidence(&self, evidence: &mut Evidence) {
+        if !self.header.read_only {
+            evidence.read(&self.entries, self.report().as_ref());
         }
     }
 
@@ -2576,7 +2582,7 @@ pub(crate) fn sanitize_denied_label(raw: &str) -> Option<String> {
 }
 
 /// `line` cut to 120 characters, the last of them an ellipsis when it was longer.
-fn shortened(line: String) -> String {
+pub(super) fn shortened(line: String) -> String {
     if line.chars().count() <= 120 {
         return line;
     }
@@ -2600,111 +2606,11 @@ fn rejects(options: &[Choice], chosen: &str) -> bool {
 pub(super) struct PrRunSummary {
     pub(super) reply: String,
     pub(super) report: Option<Report>,
-    pub(super) verified_commands: Vec<String>,
-}
-
-struct ExecCall<'a> {
-    tool: ToolKind,
-    status: ToolCallStatus,
-    cmd: Option<&'a str>,
-    exit: Option<i64>,
-}
-
-/// Folds `Entry::Tool` / `Entry::ToolUpdate` records to collect up to 8 distinct passing
-/// verification commands (test, lint, format, build) run during the turn. Requires an explicit
-/// shell `command` (never prose `title`), skips commands carrying credentials or secret-like
-/// environment variables, and matches verification binaries at command-start boundaries only.
-fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
-    let mut calls: HashMap<&str, ExecCall<'_>> = HashMap::new();
-    let mut order: Vec<&str> = Vec::new();
-    for entry in entries {
-        match entry {
-            Entry::Tool {
-                id,
-                tool,
-                status,
-                command,
-                exit,
-                ..
-            } => {
-                let cmd = command.as_deref().filter(|c| !c.trim().is_empty());
-                if !calls.contains_key(id.as_str()) {
-                    order.push(id.as_str());
-                }
-                calls.insert(
-                    id.as_str(),
-                    ExecCall {
-                        tool: *tool,
-                        status: *status,
-                        cmd,
-                        exit: *exit,
-                    },
-                );
-            }
-            Entry::ToolUpdate {
-                id,
-                tool,
-                status,
-                command,
-                exit,
-                ..
-            } => {
-                if let Some(slot) = calls.get_mut(id.as_str()) {
-                    if let Some(t) = tool {
-                        slot.tool = *t;
-                    }
-
-                    if let Some(s) = status {
-                        slot.status = *s;
-                    }
-
-                    if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
-                        slot.cmd = Some(c);
-                    }
-
-                    if exit.is_some() {
-                        slot.exit = *exit;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut verified_commands = Vec::new();
-    for id in order {
-        let Some(call) = calls.get(id) else {
-            continue;
-        };
-        if call.tool != ToolKind::Execute {
-            continue;
-        }
-
-        let passed =
-            call.status == ToolCallStatus::Completed && call.exit.is_none_or(|code| code == 0);
-        let Some(raw) = call.cmd.filter(|_| passed) else {
-            continue;
-        };
-        let line = crate::review::one_line(raw);
-        if line.is_empty() || contains_sensitive_token(&line) || !is_verification_command(&line) {
-            continue;
-        }
-
-        let trimmed = shortened(line);
-        if !verified_commands.contains(&trimmed) {
-            verified_commands.push(trimmed);
-            if verified_commands.len() >= 8 {
-                break;
-            }
-        }
-    }
-
-    verified_commands
 }
 
 /// Conservative check for credentials or secret-bearing environment assignments in a shell
 /// command so they are never copied into a GitHub pull request description.
-fn contains_sensitive_token(cmd: &str) -> bool {
+pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
     const SENSITIVE_PARTS: &[&str] = &[
         "authorization:",
         "bearer ",
@@ -2751,7 +2657,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
 
 /// Whether a shell command executed by an agent invokes a test, lint, format, or build check
 /// at a command-start boundary (not merely mentioning one in `rg`, `echo`, or `git log`).
-fn is_verification_command(cmd: &str) -> bool {
+pub(super) fn is_verification_command(cmd: &str) -> bool {
     const TWO_WORD: &[(&str, &str)] = &[
         ("cargo", "test"),
         ("cargo", "clippy"),

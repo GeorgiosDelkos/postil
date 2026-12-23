@@ -4077,6 +4077,16 @@ fn autopilot_leaves_unreviewed_work_and_a_pull_request_with_no_text_to_the_engin
         title: "T".to_owned(),
         body: "B".to_owned(),
     });
+    built.implement_run_id = Some("R1".to_owned());
+    assert_eq!(
+        left(&built, AutopilotStep::Open).as_deref(),
+        Some("its checks could not be read: cannot show the run R1: there is no such run log")
+    );
+    let check = serde_json::json!({
+        "kind": "tool", "id": "1", "title": "t", "tool": "execute", "status": "completed",
+        "places": [], "output": [], "command": "cargo test", "exit": 0,
+    });
+    write_log(&runner, "R1", &[], &[check]);
     assert_eq!(left(&built, AutopilotStep::Open), None);
 
     // A finding no judge ruled on: of two, one.
