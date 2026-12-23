@@ -75,6 +75,7 @@ use crate::anchor::{
 use crate::error::{Error, Record, Result};
 use crate::files::{self, Versioned, other_version, parse_versioned, save_json};
 use crate::memory::MemoryId;
+use crate::profile::PromptProfile;
 use crate::repo::{PathKind, Repo};
 use crate::report;
 use crate::settings::TeamMemory;
@@ -324,13 +325,19 @@ pub(crate) fn save(repo: &Repo, checked: CheckedNote) -> Result<Review> {
 }
 
 /// Saves the note `checked` as an ask, sent in `run` (`R4`), the run made for it (module docs,
-/// "Asks"), as [`save`] saves a change, and returns all notes, the ask's id and its prompt.
+/// "Asks"), as [`save`] saves a change, and returns all notes, the ask's id and its prompt to
+/// the agent of `profile`.
 /// Sent from the start: whatever becomes of the run, the ask's status is that run's.
 ///
 /// # Errors
 ///
 /// As [`save`].
-pub(crate) fn save_ask(repo: &Repo, checked: CheckedNote, run: &str) -> Result<SavedAsk> {
+pub(crate) fn save_ask(
+    repo: &Repo,
+    checked: CheckedNote,
+    run: &str,
+    profile: PromptProfile,
+) -> Result<SavedAsk> {
     let state = NoteState::Sent {
         run: run.to_owned(),
     };
@@ -339,7 +346,7 @@ pub(crate) fn save_ask(repo: &Repo, checked: CheckedNote, run: &str) -> Result<S
 
     Ok(SavedAsk {
         id: ask.id.to_string(),
-        prompt: ask.ask_prompt(),
+        prompt: ask.ask_prompt(profile),
         review,
     })
 }
@@ -700,11 +707,16 @@ pub(crate) fn prompt(
 }
 
 /// What an ask asks for, in place of the change notes' introduction and report: an answer,
-/// and no change. Kept by a fresh agent's follow-up of an ask too (`run.rs`).
-pub(crate) const ASK_RULES: &str = "Answer from the files in this repository as they are. Do \
-     not edit, create or delete any file, do not commit, and do not run shell or terminal \
-     commands (shell execution is disabled in read-only mode; use only file-read and search \
-     tools).\n";
+/// and no change, with how the agent of `profile` may search. Kept by a fresh agent's follow-up
+/// of an ask (`run/prompts.rs`), and by every analysis (`run.rs`).
+pub(crate) fn ask_rules(profile: PromptProfile) -> String {
+    let read_only = profile.read_only_rule();
+
+    format!(
+        "Answer from the files in this repository as they are. Do not edit, create or delete any \
+         file, and do not commit. {read_only}\n"
+    )
+}
 
 /// The notes `ids` that are still there, as Markdown for a pull request's description: each
 /// note's id, its place and its text, with no snippet of the code it is on. A snippet can hold
@@ -1008,10 +1020,11 @@ impl Note {
     /// The prompt that asks this note as a question (module docs, "Asks"): the engineer's
     /// question about its target, quoted as [`prompt`] quotes a note, after the rule that
     /// nothing is changed. It asks for no report: there is no change to report on.
-    fn ask_prompt(&self) -> Prompt {
+    fn ask_prompt(&self, profile: PromptProfile) -> Prompt {
+        let rules = ask_rules(profile);
         let mut text = format!(
             "An engineer reading this repository asks a question about the place named below.\n\
-             {ASK_RULES}"
+             {rules}"
         );
         let mut files = Vec::new();
         self.quote(&mut text, &mut files);

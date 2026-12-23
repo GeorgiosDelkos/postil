@@ -2022,9 +2022,9 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft":
     case "memory-draft-writes": {
-      // A thread's agent that answers its notes with a line, and a memory draft (src/run.rs,
-      // `DRAFT_ASK`) with the block it asks for. `memory-draft-writes` breaks the draft's rules
-      // first: it asks to edit, then edits a.txt without asking.
+      // A thread's agent that answers its notes with a line, and a memory draft (`draft_ask`,
+      // src/run/prompts.rs) with the block it asks for. `memory-draft-writes` breaks the draft's
+      // rules first: it asks to edit, then edits a.txt without asking.
       if (!blocks[0].includes("as a team memory")) {
         say("N1: done");
 
