@@ -53,6 +53,7 @@ import {
   checkTone,
   pipelineStatusLabel,
   prNumberOf,
+  ownCheckNote,
   pullWorkText,
 } from "./runs-overview.js";
 import {
@@ -1219,6 +1220,8 @@ export function runsView({
       pipeline.decision ?? null,
       pipeline.findings,
       pipeline.prReviewSubmitted,
+      pipeline.autopilotEnd ?? null,
+      pipeline.ownCheck ?? null,
       ui.gateBusy,
       record,
       busyReason,
@@ -3054,11 +3057,8 @@ export function runsView({
     }
 
     // What Autopilot did not do for its own pipeline, and why; its failure is said once.
-    const stepNote = autopilotStepNote(pipeline, {
-      hasPr: Boolean(pr),
-      ahead: pushableOf(record),
-      ended: !actionable,
-    });
+    const standsAt = { hasPr: Boolean(pr), ahead: pushableOf(record), ended: !actionable };
+    const stepNote = autopilotStepNote(pipeline, standsAt);
     const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
     if (prError !== null && prError !== stepNote?.why) {
       const banner = el("div", "hub-banner tone-error", `PR error: ${prError}`);
@@ -3075,6 +3075,10 @@ export function runsView({
       }
       sections.push(note);
     }
+
+    const checked = ownCheckNote(pipeline, { ...standsAt, tip: record.tip });
+    if (checked)
+      sections.push(el("div", `hub-banner tone-${checked.tone} own-check`, checked.text));
 
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));

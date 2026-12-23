@@ -142,6 +142,8 @@ pub(crate) enum Checkout<'a> {
     New { branch: &'a str, fork: &'a str },
     /// A branch that exists, checked out nowhere else.
     Existing { branch: &'a str },
+    /// No branch, at commit `commit`.
+    Detached { commit: &'a str },
 }
 
 /// The files of a three-way apply in which the two sides clash ([`Repo::apply_three_way`]).
@@ -1403,6 +1405,9 @@ impl Repo {
             }
             Checkout::Existing { branch } => {
                 args.extend([path.as_os_str(), OsStr::new(branch)]);
+            }
+            Checkout::Detached { commit } => {
+                args.extend([OsStr::new("--detach"), path.as_os_str(), OsStr::new(commit)]);
             }
         }
 

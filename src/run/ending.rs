@@ -158,6 +158,8 @@ impl Runner {
             error => error,
         })?;
 
+        // Only now that nothing refuses the ending: the check tells of a thread that stays.
+        self.stop_own_check(id);
         let released = self.slots().remove(id);
         // Dropping the agent waits for its process, so after the lock.
         drop(released);
@@ -732,7 +734,10 @@ impl Runner {
             // good. Only uncommitted work in the worktree keeps the thread, which `free`
             // refuses to delete.
             match thread::forget(&self.repo, home, &thread) {
-                Ok(()) => removed.push(thread.id),
+                Ok(()) => {
+                    self.stop_own_check(&thread.id);
+                    removed.push(thread.id);
+                }
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -838,6 +843,7 @@ impl Runner {
         self.check_pipeline_deletable(id)?;
 
         drop(self.release_idle_slot(id)?);
+        self.stop_own_check(id);
 
         let mut target_runs: HashSet<String> = HashSet::from([id.to_owned()]);
         let mut report = WorkCleanupReport::default();
@@ -1178,7 +1184,10 @@ impl Runner {
                     .as_deref()
                     .is_none_or(|home| thread::forget_checked(&self.repo, home, stored).is_ok())
             })
-            .map(|stored| stored.id.clone())
+            .map(|stored| {
+                self.stop_own_check(&stored.id);
+                stored.id.clone()
+            })
             .collect()
     }
 

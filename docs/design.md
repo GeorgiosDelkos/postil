@@ -396,7 +396,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
 | `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
-| `src/run/check.rs` | The engineer's check command, run on a thread's work before Autopilot opens its pull request or pushes to it. |
+| `src/thread/scratch.rs` | A copy of a thread's work at one commit, for the check of the engineer's own pipeline. |
+| `src/run/check.rs` | The engineer's check command, run on a thread's work before Autopilot opens its pull request or pushes to it, and to tell the engineer how their own pipeline's work stands. |
 | `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
 | `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed read-only on demand. |
@@ -2975,6 +2976,23 @@ engineer turns on one by one.
   only. Otherwise the step is left with the reason: how the check ended and the end of what it
   printed, its secrets masked. Closing the project ends a check under way, with what it started.
   The page's own Open PR and Push run no check: they are the engineer's word.
+
+  The same command also runs once a writing pipeline completes with its work the engineer's to go
+  on from: their own, or one Autopilot left to them for a decision or before its check (the
+  owner's choice, 2026-12-23), since nobody reviews what its judge changed last. That run only
+  tells. It works in a copy (`src/thread/scratch.rs`): a worktree beside the thread's, on no
+  branch, at the commit the pipeline ended on, with the thread's build folders cloned into it, and
+  no other file git ignores, nor a Python virtual environment, which would lead back to the
+  thread's; a failure says what the copy lacks. It does not run while the disk is short ("Keeping
+  the disk in bounds"). So what the check writes, or leaves as it is stopped, is never in the
+  way of Open PR, Push, Apply, Discard or a follow-up, and none of those waits for it. It takes no
+  thread lock, which would count as one of the repository's live runs. How it went is kept with
+  the pipeline (`ownCheck`) with its commit, and said in the thread while that is at the commit.
+  Ending the thread, a delete or Clear too, or closing the project stops it, with what it started,
+  and an ending that is refused does not; a project left while
+  it runs is kept open until it is done. The copy goes when the check is over. Its lock
+  (`<common git dir>/postil/copies/<name>.lock`) is taken before it is made: one a crash left has a
+  free lock, and goes as the repository opens.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
