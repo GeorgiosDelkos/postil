@@ -92,6 +92,8 @@ pub(super) struct SettingsView<'a> {
     /// Whether there is a configuration directory but no settings file in it yet, so the
     /// startup wizard opens on first launch.
     pub(super) first_run: bool,
+    /// The repositories the Hub watches, where Autopilot works: each may have a check command.
+    pub(super) repositories: Vec<String>,
     /// Every agent, built-in ones first; `None` while the agent scan runs.
     pub(super) agents: Option<Vec<AgentView<'a>>>,
     /// Team memory: whether hippius-mem is installed and set up.

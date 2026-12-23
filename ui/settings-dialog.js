@@ -76,6 +76,9 @@ import {
   setAutoTriage,
   setIssueEvalIntervalHours,
   updateAutopilot,
+  dailyLimits,
+  checkedRepositories,
+  setCheckCommands,
   setEnabled,
   setHardHumanGate,
   setReviewerModel,
@@ -136,6 +139,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // The Autopilot label being typed, until its change saves it; null when none is. Kept
     // here so a redraw meanwhile (a model report, a poll) does not drop it.
     implLabelDraft: null,
+    // The check commands being typed, likewise, by repository path.
+    checkDrafts: {},
     // The settings last given to `apply`, as JSON: the page follows a reply that differs from
     // them, not from the ones on screen, which a save shows before its reply. Nor from the
     // page's own, which hold the wizard's draft while it previews one: a reply that changes
@@ -797,6 +802,63 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ];
   }
 
+  // A text field of the settings, drawn with `value`, the text being typed or else the saved one:
+  // `type` keeps what is typed, and `commit` saves it.
+  function draftField(key, { label, placeholder, value, type, commit }) {
+    const input = el("input", "field");
+    input.type = "text";
+    input.dataset.key = key;
+    input.setAttribute("aria-label", label);
+    input.value = value;
+    input.placeholder = placeholder;
+    input.disabled = locked();
+    input.addEventListener("input", () => type(input.value));
+
+    // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
+    // draft (a model report, a poll) holds it as its value from the start, and `change` then
+    // never fires for it. A redraw takes the input out of the page, which can blur it: that is
+    // no leaving.
+    input.addEventListener("blur", () => {
+      if (input.isConnected) commit();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !isComposing(event)) commit();
+    });
+
+    return input;
+  }
+
+  // The command that checks each repository's work before Autopilot sends it, one row each.
+  function checkCommandRows() {
+    const saved = autopilotOf(ui.view.settings).checkCommands;
+
+    return checkedRepositories(ui.view).map((path) => {
+      const name = path.split("/").findLast(Boolean) ?? path;
+      const input = draftField(`check-command-${path}`, {
+        label: `Check command of ${name}`,
+        placeholder: "npm test",
+        value: ui.checkDrafts[path] ?? saved[path] ?? "",
+        type: (text) => {
+          ui.checkDrafts[path] = text;
+        },
+        commit: () => {
+          const { [path]: draft, ...others } = ui.checkDrafts;
+          if (draft === undefined) return;
+
+          const next = locked() ? null : setCheckCommands(ui.view.settings, { [path]: draft });
+          ui.checkDrafts = others;
+          if (next) save(next);
+        },
+      });
+
+      input.classList.add("check-command");
+
+      return settingRow(name, `Run in the work's own folder, for ${path}`, input, {
+        icon: "shieldCheck",
+      });
+    });
+  }
+
   function autopilotSection() {
     const ap = autopilotOf(ui.view.settings);
     const patch = (next) => save(updateAutopilot(ui.view.settings, next));
@@ -856,6 +918,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       { disabled: locked() },
     );
 
+    const dailySelect = selectBox(
+      "autopilot-daily-limit",
+      "Most launches in a day",
+      [["", "No limit"], ...dailyLimits(ap.dailyLaunchLimit).map((n) => [String(n), String(n)])],
+      String(ap.dailyLaunchLimit ?? ""),
+      (value) => patch({ dailyLaunchLimit: Number(value) || null }),
+      { disabled: locked() },
+    );
+
     // The rules can be chosen while Autopilot is off, when they start nothing, so that what the
     // catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
     const reviewToggle = toggleSwitch(
@@ -877,34 +948,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       { label: "Fix my failing checks", disabled: locked() },
     );
 
-    const implLabelInput = el("input", "field");
-    implLabelInput.type = "text";
-    implLabelInput.dataset.key = "autopilot-impl-label";
-    implLabelInput.setAttribute("aria-label", "Build issues labelled");
-    implLabelInput.value = ui.implLabelDraft ?? ap.autoImplementLabel ?? "";
-    implLabelInput.placeholder = "postil:auto";
-    implLabelInput.disabled = locked();
-    implLabelInput.addEventListener("input", () => {
-      ui.implLabelDraft = implLabelInput.value;
+    const implLabelInput = draftField("autopilot-impl-label", {
+      label: "Build issues labelled",
+      placeholder: "postil:auto",
+      value: ui.implLabelDraft ?? ap.autoImplementLabel ?? "",
+      type: (text) => {
+        ui.implLabelDraft = text;
+      },
+      commit: () => {
+        const next = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
+        ui.implLabelDraft = null;
+        if (next) save(next);
+      },
     });
 
-    // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
-    // draft (a model report, a poll) holds it as its value from the start, and `change` then
-    // never fires for it.
-    const commitLabel = () => {
-      if (ui.implLabelDraft === null) return;
-
-      const trimmed = ui.implLabelDraft.trim();
-      ui.implLabelDraft = null;
-      if (trimmed !== (ap.autoImplementLabel ?? "")) patch({ autoImplementLabel: trimmed || null });
-    };
-    // A redraw takes the input out of the page, which can blur it: that is no leaving.
-    implLabelInput.addEventListener("blur", () => {
-      if (implLabelInput.isConnected) commitLabel();
-    });
-    implLabelInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !isComposing(event)) commitLabel();
-    });
+    const rows = checkCommandRows();
 
     return [
       settingSection(
@@ -959,6 +1017,23 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
             quotaSelect,
             { icon: "activity" },
           ),
+          settingRow(
+            "Launches a day",
+            "The most Autopilot starts in any 24 hours, over every project. The rest wait.",
+            dailySelect,
+            { icon: "clock" },
+          ),
+        ),
+      ),
+      settingSection(
+        "Your check",
+        ...(rows.length > 0 ? [rowCard(...rows)] : []),
+        el(
+          "p",
+          "settings-hint",
+          "Autopilot opens a pull request or pushes a fix only once this command passes on the " +
+            "work, within 15 minutes. With none, it leaves both to you. It runs in a sandbox, " +
+            "and can write only to the work's own folder and temporary ones.",
         ),
       ),
       settingSection(
@@ -1304,8 +1379,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // A check or set up of hippius-mem is followed to its end with the dialog closed too
     // (`show`): the page shows its state, and a set up started here turns team memory on.
     if (!ui.view?.memory.pending) clearTimeout(ui.pollTimer);
-    const pending = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
+    // One save for both, as each holds the whole settings.
+    const checks = ui.view && !locked() ? setCheckCommands(ui.view.settings, ui.checkDrafts) : null;
+    const settings = checks?.settings ?? ui.view?.settings;
+    const pending = pendingImplLabelSave(ui.implLabelDraft, { settings }, locked()) ?? checks;
     ui.implLabelDraft = null;
+    ui.checkDrafts = {};
     if (pending) void save(pending);
     models.reset();
     ui.form = null;

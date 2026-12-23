@@ -1,7 +1,8 @@
 //! macOS Seatbelt (`sandbox-exec`) containment for untrusted agent checkouts.
 //!
-//! When Postil launches a coding agent in an untrusted checkout (such as a GitHub pull request
-//! worktree), the agent binary itself runs outside ACP's permission callbacks during startup
+//! When Postil launches a coding agent in an untrusted thread (a GitHub pull request's checkout,
+//! or work Autopilot launched), the agent binary itself runs outside ACP's permission callbacks
+//! during startup
 //! and tool execution. Wrapping the child process in `sandbox-exec` adds an OS-level boundary
 //! that blocks reading sensitive user credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
 //! `~/.config/gh`, `~/.config/git`, `~/.config/gcloud`, `~/.azure`, `~/.config/hippius-mem`,
@@ -152,8 +153,8 @@ const DENIED_HOME_CONFIG_DIRS: &[&str] = &[
 pub(crate) enum SandboxMode {
     /// No Seatbelt wrapper (trusted local runs).
     None,
-    /// Untrusted PR worktree: blocks credential reads and persistent home config writes, while
-    /// allowing writes to `cwd` (and linked worktree git metadata excluding hooks/config).
+    /// An untrusted thread's worktree: blocks credential reads and persistent home config writes,
+    /// while allowing writes to `cwd` (and linked worktree git metadata excluding hooks/config).
     UntrustedWorktree,
     /// Strictly read-only repository inspection (background Hub issue evaluation, an issue's
     /// planning stages): blocks
@@ -1842,6 +1843,50 @@ mod tests {
         let command = fence.command("git");
         let secret = command.get_envs().find(|(name, _)| *name == "GH_TOKEN");
         assert_eq!(secret, Some((OsStr::new("GH_TOKEN"), None)), "taken away");
+    }
+
+    /// The engineer's check, as `run/check.rs` runs it on an untrusted thread: it works in the
+    /// worktree and nowhere else, and tells how it ended.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn under_the_real_sandbox_a_check_works_in_the_worktree_and_tells_its_code() {
+        use crate::child::{Groups, ShellEnd, run_shell, shell_args};
+
+        let Some(sandbox) = RealSandbox::new("check") else {
+            return;
+        };
+        let profile = sandbox.profile(false, AgentKind::Other);
+        let check = |script: &str| {
+            let mut command = RealSandbox::clean_of_git(Command::new("/usr/bin/sandbox-exec"));
+            command
+                .args(["-p", &profile, "/bin/sh"])
+                .args(shell_args(script))
+                .current_dir(&sandbox.worktree)
+                .env("H", &sandbox.home);
+            let groups = std::sync::Mutex::<Groups>::default();
+
+            match run_shell(
+                &mut command,
+                std::time::Duration::from_secs(20),
+                1024,
+                &groups,
+            ) {
+                ShellEnd::Ended { code, said } => (code, String::from_utf8(said).unwrap()),
+                other => panic!("{script}: {other:?}"),
+            }
+        };
+
+        let passes = "mkdir -p target && echo x > target/built && git status --short && echo fine";
+        let (code, said) = check(passes);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.ends_with("fine\n"), "{said}");
+        assert_eq!(check("exit 3"), (Some(3), String::new()));
+        assert_eq!(check("sleep 60 & trap 'kill 0' EXIT; exit 4").0, Some(4));
+
+        let (code, said) = check(r#"echo x > "$H/repo/planted""#);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("Operation not permitted"), "{said}");
+        assert!(!sandbox.home.join("repo/planted").exists());
     }
 
     #[cfg(target_os = "macos")]

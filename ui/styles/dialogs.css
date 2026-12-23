@@ -234,6 +234,11 @@
   width: 160px;
 }
 
+/* A command is longer than a label. */
+.settings-row > .check-command {
+  width: 340px;
+}
+
 .row-value {
   min-width: 0;
   overflow: hidden;

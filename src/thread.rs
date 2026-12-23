@@ -106,7 +106,8 @@ pub(crate) struct Thread {
     /// Whether its runs may change files, set before the thread is added to the record and
     /// never changed.
     pub(crate) mode: Mode,
-    /// Whether this thread checks out untrusted external code (a pull request's head commit),
+    /// Whether this thread checks out untrusted external code (a pull request's head commit), or
+    /// Autopilot launched it, on words anyone may have written and with nobody watching:
     /// persisted so follow-ups, reviews, and drafts stay sandboxed across windows and even
     /// after the originating pipeline is pruned from `pipelines.json`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -399,11 +400,11 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
 
     let mut skipped = Vec::new();
     if thread.untrusted {
-        // Untrusted PR checkouts must never run unsandboxed `git submodule update --init`:
+        // Untrusted checkouts must never run unsandboxed `git submodule update --init`:
         // `.gitmodules` in a fork PR would otherwise write URLs into `<common>/config` and
         // fetch from attacker hosts outside Seatbelt before the agent even starts.
         if tree.root().join(".gitmodules").exists() {
-            skipped.push("submodules: skipped for untrusted pull request checkout".to_owned());
+            skipped.push("submodules: skipped, as its agents run in a sandbox".to_owned());
         }
     } else if let Err(error) = tree.update_submodules() {
         skipped.push(format!("submodules: {}", error_chain(&error)));
@@ -659,17 +660,16 @@ pub(crate) fn update(repo: &Repo, id: &str, edit: impl FnOnce(&mut Thread)) -> R
     })
 }
 
-/// Records the threads whose ids are in `pull_requests` as untrusted: one made before the record
+/// Records the threads whose ids are in `ids` as untrusted: one made before the record
 /// said so would have Postil's git work in its worktree with no fence ([`open`]). Writes nothing
 /// when each says so already.
 ///
 /// # Errors
 ///
 /// As [`add`].
-pub(crate) fn mark_untrusted(repo: &Repo, pull_requests: &HashSet<&str>) -> Result<()> {
-    let unmarked =
-        |thread: &Thread| !thread.untrusted && pull_requests.contains(thread.id.as_str());
-    if pull_requests.is_empty() || !all(repo)?.iter().any(unmarked) {
+pub(crate) fn mark_untrusted(repo: &Repo, ids: &HashSet<&str>) -> Result<()> {
+    let unmarked = |thread: &Thread| !thread.untrusted && ids.contains(thread.id.as_str());
+    if ids.is_empty() || !all(repo)?.iter().any(unmarked) {
         return Ok(());
     }
 
@@ -1063,9 +1063,10 @@ pub(crate) fn check_can_commit(tree: &Repo, thread: &Thread) -> Result<()> {
 
     Err(Error::WorktreeGitFiles {
         path: thread.path.clone(),
-        problem: "it holds a pull request's changes, which Postil does not commit in a repository \
+        problem:
+            "its agents run in a sandbox, whose changes Postil does not commit in a repository \
                   with reftable refs"
-            .to_owned(),
+                .to_owned(),
     })
 }
 
@@ -2371,7 +2372,7 @@ mod tests {
 
         let skipped = make(&repo, &thread).unwrap();
         assert!(
-            skipped.iter().any(|s| s.contains("untrusted")),
+            skipped.iter().any(|s| s.contains("submodules: skipped")),
             "expected untrusted submodule skip notice, got {skipped:?}"
         );
 

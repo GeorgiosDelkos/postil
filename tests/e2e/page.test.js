@@ -3394,6 +3394,44 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   await hub.locator(".item-title", { hasText: "Add a format_cents helper" }).waitFor();
 });
 
+test("a repository's check command is saved on leaving its field, and on closing the dialog", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const { root } = await api("api/repo");
+  const followed = JSON.stringify({ action: "add", path: root });
+  await api("api/hub/repos", { method: "POST", body: followed });
+  assert.deepEqual((await api("api/settings")).repositories, [root]);
+
+  const commands = () => api("api/settings").then((view) => view.settings.autopilot.checkCommands);
+  const saved = (command) =>
+    until(
+      page,
+      async ([path, wanted]) => {
+        const { settings } = await (await fetch("api/settings")).json();
+        return settings.autopilot.checkCommands[path] === wanted;
+      },
+      [root, command],
+    );
+
+  await openSettingsPage(page, "Autopilot");
+  const settings = page.locator("#settings");
+  const field = settings.locator(`[data-key="check-command-${root}"]`);
+  await field.fill("npm test");
+  await field.press("Enter");
+  await saved("npm test");
+
+  // Typed and not left: closing the dialog saves it.
+  await field.fill("npm run check");
+  await page.keyboard.press("Escape");
+  await saved("npm run check");
+
+  await openSettingsPage(page, "Autopilot");
+  assert.equal(await field.inputValue(), "npm run check");
+  await field.fill("");
+  await settings.getByRole("button", { name: "Done" }).click();
+  await saved(undefined);
+  assert.deepEqual(await commands(), {});
+});
+
 test("Autopilot's rules are chosen while it is off, and its sheet says what turning it on takes up", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const current = await api("api/settings");

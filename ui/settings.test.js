@@ -7,6 +7,9 @@ import {
   agentRows,
   agentState,
   autopilotOf,
+  checkedRepositories,
+  dailyLimits,
+  setCheckCommands,
   codeMetrics,
   formatSlot,
   canSetUp,
@@ -703,3 +706,26 @@ test("Autopilot's rules are chosen while it is off, and turning it on keeps them
       [true, false, false, false, "postil:auto"],
     );
   }));
+
+test("check commands are kept by repository, and an empty one is removed", () => {
+  const base = settings();
+  assert.deepEqual(checkedRepositories({ settings: base, repositories: ["/w/api"] }), ["/w/api"]);
+
+  const { settings: set } = setCheckCommands(base, { "/w/api": " npm test ", "/w/web": "" });
+  assert.deepEqual(set.autopilot.checkCommands, { "/w/api": "npm test" });
+  assert.equal(setCheckCommands(set, { "/w/api": "npm test" }), null);
+  assert.equal(setCheckCommands(set, {}), null);
+
+  // One the Hub no longer watches is still listed, to be removed.
+  assert.deepEqual(checkedRepositories({ settings: set, repositories: ["/w/web"] }), [
+    "/w/web",
+    "/w/api",
+  ]);
+  assert.deepEqual(setCheckCommands(set, { "/w/api": "" }).settings.autopilot.checkCommands, {});
+});
+
+test("the daily limits offered hold the one that is set", () => {
+  assert.deepEqual(dailyLimits(null), [5, 10, 20, 50]);
+  assert.deepEqual(dailyLimits(10), [5, 10, 20, 50]);
+  assert.deepEqual(dailyLimits(7), [5, 7, 10, 20, 50]);
+});

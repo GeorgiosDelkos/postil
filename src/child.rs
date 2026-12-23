@@ -113,48 +113,11 @@ pub(crate) fn run(
     limits: &Limits,
     groups: Option<&Mutex<Groups>>,
 ) -> Outcome {
-    let spawned = command
-        .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(if limits.stderr.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .spawn();
-    let child = match spawned {
-        Ok(child) => child,
+    let (mut running, stdout, stderr) = match start(command, input, limits, groups) {
+        Ok(started) => started,
         Err(error) => return Outcome::NotStarted(error),
     };
-    let mut running = Running { child, groups };
-    if let Some(groups) = groups {
-        let mut groups = lock(groups);
-        if groups.closed {
-            kill_group(running.child.id());
-        } else {
-            groups.running.insert(running.child.id());
-        }
-    }
-
     let deadline = Instant::now() + limits.timeout;
-
-    // Without a thread to feed or drain it, the program would read an empty input or be taken
-    // for one that timed out: it is stopped before it does anything, and that is the error.
-    let (stdout, stderr) = match talk(&mut running.child, input, limits) {
-        Ok(pipes) => pipes,
-        Err(error) => {
-            drop(running.end());
-
-            return Outcome::NotStarted(io::Error::other(format!(
-                "could not start a thread to talk to it: {error}"
-            )));
-        }
-    };
     let Some(status) = running.finish([&stdout, &stderr], deadline, limits.end_group) else {
         drop(running.end());
 
@@ -170,6 +133,137 @@ pub(crate) fn run(
         stderr,
         cut,
     })
+}
+
+/// How a [`run_shell`] ended.
+#[derive(Debug)]
+pub(crate) enum ShellEnd {
+    /// The shell, or a thread to talk to it, could not be started.
+    NotStarted(io::Error),
+    /// The command had not ended within the limit, and was killed with what it started.
+    TimedOut,
+    /// It ended.
+    Ended {
+        /// What it exited with; `None` when it was killed before it was done.
+        code: Option<i32>,
+        /// The end of what it printed, on either stream.
+        said: Vec<u8>,
+    },
+}
+
+/// What the shell of [`run_shell`] runs: the command, its output all on standard error, then what
+/// it exited with on standard output, which nothing the command starts holds. Then it stays, so
+/// that its group is still its own when that is killed; not for long, should nobody be left to.
+/// The signals a script ends its own group with (`trap 'kill 0' EXIT`, to stop a server it started)
+/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back.
+const SHELL_LEADER: &str = r#"trap : HUP INT TERM
+/bin/sh -c "$1" </dev/null >&2; echo "$?"; exec /bin/sleep 60"#;
+
+/// The arguments of `/bin/sh` for [`run_shell`] to run `script`.
+pub(crate) const fn shell_args(script: &str) -> [&str; 4] {
+    ["-c", SHELL_LEADER, "sh", script]
+}
+
+/// Runs `command`, a `/bin/sh` with the arguments of [`shell_args`], until its script ends or
+/// `timeout` is up, then kills all of its group, what the script left running included, whatever
+/// the script did with its output. Of that, the last `keep` bytes are kept. `groups` is as in
+/// [`run`].
+pub(crate) fn run_shell(
+    command: &mut Command,
+    timeout: Duration,
+    keep: usize,
+    groups: &Mutex<Groups>,
+) -> ShellEnd {
+    let limits = Limits {
+        timeout,
+        stdout: Keep::Head(16),
+        stderr: Some(Keep::Tail(keep)),
+        end_group: true,
+    };
+    let (mut running, stdout, stderr) = match start(command, None, &limits, Some(groups)) {
+        Ok(started) => started,
+        Err(error) => return ShellEnd::NotStarted(error),
+    };
+    let deadline = Instant::now() + timeout;
+    let ended = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let shut = !matches!(
+            stdout.ended.recv_timeout(left.min(EXIT_POLL)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        // A whole line: a part of one could be a part of the code.
+        let line = String::from_utf8_lossy(&lock(&stdout.held).bytes).into_owned();
+        if let Some(code) = line.strip_suffix('\n') {
+            break Some(code.parse().ok());
+        }
+
+        if shut {
+            break Some(None);
+        }
+
+        if left.is_zero() {
+            break None;
+        }
+    };
+
+    drop(running.end());
+    let Some(code) = ended else {
+        return ShellEnd::TimedOut;
+    };
+
+    // All that wrote to it is dead, but for what left the group.
+    stderr.ended.recv_timeout(PIPE_GRACE).ok();
+
+    ShellEnd::Ended {
+        code,
+        said: stderr.take().0,
+    }
+}
+
+/// Starts `command` in a process group of its own, registered in `groups`, with the threads that
+/// talk to it. The error is why it, or one of them, could not be started.
+fn start<'a>(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limits: &Limits,
+    groups: Option<&'a Mutex<Groups>>,
+) -> io::Result<(Running<'a>, PipeReader, PipeReader)> {
+    let child = command
+        .process_group(0)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(if limits.stderr.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .spawn()?;
+    let mut running = Running { child, groups };
+    if let Some(groups) = groups {
+        let mut groups = lock(groups);
+        if groups.closed {
+            kill_group(running.child.id());
+        } else {
+            groups.running.insert(running.child.id());
+        }
+    }
+
+    // Without a thread to feed or drain it, the program would read an empty input or be taken
+    // for one that timed out: it is stopped before it does anything, and that is the error.
+    match talk(&mut running.child, input, limits) {
+        Ok((stdout, stderr)) => Ok((running, stdout, stderr)),
+        Err(error) => {
+            drop(running.end());
+
+            Err(io::Error::other(format!(
+                "could not start a thread to talk to it: {error}"
+            )))
+        }
+    }
 }
 
 /// Kills `child` and whatever it started (its process group), and reaps it. The group is
@@ -422,6 +516,99 @@ mod tests {
     use std::io::{BufRead as _, BufReader};
 
     use super::*;
+
+    /// How `script` ended under [`run_shell`], within `timeout`.
+    fn shell(script: &str, timeout: Duration) -> ShellEnd {
+        run_shell(
+            Command::new("/bin/sh").args(shell_args(script)),
+            timeout,
+            64,
+            &Mutex::default(),
+        )
+    }
+
+    /// Whether process `pid` still runs.
+    fn alive(pid: &str) -> bool {
+        Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn a_shell_s_script_tells_its_code_and_the_end_of_both_its_streams() {
+        let cases = [
+            ("echo out; echo err >&2; exit 3", Some(3), "out\nerr\n"),
+            ("printf 0", Some(0), "0"),
+            // Its own output shut, it still runs to its end.
+            ("exec >/dev/null 2>&1; sleep 0.3; exit 4", Some(4), ""),
+            ("kill -KILL 0", None, ""),
+            ("kill -KILL $$", Some(137), ""),
+        ];
+        for (script, wants, prints) in cases {
+            let ShellEnd::Ended { code, said } = shell(script, Duration::from_secs(20)) else {
+                panic!("{script} did not end");
+            };
+            assert_eq!(code, wants, "{script}");
+            if wants != Some(137) {
+                assert_eq!(String::from_utf8_lossy(&said), prints, "{script}");
+            }
+        }
+    }
+
+    /// A test script that ends its own group as it exits, to stop what it started, still tells its
+    /// code, and what it runs still ends by those signals.
+    #[test]
+    fn a_shell_s_script_that_ends_its_group_still_tells_its_code() {
+        let dir = crate::testing::TempDir::new("child-shell-group");
+        let file = dir.path().join("test.sh");
+        for (exits, wants) in [(0, Some(0)), (3, Some(3))] {
+            let script = format!("trap 'kill 0' EXIT\nsleep 60 &\nexit {exits}\n");
+            std::fs::write(&file, script).unwrap();
+
+            let ended = shell(
+                &format!("/bin/sh '{}'", file.display()),
+                Duration::from_secs(20),
+            );
+            assert!(
+                matches!(ended, ShellEnd::Ended { code, .. } if code == wants),
+                "{ended:?}"
+            );
+        }
+
+        let ended = shell("sh -c 'kill -TERM $$'", Duration::from_secs(20));
+        assert!(matches!(
+            ended,
+            ShellEnd::Ended {
+                code: Some(143),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn what_a_shell_s_script_leaves_running_is_killed_whether_it_ends_or_not() {
+        let dir = crate::testing::TempDir::new("child-shell-left");
+        let pid = dir.path().join("pid");
+        // It holds the script's output open, as a server a test run starts does.
+        let leaves = format!("sleep 60 & echo $! > '{}'", pid.display());
+
+        let ended = shell(&leaves, Duration::from_secs(20));
+        assert!(matches!(ended, ShellEnd::Ended { code: Some(0), .. }));
+        let left = std::fs::read_to_string(&pid).unwrap();
+
+        let stopped = shell(&format!("{leaves}; sleep 60"), Duration::from_millis(500));
+        assert!(matches!(stopped, ShellEnd::TimedOut));
+        let also = std::fs::read_to_string(&pid).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(&left) || alive(&also) {
+            assert!(Instant::now() < deadline, "{left} or {also} still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     /// Kills and reaps a spawned test process (and optional grandchild) even if the test panics.
     struct ChildCleanup {

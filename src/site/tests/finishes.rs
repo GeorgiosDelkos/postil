@@ -6,7 +6,9 @@
 //! arguments to `calls` beside it and a new pull request's body to `body`, fails while a
 //! `fail` file is there, and gives a pull request's head from `head` and `branch`.
 
-use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event, turn_autopilot};
+use super::hub::{
+    enable_autopilot, sample_auto_issue, sample_opened_event, set_autopilot, turn_autopilot,
+};
 use super::pipeline::{issue, pipeline, start, thread_record, wait_for_pipeline};
 use super::pull::{ask, settled};
 use super::*;
@@ -104,10 +106,40 @@ fn history(site: &Site) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Has Autopilot build issue `number`, labelled for it, and returns its pipeline once
-/// Autopilot's step for it is over.
+/// What the record of thread `id` of `repo` says of its being untrusted: nothing when it is not.
+fn marked_untrusted(repo: &TempRepo, id: &str) -> Option<bool> {
+    let file = repo.root.join(".git/postil/threads.json");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let threads = record["threads"].as_array().unwrap();
+    let thread = threads.iter().find(|thread| thread["id"] == id).unwrap();
+
+    thread["untrusted"].as_bool()
+}
+
+/// Makes `command` the check of `repo`'s work in the settings.
+fn set_check(site: &Site, repo: &TempRepo, command: &str) {
+    set_autopilot(site, |ap| {
+        ap["checkCommands"] = serde_json::json!({ repo.root.to_str().unwrap(): command });
+    });
+}
+
+/// Has Autopilot build issue `number`, labelled for it, with a check that passes, and returns its
+/// pipeline once Autopilot's step for it is over.
 fn built_by_autopilot(site: &Site, repo: &TempRepo, number: u64) -> serde_json::Value {
+    built_with_check(site, repo, number, Some("test -f a.txt"))
+}
+
+/// As [`built_by_autopilot`], with `check` as the check of the work, or none set.
+fn built_with_check(
+    site: &Site,
+    repo: &TempRepo,
+    number: u64,
+    check: Option<&str>,
+) -> serde_json::Value {
     enable_autopilot(site, &[]);
+    if let Some(check) = check {
+        set_check(site, repo, check);
+    }
 
     let path = repo.root.to_string_lossy().into_owned();
     let item = sample_auto_issue(&path, number, "Fix the typo");
@@ -142,6 +174,7 @@ fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
     );
     assert!(done["autopilot"].is_null(), "{done}");
     assert!(done["autopilotEnd"].is_null(), "{done}");
+    assert_eq!(marked_untrusted(&repo, &id), None);
 
     // The run logs both blocks: the pull request's as the reply holds it, and the report.
     let implement = done["implementRunId"].as_str().unwrap();
@@ -404,6 +437,7 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{record}"
     );
     assert_eq!(record["pullRequest"]["isDraft"], true, "{record}");
+    assert_eq!(marked_untrusted(&repo, id), Some(true));
 
     let branch = record["branch"].as_str().unwrap();
     assert_eq!(
@@ -446,6 +480,38 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{stored}"
     );
     assert!(stored.contains(r#""state": "done""#), "{stored}");
+}
+
+/// Each stage of an issue Autopilot builds starts in the sandbox.
+#[test]
+fn an_issue_autopilot_builds_is_built_in_the_sandbox() {
+    let (repo, site, nudges, _gh, _bare) = published("finish-autopilot-sandbox", "pipeline-pr");
+    let starts = repo.home().join("starts");
+    let script = repo.home().join("agent.sh");
+    fs::write(
+        &script,
+        format!(
+            "echo \"$POSTIL_TEST_SANDBOX\" >> '{}'\nexec {}\n",
+            starts.display(),
+            fake_agent("pipeline-pr")
+        ),
+    )
+    .unwrap();
+    set_agents(
+        &site,
+        &[("Fake", &format!("/bin/sh {}", script.display()))],
+        "Fake",
+    );
+
+    let done = built_by_autopilot(&site, &repo, 5);
+    settled(&site, &nudges, done["id"].as_str().unwrap());
+
+    let told = fs::read_to_string(&starts).unwrap();
+    assert!(!told.is_empty(), "{done}");
+    assert!(
+        told.lines().all(|sandbox| sandbox == "UntrustedWorktree"),
+        "{told}"
+    );
 }
 
 /// Autopilot turned off while a pipeline it launched runs takes no further step (owner's
@@ -557,6 +623,178 @@ fn autopilot_opens_no_pull_request_whose_checks_failed_or_never_ran() {
     }
 }
 
+/// Autopilot opens a pull request only at a commit the check set in Settings passed on: with none
+/// set, one that fails, or one that leaves the worktree changed or on another commit, the work
+/// waits at Open PR and says why.
+#[test]
+fn autopilot_opens_no_pull_request_your_check_did_not_pass() {
+    let cases = [
+        (
+            "unset",
+            None,
+            "Settings, Autopilot, has no check command for this repository",
+        ),
+        (
+            "fails",
+            Some("echo 2 broke; echo GITHUB_TOKEN=abc >&2; exit 3"),
+            "your check `echo 2 broke; echo GITHUB_TOKEN=*** >&2; exit 3` failed (exit 3): \
+             2 broke GITHUB_TOKEN=***",
+        ),
+        (
+            "writes",
+            Some("echo c > a.txt"),
+            "your check passed, and left its worktree changed: ",
+        ),
+        (
+            "commits",
+            Some("git -c user.name=a -c user.email=a@b.c commit --allow-empty -qm more"),
+            "your check passed, and left another commit checked out",
+        ),
+    ];
+    for (name, check, why) in cases {
+        let (repo, site, _nudges, gh, _bare) =
+            published(&format!("finish-check-{name}"), "pipeline-pr");
+        let done = built_with_check(&site, &repo, 5, check);
+        assert_eq!(done["autopilotEnd"]["state"], "left", "{done}");
+
+        let said = done["autopilotEnd"]["why"].as_str().unwrap();
+        assert!(said.starts_with(why), "{name}: {said}");
+        assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+
+        // No failure of its pull request, which nobody tried to open.
+        let record = thread_record(&repo, done["id"].as_str().unwrap());
+        assert!(record["pullRequestWork"].is_null(), "{record}");
+    }
+}
+
+/// The pipeline of item `number` once its check runs, which the check says by making `mark`.
+fn while_checked(site: &Site, repo: &TempRepo, mark: &Path) {
+    let path = repo.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&path, 5, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![item.clone()]);
+    site.process_autopilot_events(&[sample_opened_event("ev-check", &item)], &[item]);
+
+    let deadline = Instant::now() + 3 * WAIT;
+    while !mark.exists() {
+        assert!(Instant::now() < deadline, "the check never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A check that runs too long is stopped, with what it started, and one under way as Autopilot is
+/// turned off opens nothing once it passes.
+#[test]
+fn a_check_is_stopped_at_its_limit_and_one_that_passes_with_autopilot_off_opens_nothing() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-slow", "pipeline-pr");
+    site.runner()
+        .unwrap()
+        .limit_check(Duration::from_millis(300));
+    let done = built_with_check(&site, &repo, 5, Some("sleep 60 & sleep 60"));
+    assert_eq!(
+        done["autopilotEnd"]["why"],
+        "your check `sleep 60 & sleep 60` was stopped: it ran for 0 s, the most it may"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-off", "pipeline-pr");
+    let (mark, go) = (repo.home().join("mark"), repo.home().join("go"));
+    enable_autopilot(&site, &[]);
+    let wait = format!(
+        "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+        mark.display(),
+        go.display()
+    );
+    set_check(&site, &repo, &wait);
+    while_checked(&site, &repo, &mark);
+    turn_autopilot(&site, false);
+    fs::write(&go, "").unwrap();
+
+    let done = stepped(&site, 5);
+    assert_eq!(done["autopilotEnd"]["why"], "Autopilot was turned off");
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
+/// The work moved on once its check passed: nothing is sent at a commit the check did not see.
+#[test]
+fn a_pull_request_is_refused_at_a_commit_your_check_did_not_pass_on() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-moved", "pipeline-pr");
+    let done = built_with_check(&site, &repo, 5, Some("false"));
+    let id = done["id"].as_str().unwrap();
+
+    let error = site
+        .runner()
+        .unwrap()
+        .open_pull_request_then(id, Some("0000000"), |_| panic!("nothing was started"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "its thread is no longer at the commit your check passed on"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
+/// Postil failing between the check and the opening ends the step, which nothing else would.
+#[test]
+fn a_panic_once_the_check_passed_fails_the_step() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-panic", "pipeline-pr");
+    site.runner().unwrap().panic_next("checked");
+
+    let done = built_by_autopilot(&site, &repo, 5);
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert!(!site.runner().unwrap().busy());
+}
+
+/// Closing the project ends a check under way, which would otherwise outlive the window.
+#[test]
+fn closing_the_project_ends_its_check() {
+    let (repo, site, _nudges, _gh, _bare) = published("finish-check-close", "pipeline-pr");
+    let mark = repo.home().join("mark");
+    enable_autopilot(&site, &[]);
+    set_check(
+        &site,
+        &repo,
+        &format!("echo $$ > '{0}.pid'; touch '{0}'; sleep 60", mark.display()),
+    );
+    while_checked(&site, &repo, &mark);
+
+    let pid = fs::read_to_string(repo.home().join("mark.pid")).unwrap();
+    site.runner().unwrap().close();
+
+    let alive = || {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let deadline = Instant::now() + WAIT;
+    while alive() {
+        assert!(Instant::now() < deadline, "the check still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A fix is not pushed either when the check fails on it.
+#[test]
+fn autopilot_pushes_no_fix_your_check_fails_on() {
+    let (repo, site, _nudges, gh, bare) = published("finish-fix-check", "pipeline-checks");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    set_check(&site, &repo, "false");
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+
+    let done = stepped(&site, 12);
+    assert_eq!(
+        done["autopilotEnd"],
+        serde_json::json!({ "state": "left", "why": "your check `false` failed (exit 1)" })
+    );
+    assert_eq!(
+        git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]),
+        pr.head_oid.unwrap()
+    );
+}
+
 /// A fix of failing checks is not pushed either when its agent ran no check, whatever it says.
 #[test]
 fn autopilot_pushes_no_fix_whose_check_its_log_does_not_show() {
@@ -636,6 +874,7 @@ fn failing_pull_request(
         "autoPlanHighPriorityIssues": false,
         "autoFixMyFailingCi": true,
         "ignoreLabels": [],
+        "checkCommands": { repo.root.to_str().unwrap(): "test -f a.txt" },
     });
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");

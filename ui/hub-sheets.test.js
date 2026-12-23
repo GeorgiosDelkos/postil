@@ -8,6 +8,7 @@ import {
   autopilotPausedSays,
   autopilotQuotaHoldSays,
   autopilotCatchUpHeldSays,
+  autopilotDailyHoldSays,
   autopilotDiskHoldSays,
   autopilotQueueSays,
   autopilotOutcome,
@@ -236,6 +237,18 @@ test("the Autopilot sheet says when the disk holds launches back, while it runs 
     autopilotDiskHoldSays({ ...ap, pendingCount: 0 }),
     "Launches are held: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free. Ending threads frees some.",
   );
+});
+
+test("the Autopilot sheet says when the daily limit lets the next launch start", () => {
+  const ap = { enabled: true, paused: false, dailyHold: { limit: 10, until: 10_000 } };
+  assert.equal(
+    autopilotDailyHoldSays(ap, 10_000 - 3 * 3600 + 60),
+    "Launches are held: Autopilot is at your daily limit of 10. The next may start in 3 h.",
+  );
+  assert.match(autopilotDailyHoldSays(ap, 10_000 - 90), /in 2 min\.$/);
+  assert.match(autopilotDailyHoldSays(ap, 10_001), /in 1 min\.$/);
+  assert.equal(autopilotDailyHoldSays({ ...ap, paused: true }), null);
+  assert.equal(autopilotDailyHoldSays({ enabled: true }), null);
 });
 
 test("the Autopilot sheet lists what its catch-up holds for the disk, while it runs (#381)", () => {
