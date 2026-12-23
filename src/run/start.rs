@@ -65,6 +65,15 @@ impl ExitGate {
     }
 }
 
+/// The snapshot after a run being taken ([`Runner::record_end_snapshot`]), over when dropped.
+struct TakingSnapshot<'a>(&'a Run);
+
+impl Drop for TakingSnapshot<'_> {
+    fn drop(&mut self) {
+        self.0.git_ended(|state| state.after_busy = false);
+    }
+}
+
 impl Runner {
     /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
     /// meanwhile (the run cancelled, the project closed). A new thread's worktree is made
@@ -743,13 +752,15 @@ impl Runner {
         };
         if wanted {
             // Whatever becomes of it, those who wait for `after_busy` must go on.
+            let _taking = TakingSnapshot(run);
             let committed = panics::catch(|| self.commit_worktree(run, thread, Point::After, None))
                 .unwrap_or_else(|problem| Err(Error::Internal(problem)));
+            #[cfg(test)]
+            self.panic_if("snapshot");
             match committed {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }
-            run.git_ended(|state| state.after_busy = false);
         }
     }
 

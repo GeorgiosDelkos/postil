@@ -1919,6 +1919,14 @@ fn a_panic_as_a_turn_ends_keeps_the_turn_s_work() {
     assert_ne!(thread["tip"], thread["fork"], "{thread}");
     let worktree = PathBuf::from(thread["path"].as_str().unwrap());
     assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+
+    // Recording that snapshot may be what panics: the run ends, and waits for no other.
+    runner.panic_next("snapshot");
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failed = wait_for(&site, &nudges, "failed");
+    assert_eq!(failed["id"], "R2", "{failed}");
+    assert_eq!(runner.live(), []);
 }
 
 /// A forced Stop, and a close, whose clean-up panics still end the run.
