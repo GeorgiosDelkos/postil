@@ -418,7 +418,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
 | `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
-| `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
+| `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs`, `src/autopilot/{ci_log,notify}.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |

@@ -1700,14 +1700,14 @@ pub(crate) fn evaluate_event(
             }
 
             if item.is_fork {
-                return Some(RuleMatch::Skip {
-                    rule: AutopilotRule::ReviewPr,
-                    outcome: AutopilotOutcome::SkippedForkPr,
-                    detail: format!(
+                return Some(RuleMatch::skip(
+                    AutopilotRule::ReviewPr,
+                    AutopilotOutcome::SkippedForkPr,
+                    format!(
                         "PR #{} comes from a fork — start review manually",
                         item.number
                     ),
-                });
+                ));
             }
 
             let lane = match item.recommended_lane {
@@ -1759,33 +1759,33 @@ fn evaluate_ci_failed(
     }
 
     if item.is_fork {
-        return RuleMatch::Skip {
-            rule: AutopilotRule::FixFailingCi,
-            outcome: AutopilotOutcome::SkippedForkPr,
-            detail: format!(
+        return RuleMatch::skip(
+            AutopilotRule::FixFailingCi,
+            AutopilotOutcome::SkippedForkPr,
+            format!(
                 "PR #{} is from a fork — cannot push CI fixes to fork branches",
                 item.number
             ),
-        };
+        );
     }
 
     if let Some(label) = hub::decision_label_match(&item.labels) {
-        return RuleMatch::Skip {
-            rule: AutopilotRule::FixFailingCi,
-            outcome: AutopilotOutcome::SkippedNeedsDecision,
-            detail: format!(
+        return RuleMatch::skip(
+            AutopilotRule::FixFailingCi,
+            AutopilotOutcome::SkippedNeedsDecision,
+            format!(
                 "PR #{} carries decision label `{label}` — handle manually",
                 item.number
             ),
-        };
+        );
     }
 
     if is_conflicting_pr(item) {
-        return RuleMatch::Skip {
-            rule: AutopilotRule::FixFailingCi,
-            outcome: AutopilotOutcome::SkippedConflictingPr,
-            detail: format!("PR #{} has merge conflicts — resolve manually", item.number),
-        };
+        return RuleMatch::skip(
+            AutopilotRule::FixFailingCi,
+            AutopilotOutcome::SkippedConflictingPr,
+            format!("PR #{} has merge conflicts — resolve manually", item.number),
+        );
     }
 
     let plan = AutopilotPlan {
@@ -1835,14 +1835,14 @@ fn evaluate_issue_event(
     // `SkippedNeedsDecision` makes the skip visible in the audit trail.
     if let Some(target_label) = has_implement_label(item, settings) {
         if let Some(label) = hub::decision_label_match(&item.labels) {
-            return Some(RuleMatch::Skip {
-                rule: AutopilotRule::ImplementEasyIssue,
-                outcome: AutopilotOutcome::SkippedNeedsDecision,
-                detail: format!(
+            return Some(RuleMatch::skip(
+                AutopilotRule::ImplementEasyIssue,
+                AutopilotOutcome::SkippedNeedsDecision,
+                format!(
                     "Issue #{} carries decision label `{label}` — left for your decision",
                     item.number
                 ),
-            });
+            ));
         }
         if item.recommended_lane == Lane::Easy {
             if let Some(label) = ignored {
@@ -1902,14 +1902,14 @@ fn blocked_skip(item: &HubItem, settings: &AutopilotSettings) -> Option<RuleMatc
             || "its `blocked` label".to_owned(),
             |blocker| blocker.reference.clone(),
         );
-    Some(RuleMatch::Skip {
+    Some(RuleMatch::skip(
         rule,
-        outcome: AutopilotOutcome::SkippedBlocked,
-        detail: format!(
+        AutopilotOutcome::SkippedBlocked,
+        format!(
             "Issue #{} is blocked by {by}: left until it is ready",
             item.number
         ),
-    })
+    ))
 }
 
 fn is_conflicting_pr(item: &HubItem) -> bool {
@@ -2009,9 +2009,9 @@ fn load_state(file: &Path) -> Stored<AutopilotStateFile> {
     loaded
 }
 
-/// Reads `stored`, the state file as it stands, into `state`: its pause, and what of its queue
-/// and launches `state` lacks. Returns `false` for a newer version's file, which is left alone
-/// from then on.
+/// Reads `stored`, the state file as it stands, into `state`: its pause, the launches `state`
+/// lacks, and its queue, where the newer version of a plan stands and a plan taken out since
+/// goes. Returns `false` for a newer version's file, which is left alone from then on.
 fn merge_stored_state(state: &mut HistoryState, stored: Stored<AutopilotStateFile>) -> bool {
     let on_disk = match stored {
         Stored::Current(on_disk) => {

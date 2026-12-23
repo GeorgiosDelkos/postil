@@ -6,7 +6,7 @@ use crate::settings::NotificationLevel;
 
 /// Sends a single batched native macOS desktop notification for `events` matching `level`.
 /// An event that came already read is of a change the engineer made here
-/// ([`HubManager`]'s `raise_here`), and notifies of nothing.
+/// ([`crate::hub::HubManager`]'s `raise_here`), and notifies of nothing.
 pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
     if let Some((title, body)) = notification_for(events, level) {
         send_native_notification(&title, &body);
