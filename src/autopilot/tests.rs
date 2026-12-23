@@ -1,6 +1,11 @@
+use super::ci_log::{
+    CI_FETCH_WAITERS, CiTarget, MAX_CI_EXCERPT_BYTES, MAX_CI_EXCERPT_LINES, compact_ci_excerpt,
+};
+use super::notify::{notification_for, request_notification};
 use super::*;
 use crate::github::{GhIssue, GhPr};
-use crate::hub::{evaluate_issue, evaluate_pr};
+use crate::hub::{HubManager, evaluate_issue, evaluate_pr};
+use crate::settings::NotificationLevel;
 
 fn sample_event(item: &HubItem, event_kind: HubEventKind) -> HubEvent {
     HubEvent {
