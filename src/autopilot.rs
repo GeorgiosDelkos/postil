@@ -984,7 +984,8 @@ impl AutopilotManager {
     /// True if `rule` already took `item` up at the revision it is at, in this process or
     /// another: the history holds an entry of it (launched, skipped, deferred, ...), a launch is
     /// kept, or a plan of it waits in the queue. Autopilot considering the item as it stands
-    /// again then has nothing new to say of it.
+    /// again then has nothing new to say of it. An issue passed over as someone else's does not
+    /// count: it is asked about here only when it is not, as after signing in as another user.
     pub(crate) fn considered(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let state = self.read_in();
 
@@ -994,6 +995,7 @@ impl AutopilotManager {
             || state
                 .entries
                 .iter()
+                .filter(|e| e.outcome != AutopilotOutcome::SkippedNotMyIssue)
                 .any(|e| e.is_of(item, rule) && e.revision == item.revision)
             || state.pending.iter().any(|p| p.is_of(item, rule))
     }

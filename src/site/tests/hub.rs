@@ -5814,7 +5814,8 @@ fn a_failure_that_came_while_autopilot_was_off_is_taken_up_on_catching_up() {
 }
 
 /// What a rule took up of an item is told by the item and the rule: a plan queued for it, or
-/// an entry at the revision it is at; not one of another item, rule or revision.
+/// an entry at the revision it is at, unless that says the issue is someone else's; not one of
+/// another item, rule or revision.
 #[test]
 fn what_a_rule_took_up_is_told_by_its_item_rule_and_revision() {
     let repo = TempRepo::new("autopilot-considered");
@@ -5845,19 +5846,22 @@ fn what_a_rule_took_up_is_told_by_its_item_rule_and_revision() {
         crate::autopilot::AutopilotRule::ImplementEasyIssue
     ));
 
-    site.autopilot.record(
-        &other,
-        crate::autopilot::AutopilotRecord {
-            rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
-            outcome: crate::autopilot::AutopilotOutcome::SkippedNotMyIssue,
-            detail: "Not mine".to_owned(),
-            pipeline_id: None,
-        },
-    );
-    assert!(considered(
-        &other,
-        crate::autopilot::AutopilotRule::ImplementEasyIssue
-    ));
+    let rule = crate::autopilot::AutopilotRule::ImplementEasyIssue;
+    let skipped = |outcome| {
+        site.autopilot.record(
+            &other,
+            crate::autopilot::AutopilotRecord {
+                rule,
+                outcome,
+                detail: "Passed over".to_owned(),
+                pipeline_id: None,
+            },
+        );
+    };
+    skipped(crate::autopilot::AutopilotOutcome::SkippedNotMyIssue);
+    assert!(!considered(&other, rule), "the user may sign in as another");
+    skipped(crate::autopilot::AutopilotOutcome::SkippedNeedsDecision);
+    assert!(considered(&other, rule));
 
     let mut commented = other;
     commented.revision = format!("{}-commented", commented.revision);
