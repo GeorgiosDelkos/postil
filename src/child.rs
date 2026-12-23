@@ -160,9 +160,14 @@ pub(crate) enum ShellEnd {
 /// it exited with on standard output, which nothing the command starts holds. Then it stays, so
 /// that its group is still its own when that is killed; not for long, should nobody be left to.
 /// The signals a script ends its own group with (`trap 'kill 0' EXIT`, to stop a server it started)
-/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back.
-const SHELL_LEADER: &str = r#"trap : HUP INT TERM
-/bin/sh -c "$1" </dev/null >&2; echo "$?"; exec /bin/sleep 60"#;
+/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back. Now
+/// and then such a signal ends the script before it exits, and its code is lost: the shell, which
+/// got the signal as well, then runs the command once more, and what that gives counts.
+const SHELL_LEADER: &str = r#"trap 'hit=1' HUP INT TERM
+hit=
+/bin/sh -c "$1" </dev/null >&2; code=$?
+case "$hit$code" in 1129|1130|1143) /bin/sh -c "$1" </dev/null >&2; code=$?;; esac
+echo "$code"; exec /bin/sleep 60"#;
 
 /// The arguments of `/bin/sh` for [`run_shell`] to run `script`.
 pub(crate) const fn shell_args(script: &str) -> [&str; 4] {
@@ -591,6 +596,36 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// The signal a script ends its group with now and then ends the script too, before it tells
+    /// its code: only another run can, and one is made for no other end.
+    #[test]
+    fn a_shell_s_script_ended_by_its_own_group_s_signal_runs_once_more() {
+        let dir = crate::testing::TempDir::new("child-shell-again");
+        let ran = dir.path().join("ran");
+        let cases = [
+            ("[ $(wc -l < \"$R\") -gt 1 ] || kill 0; exit 4", 4, 2),
+            ("[ $(wc -l < \"$R\") -gt 1 ] || kill 0; exit 0", 0, 2),
+            // Ended so each time, it is no pass.
+            ("kill 0; sleep 20", 143, 2),
+            ("kill -TERM $$", 143, 1),
+            ("trap : TERM; kill 0; exit 4", 4, 1),
+        ];
+        for (script, wants, runs) in cases {
+            std::fs::write(&ran, "").unwrap();
+
+            let ended = shell(
+                &format!("R='{}'; echo ran >> \"$R\"; {script}", ran.display()),
+                Duration::from_secs(20),
+            );
+            assert!(
+                matches!(ended, ShellEnd::Ended { code: Some(code), .. } if code == wants),
+                "{script}: {ended:?}"
+            );
+            let lines = std::fs::read_to_string(&ran).unwrap().lines().count();
+            assert_eq!(lines, runs, "{script}");
+        }
     }
 
     #[test]
