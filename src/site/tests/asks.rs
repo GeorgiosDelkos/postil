@@ -995,28 +995,37 @@ fn claude_site(repo: &TempRepo, scenario: &str) -> (Site, mpsc::Receiver<()>) {
 /// Every run that only reads tells its agent how it may search as that agent's profile says:
 /// an ask, its follow-up to a fresh agent, a memory draft and an analysis.
 #[test]
-fn claude_is_told_it_may_search_with_commands_in_each_run_that_only_reads() {
-    let repo = TempRepo::new("ask-claude");
+fn each_run_that_only_reads_tells_its_agent_how_it_may_search() {
+    for agent in ["Claude", "Fake"] {
+        read_only_runs_tell(agent);
+    }
+}
+
+fn read_only_runs_tell(agent: &str) {
+    let repo = TempRepo::new(&format!("ask-search-{agent}"));
+    let open = || match agent {
+        "Claude" => claude_site(&repo, "plain"),
+        _ => run_site(&repo, "plain"),
+    };
     repo.write("a.txt", "a\n");
-    let rule = PromptProfile::of("Claude").read_only_rule();
+    let rule = PromptProfile::of(agent).read_only_rule();
     // Read from `start` on: a fresh agent's prompt quotes the ones before it, rule and all.
     let told = |run: &serde_json::Value, start: &str| {
-        assert_eq!(run["agent"], "Claude", "{run}");
+        assert_eq!(run["agent"], agent, "{run}");
         assert_eq!(run["readOnly"], true, "{run}");
 
         let (_, prompt) = run["prompt"].as_str().unwrap().rsplit_once(start).unwrap();
         assert_eq!(prompt.matches(rule).count(), 1, "{prompt}");
-        assert!(!prompt.contains("Do not run shell"), "{prompt}");
         assert!(prompt.contains("Do not edit, create or delete"), "{prompt}");
     };
 
-    let (site, nudges) = claude_site(&repo, "plain");
+    let (site, nudges) = open();
     ask(&site, "Why?");
     told(&wait_for_run(&site, &nudges, "R1"), "An engineer reading");
     drop(site);
 
     // Another window, so a fresh agent.
-    let (site, nudges) = claude_site(&repo, "plain");
+    let (site, nudges) = open();
     let body = serde_json::json!({ "of": "R1", "text": "And then?" }).to_string();
     let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{reply}");

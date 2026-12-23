@@ -54,6 +54,16 @@ impl PromptProfile {
         }
     }
 
+    /// What a run that only reads refuses its agent of commands, as one item of a list of what it
+    /// may not do, for an agent that stopped on a refusal ([`crate::run::go_on_prompt`]).
+    pub(crate) const fn refused_commands(self) -> &'static str {
+        if self.reads_with_commands {
+            "run commands that do more than read"
+        } else {
+            "run commands"
+        }
+    }
+
     /// [`Self::read_only_rule`] as one item of a list of what not to do, for the paragraph that
     /// names the agent's skills: a skill's own steps may run more than the stage allows.
     pub(crate) const fn read_only_skill_rule(self) -> &'static str {

@@ -1257,6 +1257,7 @@ fn run_single_evaluation(
     let local_branch = repo.branch().ok();
     let recent_commits = repo.recent_commits(RECENT_COMMITS_LIMIT);
     let components = analysis::node_labels(&repo);
+    let profile = PromptProfile::of(&job.ctx.agent.name);
     let prompt_text = build_issue_eval_prompt(
         &job.item,
         &RepoNow {
@@ -1267,7 +1268,7 @@ fn run_single_evaluation(
         &job.ctx
             .hub
             .other_open_issues(&job.item.repo_path, job.item.number, MAX_OTHER_ISSUES),
-        PromptProfile::of(&job.ctx.agent.name),
+        profile,
     );
 
     let search_path = job.ctx.agents.wait();
@@ -1316,7 +1317,7 @@ fn run_single_evaluation(
 
     lock(&reply_state.0).last_activity = Instant::now();
 
-    let turn = wait_for_eval_turn(&reply_state, closed, &agent);
+    let turn = wait_for_eval_turn(&reply_state, closed, &agent, profile);
 
     *lock(active_stopper) = None;
     drop(agent);
@@ -1573,6 +1574,7 @@ fn wait_for_eval_turn(
     collector: &Arc<(Mutex<TurnCollector>, Condvar)>,
     closed: &Arc<AtomicBool>,
     agent: &Agent,
+    profile: PromptProfile,
 ) -> EvalTurnResult {
     let total_deadline = Instant::now() + EVAL_TURN_TIMEOUT;
     let mut state = lock(&collector.0);
@@ -1598,7 +1600,7 @@ fn wait_for_eval_turn(
             drop(state);
 
             let ask = [ContentBlock::Text {
-                text: crate::run::go_on_prompt(&refused, true),
+                text: crate::run::go_on_prompt(&refused, Some(profile)),
             }];
             let sent = agent.prompt(&ask);
 
@@ -2610,7 +2612,7 @@ rl.on('line', (line) => {{
   }} else if (msg.method === 'session/prompt') {{
     promptId = msg.id;
     const text = msg.params.prompt[0].text;
-    prompts.push(text.slice(0, 60));
+    prompts.push(text);
     fs.writeFileSync(logPath, JSON.stringify(prompts));
     if (text.startsWith('Postil refused your tool call')) {{
       update({{
@@ -2653,7 +2655,7 @@ rl.on('line', (line) => {{
     /// #295), and Antigravity as `end_turn`, with no word (issue #335): an evaluation whose
     /// agent asks for hippius-mem's taste with no arguments, which it refuses, tells it the
     /// call stays refused, asks it to go on in the same session, and stores the evaluation it
-    /// then gives.
+    /// then gives. Both prompts say what the agent of that name may do with commands.
     #[test]
     fn an_evaluation_whose_agent_stops_on_a_refusal_asks_it_to_go_on() {
         // Grok's MCP options, and Antigravity's.
@@ -2666,16 +2668,17 @@ rl.on('line', (line) => {{
           { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
         ]";
-        for agent in [
-            (grok, "reject-once", "cancelled"),
-            (antigravity, "deny", "end_turn"),
+        for (name, agent) in [
+            ("Grok", (grok, "reject-once", "cancelled")),
+            ("Antigravity", (antigravity, "deny", "end_turn")),
+            ("Claude", (antigravity, "deny", "end_turn")),
         ] {
-            evaluation_goes_on_after_a_refusal(agent);
+            evaluation_goes_on_after_a_refusal(name, agent);
         }
     }
 
-    fn evaluation_goes_on_after_a_refusal(agent: (&str, &str, &str)) {
-        let dir = crate::testing::TempDir::new(&format!("hub-eval-go-on-{}", agent.2));
+    fn evaluation_goes_on_after_a_refusal(name: &str, agent: (&str, &str, &str)) {
+        let dir = crate::testing::TempDir::new(&format!("hub-eval-go-on-{name}"));
         let repo = init_test_git_repo(&dir.path().join("repo"));
         let repo_path = repo.root().to_string_lossy().into_owned();
         let log_file = dir.path().join("prompts.json");
@@ -2692,7 +2695,7 @@ rl.on('line', (line) => {{
         let evaluator = IssueEvaluator::new();
         let ctx = EvalContext {
             agent: AgentChoice {
-                name: "Fake agent".to_owned(),
+                name: name.to_owned(),
                 command: format!("node {}", script.display()),
                 model: None,
                 effort: EffortChoice::default(),
@@ -2733,8 +2736,17 @@ rl.on('line', (line) => {{
         assert_eq!(prompts.len(), 2, "{prompts:?}");
         assert!(
             prompts[1].starts_with("Postil refused your tool call `hippius-mem__taste`"),
-            "{:?}: {prompts:?}",
-            agent.2
+            "{name}: {prompts:?}"
+        );
+
+        let profile = PromptProfile::of(name);
+        assert!(
+            prompts[0].contains(profile.read_only_rule()),
+            "{name}: {prompts:?}"
+        );
+        assert!(
+            prompts[1].contains(&format!("files, {}, fetch", profile.refused_commands())),
+            "{name}: {prompts:?}"
         );
         evaluator.close();
     }
