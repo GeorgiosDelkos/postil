@@ -370,6 +370,7 @@ Read it before a change of any size.
 | `src/github.rs`, `src/github/` | `gh`: issues, pull requests, checks and reviews            |
 | `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
 | `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
+| `src/profile.rs`       | What a prompt says differently to each agent                       |
 | `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
 | `src/dictation.rs`, `src/dictation/` | On-device dictation (optional `dictation` feature, `unsafe` module) |
 | `src/limits.rs`        | Raises the open-file limit agents inherit (another `unsafe` module) |

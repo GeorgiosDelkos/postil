@@ -16,6 +16,7 @@ use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, Stop
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
 use crate::panics;
+use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::review;
 use crate::run::log::{Entry, Point, Run, remove_thread_lock};
@@ -533,7 +534,7 @@ impl Runner {
             chain.work.memories = block;
             chain.work.clone()
         };
-        let base = review::propose_prompt(&work);
+        let base = review::propose_prompt(&work, PromptProfile::of(&pending.agent.name));
         let guidance = self.guidance(
             standards::Role::ReviewPropose,
             pending.untrusted_checkout,

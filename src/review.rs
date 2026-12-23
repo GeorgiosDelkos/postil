@@ -28,6 +28,7 @@ use serde_json::Value;
 mod diff;
 
 use crate::notes;
+use crate::profile::PromptProfile;
 use crate::report::{self, Report, Risk, Step};
 use crate::skills;
 use crate::standards::{self, fence_for};
@@ -306,12 +307,11 @@ impl fmt::Debug for MemoryBlock {
 }
 
 /// The prompt of a proposing reviewer.
-pub(crate) fn propose_prompt(work: &Work) -> String {
-    let mut text = String::from(
-        "You are reviewing work another coding agent did in this repository. Do not change \
-         any file, and do not run shell or terminal commands (`git`, `ls`, `find`, `grep`, \
-         `bash`, etc. are disabled in read-only mode and will be automatically rejected); use \
-         only your built-in file-read and search tools.\n\n",
+pub(crate) fn propose_prompt(work: &Work, profile: PromptProfile) -> String {
+    let mut text = format!(
+        "You are reviewing work another coding agent did in this repository. Do not change any \
+         file. {}\n\n",
+        profile.read_only_rule()
     );
     context(&mut text, work);
     rated_low(&mut text, work);
@@ -776,6 +776,11 @@ mod tests {
 
     /// A finding's text cannot add a line to the judge's list, nor a changed file's fence
     /// close the one its diff is quoted in.
+    /// The wording of an agent nobody has checked, as a custom one gets.
+    fn strict() -> PromptProfile {
+        PromptProfile::of("Fake")
+    }
+
     #[test]
     fn a_finding_stays_on_its_line_and_a_diff_in_its_fence() {
         let mut work = work();
@@ -943,8 +948,8 @@ mod tests {
         )
         .unwrap();
         for prompt in [
-            propose_prompt(&with(work().diffs)),
-            propose_prompt(&with(Vec::new())),
+            propose_prompt(&with(work().diffs), strict()),
+            propose_prompt(&with(Vec::new()), strict()),
             judge_prompt(&with(work().diffs), &findings),
             judge_prompt(&with(Vec::new()), &findings),
         ] {
@@ -955,7 +960,7 @@ mod tests {
             );
         }
 
-        let proposed = propose_prompt(&with(Vec::new()));
+        let proposed = propose_prompt(&with(Vec::new()), strict());
         assert!(
             proposed.contains("No edit diffs were reported"),
             "{proposed}"
@@ -968,7 +973,7 @@ mod tests {
         );
 
         // Without memories, no block, no label and no ask.
-        let plain = propose_prompt(&work());
+        let plain = propose_prompt(&work(), strict());
         assert!(!plain.contains("Team memory"), "{plain}");
         assert!(!plain.contains("memory ("), "{plain}");
     }
@@ -1161,10 +1166,13 @@ mod tests {
             before: Some(before.to_owned()),
             after: after.to_owned(),
         };
-        let prompt = propose_prompt(&Work {
-            diffs: vec![endings("a\r\nb\r\n", "a\nb\n"), endings("a\n", "a\n")],
-            ..work()
-        });
+        let prompt = propose_prompt(
+            &Work {
+                diffs: vec![endings("a\r\nb\r\n", "a\nb\n"), endings("a\n", "a\n")],
+                ..work()
+            },
+            strict(),
+        );
         assert!(prompt.contains("src/e.rs: an edit that changed only line endings.\n"));
         assert!(prompt.contains("src/e.rs: an edit that changed nothing.\n"));
 
@@ -1176,10 +1184,13 @@ mod tests {
                 after: "b\n".to_owned(),
             })
             .collect();
-        let prompt = propose_prompt(&Work {
-            diffs: tiny,
-            ..work()
-        });
+        let prompt = propose_prompt(
+            &Work {
+                diffs: tiny,
+                ..work()
+            },
+            strict(),
+        );
         assert!(
             prompt.len() < DIFF_BUDGET + 16 * 1024,
             "{} bytes",
@@ -1193,11 +1204,15 @@ mod tests {
 
     #[test]
     fn a_proposer_sees_the_notes_the_reply_and_the_changes_and_is_told_not_to_edit() {
-        let prompt = propose_prompt(&work());
+        let prompt = propose_prompt(&work(), strict());
         assert!(prompt.contains("Do not change any file"), "{prompt}");
         assert!(
-            prompt.contains("do not run shell or terminal commands"),
+            prompt.contains("Do not run shell or terminal commands"),
             "{prompt}"
+        );
+        assert!(
+            propose_prompt(&work(), PromptProfile::of("Claude"))
+                .contains("shell commands that only read")
         );
         assert!(prompt.contains("rename one"), "{prompt}");
         assert!(prompt.contains("N1: renamed one to two"), "{prompt}");
@@ -1215,14 +1230,14 @@ mod tests {
             diffs: Vec::new(),
             ..work()
         };
-        assert!(propose_prompt(&empty).contains("No edit diffs were reported"));
+        assert!(propose_prompt(&empty, strict()).contains("No edit diffs were reported"));
 
         // Files it changed that cannot be shown are still changes.
         let unshown = Work {
             unshown: vec!["logo.png".to_owned()],
             ..empty
         };
-        let prompt = propose_prompt(&unshown);
+        let prompt = propose_prompt(&unshown, strict());
         assert!(!prompt.contains("No edit diffs were reported"), "{prompt}");
         assert!(
             prompt.contains("not text (1); read the files they changed: logo.png."),
@@ -1234,7 +1249,7 @@ mod tests {
     /// are named, the others are not.
     #[test]
     fn a_proposer_is_asked_to_check_the_changes_the_author_rated_low() {
-        let prompt = propose_prompt(&work());
+        let prompt = propose_prompt(&work(), strict());
         assert!(
             prompt.contains(
                 "rates these changes as needing no judgment:\n\n- src/a.rs:2-2 (mechanical)\n\
@@ -1254,11 +1269,14 @@ mod tests {
             prompt: format!("and more\n\n{}", report::ASK_AGAIN),
             ..work()
         };
-        for quoted in [propose_prompt(&work()), judge_prompt(&follow_up, &[])] {
+        for quoted in [
+            propose_prompt(&work(), strict()),
+            judge_prompt(&follow_up, &[]),
+        ] {
             assert!(!quoted.contains("end your reply with"), "{quoted}");
         }
 
-        assert!(propose_prompt(&work()).contains("Address every note.\n\n[N1]"));
+        assert!(propose_prompt(&work(), strict()).contains("Address every note.\n\n[N1]"));
 
         let authored_with_skill = Work {
             prompt: skills::apply_to_prompt(
@@ -1274,7 +1292,7 @@ mod tests {
             ),
             ..work()
         };
-        let reviewed = propose_prompt(&authored_with_skill);
+        let reviewed = propose_prompt(&authored_with_skill, strict());
         assert!(!reviewed.contains("Agent skills:"), "{reviewed}");
         assert!(reviewed.contains("[N1] src/a.rs:2"), "{reviewed}");
 
@@ -1282,7 +1300,7 @@ mod tests {
             report: None,
             ..work()
         };
-        assert!(!propose_prompt(&no_report).contains("needing no judgment"));
+        assert!(!propose_prompt(&no_report, strict()).contains("needing no judgment"));
         assert!(
             !judge_prompt(&work(), &[]).contains("needing no judgment"),
             "the judge judges findings"

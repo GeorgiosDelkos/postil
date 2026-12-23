@@ -16,6 +16,7 @@ use crate::plans::{
     PlanSubIssue, PlanTurnRole, UpdatePlanPatch, export_plan_to_docs, format_plan_as_issue_body,
     format_sub_issue_body, planning_judge_prompt, planning_turn_prompt,
 };
+use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::run::PlanRunRequest;
 use crate::settings::Settings;
@@ -444,6 +445,7 @@ impl Site {
                 repo_files: &repo_files,
             },
             req.split,
+            PromptProfile::of(&choice.name),
         );
 
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
@@ -526,7 +528,12 @@ impl Site {
             ));
         }
 
-        let base_judge_prompt = planning_judge_prompt(&plan, &memories, &repo_files)?;
+        let base_judge_prompt = planning_judge_prompt(
+            &plan,
+            &memories,
+            &repo_files,
+            PromptProfile::of(&choice.name),
+        )?;
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
         let judge_prompt = crate::standards::attach_to_prompt(
             &base_judge_prompt,

@@ -21,6 +21,7 @@ use crate::lane::{
 };
 use crate::memory::HubMemoryHit;
 use crate::panics;
+use crate::profile::PromptProfile;
 use crate::sync::lock;
 use crate::usage::now_secs;
 
@@ -1553,11 +1554,16 @@ pub(crate) struct TurnReference<'a> {
     pub(crate) repo_files: &'a [String],
 }
 
-/// The tools a planning prompt leaves its agent, before the files it lists.
-const NO_SHELL: &str = "Read-only tool constraint: shell and terminal commands (`ls`, `find`, \
-     `grep`, `bash`,\netc.) are disabled in this session and will be automatically rejected, so \
-     do not invoke\nshell execution tools — use only your built-in file-read and search tools on \
-     the\nrepository paths listed below.\n\n";
+/// Writes how a planning prompt's agent may search, before the files the prompt lists.
+fn push_read_only_rule(out: &mut String, profile: PromptProfile) {
+    push_line(
+        out,
+        format_args!(
+            "Read-only tool constraint: {} Start from the repository paths listed below.\n",
+            profile.read_only_rule()
+        ),
+    );
+}
 
 /// Builds the read-only Planner prompt for one interactive turn inside Planning Mode.
 pub(crate) fn planning_turn_prompt(
@@ -1565,6 +1571,7 @@ pub(crate) fn planning_turn_prompt(
     user_message: &str,
     reference: &TurnReference<'_>,
     split_requested: bool,
+    profile: PromptProfile,
 ) -> String {
     let mut out = String::new();
     out.push_str(
@@ -1572,7 +1579,7 @@ pub(crate) fn planning_turn_prompt(
          This workspace is read-only: inspect real files in the repository to ground every file\n\
          path, symbol, invariant, and test before replying, and do not edit files.\n\n",
     );
-    out.push_str(NO_SHELL);
+    push_read_only_rule(&mut out, profile);
     append_plan_context(&mut out, plan, reference.memories, reference.evaluation);
     append_repo_files(&mut out, reference.repo_files);
 
@@ -1627,6 +1634,7 @@ pub(crate) fn planning_judge_prompt(
     plan: &PlanSession,
     memories: &[HubMemoryHit],
     repo_files: &[String],
+    profile: PromptProfile,
 ) -> Result<String> {
     let doc = plan.document.as_ref().ok_or_else(|| {
         Error::BadRequest("draft a plan first before requesting a Plan Judge critique".to_owned())
@@ -1638,7 +1646,7 @@ pub(crate) fn planning_judge_prompt(
          Inspect the real repository read-only to verify file paths, assumptions, edge cases,\n\
          and missing invariants; do not edit files.\n\n",
     );
-    out.push_str(NO_SHELL);
+    push_read_only_rule(&mut out, profile);
 
     let one_line = crate::review::one_line;
     push_line(&mut out, format_args!("## Plan: {}", one_line(&plan.title)));
