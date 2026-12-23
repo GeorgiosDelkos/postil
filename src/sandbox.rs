@@ -183,6 +183,33 @@ fn is_sandbox_disabled(val: Option<&OsStr>) -> bool {
     })
 }
 
+/// Whether an agent started in `mode` runs in the sandbox, `POSTIL_NO_SANDBOX` being
+/// `no_sandbox`.
+#[cfg(any(target_os = "macos", test))]
+fn wraps(mode: SandboxMode, no_sandbox: Option<&OsStr>) -> bool {
+    mode != SandboxMode::None && !is_sandbox_disabled(no_sandbox)
+}
+
+/// Whether `program` with `args`, started in `mode` by [`agent_command`], is Claude in Postil's
+/// sandbox. Claude Code's own sandbox cannot start inside it, so that one is to be off there. No
+/// agent of a test is sandboxed: this says whether it would have been.
+pub(crate) fn wraps_claude(program: &str, args: &[&str], mode: SandboxMode) -> bool {
+    #[cfg(any(target_os = "macos", test))]
+    {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+
+        wraps(mode, std::env::var_os("POSTIL_NO_SANDBOX").as_deref())
+            && AgentKind::of(Path::new(program), &args) == AgentKind::Claude
+    }
+
+    #[cfg(not(any(target_os = "macos", test)))]
+    {
+        let _ = (program, args, mode);
+
+        false
+    }
+}
+
 /// What an agent works on.
 #[derive(Debug, Clone, Copy)]
 #[cfg(any(target_os = "macos", test))]
@@ -339,9 +366,7 @@ where
     S: AsRef<OsStr>,
 {
     #[cfg(all(target_os = "macos", not(test)))]
-    if mode != SandboxMode::None
-        && !is_sandbox_disabled(std::env::var_os("POSTIL_NO_SANDBOX").as_deref())
-    {
+    if wraps(mode, std::env::var_os("POSTIL_NO_SANDBOX").as_deref()) {
         if !Path::new(SANDBOX_EXEC).is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -1421,6 +1446,17 @@ mod tests {
         assert!(sbpl_escape("a\nb").is_err());
         assert!(sbpl_escape("a\rb").is_err());
         assert!(sbpl_escape("a\0b").is_err());
+    }
+
+    /// Claude's own sandbox is turned off only where Postil's holds it, never where neither would.
+    #[test]
+    fn only_a_mode_that_is_not_turned_off_wraps_an_agent() {
+        for mode in [SandboxMode::UntrustedWorktree, SandboxMode::ReadOnly] {
+            assert!(wraps(mode, None), "{mode:?}");
+            assert!(wraps(mode, Some(OsStr::new("0"))), "{mode:?}");
+            assert!(!wraps(mode, Some(OsStr::new("1"))), "{mode:?}");
+        }
+        assert!(!wraps(SandboxMode::None, None));
     }
 
     #[test]

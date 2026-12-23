@@ -69,7 +69,9 @@ pub(crate) struct Launch<'a> {
     /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for untrusted threads, `ReadOnly` for
     /// background Hub issue evaluation and an issue's planning stages). Any sandboxed mode also
     /// sets `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers,
-    /// and auto-loaded repo instructions inside the checkout.
+    /// and auto-loaded repo instructions inside the checkout. Where it wraps Claude, Claude
+    /// Code's own sandbox, which cannot start inside this one, is turned off
+    /// ([`crate::sandbox::wraps_claude`]).
     pub(crate) sandbox: crate::sandbox::SandboxMode,
     /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
     pub(crate) branch: Option<&'a str>,
@@ -185,6 +187,8 @@ pub(crate) struct Starting {
     process: Process,
     cwd: PathBuf,
     mcp_servers: Vec<McpServer>,
+    /// The `_meta` of its session, for Claude in Postil's sandbox ([`wire::claude_unsandboxed`]).
+    meta: Option<Value>,
     timeout: Duration,
     /// Whether the run only reads: the permission mode its session is set to says so
     /// ([`wire::asking_mode`]).
@@ -341,10 +345,18 @@ impl Agent {
     ) -> Result<Starting> {
         // Before the agent is started, not once it has been: no session could be opened.
         cwd_text(launch.cwd)?;
+
+        let mut words = launch.command.split_whitespace();
+        let program = words.next().unwrap_or_default();
+        let args: Vec<&str> = words.collect();
+        let meta = crate::sandbox::wraps_claude(program, &args, launch.sandbox)
+            .then(wire::claude_unsandboxed);
+
         Ok(Starting {
             process: Process::spawn(launch, on_event)?,
             cwd: launch.cwd.to_owned(),
             mcp_servers: launch.mcp_servers.to_vec(),
+            meta,
             timeout: launch.timeout,
             read_only: launch.read_only,
             grok_sessions: grok::sessions_dir(),
@@ -441,6 +453,7 @@ impl Starting {
             session_id: session,
             cwd,
             mcp_servers: &self.mcp_servers,
+            meta: self.meta.as_ref(),
         };
 
         let reopened = self
@@ -535,7 +548,13 @@ impl Starting {
         let NewSession {
             reply,
             servers_refused,
-        } = new_session(&process, cwd, &self.mcp_servers, self.timeout)?;
+        } = new_session(
+            &process,
+            cwd,
+            &self.mcp_servers,
+            self.meta.as_ref(),
+            self.timeout,
+        )?;
 
         let settings = set_up(&process, &reply, ask, self.timeout)?;
 
@@ -602,6 +621,7 @@ impl Starting {
         let params = NewSessionParams {
             cwd,
             mcp_servers: &[],
+            meta: None,
         };
         let reply =
             self.process
@@ -762,11 +782,13 @@ fn new_session(
     process: &Process,
     cwd: &str,
     servers: &[McpServer],
+    meta: Option<&Value>,
     timeout: Duration,
 ) -> Result<NewSession> {
     let session = NewSessionParams {
         cwd,
         mcp_servers: servers,
+        meta,
     };
     let refused = match process.call("session/new", &session, timeout) {
         Ok(reply) => {
@@ -785,6 +807,7 @@ fn new_session(
     let session = NewSessionParams {
         cwd,
         mcp_servers: &[],
+        meta,
     };
 
     Ok(NewSession {
