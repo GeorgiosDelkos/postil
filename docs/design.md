@@ -1865,7 +1865,7 @@ Three things end a thread, each one of the engineer's clicks:
   changes files only and is atomic ("fails the whole patch and does not touch the working
   tree when some of the hunks do not apply", `git help apply`), so a patch that does not fit
   is refused (409) with the files that clash, and the thread stays open; the page knows that refusal
-  by its `x-postil-refused: no-fit` header, not by its words. It is not
+  by its `x-postil-refused: no-fit` header, not by its words. `git apply` is not
   atomic once it writes: it removes the files it changes first, and a folder where a file goes,
   a locked file or a full disk then stops it halfway. Postil refuses the first before it starts
   (`Repo::check_room`), and for the rest keeps copies of the files in `<git dir>/postil/apply/`

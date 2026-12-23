@@ -128,6 +128,23 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
     assert_eq!(thread(&site, "R1")["state"], "discarded");
 }
 
+/// The page offers a three-way merge by the name in the header, not by the words.
+#[test]
+fn a_refused_apply_names_why_in_a_header() {
+    let named = |error| {
+        let reply = json_or_error(Err(error));
+        let name = reply.headers().get("x-postil-refused");
+
+        name.map(|name| name.to_str().unwrap().to_owned())
+    };
+    let no_fit = Error::ApplyConflict {
+        stderr: "a.txt: patch does not apply".to_owned(),
+        behind: false,
+    };
+    assert_eq!(named(no_fit).as_deref(), Some("no-fit"));
+    assert_eq!(named(Error::Update("offline".to_owned())), None);
+}
+
 /// A thread whose run changed no file left no commit: Apply is refused, since it would write
 /// nothing and say it applied, and Discard ends it.
 #[test]
