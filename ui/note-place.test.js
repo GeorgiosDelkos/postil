@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { covers, fullPlace, lineText, noteMarks, openNoteLike, shortPlace } from "./note-place.js";
+import {
+  asksStill,
+  covers,
+  fullPlace,
+  lineText,
+  noteMarks,
+  openNoteLike,
+  shortPlace,
+} from "./note-place.js";
 
 const lines = (path, start, end) => ({ path, target: "lines", lines: { start, end } });
 const file = (path) => ({ path, target: "file" });
@@ -38,8 +46,8 @@ test("a folder note on the root is on the whole repository", () => {
 
 test("a finding finds the open change note made for it, and no other", () => {
   const draft = { path: "src/a.rs", lines: { start: 2, end: 2 }, snippet: "x", body: "Fix. " };
-  const made = note("N2", 2, 2, "Fix.");
-  assert.equal(openNoteLike([note("N1", 3, 3, "Fix."), made], draft), made);
+  const made = note("N2", 2, 2, "Fix.", { snippet: "x" });
+  assert.equal(openNoteLike([note("N1", 3, 3, "Fix.", { snippet: "x" }), made], draft), made);
 
   for (const other of [
     { state: { kind: "sent", run: "R1" } },
@@ -48,13 +56,21 @@ test("a finding finds the open change note made for it, and no other", () => {
     { path: "src/b.rs" },
     { target: "file", lines: undefined },
     { body: "Fix it." },
+    { anchor: "lost" },
+    { snippet: "y" },
   ]) {
     assert.equal(openNoteLike([{ ...made, ...other }], draft), undefined, JSON.stringify(other));
   }
 
   const whole = { path: "", target: "folder", body: "Split it." };
-  const onRoot = { ...folder(""), body: "Split it.", state: { kind: "open" } };
+  const onRoot = { ...folder(""), body: "Split it.", anchor: "found", state: { kind: "open" } };
   assert.equal(openNoteLike([made, onRoot], whole), onRoot);
+
+  // Its lines moved: the same note, though no longer on the finding's line.
+  const moved = { ...made, lines: { start: 5, end: 5 } };
+  assert.equal(openNoteLike([moved], draft), undefined);
+  assert.equal(asksStill(moved, draft), true);
+  assert.equal(asksStill({ ...moved, anchor: "lost" }, draft), false);
 });
 
 test("a file or line note covers its own file only", () => {

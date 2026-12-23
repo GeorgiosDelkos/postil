@@ -57,7 +57,7 @@ import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import { fullPlace, lineText, noteMarks, onRepo, openNoteLike } from "./note-place.js";
+import { fullPlace, lineText, asksStill, noteMarks, onRepo, openNoteLike } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -573,7 +573,8 @@ const noteDetail = noteDialog($("note-dialog"), {
         ? `${note.path}:${note.lines.start}-${note.lines.end}`
         : note.path;
     // The note is what the issue is, and where it was written is where the agent starts.
-    const context = `${note.body}\n\nThis is a review note written on \`${loc}\`.`;
+    const on = onRepo(note) ? "on the whole repository" : `written on \`${loc}\``;
+    const context = `${note.body}\n\nThis is a review note ${on}.`;
     try {
       await hub.writeIssue({ repo: state.repo.root, context });
       showToast("An agent is writing the issue. It opens on GitHub once written.");
@@ -1041,9 +1042,13 @@ const finder = palette({
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
 let inbox = null;
 
+// The note each finding was saved as in this window, by the finding's place and text.
+const findingNotes = new Map();
+
 // Saves `finding` as a note: on its line as the file reads now, else on its file, and on the
-// whole repository when it names no file. One saved before and still open is used again: a fix run
-// that failed to start is asked for once more with the same findings.
+// whole repository when it names no file. One saved before is used again while it still asks for
+// the same on code that is there: a fix run that failed to start is asked for once more with the
+// same findings.
 async function saveNoteForFinding(finding) {
   const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
   const body = `${finding.text}${fix}`;
@@ -1071,9 +1076,11 @@ async function saveNoteForFinding(finding) {
     draft = { path: "", target: "folder", body };
   }
 
-  const place = fullPlace({ target: "lines", ...draft });
-  const saved = openNoteLike(state.notes, draft);
-  if (saved) return { err: null, id: saved.id, place };
+  // The file may have changed since, and moved the note with its lines: known by its id then.
+  const key = JSON.stringify([finding.path ?? null, finding.line ?? null, body]);
+  const known = state.notes.filter((note) => note.id === findingNotes.get(key));
+  const saved = known.find((note) => asksStill(note, draft)) ?? openNoteLike(state.notes, draft);
+  if (saved) return { err: null, id: saved.id, place: fullPlace(saved), had: true };
 
   const before = new Set(state.notes.map((note) => note.id));
   try {
@@ -1087,13 +1094,14 @@ async function saveNoteForFinding(finding) {
   }
 
   const made = state.notes.findLast((note) => !before.has(note.id));
+  if (made) findingNotes.set(key, made.id);
 
-  return { err: null, id: made?.id ?? null, place };
+  return { err: null, id: made?.id ?? null, place: fullPlace({ target: "lines", ...draft }) };
 }
 
 async function createNoteFromFinding(finding) {
-  const { err, place } = await saveNoteForFinding(finding);
-  if (!err) showToast(`Created note on ${place}`);
+  const { err, place, had } = await saveNoteForFinding(finding);
+  if (!err) showToast(had ? `Already a note on ${place}` : `Created note on ${place}`);
   return err;
 }
 

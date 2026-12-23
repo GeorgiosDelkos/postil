@@ -543,7 +543,7 @@ As built (`src/notes.rs`):
   fields do not fit its target is refused. The
   page adds one with `POST /api/notes {path, target, body}`; the path must be written as git
   writes it (no `.`, `..`, empty names or trailing `/`) and be a file or folder as `target`
-  says now, or the request fails with 400. A symlink is a file wherever it points, as git
+  says now, or the request fails with 400. Only a folder's may be empty: the whole repository. A symlink is a file wherever it points, as git
   tracks it and the file list shows it. A folder note's dialog lists the files the run changed
   below the folder, each with its counts, rather than their diffs, which the run's Changes
   view shows.
@@ -1045,7 +1045,8 @@ Document the --bench flag.
 
 The quoted snippet travels with the note because line numbers go stale the moment the agent
 edits the file. A file or folder note quotes nothing: the agent reads the path itself. A folder
-gets no `resource_link`, because agents read a link as a file; the path in the text names it.
+gets no `resource_link`, because agents read a link as a file; the path in the text names it,
+or "the whole repository" for a note on that.
 A file or folder that is gone says so under its heading, as lost lines do. The send step lists
 the linked files as `GET /api/run/preview` returns them (`files`).
 
@@ -1336,7 +1337,7 @@ One source of run state, the log, so the Rust process has no second summary to k
   agent said about it, and the run's history for it (tool calls on its file, plan steps that
   name it). Show in code closes it and scrolls to the note. For a folder note the history and
   the diffs are those of every file below the folder, and Show in files opens the folder in the
-  file list (`ui/note-place.js`, `covers`).
+  file list (`ui/note-place.js`, `covers`); a note on the whole repository has no such button.
 - **Sending one note:** the arrow on a card, or Send in the detail, sends that note alone to
   the default agent at once and stays on the notes; Shift-click opens the send step with only
   it ticked and the prompt shown. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray

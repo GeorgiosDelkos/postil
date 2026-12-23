@@ -49,19 +49,28 @@ export function covers(note, path) {
   return note.target === "folder" ? path.startsWith(`${note.path}/`) : path === note.path;
 }
 
-// The open note of `notes` (`api/notes`) that asks for the change `draft` asks for: the same
-// text on the same place. A finding sent again after its run failed to start finds the note made
-// for it the first time.
+// Whether `note` still waits to ask for the change `draft` asks for: open, on code that is there,
+// with the same text. Where it is now is not looked at.
+export function asksStill(note, draft) {
+  return (
+    isOpen(note) &&
+    !isAsk(note) &&
+    note.anchor === "found" &&
+    note.path === draft.path &&
+    note.target === (draft.target ?? "lines") &&
+    note.body === draft.body.trim()
+  );
+}
+
+// The note of `notes` (`api/notes`) that still asks for `draft`, a new note, on the very same
+// place.
 export function openNoteLike(notes, draft) {
   return notes.find(
     (note) =>
-      isOpen(note) &&
-      !isAsk(note) &&
-      note.path === draft.path &&
-      note.target === (draft.target ?? "lines") &&
+      asksStill(note, draft) &&
       note.lines?.start === draft.lines?.start &&
       note.lines?.end === draft.lines?.end &&
-      note.body === draft.body.trim(),
+      note.snippet === draft.snippet,
   );
 }
 

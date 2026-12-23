@@ -4859,10 +4859,11 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
 
 test("a run's dialog leads with the pull request once its thread has one", async (t) => {
   const { page, api } = await openProject(t);
+  let standing = "open";
   await page.route("**/api/thread?id=R1", async (route) => {
     const response = await route.fetch();
     const thread = await response.json();
-    const pull = { url: "https://github.com/o/r/pull/7", state: "open", isDraft: true };
+    const pull = { url: "https://github.com/o/r/pull/7", state: standing, isDraft: true };
     const json = thread && { ...thread, tip: "bbb", pullRequest: pull };
     await route.fulfill({ response, json });
   });
@@ -4875,6 +4876,14 @@ test("a run's dialog leads with the pull request once its thread has one", async
   assert.deepEqual((await ends.allTextContents()).slice(-3), ["Apply", "Discard", "PR #7open"]);
   const main = detail.locator(".run-actions-end > .primary");
   assert.deepEqual(await main.allTextContents(), ["PR #7open"]);
+
+  // Merged, there is nothing left to lead with.
+  standing = "merged";
+  await page.reload();
+  await page.locator("#tab-run").click();
+  await openRunDetail(page);
+  await ends.filter({ hasText: "PR #7merged" }).waitFor();
+  assert.equal(await main.count(), 0);
 });
 
 test("the run's dialog shows its branch, and Apply ends the thread once the run stops", async (t) => {
@@ -10726,6 +10735,16 @@ test("a fix run of findings asked for again after it failed to start makes no no
     ],
   );
   assert.deepEqual(sent[1], sent[0]);
+
+  // A note on the whole repository has no place to show.
+  await page.reload();
+  // The Work view comes back; the notes are beside the code.
+  await page.locator("#hub").waitFor({ state: "visible" });
+  await page.locator("#toggle-files").click();
+  await page.locator("#notes .note", { hasText: "Nothing is documented." }).click();
+  const detail = page.locator("#note-dialog");
+  await detail.getByText("whole repository").first().waitFor();
+  assert.equal(await detail.locator(".note-dialog-show").count(), 0);
 });
 
 test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {

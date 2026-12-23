@@ -758,7 +758,7 @@ export function runDialog({
   }
 
   // One bar of what can be done with the thread's work, read-only actions at the start and
-  // the ones that decide at the end, Apply last (docs/design.md, "Ending a thread"); under
+  // the ones that decide at the end, the main one last (docs/design.md, "Ending a thread"); under
   // it, the picker of reviewers when it is open, and a line that says where the work is and
   // what Apply and the pull request do with it.
   function actionBar(view, latest, record, review, rereading = false) {
