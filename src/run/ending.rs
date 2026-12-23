@@ -39,6 +39,9 @@ pub(crate) struct WorkCleanupReport {
     /// (issue #364). The owner decided Clear keeps them: removing them would delete the
     /// engineer's ask notes.
     pub(crate) kept_asks: usize,
+    /// The finished threads kept, as their worktrees hold what is nowhere else
+    /// ([`thread::only_here`]).
+    pub(crate) kept_only_here: usize,
     /// The ids of the run logs removed, sorted: the page stops asking for them at once, before
     /// it reads the run list again (issue #341).
     pub(crate) deleted_runs: Vec<String>,
@@ -845,9 +848,9 @@ impl Runner {
         }
 
         if why != Removal::Asked
-            && let (Some(stored), Some(home)) = (&existing_thread, self.home.as_deref())
+            && let Some(stored) = &existing_thread
         {
-            thread::refuse_only_here(&self.repo, home, stored)?;
+            self.refuse_only_here(stored)?;
         }
 
         // Validate pipeline deletability and check/evict the thread slot BEFORE removing the
@@ -1056,7 +1059,8 @@ impl Runner {
             let has_thread =
                 thread_map.contains_key(&pid) || thread::find(&self.repo, &pid)?.is_some();
             if has_thread {
-                let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false)
+                let kept = &mut report.kept_only_here;
+                let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false, kept)
                 else {
                     continue;
                 };
@@ -1093,7 +1097,7 @@ impl Runner {
             }
             if thread.state.ended() {
                 if let Some((lock_guard, Some(fresh))) =
-                    self.lock_and_check_thread(&dir, &thread.id, true)
+                    self.lock_and_check_thread(&dir, &thread.id, true, &mut report.kept_only_here)
                 {
                     held_locks.insert(fresh.id.clone(), lock_guard);
                     threads_to_forget.push(fresh);
@@ -1155,11 +1159,13 @@ impl Runner {
 
     /// Acquires `id`'s thread lock, verifies the thread is not busy in this window, re-reads its
     /// fresh record, verifies eligibility and worktree cleanliness, and releases any kept slot.
+    /// Counts in `kept_only_here` a thread kept for what its worktree alone holds.
     fn lock_and_check_thread(
         &self,
         dir: &Path,
         id: &str,
         standalone_only: bool,
+        kept_only_here: &mut usize,
     ) -> Option<(File, Option<Thread>)> {
         let lock_guard = hold_thread_lock(dir, id).ok()?;
 
@@ -1180,9 +1186,14 @@ impl Runner {
 
             if let Some(home) = self.home.as_deref()
                 && (thread::check_place(&self.repo, home, stored).is_err()
-                    || thread::check(&self.repo, home, stored).is_err()
-                    || thread::refuse_only_here(&self.repo, home, stored).is_err())
+                    || thread::check(&self.repo, home, stored).is_err())
             {
+                return None;
+            }
+
+            if self.refuse_only_here(stored).is_err() {
+                *kept_only_here += 1;
+
                 return None;
             }
         }

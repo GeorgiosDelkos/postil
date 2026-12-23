@@ -776,7 +776,8 @@ pub(crate) fn refuse_only_here(repo: &Repo, home: &Path, thread: &Thread) -> Res
 
     Err(Error::ThreadChanged {
         path: thread.path.clone(),
-        found: format!("what is nowhere else, {named}{more}"),
+        found: format!("{named}{more}"),
+        only_here: true,
     })
 }
 
@@ -866,9 +867,8 @@ pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Resul
 /// Moves the ignored folders of `thread`'s worktree (the cloned `target` and `node_modules`,
 /// and whatever the agent's builds made) into the trash, and returns them for
 /// the caller to delete: build output a build makes again, and most of a worktree's size. One that
-/// may be more than that ([`only_here()`]) stays. A
-/// symlink is not followed, and a folder that cannot be moved is left where it is. Opens the
-/// worktree only through [`open`].
+/// may be more than that ([`only_here()`]) stays. A symlink is not followed, and a folder that
+/// cannot be moved is left where it is. Opens the worktree only through [`open`].
 ///
 /// # Errors
 ///
@@ -879,14 +879,14 @@ pub(crate) fn trash_build_folders(
     thread: &Thread,
 ) -> Result<Vec<Trashed>> {
     let tree = open(repo, home, thread)?;
-    Ok(tree
-        .ignored_folders()?
-        .into_iter()
-        .filter(|name| {
-            let entry = format!("{name}/");
+    let mut folders = tree.ignored_folders()?;
+    let mut kept: Vec<String> = folders.iter().map(|name| format!("{name}/")).collect();
+    kept.retain(|entry| !only_here::made_again(entry));
+    only_here::drop_held(repo, thread, &mut kept)?;
+    folders.retain(|name| !kept.contains(&format!("{name}/")));
 
-            only_here::made_again(&entry) || only_here::held_by(repo.root(), &thread.path, &entry)
-        })
+    Ok(folders
+        .into_iter()
         .filter_map(|name| move_to_trash(repo, home, &thread.path.join(&name), &name).ok())
         .collect())
 }
@@ -1136,6 +1136,7 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         Err(Error::ThreadChanged {
             path: thread.path.clone(),
             found,
+            only_here: false,
         })
     };
 

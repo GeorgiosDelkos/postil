@@ -156,6 +156,7 @@ export function runPanel({
     failure: store.failure,
     liveThread: store.liveThread,
     thread: store.thread,
+    onlyHere: store.onlyHere,
     endThread: store.endThread,
     openPullRequest: store.openPullRequest,
     refreshThread: store.refreshThread,

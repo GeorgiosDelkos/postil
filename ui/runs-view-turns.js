@@ -41,8 +41,14 @@ export function formatClearDoneToast(report) {
       : `${asks} finished asks stay until you delete them`;
   const asksSuffix = asks > 0 ? ` · ${asksSay}` : "";
 
+  // One whose folder holds what is nowhere else is named, as only its own page says so.
+  const alone = report?.keptOnlyHere ?? 0;
+  const aloneSuffix = alone > 0 ? ` · ${alone} with files that are nowhere else kept` : "";
+
   if (items === 0 && runsRemoved === 0) {
-    if (kept > 0) return `No safe done items to clear${keptSuffix}${asksSuffix}.`;
+    if (kept + alone > 0) {
+      return `No safe done items to clear${keptSuffix}${aloneSuffix}${asksSuffix}.`;
+    }
     if (asks > 0) return `Nothing cleared: ${asksSay}.`;
 
     return "No done items to clear.";
@@ -53,7 +59,7 @@ export function formatClearDoneToast(report) {
       ? `${items} done ${items === 1 ? "item" : "items"}`
       : `${runsRemoved} finished ${runsRemoved === 1 ? "log" : "logs"}`;
 
-  return `Cleared ${what}${freed ? ` (${freed} freed)` : ""}${keptSuffix}${asksSuffix}.`;
+  return `Cleared ${what}${freed ? ` (${freed} freed)` : ""}${keptSuffix}${aloneSuffix}${asksSuffix}.`;
 }
 
 export function buildPlanList(latest) {

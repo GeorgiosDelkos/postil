@@ -10,6 +10,10 @@ test("Clear says what it cleared, and what it kept", () => {
     "Cleared 2 done items · 1 with unapplied changes kept.",
   );
   assert.equal(
+    formatClearDoneToast({ keptOnlyHere: 2 }),
+    "No safe done items to clear · 2 with files that are nowhere else kept.",
+  );
+  assert.equal(
     formatClearDoneToast({ keptUnapplied: 1 }),
     "No safe done items to clear · 1 with unapplied changes kept.",
   );

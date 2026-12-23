@@ -908,6 +908,39 @@ fn merge_records_the_merge_and_with_cleanup_retires_the_thread_and_its_branch() 
     }
 }
 
+/// A merge cleans up after itself, but for a worktree that holds what is nowhere else: it stays,
+/// with its thread and branch, and the page says why; so does Clear, and Discard takes it.
+#[test]
+fn a_merge_keeps_a_worktree_that_holds_what_is_nowhere_else() {
+    let (repo, site, nudges, _gh, _bare) = published("pull-merge-only-here");
+    fs::write(repo.root.join(".git/info/exclude"), ".env\n").unwrap();
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let path = PathBuf::from(opened["path"].as_str().unwrap());
+    fs::write(path.join(".env"), "KEY=mine\n").unwrap();
+
+    let request = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": true });
+    let (status, body) = ask_with(&site, "pr/merge", &request);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
+    assert_eq!(record["state"], "open", "{record}");
+    let error = record["pullRequestWork"]["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("merged ") && error.contains("nowhere else: .env (copy out"),
+        "{error}"
+    );
+    assert!(path.join(".env").is_file());
+    let branch = opened["branch"].as_str().unwrap();
+    assert_ne!(git_out(&repo.root, &["branch", "--list", branch]), "");
+
+    let (status, body) = ask(&site, "discard", "R1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!path.exists());
+}
+
 #[test]
 fn merge_without_cleanup_keeps_merged_record_and_refuses_further_pr_actions() {
     let (_repo, site, nudges, gh, _bare) = published("pull-merge-keep");

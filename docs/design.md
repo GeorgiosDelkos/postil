@@ -1697,8 +1697,8 @@ patterns.
   `git submodule update --init` when `.gitmodules` exists (each fetched again, into the
   worktree's own git folder). A commit made inside a submodule lives only there: Apply leaves
   a submodule's change out, as `git apply` does without `--index`, and ending the thread
-  deletes that folder, so such a commit must be pushed from the worktree first (not yet
-  checked). When the engineer's checkout
+  deletes that folder, so such a commit must be pushed from the worktree first. Postil frees
+  no worktree of itself over one the thread's commits name ("What git ignores"). When the engineer's checkout
   is sparse, the worktree is too, with the same mode (cone or not) and patterns, and the
   files they leave out are never written: in a large monorepo the checkout is the slow part,
   and the disk. Git does this itself: `git worktree add`, run in the engineer's working tree
@@ -2011,14 +2011,20 @@ Stop or a close too, keeps its run live, and with it the run lock, until git is 
 **What git ignores, and is nowhere else** (`src/thread/only_here.rs`). Most ignored files are build
 output, and every worktree holds cloned ones, but a `.env`, a local database or an agent's notes
 may be there alone. Those are what git ignores but for: the folders and files a tool makes again,
-by a short list of names (`target/`, `node_modules/`, `dist/`, `.DS_Store`); a folder the engineer's
-working tree has too, as Postil cloned it from there, so a change made in the clone alone is not
-seen; and a file with the same bytes there. With them counts a submodule the thread's commits
-moved, whose new commits may be in the worktree's copy of it alone; one committed to on another
-branch there is not seen. Postil frees no such worktree of itself: not for room on the disk (its
-build folders may still go), not after a merge or a closed pull request or issue, not by
-Clear or the sweep as a repository opens. The refusal and the thread's page name what is there, up
-to five by name. Apply, Discard and a delete, the engineer's own clicks, still delete it.
+by a short list of names (`target/`, `node_modules/`, `dist/`, `*.log`, `.DS_Store`); a folder
+Postil clones from the engineer's working tree ("Worktrees"), so a change made in the clone alone
+is not seen; and a file with the same bytes there. With them counts a submodule the thread's
+commits moved, when the engineer's own copy of the submodule does not have the new commit: a fetch
+there settles it, as Postil runs no git in the worktree's. A submodule committed to that the
+thread's commits do not name is not seen. Postil frees no such worktree of itself: not for room on
+the disk (its build folders may still go), not after a merge, one made on the page included, or a
+closed pull request or issue, not by Clear, which says how many it kept, or the sweep as a
+repository opens. The refusal and the thread's page name what is there, up to five by name, and
+the page says so when it could not be read. The page asks for it apart from the thread's record
+(`GET api/thread/only-here`), for the thread shown alone, as it lists the whole worktree. Apply,
+Discard and a delete, the engineer's own clicks, still delete it, and deleting a thread's last
+note does too. An analysis's, a plan's or a review's worktree is freed with its run whatever is
+ignored there: its agent only reads.
 
 **Only what Postil made is deleted.** The record is a file a hand edit can change, so a
 worktree, or git's record of one, is freed only when its path is
@@ -2103,7 +2109,7 @@ Built (`src/run/room.rs`).
   nowhere else. A thread with an open pull
   request qualifies, since its branch is pushed. They go in order of their last run, oldest
   first. Under the floor, a thread loses its build folders (the worktree's ignored top-level
-  folders, deleted before the space is measured again), and its worktree goes only if still
+  folders but one that may be nowhere else, deleted before the space is measured again), and its worktree goes only if still
   short. Over the cap, whole worktrees go until the count fits; a thread another window
   freed meanwhile counts as gone. Under the thread's lock the folders are only moved into the
   trash and the record changed, milliseconds; the delete comes after the lock is let go,

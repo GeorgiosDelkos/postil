@@ -3098,7 +3098,7 @@ impl Repo {
     pub(crate) fn ignored_folders(&self) -> Result<Vec<String>> {
         // Kept with the trailing `/` git wrote: a rule such as `target/` matches a folder only.
         let listed: Vec<String> = self
-            .ignored_entries()?
+            .listed_ignored()?
             .into_iter()
             .filter(|entry| {
                 entry.strip_suffix('/').is_some_and(|name| {
@@ -3122,12 +3122,50 @@ impl Repo {
     }
 
     /// What the working tree holds that git ignores, as paths from the root: each file, and each
-    /// folder that holds nothing else, with a trailing `/`, once and not what is in it.
+    /// folder a rule ignores, with a trailing `/`, once and not what is in it. A folder git lists
+    /// only because all it holds is ignored (`sub/` with `sub/.env`) is looked into instead, so
+    /// that each path names what a rule ignores.
     ///
     /// # Errors
     ///
-    /// The git error.
+    /// The git error. A folder that cannot be read is given as it is.
     pub(crate) fn ignored_entries(&self) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        let mut listed = self.listed_ignored()?;
+        while !listed.is_empty() {
+            let (folders, files): (Vec<String>, Vec<String>) =
+                listed.drain(..).partition(|entry| entry.ends_with('/'));
+            found.extend(files);
+
+            let ignored = self.ignored_among(&folders);
+            for folder in folders {
+                if ignored.contains(&folder) {
+                    found.push(folder);
+                    continue;
+                }
+                match fs::read_dir(self.root.join(&folder)) {
+                    Ok(entries) => listed.extend(entries.flatten().map(|entry| {
+                        let end = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                            "/"
+                        } else {
+                            ""
+                        };
+                        format!("{folder}{}{end}", entry.file_name().to_string_lossy())
+                    })),
+                    Err(_) => found.push(folder),
+                }
+            }
+        }
+        found.sort();
+        // git may list a folder and what is in it both.
+        found.dedup();
+
+        Ok(found)
+    }
+
+    /// What `git ls-files` lists as ignored: each file, and each folder that holds nothing else,
+    /// with a trailing `/`, whether or not a rule names it.
+    fn listed_ignored(&self) -> Result<Vec<String>> {
         let list = git(
             self.place(),
             &[
@@ -3144,12 +3182,13 @@ impl Repo {
     }
 
     /// The submodules that name another commit in commit `to` than in commit `from`, or that are
-    /// new in it: their paths. Reads the two trees, not the disk.
+    /// new in it: the path of each, and the commit it names in `to`. Reads the two trees, not the
+    /// disk.
     ///
     /// # Errors
     ///
     /// [`Error::BadRequest`] when an id is not a hexadecimal object id, and the git error.
-    pub(crate) fn submodules_moved(&self, from: &str, to: &str) -> Result<Vec<String>> {
+    pub(crate) fn submodules_moved(&self, from: &str, to: &str) -> Result<Vec<(String, String)>> {
         check_object_id("commit", from)?;
         check_object_id("commit", to)?;
 
@@ -3159,6 +3198,7 @@ impl Repo {
                 "diff",
                 "--raw",
                 "-z",
+                "--no-abbrev",
                 "--no-renames",
                 "--ignore-submodules=none",
                 "--no-ext-diff",
@@ -3173,12 +3213,29 @@ impl Repo {
         let mut fields = raw.split_terminator('\0');
         let mut moved = Vec::new();
         while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
-            if change.split(' ').nth(1) == Some("160000") {
-                moved.push(path.to_owned());
+            let mut change = change.split(' ');
+            if change.nth(1) == Some("160000")
+                && let Some(commit) = change.nth(1)
+            {
+                moved.push((path.to_owned(), commit.to_owned()));
             }
         }
 
         Ok(moved)
+    }
+
+    /// Whether this working tree's own copy of the submodule at `path` has `commit`. No when it
+    /// is not checked out here, or cannot be asked.
+    pub(crate) fn submodule_has(&self, path: &str, commit: &str) -> bool {
+        let copy = self.root.join(path);
+
+        // With no `.git` there, git would search up and answer for this repository instead.
+        check_object_id("commit", commit).is_ok()
+            && copy.join(".git").exists()
+            && Self::open(&copy).is_ok_and(|copy| {
+                let object = format!("{commit}^{{commit}}");
+                git(copy.place(), &["cat-file", "-e", &object]).is_ok()
+            })
     }
 
     /// Reads one file as text. `file` is a path relative to the root, as [`Repo::files`]

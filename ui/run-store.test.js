@@ -572,6 +572,31 @@ function quietStore(errors = []) {
   return { store, errors, renders: () => renders };
 }
 
+test("what only a thread's folder holds is read once, again after a change, and says a failure", async (t) => {
+  const answers = [() => new Response('[".env"]'), () => new Response("no git", { status: 500 })];
+  let asked = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "api/thread/only-here?id=R1") return answers[asked++]();
+
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+
+    return new Response(init?.method === "POST" ? "{}" : "null");
+  });
+  const { store, errors } = quietStore();
+
+  assert.equal(store.onlyHere("R1"), undefined, "not read yet");
+  await settle();
+  assert.deepEqual(store.onlyHere("R1"), { found: [".env"] });
+  assert.equal(asked, 1);
+
+  await store.openPullRequest("R1");
+  assert.deepEqual(store.onlyHere("R1"), { found: [".env"] }, "the last answer stands meanwhile");
+  await settle();
+  assert.deepEqual(store.onlyHere("R1"), { failed: "no git" }, "never read as nothing there");
+  assert.equal(asked, 2);
+  assert.deepEqual(errors, []);
+});
+
 test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { reads } = fakeServer(t, { threads: { R1: { id: "R1", state: "open" } } });

@@ -184,10 +184,6 @@ pub(crate) struct ThreadView {
     /// then offers to go on with it or to take it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_under_way: Option<Vec<String>>,
-    /// What its worktree holds that is nowhere else ([`thread::only_here`]), which Apply and
-    /// Discard delete; absent with nothing.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    only_here: Vec<String>,
 }
 
 impl ThreadView {
@@ -197,7 +193,6 @@ impl ThreadView {
             merge_under_way: conflicts::under_way_in(&thread.path),
             thread,
             pull_request_work,
-            only_here: Vec::new(),
         }
     }
 }
@@ -261,21 +256,22 @@ impl Runner {
     pub(crate) fn thread_view(&self, id: &str) -> Result<Option<ThreadView>> {
         let work = lock(&self.pull_work).get(id).cloned();
 
-        let Some(thread) = thread::find(&self.repo, id)? else {
-            return Ok(None);
-        };
-        // A worktree that cannot be read is told of by what is then done in it.
-        let only_here = match self.home.as_deref() {
-            Some(home) if thread.state == thread::State::Open => {
-                thread::only_here(&self.repo, home, &thread).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView::new(thread, work)))
+    }
 
-        Ok(Some(ThreadView {
-            only_here,
-            ..ThreadView::new(thread, work)
-        }))
+    /// What the worktree of open thread `id` holds that is nowhere else ([`thread::only_here`]),
+    /// which ending or deleting the thread deletes: nothing for any other.
+    ///
+    /// # Errors
+    ///
+    /// As [`thread::find`] and [`thread::only_here`].
+    pub(crate) fn only_here(&self, id: &str) -> Result<Vec<String>> {
+        match (self.home.as_deref(), thread::find(&self.repo, id)?) {
+            (Some(home), Some(thread)) if thread.state == thread::State::Open => {
+                thread::only_here(&self.repo, home, &thread)
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue
@@ -896,7 +892,10 @@ impl Runner {
                     {
                         // Merged and recorded: what fails now is only the cleanup.
                         runner
-                            .end_thread(&thread_id, crate::run::Ending::Discard)
+                            .refuse_only_here(&stored)
+                            .and_then(|()| {
+                                runner.end_thread(&thread_id, crate::run::Ending::Discard)
+                            })
                             .map_err(|error| {
                                 Error::BadRequest(format!(
                                     "merged {}, but the thread could not be cleaned up: {}",
@@ -924,6 +923,14 @@ impl Runner {
         );
 
         Ok(())
+    }
+
+    /// As [`thread::refuse_only_here`], and nothing refused without Postil's home, where no
+    /// worktree is.
+    pub(super) fn refuse_only_here(&self, thread: &thread::Thread) -> Result<()> {
+        self.home.as_deref().map_or(Ok(()), |home| {
+            thread::refuse_only_here(&self.repo, home, thread)
+        })
     }
 
     /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines

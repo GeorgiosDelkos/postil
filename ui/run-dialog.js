@@ -245,6 +245,12 @@ export function runDialog({
     return store.liveRuns().find((run) => store.liveThread(run.id) === root);
   }
 
+  // What only the worktree of thread `record` holds, asked for while it is open and no run
+  // changes it.
+  function onlyHereOf(record) {
+    return record?.state === "open" && !liveOf(record.id) ? store.onlyHere(record.id) : undefined;
+  }
+
   // Why a follow-up or a review of the thread that starts at run `root` cannot start now, or
   // "" when it can: one of its runs is under way, or as many runs as a repository may have.
   function busyThread(root) {
@@ -304,6 +310,7 @@ export function runDialog({
         reviewers(),
         reviewerChoices(),
         record ?? null,
+        onlyHereOf(record),
         rereading,
         tab.key,
         pick.root === root.id
@@ -897,7 +904,7 @@ export function runDialog({
       notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
     }
 
-    const onlyHere = record.state === "open" ? onlyHereText(record) : "";
+    const onlyHere = onlyHereText(onlyHereOf(record));
     if (onlyHere) notes.push(onlyHere);
 
     if (work && work.kind !== "failed") {

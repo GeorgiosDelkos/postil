@@ -47,6 +47,17 @@ impl Site {
                 },
                 _ => not_allowed("GET ?id=R1, with ?repo=<path> for another repository"),
             },
+            "/api/thread/only-here" => match *method {
+                Method::GET => match query_value(query, "id") {
+                    Some(id) => json_or_error(
+                        self.runner()
+                            .and_then(|runner| runner.only_here(&id))
+                            .map(|found| to_json(&found)),
+                    ),
+                    None => bad_request("expected ?id=<the thread's first run>"),
+                },
+                _ => not_allowed("GET ?id=R1"),
+            },
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
                 self.on_thread(query, body, |runner, thread| {

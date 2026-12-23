@@ -224,6 +224,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::GET],
         "GET ?id=R1, with ?repo=<path> for another repository",
     ),
+    ("/api/thread/only-here", &[Method::GET], "GET ?id=R1"),
     ("/api/thread/apply", &[Method::POST], "POST"),
     ("/api/thread/discard", &[Method::POST], "POST"),
     ("/api/thread/pr", &[Method::POST], "POST"),

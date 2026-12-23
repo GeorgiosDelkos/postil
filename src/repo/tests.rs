@@ -120,6 +120,63 @@ fn a_folder_that_only_holds_ignored_files_is_not_an_ignored_folder() {
     );
 }
 
+/// Each ignored path is named by what a rule ignores, never by a folder that only holds it.
+#[test]
+fn an_ignored_file_is_listed_by_its_own_path_in_a_folder_that_holds_nothing_else() {
+    let dir = TempDir::new("repo-ignored-entries");
+    let repo = Repo::init(dir.path()).unwrap();
+    fs::write(dir.path().join(".gitignore"), ".env\ntarget/\n").unwrap();
+    fs::create_dir_all(dir.path().join("sub/deep/target/debug")).unwrap();
+    for file in ["sub/deep/.env", "sub/deep/target/debug/app", ".env"] {
+        fs::write(dir.path().join(file), "x").unwrap();
+    }
+
+    assert_eq!(
+        repo.ignored_entries().unwrap(),
+        [".env", "sub/deep/.env", "sub/deep/target/"]
+    );
+}
+
+/// The submodules a commit moved are read from the trees, each with the commit it names, and
+/// whether the engineer's copy has that commit is asked of a copy that is there alone.
+#[test]
+fn a_moved_submodule_is_told_with_its_commit_and_whether_the_copy_here_has_it() {
+    let dir = TempDir::new("repo-submodule-moved");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    let commit = |sub: &str, of: &str| {
+        let gitlink = format!("160000,{of},{sub}");
+        git(
+            dir.path(),
+            &["update-index", "--add", "--cacheinfo", &gitlink],
+        )
+        .unwrap();
+        git(dir.path(), &["commit", "--quiet", "-m", "move"]).unwrap();
+
+        repo.head().unwrap().unwrap()
+    };
+    let (one, two) = ("1".repeat(40), "2".repeat(40));
+    let fork = commit("still", &one);
+    commit("sub", &one);
+    let tip = commit("sub", &two);
+    assert_eq!(
+        repo.submodules_moved(&fork, &tip).unwrap(),
+        [("sub".to_owned(), two.clone())]
+    );
+    assert_eq!(repo.submodules_moved(&tip, &tip).unwrap(), []);
+
+    // Not checked out here, the folder is this repository's own: its commits are not the copy's.
+    let copy = dir.path().join("sub");
+    fs::create_dir(&copy).unwrap();
+    assert!(!repo.submodule_has("sub", &tip));
+
+    init_repo(&copy);
+    git(&copy, &["commit", "--quiet", "--allow-empty", "-m", "one"]).unwrap();
+    let theirs = Repo::open(&copy).unwrap().head().unwrap().unwrap();
+    assert!(repo.submodule_has("sub", &theirs));
+    assert!(!repo.submodule_has("sub", &two));
+}
+
 #[test]
 fn a_path_git_cannot_judge_loses_only_itself_not_the_folders_after_it() {
     let dir = TempDir::new("repo-ignored-beyond-link");

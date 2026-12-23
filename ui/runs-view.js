@@ -1222,6 +1222,7 @@ export function runsView({
       pipeline.prReviewSubmitted,
       ui.gateBusy,
       record,
+      onlyHereOf(record),
       busyReason,
       inlineRun ? (ui.stepPick.get(inlineRun.id) ?? null) : null,
       gatePeek(pipeline),
@@ -2296,6 +2297,7 @@ export function runsView({
       noteSig,
       reviewKey(review),
       record ?? null,
+      onlyHereOf(record),
       busy,
       changeMapState(),
       ui.followSending.has(root.id),
@@ -2574,6 +2576,13 @@ export function runsView({
 
   // Whether thread `record` has commits not pushed that a push can send.
   const pushableOf = (record) => commitsOf(record) === "push";
+
+  // What only the worktree of thread `record` holds, asked for while it is open and no run
+  // changes it.
+  function onlyHereOf(record) {
+    const live = () => runs.liveRuns().some((run) => runs.liveThread(run.id) === record.id);
+    return record?.state === "open" && !live() ? runs.onlyHere(record.id) : undefined;
+  }
 
   function extrasSig(threadId) {
     const extras = ui.prExtras.get(threadId);
@@ -3076,7 +3085,7 @@ export function runsView({
       sections.push(note);
     }
 
-    const onlyHere = actionable ? onlyHereText(record) : "";
+    const onlyHere = onlyHereText(onlyHereOf(record));
     if (onlyHere) sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
 
     const doing = pullWorkText(record.pullRequestWork);

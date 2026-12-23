@@ -193,10 +193,11 @@ test("pull request work under way is said in words, and nothing else is", () => 
 });
 
 test("what only a thread's worktree holds is named, a few by name", () => {
-  assert.equal(onlyHereText(null), "");
-  assert.equal(onlyHereText({ onlyHere: [] }), "");
-  assert.match(onlyHereText({ onlyHere: [".env", "data/"] }), /folder: \.env, data\/\. Apply/);
-  assert.match(onlyHereText({ onlyHere: [..."abcdefg"] }), /: a, b, c, d, e and 2 more\./);
+  assert.equal(onlyHereText(undefined), "");
+  assert.equal(onlyHereText({ found: [] }), "");
+  assert.match(onlyHereText({ found: [".env", "data/"] }), /folder: \.env, data\/\. Apply/);
+  assert.match(onlyHereText({ found: [..."abcdefg"] }), /: a, b, c, d, e and 2 more\./);
+  assert.match(onlyHereText({ failed: "no git" }), /could not read .*: no git$/);
 });
 
 test("what Autopilot did not do for its pipeline is said until the engineer has done it", () => {

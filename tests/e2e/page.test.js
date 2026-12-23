@@ -4035,6 +4035,35 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   );
 });
 
+test("what only a thread's folder holds is said before what deletes it, and a failed read is too", async (t) => {
+  const { page, api } = await openProject(t, "echo-session", "new", {
+    files: { ".gitignore": ".env\ntarget/\n", "src/a.rs": "one\n" },
+  });
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  const discard = detail.locator(".run-actions-end button:enabled", { hasText: /^Discard$/ });
+  await discard.waitFor();
+  assert.equal(await detail.getByText("Only in this thread's own folder").count(), 0);
+
+  const { path } = await api("api/thread?id=R1");
+  mkdirSync(join(path, "target"));
+  writeFileSync(join(path, ".env"), "KEY=mine\n");
+  await page.reload();
+  await page.locator("#tab-run").click();
+  const again = await openRunDetail(page);
+  await again.getByText("Only in this thread's own folder: .env. Apply, Discard").waitFor();
+
+  await page.route("**/api/thread/only-here?*", (route) =>
+    route.fulfill({ status: 500, body: "git did not start" }),
+  );
+  await page.reload();
+  await page.locator("#tab-run").click();
+  const failed = await openRunDetail(page);
+  await failed.getByText("Postil could not read what is only in this thread's own").waitFor();
+});
+
 test("the run dialog's Discard stays armed when the thread is read again between its clicks (#328)", async (t) => {
   const { page, api } = await openProject(t, "echo-session");
   const note = await addNote(api, "Reply OK and change nothing.");

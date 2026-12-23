@@ -358,18 +358,22 @@ export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
 }
 
-// What a thread's worktree holds that git ignores and is nowhere else (`onlyHere`,
-// src/thread/only_here.rs), in words: "" for nothing. Said before anything that deletes it.
+// What a thread's worktree holds that is nowhere else, as the store read it (`onlyHere`,
+// run-store.js), in words: "" for nothing. Said before anything that deletes it.
 const ONLY_HERE_NAMED = 5;
 
-export function onlyHereText(record) {
-  const found = record?.onlyHere ?? [];
+export function onlyHereText(read) {
+  if (read?.failed) {
+    return `Postil could not read what is only in this thread's own folder, which Apply, Discard and Delete delete: ${read.failed}`;
+  }
+
+  const found = read?.found ?? [];
   if (found.length === 0) return "";
 
   const more = found.length - ONLY_HERE_NAMED;
   const named = found.slice(0, ONLY_HERE_NAMED).join(", ") + (more > 0 ? ` and ${more} more` : "");
 
-  return `Only in this thread's own folder: ${named}. Apply and Discard delete it. Copy out what you want to keep.`;
+  return `Only in this thread's own folder: ${named}. Apply, Discard and Delete delete it. Copy out what you want to keep.`;
 }
 
 // The lane stage run `id` ran, as `{ pipeline, stage, failed }`, or null for a run of no lane.
