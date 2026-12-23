@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`) and restricting writes to the worktree and temp/cache paths. |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agents' session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -1695,6 +1695,34 @@ into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
   `cargo clean` in the worktree fixes the rest.
 - **Rejected:** a shared `CARGO_TARGET_DIR`. Cargo's lock on it makes concurrent builds wait,
   and every tree writes the same `target/debug/<name>`.
+
+#### The sandbox's writable paths
+
+An agent of an untrusted checkout, or of a run that only reads, works in a macOS sandbox
+(`src/sandbox.rs`). What it may write is named path by path:
+
+- **The checkout**, its git record and the temporary folders; a run that only reads gets no
+  checkout. Neither the checkout, its git record nor any folder below can be moved.
+- **The repository's shared git folder**: its objects, and of its refs only the thread's own
+  branch (`refs/heads/postil/...`) and that branch's log. Adding and committing work. What moves
+  another ref does not, so there is no new branch, tag, `git fetch` or `git stash` there.
+  Postil makes the branch's folders before each start, since git removes them when it packs refs.
+- **Each agent's sessions, logs and state files** under the home folder
+  (`ALLOWED_HOME_WRITE_DIRS`, `ALLOWED_HOME_WRITE_PREFIXES`), never the agent's whole folder.
+  Postil makes the missing ones before the start. Claude gets the folder of the checkout's own
+  project, without its memory. For a checkout whose path is over 200 characters it gets none,
+  so a follow-up there starts fresh. Grok may save its own sign-in, which it renews.
+- **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
+
+`SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
+closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
+agent but Claude, which signs in through them.
+
+A new version of an agent may need another path. On 2026-12-23, under these rules and with the
+versions installed then, Claude, Grok and Antigravity started, were signed in and finished a turn
+with a commit. Codex started and opened a session, but its saved sign-in had expired, so no turn
+was seen. OpenCode did not start, as before: its store, `~/.local/share/opencode`, is not among
+the paths.
 
 #### Commits
 

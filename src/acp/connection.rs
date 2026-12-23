@@ -1176,9 +1176,10 @@ impl PermissionResponder {
     }
 }
 
-/// The credentials a shell may have exported that an agent of an untrusted checkout is started
-/// without ([`Process::spawn`]).
-const INHERITED_SECRETS: [&str; 15] = [
+/// The credentials a shell may have exported, and the socket of its SSH agent, that an agent of an
+/// untrusted checkout is started without ([`Process::spawn`]).
+const INHERITED_SECRETS: [&str; 16] = [
+    "SSH_AUTH_SOCK",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
