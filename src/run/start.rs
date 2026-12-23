@@ -17,6 +17,7 @@ use crate::acp::{
 };
 use crate::effort::EffortChoice;
 use crate::error::{Error, Result, error_chain};
+use crate::memory::RunMemory;
 use crate::notes;
 use crate::panics;
 use crate::profile::PromptProfile;
@@ -24,6 +25,7 @@ use crate::repo::Repo;
 use crate::review;
 use crate::run::log::{Entry, Point, Run, remove_thread_lock};
 use crate::run::prompts::notes_asked;
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
@@ -131,7 +133,7 @@ impl Runner {
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = runner.agents.wait();
-            let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
+            let servers = mcp_servers(&pending.run, runner.memory_for(&pending));
             pending.check_reopen(!servers.is_empty());
             let Some(opened) = runner.open_agent(&mut pending, &search_path, &servers) else {
                 return;
@@ -161,7 +163,7 @@ impl Runner {
                     // the same way: one that refused it is reopened with it asked again, and
                     // refuses it as it did, saying so.
                     mcp: !servers.is_empty(),
-                    sandboxed: pending.untrusted_checkout,
+                    sandboxed: pending.sandbox != SandboxMode::None,
                 };
                 let session = resume::reopenable(&opened.agent);
                 runner.keep_session(&pending.thread, &pending.run, session, &under);
@@ -218,6 +220,22 @@ impl Runner {
             .map(drop)
     }
 
+    /// What `pending`'s agent gets of team memory ([`Memory::for_run`]): nothing in the read-only
+    /// sandbox, which keeps the server from its configuration.
+    fn memory_for(&self, pending: &Pending) -> RunMemory {
+        if pending.sandbox != SandboxMode::ReadOnly {
+            return self.memory.for_run(pending.memory);
+        }
+
+        RunMemory::None {
+            notice: (pending.memory == TeamMemory::On).then(|| {
+                "team memory was not given: this run only reads, in a sandbox that keeps the \
+                 server out. The memories Postil recalled for it are in its prompt."
+                    .to_owned()
+            }),
+        }
+    }
+
     /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
     /// session: the thread's session to reopen when `pending` names one, else a new one. An
     /// agent that exits or falls silent as it reopens the session is let go, and a new process
@@ -245,7 +263,7 @@ impl Runner {
                 search_path,
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
-                sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+                sandbox: pending.sandbox,
                 branch: Some(&pending.thread.branch),
                 read_only: pending.run.state().header.only_reads(),
             };

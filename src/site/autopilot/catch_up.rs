@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{Batch, Considered, IssueWaits, LaunchRoom};
-use crate::autopilot::{AutopilotOutcome, AutopilotRule, CatchUpHeld, RuleMatch};
+use crate::autopilot::{Authorship, AutopilotOutcome, AutopilotRule, CatchUpHeld, RuleMatch};
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
 use crate::settings::{AutopilotSettings, Settings};
@@ -403,13 +403,19 @@ impl Site {
     /// background evaluator. It is asked for only when what it gives may make a rule take the
     /// issue: with only the rule that builds labelled issues on, an issue without that label is not
     /// evaluated ahead of the rest, as eight such asks would fill the urgent queue and refuse the
-    /// labelled issue's.
-    pub(super) fn await_evaluation(&self, item: &HubItem, ap: &AutopilotSettings) {
+    /// labelled issue's. Nor is one that `user`, the signed-in one when known, did not open.
+    pub(super) fn await_evaluation(
+        &self,
+        item: &HubItem,
+        ap: &AutopilotSettings,
+        user: Option<&str>,
+    ) {
         let on = rules_on(ap);
         if item.kind != WorkKind::Issue
             || !crate::hub::eval::lacks_evaluation(item)
             || !(on.contains(&AutopilotRule::ImplementEasyIssue)
                 || on.contains(&AutopilotRule::PlanIssue))
+            || crate::autopilot::authorship(item, user) == Authorship::Theirs
         {
             return;
         }

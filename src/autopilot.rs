@@ -528,7 +528,7 @@ pub(crate) fn review_waits(
     }
 }
 
-/// Whose pull request an item is, for a CI fix.
+/// Whose pull request or issue an item is, for the rules that take up only one's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Authorship {
     Mine,
@@ -537,7 +537,7 @@ pub(crate) enum Authorship {
     Unknown,
 }
 
-/// Whose pull request `item` is, with `current_user` the signed-in `gh` user if known.
+/// Whose `item` is, with `current_user` the signed-in `gh` user if known.
 pub(crate) fn authorship(item: &HubItem, current_user: Option<&str>) -> Authorship {
     match current_user {
         None => Authorship::Unknown,
@@ -547,7 +547,7 @@ pub(crate) fn authorship(item: &HubItem, current_user: Option<&str>) -> Authorsh
 }
 
 /// What is recorded of a CI fix not made, for a pull request someone else wrote.
-pub(crate) fn not_my_pr(item: &HubItem) -> AutopilotRecord {
+fn not_my_pr(item: &HubItem) -> AutopilotRecord {
     AutopilotRecord {
         rule: AutopilotRule::FixFailingCi,
         outcome: AutopilotOutcome::SkippedNotMyPr,
@@ -556,13 +556,26 @@ pub(crate) fn not_my_pr(item: &HubItem) -> AutopilotRecord {
     }
 }
 
-/// What is recorded of an easy-issue auto-implement skipped because someone else opened the issue.
-pub(crate) fn not_my_issue(item: &HubItem) -> AutopilotRecord {
+/// What is recorded of `rule`, one of the two issue rules, passing over an issue someone else
+/// opened.
+fn not_my_issue(rule: AutopilotRule, item: &HubItem) -> AutopilotRecord {
     AutopilotRecord {
-        rule: AutopilotRule::ImplementEasyIssue,
+        rule,
         outcome: AutopilotOutcome::SkippedNotMyIssue,
         detail: format!("Issue author `{}` is not current GitHub user", item.author),
         pipeline_id: None,
+    }
+}
+
+/// What is recorded of `rule` passing over `item`, which someone else wrote. `None` for a rule
+/// that takes up anyone's.
+pub(crate) fn not_mine(rule: AutopilotRule, item: &HubItem) -> Option<AutopilotRecord> {
+    match rule {
+        AutopilotRule::ReviewPr => None,
+        AutopilotRule::FixFailingCi => Some(not_my_pr(item)),
+        AutopilotRule::PlanIssue | AutopilotRule::ImplementEasyIssue => {
+            Some(not_my_issue(rule, item))
+        }
     }
 }
 
@@ -612,22 +625,17 @@ impl RuleMatch {
         )
     }
 
-    /// `plan`, of a rule that takes up only what the signed-in user wrote: launched when
-    /// `item` is theirs, skipped as `not_mine` records when it is someone else's, and queued
-    /// while the user is not known.
-    fn if_mine(
-        plan: AutopilotPlan,
-        item: &HubItem,
-        current_user: Option<&str>,
-        not_mine: fn(&HubItem) -> AutopilotRecord,
-    ) -> Self {
+    /// `plan`: launched, but for a rule that takes up only what the signed-in user wrote
+    /// skipped as [`not_mine`] records when `item` is someone else's, and queued while the user
+    /// is not known.
+    fn if_mine(plan: AutopilotPlan, item: &HubItem, current_user: Option<&str>) -> Self {
+        let Some(record) = not_mine(plan.rule, item) else {
+            return Self::Launch(plan);
+        };
+
         match authorship(item, current_user) {
             Authorship::Mine => Self::Launch(plan),
-            Authorship::Theirs => {
-                let record = not_mine(item);
-
-                Self::skip(record.rule, record.outcome, record.detail)
-            }
+            Authorship::Theirs => Self::skip(record.rule, record.outcome, record.detail),
             Authorship::Unknown => Self::Defer {
                 plan,
                 outcome: AutopilotOutcome::DeferredUnknownUser,
@@ -976,7 +984,8 @@ impl AutopilotManager {
     /// True if `rule` already took `item` up at the revision it is at, in this process or
     /// another: the history holds an entry of it (launched, skipped, deferred, ...), a launch is
     /// kept, or a plan of it waits in the queue. Autopilot considering the item as it stands
-    /// again then has nothing new to say of it.
+    /// again then has nothing new to say of it. An issue passed over as someone else's does not
+    /// count: it is asked about here only when it is not, as after signing in as another user.
     pub(crate) fn considered(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let state = self.read_in();
 
@@ -986,6 +995,7 @@ impl AutopilotManager {
             || state
                 .entries
                 .iter()
+                .filter(|e| e.outcome != AutopilotOutcome::SkippedNotMyIssue)
                 .any(|e| e.is_of(item, rule) && e.revision == item.revision)
             || state.pending.iter().any(|p| p.is_of(item, rule))
     }
@@ -1442,16 +1452,17 @@ impl AutopilotManager {
     }
 
     /// The repository and host of each queued plan that requires verifying the signed-in GitHub
-    /// user (CI fixes and auto-implement issues), so `gh` can be asked before Autopilot's lock
+    /// user (CI fixes and the issue rules), so `gh` can be asked before Autopilot's lock
     /// is taken.
     pub(crate) fn pending_authorship_hosts(&self, reviews_too: bool) -> Vec<(String, String)> {
         lock(&self.state)
             .pending
             .iter()
             .filter(|p| match p.plan.rule {
-                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue => true,
+                AutopilotRule::FixFailingCi
+                | AutopilotRule::ImplementEasyIssue
+                | AutopilotRule::PlanIssue => true,
                 AutopilotRule::ReviewPr => reviews_too,
-                AutopilotRule::PlanIssue => false,
             })
             .filter_map(|p| {
                 let host = github::url_host(&p.item.url)?;
@@ -1800,7 +1811,7 @@ fn evaluate_ci_failed(
         reason: format!("CI failed on your PR #{}", item.number),
     };
 
-    RuleMatch::if_mine(plan, item, current_user, not_my_pr)
+    RuleMatch::if_mine(plan, item, current_user)
 }
 
 /// The label that has Autopilot build an issue, when `item` carries it.
@@ -1863,7 +1874,7 @@ fn evaluate_issue_event(
                 reason: format!("Easy issue #{} carries `{target_label}`", item.number),
             };
 
-            return Some(RuleMatch::if_mine(plan, item, current_user, not_my_issue));
+            return Some(RuleMatch::if_mine(plan, item, current_user));
         }
     }
 
@@ -1872,7 +1883,7 @@ fn evaluate_issue_event(
             return Some(RuleMatch::suppressed(AutopilotRule::PlanIssue, &label));
         }
 
-        return Some(RuleMatch::Launch(AutopilotPlan {
+        let plan = AutopilotPlan {
             rule: AutopilotRule::PlanIssue,
             lane: Lane::Hard,
             writable_pr: false,
@@ -1881,7 +1892,9 @@ fn evaluate_issue_event(
                 "{:?} issue #{} — planning up to Human Plan Gate",
                 item.priority, item.number
             ),
-        }));
+        };
+
+        return Some(RuleMatch::if_mine(plan, item, current_user));
     }
 
     None

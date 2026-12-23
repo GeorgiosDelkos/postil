@@ -13,6 +13,7 @@ use crate::notes::Prompt;
 use crate::review::{Finding, Stage, Work};
 use crate::run::log::{InThread, MAX_LIVE, Origin, Run, run_number};
 use crate::run::resume::ReopenFrom;
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{SkillAccess, SkillTask};
 use crate::thread::{Mode, Thread};
@@ -522,6 +523,8 @@ pub(super) struct Pending {
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
     /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
     pub(super) untrusted_checkout: bool,
+    /// The sandbox the agent starts in.
+    pub(super) sandbox: SandboxMode,
     /// The thread's session to reopen in place of a new one ([`Conversation::Reopen`]).
     pub(super) reopen: Option<Box<ReopenFrom>>,
 }
@@ -572,6 +575,10 @@ pub(super) struct NewRun {
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
     /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
     pub(super) untrusted_checkout: bool,
+    /// Whether the agent starts in the sandbox that lets it write nothing of the worktree, even
+    /// in a checkout to be trusted: an issue's planner and its judge, who only read, on words
+    /// anyone may have written.
+    pub(super) read_only_sandbox: bool,
     /// Note ids reserved in `Slots::launching_notes` while `launch` runs outside `slots`.
     pub(super) reserve_notes: Vec<String>,
     pub(super) place: Place,
@@ -598,6 +605,7 @@ impl NewRun {
             stage_read_only: false,
             skill_task: None,
             untrusted_checkout: false,
+            read_only_sandbox: false,
             reserve_notes: Vec::new(),
             place,
         }

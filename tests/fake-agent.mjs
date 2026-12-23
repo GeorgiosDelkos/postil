@@ -873,6 +873,17 @@ async function prompt(id, params) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
       }
 
+      // A reviewer of work the engineer's answer asked to hold works until it is stopped.
+      if (
+        scenario === "pipeline-decides" &&
+        promptText.includes("Do not change any file") &&
+        existsSync(`${process.cwd()}/hold`)
+      ) {
+        await onCancel;
+
+        return send({ id, result: { stopReason: "cancelled" } });
+      }
+
       if (finds && promptText.includes("You are the last reviewer")) {
         // The judge that fixes: it may write, and rules on the one finding it was given. Asked
         // for the pull request's text, it writes that after its verdicts.
@@ -943,6 +954,27 @@ async function prompt(id, params) {
         await claudeCalls(`claude${prompts}`, params.sessionId);
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
         say(reported("Implemented changes."));
+      } else if (scenario === "pipeline-decides" && promptText.includes("The answer:")) {
+        // The engineer's answer to its question: half carried out until it is stopped, or done.
+        if (promptText.includes("The answer: half")) {
+          writeFileSync(`${process.cwd()}/half.txt`, "halfway\n");
+          await onCancel;
+
+          return send({ id, result: { stopReason: "cancelled" } });
+        }
+        if (promptText.includes("The answer: garbled")) {
+          // A second question, in a block that is not JSON, and no change.
+          say(
+            'Which store?\n\n```json\n{"needsDecision": true, "options": [{"option": "env",}]}\n```',
+          );
+
+          return send({ id, result: { stopReason: "end_turn" } });
+        }
+        writeFileSync(`${process.cwd()}/implemented.txt`, "answered\n");
+        if (promptText.includes("The answer: hold")) writeFileSync(`${process.cwd()}/hold`, "");
+        // Said in a block of its own: its prompt, which it echoes, has the question after a
+        // restart, and would read as asked again.
+        say('Implemented the answer.\n\n```json\n{"needsDecision": false}\n```');
       } else if (scenario === "pipeline-decides") {
         // An implementer that stops for a decision, its options objects as real Claude
         // wrote them (issue #291).
