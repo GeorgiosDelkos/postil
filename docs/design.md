@@ -159,7 +159,9 @@ Rules for this app:
   while a broken lane waits harmlessly; the timeline keeps its grouping by state, then
   repository. The keyboard focus goes with the lane opened, to the
   item's title. A lane opens into the item: its stages in one row
-  (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
+  (`ui/spine-view.js`) over the chosen stage's content. While it runs, the time it says it has
+  run is written each second as text alone (`tickTimeline`); the Hub is drawn again as the minute
+  turns, for its ages, and when something changed. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what
   its state line asks for: at the Review stage, the step the stage gives as next (Push, Mark
