@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agents' session folders ("The sandbox's writable paths"). |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -1706,23 +1706,33 @@ An agent of an untrusted checkout, or of a run that only reads, works in a macOS
 - **The repository's shared git folder**: its objects, and of its refs only the thread's own
   branch (`refs/heads/postil/...`) and that branch's log. Adding and committing work. What moves
   another ref does not, so there is no new branch, tag, `git fetch` or `git stash` there.
-  Postil makes the branch's folders before each start, since git removes them when it packs refs.
-- **Each agent's sessions, logs and state files** under the home folder
-  (`ALLOWED_HOME_WRITE_DIRS`, `ALLOWED_HOME_WRITE_PREFIXES`), never the agent's whole folder.
-  Postil makes the missing ones before the start. Claude gets the folder of the checkout's own
-  project, without its memory. For a checkout whose path is over 200 characters it gets none,
-  so a follow-up there starts fresh. Grok may save its own sign-in, which it renews.
+  Postil makes the branch's folders before each start, since git removes them when it packs refs;
+  when it packs them during a run, the agent's own commits fail until the next one, and Postil
+  still commits the work at the turn's end.
+- **The agent's own sessions, logs and state files** under the home folder
+  (`AgentKind::session_folders`, `AgentKind::state_files`), never its whole folder, nor another
+  agent's. Postil makes the missing folders before the start. Claude gets the folder of the
+  checkout's own project, without its memory; for a run that only reads, or a checkout whose path
+  is over 200 characters, it gets none, and keeps no session. Grok may save its own sign-in,
+  which it renews. An agent Postil does not know gets no folder.
 - **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
 
 `SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
 closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
 agent but Claude, which signs in through them.
 
+Postil's own git runs outside the sandbox. In an untrusted thread's worktree it works only while
+the git files there are plain files and the thread's branch names a commit (`thread::open`), and it
+commits only with that branch checked out, or none (`thread::check_commits_to`). Otherwise an
+action on the thread is refused and a run commits nothing, each saying which file or branch is at
+fault.
+
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
-versions installed then, Claude, Grok and Antigravity started, were signed in and finished a turn
-with a commit. Codex started and opened a session, but its saved sign-in had expired, so no turn
-was seen. OpenCode did not start, as before: its store, `~/.local/share/opencode`, is not among
-the paths.
+versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
+with a commit, and went on with that session in a new process. Codex started and opened a session,
+but its saved sign-in had expired, so no turn was seen. OpenCode, which did not start before,
+started and opened a session; the model server it was set to use was not running, so no turn was
+seen.
 
 #### Commits
 

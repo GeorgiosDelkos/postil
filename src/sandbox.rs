@@ -57,45 +57,11 @@ const DENIED_HOME_SOCKET_DIRS: &[&str] = &[
     "Library/Group Containers/2BUA8C4S2C.com.1password",
 ];
 
-/// The folders under `$HOME` that the coding agents (Claude, Codex, Grok, Antigravity) write their
-/// sessions and logs into, plus Postil's dedicated untrusted cache folder (for redirected
-/// `NPM_CONFIG_CACHE` and `XDG_CACHE_HOME` so untrusted runs never poison `~/.npm/_npx` or
-/// `~/.cache/pre-commit`). Claude's is its project's own ([`claude_project_dir`]).
-///
-/// Named one by one, never an agent's whole folder: beside its sessions an agent keeps programs,
-/// plugins, hooks, rules, memory and shell snapshots there, which a later trusted run loads or
-/// executes. An agent does without what it cannot write: each was seen to finish a turn with
-/// these alone.
+/// The folder under `$HOME` that every sandboxed agent may write: Postil's own for such runs, where
+/// `NPM_CONFIG_CACHE` and `XDG_CACHE_HOME` point so that untrusted runs never poison `~/.npm/_npx`
+/// or `~/.cache/pre-commit`.
 #[cfg(any(target_os = "macos", test))]
-const ALLOWED_HOME_WRITE_DIRS: &[&str] = &[
-    ".codex/sessions",
-    ".codex/log",
-    ".grok/sessions",
-    ".grok/logs",
-    ".grok/memtrace",
-    ".gemini/antigravity-cli/annotations",
-    ".gemini/antigravity-cli/brain",
-    ".gemini/antigravity-cli/conversations",
-    ".gemini/antigravity-cli/crashes",
-    ".gemini/antigravity-cli/implicit",
-    ".gemini/antigravity-cli/log",
-    ".postil/sandbox-cache",
-];
-
-/// The starts of the names of the state files under `$HOME` that the agents write: a database
-/// with its version number and its `-wal` and `-shm` files, the id Codex opens to write at every
-/// start, and Grok's sign-in with its lock and
-/// the temporary file it is replaced from. Grok must save a sign-in it renewed, since the renewal
-/// may end the old one everywhere.
-#[cfg(any(target_os = "macos", test))]
-const ALLOWED_HOME_WRITE_PREFIXES: &[&str] = &[
-    ".codex/goals_",
-    ".codex/installation_id",
-    ".codex/logs_",
-    ".codex/state_",
-    ".gemini/antigravity-cli/conversation_summaries.db",
-    ".grok/auth.json",
-];
+const SANDBOX_CACHE: &str = ".postil/sandbox-cache";
 
 /// The longest name Claude gives a project's folder in full, in characters; it cuts a longer one
 /// and adds a hash.
@@ -103,7 +69,7 @@ const ALLOWED_HOME_WRITE_PREFIXES: &[&str] = &[
 const CLAUDE_PROJECT_NAME_LIMIT: usize = 200;
 
 /// Persistent agent configuration, instruction, and MCP files under `$HOME` whose writes are
-/// denied AFTER [`ALLOWED_HOME_WRITE_DIRS`] so a malicious PR agent cannot plant hooks, skills, or
+/// denied AFTER [`session_folders`] so a malicious PR agent cannot plant hooks, skills, or
 /// MCP servers that would execute unsandboxed on the next trusted run.
 ///
 /// Includes the top-level writable agent folders (`.claude`, `.codex`, `.grok`, `.gemini`) and
@@ -139,7 +105,7 @@ const DENIED_HOME_CONFIG_FILES: &[&str] = &[
 ];
 
 /// Persistent agent hook, command, skill, and plugin directories under `$HOME` denied for
-/// writes after [`ALLOWED_HOME_WRITE_DIRS`]. None is inside an allowed folder: they are a second
+/// writes after [`session_folders`]. None is inside an allowed folder: they are a second
 /// layer, should one be allowed too widely again.
 #[cfg(any(target_os = "macos", test))]
 const DENIED_HOME_CONFIG_DIRS: &[&str] = &[
@@ -191,6 +157,17 @@ fn is_sandbox_disabled(val: Option<&OsStr>) -> bool {
     })
 }
 
+/// What an agent works on.
+#[derive(Debug, Clone, Copy)]
+#[cfg(any(target_os = "macos", test))]
+struct Work<'a> {
+    worktree: &'a Path,
+    /// Whether it may write nothing of the worktree.
+    read_only: bool,
+    /// The thread's branch (`postil/r3-fix`), which a commit moves; `None` leaves every ref shut.
+    branch: Option<&'a str>,
+}
+
 /// The engineer's own places that a profile opens in part, or closes.
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg(any(target_os = "macos", test))]
@@ -201,39 +178,95 @@ struct Host<'a> {
     ssh_socket: Option<&'a Path>,
 }
 
-/// Where an agent reads its sign-in from, which decides what [`build_profile`] keeps from it.
+/// The agent a command launches, which decides what of the home folder [`build_profile`] opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(any(target_os = "macos", test))]
-enum SignIn {
-    /// Claude's: the Keychain, through `/usr/bin/security`.
-    Keychain,
-    /// Codex's: `~/.codex/auth.json`.
-    CodexFile,
-    /// A file of its own, as Grok's and Antigravity's, or not known.
+enum AgentKind {
+    /// Signs in through the Keychain, with `/usr/bin/security`.
+    Claude,
+    /// Signs in from `~/.codex/auth.json`.
+    Codex,
+    Grok,
+    Antigravity,
+    OpenCode,
+    /// One Postil does not know, which gets no folder of its own.
     Other,
 }
 
 #[cfg(any(target_os = "macos", test))]
-impl SignIn {
+impl AgentKind {
     fn of(program: &Path, args: &[OsString]) -> Self {
         if is_codex_command(program, args) {
-            Self::CodexFile
-        } else if is_claude_command(program, args) {
-            Self::Keychain
+            return Self::Codex;
+        }
+
+        // The last part of each word: an adapter's package names its agent
+        // (`@agentclientprotocol/claude-agent-acp`), a folder on the way to a program
+        // (`/Users/claude/bin`) does not.
+        let names: Vec<String> = std::iter::once(program)
+            .chain(args.iter().map(Path::new))
+            .filter_map(|word| Some(word.file_name()?.to_str()?.to_ascii_lowercase()))
+            .collect();
+        let named = |agent: &str| names.iter().any(|name| name.contains(agent));
+
+        if named("claude") {
+            Self::Claude
+        } else if named("grok") {
+            Self::Grok
+        } else if named("opencode") {
+            Self::OpenCode
+        } else if named("antigravity") || names.iter().any(|name| name == "agy") {
+            Self::Antigravity
         } else {
             Self::Other
         }
     }
-}
 
-/// True when the command launches Claude, directly or through an adapter such as
-/// `@agentclientprotocol/claude-agent-acp`: when the last part of a word of it names Claude.
-#[cfg(any(target_os = "macos", test))]
-fn is_claude_command(program: &Path, args: &[OsString]) -> bool {
-    std::iter::once(program)
-        .chain(args.iter().map(Path::new))
-        .filter_map(|word| word.file_name()?.to_str())
-        .any(|name| name.to_ascii_lowercase().contains("claude"))
+    /// The folders under `$HOME` the agent writes its sessions and logs into, beside Claude's
+    /// ([`claude_project_dir`]).
+    ///
+    /// Named one by one, never the agent's whole folder: beside its sessions an agent keeps
+    /// programs, plugins, hooks, rules, memory and shell snapshots there, which a later trusted
+    /// run loads or executes. It does without what it cannot write (docs/design.md, "The
+    /// sandbox's writable paths", says what was seen to work).
+    const fn session_folders(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude | Self::Other => &[],
+            Self::Codex => &[".codex/sessions", ".codex/log"],
+            Self::Grok => &[".grok/sessions", ".grok/logs", ".grok/memtrace"],
+            Self::Antigravity => &[
+                ".gemini/antigravity-cli/annotations",
+                ".gemini/antigravity-cli/brain",
+                ".gemini/antigravity-cli/conversations",
+                ".gemini/antigravity-cli/crashes",
+                ".gemini/antigravity-cli/implicit",
+                ".gemini/antigravity-cli/log",
+            ],
+            Self::OpenCode => &[
+                ".local/share/opencode/log",
+                ".local/share/opencode/snapshot",
+            ],
+        }
+    }
+
+    /// The starts of the names of the state files under `$HOME` the agent writes: a database with
+    /// its version number and its `-wal` and `-shm` files, the id Codex opens to write at every
+    /// start, and Grok's sign-in with its lock and the temporary file it is replaced from. Grok
+    /// must save a sign-in it renewed, since the renewal may end the old one everywhere.
+    const fn state_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude | Self::Other => &[],
+            Self::Codex => &[
+                ".codex/goals_",
+                ".codex/installation_id",
+                ".codex/logs_",
+                ".codex/state_",
+            ],
+            Self::Grok => &[".grok/auth.json"],
+            Self::Antigravity => &[".gemini/antigravity-cli/conversation_summaries.db"],
+            Self::OpenCode => &[".local/share/opencode/opencode.db"],
+        }
+    }
 }
 
 /// True when the command launches Codex (directly or via `@zed-industries/codex-acp`), so
@@ -261,6 +294,8 @@ fn is_codex_command(program: &Path, args: &[OsString]) -> bool {
 /// (`sandbox-exec`) when `mode != SandboxMode::None` and sandboxing is not disabled
 /// (`POSTIL_NO_SANDBOX=1` or `#[cfg(test)]`).
 ///
+/// `branch` is the thread's, the one branch an agent of an untrusted checkout may move.
+///
 /// Fails closed if Seatbelt cannot be constructed (missing `/usr/bin/sandbox-exec`, unset `HOME`,
 /// or a path containing control characters that cannot be represented in SBPL).
 #[cfg_attr(
@@ -275,6 +310,7 @@ pub(crate) fn agent_command<I, S>(
     args: I,
     cwd: &Path,
     mode: SandboxMode,
+    branch: Option<&str>,
 ) -> std::io::Result<Command>
 where
     I: IntoIterator<Item = S>,
@@ -314,20 +350,23 @@ where
             .filter(|socket| !socket.is_empty())
             .map(PathBuf::from);
 
-        make_session_folders(&home, cwd);
-        if mode == SandboxMode::UntrustedWorktree {
-            make_branch_folders(cwd);
-        }
+        let agent = AgentKind::of(program, &collected_args);
+        let work = Work {
+            worktree: cwd,
+            read_only: mode == SandboxMode::ReadOnly,
+            branch: branch.filter(|branch| is_thread_branch(branch)),
+        };
+        make_session_folders(&home, work, agent);
+        make_branch_folders(work);
 
         let profile = build_profile(
-            cwd,
+            work,
             Host {
                 home: Some(&home),
                 tmpdir: tmpdir.as_deref(),
                 ssh_socket: ssh_socket.as_deref(),
             },
-            mode == SandboxMode::ReadOnly,
-            SignIn::of(program, &collected_args),
+            agent,
         )?;
 
         let mut command = Command::new(SANDBOX_EXEC);
@@ -350,7 +389,7 @@ where
     }
 
     #[cfg(not(all(target_os = "macos", not(test))))]
-    let _ = (cwd, mode);
+    let _ = (cwd, mode, branch);
 
     let mut command = Command::new(program);
     command.args(args);
@@ -364,7 +403,7 @@ where
 /// ALL `(deny ...)` rules):
 /// - Default allow for reads, Mach IPC, dyld shared cache, and network (agents call LLM APIs),
 /// - Deny all filesystem writes except temporary directories, `/dev`, the agents' session folders
-///   and Postil's untrusted cache under `home`, and — unless `read_only_worktree` is true —
+///   and Postil's untrusted cache under `home`, and — unless `work.read_only` is true —
 ///   `worktree`, linked worktree git metadata, the shared objects and the worktree's own branch,
 /// - Deny moving an allowed folder itself, which would open what is denied inside it,
 /// - Explicitly deny writing `<worktree>/.git`, `<gitdir>/{hooks,config,config.worktree,
@@ -374,16 +413,16 @@ where
 /// - Explicitly deny reading credential stores under `home` (both raw and canonicalized paths to
 ///   block symlink bypasses),
 /// - Deny connecting to the SSH agent, at `host.ssh_socket` and where such agents usually listen,
-/// - Deny the Keychain, unless `sign_in` is there,
+/// - Deny the Keychain, unless `agent` is Claude,
 /// - Deny `lsopen`, `appleevent-send`, and launching `/bin/launchctl`, `/usr/bin/open`, and
 ///   `/usr/bin/osascript` to block out-of-sandbox execution via LaunchServices/launchd.
 #[cfg(any(target_os = "macos", test))]
-fn build_profile(
-    worktree: &Path,
-    host: Host<'_>,
-    read_only_worktree: bool,
-    sign_in: SignIn,
-) -> std::io::Result<String> {
+fn build_profile(work: Work<'_>, host: Host<'_>, agent: AgentKind) -> std::io::Result<String> {
+    let Work {
+        worktree,
+        read_only,
+        branch,
+    } = work;
     let mut lines = vec![
         "(version 1)".to_owned(),
         "(allow default)".to_owned(),
@@ -396,7 +435,7 @@ fn build_profile(
     ];
 
     let worktree_real = canonical_or_raw(worktree);
-    let linked_git = if read_only_worktree {
+    let linked_git = if read_only {
         None
     } else {
         linked_worktree_git_dirs(worktree)
@@ -404,8 +443,8 @@ fn build_profile(
 
     // 1. Emit ALL allow rules before any deny rules (Seatbelt uses last-match precedence, so a
     //    `TMPDIR` or `HOME` allow emitted later would override earlier denies).
-    if !read_only_worktree {
-        push_worktree_allows(&mut lines, &worktree_real, linked_git.as_ref())?;
+    if !read_only {
+        push_worktree_allows(&mut lines, &worktree_real, linked_git.as_ref(), branch)?;
     }
 
     if let Some(tmp) = host.tmpdir {
@@ -414,25 +453,25 @@ fn build_profile(
 
     let home_real = host.home.map(canonical_or_raw);
     if let Some(home_real) = &home_real {
-        for folder in session_folders(Path::new(home_real), worktree) {
+        for folder in session_folders(Path::new(home_real), work, agent) {
             push_allow_write(&mut lines, "subpath", folder)?;
         }
 
-        for start in ALLOWED_HOME_WRITE_PREFIXES {
+        for start in agent.state_files() {
             push_allow_write(&mut lines, "prefix", Path::new(home_real).join(start))?;
         }
     }
 
     // 2. Emit ALL deny rules LAST so no earlier allow (including `/tmp`, `TMPDIR`, worktree, or
-    //    `ALLOWED_HOME_WRITE_DIRS`) can override them.
-    if read_only_worktree {
+    //    a session folder) can override them.
+    if read_only {
         push_deny_rule(&mut lines, "file-write*", "subpath", worktree)?;
     } else {
         push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
     }
 
     if let Some(home_real) = &home_real {
-        for folder in session_folders(Path::new(home_real), worktree) {
+        for folder in session_folders(Path::new(home_real), work, agent) {
             push_deny_rule(&mut lines, "file-write*", "literal", &folder)?;
         }
 
@@ -444,7 +483,7 @@ fn build_profile(
                 .to_owned(),
         );
 
-        push_home_denies(&mut lines, home_real, sign_in)?;
+        push_home_denies(&mut lines, home_real, agent)?;
     }
 
     push_ssh_agent_denies(&mut lines, home_real.as_deref(), host.ssh_socket)?;
@@ -470,7 +509,11 @@ fn push_ssh_agent_denies(
 ) -> std::io::Result<()> {
     if let Some(socket) = ssh_socket {
         push_deny_rule(lines, "network-outbound", "literal", socket)?;
-        push_deny_rule(lines, "file-write*", "literal", socket)?;
+
+        // Nor may it be moved to where no rule names it, with a folder it is in.
+        for part in socket.ancestors() {
+            push_deny_rule(lines, "file-write*", "literal", part)?;
+        }
     }
 
     // macOS starts an agent of its own at login, whatever `SSH_AUTH_SOCK` names now. Its socket
@@ -495,13 +538,19 @@ fn push_ssh_agent_denies(
     Ok(())
 }
 
-/// The folders under `home` that an agent working in `worktree` may write.
+/// The folders under `home` that `agent` may write as it does `work`. Claude keeps a session with
+/// its project, which for work that only reads may be the engineer's own checkout: such work
+/// starts anew each time, so it gets no folder there.
 #[cfg(any(target_os = "macos", test))]
-fn session_folders(home: &Path, worktree: &Path) -> Vec<PathBuf> {
-    ALLOWED_HOME_WRITE_DIRS
-        .iter()
+fn session_folders(home: &Path, work: Work<'_>, agent: AgentKind) -> Vec<PathBuf> {
+    let claudes = (agent == AgentKind::Claude && !work.read_only)
+        .then(|| claude_project_dir(home, work.worktree))
+        .flatten();
+
+    std::iter::once(&SANDBOX_CACHE)
+        .chain(agent.session_folders())
         .map(|rel| home.join(rel))
-        .chain(claude_project_dir(home, worktree))
+        .chain(claudes)
         .collect()
 }
 
@@ -522,27 +571,19 @@ fn claude_project_dir(home: &Path, worktree: &Path) -> Option<PathBuf> {
     (name.len() <= CLAUDE_PROJECT_NAME_LIMIT).then(|| home.join(".claude/projects").join(name))
 }
 
-/// Makes the session folders that are missing, for the agents that have a folder under `home`:
-/// the profile denies writing the folders themselves, so the agent cannot. A failure is left to
-/// the agent, which then does without.
+/// Makes the session folders that are missing: the profile denies writing the folders themselves,
+/// so the agent cannot. A failure is left to the agent, which then does without.
 #[cfg(target_os = "macos")]
-fn make_session_folders(home: &Path, worktree: &Path) {
+fn make_session_folders(home: &Path, work: Work<'_>, agent: AgentKind) {
     use std::os::unix::fs::DirBuilderExt as _;
 
-    for folder in session_folders(home, worktree) {
-        let has_agent = folder
-            .strip_prefix(home)
-            .ok()
-            .and_then(|rel| rel.iter().next())
-            .is_some_and(|agent| home.join(agent).is_dir());
-        if has_agent {
-            drop(
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(folder),
-            );
-        }
+    for folder in session_folders(home, work, agent) {
+        drop(
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(folder),
+        );
     }
 }
 
@@ -551,6 +592,7 @@ fn push_worktree_allows(
     lines: &mut Vec<String>,
     worktree_real: &str,
     linked_git: Option<&(PathBuf, Option<PathBuf>)>,
+    branch: Option<&str>,
 ) -> std::io::Result<()> {
     push_allow_write(lines, "subpath", worktree_real)?;
 
@@ -565,12 +607,14 @@ fn push_worktree_allows(
     let common_real = PathBuf::from(canonical_or_raw(common));
     push_allow_write(lines, "subpath", common_real.join("objects"))?;
 
-    // Of the refs all worktrees share, a commit here moves only the branch checked out here.
-    if let Some(branch) = thread_branch(gitdir) {
+    // Of the refs all worktrees share, a commit here moves only the thread's branch. Git also
+    // takes the lock of the packed refs, which it does not write, and complains when it cannot.
+    if let Some(branch) = branch {
         for file in [
-            branch.clone(),
-            format!("{branch}.lock"),
-            format!("logs/{branch}"),
+            format!("refs/heads/{branch}"),
+            format!("refs/heads/{branch}.lock"),
+            format!("logs/refs/heads/{branch}"),
+            "packed-refs.lock".to_owned(),
         ] {
             push_allow_write(lines, "literal", common_real.join(file))?;
         }
@@ -579,34 +623,29 @@ fn push_worktree_allows(
     Ok(())
 }
 
-/// The full name of the branch checked out in the worktree of `gitdir`, when it is one Postil
-/// made for a thread (`refs/heads/postil/r3-fix`). Any other is not the agent's to move: Postil
-/// puts the worktree back on the thread's branch before a run, so `HEAD` names another only when
-/// something went wrong.
+/// Whether `branch` is one Postil makes for a thread (`postil/r3-fix`): no other is an agent's
+/// to move.
 #[cfg(any(target_os = "macos", test))]
-fn thread_branch(gitdir: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
-    let branch = head.trim().strip_prefix("ref:")?.trim();
-    let name = branch.strip_prefix("refs/heads/postil/")?;
-    let is_plain = name.split('/').all(|part| !matches!(part, "" | "." | ".."));
-
-    is_plain.then(|| branch.to_owned())
+fn is_thread_branch(branch: &str) -> bool {
+    branch
+        .strip_prefix("postil/")
+        .is_some_and(|name| name.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
 /// Makes the folders git keeps the thread's branch and its log in, when they are missing: git
 /// removes them once their refs are packed, and the profile does not let the agent's git make
 /// them again. A failure is left to git, which then names the folder.
 #[cfg(target_os = "macos")]
-fn make_branch_folders(worktree: &Path) {
-    let Some((gitdir, Some(common))) = linked_worktree_git_dirs(worktree) else {
+fn make_branch_folders(work: Work<'_>) {
+    let Some(branch) = work.branch.filter(|_| !work.read_only) else {
         return;
     };
-    let Some(branch) = thread_branch(&gitdir) else {
+    let Some((_, Some(common))) = linked_worktree_git_dirs(work.worktree) else {
         return;
     };
 
-    for file in [common.join(&branch), common.join("logs").join(&branch)] {
-        if let Some(folder) = file.parent() {
+    for kept_in in ["refs/heads", "logs/refs/heads"] {
+        if let Some(folder) = common.join(kept_in).join(branch).parent() {
             drop(std::fs::create_dir_all(folder));
         }
     }
@@ -653,11 +692,16 @@ fn push_worktree_denies(
     push_git_denies(
         lines,
         gitdir,
-        &["hooks"],
+        &["hooks", "postil"],
         &["config", "config.worktree", "commondir", "gitdir"],
     )?;
     if let Some(common) = commondir {
-        push_git_denies(lines, common, &["hooks", "refs/replace"], &["config"])?;
+        push_git_denies(
+            lines,
+            common,
+            &["hooks", "refs/replace"],
+            &["config", "objects"],
+        )?;
     }
 
     Ok(())
@@ -689,7 +733,7 @@ fn push_git_denies(
 fn push_home_denies(
     lines: &mut Vec<String>,
     home_real: &str,
-    sign_in: SignIn,
+    agent: AgentKind,
 ) -> std::io::Result<()> {
     let home = Path::new(home_real);
     for rel in DENIED_HOME_CONFIG_DIRS {
@@ -716,7 +760,7 @@ fn push_home_denies(
 
     // Without its files the Keychain holds nothing for `/usr/bin/security` or any other program.
     // Its service stays reachable, since Codex loads the certificates it trusts through it.
-    if sign_in != SignIn::Keychain {
+    if agent != AgentKind::Claude {
         push_deny_rule(
             lines,
             "file-read*",
@@ -725,7 +769,7 @@ fn push_home_denies(
         )?;
     }
 
-    if sign_in != SignIn::CodexFile {
+    if agent != AgentKind::Codex {
         push_deny_rule(
             lines,
             "file-read*",
@@ -909,13 +953,20 @@ mod tests {
         }
     }
 
+    fn work(worktree: &Path) -> Work<'_> {
+        Work {
+            worktree,
+            read_only: false,
+            branch: None,
+        }
+    }
+
     #[test]
     fn seatbelt_profile_denies_credentials_and_agent_configs_and_restricts_writes() {
         let profile = build_profile(
-            Path::new("/Users/dev/.postil/worktrees/pr-42"),
+            work(Path::new("/Users/dev/.postil/worktrees/pr-42")),
             host(Some("/Users/dev"), Path::new("/var/folders/ab/tmp")),
-            false,
-            SignIn::Other,
+            AgentKind::Other,
         )
         .unwrap();
         assert!(profile.starts_with("(version 1)\n(allow default)\n"));
@@ -955,10 +1006,8 @@ mod tests {
         assert!(profile.contains("(deny appleevent-send)"));
         assert!(profile.contains("(literal \"/bin/launchctl\")"));
 
-        // Persistent agent configs must be denied AFTER ALLOWED_HOME_WRITES.
-        let allow_claude = profile
-            .find("(allow file-write* (subpath \"/Users/dev/.claude/projects/-Users-dev--postil-worktrees-pr-42\"))")
-            .unwrap();
+        // Persistent agent configs must be denied AFTER every allow.
+        let last_allow = profile.rfind("(allow ").unwrap();
 
         let deny_claude_settings = profile
             .find("(deny file-write* (literal \"/Users/dev/.claude/settings.json\"))")
@@ -972,16 +1021,15 @@ mod tests {
             .find("(deny file-write* (literal \"/Users/dev/.gemini/antigravity/mcp_config.json\"))")
             .unwrap();
 
-        assert!(deny_claude_settings > allow_claude);
-        assert!(deny_claude_md > allow_claude);
-        assert!(deny_mcp > allow_claude);
+        assert!(deny_claude_settings > last_allow);
+        assert!(deny_claude_md > last_allow);
+        assert!(deny_mcp > last_allow);
 
         // Codex itself is allowed to read `~/.codex/auth.json` but still denied writing it.
         let codex_profile = build_profile(
-            Path::new("/Users/dev/.postil/worktrees/pr-42"),
+            work(Path::new("/Users/dev/.postil/worktrees/pr-42")),
             host(Some("/Users/dev"), Path::new("/var/folders/ab/tmp")),
-            false,
-            SignIn::CodexFile,
+            AgentKind::Codex,
         )
         .unwrap();
         assert!(
@@ -995,19 +1043,12 @@ mod tests {
     #[test]
     fn seatbelt_profile_denies_top_level_agent_dirs_agy_grok_and_case_variants() {
         let profile = build_profile(
-            Path::new("/Users/dev/.postil/worktrees/pr-42"),
+            work(Path::new("/Users/dev/.postil/worktrees/pr-42")),
             host(Some("/Users/dev"), Path::new("/var/folders/ab/tmp")),
-            false,
-            SignIn::Other,
+            AgentKind::Other,
         )
         .unwrap();
-        let allow_gemini = profile
-            .find("(allow file-write* (prefix \"/Users/dev/.gemini/antigravity-cli/conversation_summaries.db\"))")
-            .unwrap();
-
-        let allow_grok = profile
-            .find("(allow file-write* (prefix \"/Users/dev/.grok/auth.json\"))")
-            .unwrap();
+        let last_allow = profile.rfind("(allow ").unwrap();
         for expected in [
             "(deny file-write* (literal \"/Users/dev/.claude\"))",
             "(deny file-write* (literal \"/Users/dev/.codex\"))",
@@ -1031,7 +1072,7 @@ mod tests {
             let pos = profile
                 .find(expected)
                 .unwrap_or_else(|| panic!("missing {expected} in:\n{profile}"));
-            assert!(pos > allow_gemini && pos > allow_grok, "{expected}");
+            assert!(pos > last_allow, "{expected}");
         }
     }
 
@@ -1042,7 +1083,7 @@ mod tests {
         let dot_git = repo.join(".git");
         std::fs::create_dir_all(&dot_git).unwrap();
 
-        let profile = build_profile(&repo, host(None, dir.path()), false, SignIn::Other).unwrap();
+        let profile = build_profile(work(&repo), host(None, dir.path()), AgentKind::Other).unwrap();
         let git_real = canonical_or_raw(&dot_git);
         let allow_tmp = profile
             .find(&format!(
@@ -1098,7 +1139,7 @@ mod tests {
 
         // Pass `dir.path()` as TMPDIR to verify all denies land AFTER TMPDIR's allow rule.
         let profile =
-            build_profile(&worktree, host(None, dir.path()), false, SignIn::Other).unwrap();
+            build_profile(work(&worktree), host(None, dir.path()), AgentKind::Other).unwrap();
         let wt_real = canonical_or_raw(&worktree);
         let gitdir_real = canonical_or_raw(&wt_gitdir);
         let common_real = canonical_or_raw(&common);
@@ -1135,10 +1176,12 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
 
         let profile = build_profile(
-            &repo,
+            Work {
+                read_only: true,
+                ..work(&repo)
+            },
             host(Some("/Users/dev"), dir.path()),
-            true,
-            SignIn::Other,
+            AgentKind::Other,
         )
         .unwrap();
 
@@ -1183,24 +1226,52 @@ mod tests {
     }
 
     #[test]
-    fn the_sign_in_follows_the_agent_the_command_names() {
-        let of = |program: &str, args: &[&str]| {
-            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            SignIn::of(Path::new(program), &args)
+    fn a_command_is_told_by_the_agent_it_names() {
+        for (command, agent) in [
+            (
+                "npx -y @agentclientprotocol/claude-agent-acp",
+                AgentKind::Claude,
+            ),
+            ("/opt/homebrew/bin/claude", AgentKind::Claude),
+            ("npx -y @zed-industries/codex-acp", AgentKind::Codex),
+            ("/Users/claude/.grok/bin/grok agent stdio", AgentKind::Grok),
+            ("/Users/dev/.local/bin/agy acp", AgentKind::Antigravity),
+            ("opencode acp", AgentKind::OpenCode),
+            ("/Users/codex/bin/helper legacy", AgentKind::Other),
+        ] {
+            let mut words = command.split(' ');
+            let program = Path::new(words.next().unwrap());
+            let args: Vec<OsString> = words.map(OsString::from).collect();
+            assert_eq!(AgentKind::of(program, &args), agent, "{command}");
+        }
+    }
+
+    /// An agent gets its own folders only, and Claude none for work that only reads.
+    #[test]
+    fn an_agent_may_write_only_its_own_folders() {
+        let home = Path::new("/Users/dev");
+        let folders = |work, agent| {
+            session_folders(home, work, agent)
+                .iter()
+                .map(|folder| folder.strip_prefix(home).unwrap().display().to_string())
+                .collect::<Vec<_>>()
+        };
+        let writes = work(Path::new("/w"));
+        let reads = Work {
+            read_only: true,
+            ..writes
         };
 
-        let claude = ["-y", "@agentclientprotocol/claude-agent-acp"];
-        assert_eq!(of("/usr/local/bin/npx", &claude), SignIn::Keychain);
-        assert_eq!(of("/opt/homebrew/bin/claude", &[]), SignIn::Keychain);
+        assert_eq!(folders(writes, AgentKind::Other), [SANDBOX_CACHE]);
         assert_eq!(
-            of("/usr/local/bin/npx", &["-y", "@zed-industries/codex-acp"]),
-            SignIn::CodexFile
+            folders(writes, AgentKind::Claude),
+            [SANDBOX_CACHE, ".claude/projects/-w"]
         );
+        assert_eq!(folders(reads, AgentKind::Claude), [SANDBOX_CACHE]);
         assert_eq!(
-            of("/Users/claude/.grok/bin/grok", &["agent", "stdio"]),
-            SignIn::Other
+            folders(reads, AgentKind::Codex),
+            [SANDBOX_CACHE, ".codex/sessions", ".codex/log"]
         );
-        assert_eq!(of("/Users/dev/.local/bin/agy", &["acp"]), SignIn::Other);
     }
 
     #[test]
@@ -1216,24 +1287,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_threads_own_branch_is_opened() {
-        let dir = crate::testing::TempDir::new("sandbox-branch");
-        let branch_of = |head: &str| {
-            std::fs::write(dir.path().join("HEAD"), head).unwrap();
-            thread_branch(dir.path())
-        };
-
-        assert_eq!(
-            branch_of("ref: refs/heads/postil/r3-fix\n").as_deref(),
-            Some("refs/heads/postil/r3-fix")
-        );
-        for other in [
-            "ref: refs/heads/main\n",
-            "ref: refs/heads/postil/../main\n",
-            "ref: refs/heads/postil/\n",
-            "0123456789012345678901234567890123456789\n",
-        ] {
-            assert_eq!(branch_of(other), None, "{other}");
+    fn only_a_branch_of_a_thread_is_opened() {
+        assert!(is_thread_branch("postil/r3-fix"));
+        for other in ["main", "postil", "postil/", "postil/../main", "postil//x"] {
+            assert!(!is_thread_branch(other), "{other}");
         }
     }
 
@@ -1241,16 +1298,19 @@ mod tests {
     /// commands over under the real `sandbox-exec`.
     #[cfg(target_os = "macos")]
     struct RealSandbox {
+        /// Holds `home`.
         root: PathBuf,
         home: PathBuf,
         worktree: PathBuf,
+        /// Holds the socket.
+        socket_folder: PathBuf,
         socket: PathBuf,
-        _listener: std::os::unix::net::UnixListener,
     }
 
     #[cfg(target_os = "macos")]
     impl RealSandbox {
-        /// `None` inside another sandbox, as macOS nests none.
+        /// `None`, saying so, where nothing can be tested: inside another sandbox, as macOS nests
+        /// none, and with the build folder in a temporary folder, which every profile opens.
         fn new(name: &str) -> Option<Self> {
             let works = Command::new("/usr/bin/sandbox-exec")
                 .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
@@ -1265,14 +1325,34 @@ mod tests {
                 return None;
             }
 
-            // Beside the test's program, not in the temporary folder, which every profile opens.
-            // A socket's path holds 104 bytes at most, too few there.
+            let program = std::env::current_exe().unwrap().canonicalize().unwrap();
+            if ["/private/tmp", "/private/var/folders"]
+                .iter()
+                .any(|open| program.starts_with(open))
+            {
+                eprintln!("skipped: the build folder is in a temporary folder");
+
+                return None;
+            }
+
             let id = format!("{name}-{}", std::process::id());
-            let root = std::env::current_exe()
-                .unwrap()
-                .with_file_name(format!("sandbox-{id}"));
-            let socket = PathBuf::from(format!("/private/tmp/postil-{id}.sock"));
+            let root = program.with_file_name(format!("sandbox-{id}"));
             let home = root.join("home");
+            // A socket's path holds 104 bytes at most, too few beside the home folder.
+            let socket_folder = PathBuf::from(format!("/private/tmp/postil-{id}"));
+            let sandbox = Self {
+                worktree: home.join("wt"),
+                socket: socket_folder.join("in/agent.sock"),
+                socket_folder,
+                root,
+                home,
+            };
+            sandbox.fill();
+
+            Some(sandbox)
+        }
+
+        fn fill(&self) {
             for folder in [
                 ".claude/projects/other",
                 ".codex/plugins",
@@ -1281,79 +1361,96 @@ mod tests {
                 "Library/Keychains",
                 "repo",
             ] {
-                std::fs::create_dir_all(home.join(folder)).unwrap();
+                std::fs::create_dir_all(self.home.join(folder)).unwrap();
             }
-            std::fs::write(home.join("Library/Keychains/login.keychain-db"), "x").unwrap();
+            std::fs::write(self.home.join("Library/Keychains/login.keychain-db"), "x").unwrap();
+            std::fs::create_dir_all(self.socket.parent().unwrap()).unwrap();
 
-            let git = |args: &[&str]| {
-                let status = Command::new("git")
-                    .args(args)
-                    .current_dir(home.join("repo"))
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            let repo = self.home.join("repo");
+            for args in [
+                "init -q -b main",
+                "config user.name Test",
+                "config user.email test@example.com",
+                "commit -q --allow-empty -m first",
+                "branch postil/r2-other",
+                "worktree add -q -b postil/r1-own ../wt",
+                // Removes the folder of the thread's branch, which its git may not make again.
+                "pack-refs --all",
+            ] {
+                let status = Self::clean_of_git(Command::new("git"))
+                    .args(args.split(' '))
+                    .current_dir(&repo)
                     .status();
-                assert!(status.unwrap().success(), "git {args:?}");
-            };
-            git(&["init", "-q", "-b", "main"]);
-            git(&["config", "user.name", "Test"]);
-            git(&["config", "user.email", "test@example.com"]);
-            git(&["commit", "-q", "--allow-empty", "-m", "first"]);
-            git(&["branch", "postil/r2-other"]);
-            git(&["worktree", "add", "-q", "-b", "postil/r1-own", "../wt"]);
-            // Removes the folder of the thread's branch, which its git may not make again.
-            git(&["pack-refs", "--all"]);
+                assert!(status.unwrap().success(), "git {args}");
+            }
 
-            let worktree = home.join("wt");
-            make_session_folders(&home, &worktree);
-            make_branch_folders(&worktree);
-
-            Some(Self {
-                _listener: std::os::unix::net::UnixListener::bind(&socket).unwrap(),
-                root,
-                home,
-                worktree,
-                socket,
-            })
+            make_branch_folders(self.work(false));
         }
 
-        fn profile(&self, read_only: bool, sign_in: SignIn) -> String {
+        /// `command` with no repository, index or config of whoever runs the tests.
+        fn clean_of_git(mut command: Command) -> Command {
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+            ] {
+                command.env_remove(name);
+            }
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+
+            command
+        }
+
+        fn work(&self, read_only: bool) -> Work<'_> {
+            Work {
+                worktree: &self.worktree,
+                read_only,
+                branch: Some("postil/r1-own"),
+            }
+        }
+
+        fn profile(&self, read_only: bool, agent: AgentKind) -> String {
             let host = Host {
                 home: Some(&self.home),
                 tmpdir: None,
                 ssh_socket: Some(&self.socket),
             };
+            make_session_folders(&self.home, self.work(read_only), agent);
 
-            build_profile(&self.worktree, host, read_only, sign_in).unwrap()
+            build_profile(self.work(read_only), host, agent).unwrap()
         }
 
-        /// What the shell said when `script` failed under `profile`. It finds the home folder in
-        /// `$H`, Claude's folder for the worktree in `$P` and the agent's socket in `$S`.
-        fn refusal(&self, profile: &str, script: &str) -> Option<String> {
-            let output = Command::new("/usr/bin/sandbox-exec")
+        /// Whether `script` worked under `profile`, and what it complained of. It finds the home
+        /// folder in `$H`, Claude's folder for the worktree in `$P` and the agent's socket in `$S`.
+        fn run(&self, profile: &str, script: &str) -> (bool, String) {
+            let output = Self::clean_of_git(Command::new("/usr/bin/sandbox-exec"))
                 .args(["-p", profile, "/bin/sh", "-c", script])
                 .current_dir(&self.worktree)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("H", &self.home)
                 .env("P", claude_project_dir(&self.home, &self.worktree).unwrap())
                 .env("S", &self.socket)
                 .output()
                 .unwrap();
 
-            (!output.status.success()).then(|| String::from_utf8(output.stderr).unwrap())
+            let complaint = String::from_utf8(output.stderr).unwrap();
+
+            (output.status.success(), complaint)
         }
 
         fn can(&self, profile: &str, scripts: &[&str]) {
             for script in scripts {
-                assert_eq!(self.refusal(profile, script), None, "must work: {script}");
+                let quietly = (true, String::new());
+                assert_eq!(self.run(profile, script), quietly, "must work: {script}");
             }
         }
 
         fn cannot(&self, profile: &str, scripts: &[&str]) {
             for script in scripts {
-                let said = self.refusal(profile, script);
+                let (worked, said) = self.run(profile, script);
                 assert!(
-                    said.as_ref()
-                        .is_some_and(|text| text.contains("Operation not permitted")),
-                    "the sandbox must refuse: {script}\n{said:?}"
+                    !worked && said.contains("Operation not permitted"),
+                    "the sandbox must refuse: {script}\n{said}"
                 );
             }
         }
@@ -1362,7 +1459,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     impl Drop for RealSandbox {
         fn drop(&mut self) {
-            drop(std::fs::remove_file(&self.socket));
+            drop(std::fs::remove_dir_all(&self.socket_folder));
             drop(std::fs::remove_dir_all(&self.root));
         }
     }
@@ -1373,39 +1470,58 @@ mod tests {
         let Some(sandbox) = RealSandbox::new("home") else {
             return;
         };
-        let profile = sandbox.profile(false, SignIn::Other);
+        let agents: [(AgentKind, &[&str], &[&str]); 4] = [
+            (
+                AgentKind::Claude,
+                &[r#"echo x > "$P/session.jsonl""#],
+                &[
+                    r#"echo x > "$H/.claude/settings.json""#,
+                    r#"echo x > "$H/.claude/projects/other/s.jsonl""#,
+                    r#"mkdir "$P/memory""#,
+                    r#"mkdir "$P/MEMORY""#,
+                    r#"mv "$P" "$H/wt/moved""#,
+                    r#"mkdir "$H/.claude/rules""#,
+                    r#"mkdir "$H/.claude/shell-snapshots""#,
+                ],
+            ),
+            (
+                AgentKind::Codex,
+                &[
+                    r#"echo x > "$H/.codex/sessions/s""#,
+                    r#"echo x > "$H/.codex/state_5.sqlite-wal""#,
+                ],
+                &[
+                    r#"echo x > "$H/.codex/hooks.json""#,
+                    r#"echo x > "$H/.codex/plugins/p""#,
+                    r#"mkdir "$H/.codex/rules""#,
+                    r#"echo x > "$H/.codex/auth.json""#,
+                    r#"echo x > "$H/.grok/auth.json""#,
+                ],
+            ),
+            (
+                AgentKind::Grok,
+                &[
+                    r#"echo x > "$H/.grok/sessions/s""#,
+                    r#"cd "$H/.grok" && echo x > auth.json.tmp.1 && mv auth.json.tmp.1 auth.json"#,
+                ],
+                &[
+                    r#"echo x > "$H/.grok/bin/grok""#,
+                    r#"mkdir "$H/.grok/plugins""#,
+                    r#"mv "$H/.grok/sessions" "$H/wt/moved""#,
+                ],
+            ),
+            (
+                AgentKind::Antigravity,
+                &[r#"echo x > "$H/.gemini/antigravity-cli/brain/b""#],
+                &[r#"echo x > "$H/.gemini/antigravity-cli/bin/agy""#],
+            ),
+        ];
 
-        sandbox.can(
-            &profile,
-            &[
-                r#"echo x > "$P/session.jsonl""#,
-                r#"echo x > "$H/.codex/sessions/s""#,
-                r#"echo x > "$H/.codex/state_5.sqlite-wal""#,
-                r#"echo x > "$H/.grok/sessions/s""#,
-                r#"cd "$H/.grok" && echo x > auth.json.tmp.1 && mv auth.json.tmp.1 auth.json"#,
-                r#"echo x > "$H/.gemini/antigravity-cli/brain/b""#,
-            ],
-        );
-        sandbox.cannot(
-            &profile,
-            &[
-                r#"echo x > "$H/.claude/settings.json""#,
-                r#"echo x > "$H/.claude/projects/other/s.jsonl""#,
-                r#"mkdir "$P/memory""#,
-                r#"mkdir "$P/MEMORY""#,
-                r#"mv "$P" "$H/wt/moved""#,
-                r#"mkdir "$H/.claude/rules""#,
-                r#"mkdir "$H/.claude/shell-snapshots""#,
-                r#"echo x > "$H/.codex/hooks.json""#,
-                r#"echo x > "$H/.codex/plugins/p""#,
-                r#"mkdir "$H/.codex/rules""#,
-                r#"echo x > "$H/.codex/auth.json""#,
-                r#"echo x > "$H/.grok/bin/grok""#,
-                r#"mkdir "$H/.grok/plugins""#,
-                r#"mv "$H/.grok/sessions" "$H/wt/moved""#,
-                r#"echo x > "$H/.gemini/antigravity-cli/bin/agy""#,
-            ],
-        );
+        for (agent, allowed, refused) in agents {
+            let profile = sandbox.profile(false, agent);
+            sandbox.can(&profile, allowed);
+            sandbox.cannot(&profile, refused);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1414,7 +1530,7 @@ mod tests {
         let Some(sandbox) = RealSandbox::new("git") else {
             return;
         };
-        let profile = sandbox.profile(false, SignIn::Other);
+        let profile = sandbox.profile(false, AgentKind::Other);
 
         sandbox.can(
             &profile,
@@ -1432,12 +1548,17 @@ mod tests {
                 "git branch new",
                 "git pack-refs --all",
                 r#"echo x > "$H/repo/.git/config""#,
+                r#"mkdir "$(git rev-parse --absolute-git-dir)/postil""#,
+                r#"mv "$H/repo/.git/objects" "$H/wt/moved""#,
                 r#"mv "$H/wt" "$H/repo/.git/objects/wt""#,
             ],
         );
 
-        let read_only = sandbox.profile(true, SignIn::Other);
-        sandbox.can(&read_only, &[r#"git log -1 && echo x > "$P/s.jsonl""#]);
+        let read_only = sandbox.profile(true, AgentKind::Codex);
+        sandbox.can(
+            &read_only,
+            &[r#"git log -1 && echo x > "$H/.codex/sessions/s""#],
+        );
         sandbox.cannot(
             &read_only,
             &["echo x > new.txt", "git commit -q --allow-empty -m no"],
@@ -1450,20 +1571,28 @@ mod tests {
         let Some(sandbox) = RealSandbox::new("keys") else {
             return;
         };
+        let _listener = std::os::unix::net::UnixListener::bind(&sandbox.socket).unwrap();
         let connect =
             r#"perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(shift) or die "$!\n"' "$S""#;
         let keychain = r#"cat "$H/Library/Keychains/login.keychain-db""#;
+        let closed = [
+            connect,
+            r#"mv "$S" "$S.moved""#,
+            r#"mv "${S%/*}" "${S%/*}.moved""#,
+            r#"F="${S%/*}"; mv "${F%/*}" "${F%/*}.moved""#,
+        ];
 
         // Without a rule the socket answers.
         sandbox.can("(version 1)(allow default)", &[connect]);
 
-        sandbox.cannot(&sandbox.profile(false, SignIn::Other), &[connect, keychain]);
-        sandbox.cannot(
-            &sandbox.profile(false, SignIn::CodexFile),
-            &[connect, keychain],
-        );
-        let claude = sandbox.profile(false, SignIn::Keychain);
+        for agent in [AgentKind::Codex, AgentKind::Other] {
+            let profile = sandbox.profile(false, agent);
+            sandbox.cannot(&profile, &closed);
+            sandbox.cannot(&profile, &[keychain]);
+        }
+
+        let claude = sandbox.profile(false, AgentKind::Claude);
         sandbox.can(&claude, &[keychain]);
-        sandbox.cannot(&claude, &[connect]);
+        sandbox.cannot(&claude, &closed);
     }
 }

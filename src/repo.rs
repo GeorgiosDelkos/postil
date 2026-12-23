@@ -1413,6 +1413,42 @@ impl Repo {
         Ok(self.common_dir.get_or_init(|| common))
     }
 
+    /// The first of this linked worktree's git files, its record's and those of `branch` in the
+    /// shared folder, that git did not write: neither a plain file nor a folder, or a branch
+    /// that names another ref in place of a commit. Git writes through both.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the common git dir cannot be read. A file or folder that cannot be read
+    /// counts as one git did not write.
+    pub(crate) fn file_git_did_not_write(&self, branch: &str) -> Result<Option<PathBuf>> {
+        let common = self.common_dir()?;
+        let reference = common.join("refs/heads").join(branch);
+        if fs::read(&reference).is_ok_and(|text| text.starts_with(b"ref:")) {
+            return Ok(Some(reference));
+        }
+
+        let log = common.join("logs/refs/heads").join(branch);
+        let mut left = vec![reference, log, self.git_dir.clone()];
+        while let Some(path) = left.pop() {
+            let kind = match path.symlink_metadata() {
+                Ok(found) => found.file_type(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return Ok(Some(path)),
+            };
+            if kind.is_dir() {
+                let Ok(entries) = fs::read_dir(&path) else {
+                    return Ok(Some(path));
+                };
+                left.extend(entries.flatten().map(|entry| entry.path()));
+            } else if !kind.is_file() {
+                return Ok(Some(path));
+            }
+        }
+
+        Ok(None)
+    }
+
     /// The folder in which git keeps its record of the linked worktree at `path`
     /// (`<common git dir>/worktrees/<name>`): the one the worktree's `.git` file names, and
     /// whose own `gitdir` file names `path` back, as git checks; or, when the worktree's

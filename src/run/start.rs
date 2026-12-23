@@ -223,6 +223,7 @@ impl Runner {
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
                 sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+                branch: Some(&pending.thread.branch),
                 read_only: pending.run.state().header.only_reads(),
             };
 
@@ -682,6 +683,8 @@ impl Runner {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             thread::open(&self.repo, home, thread)?
         };
+        thread::check_commits_to(&repo, thread)?;
+
         // A merge of Postil's that waits for its conflicts to be resolved cannot be committed:
         // the run then starts from the commit the merge started on (`run/conflicts.rs`).
         let waiting = if point == Point::Before {

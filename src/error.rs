@@ -483,6 +483,14 @@ pub enum Error {
         /// The folder.
         path: PathBuf,
     },
+    /// The git files of a sandboxed thread's worktree are not as git leaves them, so Postil's
+    /// git, which no sandbox holds, does not work there.
+    WorktreeGitFiles {
+        /// The worktree's folder.
+        path: PathBuf,
+        /// What is not as git leaves it.
+        problem: String,
+    },
     /// A thread's changes do not fit the engineer's working tree, so none were applied.
     ApplyConflict {
         /// What `git apply` said, naming the files.
@@ -903,6 +911,12 @@ impl fmt::Display for Error {
                  thread's path in threads.json, or delete the folder yourself)",
                 path.display()
             ),
+            Self::WorktreeGitFiles { path, problem } => write!(
+                f,
+                "Postil runs no git in the worktree {}: {problem} (put it right there, then try \
+                 again)",
+                path.display()
+            ),
             Self::ApplyConflict { stderr, behind } => write!(
                 f,
                 "the thread's changes do not fit your working tree, so none were applied: {} ({})",
@@ -1030,6 +1044,7 @@ impl std::error::Error for Error {
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }
             | Self::NotAWorktree { .. }
+            | Self::WorktreeGitFiles { .. }
             | Self::ApplyConflict { .. }
             | Self::ReadWorkingTree { .. }
             | Self::Update(_) => None,

@@ -195,6 +195,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::BranchMovedOn { .. }
         | Error::RunInOpenProject
         | Error::ThreadChanged { .. }
+        | Error::WorktreeGitFiles { .. }
         | Error::NotAWorktree { .. }
         | Error::ApplyConflict { .. }
         | Error::PipelineConflict(_)

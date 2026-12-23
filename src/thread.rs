@@ -945,8 +945,12 @@ pub(crate) fn now() -> u64 {
 /// whose `.git` was deleted after this check (an agent may delete it) fails git's calls
 /// instead of reaching a repository above it (`Repo`'s calls search only their own folder).
 ///
+/// The agent of an untrusted thread may write the worktree's git files, so those must be as git
+/// leaves them ([`Repo::file_git_did_not_write`]): Postil's git runs outside its sandbox.
+///
 /// # Errors
 ///
+/// [`Error::WorktreeGitFiles`] for an untrusted thread's when they are not;
 /// [`Error::NotAWorktree`] for a folder that is not Postil's, or not a worktree of `repo`;
 /// [`Error::ReadThreads`] for a branch outside `postil/`; and as [`Repo::open`].
 pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
@@ -975,7 +979,41 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
         _ => return Err(not_ours()),
     }
 
+    if thread.untrusted
+        && let Some(file) = tree.file_git_did_not_write(&thread.branch)?
+    {
+        return Err(Error::WorktreeGitFiles {
+            path: thread.path.clone(),
+            problem: format!("{} is not as git leaves it", file.display()),
+        });
+    }
+
     Ok(tree)
+}
+
+/// Checks that a commit in `tree`, `thread`'s worktree as [`open`] gave it, would move no branch
+/// but the thread's, for an untrusted thread. One with `HEAD` detached moves none.
+///
+/// # Errors
+///
+/// [`Error::WorktreeGitFiles`] when another branch is checked out, and the git errors.
+pub(crate) fn check_commits_to(tree: &Repo, thread: &Thread) -> Result<()> {
+    if !thread.untrusted {
+        return Ok(());
+    }
+
+    let current = tree.branch()?;
+    if current.is_empty() || current == thread.branch {
+        return Ok(());
+    }
+
+    Err(Error::WorktreeGitFiles {
+        path: thread.path.clone(),
+        problem: format!(
+            "it is on branch {current}, not the thread's {}",
+            thread.branch
+        ),
+    })
 }
 
 /// Checks that `thread`'s worktree holds nothing that ending the thread would lose: no change
@@ -1908,6 +1946,81 @@ mod tests {
         );
         git(dir.path(), &["branch", "--force", "postil/r1", "other"]);
         assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
+    }
+
+    /// Postil's git works in an untrusted thread's worktree only while its git files are plain ones
+    /// and its branch names a commit, and commits there only on the thread's branch.
+    #[test]
+    fn an_untrusted_worktree_is_opened_only_with_the_git_files_git_wrote() {
+        let dir = TempDir::new("thread-git-files");
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+
+        let repo = Repo::init(&root).unwrap();
+        git(
+            &root,
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        );
+        let fork = git(&root, &["rev-parse", "HEAD"]);
+        let engineers = git(&root, &["symbolic-ref", "HEAD"]);
+        let home = dir.path().join("home");
+
+        let mut thread = plan(&repo, Some(&home), "R1", &fork, "Fix").unwrap();
+        thread.untrusted = true;
+        make(&repo, &thread).unwrap();
+        let tree = open(&repo, &home, &thread).unwrap();
+        check_commits_to(&tree, &thread).unwrap();
+
+        let record = repo.worktree_record(&thread.path).unwrap().unwrap();
+        let common = root.join(".git");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "kept\n").unwrap();
+        let refused = |thread: &Thread| {
+            matches!(
+                open(&repo, &home, thread),
+                Err(Error::WorktreeGitFiles { .. })
+            )
+        };
+
+        for file in [
+            record.join("COMMIT_EDITMSG"),
+            record.join("logs/HEAD"),
+            common.join("logs/refs/heads").join(&thread.branch),
+        ] {
+            let before = fs::read(&file).ok();
+            drop(fs::remove_file(&file));
+            std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+            assert!(refused(&thread), "{}", file.display());
+
+            // A trusted thread's agent runs in no sandbox, and its worktree is not looked at.
+            thread.untrusted = false;
+            assert!(!refused(&thread), "{}", file.display());
+            thread.untrusted = true;
+
+            fs::remove_file(&file).unwrap();
+            if let Some(before) = before {
+                fs::write(&file, before).unwrap();
+            }
+            assert!(!refused(&thread), "{}", file.display());
+        }
+
+        let reference = common.join("refs/heads").join(&thread.branch);
+        let commit = fs::read(&reference).unwrap();
+        fs::write(&reference, format!("ref: {engineers}\n")).unwrap();
+        assert!(refused(&thread));
+        fs::write(&reference, commit).unwrap();
+
+        fs::write(record.join("HEAD"), format!("ref: {engineers}\n")).unwrap();
+        let tree = open(&repo, &home, &thread).unwrap();
+        let error = check_commits_to(&tree, &thread).unwrap_err();
+        assert!(
+            error.to_string().contains("not the thread's postil/r1-fix"),
+            "{error}"
+        );
+
+        fs::write(record.join("HEAD"), format!("{fork}\n")).unwrap();
+        let tree = open(&repo, &home, &thread).unwrap();
+        check_commits_to(&tree, &thread).unwrap();
     }
 
     #[test]

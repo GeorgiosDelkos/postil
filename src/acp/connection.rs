@@ -70,6 +70,8 @@ pub(crate) struct Launch<'a> {
     /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
     /// instructions inside the checkout.
     pub(crate) sandbox: crate::sandbox::SandboxMode,
+    /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
+    pub(crate) branch: Option<&'a str>,
     /// Whether the run only reads: an agent that would reach the web on its own is started
     /// without it ([`agents::launch_args`]).
     pub(crate) read_only: bool,
@@ -1563,8 +1565,9 @@ impl Process {
             command: launch.command.to_owned(),
             source,
         };
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
-            .map_err(not_started)?;
+        let mut command =
+            crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox, launch.branch)
+                .map_err(not_started)?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
