@@ -302,7 +302,7 @@ impl Runner {
     /// # Errors
     ///
     /// As [`Runner::open_pull_request`], and as [`refuse_unchecked`].
-    pub(super) fn open_pull_request_then(
+    pub(crate) fn open_pull_request_then(
         self: &Arc<Self>,
         id: &str,
         checked: Option<&str>,

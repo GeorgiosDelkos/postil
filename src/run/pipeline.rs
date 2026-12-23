@@ -4149,14 +4149,7 @@ impl Runner {
                     // thread's lock as the page's own Open PR and Push do.
                     self.take_autopilot_step(thread_id);
                 });
-                // A step still under way then has nobody to end it.
-                if let Err(why) = ended
-                    && self
-                        .pipeline(thread_id)
-                        .is_some_and(|pipeline| pipeline.step_under_way())
-                {
-                    self.end_autopilot_step(thread_id, AutopilotEnd::Failed { why });
-                }
+                self.end_panicked_step(thread_id, ended);
             }
             Step::Rest => self.pipeline_changed(),
         }
@@ -4207,23 +4200,47 @@ impl Runner {
 
         let runner = Arc::clone(self);
         let thread = id.to_owned();
-        let after = move |checked: Option<Checked>| {
-            let end = match checked {
-                // Turned off while the check ran: no further step, as before one.
-                Some(Checked::Passed(tip)) => match runner.autopilot_turned_off() {
-                    None => return runner.send_checked(&thread, step, &tip),
-                    Some(why) => AutopilotEnd::Left { why },
-                },
-                Some(Checked::Not(why)) => AutopilotEnd::Left { why },
-                None => AutopilotEnd::Failed {
-                    why: "Postil could not run your check".to_owned(),
-                },
-            };
-            runner.end_autopilot_step(&thread, end);
+        let after = move |checked| {
+            let ended = panics::catch(|| runner.take_checked_step(&thread, step, checked));
+            runner.end_panicked_step(&thread, ended);
         };
         if let Err(error) = self.check_work(id, command, after) {
             self.end_refused_step(id, step, &error);
         }
+    }
+
+    /// Fails the step for thread `id` when `ended` says that what took it panicked: a step still
+    /// under way then has nobody to end it.
+    fn end_panicked_step(&self, id: &str, ended: std::result::Result<(), String>) {
+        if let Err(why) = ended
+            && self
+                .pipeline(id)
+                .is_some_and(|pipeline| pipeline.step_under_way())
+        {
+            self.end_autopilot_step(id, AutopilotEnd::Failed { why });
+        }
+    }
+
+    /// Goes on with `step` for thread `id` once the engineer's check `checked` its work: takes it
+    /// when that passed, and ends it otherwise.
+    fn take_checked_step(
+        self: &Arc<Self>,
+        id: &str,
+        step: AutopilotStep,
+        checked: Option<Checked>,
+    ) {
+        let end = match checked {
+            // Turned off while the check ran: no further step, as before one.
+            Some(Checked::Passed(tip)) => match self.autopilot_turned_off() {
+                None => return self.send_checked(id, step, &tip),
+                Some(why) => AutopilotEnd::Left { why },
+            },
+            Some(Checked::Not(why)) => AutopilotEnd::Left { why },
+            None => AutopilotEnd::Failed {
+                why: "Postil could not run your check".to_owned(),
+            },
+        };
+        self.end_autopilot_step(id, end);
     }
 
     /// Why Autopilot takes no further step, when it was turned off.
@@ -4237,6 +4254,9 @@ impl Runner {
 
     /// Takes `step` for thread `id`, whose work the engineer's check passed at commit `tip`.
     fn send_checked(self: &Arc<Self>, id: &str, step: AutopilotStep, tip: &str) {
+        #[cfg(test)]
+        self.panic_if("checked");
+
         let runner = Arc::clone(self);
         let thread = id.to_owned();
         let after = move |failure: Option<String>| {

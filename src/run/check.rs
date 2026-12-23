@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::child::{self, Exit, Keep, Limits, Outcome};
+use crate::child::{self, ShellEnd};
 use crate::error::{Error, Result, error_chain};
 use crate::redact;
 use crate::review;
@@ -21,8 +21,8 @@ use crate::thread::{self, Thread};
 /// How long a check may run (the owner's choice, 2026-12-23).
 pub(super) const CHECK_LIMIT: Duration = Duration::from_mins(15);
 
-/// How much of the end of each of a check's streams is read, and how many characters of it are
-/// told. More is read than told, so that a secret the cut goes through is masked first.
+/// How much of the end of what a check prints is read, and how many characters of it are told. More
+/// is read than told, so that a secret the cut goes through is masked first.
 const READ: usize = 16 * 1024;
 const TOLD: usize = 300;
 
@@ -121,22 +121,16 @@ impl Runner {
         process.env("PATH", search_path);
 
         let limit = *lock(&self.check_limit);
-        let limits = Limits {
-            timeout: limit,
-            stdout: Keep::Tail(READ),
-            stderr: Some(Keep::Tail(READ)),
-            end_group: true,
-        };
 
-        match child::run(&mut process, None, &limits, Some(&self.checks)) {
-            Outcome::NotStarted(error) => Err(format!(
+        match child::run_shell(&mut process, limit, READ, &self.checks) {
+            ShellEnd::NotStarted(error) => Err(format!(
                 "your check `{shown}` could not be started: {error}"
             )),
-            Outcome::TimedOut => Err(format!(
+            ShellEnd::TimedOut => Err(format!(
                 "your check `{shown}` was stopped: it ran for {}, the most it may",
                 wait_words(limit)
             )),
-            Outcome::Exited(exit) => passed(&shown, &exit),
+            ShellEnd::Ended { code, said } => passed(&shown, code, &said),
         }
     }
 }
@@ -149,7 +143,13 @@ fn shell(
     branch: &str,
 ) -> std::io::Result<Command> {
     let shell = Path::new("/bin/sh");
-    let mut process = agent_command(shell, ["-c", command], worktree, mode, Some(branch))?;
+    let mut process = agent_command(
+        shell,
+        child::shell_args(command),
+        worktree,
+        mode,
+        Some(branch),
+    )?;
     process.current_dir(worktree);
 
     // Its git works in the worktree, as an agent's does (`acp::connection`).
@@ -175,26 +175,16 @@ fn shell(
     Ok(process)
 }
 
-/// Whether the check shown as `shown` passed, by how it left; the error says how it did not, with
-/// the end of what it printed.
-fn passed(shown: &str, exit: &Exit) -> std::result::Result<(), String> {
-    let how = match exit.status {
-        Some(status) if status.success() => return Ok(()),
-        Some(status) => match status.code() {
-            Some(code) => format!("failed (exit {code})"),
-            None => "was ended before it was done".to_owned(),
-        },
-        None => "ended, and how is not known".to_owned(),
+/// Whether the check shown as `shown` passed, by the `code` it exited with; the error says how it
+/// did not, with the end of what it `said`.
+fn passed(shown: &str, code: Option<i32>, said: &[u8]) -> std::result::Result<(), String> {
+    let how = match code {
+        Some(0) => return Ok(()),
+        Some(code) => format!("failed (exit {code})"),
+        None => "was ended before it was done".to_owned(),
     };
 
-    // What a check says of its failure is on either stream: most print the reason to standard
-    // error, and test runners to standard output.
-    let said = [&exit.stdout, &exit.stderr]
-        .map(|stream| last_words(&String::from_utf8_lossy(stream)))
-        .into_iter()
-        .filter(|words| !words.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
+    let said = last_words(&String::from_utf8_lossy(said));
 
     Err(if said.is_empty() {
         format!("your check `{shown}` {how}")
@@ -203,18 +193,17 @@ fn passed(shown: &str, exit: &Exit) -> std::result::Result<(), String> {
     })
 }
 
-/// The end of `text` on one line, its secrets masked, at most half of [`TOLD`] characters.
+/// The end of `text` on one line, its secrets masked, at most [`TOLD`] characters.
 fn last_words(text: &str) -> String {
     let masked = redact::tokens(text);
     let line = review::one_line(&masked);
     let line = line.trim();
     let count = line.chars().count();
-    let most = TOLD / 2;
-    if count <= most {
+    if count <= TOLD {
         return line.to_owned();
     }
 
-    let end: String = line.chars().skip(count - most).collect();
+    let end: String = line.chars().skip(count - TOLD).collect();
 
     format!("…{}", end.trim_start())
 }
@@ -268,6 +257,6 @@ mod tests {
             told.starts_with('…') && told.ends_with("TOKEN=*** the end"),
             "{told}"
         );
-        assert_eq!(told.chars().count(), TOLD / 2 + 1);
+        assert_eq!(told.chars().count(), TOLD + 1);
     }
 }
