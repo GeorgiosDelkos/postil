@@ -184,6 +184,39 @@ a command as `completed` ("Open questions", 5). With no exit code, the states re
 - A claim matches a logged command when the texts are equal after trimming and collapsing
   spaces. Anything looser would show a claim as seen that was not.
 
+#### Checks before a pull request
+
+A pull request's prefilled Verification section, and Autopilot before it opens or pushes, read
+the same evidence (`src/run/evidence.rs`) over every turn that could write: the implementer's
+tries, the judge, the follow-ups. A command counts by its last run, and a later turn's edit makes
+an earlier pass stale. A check is a command an agent's report names, or one of the kinds Postil
+knows (`cargo test`, `eslint`, `npm run build`, `make test`), which here it does look for. A
+pass while the work was put away with `git stash` counts for nothing.
+
+- **A result its command hides is no pass.** `cargo test | tail`, `cargo test || true` and
+  `cargo test; git diff` succeed when the tests fail. After `&&`, after a harmless command such as
+  `cd`, as the last command or under `set -e`, a check's result shows; so does one piped on under
+  `set -o pipefail`. The script of a `bash -c` counts as one command: what follows it can hide its
+  result too. The command is read as a shell would, as far as `src/run/evidence/shell.rs` goes: a
+  loop, a substitution or anything else it does not follow counts as hidden. So does a command the
+  agent ran in the background, logged with an `&` after it.
+- **A check that did not pass gives way** when all its command did passed after it, in the
+  same folder and environment: the same command, `cargo test` after `cargo test one`, or
+  `cargo fmt` after `cargo fmt --check`. What is surely no check, such as a
+  `sed` or a `git commit` beside it, need not run again. One with other options is another check, and a pass after a `git stash` or
+  `git checkout` in its own command settles none. What a turn's report names stands until a later
+  turn's pass settles it.
+- **Autopilot leaves the step to the engineer** when a check failed, had not ended or hides its
+  result and none of that was settled since, whether a report names it or not; when the log does
+  not show that one a report names passed; or when no check ran to its end. A pass before a later
+  edit is enough here.
+- **What it cannot see:** a folder or a variable the agent's shell keeps from one call to the next,
+  another commit checked out for a while, and a check of a kind it does not know that no report
+  names.
+- **The section** gives the log's state of each check a report names, then of up to 8 others. It
+  leaves out one of those that failed, and names no command that may hold a secret. A pull
+  request whose title and text the agent wrote keeps that text and has no such section.
+
 ### Ask without changing
 
 The engineer selects lines, a file, a folder or a diagram node and asks a question. Nothing is

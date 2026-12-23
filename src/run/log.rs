@@ -48,6 +48,7 @@ use crate::notes;
 use crate::report::Report;
 use crate::review::{Diff, Finding, MemoryBlock, Stage, Work};
 use crate::run::FORCE_AFTER;
+use crate::run::evidence::Evidence;
 use crate::sync::lock;
 use crate::usage::ledger::{self, LedgerRecord, LedgerSink, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::now_secs;
@@ -2224,12 +2225,17 @@ impl RunState {
             }
         }
 
-        let verified_commands = collect_verified_commands(&self.entries);
-
         PrRunSummary {
             reply: reply.trim().to_owned(),
             report,
-            verified_commands,
+        }
+    }
+
+    /// Adds what this turn ran and claims to `evidence`, when it may write: one that only reads
+    /// changes nothing, and its checks are not the author's.
+    pub(super) fn add_evidence(&self, evidence: &mut Evidence) {
+        if !self.header.only_reads() {
+            evidence.read(&self.entries, self.report().as_ref());
         }
     }
 
@@ -2576,7 +2582,7 @@ pub(crate) fn sanitize_denied_label(raw: &str) -> Option<String> {
 }
 
 /// `line` cut to 120 characters, the last of them an ellipsis when it was longer.
-fn shortened(line: String) -> String {
+pub(super) fn shortened(line: String) -> String {
     if line.chars().count() <= 120 {
         return line;
     }
@@ -2600,111 +2606,11 @@ fn rejects(options: &[Choice], chosen: &str) -> bool {
 pub(super) struct PrRunSummary {
     pub(super) reply: String,
     pub(super) report: Option<Report>,
-    pub(super) verified_commands: Vec<String>,
-}
-
-struct ExecCall<'a> {
-    tool: ToolKind,
-    status: ToolCallStatus,
-    cmd: Option<&'a str>,
-    exit: Option<i64>,
-}
-
-/// Folds `Entry::Tool` / `Entry::ToolUpdate` records to collect up to 8 distinct passing
-/// verification commands (test, lint, format, build) run during the turn. Requires an explicit
-/// shell `command` (never prose `title`), skips commands carrying credentials or secret-like
-/// environment variables, and matches verification binaries at command-start boundaries only.
-fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
-    let mut calls: HashMap<&str, ExecCall<'_>> = HashMap::new();
-    let mut order: Vec<&str> = Vec::new();
-    for entry in entries {
-        match entry {
-            Entry::Tool {
-                id,
-                tool,
-                status,
-                command,
-                exit,
-                ..
-            } => {
-                let cmd = command.as_deref().filter(|c| !c.trim().is_empty());
-                if !calls.contains_key(id.as_str()) {
-                    order.push(id.as_str());
-                }
-                calls.insert(
-                    id.as_str(),
-                    ExecCall {
-                        tool: *tool,
-                        status: *status,
-                        cmd,
-                        exit: *exit,
-                    },
-                );
-            }
-            Entry::ToolUpdate {
-                id,
-                tool,
-                status,
-                command,
-                exit,
-                ..
-            } => {
-                if let Some(slot) = calls.get_mut(id.as_str()) {
-                    if let Some(t) = tool {
-                        slot.tool = *t;
-                    }
-
-                    if let Some(s) = status {
-                        slot.status = *s;
-                    }
-
-                    if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
-                        slot.cmd = Some(c);
-                    }
-
-                    if exit.is_some() {
-                        slot.exit = *exit;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut verified_commands = Vec::new();
-    for id in order {
-        let Some(call) = calls.get(id) else {
-            continue;
-        };
-        if call.tool != ToolKind::Execute {
-            continue;
-        }
-
-        let passed =
-            call.status == ToolCallStatus::Completed && call.exit.is_none_or(|code| code == 0);
-        let Some(raw) = call.cmd.filter(|_| passed) else {
-            continue;
-        };
-        let line = crate::review::one_line(raw);
-        if line.is_empty() || contains_sensitive_token(&line) || !is_verification_command(&line) {
-            continue;
-        }
-
-        let trimmed = shortened(line);
-        if !verified_commands.contains(&trimmed) {
-            verified_commands.push(trimmed);
-            if verified_commands.len() >= 8 {
-                break;
-            }
-        }
-    }
-
-    verified_commands
 }
 
 /// Conservative check for credentials or secret-bearing environment assignments in a shell
 /// command so they are never copied into a GitHub pull request description.
-fn contains_sensitive_token(cmd: &str) -> bool {
+pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
     const SENSITIVE_PARTS: &[&str] = &[
         "authorization:",
         "bearer ",
@@ -2749,31 +2655,64 @@ fn contains_sensitive_token(cmd: &str) -> bool {
         })
 }
 
-/// Whether a shell command executed by an agent invokes a test, lint, format, or build check
-/// at a command-start boundary (not merely mentioning one in `rg`, `echo`, or `git log`).
-fn is_verification_command(cmd: &str) -> bool {
-    const TWO_WORD: &[(&str, &str)] = &[
-        ("cargo", "test"),
-        ("cargo", "clippy"),
-        ("cargo", "check"),
-        ("cargo", "fmt"),
-        ("cargo", "build"),
-        ("node", "--test"),
-        ("npm", "test"),
-        ("pnpm", "test"),
-        ("yarn", "test"),
-        ("go", "test"),
-        ("go", "vet"),
+/// The program that `word` starts, less its folder.
+fn program(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase()
+}
+
+/// The `words` of a command from the tool it runs on: past `uv run` and the like, and its options.
+fn past_runners<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
+    /// What runs the command after it.
+    const RUNNERS: &[(&str, &str)] = &[
+        ("uv", "run"),
+        ("poetry", "run"),
+        ("python", "-m"),
+        ("python3", "-m"),
+        ("pnpm", "exec"),
+        ("pnpm", "dlx"),
+        ("yarn", "exec"),
+        ("npm", "exec"),
     ];
-    const THREE_WORD: &[(&str, &str, &str)] = &[
-        ("npm", "run", "test"),
-        ("npm", "run", "lint"),
-        ("npm", "run", "check"),
-        ("pnpm", "run", "test"),
-        ("pnpm", "run", "lint"),
-        ("yarn", "run", "test"),
+    /// Their options that take the word after them.
+    const VALUED: &[&str] = &[
+        "--with",
+        "--extra",
+        "--group",
+        "--package",
+        "--python",
+        "-p",
+        "-u",
+        "--directory",
+        "--project",
     ];
-    const SINGLE_BIN: &[&str] = &[
+
+    while let [first, rest @ ..] = words {
+        let bin = program(first);
+        words = match rest {
+            [second, rest @ ..] if RUNNERS.contains(&(bin.as_str(), *second)) => rest,
+            _ if matches!(bin.as_str(), "sudo" | "bunx") => rest,
+            _ => break,
+        };
+        while let [option, rest @ ..] = words
+            && option.starts_with('-')
+        {
+            words = if VALUED.contains(option) {
+                rest.get(1..).unwrap_or_default()
+            } else {
+                rest
+            };
+        }
+    }
+
+    words
+}
+
+/// Whether the `words` of one shell command, with nothing before the command itself, run a test,
+/// lint, format, or build check: they start with it, rather than merely name one as `rg`, `echo`
+/// or `git log` may.
+pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+    /// A check, whatever follows.
+    const TOOLS: &[&str] = &[
         "pytest",
         "oxlint",
         "oxfmt",
@@ -2782,50 +2721,103 @@ fn is_verification_command(cmd: &str) -> bool {
         "tsc",
         "ruff",
         "mypy",
+        "pyright",
         "playwright",
         "vitest",
         "jest",
     ];
+    /// It says of itself, lists or builds the tests, and checks nothing.
+    const NO_CHECK: &[&str] = &[
+        "--version",
+        "-V",
+        "--help",
+        "-h",
+        "--no-run",
+        "--list",
+        "-list",
+        "--collect-only",
+        "--listTests",
+        "show-report",
+    ];
+    /// How the scripts and targets of a repository that check it are named.
+    const NAMES: &[&str] = &["test", "lint", "check", "typecheck", "type-check", "build"];
 
-    // Split chained shell commands (`&&`, `||`, `;`) and inspect each sub-command's leading tokens.
-    let normalized = cmd.replace("&&", ";").replace("||", ";");
-    for segment in normalized.split(';') {
-        let mut words = segment.split_whitespace().skip_while(|w| {
-            w.contains('=') || *w == "env" || *w == "npx" || *w == "--yes" || *w == "--no-install"
-        });
-        let Some(first) = words.next() else {
-            continue;
-        };
-        let bin = first
-            .rsplit('/')
-            .next()
-            .unwrap_or(first)
-            .to_ascii_lowercase();
-        if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
-            return true;
-        }
-
-        let second = words.next().map(str::to_ascii_lowercase);
-        if let Some(ref s2) = second
-            && TWO_WORD.iter().any(|&(a, b)| bin == a && s2 == b)
-        {
-            return true;
-        }
-
-        let third = words.next().map(str::to_ascii_lowercase);
-        if let (Some(s2), Some(s3)) = (second.as_deref(), third.as_deref())
-            && THREE_WORD
-                .iter()
-                .any(|&(a, b, c)| bin == a && s2 == b && s3 == c)
-        {
-            return true;
-        }
+    let words: Vec<&str> = words.collect();
+    if words.iter().any(|word| NO_CHECK.contains(word)) {
+        return false;
     }
 
-    false
+    let Some((first, rest)) = past_runners(&words).split_first() else {
+        return false;
+    };
+    let bin = program(first);
+    if rest.first() == Some(&"install") && !bin.starts_with("mvn") {
+        return false;
+    }
+    // `test:unit`, `check.sh`.
+    let named = |word: &str| {
+        let name = word.rsplit('/').next().unwrap_or(word);
+
+        NAMES.contains(&name.split([':', '.']).next().unwrap_or(name))
+    };
+    // The tool's own command: past `+nightly`, options, and the folder one names.
+    let mut own = rest.iter().enumerate().filter(|(at, word)| {
+        let folder = at.checked_sub(1).is_some_and(|before| {
+            matches!(
+                rest[before],
+                "--prefix" | "-C" | "--dir" | "--cwd" | "--manifest-path"
+            )
+        });
+
+        !folder && !word.starts_with(['+', '-'])
+    });
+    let mut next = || own.next().map_or("", |(_, word)| *word);
+    // `prettier@3`.
+    if TOOLS.contains(&bin.split('@').next().unwrap_or(&bin)) {
+        return true;
+    }
+
+    match bin.as_str() {
+        "cargo" => matches!(
+            next(),
+            "test" | "clippy" | "check" | "fmt" | "build" | "nextest"
+        ),
+        "go" => matches!(next(), "test" | "vet" | "build"),
+        "node" => rest.contains(&"--test"),
+        "npm" | "pnpm" | "yarn" | "bun" => match next() {
+            "run" => named(next()),
+            script => named(script),
+        },
+        // `make -n` prints what it would do.
+        "make" | "just" => {
+            !rest
+                .iter()
+                .any(|word| matches!(*word, "-n" | "--dry-run" | "--just-print"))
+                && named(next())
+        }
+        "gradle" | "gradlew" => {
+            !rest.iter().any(|word| matches!(*word, "-m" | "--dry-run")) && named(next())
+        }
+        // Maven names what it does in its own words.
+        "mvn" | "mvnw" => rest
+            .iter()
+            .any(|word| matches!(*word, "test" | "verify" | "package" | "install" | "compile")),
+        // `bash -n` only parses the script.
+        "sh" | "bash" | "zsh" => {
+            let mut flags = rest.iter().take_while(|word| word.starts_with('-'));
+            let parses = flags.any(|word| word.contains('n'));
+            let script = next();
+            !parses
+                && script.contains('.')
+                && (named(script) || script.ends_with("comment-width.sh"))
+        }
+        _ => first.ends_with("scripts/comment-width.sh") || (first.contains(".sh") && named(first)),
+    }
 }
 
 mod storage;
+#[cfg(test)]
+pub(super) use storage::logged_command;
 use storage::{
     MAX_CALL_OUTPUT, Recorded, cannot_write, entry_of, highest_run, hold_run_lock, json_line,
     last_run, live_threads, open_log, record_last_run,
