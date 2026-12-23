@@ -594,7 +594,7 @@ fn autopilot_opens_no_pull_request_your_check_did_not_pass() {
             "fails",
             Some("echo 2 broke; echo GITHUB_TOKEN=abc >&2; exit 3"),
             "your check `echo 2 broke; echo GITHUB_TOKEN=*** >&2; exit 3` failed (exit 3): \
-             2 broke / GITHUB_TOKEN=***",
+             2 broke GITHUB_TOKEN=***",
         ),
         (
             "writes",
@@ -668,6 +668,37 @@ fn a_check_is_stopped_at_its_limit_and_one_that_passes_with_autopilot_off_opens_
     let done = stepped(&site, 5);
     assert_eq!(done["autopilotEnd"]["why"], "Autopilot was turned off");
     assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
+/// The work moved on once its check passed: nothing is sent at a commit the check did not see.
+#[test]
+fn a_pull_request_is_refused_at_a_commit_your_check_did_not_pass_on() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-moved", "pipeline-pr");
+    let done = built_with_check(&site, &repo, 5, Some("false"));
+    let id = done["id"].as_str().unwrap();
+
+    let error = site
+        .runner()
+        .unwrap()
+        .open_pull_request_then(id, Some("0000000"), |_| panic!("nothing was started"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "its thread is no longer at the commit your check passed on"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
+/// Postil failing between the check and the opening ends the step, which nothing else would.
+#[test]
+fn a_panic_once_the_check_passed_fails_the_step() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-check-panic", "pipeline-pr");
+    site.runner().unwrap().panic_next("checked");
+
+    let done = built_by_autopilot(&site, &repo, 5);
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert!(!site.runner().unwrap().busy());
 }
 
 /// Closing the project ends a check under way, which would otherwise outlive the window.

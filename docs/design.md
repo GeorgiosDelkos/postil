@@ -2930,8 +2930,9 @@ engineer turns on one by one.
   the thread ("Running your check before Autopilot goes on…"): it holds the thread's lock, so
   nothing else changes the work meanwhile, and keeps its project busy. In the thread of a pull
   request's checkout it runs in the sandbox its agents run in, without the credentials a shell
-  exported. It passes when it exits with 0 and leaves the worktree with no change git would commit,
-  at the commit it started on; the pull request is then opened, or the fix pushed, at that commit
+  exported. When it ends, or its time is up, what it left running is killed (`child::run_shell`),
+  but for a process that left its group. It passes when it exits with 0 and leaves the worktree
+  with no change git would commit, at the commit it started on, files git ignores aside; the pull request is then opened, or the fix pushed, at that commit
   only. Otherwise the step is left with the reason: how the check ended and the end of what it
   printed, its secrets masked. Closing the project ends a check under way, with what it started.
   The page's own Open PR and Push run no check: they are the engineer's word.
