@@ -540,7 +540,7 @@ impl Record {
         match self {
             Self::Analysis => "fix it, or move it aside to start over",
             Self::Review | Self::Threads | Self::Plans | Self::PrDrafts => {
-                "Postil leaves the file as it is until it can read it"
+                "Postil leaves the file as it is"
             }
         }
     }
@@ -629,7 +629,12 @@ impl fmt::Display for Error {
                 record.way_out()
             ),
             Self::ParseRecord { record, path, .. } => {
-                write!(f, "cannot parse {} ({})", path.display(), record.way_out())
+                write!(
+                    f,
+                    "cannot parse {} (if you edited it, fix it by hand; {})",
+                    path.display(),
+                    record.way_out()
+                )
             }
             Self::InvalidRecord {
                 record,
@@ -885,8 +890,8 @@ impl fmt::Display for Error {
             ),
             Self::ReadThreads { path, problem } => write!(
                 f,
-                "cannot read the threads in {}: {problem} (Postil leaves the file and its \
-                 threads' worktrees as they are until it can read it)",
+                "cannot read the threads in {}: {problem} (if you edited the file, fix it by \
+                 hand; Postil leaves it and its threads' worktrees as they are)",
                 path.display()
             ),
             Self::WriteThreads { path, .. } => write!(

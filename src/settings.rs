@@ -42,7 +42,9 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::effort::{EffortChoice, EffortJob, EffortWord};
 use crate::error::{Error, Result};
-use crate::files::{Versioned, keep_copy, other_version, parse_versioned, save_versioned};
+use crate::files::{
+    Versioned, keep_copy, other_version, parse_versioned, save_json, save_versioned,
+};
 
 /// The format version this build writes.
 const VERSION: u32 = 7;
@@ -915,31 +917,41 @@ pub(crate) fn save(file: &Path, settings: &Settings, revision: &str) -> Result<(
 /// # Errors
 ///
 /// [`Error::SettingsChanged`] when the file is no longer at `revision`, and nothing is
-/// written; [`Error::WriteSettings`] when the file or its copy cannot be written, and the file is
-/// then as it was.
+/// written; [`Error::InvalidSettings`] when no copy can be kept, and [`Error::WriteSettings`]
+/// when the file cannot be written: it is then as it was.
 pub(crate) fn reset(file: &Path, revision: &str) -> Result<()> {
     if read(file).1 != revision {
         return Err(Error::SettingsChanged);
     }
 
-    let unwritten = |source| Error::WriteSettings {
-        path: file.to_owned(),
-        source,
-    };
-    keep_copy(file, "before-reset").map_err(unwritten)?;
+    keep_copy(file, "before-reset").map_err(|error| {
+        Error::InvalidSettings(format!(
+            "{} is not reset, as no copy of it can be kept first: {error} (check its \
+             permissions, and its folder's)",
+            file.display()
+        ))
+    })?;
 
-    write(file, &Settings::default())
+    // Over any version: a newer Postil's settings are reset too, on purpose.
+    save_json(file, &stored(&Settings::default())).map_err(|source| unwritten(file, source))
 }
 
 fn write(file: &Path, settings: &Settings) -> Result<()> {
-    let stored = SettingsFile {
+    save_versioned(file, VERSION, &stored(settings)).map_err(|source| unwritten(file, source))
+}
+
+fn stored(settings: &Settings) -> SettingsFile<&Settings> {
+    SettingsFile {
         version: VERSION,
         settings,
-    };
-    save_versioned(file, VERSION, &stored).map_err(|source| Error::WriteSettings {
+    }
+}
+
+fn unwritten(file: &Path, source: io::Error) -> Error {
+    Error::WriteSettings {
         path: file.to_owned(),
         source,
-    })
+    }
 }
 
 #[cfg(test)]

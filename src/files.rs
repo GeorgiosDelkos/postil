@@ -121,43 +121,62 @@ pub(crate) fn keep_copy(file: &Path, why: &str) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    // Written whole under a name of its own first: a part of a copy would pass for one.
     let permissions = fs::metadata(file)?.permissions();
+    let whole = beside(
+        file,
+        &format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ),
+    );
+    let kept = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(permissions.mode() & 0o7777)
+        .open(&whole)
+        .and_then(|mut out| {
+            out.write_all(&bytes)?;
+            out.sync_all()
+        })
+        .and_then(|()| name_copy(file, why, &whole, &bytes));
+    drop(fs::remove_file(&whole));
 
-    for number in 1_u32.. {
-        let mut name = file.as_os_str().to_owned();
-        name.push(format!(".{why}"));
-        if number > 1 {
-            name.push(format!("-{number}"));
-        }
+    kept
+}
 
-        let copy = PathBuf::from(name);
-        let created = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(permissions.mode() & 0o7777)
-            .open(&copy);
-        let mut out = match created {
-            Ok(out) => out,
+/// Gives the copy at `whole`, which holds `bytes`, the first name free of those [`keep_copy`]
+/// takes, or none when a copy of the same is there.
+fn name_copy(file: &Path, why: &str, whole: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut number = 1_u32;
+    loop {
+        let copy = if number == 1 {
+            beside(file, &format!(".{why}"))
+        } else {
+            beside(file, &format!(".{why}-{number}"))
+        };
+        match fs::hard_link(whole, &copy) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
                     return Ok(());
                 }
 
-                continue;
+                number += 1;
             }
-            Err(error) => return Err(error),
-        };
-
-        let written = out.write_all(&bytes).and_then(|()| out.sync_all());
-        if written.is_err() {
-            // A part of a copy would pass for one.
-            drop(fs::remove_file(&copy));
+            // A volume without hard links.
+            Err(_) if !copy.exists() => return fs::rename(whole, &copy),
+            linked => return linked,
         }
-
-        return written;
     }
+}
 
-    Ok(())
+/// The path of `file` with `more` after its name.
+fn beside(file: &Path, more: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(more);
+
+    PathBuf::from(name)
 }
 
 /// Writes `value`, of format version `version`, to `file` as [`save_json`] does. A file there of
@@ -166,28 +185,43 @@ pub(crate) fn keep_copy(file: &Path, why: &str) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// As [`keep_copy`] and [`write_atomically`]; the file is then as it was.
+/// When a newer Postil wrote the file there, or it cannot be read; and as [`keep_copy`] and
+/// [`write_atomically`]. The file is then as it was.
 pub(crate) fn save_versioned<T: Serialize>(file: &Path, version: u32, value: &T) -> io::Result<()> {
-    if let Some(stored) = version_at(file).filter(|stored| *stored < version) {
-        keep_copy(file, &format!("v{stored}"))?;
+    match version_at(file)? {
+        Some(stored) if stored > version => {
+            return Err(io::Error::other(format!(
+                "it is {}",
+                other_version(stored, version)
+            )));
+        }
+        Some(stored) if stored < version => keep_copy(file, &format!("v{stored}"))?,
+        _ => {}
     }
 
     save_json(file, value)
 }
 
 /// The `version` of the file at `file`, of which only the start is read where that tells it;
-/// `None` when there is no file, or none can be told.
-fn version_at(file: &Path) -> Option<u32> {
+/// `None` when there is no file, or it says none.
+///
+/// # Errors
+///
+/// When the file is there and cannot be read.
+fn version_at(file: &Path) -> io::Result<Option<u32>> {
     use std::io::Read as _;
 
     let mut head = Vec::new();
-    File::open(file)
-        .ok()?
-        .take(64)
-        .read_to_end(&mut head)
-        .ok()?;
+    match File::open(file) {
+        Ok(handle) => handle.take(64).read_to_end(&mut head)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if let Some(version) = peek_leading_version(&head) {
+        return Ok(Some(version));
+    }
 
-    peek_leading_version(&head).or_else(|| version_of(&fs::read(file).ok()?).ok())
+    Ok(version_of(&fs::read(file)?).ok())
 }
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
@@ -281,7 +315,7 @@ fn version_of(json: &[u8]) -> serde_json::Result<u32> {
 /// Whether `file` exists and holds a JSON object whose `version` is newer than `version`,
 /// peeking the leading bytes first so common versioned files are checked in O(1) I/O.
 pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
-    version_at(file).is_some_and(|stored| stored > version)
+    version_at(file).is_ok_and(|stored| stored.is_some_and(|stored| stored > version))
 }
 
 /// Writes `value` to `file` as pretty JSON ending in a newline, through [`write_atomically`].
@@ -608,6 +642,8 @@ mod tests {
         assert_eq!(copy("a.json.v1").as_deref(), Some("one"));
         assert_eq!(copy("a.json.v1-2").as_deref(), Some("two"));
         assert_eq!(copy("a.json.v1-3"), None);
+        let left = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 3, "the file and its two copies");
         let mode = fs::metadata(dir.path().join("a.json.v1")).unwrap().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
@@ -634,6 +670,12 @@ mod tests {
         let kept = fs::read_to_string(dir.path().join("a.json.v2")).unwrap();
         assert_eq!(kept, older);
 
+        let newer = r#"{"version": 4}"#;
+        fs::write(&file, newer).unwrap();
+        let refused = save_versioned(&file, 3, &new).unwrap_err().to_string();
+        assert!(refused.contains("version 4"), "{refused}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+
         if crate::testing::skip_as_root() {
             return;
         }
@@ -644,6 +686,12 @@ mod tests {
         let saved = save_versioned(&file, 3, &new);
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         assert!(saved.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), locked);
+
+        // One that cannot be read may hold anything.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(save_versioned(&file, 3, &new).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), locked);
     }
 

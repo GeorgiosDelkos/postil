@@ -400,6 +400,31 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     assert_eq!(status, StatusCode::OK, "saving works again: {reply}");
 }
 
+/// Settings that cannot be read cannot be copied, so a reset leaves them and says why.
+#[test]
+fn settings_that_cannot_be_read_are_not_reset() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if crate::testing::skip_as_root() {
+        return;
+    }
+
+    let repo = TempRepo::new("settings-no-copy");
+    let site = repo.empty_site();
+    let file = repo.config().join("settings.json");
+    fs::create_dir_all(repo.config()).unwrap();
+    let held = r#"{"version": 7, "settings": {"tabWidth": 2}}"#;
+    fs::write(&file, held).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let body = serde_json::json!({ "revision": "" }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/settings/reset", &body);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_ne!(status, StatusCode::OK, "{reply}");
+    assert!(reply.contains("check its permissions"), "{reply}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), held);
+}
+
 /// Settings of the version before are copied beside the file before the first save over them.
 #[test]
 fn older_settings_are_kept_beside_the_first_save_over_them() {

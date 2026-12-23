@@ -538,11 +538,12 @@ As built (`src/notes.rs`):
   older shapes", made while Postil had no users). So a build reads what the last one wrote:
   version 7 here, which lacks only `context`. Before the first write over an older file, that
   file is copied beside it as `review.json.v7` (`files::save_versioned`); without the copy
-  nothing is written. No copy is ever replaced or removed by Postil: to go back to the older
-  Postil, quit, and put the copy back under the file's own name. What was written since is not
-  in it.
+  nothing is written. No copy is ever replaced or removed by Postil. To go back to the older
+  Postil, quit, and put the copies back under the files' own names; what was written since is not
+  in them. Finish or discard the threads started since first: the older Postil frees the worktree
+  of a thread that `threads.json` does not name, and only its commits stay, on its branch.
 - **A file of any other version is refused** with its version named and left as it is, and one of a
-  newer version is never written to: it is never read as empty, since the next note would then
+  newer version is never written to, but by a Reset of the settings, which keeps a copy: it is never read as empty, since the next note would then
   replace every note in it. No message advises moving such a file away, which would start with no
   notes, threads or plans and could cost work; only an analysis, which can be drawn again, may be.
 - **`target`** is `"lines"`, `"file"` or `"folder"`, written for every note. A
