@@ -341,10 +341,12 @@ test("a request that a reload cuts off is no error of the page", async (t) => {
   const { page } = await openProject(t, "plain");
   const thrown = [];
   page.on("pageerror", (error) => thrown.push(error.message));
+
   await page.route("**/api/held", () => {});
   const held = page.waitForRequest("**/api/held");
   await page.evaluate(() => void fetch("api/held"));
   await held;
+
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   assert.match(thrown.join("\n"), /Load failed/);

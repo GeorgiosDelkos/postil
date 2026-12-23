@@ -3254,7 +3254,9 @@ fn a_stage_that_waits_for_an_answer_and_an_engineer_s_run_are_not_stopped_for_ti
 fn a_plan_at_its_gate_and_a_decision_are_told_of_until_answered() {
     let states = |told: &Mutex<Vec<crate::run::RunRequest>>| {
         let mut states: Vec<_> = lock(told).iter().map(|told| told.state).collect();
-        states.dedup_by(|next, last| *next == RequestState::Closed && next == last);
+        if states.ends_with(&[RequestState::Closed, RequestState::Closed]) {
+            states.pop();
+        }
 
         states
     };
