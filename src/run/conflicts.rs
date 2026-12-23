@@ -706,8 +706,10 @@ pub(super) fn settle(tree: &Repo) {
 
 /// Whether a merge Postil started is still under way in `tree` as its turn ends asking for
 /// a decision: it is then kept as it is, with nothing committed, for the turn that answers.
+/// So is one git cannot be asked about: undoing the turn's edits would throw away its
+/// resolutions, kept under no ref.
 pub(super) fn kept_for_decision(tree: &Repo) -> bool {
-    matches!(standing(tree, true), Ok(Standing::UnderWay(_)))
+    matches!(standing(tree, true), Ok(Standing::UnderWay(_)) | Err(_))
 }
 
 /// What the agent is told of the paths a merge stopped on, as a list.
@@ -1422,6 +1424,26 @@ mod tests {
             blocks_commit(&repo).as_deref(),
             Some("unresolved merge conflicts in a.txt")
         );
+    }
+
+    #[test]
+    fn a_merge_that_cannot_be_checked_is_kept_for_the_decision() {
+        let (dir, repo, theirs) = parted("conflicts-decision-unread");
+        let root = dir.path();
+        assert!(!kept_for_decision(&repo), "there is no merge");
+
+        prepare(&repo, &theirs, "upstream").unwrap();
+        fs::write(root.join("a.txt"), "both\n").unwrap();
+        let config = root.join(".git/config");
+        let whole = fs::read(&config).unwrap();
+
+        fs::write(&config, "no config").unwrap();
+        assert!(kept_for_decision(&repo), "nothing says the merge is gone");
+
+        fs::write(&config, whole).unwrap();
+        assert!(kept_for_decision(&repo));
+        assert_eq!(repo.merge_head().unwrap(), Some(theirs));
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "both\n");
     }
 
     #[test]
