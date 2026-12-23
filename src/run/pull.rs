@@ -1357,7 +1357,9 @@ impl Runner {
                 // Blocks until the login shell has said where programs are, a few seconds at
                 // most and only once per app.
                 let search_path = runner.agents.wait();
-                let (value, done) = match job(&search_path) {
+                let done = crate::panics::catch(|| job(&search_path))
+                    .unwrap_or_else(|problem| Err(Error::Internal(problem)));
+                let (value, done) = match done {
                     Ok(value) => (Some(value), Ok(())),
                     Err(error) => (None, Err(error)),
                 };

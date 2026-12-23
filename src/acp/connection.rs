@@ -1632,6 +1632,9 @@ impl Process {
             .and_then(|()| {
                 let reader = Reader {
                     shared: Arc::clone(&shared),
+                    stopper: Stopper {
+                        group: Arc::clone(&group),
+                    },
                     outbox: outbox.clone(),
                     on_event,
                     lossy_reported: None,
@@ -1839,6 +1842,8 @@ impl From<String> for Outgoing {
 /// message.
 struct Reader<F> {
     shared: Arc<Shared>,
+    /// Ends the agent when reading what it sends panicked.
+    stopper: Stopper,
     /// For replies to the agent's requests.
     outbox: Sender<Outgoing>,
     on_event: F,
@@ -1987,6 +1992,17 @@ fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
 
 impl<F: FnMut(Event)> Reader<F> {
     fn run(mut self, stdout: impl Read, stderr_closed: &Receiver<()>) {
+        let read = crate::panics::catch(|| self.read_all(stdout));
+        if read.is_err() {
+            // Nobody reads the agent any more: it goes, as one that exited does.
+            self.stopper.stop();
+        }
+
+        self.report_exit(stderr_closed, read.err().as_deref());
+    }
+
+    /// Reads and handles the agent's messages, until its output ends.
+    fn read_all(&mut self, stdout: impl Read) {
         let mut stdout = BufReader::new(stdout);
         let mut line = Vec::new();
 
@@ -2040,7 +2056,11 @@ impl<F: FnMut(Event)> Reader<F> {
                 line = Vec::new();
             }
         }
+    }
 
+    /// Ends what waits on the agent, whose output ended or could not be read further because of
+    /// `problem`, and tells of its exit.
+    fn report_exit(&mut self, stderr_closed: &Receiver<()>, problem: Option<&str>) {
         // Gone at once, so a caller that asks during the wait below starts a fresh agent
         // instead of sending to this one.
         lock(&self.shared.state).gone = true;
@@ -2048,6 +2068,11 @@ impl<F: FnMut(Event)> Reader<F> {
 
         // A timeout or a gone sender both mean: stop waiting for the agent's last words.
         stderr_closed.recv_timeout(STDERR_GRACE).ok();
+        if let Some(problem) = problem {
+            // Last, so that it stays whole: the tail loses its start.
+            let mut stderr = lock(&self.shared.stderr);
+            stderr.extend_from_slice(format!("\n{problem}\n").as_bytes());
+        }
 
         let (closed, unprompted_why) = {
             let mut state = lock(&self.shared.state);
@@ -2599,7 +2624,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+    fn run(self, stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+        if crate::panics::catch(|| self.write_all(stdin, lines)).is_err() {
+            self.give_up();
+        }
+    }
+
+    fn write_all(&self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
         for Outgoing { line, kind } in lines {
             // Before the write: the agent cannot answer a message it has not been sent.
             lock(&self.shared.state).wrote(kind);

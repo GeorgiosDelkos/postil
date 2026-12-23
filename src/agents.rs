@@ -258,7 +258,7 @@ impl Scanner {
         let found = Arc::clone(&self.found);
         let finish = move || {
             // A `find` that panics leaves an empty path, so that no `Scanner::wait` waits for
-            // ever on a scan that ended (in a debug build: a release build aborts).
+            // ever on a scan that ended.
             let path = catch_unwind(AssertUnwindSafe(|| find())).unwrap_or_default();
             let mut state = lock(&shared);
             if state.scan == scan {

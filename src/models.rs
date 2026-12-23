@@ -201,7 +201,8 @@ impl ModelProber {
             }
 
             let started = |stopper: Stopper| keep_stopper(&shared, &key, probe, stopper);
-            let report = probe_fn(&key, &search_path, &started);
+            let report = crate::panics::catch(|| probe_fn(&key, &search_path, &started))
+                .unwrap_or_else(|error| ModelReport::Failed { error });
             store(&shared, &key, probe, report);
         };
         let spawned = std::thread::Builder::new()
@@ -408,6 +409,18 @@ mod tests {
         assert_eq!(prober.query(&["a"]), [ModelReport::Loading]);
         prober.join_probes();
         assert_eq!(*lock(&calls), 3);
+    }
+
+    #[test]
+    fn a_probe_that_panics_is_a_failed_report() {
+        let (prober, _) = counting(|_| panic!("no models"));
+        prober.query(&["a"]);
+        prober.join_probes();
+        let report = prober.query(&["a"]);
+        assert!(
+            matches!(&report[..], [ModelReport::Failed { error }] if error.contains("no models")),
+            "{report:?}"
+        );
     }
 
     #[test]

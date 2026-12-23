@@ -15,6 +15,7 @@ use super::{
 use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, StopReason};
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
+use crate::panics;
 use crate::repo::Repo;
 use crate::review;
 use crate::run::log::{Entry, Point, Run, remove_thread_lock};
@@ -87,6 +88,9 @@ impl Runner {
             pending.thread.clone(),
         );
         let start_agent = move || {
+            #[cfg(test)]
+            runner.panic_if("start");
+
             let mut pending = pending;
             let id = pending.thread.id.clone();
             let run_id = pending.run.state().header.id.clone();
@@ -181,7 +185,9 @@ impl Runner {
             (runner.notify)();
         };
         let start = move || {
-            start_agent();
+            if let Err(problem) = panics::catch(start_agent) {
+                return cleaner.end_after_panic(&run, &thread, &problem);
+            }
 
             // Every slots guard is dropped by now. A run that ended here (its worktree could not
             // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
@@ -735,7 +741,10 @@ impl Runner {
             wanted
         };
         if wanted {
-            match self.commit_worktree(run, thread, Point::After, None) {
+            // Whatever becomes of it, those who wait for `after_busy` must go on.
+            let committed = panics::catch(|| self.commit_worktree(run, thread, Point::After, None))
+                .unwrap_or_else(|problem| Err(Error::Internal(problem)));
+            match committed {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }

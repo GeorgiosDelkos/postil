@@ -714,20 +714,30 @@ impl Memory {
             dir,
         };
 
+        let set_up = |path: &Path| match job {
+            Job::Check { .. } => None,
+            Job::Setup => Some(self.quickstart(path, &at)),
+            Job::UpgradeS3(request) => Some(self.run_upgrade_s3(path, &at, request)),
+            Job::JoinBundle(bundle) => Some(self.run_join_bundle(path, &at, bundle)),
+        };
         let setup = match (job, &program) {
             (Job::Check { .. }, _) => None,
             (_, None) => Some(Setup::Failed {
                 error: format!("{PROGRAM} is not installed on PATH"),
             }),
-            (Job::Setup, Some(path)) => Some(self.quickstart(path, &at)),
-            (Job::UpgradeS3(request), Some(path)) => Some(self.run_upgrade_s3(path, &at, request)),
-            (Job::JoinBundle(bundle), Some(path)) => Some(self.run_join_bundle(path, &at, bundle)),
+            (_, Some(path)) => crate::panics::catch(|| set_up(path))
+                .unwrap_or_else(|error| Some(Setup::Failed { error })),
         };
 
-        let state = match program {
-            None => State::Missing,
-            Some(path) => self.doctor(path, &at),
-        };
+        let state =
+            match program {
+                None => State::Missing,
+                Some(path) => crate::panics::catch(|| self.doctor(path.clone(), &at))
+                    .unwrap_or_else(|problem| State::Unconfigured {
+                        path,
+                        problem: Some(problem),
+                    }),
+            };
 
         let mut inner = self.lock();
         // A set up is always the latest job when it ends (module docs, "Invariants"); its
@@ -1497,7 +1507,14 @@ impl Memory {
             match self.next_task(server.as_ref().map(|running| running.epoch)) {
                 Wake::Closed => return self.stop(server.take()),
                 Wake::Moved => self.stop(server.take()),
-                Wake::Task(next) => self.run_task(&mut server, &next),
+                Wake::Task(next) => {
+                    let ran = crate::panics::catch(|| self.run_task(&mut server, &next));
+                    if let Err(problem) = ran {
+                        // What the server was asked last is not known.
+                        self.stop(server.take());
+                        self.fail_task(&next, &problem);
+                    }
+                }
             }
         }
     }
@@ -1530,6 +1547,33 @@ impl Memory {
                 .wait(inner)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Ends `next`, whose work panicked, with `problem` for its answer, so that nobody asks for it
+    /// again at once. One that a caller waits for ends as the caller's channel closes, with `next`.
+    fn fail_task(&self, next: &Next, problem: &str) {
+        let mut inner = self.lock();
+        let calls = &mut inner.calls;
+        calls.running = None;
+        if calls.epoch == next.epoch {
+            let failed = problem.to_owned();
+            match &next.task {
+                Task::Recall(query) => {
+                    calls.recalls.insert(query.text.clone(), Err(failed));
+                }
+                Task::Detail(id) => {
+                    calls.details.insert(id.clone(), Err(failed));
+                }
+                Task::Refresh => calls.refreshed = Some((Instant::now(), Err(failed))),
+                Task::Remember(job) => {
+                    let answer = (Instant::now(), Err(failed));
+                    calls.remembered.insert(job.clone(), answer);
+                }
+                Task::Review(_) | Task::HubRecall(_) | Task::Taste(_) => {}
+            }
+        }
+
+        self.shared.changed.notify_all();
     }
 
     fn run_task(&self, server: &mut Option<Running>, next: &Next) {

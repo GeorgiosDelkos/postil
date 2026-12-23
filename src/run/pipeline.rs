@@ -25,6 +25,7 @@ use crate::lane::{
     ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
+use crate::panics;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{
@@ -3676,7 +3677,9 @@ impl Runner {
                 self.pipeline_changed();
                 // The turn's end is logged and its slot let go by now: the step takes the
                 // thread's lock as the page's own Open PR and Push do.
-                self.take_autopilot_step(thread_id);
+                if let Err(why) = panics::catch(|| self.take_autopilot_step(thread_id)) {
+                    self.end_autopilot_step(thread_id, AutopilotEnd::Failed { why });
+                }
             }
             Step::Rest => self.pipeline_changed(),
         }
@@ -3904,7 +3907,19 @@ impl Runner {
         Some(nothing_implemented(left, kind, &reply, refused.as_deref()))
     }
 
+    /// Launches stage `stage_index`, which the pipeline of thread `thread_id` waits for. A panic is
+    /// an error like any other, so the caller fails the stage or puts the pipeline back.
     fn launch_next_pipeline_stage(
+        self: &Arc<Self>,
+        thread_id: &str,
+        stage_index: usize,
+        revision_feedback: Option<&str>,
+    ) -> Result<()> {
+        panics::catch(|| self.launch_stage_now(thread_id, stage_index, revision_feedback))
+            .unwrap_or_else(|problem| Err(Error::Internal(problem)))
+    }
+
+    fn launch_stage_now(
         self: &Arc<Self>,
         thread_id: &str,
         stage_index: usize,

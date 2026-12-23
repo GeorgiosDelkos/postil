@@ -1861,6 +1861,41 @@ fn changes_compare_with_the_files_now_without_a_snapshot_after_and_refuse_bad_lo
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+/// A panic on the thread that starts a run, on its agent's reader thread or on the one that
+/// launches it ends that run, saying so, and leaves nothing held: the note can be sent again.
+#[test]
+fn a_panic_ends_the_run_it_is_in_and_nothing_else() {
+    let repo = TempRepo::new("run-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    post_note(&site, "a.txt", 1, 1, "one");
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    for (at, run) in [("start", "R1"), ("event", "R2"), ("launch", "R3")] {
+        runner.panic_next(at);
+        let (status, body) = send(&site, &["N1"]);
+        let refused = status == StatusCode::INTERNAL_SERVER_ERROR;
+        assert_eq!(refused, at == "launch", "{at}: {body}");
+
+        // One that panicked as it was launched never became the latest run, as one whose worktree
+        // could not be made does not.
+        if at != "launch" {
+            wait_for(&site, &nudges, "failed");
+        }
+        let failed = get_json(&site, &format!("{RUN}?id={run}"));
+        assert_eq!(failed["status"], "failed", "{at}: {failed}");
+        let last = failed["entries"].as_array().unwrap().last().unwrap();
+        let error = last["error"].as_str().unwrap();
+        assert!(error.contains("Postil hit an error of its own"), "{failed}");
+        assert_eq!(failed["id"], run, "{at}");
+        assert_eq!(runner.live(), [], "{at}");
+    }
+
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+}
+
 #[test]
 fn a_commit_that_fails_is_the_run_s_problem_and_its_work_stays_in_the_worktree() {
     let repo = TempRepo::new("run-no-commit");

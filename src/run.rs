@@ -108,6 +108,7 @@ use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
+use crate::panics;
 use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
 #[cfg(test)]
@@ -465,6 +466,9 @@ pub(crate) struct Runner {
     /// otherwise.
     #[cfg(test)]
     making_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Where the next panic a test asked for comes ([`Runner::panic_next`]).
+    #[cfg(test)]
+    panic_at: Mutex<Option<&'static str>>,
     /// Holds the next launch for a kept agent, once, before it looks again whether the agent
     /// is there, until a test lets it go ([`Runner::hold_kept_launch`]): the agent may go in
     /// that window, which no request can otherwise be timed into.
@@ -549,6 +553,8 @@ impl Runner {
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]
             making_gate: Mutex::new(None),
+            #[cfg(test)]
+            panic_at: Mutex::new(None),
             #[cfg(test)]
             kept_gate: Mutex::new(None),
             #[cfg(test)]
@@ -2145,15 +2151,38 @@ impl Runner {
     /// [`Error::TurnRunning`] while a run of the thread is under way in this window, as
     /// [`Run::create`]; the error of `content`; and as [`Runner::place`], which fails the run
     /// too.
+    ///
+    /// [`Error::Internal`] when the launch panicked: its run, if it has one by then, has failed,
+    /// and nothing is left reserved, so callers do as for any launch that failed.
+    fn launch(
+        self: &Arc<Self>,
+        slots: MutexGuard<'_, Slots>,
+        new: NewRun,
+        content: impl FnOnce(&str) -> Result<Content>,
+    ) -> Result<()> {
+        let mut made = None;
+        panics::catch(|| self.launch_now(slots, new, content, &mut made)).unwrap_or_else(
+            |problem| {
+                if let Some(Launching { run, id, thread }) = made {
+                    self.end_run_after_panic(&run, &id, thread.as_ref(), &problem);
+                }
+
+                Err(Error::Internal(problem))
+            },
+        )
+    }
+
+    /// [`Runner::launch`], which puts the run in `made` once there is one.
     #[expect(
         clippy::too_many_lines,
         reason = "keeps slot reservation, lock-free run creation/placement, and agent spawn in one linear transaction"
     )]
-    fn launch(
+    fn launch_now(
         self: &Arc<Self>,
         mut slots: MutexGuard<'_, Slots>,
         new: NewRun,
         content: impl FnOnce(&str) -> Result<Content>,
+        made: &mut Option<Launching>,
     ) -> Result<()> {
         struct LaunchReservation<'a> {
             runner: &'a Runner,
@@ -2280,6 +2309,15 @@ impl Runner {
 
         let Created { run, prompt, marks } =
             self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
+        *made = Some(Launching {
+            run: Arc::clone(&run),
+            // A new thread is named after its first run.
+            id: match &place {
+                Place::Open(thread) => thread.id.clone(),
+                Place::New { .. } => run.state().header.id.clone(),
+            },
+            thread: None,
+        });
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
@@ -2291,6 +2329,12 @@ impl Runner {
                 return Err(error);
             }
         };
+
+        if let Some(made) = made {
+            made.thread = Some(thread.clone());
+        }
+        #[cfg(test)]
+        self.panic_if("launch");
 
         // The kept agent's session is to run this run: on record before the prompt goes, as a
         // new session is (`run/start.rs`), so a restart while it runs leaves a follow-up of it
@@ -3402,6 +3446,17 @@ impl Runner {
         }
     }
 
+    /// Has the next pass of the place `at` panic: `request`, `launch`, `start` or `event`.
+    pub(crate) fn panic_next(&self, at: &'static str) {
+        *lock(&self.panic_at) = Some(at);
+    }
+
+    /// Panics when [`Runner::panic_next`] asked for it here.
+    pub(crate) fn panic_if(&self, at: &'static str) {
+        let asked = lock(&self.panic_at).take_if(|asked| *asked == at);
+        assert!(asked.is_none(), "a test's panic at {at}");
+    }
+
     /// Moves every live run's first Stop back by [`FORCE_AFTER`], so a test can force a stop
     /// without waiting that long.
     pub(crate) fn backdate_stop(&self) {
@@ -3418,6 +3473,14 @@ impl Runner {
             });
         }
     }
+}
+
+/// The run a launch is starting ([`Runner::launch`]), of thread `id`.
+struct Launching {
+    run: Arc<Run>,
+    id: String,
+    /// The thread's record, once it is placed.
+    thread: Option<Thread>,
 }
 
 impl fmt::Debug for Runner {

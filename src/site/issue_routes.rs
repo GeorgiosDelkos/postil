@@ -225,7 +225,12 @@ impl Site {
         };
 
         let mut unlabelled = false;
-        let mut opened = open(&labels);
+        // Whatever became of it, the draft must leave `Opening`: nothing else moves it on.
+        let tried = |labels: &[String]| {
+            crate::panics::catch(|| open(labels))
+                .unwrap_or_else(|problem| Err(Error::Internal(problem)))
+        };
+        let mut opened = tried(&labels);
         // A label the repository does not have refuses the whole issue, before it is made:
         // the issue is worth more than its labels, and the page says they are missing.
         if let Err(error) = &opened
@@ -233,7 +238,7 @@ impl Site {
             && error.to_string().to_lowercase().contains("label")
         {
             unlabelled = true;
-            opened = open(&[]);
+            opened = tried(&[]);
         }
 
         let next = match opened {

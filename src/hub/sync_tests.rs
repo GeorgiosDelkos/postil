@@ -1943,6 +1943,30 @@ fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
 }
 
 #[test]
+fn a_tick_that_panics_does_not_end_the_scheduler() {
+    let fake = Fake::new("hub-scheduler-panic");
+    let (ticked, ticks) = std::sync::mpsc::channel();
+    fake.hub.start_scheduler(
+        Arc::new(|| SyncPace {
+            interval_secs: 600,
+            autopilot: false,
+        }),
+        Arc::new(|| false),
+        Arc::new(move || {
+            ticked.send(()).unwrap();
+            panic!("a tick's panic");
+        }),
+    );
+
+    for tick in 0..2 {
+        fake.hub.wake_scheduler();
+        let came = ticks.recv_timeout(Duration::from_secs(20));
+        assert!(came.is_ok(), "tick {tick} never came");
+    }
+    fake.hub.stop_scheduler();
+}
+
+#[test]
 fn a_wake_before_the_scheduler_starts_leaves_its_grace_in_place() {
     let fake = Fake::new("hub-scheduler-early-wake");
     fake.hub.wake_scheduler();

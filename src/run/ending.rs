@@ -13,10 +13,11 @@ use serde::Serialize;
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
+use crate::panics;
 use crate::repo::{Clashes, Repo};
 use crate::run::log::{
-    Header, Run, cannot_read, held_threads, hold_thread_lock, log_file, read_header, remove_log,
-    remove_thread_lock, run_number, run_numbers,
+    Entry, Header, Run, cannot_read, held_threads, hold_thread_lock, log_file, read_header,
+    remove_log, remove_thread_lock, run_number, run_numbers,
 };
 use crate::run::pipeline::PipelineStatus;
 use crate::run::{Released, Runner, Slot};
@@ -275,6 +276,61 @@ impl Runner {
         if notes.iter().all(|note| !left.contains(note)) {
             drop(self.delete_runs_without_notes());
         }
+    }
+
+    /// Fails `run`, of `thread`, and its pipeline's stage, after work on it panicked, saying
+    /// `problem` ([`Runner::end_run_after_panic`]).
+    pub(super) fn end_after_panic(&self, run: &Arc<Run>, thread: &Thread, problem: &str) {
+        self.end_run_after_panic(run, &thread.id, Some(thread), problem);
+
+        let run_id = run.state().header.id.clone();
+        let fail = || self.fail_pipeline_run(&thread.id, &run_id, problem.to_owned());
+        drop(panics::catch(fail));
+        drop(panics::catch(|| (self.notify)()));
+    }
+
+    /// Fails `run`, of thread `id`, after work on it panicked, saying `problem`: nothing else
+    /// would end it, and it would hold its thread and its agent for ever. `thread` is its record,
+    /// once it has one. Does what a turn that fails does: the agent goes before the run's end lets
+    /// another into the worktree. Called with no lock held, on the thread that caught the panic.
+    /// Each step runs whatever becomes of the others, as the panic may have come from one of them.
+    pub(super) fn end_run_after_panic(
+        &self,
+        run: &Arc<Run>,
+        id: &str,
+        thread: Option<&Thread>,
+        problem: &str,
+    ) {
+        let step = |step: &dyn Fn()| drop(panics::catch(step));
+
+        step(&|| {
+            let released = {
+                let mut slots = self.slots();
+                let slot = slots.by_thread.get_mut(id).filter(|slot| slot.holds(run));
+                slot.map(|slot| {
+                    slot.chain = None;
+                    slot.making = false;
+                    slot.release()
+                })
+            };
+            drop(released);
+        });
+
+        step(&|| {
+            run.record(Entry::Failed {
+                error: problem.to_owned(),
+            });
+        });
+
+        let run_id = run.state().header.id.clone();
+        step(&|| self.request_closed(id, &run_id, None));
+        if let Some(thread) = thread {
+            step(&|| self.forget_deleted_ask(run, thread));
+            step(&|| self.end_analysis_thread(run, thread));
+        }
+
+        step(&|| self.finish_plan_run(run));
+        step(&|| (self.notify)());
     }
 
     /// When `run`, in `thread`, is an analysis run that has ended, ends its thread

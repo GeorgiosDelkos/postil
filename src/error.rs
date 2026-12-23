@@ -255,6 +255,8 @@ pub enum Error {
     /// An agent speaks another protocol version or replied in a shape the app cannot read;
     /// the text says which.
     AgentProtocol(String),
+    /// Postil's own code panicked as it worked ([`crate::log_panics`]): what to tell of it.
+    Internal(String),
     /// An agent Postil does not start in this repository: it could not be made to ask for its
     /// tool calls there, or to keep the repository's code out. A follow-up is refused as the
     /// run was until the engineer fixes why: the run's log says so (`run/start.rs`), and its
@@ -725,6 +727,7 @@ impl fmt::Display for Error {
                 message,
             } => write!(f, "the agent refused {step}: {message} ({code})"),
             Self::AgentProtocol(problem) => write!(f, "the agent cannot be used: {problem}"),
+            Self::Internal(problem) => f.write_str(problem),
             Self::AgentNotStarted { agent, why } => {
                 write!(f, "{agent} is not started in this repository: {why}")
             }
@@ -1002,6 +1005,7 @@ impl std::error::Error for Error {
             | Self::AgentExited { .. }
             | Self::AgentRefused { .. }
             | Self::AgentProtocol(_)
+            | Self::Internal(_)
             | Self::AgentNotStarted { .. }
             | Self::ModelNotOffered { .. }
             | Self::ModelNotChoosable { .. }

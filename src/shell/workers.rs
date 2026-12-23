@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wry::http::{Method, Request};
+use wry::http::{Method, Request, StatusCode};
 
 use crate::error::{Error, Result};
-use crate::site::{Reply, Site};
+use crate::panics;
+use crate::site::{Reply, Site, reply};
 use crate::sync::lock;
 
 /// How a page worker hands an answer back: to wry's responder in the app, to a channel
@@ -156,13 +157,31 @@ fn spawn_worker_pool(
                     let Ok((request, answer)) = next else {
                         break;
                     };
-                    answer(site.respond(&request));
+                    // The worker lives on: a pool has four, and none is started again.
+                    drop(panics::catch(|| answer(respond(&site, &request))));
                 }
             })
             .map_err(Error::SpawnWorker)?;
     }
 
     Ok((tx, done))
+}
+
+/// The site's answer to `request`, or the error when making it panicked.
+fn respond(site: &Site, request: &Request<Vec<u8>>) -> Reply {
+    let respond = || {
+        #[cfg(test)]
+        site.panic_if("request");
+
+        site.respond(request)
+    };
+    panics::catch(respond).unwrap_or_else(|problem| {
+        reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            problem.into_bytes(),
+        )
+    })
 }
 
 /// Waits until `deadline` for the workers of a pool whose sender was dropped to answer what was
@@ -230,7 +249,7 @@ pub(super) fn spawn_site_worker(
                     }
                     Job::StartBackground => {
                         if let Some((site, ..)) = &open {
-                            site.start_background_services();
+                            drop(panics::catch(|| site.start_background_services()));
                         }
                     }
                     Job::Close => {
@@ -247,7 +266,7 @@ pub(super) fn spawn_site_worker(
 
                             // Closed here, not by the drop: a background service may hold the
                             // site a moment longer, past the app's exit.
-                            site.shutdown();
+                            drop(panics::catch(|| site.shutdown()));
                         }
 
                         closed();
@@ -263,8 +282,6 @@ pub(super) fn spawn_site_worker(
 #[cfg(test)]
 mod tests {
     use std::fs;
-
-    use wry::http::StatusCode;
 
     use super::*;
     use crate::site::tests::{TempRepo, post_note, run_site, send, wait_for};
@@ -320,6 +337,46 @@ mod tests {
             answered,
             [("first", StatusCode::OK), ("second", StatusCode::OK)]
         );
+    }
+
+    /// More requests that panic than a pool has workers: each is answered, and so is the next.
+    #[test]
+    fn a_request_that_panics_is_answered_and_its_worker_goes_on() {
+        let repo = TempRepo::new("worker-panics");
+        repo.write("a.txt", "a\n");
+        let (site, _nudges) = run_site(&repo, "writes");
+        post_note(&site, "a.txt", 1, 1, "one");
+        let runner = site.runner_for_repo(&repo.root).unwrap();
+
+        let (closed_sender, closed) = mpsc::channel();
+        let jobs =
+            spawn_site_worker(site, move || closed_sender.send(()).unwrap_or_default()).unwrap();
+        let ask = |method: &str, body: &str| {
+            let (sender, answer) = mpsc::channel();
+            let request = Request::builder()
+                .method(method)
+                .uri("postil://localhost/api/run")
+                .body(body.as_bytes().to_vec())
+                .unwrap();
+            let reply: Answer = Box::new(move |reply| sender.send(reply).unwrap());
+            jobs.send(Job::Answer(request, reply)).unwrap();
+
+            answer.recv_timeout(Duration::from_secs(60)).unwrap()
+        };
+
+        for _ in 0..6 {
+            runner.panic_next("request");
+            let reply = ask("POST", r#"{"notes": ["N1"]}"#);
+            assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let problem = String::from_utf8_lossy(reply.body()).into_owned();
+            assert!(problem.contains("a test's panic at request"), "{problem}");
+        }
+
+        let reply = ask("POST", r#"{"notes": ["N1"]}"#);
+        assert_eq!(reply.status(), StatusCode::OK, "{reply:?}");
+
+        jobs.send(Job::Close).unwrap();
+        closed.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
     #[test]
