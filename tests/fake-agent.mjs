@@ -919,7 +919,13 @@ async function prompt(id, params) {
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
         say(reported("Implemented changes."));
       } else if (scenario === "pipeline-decides" && promptText.includes("The answer:")) {
-        // The engineer's answer to its question, carried out.
+        // The engineer's answer to its question: half carried out until it is stopped, or done.
+        if (promptText.includes("The answer: half")) {
+          writeFileSync(`${process.cwd()}/half.txt`, "halfway\n");
+          await onCancel;
+
+          return send({ id, result: { stopReason: "cancelled" } });
+        }
         writeFileSync(`${process.cwd()}/implemented.txt`, "answered\n");
         if (promptText.includes("The answer: hold")) writeFileSync(`${process.cwd()}/hold`, "");
         // Said in a block of its own: its prompt, which it echoes, has the question after a

@@ -1442,14 +1442,28 @@ fn an_implementer_whose_options_are_objects_asks_for_a_decision() {
 /// Answers the decision pipeline `id` waits for with `text`, after its latest turn, and returns the
 /// answer's run.
 fn answer(site: &Site, id: &str, text: &str) -> String {
-    let asked = pipeline(site, id);
-    let latest = asked["historyRunIds"]
-        .as_array()
-        .and_then(|runs| runs.last());
-    let of = latest.and_then(|run| run.as_str()).unwrap_or(id);
-    let follow = serde_json::json!({ "of": of, "text": text }).to_string();
-    let (status, body) = post(site, &format!("{RUN}/follow"), &follow);
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let asked = pipeline(site, id);
+        let latest = asked["historyRunIds"]
+            .as_array()
+            .and_then(|runs| runs.last());
+        let of = latest.and_then(|run| run.as_str()).unwrap_or(id);
+        let follow = serde_json::json!({ "of": of, "text": text }).to_string();
+        let (status, body) = post(site, &format!("{RUN}/follow"), &follow);
+        if status == StatusCode::OK {
+            break;
+        }
+
+        // The turn before may still be taken in: the thread is busy for that moment, and the
+        // pipeline does not name that turn yet.
+        assert!(
+            status == StatusCode::CONFLICT || body.contains("already follows"),
+            "{body}"
+        );
+        assert!(Instant::now() < deadline, "{body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     get_json(site, RUN)["id"].as_str().unwrap().to_owned()
 }
@@ -1485,18 +1499,32 @@ fn an_answered_decision_goes_on_to_the_reviews() {
     assert_eq!(again["status"], "needsDecision", "{again}");
     assert_eq!(stage_statuses(&again), waiting, "{again}");
 
-    let answered = answer(&site, &id, "The answer: an env var.");
+    // An answer stopped in its middle leaves its edits, and the pipeline waiting.
+    let third = answer(&site, &id, "The answer: half.");
+    wait_for(&site, &nudges, "running");
+    let worktree = super::threads::thread(&site, &id)["path"].clone();
+    let half = Path::new(worktree.as_str().unwrap()).join("half.txt");
+    let deadline = Instant::now() + WAIT;
+    while !half.exists() {
+        assert!(Instant::now() < deadline, "the agent wrote no file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(stop(&site).0, StatusCode::OK);
+    wait_for_run(&site, &nudges, &third);
+    assert_eq!(pipeline(&site, &id)["status"], "needsDecision");
+
+    answer(&site, &id, "The answer: an env var.");
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
-    assert_eq!(done["implementRunId"], answered.as_str(), "{done}");
     assert!(done["decision"].is_null(), "{done}");
 
     let reviewer = &done["stages"][1];
     assert_eq!(reviewer["status"], "completed", "{done}");
     let run = reviewer["runId"].as_str().unwrap();
     let review = get_json(&site, &format!("{RUN}?id={run}"));
+    let prompt = review["prompt"].as_str().unwrap();
     assert!(
-        review["prompt"].as_str().unwrap().contains("+answered"),
-        "the reviewer is given the answer's work: {review}"
+        prompt.contains("+answered") && prompt.contains("+halfway"),
+        "the reviewer is given the answers' work: {review}"
     );
 }
 
@@ -1514,7 +1542,7 @@ fn the_reviews_of_an_answered_decision_stop_retry_and_outlast_a_restart() {
     // Postil was closed while the question waited.
     let (site, nudges) = run_site(&repo, "pipeline-decides");
     assert_eq!(pipeline(&site, &id)["status"], "needsDecision");
-    let answered = answer(&site, &id, "The answer: hold.");
+    answer(&site, &id, "The answer: hold.");
     wait_for_pipeline(&site, &nudges, &id, "running");
     let retry = serde_json::json!({ "pipeline": id }).to_string();
 
@@ -1539,7 +1567,6 @@ fn the_reviews_of_an_answered_decision_stop_retry_and_outlast_a_restart() {
     let (status, body) = post(&site, LANE_RETRY, &retry);
     assert_eq!(status, StatusCode::OK, "{body}");
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
-    assert_eq!(done["implementRunId"], answered.as_str(), "{done}");
     assert_eq!(stage_statuses(&done)[..2], ["completed", "completed"]);
 }
 

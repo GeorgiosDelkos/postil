@@ -2619,9 +2619,11 @@ engineer turns on one by one.
   plan too). It then leaves no edits behind and returns a structured `needsDecision`
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
   holding a concurrency slot). The stages after the implementer's wait. Once a follow-up that may
-  write carries out the engineer's answer, that turn is the implementer's work and the lane's
-  remaining stages run on it, as they would have without the question (2026-12-23; until then the
-  answer completed the pipeline and nobody reviewed it). A turn that asks again keeps the pipeline
+  write carries out the engineer's answer, the lane's remaining stages run on every change since
+  the implementer started, an answer cut short before it included, as they would have without the
+  question (2026-12-23; until then the answer completed the pipeline and nobody reviewed it). The
+  thread counts as busy until the pipeline says whether it goes on, and a pipeline another window
+  holds is answered there. A turn that asks again keeps the pipeline
   waiting, and one that leaves no change fails the implementer's stage. Should another pipeline
   have been started for the same issue or pull request meanwhile, the next stage fails saying so,
   and Retry runs it later. When the engineer applies the work or opens its pull request without
@@ -2758,8 +2760,9 @@ engineer turns on one by one.
   them (`pullRequestWork.detail`, the error's and Autopilot's note's hover text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
-    to its end is finished. One that goes on from the engineer's answer to its decision is
-    recorded as left once its reviews are through, "it stopped for your decision";
+    to its end is finished. One that asked for the engineer's decision is left to them from then
+    on, a later Retry included, and recorded so once its reviews are through, "it stopped for
+    your decision";
   - the engineer got there first: the pull request was opened already, or their own work
     on it is under way in this window;
   - a reviewer's finding carries no verdict of the judge;

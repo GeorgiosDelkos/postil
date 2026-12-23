@@ -467,6 +467,9 @@ pub(crate) struct Runner {
     /// otherwise.
     #[cfg(test)]
     making_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// The threads whose turn that may answer a decision is being taken in
+    /// ([`Runner::taking_answer`]). Taken last, with the slots held or without.
+    taking_answers: Mutex<HashSet<String>>,
     /// Where the next panic a test asked for comes ([`Runner::panic_next`]).
     #[cfg(test)]
     panic_at: Mutex<Option<&'static str>>,
@@ -554,6 +557,7 @@ impl Runner {
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]
             making_gate: Mutex::new(None),
+            taking_answers: Mutex::new(HashSet::new()),
             #[cfg(test)]
             panic_at: Mutex::new(None),
             #[cfg(test)]
@@ -1376,6 +1380,10 @@ impl Runner {
         let pipeline = self.pipeline_or_on_disk(&first);
         if let Some(pipeline) = &pipeline {
             pipeline.refuse_follow_up()?;
+            // The answer makes the pipeline go on, in the window that holds it.
+            if pipeline.status == pipeline::PipelineStatus::NeedsDecision {
+                self.refuse_if_held_elsewhere(pipeline)?;
+            }
         }
 
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
@@ -2231,9 +2239,11 @@ impl Runner {
             return Err(Error::Closing("the project"));
         }
 
-        // A worktree still being made or a launch in flight counts as busy.
+        // A worktree still being made or a launch in flight counts as busy, and so does an
+        // answer whose pipeline may go on in the thread.
         if let Place::Open(thread) = &new.place
-            && slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
+            && (slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
+                || self.takes_answer(&thread.id))
         {
             return Err(Error::TurnRunning);
         }
@@ -3192,13 +3202,14 @@ impl Runner {
     }
 
     /// Whether thread `id` is busy in this window ([`Slot::busy`]), or runs a pipeline between
-    /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]). The
+    /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]), or one
+    /// that may go on from the answer being taken in ([`Runner::taking_answer`]). The
     /// slots are let go here before the pipelines are asked. Where the two locks are held
     /// together (a launch that fails its pipeline's stage, [`Runner::fail_pipeline_run`]),
     /// the slots are taken first: nothing may take the slots while it holds the pipelines.
     fn thread_busy(&self, id: &str) -> bool {
         let busy = self.slots().by_thread.get(id).is_some_and(Slot::busy);
-        busy || self.runs_pipeline_in(id)
+        busy || self.takes_answer(id) || self.runs_pipeline_in(id)
     }
 
     /// Whether this window has a run under way, a review between two stages, whose next

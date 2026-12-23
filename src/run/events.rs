@@ -234,6 +234,10 @@ fn handle_event(runner: &Arc<Runner>, id: &str, generation: u64, event: Event) {
         return;
     }
 
+    // Held from before the end is logged, which frees the thread, to the end of this function.
+    let _answering = (ends_turn && ended_well && !read_only)
+        .then(|| runner.taking_answer(id))
+        .flatten();
     let event = match unfinished {
         Some(error) => Event::TurnEnded(TurnEnd::Failed(error)),
         None => event,
