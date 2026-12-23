@@ -52,6 +52,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     reason = "main is the command's one output function: usage, bench report, errors"
 )]
 fn main() -> ExitCode {
+    // First, so that no thread starts without it.
+    postil::log_panics();
+
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(problem) => {

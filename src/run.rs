@@ -62,6 +62,7 @@ mod conflicts;
 pub(crate) use conflicts::CONFLICT_RULES;
 mod ending;
 mod events;
+mod evidence;
 mod log;
 pub(crate) mod pipeline;
 mod prompts;
@@ -72,7 +73,7 @@ mod slots;
 mod start;
 
 pub(crate) use ending::Ending;
-use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
+use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot};
 #[cfg(test)]
 use events::{
     ends_merge_tool_call, is_destructive_tool_call, is_github_write_tool_call, is_merge_tool_call,
@@ -109,6 +110,7 @@ use crate::effort::EffortRan;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
+use crate::panics;
 use crate::profile::PromptProfile;
 use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
@@ -121,6 +123,7 @@ use crate::run::log::{
     run_number, run_numbers, try_run_lock, unreadable_summary,
 };
 use crate::run::prompts::{edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files};
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
@@ -465,6 +468,8 @@ pub(crate) struct Runner {
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
     pipeline_runs_on_disk: Mutex<Option<pipeline::RunsOnDisk>>,
+    /// Why the latest save of the pipelines failed, if it did ([`Runner::pipelines_not_saved`]).
+    pipelines_unsaved: Mutex<Option<String>>,
     /// Taken when this process first runs a pipeline here and held while this runner lives,
     /// so other windows read the pipelines it runs as running ([`pipeline::shared_owner_lock`]).
     owner: Mutex<Option<Arc<pipeline::OwnerLock>>>,
@@ -486,6 +491,12 @@ pub(crate) struct Runner {
     /// otherwise.
     #[cfg(test)]
     making_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// The threads whose turn that may answer a decision is being taken in
+    /// ([`Runner::taking_answer`]). Taken last, with the slots held or without.
+    taking_answers: Mutex<HashSet<String>>,
+    /// Where the next panic a test asked for comes ([`Runner::panic_next`]).
+    #[cfg(test)]
+    panic_at: Mutex<Option<&'static str>>,
     /// Holds the next launch for a kept agent, once, before it looks again whether the agent
     /// is there, until a test lets it go ([`Runner::hold_kept_launch`]): the agent may go in
     /// that window, which no request can otherwise be timed into.
@@ -535,6 +546,15 @@ impl Runner {
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
 
+        let pull_requests: HashSet<&str> = pipelines
+            .values()
+            .filter(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+            .map(|pipeline| pipeline.id.as_str())
+            .collect();
+        // One that cannot be written keeps its flag, and its runs are sandboxed all the same
+        // ([`Runner::is_pr_thread`]).
+        drop(thread::mark_untrusted(&repo, &pull_requests));
+
         Arc::new(Self {
             repo,
             agents,
@@ -562,6 +582,7 @@ impl Runner {
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
+            pipelines_unsaved: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),
@@ -570,6 +591,9 @@ impl Runner {
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]
             making_gate: Mutex::new(None),
+            taking_answers: Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            panic_at: Mutex::new(None),
             #[cfg(test)]
             kept_gate: Mutex::new(None),
             #[cfg(test)]
@@ -857,11 +881,12 @@ impl Runner {
             title,
             mode: Mode::Read,
         };
+        let profile = PromptProfile::of(&agent.name);
         let new = NewRun::new(agent, memory, Origin::Notes, place);
 
         let mut saved = None;
         let launched = self.launch(self.slots(), new, |run| {
-            let ask = notes::save_ask(&self.repo, checked, run)?;
+            let ask = notes::save_ask(&self.repo, checked, run, profile)?;
             saved = Some((ask.id.clone(), run.to_owned(), ask.review));
             Ok(Content {
                 notes: vec![ask.id],
@@ -1219,7 +1244,8 @@ impl Runner {
     }
 
     /// Launches the analysis run `planned` of `agent`, with team memory as `memory` says, in a
-    /// new read-only thread at commit `fork`, calling `opening` with the run's id under
+    /// new read-only thread at commit `fork`, its prompt ending with the rule that nothing is
+    /// changed ([`notes::ask_rules`]), calling `opening` with the run's id under
     /// `runs/active.lock` before its log exists ([`Run::create`]): an error there
     /// starts nothing.
     ///
@@ -1240,7 +1266,13 @@ impl Runner {
         planned: Planned,
         opening: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
-        let Planned { run, title, prompt } = planned;
+        let Planned {
+            run,
+            title,
+            mut prompt,
+        } = planned;
+        prompt.push_str(&notes::ask_rules(PromptProfile::of(&agent.name)));
+
         let slots = self.slots();
         if slots.analyzing() {
             return Err(analysis_under_way());
@@ -1409,13 +1441,7 @@ impl Runner {
 
         let raw_first = thread[0].state().header.id.clone();
         let first = self.thread_of_first_run(raw_first.clone());
-        // A pipeline under way asks for no follow-up: its next stage starts with no request,
-        // and at its Plan Gate nothing is approved yet, so an agent told to go on with the
-        // work would implement a plan the engineer has not answered.
-        let pipeline = self.pipeline_or_on_disk(&first);
-        if let Some(pipeline) = &pipeline {
-            pipeline.refuse_follow_up()?;
-        }
+        let pipeline = self.pipeline_followed_up(&first)?;
 
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
@@ -1477,7 +1503,13 @@ impl Runner {
         let same_conversation = kept.is_some() || reopenable.is_some();
         let reviewed = reviewed_since || kept.as_ref().is_some_and(|kept| kept.reviewed);
         let fresh = |mode| Prompt {
-            text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
+            text: fresh_follow_up(
+                &thread,
+                text,
+                mode,
+                pipeline.as_deref(),
+                PromptProfile::of(&agent.name),
+            ),
             files: thread_files(&thread, mode),
         };
         let prompt = if same_conversation {
@@ -1644,7 +1676,7 @@ impl Runner {
         // save (decided 2026-11-27), and the author's conversation stays as it was, for the
         // engineer's next follow-up.
         let prompt = Prompt {
-            text: fresh_draft(&thread, note, record.mode),
+            text: fresh_draft(&thread, note, record.mode, PromptProfile::of(&agent.name)),
             files: thread_files(&thread, record.mode),
         };
 
@@ -2200,15 +2232,38 @@ impl Runner {
     /// [`Error::TurnRunning`] while a run of the thread is under way in this window, as
     /// [`Run::create`]; the error of `content`; and as [`Runner::place`], which fails the run
     /// too.
+    ///
+    /// [`Error::Internal`] when the launch panicked: its run, if it has one by then, has failed,
+    /// and nothing is left reserved, so callers do as for any launch that failed.
+    fn launch(
+        self: &Arc<Self>,
+        slots: MutexGuard<'_, Slots>,
+        new: NewRun,
+        content: impl FnOnce(&str) -> Result<Content>,
+    ) -> Result<()> {
+        let mut made = None;
+        panics::catch(|| self.launch_now(slots, new, content, &mut made)).unwrap_or_else(
+            |problem| {
+                if let Some(Launching { run, id, thread }) = made {
+                    self.end_run_after_panic(&run, &id, thread.as_ref(), &problem);
+                }
+
+                Err(Error::Internal(problem))
+            },
+        )
+    }
+
+    /// [`Runner::launch`], which puts the run in `made` once there is one.
     #[expect(
         clippy::too_many_lines,
         reason = "keeps slot reservation, lock-free run creation/placement, and agent spawn in one linear transaction"
     )]
-    fn launch(
+    fn launch_now(
         self: &Arc<Self>,
         mut slots: MutexGuard<'_, Slots>,
         new: NewRun,
         content: impl FnOnce(&str) -> Result<Content>,
+        made: &mut Option<Launching>,
     ) -> Result<()> {
         struct LaunchReservation<'a> {
             runner: &'a Runner,
@@ -2256,9 +2311,11 @@ impl Runner {
             return Err(Error::Closing("the project"));
         }
 
-        // A worktree still being made or a launch in flight counts as busy.
+        // A worktree still being made or a launch in flight counts as busy, and so does an
+        // answer whose pipeline may go on in the thread.
         if let Place::Open(thread) = &new.place
-            && slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
+            && (slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
+                || self.takes_answer(&thread.id))
         {
             return Err(Error::TurnRunning);
         }
@@ -2273,6 +2330,7 @@ impl Runner {
             stage_read_only,
             skill_task,
             untrusted_checkout,
+            read_only_sandbox,
             reserve_notes,
             place,
         } = new;
@@ -2335,6 +2393,15 @@ impl Runner {
 
         let Created { run, prompt, marks } =
             self.create_run(&agent, origin, &place, stage_read_only, content)?;
+        *made = Some(Launching {
+            run: Arc::clone(&run),
+            // A new thread is named after its first run.
+            id: match &place {
+                Place::Open(thread) => thread.id.clone(),
+                Place::New { .. } => run.state().header.id.clone(),
+            },
+            thread: None,
+        });
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
@@ -2346,6 +2413,12 @@ impl Runner {
                 return Err(error);
             }
         };
+
+        if let Some(made) = made {
+            made.thread = Some(thread.clone());
+        }
+        #[cfg(test)]
+        self.panic_if("launch");
 
         // The kept agent's session is to run this run: on record before the prompt goes, as a
         // new session is (`run/start.rs`), so a restart while it runs leaves a follow-up of it
@@ -2460,6 +2533,11 @@ impl Runner {
             };
 
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
+            let sandbox = if read_only_sandbox {
+                SandboxMode::ReadOnly
+            } else {
+                SandboxMode::for_untrusted(untrusted_checkout)
+            };
             let reopen = match conversation {
                 Conversation::Reopen(from) => Some(from),
                 Conversation::Kept(_) | Conversation::Fresh => None,
@@ -2476,6 +2554,7 @@ impl Runner {
                 review_recall,
                 skill_task,
                 untrusted_checkout,
+                sandbox,
                 reopen,
             };
 
@@ -2741,8 +2820,7 @@ impl Runner {
             // Its exit is not reported, so the snapshot after it is taken here, once nothing
             // can write any more. The run stays live until then, so a send is refused
             // (`TurnRunning`) meanwhile.
-            undo_if_live(self, &run, &thread);
-            self.record_end_snapshot(&run, &thread);
+            self.settle_worktree(&run, &thread);
             run.record(Entry::Failed {
                 error: "stopped: the agent did not stop when asked, so Postil ended it".to_owned(),
             });
@@ -3204,22 +3282,27 @@ impl Runner {
     }
 
     /// Whether thread `id` is busy in this window ([`Slot::busy`]), or runs a pipeline between
-    /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]). The
+    /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]), or one
+    /// that may go on from the answer being taken in ([`Runner::taking_answer`]). The
     /// slots are let go here before the pipelines are asked. Where the two locks are held
     /// together (a launch that fails its pipeline's stage, [`Runner::fail_pipeline_run`]),
     /// the slots are taken first: nothing may take the slots while it holds the pipelines.
     fn thread_busy(&self, id: &str) -> bool {
         let busy = self.slots().by_thread.get(id).is_some_and(Slot::busy);
-        busy || self.runs_pipeline_in(id)
+        busy || self.takes_answer(id) || self.runs_pipeline_in(id)
     }
 
     /// Whether this window has a run under way, a review between two stages, whose next
-    /// stage starts with no request from the page, or a pull request being opened. Closing the
+    /// stage starts with no request from the page, an answer to a decision being taken in, which
+    /// may start one too, or a pull request being opened. Closing the
     /// project does not stop an opening: it finishes and records its URL.
     pub(crate) fn busy(&self) -> bool {
         // The slots are let go before `pull_work` is taken: the two are never held together.
         let running = self.slots().busy();
-        running || self.opening_pull_request() || self.has_running_pipeline()
+        running
+            || self.taking_any_answer()
+            || self.opening_pull_request()
+            || self.has_running_pipeline()
     }
 
     /// Refuses every run from now on when this window has nothing under way ([`Runner::busy`])
@@ -3228,16 +3311,18 @@ impl Runner {
     /// from or put out of the background pool, and start a run after a check made apart from
     /// the close: the close would kill that run unasked. The slots are checked and sealed
     /// under one lock, the one every run starts under ([`Runner::launch`]), so such a run is
-    /// either seen here, and the project kept, or refused. The pipelines and pull requests are
-    /// asked first, their locks never held with the slots': a pipeline started after its check
+    /// either seen here, and the project kept, or refused. The pull requests are
+    /// asked first, their lock never held with the slots': a pipeline started after its check
     /// launches its first stage the same way.
     pub(crate) fn seal_if_idle(&self) -> bool {
         if self.opening_pull_request() || self.has_active_pipeline() {
             return false;
         }
 
+        // The pipelines are asked again: an answer taken in since may have set one going, and is
+        // no longer being taken in by then.
         let mut slots = self.slots();
-        if slots.busy() {
+        if slots.busy() || self.taking_any_answer() || self.has_active_pipeline() {
             return false;
         }
 
@@ -3296,21 +3381,27 @@ impl Runner {
         // the engineer was told of waits for nobody any more (issue #286).
         self.close_all_requests();
         for (run, thread) in runs {
-            // An analysis merging its reply ends the run itself, as a forced Stop leaves it,
-            // and ends its thread then.
-            let aborted = run.claim_end();
-            if aborted {
-                // As a forced Stop does: the agent's exit is not reported, so the snapshot
-                // after the run is taken here, or its changes view would stay empty. It runs
-                // `git add` on the request thread, quitting included.
-                undo_if_live(self, &run, &thread);
-                self.record_end_snapshot(&run, &thread);
-                run.record(Entry::Failed {
-                    error: "stopped: Postil closed the project while it ran".to_owned(),
-                });
-            }
-            self.finish_aborted_run(&run, &thread, aborted);
+            // A panic over one run leaves the others to be ended.
+            drop(panics::catch(|| self.end_closed_run(&run, &thread)));
         }
+    }
+
+    /// Ends `run`, of `thread`, whose agent [`Runner::close`] let go.
+    fn end_closed_run(&self, run: &Run, thread: &Thread) {
+        // An analysis merging its reply ends the run itself, as a forced Stop leaves it, and
+        // ends its thread then.
+        let aborted = run.claim_end();
+        if aborted {
+            // As a forced Stop does: the agent's exit is not reported, so the snapshot after the
+            // run is taken here, or its changes view would stay empty. It runs `git add` on the
+            // request thread, quitting included.
+            self.settle_worktree(run, thread);
+            run.record(Entry::Failed {
+                error: "stopped: Postil closed the project while it ran".to_owned(),
+            });
+        }
+
+        self.finish_aborted_run(run, thread, aborted);
     }
 
     /// Completes cleanup for a run that ended on close or failed startup: finishes any
@@ -3458,6 +3549,18 @@ impl Runner {
         }
     }
 
+    /// Has the next pass of the place `at` panic: `request`, `launch`, `start`,
+    /// `event`, `turn end`, `undo`, `snapshot` or `stage end`.
+    pub(crate) fn panic_next(&self, at: &'static str) {
+        *lock(&self.panic_at) = Some(at);
+    }
+
+    /// Panics when [`Runner::panic_next`] asked for it here.
+    pub(crate) fn panic_if(&self, at: &'static str) {
+        let asked = lock(&self.panic_at).take_if(|asked| *asked == at);
+        assert!(asked.is_none(), "a test's panic at {at}");
+    }
+
     /// Moves every live run's first Stop back by [`FORCE_AFTER`], so a test can force a stop
     /// without waiting that long.
     pub(crate) fn backdate_stop(&self) {
@@ -3474,6 +3577,14 @@ impl Runner {
             });
         }
     }
+}
+
+/// The run a launch is starting ([`Runner::launch`]), of thread `id`.
+struct Launching {
+    run: Arc<Run>,
+    id: String,
+    /// The thread's record, once it is placed.
+    thread: Option<Thread>,
 }
 
 impl fmt::Debug for Runner {

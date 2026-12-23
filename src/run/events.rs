@@ -15,6 +15,8 @@ use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::RunMemory;
 use crate::notes::Prompt;
+use crate::panics;
+use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::report;
 use crate::review::{self, Diff, Finding, Stage};
@@ -46,14 +48,38 @@ pub(super) enum Readiness {
 /// was let go. An agent that exited, or whose turn failed, is let go: the next send starts a
 /// fresh one, since a failed turn can mean a broken session (an adapter whose backend died,
 /// a sign-in that expired), and a lost conversation costs less than a stuck one.
-#[expect(
-    clippy::too_many_lines,
-    reason = "coordinates slot inspection, lock-free read-only undo, turn finish, and logging"
-)]
+///
+/// A panic here fails the run ([`Runner::end_after_panic`]), and the reader thread goes on.
 pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
     let Some(runner) = runner.upgrade() else {
         return;
     };
+
+    let held = || {
+        let mut slots = runner.slots();
+        let slot = slots.held_by(id, generation)?;
+
+        Some((slot.run.clone()?, slot.thread.clone()))
+    };
+    // Taken now for an event that ends a turn, as the slot may let its agent go on the way.
+    let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+    let before = ends_turn.then(held).flatten();
+
+    if let Err(problem) = panics::catch(|| handle_event(&runner, id, generation, event))
+        && let Some((run, thread)) = before.or_else(held)
+    {
+        runner.end_after_panic(&run, &thread, &problem);
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates slot inspection, lock-free read-only undo, turn finish, and logging"
+)]
+fn handle_event(runner: &Arc<Runner>, id: &str, generation: u64, event: Event) {
+    #[cfg(test)]
+    runner.panic_if("event");
+
     // A turn that ended on a refusal of Postil's, saying nothing after it, and not on a Stop,
     // is not the run's end: its agent is told the call stays refused and asked to go on. Grok
     // ends such a turn as cancelled (issue #295), Antigravity as `end_turn` (issue #335).
@@ -64,7 +90,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         usage,
         cost,
     }) = &event
-        && ask_to_go_on(&runner, id, generation, *usage, cost.clone())
+        && ask_to_go_on(runner, id, generation, *usage, cost.clone())
     {
         (runner.notify)();
 
@@ -80,6 +106,10 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     );
 
     let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+    #[cfg(test)]
+    if ends_turn {
+        runner.panic_if("turn end");
+    }
 
     // Each of these ends the turn too.
     let ends_agent = matches!(
@@ -171,7 +201,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
     let undone = match (&run, &thread) {
         (Some(run), Some(thread)) if read_only && run.state().live() => {
-            undo_read_only(&runner, run, thread)
+            undo_read_only(runner, run, thread)
         }
         _ => None,
     };
@@ -182,7 +212,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         skip_end_snapshot,
     } = match (&run, &thread) {
         (Some(run), Some(thread)) if ended_well && !read_only => {
-            settle_writable(&runner, id, run, thread)
+            settle_writable(runner, id, run, thread)
         }
         _ => Settled::default(),
     };
@@ -198,13 +228,17 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         && !one_turn
         && let Some(run) = &run
         && runner.is_running_stage(id, &run.state().header.id)
-        && ask_for_report(&runner, id, generation, run, &event, &root_path)
+        && ask_for_report(runner, id, generation, run, &event, &root_path)
     {
         (runner.notify)();
 
         return;
     }
 
+    // Held from before the end is logged, which frees the thread, to the end of this function.
+    let _answering = (ends_turn && ended_well && !read_only)
+        .then(|| runner.taking_answer(id))
+        .flatten();
     let event = match unfinished {
         Some(error) => Event::TurnEnded(TurnEnd::Failed(error)),
         None => event,
@@ -214,7 +248,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     let edited = undone.is_some();
     let (released, next) = if ends_turn {
         let Some(finished) = finish_turn_slot(
-            &runner,
+            runner,
             id,
             generation,
             ends_agent || one_turn,
@@ -274,7 +308,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         // Read before the end is logged, which releases the thread's lock: the worktree is
         // still the run's.
         let before_end = match (&thread, ended_well && !edited) {
-            (Some(thread), true) if analyzing => finish_analysis(&runner, run, thread),
+            (Some(thread), true) if analyzing => finish_analysis(runner, run, thread),
             (_, true) => report_entry(run, root),
             (_, false) => None,
         };
@@ -1823,10 +1857,19 @@ fn undoing<T>(run: &Run, undo: impl FnOnce() -> T) -> Option<T> {
         state.undo_busy = true;
     }
 
-    let undone = undo();
-    run.git_ended(|state| state.undo_busy = false);
+    // Let go by a panic too, or whoever waits for it would for ever.
+    let _undoing = Undoing(run);
 
-    Some(undone)
+    Some(undo())
+}
+
+/// The undo under way in a run's worktree ([`undoing`]), over when dropped.
+struct Undoing<'a>(&'a Run);
+
+impl Drop for Undoing<'_> {
+    fn drop(&mut self) {
+        self.0.git_ended(|state| state.undo_busy = false);
+    }
 }
 
 /// Whether `tree`, `thread`'s worktree, is as its last commit left it: nothing changed, its
@@ -1845,6 +1888,9 @@ fn is_untouched(tree: &Repo, thread: &Thread) -> bool {
 
 /// [`undo_read_only`], once no other caller undoes in the worktree.
 fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
+    #[cfg(test)]
+    runner.panic_if("undo");
+
     // Who changed files: a proposing reviewer, by its place in the review, or the agent of a
     // read-only run: a run of a thread that only reads, or a memory draft in any thread.
     let reviewer = {
@@ -2098,7 +2144,11 @@ fn ask_to_go_on(
     let (Held::Ready { agent, .. }, Some(run)) = (&slot.agent, &slot.run) else {
         return false;
     };
-    let read_only = run.state().header.only_reads();
+    let read_only = {
+        let state = run.state();
+        let profile = PromptProfile::of(&state.header.agent);
+        state.header.only_reads().then_some(profile)
+    };
 
     // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
     // is read before the entry is written.
@@ -2111,17 +2161,25 @@ fn ask_to_go_on(
 }
 
 /// What an agent that ended its turn on a refusal of `refused` is told: that the refusal is
-/// Postil's rule for this run (one that may only read, when `read_only`), that the call will be
+/// Postil's rule for this run (one that may only read, when `read_only` gives its agent's
+/// profile), that the call will be
 /// refused again in any form, and to finish its task without it. It names no way around the
 /// gate, and asks for none.
-pub(crate) fn go_on_prompt(refused: &str, read_only: bool) -> String {
-    let why = if read_only {
-        "this run may only read and search: it may not change files, run commands, fetch \
-         URLs, or call tools that can write"
-    } else {
-        "Postil's gates forbid it in this run (Postil itself merges, pushes and writes to \
-         GitHub, and refuses commands that destroy work)"
-    };
+pub(crate) fn go_on_prompt(refused: &str, read_only: Option<PromptProfile>) -> String {
+    let why = read_only.map_or_else(
+        || {
+            "Postil's gates forbid it in this run (Postil itself merges, pushes and writes to \
+             GitHub, and refuses commands that destroy work)"
+                .to_owned()
+        },
+        |profile| {
+            format!(
+                "this run may only read and search: it may not change files, {}, fetch URLs, or \
+                 call tools that can write",
+                profile.refused_commands()
+            )
+        },
+    );
     format!(
         "Postil refused your tool call {refused}, because {why}. This is Postil's rule for this \
          run, not a fault of the call: it will be refused again, in this form or any other, so \

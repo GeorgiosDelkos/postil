@@ -11,8 +11,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readSync,
   renameSync,
@@ -832,6 +834,7 @@ async function prompt(id, params) {
 
   switch (scenario) {
     case "pipeline":
+    case "pipeline-checks":
     case "pipeline-describes":
     case "pipeline-decides":
     case "pipeline-decides-unreadable":
@@ -844,6 +847,8 @@ async function prompt(id, params) {
     case "pipeline-pr-finds":
     case "pipeline-pr-refused":
     case "pipeline-pr-strays":
+    case "pipeline-pr-fails":
+    case "pipeline-pr-unchecked":
     case "pipeline-asks-github":
     case "pipeline-grok":
     case "pipeline-grok-exits":
@@ -863,12 +868,25 @@ async function prompt(id, params) {
         "pipeline-pr-finds",
         "pipeline-pr-refused",
         "pipeline-pr-strays",
+        "pipeline-pr-fails",
+        "pipeline-pr-unchecked",
       ].includes(scenario);
       const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
 
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
+      }
+
+      // A reviewer of work the engineer's answer asked to hold works until it is stopped.
+      if (
+        scenario === "pipeline-decides" &&
+        promptText.includes("Do not change any file") &&
+        existsSync(`${process.cwd()}/hold`)
+      ) {
+        await onCancel;
+
+        return send({ id, result: { stopReason: "cancelled" } });
       }
 
       if (finds && promptText.includes("You are the last reviewer")) {
@@ -941,6 +959,27 @@ async function prompt(id, params) {
         await claudeCalls(`claude${prompts}`, params.sessionId);
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
         say(reported("Implemented changes."));
+      } else if (scenario === "pipeline-decides" && promptText.includes("The answer:")) {
+        // The engineer's answer to its question: half carried out until it is stopped, or done.
+        if (promptText.includes("The answer: half")) {
+          writeFileSync(`${process.cwd()}/half.txt`, "halfway\n");
+          await onCancel;
+
+          return send({ id, result: { stopReason: "cancelled" } });
+        }
+        if (promptText.includes("The answer: garbled")) {
+          // A second question, in a block that is not JSON, and no change.
+          say(
+            'Which store?\n\n```json\n{"needsDecision": true, "options": [{"option": "env",}]}\n```',
+          );
+
+          return send({ id, result: { stopReason: "end_turn" } });
+        }
+        writeFileSync(`${process.cwd()}/implemented.txt`, "answered\n");
+        if (promptText.includes("The answer: hold")) writeFileSync(`${process.cwd()}/hold`, "");
+        // Said in a block of its own: its prompt, which it echoes, has the question after a
+        // restart, and would read as asked again.
+        say('Implemented the answer.\n\n```json\n{"needsDecision": false}\n```');
       } else if (scenario === "pipeline-decides") {
         // An implementer that stops for a decision, its options objects as real Claude
         // wrote them (issue #291).
@@ -995,6 +1034,20 @@ async function prompt(id, params) {
         // judges of a pull request, which only read, get here too.
         const implementing = promptText.includes("You are implementing a GitHub issue");
         if (implementing) writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        // The check it reports as passed: seen in its log, unless it never ran it or it failed.
+        const checked = writesPr || scenario === "pipeline-checks";
+        if (implementing && checked && scenario !== "pipeline-pr-unchecked") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "check",
+            title: "cargo test",
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: "cargo test" },
+            rawOutput: { exit_code: scenario === "pipeline-pr-fails" ? 101 : 0 },
+          });
+        }
+
         if (implementing && writesPr) {
           // What it says in the middle of its turn, then the message it ends on: the pull
           // request between its marks, and the author's report last.
@@ -1038,6 +1091,34 @@ async function prompt(id, params) {
       if (scenario.endsWith("-exits")) process.exit(0);
 
       return;
+    }
+    case "prompt-set": {
+      // The prompt set's own agent (src/run/pipeline/prompt_set.rs): it answers the task its
+      // prompt names from the folder of tasks `extra[0]`, with the known answer when
+      // `extra[1]` is "solves", and as an agent that sees nothing would otherwise.
+      const [tasks, how] = extra;
+      const folder = readdirSync(tasks).find((name) =>
+        blocks[0].includes(JSON.parse(readFileSync(join(tasks, name, "task.json"), "utf8")).title),
+      );
+      const task = JSON.parse(readFileSync(join(tasks, folder, "task.json"), "utf8"));
+      const known = task.known ?? [];
+      const solves = how === "solves";
+      const block = (value) => say(`Done.\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\``);
+
+      if (task.kind === "build") {
+        if (solves) cpSync(join(tasks, folder, "fixed"), process.cwd(), { recursive: true });
+        else writeFileSync(join(process.cwd(), "NOTES.md"), "To do.\n");
+        block({ steps: [], checks: [] });
+      } else if (task.kind === "plan") {
+        const solved = { summary: task.title, risks: known.map(({ right }) => right[0]) };
+        block(solves ? solved : task.naive);
+      } else if (solves) {
+        block(known.map(({ right, paths }) => ({ path: paths[0], line: 1, finding: right[0] })));
+      } else {
+        block([{ path: "package.json", line: 1, finding: "The package has no description." }]);
+      }
+
+      return send({ id, result: { stopReason: "end_turn" } });
     }
     case "echo-session":
     case "refuse-servers":
@@ -1992,9 +2073,9 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft":
     case "memory-draft-writes": {
-      // A thread's agent that answers its notes with a line, and a memory draft (src/run.rs,
-      // `DRAFT_ASK`) with the block it asks for. `memory-draft-writes` breaks the draft's rules
-      // first: it asks to edit, then edits a.txt without asking.
+      // A thread's agent that answers its notes with a line, and a memory draft (`draft_ask`,
+      // src/run/prompts.rs) with the block it asks for. `memory-draft-writes` breaks the draft's
+      // rules first: it asks to edit, then edits a.txt without asking.
       if (!blocks[0].includes("as a team memory")) {
         say("N1: done");
 

@@ -31,6 +31,7 @@ use crate::run::Runner;
 use crate::run::log::{Entry, Run, Status, read_header, run_number, run_numbers};
 use crate::run::pipeline::PipelineRun;
 use crate::run::slots::Pending;
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::thread::{self, AgentSession, Mode, Thread};
 
@@ -145,7 +146,7 @@ impl Pending {
             choice: &self.agent,
             cwd: &self.thread.path,
             mcp,
-            sandboxed: self.untrusted_checkout,
+            sandboxed: self.sandbox != SandboxMode::None,
         };
         match mismatch(&from.session, &under) {
             None => self.reopen = Some(from),

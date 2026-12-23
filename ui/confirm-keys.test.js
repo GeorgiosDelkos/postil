@@ -77,15 +77,18 @@ const BUTTONS = {
     oneThing: true,
   },
   "note card's delete": {
-    make: (repo, thing) => confirmOf.noteDelete("card", thing),
+    make: (repo, thing, work) => confirmOf.noteDelete("card", thing, work),
+    asks: ["any unapplied work", "unapplied work"],
     lasting: true,
   },
   "note dialog's Delete note": {
-    make: (repo, thing) => confirmOf.noteDelete("dialog", thing),
+    make: (repo, thing, work) => confirmOf.noteDelete("dialog", thing, work),
+    asks: ["any unapplied work", "unapplied work"],
     lasting: true,
   },
   "Work view note's Delete": {
-    make: (repo, thing) => confirmOf.noteDelete("work", thing),
+    make: (repo, thing, work) => confirmOf.noteDelete("work", thing, work),
+    asks: ["any unapplied work", "unapplied work"],
     lasting: true,
   },
   "plan's Delete": {

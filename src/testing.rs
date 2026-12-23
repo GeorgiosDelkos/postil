@@ -25,6 +25,26 @@ impl TempDir {
         Self(dir)
     }
 
+    /// As [`TempDir::new`], but in the build folder: a sandbox leaves the temporary folders open.
+    /// `None` when the build folder is in one of those itself. It may be inside Postil's own
+    /// checkout, so a test runs `git init` there before any other git.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn outside_temporary_folders(name: &str) -> Option<Self> {
+        let program = std::env::current_exe().and_then(fs::canonicalize).unwrap();
+        if ["/private/tmp", "/private/var/folders"]
+            .iter()
+            .any(|open| program.starts_with(open))
+        {
+            return None;
+        }
+
+        let dir = program.with_file_name(format!("postil-{}-tmp-{name}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("the build folder is writable");
+
+        Some(Self(dir))
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }

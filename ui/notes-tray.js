@@ -23,7 +23,8 @@ const LIST_ALL_KEY = "postil.listAllNotes";
 // `send` and `tab`. `runs` is the run panel (run-panel.js) and `menu` the context menu
 // (context-menu.js). The callbacks:
 // - `openNote(id)` opens a note's dialog, and `drawNoteDetail()` draws it again if open;
-// - `deleteNote(note)` deletes a note;
+// - `deleteNote(note, withWork)` deletes a note; `workDeletedWith(note)` names the work that
+//   goes with it (run.js), "" for none;
 // - `openSettings()` opens the settings;
 // - `beforeSend()` clears the way for the send step, and returns false when it cannot open;
 // - `restoreHeader()` gives the code pane's header back to the open file;
@@ -41,6 +42,7 @@ export function notesTray({
   openNote,
   drawNoteDetail,
   deleteNote,
+  workDeletedWith,
   openSettings,
   beforeSend,
   restoreHeader,
@@ -285,6 +287,8 @@ export function notesTray({
       body: note.body,
       outdated: note.anchor === "lost",
       status,
+      // Named on its delete button, which is drawn again when it changes.
+      deletes: workDeletedWith(note),
       sendable: canSendAlone() && !isResolved(note) && !isAsk(note) && !inLiveRun(note, liveIds),
     };
   }
@@ -393,22 +397,29 @@ export function notesTray({
   function deleteButton(item, note) {
     const button = el("button", "note-delete", "×");
     button.type = "button";
-    button.setAttribute("aria-label", `Delete note ${note.id}`);
+
+    // What the button says goes too, and all the delete is told of: one drawn anew says anew.
+    const work = workDeletedWith(note);
+    const what = `note ${note.id}${work && ` and ${work}`}`;
+    button.setAttribute("aria-label", `Delete ${what}`);
     button.dataset.focusKey = `note-delete:${note.id}`;
     actOnSecondClick(button, {
-      ...confirmOf.noteDelete("card", note.id),
+      ...confirmOf.noteDelete("card", note.id, work),
       area: item,
+
+      // A hold deletes with no word but the ×: only what has no work to lose.
+      hold: !work,
       arm: () => {
         item.classList.add("confirming");
-        button.textContent = "Delete";
-        button.setAttribute("aria-label", `Click again to delete note ${note.id}`);
+        button.textContent = work ? `Delete with ${work}` : "Delete";
+        button.setAttribute("aria-label", `Click again to delete ${what}`);
       },
       disarm: () => {
         item.classList.remove("confirming");
         button.textContent = "×";
-        button.setAttribute("aria-label", `Delete note ${note.id}`);
+        button.setAttribute("aria-label", `Delete ${what}`);
       },
-      act: () => deleteNote(note),
+      act: () => deleteNote(note, Boolean(work)),
     });
 
     return button;

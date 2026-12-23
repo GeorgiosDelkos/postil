@@ -67,10 +67,12 @@ pub(crate) struct Launch<'a> {
     /// `session/set_config_option` when a model is set) may take.
     pub(crate) timeout: Duration,
     /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for PR checkouts, `ReadOnly` for
-    /// background Hub issue evaluation). Any sandboxed mode also sets `CLAUDE_CODE_SAFE_MODE=1`
-    /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
-    /// instructions inside the checkout.
+    /// background Hub issue evaluation and an issue's planning stages). Any sandboxed mode also
+    /// sets `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers,
+    /// and auto-loaded repo instructions inside the checkout.
     pub(crate) sandbox: crate::sandbox::SandboxMode,
+    /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
+    pub(crate) branch: Option<&'a str>,
     /// Whether the run only reads: an agent that would reach the web on its own is started
     /// without it ([`agents::launch_args`]).
     pub(crate) read_only: bool,
@@ -1396,26 +1398,6 @@ impl PermissionResponder {
     }
 }
 
-/// The credentials a shell may have exported that an agent of an untrusted checkout is started
-/// without ([`Process::spawn`]).
-const INHERITED_SECRETS: [&str; 15] = [
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_PROFILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "NPM_TOKEN",
-    "NODE_AUTH_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "PYPI_API_TOKEN",
-    "TWINE_PASSWORD",
-    "DOCKER_AUTH_CONFIG",
-];
-
 /// The agent's process and what the threads around it share.
 struct Process {
     child: Child,
@@ -1778,12 +1760,17 @@ impl Process {
 
         let opencode = opencode::launches_opencode(program, &path, &words);
         let asking = asking_env(launch.cwd, opencode)?;
+        let opencode_content = asking
+            .iter()
+            .find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, content)| opencode::without_snapshots(content));
         let not_started = |source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
         };
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
-            .map_err(not_started)?;
+        let mut command =
+            crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox, launch.branch)
+                .map_err(not_started)?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -1809,6 +1796,10 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // No agent of a test is sandboxed: this says how it would have been.
+        #[cfg(test)]
+        command.env("POSTIL_TEST_SANDBOX", format!("{:?}", launch.sandbox));
+
         if launch.sandbox != crate::sandbox::SandboxMode::None {
             // Untrusted or read-only checkouts can contain `.claude/settings.json` hooks or
             // `.mcp.json` servers that execute outside ACP permission prompts on `session/new`.
@@ -1816,8 +1807,12 @@ impl Process {
 
             // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
-            for secret in INHERITED_SECRETS {
+            for secret in crate::sandbox::INHERITED_SECRETS {
                 command.env_remove(secret);
+            }
+
+            if let Some(content) = opencode_content {
+                command.env("OPENCODE_CONFIG_CONTENT", content);
             }
         }
 
@@ -1852,6 +1847,9 @@ impl Process {
             .and_then(|()| {
                 let reader = Reader {
                     shared: Arc::clone(&shared),
+                    stopper: Stopper {
+                        group: Arc::clone(&group),
+                    },
                     outbox: outbox.clone(),
                     on_event,
                     lossy_reported: None,
@@ -2059,6 +2057,8 @@ impl From<String> for Outgoing {
 /// message.
 struct Reader<F> {
     shared: Arc<Shared>,
+    /// Ends the agent when reading what it sends panicked.
+    stopper: Stopper,
     /// For replies to the agent's requests.
     outbox: Sender<Outgoing>,
     on_event: F,
@@ -2207,6 +2207,17 @@ fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
 
 impl<F: FnMut(Event)> Reader<F> {
     fn run(mut self, stdout: impl Read, stderr_closed: &Receiver<()>) {
+        let read = crate::panics::catch(|| self.read_all(stdout));
+        if read.is_err() {
+            // Nobody reads the agent any more: it goes, as one that exited does.
+            self.stopper.stop();
+        }
+
+        self.report_exit(stderr_closed, read.err().as_deref());
+    }
+
+    /// Reads and handles the agent's messages, until its output ends.
+    fn read_all(&mut self, stdout: impl Read) {
         let mut stdout = BufReader::new(stdout);
         let mut line = Vec::new();
 
@@ -2260,7 +2271,11 @@ impl<F: FnMut(Event)> Reader<F> {
                 line = Vec::new();
             }
         }
+    }
 
+    /// Ends what waits on the agent, whose output ended or could not be read further because of
+    /// `problem`, and tells of its exit.
+    fn report_exit(&mut self, stderr_closed: &Receiver<()>, problem: Option<&str>) {
         // Gone at once, so a caller that asks during the wait below starts a fresh agent
         // instead of sending to this one.
         lock(&self.shared.state).gone = true;
@@ -2268,6 +2283,11 @@ impl<F: FnMut(Event)> Reader<F> {
 
         // A timeout or a gone sender both mean: stop waiting for the agent's last words.
         stderr_closed.recv_timeout(STDERR_GRACE).ok();
+        if let Some(problem) = problem {
+            // Last, so that it stays whole: the tail loses its start.
+            let mut stderr = lock(&self.shared.stderr);
+            stderr.extend_from_slice(format!("\n{problem}\n").as_bytes());
+        }
 
         let (closed, unprompted_why) = {
             let mut state = lock(&self.shared.state);
@@ -2819,7 +2839,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+    fn run(self, stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+        if crate::panics::catch(|| self.write_all(stdin, lines)).is_err() {
+            self.give_up();
+        }
+    }
+
+    fn write_all(&self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
         for Outgoing { line, kind } in lines {
             // Before the write: the agent cannot answer a message it has not been sent.
             lock(&self.shared.state).wrote(kind);

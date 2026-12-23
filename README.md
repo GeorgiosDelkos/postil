@@ -237,6 +237,7 @@ JSON, so a script or an agent can read and write them too.
 | `~/.postil/trash/`                     | Worktrees of ended threads, being deleted      |
 | `~/.config/postil/settings.json`       | Agents, the default agent, reviewers, the look |
 | `~/.config/postil/layout.json`         | The widths of the panes                        |
+| `~/.config/postil/panics.log`          | Errors in Postil's own code, secrets masked   |
 | `~/.config/postil/recent.json`         | The recent projects                            |
 | `~/.config/postil/update.json`         | When GitHub was last asked for an update       |
 | `~/.config/postil/usage.jsonl`         | Each run's tokens and cost                     |
@@ -283,6 +284,15 @@ The Rust tests run end to end: they drive the app's HTTP routes against real git
 in temporary directories and a fake ACP agent (`tests/fake-agent.mjs`) over real pipes. One
 ignored test runs a real agent:
 `POSTIL_REAL_AGENT='<command>' cargo test real_agent -- --ignored`.
+
+To see what a prompt, a model or an effort does to an agent's work, run the prompt set: 12 small
+tasks with known answers (`tests/prompt-set/`), scored by the planted bugs found, false findings,
+hidden checks passed, traps named and time. It is run by hand and uses the agent's quota, so it
+only says what it would run until it is given `--go`:
+
+```sh
+scripts/prompt-set.sh --agent Claude --effort deep --task review
+```
 
 The window itself (the event loop, the webview, the menu bar) is built only on the main thread
 of a logged-in macOS session, which `cargo test` does not run tests on. `tests/window.rs` opens
@@ -359,7 +369,7 @@ Read it before a change of any size.
 | `src/highlight.rs`     | Syntax colors (single-file & batched) with a shared watchdog       |
 | `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
-| `src/sandbox.rs`       | macOS Seatbelt wrapper for untrusted fork-PR checkouts             |
+| `src/sandbox.rs`       | macOS Seatbelt wrapper for fork-PR checkouts and issue planning     |
 | `src/settings.rs`      | Settings and `settings.json`                                       |
 | `src/analysis.rs`, `src/analysis/` | Diagrams of the repository: prompts, checks, updates   |
 | `src/hub.rs`, `src/hub/` | The Hub: monitored repositories, cache, sync, scoring, events    |
