@@ -35,7 +35,7 @@ import { whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
-import { collectPrPipelines } from "./reviews-overview.js";
+import { asSent, collectPrPipelines, commenterOf } from "./reviews-overview.js";
 import {
   contextFill,
   elapsed,
@@ -54,6 +54,7 @@ import {
   pipelineStatusLabel,
   prNumberOf,
   onlyHereText,
+  ownCheckNote,
   pullWorkText,
 } from "./runs-overview.js";
 import {
@@ -1223,6 +1224,8 @@ export function runsView({
       pipeline.decision ?? null,
       pipeline.findings,
       pipeline.prReviewSubmitted,
+      pipeline.autopilotEnd ?? null,
+      pipeline.ownCheck ?? null,
       ui.gateBusy,
       record,
       onlyHereOf(record),
@@ -2682,7 +2685,8 @@ export function runsView({
 
     if (commentsError === null) {
       st.comments = comments;
-      st.selectedComments = new Set((comments ?? []).map((c) => c.id));
+      const ours = (comments ?? []).filter((c) => commenterOf(c).ours);
+      st.selectedComments = new Set(ours.map((c) => c.id));
     }
 
     st.commentsError = commentsError;
@@ -3068,11 +3072,8 @@ export function runsView({
     }
 
     // What Autopilot did not do for its own pipeline, and why; its failure is said once.
-    const stepNote = autopilotStepNote(pipeline, {
-      hasPr: Boolean(pr),
-      ahead: pushableOf(record),
-      ended: !actionable,
-    });
+    const standsAt = { hasPr: Boolean(pr), ahead: pushableOf(record), ended: !actionable };
+    const stepNote = autopilotStepNote(pipeline, standsAt);
     const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
     if (prError !== null && prError !== stepNote?.why) {
       const banner = el("div", "hub-banner tone-error", `PR error: ${prError}`);
@@ -3095,6 +3096,10 @@ export function runsView({
       sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
       runs.saidOnlyHere(record.id);
     }
+
+    const checked = ownCheckNote(pipeline, { ...standsAt, tip: record.tip });
+    if (checked)
+      sections.push(el("div", `hub-banner tone-${checked.tone} own-check`, checked.text));
 
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));
@@ -3168,11 +3173,18 @@ export function runsView({
           icon: "bolt",
           key: `address:${root.id}`,
         });
+        if (extras.comments.some((c) => !commenterOf(c).ours)) {
+          const hint =
+            "Comments from outside the repository are shown as the agent gets them. Read one before you tick it.";
+          cBox.append(el("p", "hub-insp-hint", hint));
+        }
+
         for (const c of extras.comments) {
+          const commenter = commenterOf(c);
           const row = el("div", "proposal-item");
           const cb = postilCheckbox({
             checked: extras.selectedComments.has(c.id),
-            ariaLabel: `Select comment by ${c.author || "reviewer"}`,
+            ariaLabel: `Select comment by ${c.author || "reviewer"}, ${commenter.says}`,
             onChange: (checked) => {
               if (checked) extras.selectedComments.add(c.id);
               else extras.selectedComments.delete(c.id);
@@ -3185,7 +3197,11 @@ export function runsView({
           const infoEl = el("div", "proposal-text");
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
-            markdownView(c.body, "md-small"),
+            el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
+            // Read before it is ticked, so whole: Markdown would hide a part of it.
+            commenter.ours
+              ? markdownView(c.body, "md-small")
+              : el("div", "comment-source", asSent(c.body)),
           );
           row.append(cb, infoEl);
           cBox.append(row);

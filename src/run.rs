@@ -451,6 +451,9 @@ pub(crate) struct Runner {
     check_command: Mutex<Option<check::CheckCommand>>,
     /// The checks under way, which end with this runner ([`Runner::close`]).
     checks: Mutex<crate::child::Groups>,
+    /// The checks of the engineer's own pipelines under way ([`Runner::check_own_work`]); a lock
+    /// held with no other but a check's own.
+    own_checks: Mutex<check::OwnChecks>,
     /// How long a check may run (shorter in tests).
     check_limit: Mutex<std::time::Duration>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
@@ -598,6 +601,7 @@ impl Runner {
             pull_work: Mutex::default(),
             check_command: Mutex::new(None),
             checks: Mutex::default(),
+            own_checks: Mutex::default(),
             check_limit: Mutex::new(check::CHECK_LIMIT),
             pipeline_waits: Mutex::new(stage_limits::waits_in(&pipelines)),
             pipelines: Mutex::new(pipelines),
@@ -3370,17 +3374,18 @@ impl Runner {
             || self.has_running_pipeline()
     }
 
-    /// Refuses every run from now on when this window has nothing under way ([`Runner::busy`])
-    /// and no pipeline waiting at its Plan Gate, and says whether it did: the caller closes the
-    /// project then. A request may hold this runner from before the project was switched away
-    /// from or put out of the background pool, and start a run after a check made apart from
-    /// the close: the close would kill that run unasked. The slots are checked and sealed
-    /// under one lock, the one every run starts under ([`Runner::launch`]), so such a run is
-    /// either seen here, and the project kept, or refused. The pull requests are
-    /// asked first, their lock never held with the slots': a pipeline started after its check
-    /// launches its first stage the same way.
+    /// Refuses every run from now on when this window has nothing under way
+    /// ([`Runner::busy`]), no check of the engineer's own work and no pipeline waiting at
+    /// its Plan Gate, and says whether it did: the caller closes the project then. A
+    /// request may hold this runner from before the project was switched away from or put
+    /// out of the background pool, and start a run after a check made apart from the close:
+    /// the close would kill that run unasked. The slots are checked and sealed under one
+    /// lock, the one every run starts under ([`Runner::launch`]), so such a run is either
+    /// seen here, and the project kept, or refused. The pull requests are asked first,
+    /// their lock never held with the slots': a pipeline started after its check launches
+    /// its first stage the same way.
     pub(crate) fn seal_if_idle(&self) -> bool {
-        if self.opening_pull_request() || self.has_active_pipeline() {
+        if self.opening_pull_request() || self.checks_own_work() || self.has_active_pipeline() {
             return false;
         }
 
@@ -3441,6 +3446,7 @@ impl Runner {
         // an in-flight `TurnEnded` callback cannot advance a pipeline while closing.
         drop(released);
         lock(&self.checks).close();
+        self.stop_own_checks();
         self.stop_all_pipelines();
 
         // Their runs end here, with no turn's end or Stop to close what they asked: what

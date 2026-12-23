@@ -14,6 +14,7 @@ import {
   pipelineStatusLabel,
   prNumberOf,
   onlyHereText,
+  ownCheckNote,
   pullWorkText,
   runCardLine,
   runWork,
@@ -198,6 +199,41 @@ test("what only a thread's worktree holds is named, a few by name", () => {
   assert.match(onlyHereText({ found: [".env", "data/"] }), /folder: \.env, data\/\. Apply/);
   assert.match(onlyHereText({ found: [..."abcdefg"] }), /: a, b, c, d, e and 2 more\./);
   assert.match(onlyHereText({ failed: "no git" }), /could not read .*: no git$/);
+});
+
+test("how the engineer's check of their own pipeline's work went is said", () => {
+  const commit = "abc1234def";
+  const checked = (check) =>
+    makePipeline("R1", {
+      status: "completed",
+      ownCheck: { command: "npm test", commit, ...check },
+    });
+  const open = { tip: commit, hasPr: false, ahead: false };
+  const passed = checked({ state: "passed" });
+  const failed = checked({
+    state: "failed",
+    why: "your check `npm test` failed (exit 1): 2 broke",
+  });
+  const text = (pipeline, at) => ownCheckNote(pipeline, at)?.text ?? null;
+
+  assert.equal(text(makePipeline("R1", { status: "completed" }), open), null);
+  assert.match(text(checked({ state: "underWay" }), open), /^Running your check/);
+  assert.equal(text(passed, open), "Your check `npm test` passed at abc1234");
+  assert.equal(
+    text(checked({ state: "stopped" }), open),
+    "Your check was stopped before it was done",
+  );
+  assert.deepEqual(ownCheckNote(failed, open), {
+    text: "Your check `npm test` failed (exit 1): 2 broke",
+    tone: "error",
+  });
+
+  // On its pull request only a failure still matters; at another commit, or once the thread
+  // ended, nothing does.
+  assert.equal(text(passed, { ...open, hasPr: true }), null);
+  assert.notEqual(text(failed, { ...open, hasPr: true }), null);
+  assert.equal(text(failed, { ...open, tip: "fff" }), null);
+  assert.equal(text(failed, { ...open, ended: true }), null);
 });
 
 test("what Autopilot did not do for its pipeline is said until the engineer has done it", () => {

@@ -1,22 +1,28 @@
-//! The check Postil runs itself on a thread's work before Autopilot opens its pull request or
-//! pushes to it: the command the engineer set for the repository in Settings, in the thread's
-//! worktree, on the very commit that is then sent.
+//! The check Postil runs itself on a thread's work: the command the engineer set for the
+//! repository in Settings. In the thread's worktree before Autopilot opens the work's pull request
+//! or pushes to it, on the very commit that is then sent ([`Runner::check_work`]); and in a copy of
+//! the work once a pipeline that is the engineer's to finish completes, to tell them how the work
+//! stands ([`Runner::check_own_work`]).
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::child::{self, ShellEnd};
+use serde::{Deserialize, Serialize};
+
+use crate::child::{self, Groups, ShellEnd};
 use crate::error::{Error, Result, error_chain};
 use crate::redact;
 use crate::review;
-use crate::run::Runner;
 use crate::run::pipeline::wait_words;
 use crate::run::pull::PullWork;
+use crate::run::{FLOOR, Runner};
 use crate::sandbox::{INHERITED_SECRETS, SandboxMode, agent_command};
 use crate::sync::lock;
-use crate::thread::{self, Thread};
+use crate::thread::{self, Scratch, Thread};
 
 /// How long a check may run (the owner's choice, 2026-12-23).
 pub(super) const CHECK_LIMIT: Duration = Duration::from_mins(15);
@@ -38,6 +44,39 @@ pub(super) enum Checked {
     /// The work is not known to hold, and why.
     Not(String),
 }
+
+/// The engineer's check of the work of a pipeline that is theirs to go on from, kept with the
+/// pipeline ([`Runner::check_own_work`]). It speaks of one commit: the page shows it while the
+/// thread is at that commit, and no longer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OwnCheck {
+    /// The command, its secrets masked.
+    pub(crate) command: String,
+    /// The commit it ran on.
+    pub(crate) commit: String,
+    #[serde(flatten)]
+    pub(crate) state: CheckState,
+}
+
+/// How an [`OwnCheck`] stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum CheckState {
+    /// Running. One a load finds with no live Postil behind it was cut short.
+    UnderWay,
+    Passed,
+    /// The work is not known to hold, and why.
+    Failed {
+        why: String,
+    },
+    /// Stopped before it was done: its thread ended, or the project closed.
+    Stopped,
+}
+
+/// The checks of the engineer's own pipelines under way, by thread id: each its own, to be stopped
+/// alone.
+pub(super) type OwnChecks = HashMap<String, Arc<Mutex<Groups>>>;
 
 impl Runner {
     /// Wires what gives the command that checks the repository's work
@@ -94,7 +133,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let job = move |search_path: &std::ffi::OsStr| {
             let _held = held;
-            let ran = runner.run_check(&thread, &command, search_path);
+            let ran = runner.run_check(&thread, &command, search_path, &runner.checks);
 
             Ok(ran.map_or_else(Checked::Not, |()| {
                 left_as_it_was(&runner, &home, &thread, tip)
@@ -105,14 +144,142 @@ impl Runner {
         Ok(())
     }
 
-    /// Runs `command` in the worktree of `thread`: in the sandbox, and without the credentials a
-    /// shell may have exported, when the thread is an untrusted one, as each that Autopilot
-    /// launched is. The error says why the work is not known to hold.
+    /// Runs the check on the work of pipeline `id`, which completed and is the engineer's to go
+    /// on from, and keeps with the pipeline how it went (the owner's choice, 2026-12-23). It tells
+    /// them, and never holds them up: it runs in a copy of the work ([`Scratch`]), so whatever they
+    /// do with the thread meanwhile neither waits for it nor meets what it writes, and it takes no
+    /// lock of the thread, which would count as one of the repository's live runs. Nothing runs
+    /// with no command set.
+    pub(super) fn check_own_work(self: &Arc<Self>, id: &str) {
+        let Some(command) = self.check_command() else {
+            return;
+        };
+        let Some(thread) = self.thread_record(id) else {
+            return;
+        };
+
+        let groups = Arc::new(Mutex::default());
+        let earlier = lock(&self.own_checks).insert(id.to_owned(), Arc::clone(&groups));
+        if let Some(earlier) = earlier {
+            lock(&earlier).close();
+        }
+        // A project that closed before this check was listed did not stop it.
+        if self.slots().closed {
+            self.stop_own_check(id);
+        }
+
+        let check = OwnCheck {
+            command: redact::tokens(&command),
+            commit: thread.tip.clone(),
+            state: CheckState::UnderWay,
+        };
+        self.keep_own_check(id, check.clone());
+
+        let (runner, mine) = (Arc::clone(self), Arc::clone(&groups));
+        let job = move |search_path: &OsStr| {
+            Ok(runner.check_in_a_copy(&thread, &command, search_path, &mine))
+        };
+        let (runner, id_after) = (Arc::clone(self), id.to_owned());
+        let after = move |ran: Option<std::result::Result<(), String>>| {
+            let state = match ran {
+                Some(Ok(())) => CheckState::Passed,
+                _ if lock(&groups).is_closed() => CheckState::Stopped,
+                Some(Err(why)) => CheckState::Failed { why },
+                None => CheckState::Failed {
+                    why: "Postil could not run your check".to_owned(),
+                },
+            };
+            {
+                // A pipeline that completed again since has another check, which says how it is.
+                let mut checks = lock(&runner.own_checks);
+                let latest = checks.get(&id_after);
+                if latest.is_some_and(|latest| !Arc::ptr_eq(latest, &groups)) {
+                    return;
+                }
+                checks.remove(&id_after);
+            }
+            runner.keep_own_check(&id_after, OwnCheck { state, ..check });
+        };
+        self.spawn_job(id, false, job, after);
+    }
+
+    /// Runs `command` on a copy of the work of `thread` ([`Runner::run_check`]). Not while the disk
+    /// is short, as what the check builds would take the room the engineer's next run needs. A
+    /// failure says what the copy lacks, which may be all that is wrong.
+    fn check_in_a_copy(
+        &self,
+        thread: &Thread,
+        command: &str,
+        search_path: &OsStr,
+        groups: &Mutex<Groups>,
+    ) -> std::result::Result<(), String> {
+        if let Some(free) = self.short_of_disk() {
+            return Err(format!(
+                "your check did not run: {} GB is free on the disk, under the {} GB Postil keeps \
+                 free",
+                free / 1_000_000_000,
+                FLOOR / 1_000_000_000
+            ));
+        }
+
+        let home = self.home.as_deref().ok_or(Error::NoHome);
+        let copy = home
+            .and_then(|home| Scratch::of(&self.repo, home, thread, &thread.tip))
+            .map_err(|error| {
+                format!(
+                    "your check did not run: its copy of the work could not be made: {}",
+                    last_words(&error_chain(&error))
+                )
+            })?;
+
+        self.run_check(copy.thread(), command, search_path, groups)
+            .map_err(|why| lacking(why, copy.lacks()))
+    }
+
+    /// Stops the engineer's check of the work of thread `id`, when one is under way: the thread
+    /// ends, and nobody is told of its work any more.
+    pub(super) fn stop_own_check(&self, id: &str) {
+        let check = lock(&self.own_checks).get(id).cloned();
+        if let Some(check) = check {
+            lock(&check).close();
+        }
+    }
+
+    /// Stops every check of an engineer's own pipeline: the project is closing.
+    pub(super) fn stop_own_checks(&self) {
+        for check in lock(&self.own_checks).values() {
+            lock(check).close();
+        }
+    }
+
+    /// Whether a check of an engineer's own pipeline is under way.
+    pub(super) fn checks_own_work(&self) -> bool {
+        !lock(&self.own_checks).is_empty()
+    }
+
+    /// Keeps `check` with pipeline `id`, and tells the page.
+    fn keep_own_check(&self, id: &str, check: OwnCheck) {
+        {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(id) else {
+                return;
+            };
+            pipeline.own_check = Some(check);
+            self.persist_pipelines(&mut map);
+        }
+
+        self.pipeline_changed();
+    }
+
+    /// Runs `command` in the worktree of `thread`, stopped when `groups` is closed: in the sandbox,
+    /// and without the credentials a shell may have exported, when the thread is an untrusted one,
+    /// as each that Autopilot launched is. The error says why the work is not known to hold.
     fn run_check(
         &self,
         thread: &Thread,
         command: &str,
-        search_path: &std::ffi::OsStr,
+        search_path: &OsStr,
+        groups: &Mutex<Groups>,
     ) -> std::result::Result<(), String> {
         let shown = redact::tokens(command);
         let mode = SandboxMode::for_untrusted(thread.untrusted);
@@ -122,7 +289,7 @@ impl Runner {
 
         let limit = *lock(&self.check_limit);
 
-        match child::run_shell(&mut process, limit, READ, &self.checks) {
+        match child::run_shell(&mut process, limit, READ, groups) {
             ShellEnd::NotStarted(error) => Err(format!(
                 "your check `{shown}` could not be started: {error}"
             )),
@@ -193,6 +360,18 @@ fn passed(shown: &str, code: Option<i32>, said: &[u8]) -> std::result::Result<()
     })
 }
 
+/// `why` a check failed, with what its copy of the work `lacks`, which can be git's own words.
+fn lacking(why: String, lacks: &[String]) -> String {
+    if lacks.is_empty() {
+        return why;
+    }
+
+    format!(
+        "{why} (its copy of the work lacks {})",
+        last_words(&lacks.join("; "))
+    )
+}
+
 /// The end of `text` on one line, its secrets masked, at most [`TOLD`] characters.
 fn last_words(text: &str) -> String {
     let masked = redact::tokens(text);
@@ -245,6 +424,20 @@ mod tests {
             assert!(!own.contains(&secret.to_owned()), "{secret}");
             assert!(theirs.contains(&secret.to_owned()), "{secret}");
         }
+    }
+
+    #[test]
+    fn what_a_copy_lacks_is_said_on_one_masked_line() {
+        let why = || "it failed".to_owned();
+        assert_eq!(lacking(why(), &[]), "it failed");
+
+        let lacks = [
+            "submodules: git said\nTOKEN=abc".to_owned(),
+            "env: b".to_owned(),
+        ];
+        let said = lacking(why(), &lacks);
+        assert!(!said.contains("abc") && !said.contains('\n'), "{said}");
+        assert!(said.ends_with("env: b)"), "{said}");
     }
 
     #[test]

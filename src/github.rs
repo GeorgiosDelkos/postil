@@ -221,6 +221,10 @@ pub(crate) struct GhPrComment {
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) author: String,
+    /// What the author is to the repository, in GitHub's word (`OWNER`, `MEMBER`,
+    /// `COLLABORATOR`, `CONTRIBUTOR`, `NONE`, ...); empty when GitHub gives none.
+    #[serde(default)]
+    pub(crate) association: String,
     pub(crate) body: String,
     #[serde(default)]
     pub(crate) path: Option<String>,
@@ -1159,6 +1163,7 @@ fn fetch_inline_pr_comments(
                     .and_then(Value::as_u64)
                     .map_or_else(String::new, |n| format!("rc-{n}")),
                 author: login(&item, "user"),
+                association: text(&item, "author_association"),
                 body,
                 path: item.get("path").and_then(Value::as_str).map(str::to_owned),
                 line: item
@@ -1238,6 +1243,7 @@ fn conversation_comments(
                     .and_then(Value::as_str)
                     .map_or_else(|| format!("{prefix}-{idx}"), str::to_owned),
                 author: login(item, "author"),
+                association: text(item, "authorAssociation"),
                 body: body.to_owned(),
                 path: None,
                 line: None,

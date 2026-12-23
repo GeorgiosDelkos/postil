@@ -376,6 +376,34 @@ export function onlyHereText(read) {
   return `Only in this thread's own folder: ${named}. Apply, Discard and Delete delete it. Copy out what you want to keep.`;
 }
 
+// What the engineer's check says of the work of a pipeline that is theirs to go on from
+// (`ownCheck`, src/run/check.rs): `{ text, tone }`, or null for none. It speaks of one commit, and
+// says nothing once the thread is at another `tip`, or `ended`. One that passed or was stopped says
+// nothing more once the work is on its pull request; one that failed still does.
+export function ownCheckNote(pipeline, { tip, hasPr, ahead, ended = false }) {
+  const check = pipeline?.ownCheck;
+  if (!check || pipeline.status !== "completed" || ended || check.commit !== tip) return null;
+
+  if (check.state === "underWay") {
+    return {
+      text: "Running your check on a copy of this work. You can go on meanwhile.",
+      tone: "info",
+    };
+  }
+  if (check.state === "failed") {
+    return { text: check.why.replace(/^y/, "Y"), tone: "error" };
+  }
+  if (hasPr && !ahead) return null;
+
+  return {
+    text:
+      check.state === "passed"
+        ? `Your check \`${check.command}\` passed at ${check.commit.slice(0, 7)}`
+        : "Your check was stopped before it was done",
+    tone: "info",
+  };
+}
+
 // The lane stage run `id` ran, as `{ pipeline, stage, failed }`, or null for a run of no lane.
 // A stage's latest run failed when its stage did; one a retry or a revised plan took the place of
 // is named by its record in `earlierTries`, and the pipeline's own id, its first run, is its first
