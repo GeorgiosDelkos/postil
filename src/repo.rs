@@ -1468,9 +1468,13 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`Error::SpawnGit`] when the fence cannot be put up, and git must then not run.
+    /// [`Error::WorktreeGitFiles`] when the fence cannot be put up, and git must then not run.
     pub(crate) fn fence_in(&mut self, branch: &str) -> Result<()> {
-        self.fence = GitFence::around(&self.root, branch).map_err(Error::SpawnGit)?;
+        self.fence =
+            GitFence::around(&self.root, branch).map_err(|error| Error::WorktreeGitFiles {
+                path: self.root.clone(),
+                problem: format!("it cannot be sandboxed there: {error}"),
+            })?;
 
         Ok(())
     }

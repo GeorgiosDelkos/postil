@@ -1025,10 +1025,20 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
 ///
 /// # Errors
 ///
-/// [`Error::WorktreeGitFiles`] when another branch is checked out, and the git errors.
+/// [`Error::WorktreeGitFiles`] when another branch is checked out, or the repository keeps its
+/// refs in a way that lets no commit be made inside the fence; and the git errors.
 pub(crate) fn check_commits_to(tree: &Repo, thread: &Thread) -> Result<()> {
     if !thread.untrusted {
         return Ok(());
+    }
+
+    // The fence opens one branch's file, and there all branches share theirs.
+    if tree.common_dir()?.join("reftable").is_dir() {
+        return Err(Error::WorktreeGitFiles {
+            path: thread.path.clone(),
+            problem: "Postil commits no pull request's changes in a repository with reftable refs"
+                .to_owned(),
+        });
     }
 
     let current = tree.branch()?;
@@ -2060,6 +2070,10 @@ mod tests {
         fs::write(record.join("HEAD"), format!("{fork}\n")).unwrap();
         let tree = open(&repo, &home, &thread).unwrap();
         check_commits_to(&tree, &thread).unwrap();
+
+        fs::create_dir(common.join("reftable")).unwrap();
+        let error = check_commits_to(&tree, &thread).unwrap_err();
+        assert!(error.to_string().contains("reftable"), "{error}");
     }
 
     /// What an untrusted thread's agent does to the git files once they were looked at leads
@@ -2073,11 +2087,19 @@ mod tests {
             return;
         }
 
-        let dir = TempDir::new("thread-fence");
+        let Some(dir) = TempDir::outside_temporary_folders("thread-fence") else {
+            eprintln!("skipped: the build folder is in a temporary folder");
+
+            return;
+        };
         let root = dir.path().join("app");
         fs::create_dir(&root).unwrap();
 
-        let repo = Repo::init(&root).unwrap();
+        // `Repo::init` would take the checkout of Postil that the build folder is in.
+        git(&root, &["init", "--quiet"]);
+        let repo = Repo::open(&root).unwrap();
+        assert_eq!(repo.root(), root, "never the checkout around it");
+        git(&root, &["config", "rerere.enabled", "true"]);
         git(
             &root,
             &["commit", "--quiet", "--allow-empty", "-m", "first"],
@@ -2103,11 +2125,17 @@ mod tests {
         git(&root, &["commit", "--quiet", "-m", "theirs"]);
         let theirs = git(&root, &["rev-parse", "HEAD"]);
         git(&root, &["checkout", "--quiet", "-"]);
+        // Made by the commit above; without it git would make it at the first conflict.
+        fs::remove_dir(root.join(".git/rr-cache")).unwrap();
         assert!(matches!(
             tree.merge_no_commit(&theirs).unwrap(),
             crate::repo::MergeStart::Conflicts(_)
         ));
         tree.abort_merge().unwrap();
+        tree.merge_no_commit(&theirs).unwrap();
+        fs::write(thread.path.join("a.txt"), "both\n").unwrap();
+        git(&thread.path, &["add", "a.txt"]);
+        let own = tree.commit_all("both").unwrap();
         fs::write(thread.path.join("b.txt"), "left\n").unwrap();
         assert_eq!(tree.changed().unwrap(), ["b.txt"]);
         tree.keep_worktree(&own, "fix").unwrap().expect("kept");

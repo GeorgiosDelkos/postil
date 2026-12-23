@@ -30,11 +30,15 @@ const DENIED_HOME_READ_DIRS: &[&str] = &[
     ".gnupg",
     ".kube",
     ".config/gh",
-    ".config/git",
     ".config/gcloud",
     ".azure",
     ".config/hippius-mem",
 ];
+
+/// Git's own folder under `$HOME`, which an agent must never read either: it may hold
+/// credentials beside the config, which Postil's own git needs ([`GitFence`]).
+#[cfg(any(target_os = "macos", test))]
+const GIT_CONFIG_DIR: &str = ".config/git";
 
 /// Sensitive single files under `$HOME` that an untrusted agent checkout must never read.
 #[cfg(any(target_os = "macos", test))]
@@ -749,15 +753,8 @@ fn push_home_denies(
         push_ci_regex_deny(lines, "file-write*", &target, false)?;
     }
 
-    // Deny credential reads (both raw and canonical paths so symlinked dotfiles like
-    // `~/.ssh -> ~/dotfiles/ssh` are also blocked).
-    for rel in DENIED_HOME_READ_DIRS {
-        push_deny_rule(lines, "file-read*", "subpath", &home.join(rel))?;
-    }
-
-    for rel in DENIED_HOME_READ_FILES {
-        push_deny_rule(lines, "file-read*", "literal", &home.join(rel))?;
-    }
+    push_credential_denies(lines, home)?;
+    push_deny_rule(lines, "file-read*", "subpath", &home.join(GIT_CONFIG_DIR))?;
 
     // Without its files the Keychain holds nothing for `/usr/bin/security` or any other program.
     // Its service stays reachable, since Codex loads the certificates it trusts through it.
@@ -777,6 +774,21 @@ fn push_home_denies(
             "literal",
             &home.join(".codex/auth.json"),
         )?;
+    }
+
+    Ok(())
+}
+
+/// Denies reading [`DENIED_HOME_READ_DIRS`] and [`DENIED_HOME_READ_FILES`] of `home` (both raw and
+/// canonical paths so symlinked dotfiles like `~/.ssh -> ~/dotfiles/ssh` are also blocked).
+#[cfg(any(target_os = "macos", test))]
+fn push_credential_denies(lines: &mut Vec<String>, home: &Path) -> std::io::Result<()> {
+    for rel in DENIED_HOME_READ_DIRS {
+        push_deny_rule(lines, "file-read*", "subpath", &home.join(rel))?;
+    }
+
+    for rel in DENIED_HOME_READ_FILES {
+        push_deny_rule(lines, "file-read*", "literal", &home.join(rel))?;
     }
 
     Ok(())
@@ -942,10 +954,11 @@ fn sbpl_escape(raw: &str) -> std::io::Result<String> {
     Ok(out)
 }
 
-/// What Postil's own git runs inside in the worktree of an untrusted thread: it reads what it
-/// likes and writes only that worktree, its git record, the shared objects and the thread's own
-/// branch. The thread's agent may write the git files there, and may still run as Postil commits:
-/// a link or a ref it puts in git's way then leads nowhere it could not write itself.
+/// What Postil's own git runs inside in the worktree of an untrusted thread: it writes only that
+/// worktree, its git record, the shared objects, the thread's own branch and temporary folders,
+/// and reads none of the credentials an agent there may not. The thread's agent may write the git
+/// files there, and may still run as Postil commits: a link or a ref it puts in git's way then
+/// leads nowhere it could not go itself.
 #[derive(Debug)]
 pub(crate) struct GitFence {
     profile: String,
@@ -959,7 +972,8 @@ impl GitFence {
     /// # Errors
     ///
     /// When there should be one and there is not: `worktree` is not a linked one, `branch` is
-    /// not a thread's, a path holds a control character, or `sandbox-exec` is missing.
+    /// not a thread's, a path holds a control character, `HOME` is unset, or `sandbox-exec` is
+    /// missing.
     #[cfg(target_os = "macos")]
     pub(crate) fn around(worktree: &Path, branch: &str) -> std::io::Result<Option<Self>> {
         if is_sandbox_disabled(std::env::var_os("POSTIL_NO_SANDBOX").as_deref()) {
@@ -979,15 +993,41 @@ impl GitFence {
             return refuse("an untrusted worktree's branch must be one of Postil's");
         }
 
-        let linked_git = linked_worktree_git_dirs(worktree);
-        let Some((_, Some(common))) = &linked_git else {
-            return refuse("an untrusted worktree must be a linked one");
+        let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let Some(home) = set("HOME") else {
+            return refuse("HOME is unset, so its credentials cannot be closed to git");
         };
+
         make_branch_folders(Work {
             worktree,
             read_only: false,
             branch: Some(branch),
         });
+
+        Self::of(
+            worktree,
+            branch,
+            Path::new(&home),
+            set("TMPDIR").as_deref().map(Path::new),
+        )
+        .map(Some)
+    }
+
+    /// The fence around `worktree` on `branch`, for the engineer whose home folder is `home`.
+    #[cfg(target_os = "macos")]
+    fn of(
+        worktree: &Path,
+        branch: &str,
+        home: &Path,
+        tmpdir: Option<&Path>,
+    ) -> std::io::Result<Self> {
+        let linked_git = linked_worktree_git_dirs(worktree);
+        let Some((_, Some(common))) = &linked_git else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an untrusted worktree must be a linked one",
+            ));
+        };
 
         let worktree_real = canonical_or_raw(worktree);
         let mut lines = vec![
@@ -996,6 +1036,16 @@ impl GitFence {
             "(deny file-write* (subpath \"/\"))".to_owned(),
             "(allow file-write* (subpath \"/dev\"))".to_owned(),
         ];
+
+        // Open to the agent too; a filter that git runs on a file may work in one.
+        for folder in ["/private/tmp", "/private/var/folders"] {
+            push_allow_write(&mut lines, "subpath", folder)?;
+        }
+
+        if let Some(tmp) = tmpdir {
+            push_allow_write(&mut lines, "subpath", canonical_or_raw(tmp))?;
+        }
+
         push_worktree_allows(
             &mut lines,
             &worktree_real,
@@ -1011,9 +1061,21 @@ impl GitFence {
 
         push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
 
-        Ok(Some(Self {
+        let home = PathBuf::from(canonical_or_raw(home));
+        push_credential_denies(&mut lines, &home)?;
+        push_deny_rule(
+            &mut lines,
+            "file-read*",
+            "subpath",
+            &home.join("Library/Keychains"),
+        )?;
+        for file in [".codex/auth.json", ".config/git/credentials"] {
+            push_deny_rule(&mut lines, "file-read*", "literal", &home.join(file))?;
+        }
+
+        Ok(Self {
             profile: lines.join("\n"),
-        }))
+        })
     }
 
     /// No fence: there is no Seatbelt off macOS.
@@ -1454,13 +1516,18 @@ mod tests {
                 ".claude/projects/other",
                 ".codex/plugins",
                 ".gemini/antigravity-cli/bin",
+                ".config/git",
                 ".grok/bin",
+                ".ssh",
                 "Library/Keychains",
                 "repo",
             ] {
                 std::fs::create_dir_all(self.home.join(folder)).unwrap();
             }
             std::fs::write(self.home.join("Library/Keychains/login.keychain-db"), "x").unwrap();
+            for file in [".ssh/key", ".config/git/credentials", ".config/git/ignore"] {
+                std::fs::write(self.home.join(file), "x").unwrap();
+            }
             std::fs::create_dir_all(self.socket.parent().unwrap()).unwrap();
 
             let repo = self.home.join("repo");
@@ -1659,6 +1726,36 @@ mod tests {
         sandbox.cannot(
             &read_only,
             &["echo x > new.txt", "git commit -q --allow-empty -m no"],
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn in_its_fence_postil_s_git_reads_no_credentials_and_may_use_temporary_folders() {
+        let Some(sandbox) = RealSandbox::new("fence") else {
+            return;
+        };
+        let fence = GitFence::of(&sandbox.worktree, "postil/r1-own", &sandbox.home, None).unwrap();
+
+        sandbox.can(
+            &fence.profile,
+            &[
+                r#"cat "$H/.config/git/ignore" > /dev/null"#,
+                "echo '* filter=f' > .gitattributes && echo x > new.txt",
+                "git -c filter.f.required=true \
+                 -c filter.f.clean='T=$(mktemp) && cat > $T && cat $T && rm $T' add new.txt",
+                "git commit -q -m own",
+            ],
+        );
+        sandbox.cannot(
+            &fence.profile,
+            &[
+                r#"cat "$H/.ssh/key""#,
+                r#"cat "$H/.config/git/credentials""#,
+                r#"cat "$H/Library/Keychains/login.keychain-db""#,
+                r#"echo x > "$H/.claude/settings.json""#,
+                "git update-ref refs/heads/main HEAD",
+            ],
         );
     }
 
