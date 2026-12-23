@@ -769,7 +769,7 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
 fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     let repo = TempRepo::new("hub-custom-lane");
     repo.write("a.txt", "initial\n");
-    let (site, nudges) = run_site(&repo, "writes");
+    let (site, nudges) = run_site(&repo, "writes effort");
 
     let settings = get_json(&site, SETTINGS);
     let enabled = settings["settings"]["enabledAgents"]
@@ -800,7 +800,7 @@ fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
         "lane": "custom",
         "baseLane": "easy",
         "stageOverrides": [
-            { "agent": enabled, "model": "pro" }
+            { "agent": enabled, "model": "pro", "effort": "minimal" }
         ],
         "kind": "issue",
         "number": 78,
@@ -821,6 +821,14 @@ fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     assert_eq!(stages.len(), 1);
     assert_eq!(stages[0]["agent"], enabled);
     assert_eq!(stages[0]["model"], "pro");
+    assert_eq!(
+        stages[0]["effort"],
+        serde_json::json!({ "level": "minimal" })
+    );
+    assert_eq!(
+        stages[0]["effortRan"],
+        serde_json::json!({ "level": "minimal" })
+    );
     assert_eq!(stages[0]["status"], "completed");
 }
 

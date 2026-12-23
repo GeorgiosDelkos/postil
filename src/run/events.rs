@@ -15,6 +15,7 @@ use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::RunMemory;
 use crate::notes::Prompt;
+use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::report;
 use crate::review::{self, Diff, Finding, Stage};
@@ -2098,7 +2099,11 @@ fn ask_to_go_on(
     let (Held::Ready { agent, .. }, Some(run)) = (&slot.agent, &slot.run) else {
         return false;
     };
-    let read_only = run.state().header.only_reads();
+    let read_only = {
+        let state = run.state();
+        let profile = PromptProfile::of(&state.header.agent);
+        state.header.only_reads().then_some(profile)
+    };
 
     // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
     // is read before the entry is written.
@@ -2111,17 +2116,25 @@ fn ask_to_go_on(
 }
 
 /// What an agent that ended its turn on a refusal of `refused` is told: that the refusal is
-/// Postil's rule for this run (one that may only read, when `read_only`), that the call will be
+/// Postil's rule for this run (one that may only read, when `read_only` gives its agent's
+/// profile), that the call will be
 /// refused again in any form, and to finish its task without it. It names no way around the
 /// gate, and asks for none.
-pub(crate) fn go_on_prompt(refused: &str, read_only: bool) -> String {
-    let why = if read_only {
-        "this run may only read and search: it may not change files, run commands, fetch \
-         URLs, or call tools that can write"
-    } else {
-        "Postil's gates forbid it in this run (Postil itself merges, pushes and writes to \
-         GitHub, and refuses commands that destroy work)"
-    };
+pub(crate) fn go_on_prompt(refused: &str, read_only: Option<PromptProfile>) -> String {
+    let why = read_only.map_or_else(
+        || {
+            "Postil's gates forbid it in this run (Postil itself merges, pushes and writes to \
+             GitHub, and refuses commands that destroy work)"
+                .to_owned()
+        },
+        |profile| {
+            format!(
+                "this run may only read and search: it may not change files, {}, fetch URLs, or \
+                 call tools that can write",
+                profile.refused_commands()
+            )
+        },
+    );
     format!(
         "Postil refused your tool call {refused}, because {why}. This is Postil's rule for this \
          run, not a fault of the call: it will be refused again, in this form or any other, so \
@@ -2245,6 +2258,10 @@ pub(super) fn edited_files(diffs: &[Diff]) -> Vec<String> {
 /// The prompt links files in `root`, the worktree the agent works in.
 pub(super) fn begin(agent: &Agent, run: &Run, ids: &[String], prompt: &Prompt, root: &Path) {
     run.set_model(agent.model());
+    if !agent.effort().is_empty() {
+        run.record(Entry::Effort(agent.effort().clone()));
+    }
+
     if !ids.is_empty() {
         run.state().unmarked = Some(ids.to_vec());
     }

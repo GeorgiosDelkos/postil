@@ -6,7 +6,24 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { asCloseButton, composingGate, el, isComposing, showError, uiIcon } from "./dom.js";
+import {
+  agentLogoIcon,
+  asCloseButton,
+  composingGate,
+  el,
+  isComposing,
+  showError,
+  uiIcon,
+} from "./dom.js";
+import {
+  EFFORT_JOBS,
+  EFFORT_WORDS,
+  effortAsk,
+  effortView,
+  effortWord,
+  modelsInUse,
+  setEffortWord,
+} from "./effort.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -136,6 +153,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     onError: fail,
   });
 
+  // Asks for the models of the settings on screen, and on the Models page for their effort.
+  function askModels() {
+    const { settings } = ui.view;
+    models.request(settings, ui.section === "models" ? effortAsk(modelsInUse(settings)) : {});
+  }
+
   // Takes a reply of api/settings, asked for when `ui.saves` was `sent`. Its settings and
   // revision replace the ones on screen only when no save is waiting and none started since
   // it was asked for: until then the screen holds changes the reply may not know of (the
@@ -167,7 +190,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     }
 
     if (memoryChanged) onMemoryChanged?.(next.memory);
-    if (dialogEl.open && !view.problem) models.request(ui.view.settings);
+    if (dialogEl.open && !view.problem) askModels();
     clearTimeout(ui.pollTimer);
     if ((scanning || view.memory.pending) && (dialogEl.open || view.memory.pending)) {
       ui.pollTimer = setTimeout(() => refresh().catch(fail), SCAN_POLL_MS);
@@ -225,7 +248,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       agentMemoryAuto: preserveAutoMemory,
     };
     if (dialogEl.open) {
-      models.request(next.settings);
+      askModels();
       render();
     }
 
@@ -312,7 +335,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   const PAGES = [
     { key: "look", label: "Look", icon: "sun", draw: () => [appearance()] },
     { key: "agents", label: "Agents", icon: "users", draw: () => agents() },
-    { key: "models", label: "Models", icon: "layers", draw: () => [capabilityTiers()] },
+    {
+      key: "models",
+      label: "Models",
+      icon: "layers",
+      draw: () => [capabilityTiers(), effortSettings()],
+    },
     { key: "autopilot", label: "Autopilot", icon: "pilot", draw: () => autopilotSection() },
     { key: "memory", label: "Team memory", icon: "database", draw: () => [teamMemory()] },
   ];
@@ -324,6 +352,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // A form begun on a page waits there, with what was typed in it.
     ui.section = key;
     ui.focusNext = `section-${key}`;
+    if (ui.view && !ui.view.problem) askModels();
     render();
     dialogEl.querySelector(".settings-body").scrollTop = 0;
   }
@@ -628,6 +657,92 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     }
 
     return node;
+  }
+
+  // How hard each job is thought about, and what that comes to on the models in use.
+  function effortSettings() {
+    const { settings } = ui.view;
+    const node = el("div", "settings-sections");
+    const jobs = EFFORT_JOBS.map(([job, label, covers]) => {
+      const words = segmented(
+        `effort-${job}`,
+        EFFORT_WORDS,
+        effortWord(settings, job),
+        (word) => save(setEffortWord(ui.view.settings, job, word)),
+        { disabled: locked(), label: `Effort: ${label}` },
+      );
+      const row = settingRow(label, null, words);
+      row.classList.add("effort-row");
+      row.querySelector(".settings-label").append(el("small", "", covers));
+
+      return row;
+    });
+    const hint = el(
+      "p",
+      "settings-hint effort-hint",
+      "Normal is the model's own default. Light is one level below it, Deep one above.",
+    );
+    node.append(settingSection("Effort", rowCard(...jobs), hint));
+
+    const used = modelsInUse(settings);
+    if (used.length > 0) node.append(settingSection("On your models", effortTable(used)));
+
+    return node;
+  }
+
+  function effortTable(used) {
+    const table = el("table", "effort-table");
+    table.setAttribute("aria-label", "The effort level each word comes to on your models");
+    const head = el("tr");
+    for (const text of ["Model", ...EFFORT_WORDS.map(([, label]) => label)]) {
+      const cell = el("th", "", text);
+      cell.scope = "col";
+      head.append(cell);
+    }
+
+    const heads = el("thead");
+    heads.append(head);
+    const rows = el("tbody");
+    for (const slot of used) rows.append(effortRow(slot));
+    table.append(heads, rows);
+
+    const card = el("div", "row-card effort-card");
+    card.append(table);
+
+    return card;
+  }
+
+  function effortRow({ name, model }) {
+    const report = models.models[name];
+    const option = report?.options?.find((each) => each.value === model);
+    const text = `${name}, ${model === null ? "agent default" : (option?.name ?? model)}`;
+    const who = el("th");
+    who.scope = "row";
+    who.title = text;
+    const cell = el("span", "effort-model");
+    const logo = agentLogoIcon(name);
+    if (logo) cell.append(logo);
+    cell.append(el("span", "effort-model-name", text));
+    who.append(cell);
+
+    const row = el("tr");
+    row.append(who);
+    const view = effortView(report, model);
+    if (view?.levels.length) {
+      for (const [word] of EFFORT_WORDS) row.append(el("td", "", view[word] ?? "model default"));
+
+      return row;
+    }
+
+    // Not known: still asked, or the agent could not say.
+    const unread = report?.status === "failed" || view === null;
+    const why = unread ? "Could not be read" : `Asking ${name}…`;
+    const none = el("td", "effort-unknown", view ? "Offers no effort setting" : why);
+    none.colSpan = EFFORT_WORDS.length;
+    if (report?.status === "failed") none.title = report.error;
+    row.append(none);
+
+    return row;
   }
 
   function laneRows() {

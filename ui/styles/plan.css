@@ -86,6 +86,21 @@
   height: 16px;
 }
 
+/* Who answered, and at what effort. */
+.plan-turn-ran {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-turn-notice {
+  font-size: var(--fs-xs);
+  color: var(--attention);
+}
+
 .plan-turn-head .row-end {
   margin-left: auto;
 }

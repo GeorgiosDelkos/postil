@@ -12,7 +12,10 @@ use super::{
     AVAILABLE_COMMANDS_GRACE, Held, MAX_REVIEW_QUERY_PATHS, Pending, ReviewSnapshots, Runner,
     START_TIMEOUT, Slot, Slots, Worktree,
 };
-use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, StopReason};
+use crate::acp::{
+    Agent, AvailableCommand, Event, Launch, McpServer, Opened, SessionAsk, StopReason,
+};
+use crate::effort::EffortChoice;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::RunMemory;
 use crate::notes;
@@ -170,6 +173,7 @@ impl Runner {
                     failed(&error);
                 }
                 Ok(opened) => {
+                    let effort = opened.agent.effort().clone();
                     Self::finish_opened_session(
                         slot,
                         pending,
@@ -178,6 +182,7 @@ impl Runner {
                         available_commands.as_deref(),
                     );
                     drop(slots);
+                    runner.stage_effort(&id, &run_id, effort);
                 }
             }
 
@@ -229,6 +234,8 @@ impl Runner {
         servers: &[McpServer],
     ) -> Option<Result<Opened>> {
         let id = pending.thread.id.clone();
+        // Why the effort asked for is not set, once a process was lost setting it.
+        let mut not_set: Option<String> = None;
         loop {
             let generation = pending.generation;
             if self.slots().let_go(&id, generation) {
@@ -250,10 +257,20 @@ impl Runner {
             let events = Arc::downgrade(self);
             let thread = id.clone();
 
-            // While a session is reopened, the agent's exit is held back: one that exits then is
-            // replaced, and its exit must not end the run ([`ExitHeld`]).
+            let ask = SessionAsk::of(&pending.agent);
+            let ask = SessionAsk {
+                effort: match not_set {
+                    None => ask.effort,
+                    Some(_) => EffortChoice::default(),
+                },
+                ..ask
+            };
+
+            // While a session is reopened, or its effort set, the agent's exit is held back:
+            // one that exits then is replaced, and its exit must not end the run ([`ExitHeld`]).
             let gate = Arc::new(ExitGate::new());
-            let holds = pending.reopen.is_some().then(|| Arc::clone(&gate));
+            let holds =
+                (pending.reopen.is_some() || !ask.effort.asks_nothing()).then(|| Arc::clone(&gate));
             let starting = match Agent::spawn(&launch, move |event| {
                 let event = match &holds {
                     Some(gate) => gate.pass(event),
@@ -274,11 +291,20 @@ impl Runner {
                 slot.agent = Held::Starting(starting.stopper());
             }
 
-            let model = pending.agent.model.as_deref();
-            let opened = match &pending.reopen {
-                Some(from) => starting.reopen_session(&from.session.id, model),
-                None => starting.open_session(model),
+            let mut opened = match &pending.reopen {
+                Some(from) => {
+                    let ask = SessionAsk {
+                        ran_at: from.session.effort.as_deref(),
+                        ..ask
+                    };
+                    starting.reopen_session(&from.session.id, &ask)
+                }
+                None => starting.open_session(&ask),
             };
+            if let (Ok(opened), Some(why)) = (&mut opened, &not_set) {
+                opened.agent.effort_not_set(why);
+            }
+
             let Err(error) = &opened else {
                 // An exit held back while the session was reopened ends the run as any does, and
                 // one from now on passes.
@@ -293,9 +319,13 @@ impl Runner {
             // the session opened a new one itself (`Starting::reopen_session`), and any other
             // error would come from a new process too, so the run fails as a start does.
             let exited = matches!(error, Error::AgentExited { .. } | Error::AgentSilent { .. });
-            let Some(from) = pending.reopen.take_if(|_| exited) else {
+            // One lost as its effort was set is replaced by one asked for none, which reopens
+            // the same session.
+            let lost_to_effort = matches!(error, Error::EffortNotSet { .. });
+            let from = pending.reopen.take_if(|_| exited);
+            if from.is_none() && !lost_to_effort {
                 return Some(opened);
-            };
+            }
 
             // The process that failed goes, under a generation of its own, so nothing it still
             // reports reaches the run; dropped after the lock, as dropping waits for it.
@@ -307,7 +337,10 @@ impl Runner {
                 released
             };
             drop(released);
-            pending.fall_back(*from, &error_chain(error));
+            match from {
+                Some(from) => pending.fall_back(*from, &error_chain(error)),
+                None => not_set = Some(error_chain(error)),
+            }
         }
     }
 

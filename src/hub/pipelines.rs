@@ -589,6 +589,8 @@ mod tests {
                 tier: CapabilityTier::Standard,
                 agent: "Antigravity".to_owned(),
                 model: Some("Gemini 4 Neon".to_owned()),
+                effort: crate::effort::EffortChoice::default(),
+                effort_ran: crate::effort::EffortRan::default(),
                 command: String::new(),
                 read_only: false,
                 diverse: false,

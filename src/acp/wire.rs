@@ -15,6 +15,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::effort::EffortOffer;
+
 /// The ACP version this client speaks. Version 2 has been a draft since 2026-07-20 and
 /// changes how a turn ends, so the app does not negotiate it (docs/design.md, "ACP
 /// integration").
@@ -423,9 +425,7 @@ fn select_of<'a>(options: &'a [Value], kind: &str) -> Option<(String, &'a Value)
 
 /// The model select among `options`, an agent's `configOptions`: the first select whose
 /// category is `model`, else the first select whose id is `model`. `None` when there is none:
-/// the agent does not let the client choose. Options that cannot be read are skipped, and a
-/// group of options (`{"group", "name", "options": [...]}`, which the schema allows in place
-/// of a flat list) is read as its options, in order.
+/// the agent does not let the client choose. Options that cannot be read are skipped.
 pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
     let (id, select) = select_of(options, "model")?;
     let current = select
@@ -435,17 +435,8 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
 
-    let entries = select.get("options").and_then(Value::as_array);
-    let read = |entry: &Value| ModelOption::deserialize(entry).ok();
-    let options = entries
-        .into_iter()
-        .flatten()
-        .flat_map(
-            |entry| match entry.get("options").and_then(Value::as_array) {
-                Some(group) => group.iter().filter_map(read).collect(),
-                None => read(entry).into_iter().collect::<Vec<_>>(),
-            },
-        )
+    let options = flat_options(select)
+        .filter_map(|option| ModelOption::deserialize(option).ok())
         .collect();
 
     Some(ModelConfig {
@@ -455,23 +446,65 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
     })
 }
 
+/// The effort select among `options`, an agent's `configOptions`: the first select whose
+/// category is `thought_level`. `None` when there is none: the model in effect has no effort
+/// setting. The level recommended for that model is Claude's adapter's own extension, in the
+/// `_meta` of the model's option, which it may leave out.
+pub(crate) fn effort_offer(options: &[Value]) -> Option<EffortOffer> {
+    let (id, select) = select_of(options, "thought_level")?;
+    let (current, values) = values_of(select);
+
+    let recommended = select_of(options, "model").and_then(|(_, models)| {
+        let model = models.get("currentValue")?.as_str()?;
+        flat_options(models)
+            .find(|option| option.get("value").and_then(Value::as_str) == Some(model))?
+            .pointer("/_meta/jetbrains/air/reasoningEfforts/recommended")?
+            .as_str()
+            .map(str::to_owned)
+    });
+
+    Some(EffortOffer {
+        id,
+        current,
+        values,
+        recommended,
+    })
+}
+
+/// The options of `select`, a select among an agent's `configOptions`, in order: a group of
+/// options (`{"group", "name", "options": [...]}`, which the schema allows in place of a flat
+/// list) is read as its options.
+fn flat_options(select: &Value) -> impl Iterator<Item = &Value> {
+    let entries = select.get("options").and_then(Value::as_array);
+
+    entries.into_iter().flatten().flat_map(|entry| {
+        match entry.get("options").and_then(Value::as_array) {
+            Some(group) => group.as_slice(),
+            None => std::slice::from_ref(entry),
+        }
+    })
+}
+
+/// The current value of `select`, when the agent says, and the values it offers.
+fn values_of(select: &Value) -> (Option<String>, Vec<String>) {
+    let current = select
+        .get("currentValue")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let values = flat_options(select)
+        .filter_map(|option| option.get("value").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+
+    (current, values)
+}
+
 /// The session setting that chooses the permission mode: the first select among `options`
 /// whose category is `mode`, else whose id is `mode`, as its id, its current value and the
 /// values it offers. `None` when there is none.
 pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, Vec<String>)> {
     let (id, select) = select_of(options, "mode")?;
-    let current = select
-        .get("currentValue")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let values = select
-        .get("options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|option| option.get("value").and_then(Value::as_str))
-        .map(str::to_owned)
-        .collect();
+    let (current, values) = values_of(select);
 
     Some((id, current, values))
 }

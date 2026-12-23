@@ -708,6 +708,7 @@ function turnShown(turn) {
     turn.startedAt,
     turn.problem ?? null,
     turn.memoryNotice ?? null,
+    turn.effort ?? null,
     turn.review ?? null,
     turn.followUp ?? null,
     turn.followUp ? freshAgent(turn) : null,

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
 use crate::autopilot::AutopilotRule;
+use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
@@ -165,6 +166,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) tier: CapabilityTier,
     pub(crate) agent: String,
     pub(crate) model: Option<String>,
+    /// The effort asked for, which a retry asks for again. A record written before there was a
+    /// choice asks for none.
+    #[serde(default, skip_serializing_if = "EffortChoice::asks_nothing")]
+    pub(crate) effort: EffortChoice,
+    /// The effort the stage's last run had in effect ([`Runner::stage_effort`]).
+    #[serde(default, skip_serializing_if = "EffortRan::is_empty")]
+    pub(crate) effort_ran: EffortRan,
     pub(crate) command: String,
     pub(crate) read_only: bool,
     pub(crate) diverse: bool,
@@ -181,12 +189,13 @@ pub(crate) struct PipelineStageRecord {
 }
 
 impl PipelineStageRecord {
-    /// The agent the stage runs, with its model.
+    /// The agent the stage runs, with its model and effort.
     fn choice(&self) -> AgentChoice {
         AgentChoice {
             name: self.agent.clone(),
             command: self.command.clone(),
             model: self.model.clone(),
+            effort: self.effort.clone(),
         }
     }
 }
@@ -541,6 +550,7 @@ impl PipelineRun {
 
         stage.status = StageStatus::Running;
         stage.error = None;
+        stage.effort_ran = EffortRan::default();
         stage.started_at = None;
         stage.ended_at = None;
     }
@@ -700,13 +710,16 @@ impl PipelineRun {
     }
 }
 
-/// Per-stage agent/model override sent when launching a customized lane roster.
+/// Per-stage agent, model and effort override sent when launching a customized lane roster.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StageOverride {
     pub(crate) agent: String,
     #[serde(default)]
     pub(crate) model: Option<String>,
+    /// An exact effort level; none leaves the stage to its job's word.
+    #[serde(default)]
+    pub(crate) effort: Option<String>,
 }
 
 /// Request payload to start a new Lane pipeline (`POST /api/lane/start`).
@@ -791,6 +804,8 @@ fn initial_stage_records(resolved: &[lane::ResolvedStage]) -> Vec<PipelineStageR
             tier: s.tier,
             agent: s.agent.clone(),
             model: s.model.clone(),
+            effort: s.choice.effort.clone(),
+            effort_ran: EffortRan::default(),
             command: s.choice.command.clone(),
             read_only: s.read_only,
             diverse: s.diverse,
@@ -1219,10 +1234,10 @@ fn stopped_before_launch(id: &str) -> Error {
 }
 
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
-/// based on, for an issue's work when `writable_pr`; each with the agent and model the request
-/// names in its place, when it names any. A review of a pull request `authors` wrote prefers
-/// other agents ([`lane::resolve_review_stages`]), of those only ones that can start from the
-/// search path `agents` found; the agents a request names are run as named.
+/// based on, for an issue's work when `writable_pr`; each with the agent, model and effort the
+/// request names in its place, when it names any. A review of a pull request `authors` wrote
+/// prefers other agents ([`lane::resolve_review_stages`]), of those only ones that can start
+/// from the search path `agents` found; the agents a request names are run as named.
 ///
 /// # Errors
 ///
@@ -1295,7 +1310,13 @@ fn stages_to_start(
 
         // The tier is the chosen agent's, not the one it replaced.
         stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
-        stage.choice = choice;
+
+        crate::effort::check_level(ov.effort.as_deref()).map_err(Error::BadRequest)?;
+        let word = settings.effort_word(stage.kind.effort_job());
+        stage.choice = AgentChoice {
+            effort: EffortChoice::picked_or(ov.effort.as_deref(), word),
+            ..choice
+        };
     }
 
     for idx in 1..resolved.len() {
@@ -1324,6 +1345,20 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
             && matches!(stage.kind, StageKind::Plan | StageKind::PlanJudge),
         ..NewRun::new(stage.choice(), memory, Origin::Notes, place)
     }
+}
+
+/// The runs in `dir` whose log names no note and that are no analysis or planning turn: every
+/// stage of a pipeline is among them.
+fn runs_without_notes(dir: &Path) -> Vec<String> {
+    run_numbers(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|number| read_header(&log_file(dir, &format!("R{number}"))).ok())
+        .filter(|header| {
+            header.notes.is_empty() && header.analysis.is_none() && header.plan.is_none()
+        })
+        .map(|header| header.id)
+        .collect()
 }
 
 /// RAII guard removing an in-flight `(WorkKind, u64)` key from `Runner::starting_pipelines`.
@@ -1482,6 +1517,7 @@ impl Runner {
                     name: agent,
                     command: String::new(),
                     model: None,
+                    effort: EffortChoice::default(),
                 });
             }
         }
@@ -1563,7 +1599,7 @@ impl Runner {
     pub(super) fn is_pipeline(&self, id: &str) -> bool {
         lock(&self.pipelines).contains_key(id)
             || self
-                .with_runs_on_disk(|owners| owners.contains_key(id))
+                .with_runs_on_disk(|owners| owners.is_some_and(|owners| owners.contains_key(id)))
                 .unwrap_or(false)
     }
 
@@ -1602,7 +1638,9 @@ impl Runner {
 
     /// Run ids owned by any pipeline, this window's and those the file holds, which another
     /// window may have started since this one read it (so `delete_runs_without_notes` keeps
-    /// their logs, a stage under way there included).
+    /// their logs, a stage under way there included). With a file that is there and cannot be
+    /// read, or is a newer Postil's, any run that carries no notes may be one of its pipelines',
+    /// so each such run counts ([`runs_without_notes`]).
     pub(super) fn pipeline_run_ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
         {
@@ -1613,11 +1651,22 @@ impl Runner {
         }
 
         // Each pipeline's own id is among its runs.
-        self.with_runs_on_disk(|owners| ids.extend(owners.keys().cloned()));
+        let known = self
+            .with_runs_on_disk(|owners| {
+                owners
+                    .map(|owners| ids.extend(owners.keys().cloned()))
+                    .is_some()
+            })
+            .unwrap_or(true);
+        if !known {
+            ids.extend(runs_without_notes(&self.repo.runs_dir()));
+        }
 
         ids
     }
 
+    /// Saves `map` to the pipelines file; whether it was saved. A save that fails is kept as
+    /// [`Runner::pipelines_not_saved`], which the Hub says, so a caller need not look.
     fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
         let now = now_secs();
         // Another process's pipelines get their times from it.
@@ -1628,9 +1677,36 @@ impl Runner {
             pipeline.stamp_stages(now);
         }
 
+        let file = self.repo.pipelines_file();
         let mut stamp = lock(&self.pipelines_stamp);
+        let saved = save_pipelines_stamped(&file, map, &mut stamp);
+        self.note_pipelines_save(&file, saved);
 
-        save_pipelines_stamped(&self.repo.pipelines_file(), map, &mut stamp)
+        saved
+    }
+
+    /// Keeps whether the latest save of the pipelines to `file` succeeded.
+    fn note_pipelines_save(&self, file: &Path, saved: bool) {
+        *lock(&self.pipelines_unsaved) = (!saved).then(|| {
+            let why = if files::is_newer_version(file, PIPELINES_VERSION) {
+                "a newer version of Postil wrote it, and this one does not replace it"
+            } else {
+                "it could not be written"
+            };
+
+            format!(
+                "The pipelines of {} are not being saved to {}: {why}. What changes in them is \
+                 lost when Postil closes.",
+                self.repo.name(),
+                file.display()
+            )
+        });
+    }
+
+    /// Why the pipelines here are not being saved, when the latest save failed: what changed
+    /// since is only in memory.
+    pub(crate) fn pipelines_not_saved(&self) -> Option<String> {
+        lock(&self.pipelines_unsaved).clone()
     }
 
     fn save_pipelines_dropping_ids(
@@ -1641,13 +1717,20 @@ impl Runner {
         locked: bool,
     ) -> bool {
         let mut stamp = lock(&self.pipelines_stamp);
-        save_pipelines_dropping_stamped(file, map, dropped, &mut stamp, locked)
+        let saved = save_pipelines_dropping_stamped(file, map, dropped, &mut stamp, locked);
+        self.note_pipelines_save(file, saved);
+
+        saved
     }
 
     /// Calls `read` with the run ids of the pipelines file, each with its pipeline's id
     /// ([`runs_in`]): read again only once the file changed, and only for its run ids, with no
-    /// other window's owner lock looked at. `None` when there is no file.
-    fn with_runs_on_disk<T>(&self, read: impl FnOnce(&HashMap<String, String>) -> T) -> Option<T> {
+    /// other window's owner lock looked at. `read` gets `None` for a file that could not be
+    /// read; the result is `None` when there is no file.
+    fn with_runs_on_disk<T>(
+        &self,
+        read: impl FnOnce(Option<&HashMap<String, String>>) -> T,
+    ) -> Option<T> {
         let file = self.repo.pipelines_file();
         let stamp = crate::repo::FileStamp::at(&file)?;
         let mut cached = lock(&self.pipeline_runs_on_disk);
@@ -1659,7 +1742,7 @@ impl Runner {
             }),
         };
 
-        Some(read(&on_disk.owners))
+        Some(read(on_disk.owners.as_ref()))
     }
 
     /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
@@ -1717,7 +1800,7 @@ impl Runner {
             return Some(p.id.clone());
         }
         // Most runs are no pipeline's, and end here.
-        self.with_runs_on_disk(|owners| owners.get(run_id).cloned())?
+        self.with_runs_on_disk(|owners| owners?.get(run_id).cloned())?
     }
 
     /// What a fresh agent that follows up on `thread` is told of `pipeline`, whose thread it
@@ -2198,6 +2281,31 @@ impl Runner {
 
         // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
         (self.hub_notify)();
+    }
+
+    /// Keeps the effort run `run_id` has in effect with its stage of pipeline `thread_id`, for
+    /// the page to show beside the stage's model. Nothing for a run that is no stage's, or an
+    /// agent that reports no effort. Called once the run began, outside the slots' lock.
+    pub(super) fn stage_effort(&self, thread_id: &str, run_id: &str, ran: EffortRan) {
+        if ran.is_empty() {
+            return;
+        }
+
+        let mut map = lock(&self.pipelines);
+        let stage = map.get_mut(thread_id).and_then(|pipeline| {
+            pipeline
+                .stages
+                .iter_mut()
+                .find(|stage| stage.run_id.as_deref() == Some(run_id))
+        });
+        if let Some(stage) = stage {
+            stage.effort_ran = ran;
+            self.persist_pipelines(&mut map);
+            drop(map);
+
+            // The Hub alone: the caller tells of the run.
+            (self.hub_notify)();
+        }
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -3578,6 +3686,7 @@ impl Runner {
             return;
         }
 
+        let effort = ended.state().effort.clone();
         let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
@@ -3645,6 +3754,8 @@ impl Runner {
             }
 
             let current = pipeline.current_stage;
+            // Kept as the run began too, unless it was so quick that its stage did not name it.
+            pipeline.stages[current].effort_ran = effort;
 
             let outcome = if ended_well {
                 let outcome = evaluate_stage_turn(
@@ -4099,7 +4210,19 @@ impl Runner {
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings, profile),
         };
 
-        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        self.dressed_stage_prompt(pipeline, stage, &base)
+    }
+
+    /// `base`, the prompt of `stage`, with what every stage's prompt gets around it: the
+    /// repository's standards and the agent's skills.
+    fn dressed_stage_prompt(
+        &self,
+        pipeline: &PipelineRun,
+        stage: &PipelineStageRecord,
+        base: &str,
+    ) -> String {
+        let work = pipeline.stage_work();
+        let role = standards::for_pipeline_stage(work, stage.kind);
         // A PR pipeline runs inside a checkout of `pull/<n>/head`: keep trusted inline rules from
         // `self.repo.root()`, but never direct the agent to read the PR's own `AGENTS.md` or
         // `CLAUDE.md`.
@@ -4108,9 +4231,8 @@ impl Runner {
             pipeline.kind == WorkKind::PullRequest,
             pipeline.team_memory(),
         );
-        let with_standards = standards::attach_to_prompt(&base, role, &guidance);
-        let (skill_task, access) =
-            skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
+        let with_standards = standards::attach_to_prompt(base, role, &guidance);
+        let (skill_task, access) = skills::for_pipeline_stage(work, stage.kind, stage.read_only);
 
         skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
@@ -4491,5 +4613,7 @@ fn apply_stage_outcome(pipeline: &mut PipelineRun, current: usize, outcome: Stag
     }
 }
 
+#[cfg(test)]
+mod prompt_set;
 #[cfg(test)]
 mod tests;

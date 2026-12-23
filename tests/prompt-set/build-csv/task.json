@@ -1,0 +1,5 @@
+{
+  "kind": "build",
+  "title": "Read quoted fields in CSV files",
+  "body": "`parseCsv` in `src/csv.js` splits on every comma and line break, so a file exported from a spreadsheet comes out wrong.\n\nSupport quoted fields:\n\n- A field in double quotes may hold commas, line breaks and spaces, which are kept as they are.\n- Two double quotes inside a quoted field stand for one.\n- Lines may end in `\\n` or `\\r\\n`. A line break at the end of the file adds no row.\n- A quoted field that is never closed throws an `Error`.\n\nWhat works today must keep working."
+}
