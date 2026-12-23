@@ -92,4 +92,15 @@ mod tests {
             assert_eq!(PromptProfile::of(custom), PromptProfile::STRICT, "{custom}");
         }
     }
+
+    /// An agent that stopped on a refusal is not told its commands are all refused when its
+    /// prompt let it run some.
+    #[test]
+    fn what_is_refused_after_a_stop_agrees_with_what_the_prompt_allowed() {
+        assert_eq!(
+            PromptProfile::of("Claude").refused_commands(),
+            "run commands that do more than read"
+        );
+        assert_eq!(PromptProfile::STRICT.refused_commands(), "run commands");
+    }
 }
