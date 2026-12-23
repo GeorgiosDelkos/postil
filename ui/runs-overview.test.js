@@ -202,6 +202,14 @@ test("what Autopilot did not do for its pipeline is said until the engineer has 
     why: "gh said no",
   });
 
+  // Left when the engineer answered its decision: nothing to open while its reviews still run.
+  const reviewing = { ...issue({ state: "left", why: "you decided" }), status: "running" };
+  assert.equal(autopilotStepNote(reviewing, open), null);
+
+  // Applied without an answer: there is no pull request to open any more.
+  const applied = { ...open, ended: true };
+  assert.equal(autopilotStepNote(issue({ state: "left", why: "asked" }), applied), null);
+
   // Once a pull request is open there is nothing left to say of it.
   const opened = { hasPr: true, ahead: true };
   assert.equal(autopilotStepNote(issue({ state: "failed", why: "x" }), opened), null);

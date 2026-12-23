@@ -15,6 +15,7 @@ use super::http::{parse_body, query_value, to_json};
 use crate::error::{Error, Result};
 use crate::github::NewIssue;
 use crate::hub::HubItem;
+use crate::panics;
 use crate::run::{PlanRunEnd, PlanRunRequest};
 use crate::sync::lock;
 use crate::written;
@@ -139,20 +140,7 @@ impl Site {
             memory: settings.team_memory(),
             fork: None,
             on_done: Box::new(move |end: PlanRunEnd| {
-                let next = match (end.ok, parse_issue(&end.reply)) {
-                    (true, Some((title, body))) => DraftState::Written {
-                        labels,
-                        title,
-                        body,
-                    },
-                    (true, None) => DraftState::Failed(
-                        "the agent's reply held no issue to open; try again, or say more"
-                            .to_owned(),
-                    ),
-                    (false, _) => DraftState::Failed(end.error.unwrap_or_else(|| {
-                        "the agent stopped before it wrote the issue".to_owned()
-                    })),
-                };
+                let next = draft_after(end, labels);
                 {
                     // One stopped from the page is gone, and stays gone.
                     let mut drafts = lock(&drafts);
@@ -230,7 +218,11 @@ impl Site {
         };
 
         let mut unlabelled = false;
-        let mut opened = open(&labels);
+        // Whatever became of it, the draft must leave `Opening`: nothing else moves it on.
+        let tried = |labels: &[String]| {
+            panics::catch(|| open(labels)).unwrap_or_else(|problem| Err(Error::Internal(problem)))
+        };
+        let mut opened = tried(&labels);
         // A label the repository does not have refuses the whole issue, before it is made:
         // the issue is worth more than its labels, and the page says they are missing.
         if let Err(error) = &opened
@@ -238,12 +230,15 @@ impl Site {
             && error.to_string().to_lowercase().contains("label")
         {
             unlabelled = true;
-            opened = open(&[]);
+            opened = tried(&[]);
         }
 
         let next = match opened {
             Ok(mut item) => {
-                self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+                // The issue is open, with its pipelines shown or not.
+                drop(panics::catch(|| {
+                    self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+                }));
                 DraftState::Done {
                     item: Box::new(item),
                     unlabelled,
@@ -414,9 +409,33 @@ End your reply with the issue between marks, and nothing after them. {marks}
     )
 }
 
+/// What becomes of a draft with `labels` whose run came to `end`.
+fn draft_after(end: PlanRunEnd, labels: Vec<String>) -> DraftState {
+    if !end.ok {
+        let why = "the agent stopped before it wrote the issue";
+        return DraftState::Failed(end.error.unwrap_or_else(|| why.to_owned()));
+    }
+
+    // Its run is over, so nothing else would move the draft on.
+    match panics::catch(|| parse_issue(&end.reply)) {
+        Ok(Some((title, body))) => DraftState::Written {
+            labels,
+            title,
+            body,
+        },
+        Ok(None) => DraftState::Failed(
+            "the agent's reply held no issue to open; try again, or say more".to_owned(),
+        ),
+        Err(problem) => DraftState::Failed(problem),
+    }
+}
+
 /// The title and the body of the issue a reply holds between its marks ([`written::parse`]),
 /// or `None` when it holds none.
 fn parse_issue(reply: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    panics::panic_if_asked(reply);
+
     written::parse(reply, written::ISSUE).map(|issue| (issue.title, issue.body))
 }
 

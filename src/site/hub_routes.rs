@@ -237,6 +237,11 @@ impl Site {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
         self.issue_eval.stamp_items(&mut view.items);
+        view.pipelines_not_saved = self
+            .live_runners()
+            .into_iter()
+            .filter_map(|(_, runner)| runner.pipelines_not_saved())
+            .collect();
 
         view
     }

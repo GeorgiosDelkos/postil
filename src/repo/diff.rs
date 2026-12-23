@@ -1,10 +1,9 @@
 //! Streaming bounded unified diff reader (`git diff` -> [`super::PageDiff`]).
 
 use std::io::{self, Read};
-use std::path::Path;
 use std::process::Stdio;
 
-use super::git::{Search, git_command, lossy_text};
+use super::git::{Place, Search, git_command, lossy_text};
 use super::{DiffLimits, PAGE_DIFF, PageDiff, TooLarge};
 use crate::error::{Error, Result};
 
@@ -20,14 +19,18 @@ pub(super) fn read_stderr(mut stderr: std::process::ChildStderr) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-/// Runs `git diff` in the page's format ([`PAGE_DIFF`]) on `revisions` in `dir`, and reads it
+/// Runs `git diff` in the page's format ([`PAGE_DIFF`]) on `revisions` in `place`, and reads it
 /// within `limits` ([`PageDiff`]). One git process whatever the size: its output is read to
 /// the end and what is over the bounds let go as it passes ([`DiffFilter`]), so nothing is
 /// held but what the reply carries, and no file is diffed twice. Past `limits.read` it is
 /// read no further.
-pub(super) fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> Result<PageDiff> {
+pub(super) fn page_diff(
+    place: Place<'_>,
+    revisions: &[&str],
+    limits: DiffLimits,
+) -> Result<PageDiff> {
     let args = [PAGE_DIFF.as_slice(), revisions].concat();
-    let mut child = git_command(dir, Search::Here)
+    let mut child = git_command(place, Search::Here)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

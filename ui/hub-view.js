@@ -555,6 +555,13 @@ export function hubView({
   // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
   function setHub(hub, text = null) {
     ui.lastHubText = text;
+
+    // Pipelines that begin not to be saved are said once in whichever view is open; the Hub's
+    // banner says so until they are.
+    const told = ui.data?.pipelinesNotSaved ?? [];
+    const unsaved = (hub?.pipelinesNotSaved ?? []).filter((why) => !told.includes(why));
+    if (unsaved.length) onError(unsaved.join(" "));
+
     ui.data = keepMarkedReady(hub, ui.markedReady);
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
@@ -1861,6 +1868,7 @@ export function hubView({
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
       Boolean(ui.data?.listNotSaved),
+      ui.data?.pipelinesNotSaved,
       offHubName(),
       open,
       open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
@@ -1886,14 +1894,17 @@ export function hubView({
 
     const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
     const offHub = offHubName();
-    dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing && !offHub;
-    dom.ghBanner.textContent = ui.data?.listNotSaved
-      ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
-      : missing
-        ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
-        : offHub
-          ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
-          : "";
+    const unsaved = ui.data?.pipelinesNotSaved ?? [];
+    dom.ghBanner.hidden = unsaved.length === 0 && !ui.data?.listNotSaved && !missing && !offHub;
+    dom.ghBanner.textContent = unsaved.length
+      ? unsaved.join(" ")
+      : ui.data?.listNotSaved
+        ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
+        : missing
+          ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
+          : offHub
+            ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
+            : "";
     if (open) fillSheet(open);
   }
 

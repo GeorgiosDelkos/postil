@@ -191,6 +191,7 @@ export function runsView({
   resolveNote,
   reopenNote,
   deleteNote,
+  workDeletedWith,
   rememberNote,
   makeNoteFromAsk,
   createNoteFromFinding,
@@ -362,6 +363,7 @@ export function runsView({
     resolveNote,
     reopenNote,
     deleteNote,
+    workDeletedWith,
     rememberNote,
     makeNoteFromAsk,
     sendNoteAlone,
@@ -3051,7 +3053,11 @@ export function runsView({
     }
 
     // What Autopilot did not do for its own pipeline, and why; its failure is said once.
-    const stepNote = autopilotStepNote(pipeline, { hasPr: Boolean(pr), ahead: pushableOf(record) });
+    const stepNote = autopilotStepNote(pipeline, {
+      hasPr: Boolean(pr),
+      ahead: pushableOf(record),
+      ended: !actionable,
+    });
     const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
     if (prError !== null && prError !== stepNote?.why) {
       const banner = el("div", "hub-banner tone-error", `PR error: ${prError}`);

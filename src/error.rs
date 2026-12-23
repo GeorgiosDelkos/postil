@@ -255,6 +255,8 @@ pub enum Error {
     /// An agent speaks another protocol version or replied in a shape the app cannot read;
     /// the text says which.
     AgentProtocol(String),
+    /// Postil's own code panicked as it worked ([`crate::log_panics`]): what to tell of it.
+    Internal(String),
     /// An agent Postil does not start in this repository: it could not be made to ask for its
     /// tool calls there, or to keep the repository's code out. A follow-up is refused as the
     /// run was until the engineer fixes why: the run's log says so (`run/start.rs`), and its
@@ -490,6 +492,14 @@ pub enum Error {
     NotAWorktree {
         /// The folder.
         path: PathBuf,
+    },
+    /// The git files of a sandboxed thread's worktree are not as git leaves them, so Postil's
+    /// git, which no sandbox holds, does not work there.
+    WorktreeGitFiles {
+        /// The worktree's folder.
+        path: PathBuf,
+        /// What is not as git leaves it.
+        problem: String,
     },
     /// A thread's changes do not fit the engineer's working tree, so none were applied.
     ApplyConflict {
@@ -733,6 +743,7 @@ impl fmt::Display for Error {
                 message,
             } => write!(f, "the agent refused {step}: {message} ({code})"),
             Self::AgentProtocol(problem) => write!(f, "the agent cannot be used: {problem}"),
+            Self::Internal(problem) => f.write_str(problem),
             Self::AgentNotStarted { agent, why } => {
                 write!(f, "{agent} is not started in this repository: {why}")
             }
@@ -914,6 +925,12 @@ impl fmt::Display for Error {
                  thread's path in threads.json, or delete the folder yourself)",
                 path.display()
             ),
+            Self::WorktreeGitFiles { path, problem } => write!(
+                f,
+                "Postil runs no git in the worktree {}: {problem} (put it right there, then try \
+                 again)",
+                path.display()
+            ),
             Self::ApplyConflict { stderr, behind } => write!(
                 f,
                 "the thread's changes do not fit your working tree, so none were applied: {} ({})",
@@ -1013,6 +1030,7 @@ impl std::error::Error for Error {
             | Self::AgentExited { .. }
             | Self::AgentRefused { .. }
             | Self::AgentProtocol(_)
+            | Self::Internal(_)
             | Self::AgentNotStarted { .. }
             | Self::EffortNotSet { .. }
             | Self::ModelNotOffered { .. }
@@ -1042,6 +1060,7 @@ impl std::error::Error for Error {
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }
             | Self::NotAWorktree { .. }
+            | Self::WorktreeGitFiles { .. }
             | Self::ApplyConflict { .. }
             | Self::ReadWorkingTree { .. }
             | Self::Update(_) => None,

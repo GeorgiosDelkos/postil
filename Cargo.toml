@@ -112,7 +112,7 @@ muda = { version = "0.22.0", default-features = false }
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# Unwinds on a panic, the default: a thread that panics must not end the app (`src/panics.rs`).
 
 [package.metadata.house-check]
 baseline = true

@@ -17,12 +17,15 @@ use crate::acp::{
 };
 use crate::effort::EffortChoice;
 use crate::error::{Error, Result, error_chain};
+use crate::memory::RunMemory;
 use crate::notes;
+use crate::panics;
 use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::review;
 use crate::run::log::{Entry, Point, Run, remove_thread_lock};
 use crate::run::prompts::notes_asked;
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
@@ -67,6 +70,15 @@ impl ExitGate {
     }
 }
 
+/// The snapshot after a run being taken ([`Runner::record_end_snapshot`]), over when dropped.
+struct TakingSnapshot<'a>(&'a Run);
+
+impl Drop for TakingSnapshot<'_> {
+    fn drop(&mut self) {
+        self.0.git_ended(|state| state.after_busy = false);
+    }
+}
+
 impl Runner {
     /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
     /// meanwhile (the run cancelled, the project closed). A new thread's worktree is made
@@ -91,6 +103,9 @@ impl Runner {
             pending.thread.clone(),
         );
         let start_agent = move || {
+            #[cfg(test)]
+            runner.panic_if("start");
+
             let mut pending = pending;
             let id = pending.thread.id.clone();
             let run_id = pending.run.state().header.id.clone();
@@ -118,7 +133,7 @@ impl Runner {
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = runner.agents.wait();
-            let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
+            let servers = mcp_servers(&pending.run, runner.memory_for(&pending));
             pending.check_reopen(!servers.is_empty());
             let Some(opened) = runner.open_agent(&mut pending, &search_path, &servers) else {
                 return;
@@ -148,7 +163,7 @@ impl Runner {
                     // the same way: one that refused it is reopened with it asked again, and
                     // refuses it as it did, saying so.
                     mcp: !servers.is_empty(),
-                    sandboxed: pending.untrusted_checkout,
+                    sandboxed: pending.sandbox != SandboxMode::None,
                 };
                 let session = resume::reopenable(&opened.agent);
                 runner.keep_session(&pending.thread, &pending.run, session, &under);
@@ -187,7 +202,9 @@ impl Runner {
             (runner.notify)();
         };
         let start = move || {
-            start_agent();
+            if let Err(problem) = panics::catch(start_agent) {
+                return cleaner.end_after_panic(&run, &thread, &problem);
+            }
 
             // Every slots guard is dropped by now. A run that ended here (its worktree could not
             // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
@@ -201,6 +218,22 @@ impl Runner {
             .name("agent-start".to_owned())
             .spawn(start)
             .map(drop)
+    }
+
+    /// What `pending`'s agent gets of team memory ([`Memory::for_run`]): nothing in the read-only
+    /// sandbox, which keeps the server from its configuration.
+    fn memory_for(&self, pending: &Pending) -> RunMemory {
+        if pending.sandbox != SandboxMode::ReadOnly {
+            return self.memory.for_run(pending.memory);
+        }
+
+        RunMemory::None {
+            notice: (pending.memory == TeamMemory::On).then(|| {
+                "team memory was not given: this run only reads, in a sandbox that keeps the \
+                 server out. The memories Postil recalled for it are in its prompt."
+                    .to_owned()
+            }),
+        }
     }
 
     /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
@@ -230,7 +263,8 @@ impl Runner {
                 search_path,
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
-                sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+                sandbox: pending.sandbox,
+                branch: Some(&pending.thread.branch),
                 read_only: pending.run.state().header.only_reads(),
             };
 
@@ -716,6 +750,8 @@ impl Runner {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             thread::open(&self.repo, home, thread)?
         };
+        thread::check_commits_to(&repo, thread)?;
+
         // A merge of Postil's that waits for its conflicts to be resolved cannot be committed:
         // the run then starts from the commit the merge started on (`run/conflicts.rs`).
         let waiting = if point == Point::Before {
@@ -736,6 +772,12 @@ impl Runner {
                 stderr,
             });
         } else {
+            if let Err(refused) = thread::check_can_commit(&repo, thread)
+                && !repo.changed()?.is_empty()
+            {
+                return Err(refused);
+            }
+
             let commit = repo.commit_all(&message)?;
             // The commit concluded the merge, when one was under way: its note goes now.
             super::conflicts::settle(&repo);
@@ -769,11 +811,16 @@ impl Runner {
             wanted
         };
         if wanted {
-            match self.commit_worktree(run, thread, Point::After, None) {
+            // Whatever becomes of it, those who wait for `after_busy` must go on.
+            let _taking = TakingSnapshot(run);
+            let committed = panics::catch(|| self.commit_worktree(run, thread, Point::After, None))
+                .unwrap_or_else(|problem| Err(Error::Internal(problem)));
+            #[cfg(test)]
+            self.panic_if("snapshot");
+            match committed {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }
-            run.git_ended(|state| state.after_busy = false);
         }
     }
 

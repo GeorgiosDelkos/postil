@@ -2356,7 +2356,7 @@ fn an_issue_review_without_its_implementation_run_reviews_the_issue_text() {
     let work = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
     assert!(
         work.prompt
-            .starts_with("GitHub Issue #7: Split the slot lock\n")
+            .contains("\n\nGitHub Issue #7: Split the slot lock\n")
             && work.prompt.contains("Runs wait on each other."),
         "{}",
         work.prompt
@@ -3796,13 +3796,13 @@ fn an_answer_to_a_decision_that_left_nothing_fails_the_implementer() {
     assert!(!implements(&asked(), "R1", true), "the turn that asked");
 
     let mut left_nothing = asked();
-    assert!(apply_decision_follow_up(
+    let step = apply_decision_follow_up(
         &mut left_nothing,
         "R2",
         "Understood, 422 it is.",
-        true,
         Some("the implementer left no commit".to_owned()),
-    ));
+    );
+    assert_eq!(step, Some(Step::Rest));
     assert_eq!(left_nothing.status, PipelineStatus::Failed);
     assert_eq!(left_nothing.stages[0].status, StageStatus::Failed);
     assert_eq!(
@@ -3810,16 +3810,19 @@ fn an_answer_to_a_decision_that_left_nothing_fails_the_implementer() {
         Some("the implementer left no commit")
     );
 
+    // Its reviews run on what the answer left, not on the turn that only asked. Skipped is how a
+    // Postil from before 2026-12-23 left them.
     let mut carried_out = asked();
-    assert!(apply_decision_follow_up(
-        &mut carried_out,
-        "R2",
-        "Returned 422.",
-        true,
-        None
-    ));
-    assert_eq!(carried_out.status, PipelineStatus::Completed);
+    let step = apply_decision_follow_up(&mut carried_out, "R2", "Returned 422.", None);
+    assert_eq!(step, Some(Step::Launch(1)));
+    assert_eq!(carried_out.status, PipelineStatus::Running);
     assert_eq!(carried_out.stages[0].status, StageStatus::Completed);
+    assert_eq!(carried_out.stages[1].status, StageStatus::Running);
+    assert_eq!(carried_out.implement_run_id.as_deref(), Some("R1"));
+
+    // The turn that asked is no answer to itself.
+    let step = apply_decision_follow_up(&mut asked(), "R1", "Which code?", None);
+    assert_eq!(step, None);
 }
 
 /// A plan is approved once the pipeline implements it: one that stopped or failed while it
@@ -4633,7 +4636,7 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
     assert_eq!(own.status, PipelineStatus::Completed);
     assert_eq!(own.autopilot_end, None);
 
-    // Nor has one that stops for a decision again.
+    // One that stops for a decision again is left as well, and told of once it completes.
     let again = answered(
         "R5",
         "R6",
@@ -4642,8 +4645,151 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
          \"questions\":[\"400 or 422?\"],\"options\":[\"400\",\"422\"]}\n```",
     );
     assert_eq!(again.status, PipelineStatus::NeedsDecision);
-    assert_eq!(again.autopilot_end, None);
+    assert_eq!(again.autopilot_end, done.autopilot_end);
     assert_eq!(lock(&told).len(), 1);
+}
+
+/// The step is the engineer's from the question on: also when the answer left nothing, and a Retry
+/// then runs an implementer that asks nothing.
+#[test]
+fn a_decision_leaves_autopilot_s_step_to_the_engineer_whatever_follows() {
+    let left = Some(AutopilotEnd::Left {
+        why: "it stopped for your decision".to_owned(),
+    });
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::Implement],
+    );
+    pipe.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    apply_stage_outcome(&mut pipe, 0, StageOutcome::NeedsDecision);
+    assert_eq!(pipe.autopilot_end, left);
+
+    // One that waits in a file of a Postil that did not mark it.
+    pipe.autopilot_end = None;
+    let nothing = Some("the implementer left no commit".to_owned());
+    apply_decision_follow_up(&mut pipe, "R2", "Understood.", nothing);
+    assert_eq!(pipe.status, PipelineStatus::Failed);
+    assert_eq!(pipe.autopilot_end, left);
+}
+
+/// While the turn that may answer a decision is taken in, its thread takes no Apply, Open PR or
+/// follow-up: its reviews may be about to run there.
+#[test]
+fn a_thread_whose_answer_is_taken_in_is_busy() {
+    let dir = TempDir::new("pipeline-decided-busy");
+    let runner = runner(&dir);
+    let asked = |id: &str, status| sample(id, WorkKind::Issue, status, &[StageKind::Implement]);
+    insert(&runner, asked("R1", PipelineStatus::NeedsDecision));
+    insert(&runner, asked("R5", PipelineStatus::Completed));
+
+    let taking = runner.taking_answer("R1");
+    assert!(taking.is_some());
+    assert!(runner.thread_busy("R1") && runner.busy());
+    assert!(
+        !runner.seal_if_idle(),
+        "the project stays open for its reviews"
+    );
+    drop(taking);
+    assert!(!runner.thread_busy("R1") && !runner.busy());
+
+    assert!(runner.taking_answer("R5").is_none(), "it asked nothing");
+}
+
+/// A window that still shows a question answered in another, closed since, takes in what that one
+/// did rather than write over it.
+#[test]
+fn a_decision_answered_in_another_window_is_not_answered_again() {
+    let dir = TempDir::new("pipeline-decided-before");
+    let runner = runner(&dir);
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut asked = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::NeedsDecision,
+        &stages,
+    );
+    asked.owner_pid = None;
+    insert(&runner, asked);
+
+    let mut done = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    done.owner_pid = None;
+    write_file(&runner.repo.pipelines_file(), &[done]);
+
+    let refused = runner.pipeline_followed_up("R1").unwrap_err();
+    assert!(refused.to_string().contains("another window"), "{refused}");
+    let now = runner.pipeline("R1").unwrap().status;
+    assert_eq!(now, PipelineStatus::Completed);
+    assert!(runner.refuse_going_on("R1").is_ok());
+    assert!(runner.taking_answer("R1").is_none());
+}
+
+/// Another Postil that is running holds the pipeline: it alone may run its reviews.
+#[test]
+fn a_decision_another_window_holds_is_not_answered_here() {
+    let dir = TempDir::new("pipeline-decided-elsewhere");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let other = std::process::id() + 1;
+    let path = owner_lock_file(&file, other);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let held = fs::File::create(&path).unwrap();
+    held.try_lock().unwrap();
+
+    let mut asked = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::NeedsDecision,
+        &[StageKind::Implement, StageKind::ReviewPropose],
+    );
+    asked.owner_pid = Some(other);
+    insert(&runner, asked);
+
+    let refused = runner.refuse_going_on("R1").unwrap_err();
+    assert!(matches!(refused, Error::PipelineConflict(_)), "{refused}");
+}
+
+/// One that waits for an answer is not active, so another may be started for its issue: the answer
+/// is kept, and the reviews wait for a Retry, as two pipelines never run for one issue.
+#[test]
+fn an_answered_pipeline_whose_issue_another_took_waits_for_a_retry() {
+    let dir = TempDir::new("pipeline-decided-taken");
+    let runner = runner(&dir);
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut asked = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::NeedsDecision,
+        &stages,
+    );
+    asked.implement_run_id = Some("R1".to_owned());
+    asked.stages[0].run_id = Some("R1".to_owned());
+    asked.stages[0].status = StageStatus::Completed;
+    insert(&runner, asked);
+    insert(
+        &runner,
+        sample("R3", WorkKind::Issue, PipelineStatus::Running, &stages),
+    );
+
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    fs::write(
+        runs_dir.join("R2.jsonl"),
+        "{\"version\":10,\"id\":\"R2\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"422\",\
+         \"startedAt\":2,\"followUp\":{\"of\":\"R1\",\"text\":\"422\"}}\n\
+         {\"kind\":\"message\",\"text\":\"Returned 422.\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    )
+    .unwrap();
+    runner.advance_pipeline("R1", &runner.run_by_id("R2").unwrap(), true);
+
+    let kept = runner.pipeline("R1").unwrap();
+    assert_eq!(kept.status, PipelineStatus::Failed);
+    assert_eq!(kept.stages[0].status, StageStatus::Completed);
+    assert_eq!(kept.stages[1].status, StageStatus::Failed);
+    let why = kept.stages[1].error.as_deref().unwrap();
+    assert!(why.contains("Pipeline R3 is already"), "{why}");
 }
 
 /// A step Postil closed on is said so wherever the file is read, and a Postil that loads it

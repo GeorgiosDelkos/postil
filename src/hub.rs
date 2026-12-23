@@ -390,6 +390,10 @@ pub(crate) struct HubView {
     /// change to the list here lasts only until it closes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) list_not_saved: bool,
+    /// Of each repository whose pipelines are not being saved, why
+    /// ([`crate::run::Runner::pipelines_not_saved`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pipelines_not_saved: Vec<String>,
 }
 
 /// Whether the Hub can sync `repo`, as far as opening it can tell without asking GitHub: a
@@ -1279,19 +1283,21 @@ impl HubManager {
                         break;
                     }
 
-                    let asked = pace_fn();
-                    let pace = SyncPace {
-                        interval_secs: asked.interval_secs.clamp(30, 3600),
-                        ..asked
-                    };
-                    manager.sync_due(pace, use_memory_fn());
+                    // One that panicked is tried again after the shortest interval.
+                    wait = crate::panics::catch(|| {
+                        let asked = pace_fn();
+                        let pace = SyncPace {
+                            interval_secs: asked.interval_secs.clamp(30, 3600),
+                            ..asked
+                        };
+                        manager.sync_due(pace, use_memory_fn());
 
-                    let pending = on_tick();
+                        let pending = on_tick();
+                        let due = manager.next_due_wait(pace.interval_secs);
 
-                    wait = manager.next_due_wait(pace.interval_secs);
-                    if pending {
-                        wait = wait.min(PENDING_RETRY);
-                    }
+                        if pending { due.min(PENDING_RETRY) } else { due }
+                    })
+                    .unwrap_or(Duration::from_secs(30));
                 }
                 control.running.store(false, Ordering::SeqCst);
             });
@@ -2872,6 +2878,7 @@ impl HubManager {
             events,
             unread_events,
             list_not_saved,
+            pipelines_not_saved: Vec::new(),
         }
     }
 

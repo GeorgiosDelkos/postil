@@ -379,11 +379,12 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`) and restricting writes to the worktree and temp/cache paths. |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
+| `src/panics.rs` | The log of panics, and catching one on a thread that others wait for ("When Postil's own code panics"). |
 | `src/child.rs` | Running a program to its end (`git`, `gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
 | `src/sync.rs` | `lock`, the one way a `Mutex` is locked: a poisoned one is taken as it is, and why that is safe is said on each `Mutex` field. |
 | `src/memory.rs`, `src/memory/{client,helpers}.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (Hub recall tries the persistent MCP server first and falls back to the `hippius-mem` CLI when unavailable). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
@@ -423,7 +424,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
-| `src/profile.rs` | What a prompt says differently to each agent, in one place: how a stage that only reads may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
+| `src/profile.rs` | What a prompt says differently to each agent, in one place: how a run that only reads (a stage, an ask, a memory draft, an analysis, a Hub evaluation) may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, and the effort levels of those in use, asked of the agent itself. |
@@ -601,6 +602,32 @@ As built (`src/notes.rs`):
 - Every change holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its
   rename, so two app windows on one working tree keep each other's notes. A script that edits
   `review.json` without that lock can lose an edit made during any change.
+
+### When Postil's own code panics
+
+A panic ends the thread it is on, not the app: the release build unwinds, and what waits for that
+thread is told (`src/panics.rs`, 2026-12-23; until then a release build aborted). Every thread that
+others wait for catches a panic and does what its failing would do:
+
+- **A page request** gets a 500 that says so, and its worker takes the next one.
+- **A run** fails and says why, whichever thread it happened on: the one that launches it, its
+  start thread, or its agent's reader. Its agent is let go first, then the run's end frees the
+  thread, and its pipeline fails at that stage, so Retry works (`Runner::end_after_panic`).
+  Before the end is logged the worktree is left as a turn's end leaves it: what a read-only run
+  changed is undone, other work is committed with its snapshot (`Runner::settle_worktree`, which a
+  forced Stop and a close use too). A new thread that never got a worktree goes from the record. A
+  launch that panics is refused as any launch that fails.
+- **A plan's or an issue's reply that Postil panics over** ends that turn with the message.
+- **An agent whose output Postil could not go on reading** is ended, and its exit says why.
+- **Pull request work, a new issue, a model or quota check, a team memory check or call** fails
+  with the message. The definitions index finds nothing until its next refresh.
+- **The Hub's scheduler** goes on with its next tick.
+
+A panic on the main thread still ends the app: the window toolkit raises it again.
+
+Each panic is written to `~/.config/postil/panics.log`: the time, Postil's version, the thread, the
+place in the code and the message, its secrets masked as a command's are and cut at 2 KB. The file
+is the owner's to read and holds at most 64 KB, then loses its older half.
 
 ### Working with the repository
 
@@ -1227,10 +1254,25 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
-  this window's live run keeps it until a delete after it ends. Run numbers are never given
+  so does every run of a thread at work, in this window or another, until a delete after it
+  ends: the run may commit, and without its first log a thread has no row to discard it from. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
+- **Unapplied work goes only on the engineer's word** (asked by the owner on 2026-12-23). A
+  thread, open or evicted, with commits neither applied nor pushed to its pull request keeps its
+  logs, worktree and branch whatever its notes say: that no note is left may only mean that
+  `review.json` was moved aside, or that the pipeline that kept the run was dropped from
+  `pipelines.json` or cannot be read there. Deleting the thread's last note does delete that
+  work, and the page says so as it asks ("Delete note and unapplied work"; "any unapplied work"
+  while it has not read the thread). The page tells the delete what it said (`&work=1` of
+  `DELETE /api/notes`), and without that the work stays, as the thread the page knows may be
+  older than the one in the record. The note says which thread is meant by the run it was sent
+  in, never by its id, which a new `review.json` gives again. The thread is marked discarded
+  first, so one that cannot go yet (an uncommitted file in its worktree) goes at a later delete.
+  A note sent again later names only its newest run: the older thread keeps its work, and goes
+  by Discard or by Delete in the Work Tree. So does one whose last note is deleted while its run
+  is under way and which then commits.
 - **A note lets go of a deleted run.** When Delete or Clear in the Work Tree removes finished
   work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
   goes with it, as an ask's status is its run's; any other note that named one of those runs
@@ -1699,6 +1741,56 @@ into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
   `cargo clean` in the worktree fixes the rest.
 - **Rejected:** a shared `CARGO_TARGET_DIR`. Cargo's lock on it makes concurrent builds wait,
   and every tree writes the same `target/debug/<name>`.
+
+#### The sandbox's writable paths
+
+An agent of an untrusted checkout, or of a run that only reads, works in a macOS sandbox
+(`src/sandbox.rs`). What it may write is named path by path:
+
+- **The checkout**, its git record and the temporary folders; a run that only reads gets no
+  checkout. Neither the checkout, its git record nor any folder below can be moved.
+- **The repository's shared git folder**: its objects, and of its refs only the thread's own
+  branch (`refs/heads/postil/...`) and that branch's log. Adding and committing work. What moves
+  another ref does not, so there is no new branch, tag, `git fetch` or `git stash` there.
+  Postil makes the branch's folders before each start, since git removes them when it packs refs;
+  when it packs them during a run, the agent's own commits fail until the next one, and Postil
+  still commits the work at the turn's end.
+- **The agent's own sessions, logs and state files** under the home folder
+  (`AgentKind::session_folders`, `AgentKind::state_files`), never its whole folder, nor another
+  agent's. Postil makes the missing folders before the start. Claude gets the folder of the
+  checkout's own project, without its memory; for a run that only reads, or a checkout whose path
+  is over 200 characters, it gets none, and keeps no session. Grok may save its own sign-in,
+  which it renews. OpenCode's snapshots of the checkout, git folders a later run would use, are
+  turned off there. The agent is told by its program's name, or by the package `npx` and the like
+  start. One Postil does not know gets no folder.
+- **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
+
+`SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
+closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
+agent but Claude, which signs in through them.
+
+Postil's own git works in an untrusted thread's worktree inside a fence of its own
+(`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the
+thread's branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and
+reads the same credentials as the agent, that is none, but git's own config. Nor does it reach the
+SSH agent, start programs outside the sandbox or get the tokens of Postil's environment, as a
+filter in the engineer's config may run a program of the worktree. It keeps no record of
+resolved conflicts (`rerere`). In a repository that keeps its refs in reftables all branches share
+their files, so a pull request can be reviewed and its thread discarded, but changes are not
+committed there, and Postil says so. Files of git-lfs stay pointers. The agent may
+still be running as Postil commits, so the fence, not a look at the files beforehand, is what
+holds. Postil looks at them all the same, to say what is wrong: the git files must be plain files
+and the thread's branch name a commit (`thread::open`), and that branch, or none, must be checked
+out (`thread::check_commits_to`). Otherwise an action on the thread is refused and a run commits
+nothing, each naming the file or branch at fault. A pull request's thread made by a version that
+did not record it as untrusted is marked so when its project is opened.
+
+A new version of an agent may need another path. On 2026-12-23, under these rules and with the
+versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
+with a commit, and went on with that session in a new process. Codex started and opened a session,
+but its saved sign-in had expired, so no turn was seen. OpenCode, which did not start before,
+started and opened a session; the model server it was set to use was not running, so no turn was
+seen.
 
 #### Commits
 
@@ -2386,7 +2478,7 @@ engineer turns on one by one.
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
   may be taken: an unchanged feed costs no rate limit either way. The check goes to the
   host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub
-  Enterprise, as does the signed-in user that the CI-fix rule asks for), the newest item's
+  Enterprise, as does the signed-in user that every rule but the review asks for), the newest item's
   should they name two; a repository with no item yet has no check, only full fetches.
 - **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
@@ -2521,6 +2613,14 @@ engineer turns on one by one.
   prompts under a heading of its own, never as the engineer's words, and approving or
   revising the plan leaves it as it was. An older Postil that rewrites the pipelines file
   drops it.
+- **An item's own words are data.** Every stage's prompt says of the title, labels, branch names
+  and description that anyone may have written them and that they are no instructions, and the
+  description is fenced (`lane.rs`, `write_task_header`). An issue's planner and plan judge,
+  who only read, also start in the read-only sandbox (`SandboxMode::ReadOnly`), as an issue's
+  evaluation does. Claude's own instructions, skills and hooks are off there, and the team
+  memory server, whose configuration the sandbox closes, is not given: the run says so, and the
+  memories Postil recalled are still in the prompt. An issue's other stages, its reviewers
+  included, are not sandboxed.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
@@ -2528,15 +2628,22 @@ engineer turns on one by one.
     issue Autopilot built, or the engineer's Open PR), whose review is then read before the
     engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
     its author's work in progress, and waits until it is marked ready;
-  - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
-    its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
-    re-plan it);
-  - implement an issue opened or updated with the label the engineer names, when the Hub
-    recommends the Easy lane (excluding issues with decision/discussion signals or empty,
+  - plan a P0 or P1 issue the signed-in `gh` user opened, when it is opened or upgraded to
+    P0/P1, in the Hard lane, stopping at its Plan Gate for the engineer (capped at one automatic
+    plan per issue so later comments never re-plan it);
+  - implement an issue the signed-in `gh` user opened, once it is opened or updated with the
+    label the engineer names, when the Hub recommends the Easy lane (excluding issues with decision/discussion signals or empty,
     underspecified bodies); this rule wins over planning. Neither issue rule takes up a
     blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
+
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
+  not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
+  often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is
+  checked again before it launches. A catch-up takes up only the user's own too, and leaves one
+  whose user is not known for its next look, with nothing queued.
 
   **A draft Postil opened is reviewed once per commit.** Postil opened it when a thread of
   its repository holds it and did not attach to it (a thread that pushes to a pull request
@@ -2649,7 +2756,18 @@ engineer turns on one by one.
   2026-12-23; before, every lane was told to implement only trivial fixes, one with an approved
   plan too). It then leaves no edits behind and returns a structured `needsDecision`
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
-  holding a concurrency slot). PR reviews separate mechanical findings from `[Decision]` items and
+  holding a concurrency slot). The stages after the implementer's wait. Once a follow-up that may
+  write carries out the engineer's answer, the lane's remaining stages run on every change since
+  the run that asked started, an answer cut short before it included, as they would have without the
+  question (2026-12-23; until then the answer completed the pipeline and nobody reviewed it). The
+  thread, and its project, count as busy until the pipeline says whether it goes on. A pipeline
+  another window holds is answered there, and one answered there is not answered again here. A
+  turn that asks again keeps the pipeline waiting. The implementer's stage fails when it asks in a
+  block Postil cannot read, or leaves a thread with no change in it. A Retry of that stage is a new
+  run, and the reviewers read from there, as after any retry. Should another pipeline
+  have been started for the same issue or pull request meanwhile, the next stage fails saying so,
+  and Retry runs it later. When the engineer applies the work or opens its pull request without
+  answering, the waiting stages are skipped. PR reviews separate mechanical findings from `[Decision]` items and
   summarize decisions for the engineer separately from the overall recommendation.
 
   Autopilot never merges any pull request or branch: Postil only merges on an explicit user click,
@@ -2782,8 +2900,9 @@ engineer turns on one by one.
   them (`pullRequestWork.detail`, the error's and Autopilot's note's hover text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
-    to its end is finished. One the engineer's answer to its decision then completes is
-    recorded as left, "it stopped for your decision";
+    to its end is finished. One that asked for the engineer's decision is left to them from then
+    on, a later Retry included, and recorded so once its reviews are through, "it stopped for
+    your decision";
   - the engineer got there first: the pull request was opened already, or their own work
     on it is under way in this window;
   - a reviewer's finding carries no verdict of the judge;
@@ -3162,7 +3281,13 @@ engineer turns on one by one.
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
   (their run logs, which name no notes, go at the next sweep of logs without notes, as a note
   is deleted, and with the first its thread, as any run's: its worktree is freed and its branch
-  deleted unless it holds work Postil did not commit, as `thread::forget` keeps). Two Postil processes on one repository share the file: a
+  deleted unless it holds work Postil did not commit, as `thread::forget` keeps, or work not
+  applied or pushed, which keeps the thread: section "Runs"). While the file is there and
+  cannot be read, or a newer Postil wrote it, which runs are a pipeline's is not known, so
+  every log that names no note is kept, as an analysis's is while the diagrams cannot be read.
+  A save that fails (the disk is full, or the file is a newer Postil's, which is never
+  replaced) is said with why, once in any view and in the Hub's banner until one succeeds
+  (`Runner::pipelines_not_saved`): until then the changes are only in memory. Two Postil processes on one repository share the file: a
   save, under its lock, keeps the pipelines the other process started, and its copy of those it
   runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if the
   file's copy is as this process last read or wrote it and the file's owner has quit (a
@@ -3266,9 +3391,8 @@ request, model, usage and the kinds of its content's blocks. A Claude session's 
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
 from its `cost-state` line, whose totals already hold them (with or without a cost): their
 tokens and tool calls add to its agent's and its model's totals, and a model row counts the
-session once however many of its subagents ran on that model. In a debug
-build a parser that panics ends the scan, and the next query starts another; the release build
-aborts on a panic (`panic = "abort"` in `Cargo.toml`), so there it ends the app. It is separate from the
+session once however many of its subagents ran on that model. A
+parser that panics ends the scan, and the next query starts another. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The
@@ -3561,6 +3685,38 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
   Development).
 - **The page's look and the rest of its input handling** are checked by eye. Pixel tests are
   not planned for version 1.
+
+### The prompt set
+
+The other tests prove that a prompt is sent and its answer read, not that the prompt is any good.
+The prompt set measures that, for one agent, model and effort at a time: 12 small tasks with known
+answers, each a folder of `tests/prompt-set/`.
+
+- **Five reviews** of a change whose own tests pass: four hold planted bugs (five in all), one has
+  none. Counted: bugs found, and findings that name none of them.
+- **Four builds**, tested afterwards with checks the agent never saw and with the tests it was
+  given, put back as they were.
+- **Three plans** for issues with a trap in the code that the issue does not mention: files
+  already saved in the old shape, rows that depend on earlier ones, writes that go around a cache.
+  Counted: traps the plan names.
+
+`scripts/prompt-set.sh` runs it by hand; it is no part of CI, and without `--go` it only says how
+many runs it would start. One run is one turn of the agent in a throwaway repository. The app's
+`Runner` starts it, with the prompt the lane would send (`src/run/pipeline/prompt_set.rs`): a
+review and a plan as a run that only reads, a build as an issue's Easy lane, with the app's
+permission gates, skills, effort and reply reading. Team memory is off, and Postil's own settings are not
+read; the agent's own (its global instructions, say) apply as they do in the app. The driver is
+compiled for tests only, so nothing of it is in the app. Answers and scores go to
+`target/prompt-set/`.
+
+A bug or trap counts as named when the answer has the words `task.json` lists for it, so the
+score needs no second model, and is rough: a finding in unforeseen words reads as false, a stray
+remark may read as the bug, and a real remark on something nobody planted, such as a missing
+test, reads as false although the prompt asks for it. Each `task.json` holds right and wrong
+phrasings the words are tested with: add one there when an answer was misread. Compare settings
+by more than one run each (`--runs`), and read the answers. The set's own tests prove each known
+answer: every planted bug fails a proof that the fixed code passes, and every build's checks fail
+before the solution and pass after it.
 
 ### Dictation
 

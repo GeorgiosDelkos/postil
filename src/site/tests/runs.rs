@@ -1861,6 +1861,102 @@ fn changes_compare_with_the_files_now_without_a_snapshot_after_and_refuse_bad_lo
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+/// A panic on the thread that starts a run, on its agent's reader thread or on the one that
+/// launches it ends that run, saying so, and leaves nothing held: the note can be sent again.
+#[test]
+fn a_panic_ends_the_run_it_is_in_and_nothing_else() {
+    let repo = TempRepo::new("run-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    post_note(&site, "a.txt", 1, 1, "one");
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    for (at, run) in [("start", "R1"), ("event", "R2"), ("launch", "R3")] {
+        runner.panic_next(at);
+        let (status, body) = send(&site, &["N1"]);
+        let refused = status == StatusCode::INTERNAL_SERVER_ERROR;
+        assert_eq!(refused, at == "launch", "{at}: {body}");
+
+        // One that panicked as it was launched never became the latest run, as one whose worktree
+        // could not be made does not.
+        if at != "launch" {
+            wait_for(&site, &nudges, "failed");
+        }
+        let failed = get_json(&site, &format!("{RUN}?id={run}"));
+        assert_eq!(failed["status"], "failed", "{at}: {failed}");
+        let last = failed["entries"].as_array().unwrap().last().unwrap();
+        let error = last["error"].as_str().unwrap();
+        assert!(error.contains("Postil hit an error of its own"), "{failed}");
+        assert_eq!(failed["id"], run, "{at}");
+        assert_eq!(runner.live(), [], "{at}");
+
+        // A thread whose worktree was never made goes with its run.
+        let thread = get_json(&site, &format!("postil://localhost/api/thread?id={run}"));
+        assert_eq!(thread.is_null(), at != "event", "{at}: {thread}");
+    }
+
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+}
+
+/// A panic as a turn ends leaves its worktree as the turn's end would have: the work is committed
+/// to the thread, with a snapshot after it.
+#[test]
+fn a_panic_as_a_turn_ends_keeps_the_turn_s_work() {
+    let repo = TempRepo::new("run-end-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    post_note(&site, "a.txt", 1, 1, "one");
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    runner.panic_next("turn end");
+    send(&site, &["N1"]);
+    let failed = wait_for(&site, &nudges, "failed");
+
+    assert_eq!(snapshot_points(&failed), ["before", "after"], "{failed}");
+    let thread = get_json(&site, "postil://localhost/api/thread?id=R1");
+    assert_ne!(thread["tip"], thread["fork"], "{thread}");
+    let worktree = PathBuf::from(thread["path"].as_str().unwrap());
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+
+    // Recording that snapshot may be what panics: the run ends, and waits for no other.
+    runner.panic_next("snapshot");
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failed = wait_for(&site, &nudges, "failed");
+    assert_eq!(failed["id"], "R2", "{failed}");
+    assert_eq!(runner.live(), []);
+}
+
+/// A forced Stop, and a close, whose clean-up panics still end the run.
+#[test]
+fn a_panic_as_a_run_is_stopped_or_closed_still_ends_it() {
+    let repo = TempRepo::new("run-stop-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "hang");
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "running");
+    assert_eq!(stop(&site).0, StatusCode::OK);
+    runner.backdate_stop();
+    runner.panic_next("undo");
+    assert_eq!(stop(&site).0, StatusCode::OK);
+    let stopped = get_json(&site, RUN);
+    assert_eq!(stopped["status"], "failed", "{stopped}");
+    assert_eq!(snapshot_points(&stopped), ["before", "after"], "{stopped}");
+
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "running");
+    runner.panic_next("undo");
+    runner.close();
+    let closed = get_json(&site, &format!("{RUN}?id=R2"));
+    assert_eq!(closed["status"], "failed", "{closed}");
+}
+
 #[test]
 fn a_commit_that_fails_is_the_run_s_problem_and_its_work_stays_in_the_worktree() {
     let repo = TempRepo::new("run-no-commit");
