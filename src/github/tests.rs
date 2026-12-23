@@ -1474,7 +1474,7 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
     gh.answer(
         "pr-view",
         r#"{"number":9,"title":"T","state":"OPEN","isDraft":true,"headRefOid":"abc",
-                "comments":[{"body":"talk","author":{"login":"ann"}},{"body":"  "}],
+                "comments":[{"body":"talk","author":{"login":"ann"},"authorAssociation":"MEMBER"},{"body":"  "}],
                 "reviews":[{"id":"R1","body":"looks off","submittedAt":"s"}],
                 "statusCheckRollup":[]}"#,
         "",
@@ -1484,7 +1484,7 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
     gh.answer(
         "api---paginate",
-        r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"original_line":2,"side":"LEFT","user":{"login":"x"}}]
+        r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"original_line":2,"side":"LEFT","user":{"login":"x"},"author_association":"NONE"}]
                [{"id":2,"body":"two","original_line":5},{"id":3,"body":""}]"#,
         "",
         0,
@@ -1496,6 +1496,12 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
 
     let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["rc-1", "rc-2", "ic-0", "R1"]);
+    let links: Vec<&str> = detail
+        .comments
+        .iter()
+        .map(|c| c.association.as_str())
+        .collect();
+    assert_eq!(links, ["NONE", "", "MEMBER", ""]);
     assert_eq!(detail.comments[1].line, Some(5));
 
     // On code changed since: GitHub gives its line in an older version only.

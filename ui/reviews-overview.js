@@ -153,6 +153,26 @@ export function postedReviewLine(past) {
     : `Posted as a comment · ${comments}`;
 }
 
+// What a commenter is to the repository, by GitHub's word for it, and whether GitHub counts them
+// among its own people: only their comments are ticked to be addressed before the engineer looks.
+const COMMENTERS = {
+  OWNER: ["owner of the repository", true],
+  MEMBER: ["member of its organization", true],
+  COLLABORATOR: ["collaborator", true],
+  CONTRIBUTOR: ["contributed before, no other link", false],
+  FIRST_TIME_CONTRIBUTOR: ["first contribution here", false],
+  FIRST_TIMER: ["first contribution on GitHub", false],
+  NONE: ["no link to the repository", false],
+};
+
+// Of comment `c` on a pull request: `{ says, ours }`, its author's link to the repository in
+// words, and whether they are one of its own people.
+export function commenterOf(c) {
+  const [says, ours] = COMMENTERS[c?.association] ?? ["link to the repository unknown", false];
+
+  return { says, ours };
+}
+
 // How many of the files left out of a review's diff are named on the page.
 const LEFT_OUT_NAMED = 5;
 

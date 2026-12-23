@@ -4,6 +4,7 @@ import {
   REVIEWS_PANE_DEFAULTS,
   REVIEWS_PANE_LIMITS,
   autoPrVerdict,
+  commenterOf,
   collectPrPipelines,
   collectReviewRuns,
   collectReviewSummary,
@@ -407,4 +408,18 @@ test("a review given only a part of the diff names the files left out", () => {
   const many = partlyRead({ files: ["a", "b", "c", "d", "e", "f"], more: 4 });
   assert.match(many.text, /10 files were cut or left out, .*: a, b, c, d, e and 5 more\.$/);
   assert.equal(many.all, "a\nb\nc\nd\ne\nf\nand 4 more");
+});
+
+test("a commenter's link to the repository is said, and only its own people count as ours", () => {
+  for (const association of ["OWNER", "MEMBER", "COLLABORATOR"]) {
+    assert.equal(commenterOf({ association }).ours, true, association);
+  }
+  for (const association of ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"]) {
+    assert.equal(commenterOf({ association }).ours, false, association);
+  }
+
+  assert.equal(commenterOf({ association: "NONE" }).says, "no link to the repository");
+  for (const unknown of [{}, { association: "" }, { association: "MANNEQUIN" }]) {
+    assert.deepEqual(commenterOf(unknown), { says: "link to the repository unknown", ours: false });
+  }
 });

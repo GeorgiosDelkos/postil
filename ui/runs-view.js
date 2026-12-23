@@ -35,7 +35,7 @@ import { whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
-import { collectPrPipelines } from "./reviews-overview.js";
+import { collectPrPipelines, commenterOf } from "./reviews-overview.js";
 import {
   contextFill,
   elapsed,
@@ -2670,7 +2670,8 @@ export function runsView({
 
     if (commentsError === null) {
       st.comments = comments;
-      st.selectedComments = new Set((comments ?? []).map((c) => c.id));
+      const ours = (comments ?? []).filter((c) => commenterOf(c).ours);
+      st.selectedComments = new Set(ours.map((c) => c.id));
     }
 
     st.commentsError = commentsError;
@@ -3148,6 +3149,7 @@ export function runsView({
           key: `address:${root.id}`,
         });
         for (const c of extras.comments) {
+          const commenter = commenterOf(c);
           const row = el("div", "proposal-item");
           const cb = postilCheckbox({
             checked: extras.selectedComments.has(c.id),
@@ -3164,6 +3166,7 @@ export function runsView({
           const infoEl = el("div", "proposal-text");
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
+            el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
             markdownView(c.body, "md-small"),
           );
           row.append(cb, infoEl);

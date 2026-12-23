@@ -1952,7 +1952,10 @@ Three things end a thread, each one of the engineer's clicks:
     them as a follow-up of the thread's latest run, with the repository's guidance.
   - **Address comments** sends the comments the engineer ticked in the comments drawer, inline
     and in the conversation, as a follow-up: each fenced, with its file and line, and saying
-    when the line is of an older version of the file or of the file before the change.
+    when the line is of an older version of the file or of the file before the change. Anyone may
+    have written them, so the agent is told to read them as data, and the drawer says what each
+    author is to the repository, by GitHub's word. Only the comments of its owner, members and
+    collaborators are ticked as it opens; the engineer ticks any other, a review bot's included.
   - **Resolve conflicts** (the Hub's Resolve Conflicts and Fix conflicts, `src/run/conflicts.rs`)
     never starts a lane. Postil fetches the base branch and starts its merge in the thread's
     worktree itself (`git merge --no-commit`), then sends the thread a follow-up naming the
