@@ -1198,3 +1198,20 @@ fn a_clone_and_its_worktree_stay_linked_at_start_and_when_one_is_removed() {
     assert_eq!(projects, std::slice::from_ref(&linked_path));
     assert_eq!(hub, [linked_path]);
 }
+
+#[test]
+fn a_repository_added_to_a_benchmark_s_hub_is_no_project() {
+    let repo = TempRepo::new("link-bench");
+    let bench = Site::new(
+        Some(&repo.config()),
+        None,
+        Some("a.rs"),
+        no_agents(),
+        quiet(),
+    );
+    let add = serde_json::json!({ "action": "add", "path": repo.root }).to_string();
+    let (status, body) = post(&bench, "postil://localhost/api/hub/repos", &add);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(!repo.config().join("recent.json").exists());
+}

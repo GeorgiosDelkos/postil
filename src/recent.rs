@@ -188,6 +188,24 @@ mod tests {
     }
 
     #[test]
+    fn projects_written_at_the_same_moment_are_all_kept() {
+        let dir = TempDir::new("recent-lock");
+        let file = dir.path().join("recent.json");
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let file = &file;
+                scope.spawn(move || {
+                    for index in 0..10 {
+                        record(file, Path::new(&format!("/p/{writer}/{index}"))).unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(list(&file).len(), 40);
+    }
+
+    #[test]
     fn a_repository_followed_from_the_hub_is_listed_last_and_once() {
         let dir = TempDir::new("recent-add");
         let file = dir.path().join("recent.json");
