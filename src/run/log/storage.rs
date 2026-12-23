@@ -488,7 +488,18 @@ fn ran(
     let exit = output
         .zip(status)
         .and_then(|(output, status)| exit_of(status, output));
-    (input.and_then(command_of), exit)
+
+    (input.and_then(logged_command), exit)
+}
+
+/// An execute call's command as the log keeps it ([`command_of`]). One started in the background,
+/// which has not ended when its call has, is written as a shell would: `cargo test &`.
+pub(in crate::run) fn logged_command(input: &Value) -> Option<String> {
+    let apart = ["run_in_background", "is_background"]
+        .iter()
+        .any(|key| input.get(key) == Some(&Value::Bool(true)));
+
+    command_of(input).map(|command| if apart { command + " &" } else { command })
 }
 
 /// The most bytes of a command the log keeps. A heredoc can be megabytes, and a log is read

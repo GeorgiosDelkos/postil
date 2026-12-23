@@ -6,12 +6,15 @@
 
 use std::collections::HashMap;
 
-use super::log::{Entry, contains_sensitive_token, is_verification_command, shortened};
+use super::log::{Entry, contains_sensitive_token, shortened};
 use crate::acp::{ToolCallStatus, ToolKind};
 use crate::notes;
 use crate::redact;
 use crate::report::{Claimed, Report};
 use crate::review;
+
+mod shell;
+use shell::Line;
 
 /// `text` on one line, its runs of spaces collapsed: how a claim and a logged command compare. A
 /// shell's line continuation is a space.
@@ -29,10 +32,18 @@ const MAX_UNCLAIMED: usize = 8;
 #[derive(Debug, Default)]
 pub(super) struct Evidence {
     calls: Vec<Call>,
-    /// Each command claimed, once, with the latest word on it.
-    claims: Vec<(String, Claimed)>,
+    claims: Vec<Claim>,
     /// How many entries were read, which orders the ends of the calls.
     read: usize,
+}
+
+/// A command an agent claims, once, with the latest word on it.
+#[derive(Debug)]
+struct Claim {
+    command: String,
+    result: Claimed,
+    /// The entries read by the end of the turn that last claimed it.
+    at: usize,
 }
 
 /// A tool call as its last report left it.
@@ -43,6 +54,8 @@ struct Call {
     status: ToolCallStatus,
     command: Option<String>,
     exit: Option<i64>,
+    /// The entry that first told of it.
+    began: usize,
     /// The entry that first said it ended.
     ended_at: Option<usize>,
 }
@@ -58,7 +71,7 @@ pub(super) enum State {
     /// It had not ended when its turn did.
     Unfinished,
     /// The command succeeded, which does not say that the check in it did: `cargo test | tail`
-    /// ([`hides_its_check`]).
+    /// ([`Line::shows_its_result`]).
     Hidden,
     /// No call ran the command the agent names.
     NotSeen,
@@ -71,6 +84,8 @@ pub(super) struct Check {
     /// What the agent says came of it; `None` for a command it did not name.
     pub(super) claim: Option<Claimed>,
     pub(super) state: State,
+    /// Whether it no longer counts, passed or not: the same check, or a wider one, passed since.
+    pub(super) settled: bool,
 }
 
 impl Call {
@@ -80,16 +95,14 @@ impl Call {
         self.ended_at = over.then(|| self.ended_at.unwrap_or(at));
     }
 
-    /// Whether it ran `command`. A call whose agent gave no command goes by its title.
-    fn ran(&self, command: &str) -> bool {
-        let Some(ran) = &self.command else {
-            let title = spaced(&self.title);
+    /// The command it ran. One whose agent gave none goes by its title, less its backticks.
+    fn ran(&self) -> &str {
+        self.command.as_deref().unwrap_or_else(|| {
+            let title = self.title.trim();
             let bare = title.strip_prefix('`').and_then(|t| t.strip_suffix('`'));
 
-            return title == command || bare == Some(command);
-        };
-
-        spaced(ran) == command
+            bare.unwrap_or(title)
+        })
     }
 }
 
@@ -109,11 +122,12 @@ impl Evidence {
                 continue;
             }
 
-            let claim = check.result.clone();
-            match self.claims.iter_mut().find(|(known, _)| *known == command) {
-                Some(known) => known.1 = claim,
-                None => self.claims.push((command, claim)),
-            }
+            self.claims.retain(|known| known.command != command);
+            self.claims.push(Claim {
+                command,
+                result: check.result.clone(),
+                at: self.read,
+            });
         }
     }
 
@@ -138,6 +152,7 @@ impl Evidence {
                     status: *status,
                     command: command.clone(),
                     exit: *exit,
+                    began: known.map_or(at, |known| self.calls[known].began),
                     ended_at: known.and_then(|known| self.calls[known].ended_at),
                 };
                 call.end(*status, at);
@@ -185,14 +200,59 @@ impl Evidence {
         }
     }
 
-    /// The checks: those claimed, then the commands no agent claimed that are of a kind Postil
-    /// knows for a check ([`is_verification_command`]), each once, by its last call.
+    /// The checks: those claimed, then the commands no agent claimed that run a check of a kind
+    /// Postil knows ([`shell::runs_a_check`]), each once, by its last call. One of the latter that
+    /// did not pass and is settled since is left out: it was a step on the way.
     pub(super) fn checks(&self) -> Vec<Check> {
-        let runs = || {
-            self.calls
+        let runs: Vec<Execution<'_>> = self.executions();
+        let last_run = |command: &str| runs.iter().rfind(|run| run.command == command);
+        let settled = |line: Option<&Line>, after: usize| {
+            let passed: Vec<&Line> = runs
                 .iter()
-                .filter(|call| call.tool == ToolKind::Execute)
+                .filter(|run| run.passed() && run.call.ended_at.is_some_and(|ended| ended > after))
+                .filter_map(|run| run.line.as_ref())
+                .collect();
+
+            line.is_some_and(|line| line.is_covered_by(&passed))
         };
+
+        // A claim is its turn's last word on the work: only a later turn's pass settles it.
+        let mut checks: Vec<Check> = self
+            .claims
+            .iter()
+            .map(|claim| Check {
+                command: claim.command.clone(),
+                claim: Some(claim.result.clone()),
+                state: last_run(&claim.command).map_or(State::NotSeen, |run| run.state),
+                settled: settled(Line::read(&claim.command).as_ref(), claim.at),
+            })
+            .collect();
+        for run in runs.iter().filter(|run| run.checks) {
+            if checks.iter().any(|check| check.command == run.command) {
+                continue;
+            }
+
+            let Some(run) = last_run(&run.command) else {
+                continue;
+            };
+            let after = run.call.ended_at.unwrap_or(run.call.began);
+            if !run.passed() && settled(run.line.as_ref(), after) {
+                continue;
+            }
+
+            checks.push(Check {
+                command: run.command.clone(),
+                claim: None,
+                state: run.state,
+                settled: false,
+            });
+        }
+
+        checks
+    }
+
+    /// The execute calls, each with what its command came to.
+    fn executions(&self) -> Vec<Execution<'_>> {
         let last_edit = self
             .calls
             .iter()
@@ -205,137 +265,52 @@ impl Evidence {
             })
             .filter_map(|edit| edit.ended_at)
             .max();
-        let last_run = |command: &str| runs().rfind(|run| run.ran(command));
-        let state_of = |run: Option<&Call>| {
-            let Some(run) = run else {
-                return State::NotSeen;
+
+        let runs = self.calls.iter().filter(|c| c.tool == ToolKind::Execute);
+        runs.map(|call| Execution::of(call, last_edit)).collect()
+    }
+}
+
+/// An execute call, read for the checks it ran.
+struct Execution<'a> {
+    call: &'a Call,
+    /// Its command on one line, as a claim names it.
+    command: String,
+    /// Its command as a shell reads it, when Postil can.
+    line: Option<Line>,
+    checks: bool,
+    state: State,
+}
+
+impl<'a> Execution<'a> {
+    /// Reads `call`, with the last edit of the work ending at entry `last_edit`.
+    fn of(call: &'a Call, last_edit: Option<usize>) -> Self {
+        let ran = call.ran();
+        let line = Line::read(ran);
+        let state =
+            if call.status == ToolCallStatus::Failed || call.exit.is_some_and(|code| code != 0) {
+                State::Failed
+            } else {
+                match call.ended_at {
+                    None => State::Unfinished,
+                    Some(_) if !line.as_ref().is_some_and(Line::shows_its_result) => State::Hidden,
+                    Some(ended) if last_edit.is_some_and(|edit| edit > ended) => State::Stale,
+                    Some(_) => State::Passed,
+                }
             };
-            if run.status == ToolCallStatus::Failed || run.exit.is_some_and(|code| code != 0) {
-                return State::Failed;
-            }
 
-            match run.ended_at {
-                None => State::Unfinished,
-                Some(_) if run.command.as_deref().is_some_and(hides_its_check) => State::Hidden,
-                Some(ended) if last_edit.is_some_and(|edit| edit > ended) => State::Stale,
-                Some(_) => State::Passed,
-            }
-        };
-        // One that failed on the way: the same check, or a wider one, passed after it.
-        let passed_since = |failed: &Call, command: &str| {
-            runs().any(|run| {
-                run.ended_at > failed.ended_at
-                    && matches!(state_of(Some(run)), State::Passed | State::Stale)
-                    && run.command.as_deref().is_some_and(|ran| {
-                        let ran = spaced(ran);
-
-                        is_verification_command(&ran)
-                            && ran
-                                .split(' ')
-                                .all(|word| command.split(' ').any(|w| w == word))
-                    })
-            })
-        };
-
-        let mut checks: Vec<Check> = self
-            .claims
-            .iter()
-            .map(|(command, claim)| Check {
-                command: command.clone(),
-                claim: Some(claim.clone()),
-                state: state_of(last_run(command)),
-            })
-            .collect();
-        for command in runs().filter_map(|run| run.command.as_deref()).map(spaced) {
-            if !is_verification_command(&command)
-                || checks.iter().any(|check| check.command == command)
-            {
-                continue;
-            }
-
-            let run = last_run(&command);
-            let state = state_of(run);
-            if state == State::Failed && run.is_some_and(|run| passed_since(run, &command)) {
-                continue;
-            }
-
-            checks.push(Check {
-                command,
-                claim: None,
-                state,
-            });
-        }
-
-        checks
-    }
-}
-
-/// Whether `command`, a shell's, may succeed though a check in it failed: the check is piped into
-/// another command, or followed by one after `;`, `||`, `&` or a line break. After `&&` it is not,
-/// nor is one that itself comes last. Read without a shell's full rules: what cannot be told is
-/// taken for hidden.
-fn hides_its_check(command: &str) -> bool {
-    /// Commands that come before a check to set it up.
-    const SETUP: [&str; 5] = ["cd", "export", "set", "source", "."];
-
-    let plain = without_quoted(&command.replace("\\\n", " "));
-    let plain = plain.trim();
-    let pipes_fail = plain.contains("pipefail");
-    let mut before = None;
-    let mut chars = plain.char_indices().peekable();
-    let mut last = ' ';
-    while let Some((at, c)) = chars.next() {
-        let next = chars.peek().map(|(_, next)| *next);
-        let splits = match c {
-            ';' | '\n' => true,
-            '&' if next == Some('&') => {
-                chars.next();
-                false
-            }
-            // `2>&1` and `&>file` only redirect.
-            '&' => !matches!(last, '>' | '<') && next != Some('>'),
-            '|' if next == Some('|') => {
-                chars.next();
-                true
-            }
-            '|' => !pipes_fail,
-            _ => false,
-        };
-        let rest = plain[at..].trim_start_matches([';', '\n', ' ', '|', '&']);
-        if splits && (c == '&' || !rest.is_empty()) {
-            before = Some((&plain[..at], rest));
-        }
-
-        last = c;
-    }
-
-    let Some((before, rest)) = before else {
-        return false;
-    };
-    let before = before.replace(['\n', '|', '&'], ";");
-    let works = |segment: &str| {
-        let first = segment.split_whitespace().next();
-        first.is_some_and(|word| !SETUP.contains(&word))
-    };
-
-    is_verification_command(&before)
-        || (!is_verification_command(rest) && before.split(';').any(works))
-}
-
-/// `command` with what stands in quotes left out: an operator there is no operator.
-fn without_quoted(command: &str) -> String {
-    let mut quote = None;
-    let mut plain = String::new();
-    for c in command.chars() {
-        match quote {
-            Some(open) if open == c => quote = None,
-            Some(_) => {}
-            None if matches!(c, '\'' | '"') => quote = Some(c),
-            None => plain.push(c),
+        Self {
+            call,
+            command: spaced(ran),
+            line,
+            checks: shell::runs_a_check(ran),
+            state,
         }
     }
 
-    plain
+    fn passed(&self) -> bool {
+        matches!(self.state, State::Passed | State::Stale)
+    }
 }
 
 /// Whether `command` may hold a secret, and so is named nowhere.
@@ -344,21 +319,18 @@ fn may_hold_secret(command: &str) -> bool {
 }
 
 /// Why `checks` do not show that the work holds, in words that follow "Left for you: "; `None`
-/// when one ran to its end, none failed, and the log bears out each that an agent claims.
+/// when one ran to its end and the log shows that each passed, or that it was settled since.
 pub(super) fn unproven(checks: &[Check]) -> Option<String> {
     let failed = |check: &&Check| {
         check.state == State::Failed
             || (check.state == State::NotSeen && check.claim == Some(Claimed::Failed))
     };
-    let unseen = |check: &&Check| {
-        let shown = matches!(check.state, State::Passed | State::Stale);
-        check.claim.is_some() && !shown
+    let open = || {
+        checks
+            .iter()
+            .filter(|check| !check.settled && !matches!(check.state, State::Passed | State::Stale))
     };
-    if let Some(check) = checks
-        .iter()
-        .find(failed)
-        .or_else(|| checks.iter().find(unseen))
-    {
+    if let Some(check) = open().find(failed).or_else(|| open().next()) {
         let name = if may_hold_secret(&check.command) {
             "a check".to_owned()
         } else {

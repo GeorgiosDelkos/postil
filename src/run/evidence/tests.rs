@@ -136,9 +136,16 @@ fn work_with_no_check_in_its_log_is_unproven() {
         "kind": "tool", "id": "1", "title": "t", "tool": "execute", "status": "in_progress",
         "places": [], "output": [], "command": "cargo test",
     }));
-    for turn in [vec![], vec![ran("1", "git status", 0)], vec![started]] {
+    for turn in [vec![], vec![ran("1", "git status", 0)]] {
         assert_eq!(unproven(&checks_of(&[(&turn, &[])])).as_deref(), Some(none));
     }
+
+    // Nor one still running, whatever passed before it.
+    let running = [ran("0", "cargo fmt", 0), started];
+    assert_eq!(
+        unproven(&checks_of(&[(&running, &[])])).as_deref(),
+        Some("the check `cargo test` had not ended when its turn did")
+    );
 
     // Another check that passed does not stand for the one claimed.
     let said = checks_of(&[(
@@ -204,47 +211,29 @@ fn a_command_is_written_safely() {
         );
     }
 
-    let ticks = checks_of(&[(&[ran("1", "cargo test -- `backtick`", 0)], &[])]);
-    assert_eq!(text(&ticks), "- Passed: `` cargo test -- `backtick` ``");
+    let ticks = checks_of(&[(&[ran("1", "cargo test -- '`backtick`'", 0)], &[])]);
+    assert_eq!(text(&ticks), "- Passed: ``cargo test -- '`backtick`'``");
 }
 
-/// A command that succeeds though its check may have failed proves nothing.
+/// A command that succeeds though its check may have failed proves nothing, and stands in the way
+/// until the same check is seen to pass, whatever else passed and whoever names it.
 #[test]
 fn a_check_whose_result_its_command_hides_is_no_pass() {
-    for hidden in [
-        "cargo test 2>&1 | tail -20",
-        "cargo test || true",
-        "cargo test; git diff",
-        "cargo test\ngit diff",
-        "cargo test &",
-        "cd ui && npm test | cat",
-    ] {
-        let checks = checks_of(&[(&[ran("1", hidden, 0)], &[])]);
-        assert_eq!(checks[0].state, State::Hidden, "{hidden}");
-        assert_eq!(
-            unproven(&checks).as_deref(),
-            Some("the run log shows no check that ran to its end"),
-            "{hidden}"
-        );
+    let tail = "cargo test 2>&1 | tail -20";
+    let said = "the check `cargo test 2>&1 | tail -20` may have failed: the command around it \
+                hides its result";
+    let beside = checks_of(&[(
+        &[ran("1", tail, 0), ran("2", "cargo fmt", 0)],
+        &[("cargo fmt", Claimed::Passed)],
+    )]);
+    assert_eq!(unproven(&beside).as_deref(), Some(said));
 
-        let failed = checks_of(&[(&[ran("1", hidden, 1)], &[])]);
-        assert_eq!(failed[0].state, State::Failed, "{hidden}");
-    }
+    let failed = checks_of(&[(&[ran("1", tail, 1)], &[])]);
+    assert_eq!(failed[0].state, State::Failed);
 
-    for shown in [
-        "cargo test",
-        "cargo test 2>&1",
-        "cargo test &> out.txt",
-        "cargo fmt && cargo test",
-        "cd ui; npm test",
-        "git status; cargo test;",
-        "cargo test -- 'a|b; c'",
-        "set -o pipefail; cargo test | tail",
-        "cd ui && \\\n npm test",
-    ] {
-        let checks = checks_of(&[(&[ran("1", shown, 0)], &[])]);
-        assert_eq!(checks[0].state, State::Passed, "{shown}");
-    }
+    let seen = checks_of(&[(&[ran("1", tail, 0), ran("2", "cargo test", 0)], &[])]);
+    assert_eq!(unproven(&seen), None);
+    assert_eq!(text(&seen), "- Passed: `cargo test`");
 
     // A claimed command of no known kind: what comes after it still hides it.
     let own = "scripts/check.sh | tail";
@@ -256,10 +245,18 @@ fn a_check_whose_result_its_command_hides_is_no_pass() {
              its result"
         )
     );
+
+    // Known by its title alone.
+    let titled = entry(&serde_json::json!({
+        "kind": "tool", "id": "1", "title": "`cargo test | tail`", "tool": "execute",
+        "status": "completed", "places": [], "output": [],
+    }));
+    let claims: &[(&str, Claimed)] = &[("cargo test | tail", Claimed::Passed)];
+    assert_eq!(checks_of(&[(&[titled], claims)])[0].state, State::Hidden);
 }
 
 /// A failure on the way does not count once the same check passed, or a wider one. A narrower one
-/// says nothing of the rest, and a claimed failure stands.
+/// says nothing of the rest, nor does one with other options.
 #[test]
 fn a_failure_on_the_way_gives_way_to_a_wider_pass() {
     let after = |failed: &str, passed: &str| {
@@ -271,6 +268,8 @@ fn a_failure_on_the_way_gives_way_to_a_wider_pass() {
     for (failed, passed) in [
         ("cargo fmt --check", "cargo fmt"),
         ("cargo test one_test", "cargo test"),
+        ("cargo test 2>&1 | tail", "cargo test"),
+        ("cd ui\nnpm test", "cd ui && npm test"),
     ] {
         assert_eq!(unproven(&after(failed, passed)), None, "{failed}");
     }
@@ -278,19 +277,35 @@ fn a_failure_on_the_way_gives_way_to_a_wider_pass() {
     for (failed, passed) in [
         ("cargo test", "cargo test one"),
         ("cargo test", "cargo fmt"),
+        ("cargo test && cargo clippy", "cargo test"),
+        ("cargo clippy -- -D warnings", "cargo clippy"),
+        ("cargo test --workspace", "cargo test"),
+        ("cd ui && npm test", "npm test"),
+        ("cd ui\nnpm test", "cargo fmt"),
     ] {
-        assert_eq!(
-            unproven(&after(failed, passed)).as_deref(),
-            Some("the check `cargo test` failed"),
-            "{passed}"
+        let why = unproven(&after(failed, passed));
+        assert!(
+            why.is_some_and(|why| why.ends_with(" failed")),
+            "{failed}, then {passed}"
         );
     }
+}
 
-    let claimed = checks_of(&[(
-        &[ran("1", "cargo test one", 1), ran("2", "cargo test", 0)],
-        &[("cargo test one", Claimed::Failed)],
-    )]);
-    assert!(unproven(&claimed).is_some());
+/// What a turn says of its checks at its end stands, until a later turn's pass settles it.
+#[test]
+fn a_claim_stands_until_a_later_turn_s_pass_settles_it() {
+    let claims: &[(&str, Claimed)] = &[
+        ("cargo test one", Claimed::Failed),
+        ("cargo test two", Claimed::Passed),
+    ];
+    let first: &[Entry] = &[ran("1", "cargo test one", 1), ran("2", "cargo test", 0)];
+    assert!(unproven(&checks_of(&[(first, claims)])).is_some());
+
+    let later: &[Entry] = &[ran("1", "cargo test", 0)];
+    assert_eq!(unproven(&checks_of(&[(first, claims), (later, &[])])), None);
+
+    let other: &[Entry] = &[ran("1", "cargo fmt", 0)];
+    assert!(unproven(&checks_of(&[(first, claims), (other, &[])])).is_some());
 }
 
 #[test]
@@ -302,4 +317,18 @@ fn a_log_that_cannot_be_read_is_said() {
              - [ ] cargo test"
         )
     );
+}
+
+/// A command started in the background has only begun when its call ends, however that ends.
+#[test]
+fn a_command_run_in_the_background_is_no_pass() {
+    let input =
+        |apart: bool| serde_json::json!({ "command": "cargo test", "run_in_background": apart });
+    for (apart, logged) in [(true, "cargo test &"), (false, "cargo test")] {
+        let command = crate::run::log::logged_command(&input(apart));
+        assert_eq!(command.as_deref(), Some(logged));
+    }
+
+    let checks = checks_of(&[(&[ran("1", "cargo test &", 0)], &[])]);
+    assert_eq!(checks[0].state, State::Hidden);
 }

@@ -2655,9 +2655,9 @@ pub(super) fn contains_sensitive_token(cmd: &str) -> bool {
         })
 }
 
-/// Whether a shell command executed by an agent invokes a test, lint, format, or build check
-/// at a command-start boundary (not merely mentioning one in `rg`, `echo`, or `git log`).
-pub(super) fn is_verification_command(cmd: &str) -> bool {
+/// Whether the `words` of one shell command run a test, lint, format, or build check: they start
+/// with it, rather than merely name one as `rg`, `echo` or `git log` may.
+pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
     const TWO_WORD: &[(&str, &str)] = &[
         ("cargo", "test"),
         ("cargo", "clippy"),
@@ -2693,45 +2693,36 @@ pub(super) fn is_verification_command(cmd: &str) -> bool {
         "jest",
     ];
 
-    // Split chained shell commands (`&&`, `||`, `;`) and inspect each sub-command's leading tokens.
-    let normalized = cmd.replace("&&", ";").replace("||", ";");
-    for segment in normalized.split(';') {
-        let mut words = segment.split_whitespace().skip_while(|w| {
-            w.contains('=') || *w == "env" || *w == "npx" || *w == "--yes" || *w == "--no-install"
-        });
-        let Some(first) = words.next() else {
-            continue;
-        };
-        let bin = first
-            .rsplit('/')
-            .next()
-            .unwrap_or(first)
-            .to_ascii_lowercase();
-        if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
-            return true;
-        }
-
-        let second = words.next().map(str::to_ascii_lowercase);
-        if let Some(ref s2) = second
-            && TWO_WORD.iter().any(|&(a, b)| bin == a && s2 == b)
-        {
-            return true;
-        }
-
-        let third = words.next().map(str::to_ascii_lowercase);
-        if let (Some(s2), Some(s3)) = (second.as_deref(), third.as_deref())
-            && THREE_WORD
-                .iter()
-                .any(|&(a, b, c)| bin == a && s2 == b && s3 == c)
-        {
-            return true;
-        }
+    let mut words = words.skip_while(|w| {
+        w.contains('=') || matches!(*w, "env" | "npx" | "--yes" | "--no-install" | "time")
+    });
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let bin = first
+        .rsplit('/')
+        .next()
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+    if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
+        return true;
     }
 
-    false
+    let second = words.next().map(str::to_ascii_lowercase);
+    let third = words.next().map(str::to_ascii_lowercase);
+    let Some(second) = second else {
+        return false;
+    };
+
+    TWO_WORD.contains(&(bin.as_str(), second.as_str()))
+        || third.is_some_and(|third| {
+            THREE_WORD.contains(&(bin.as_str(), second.as_str(), third.as_str()))
+        })
 }
 
 mod storage;
+#[cfg(test)]
+pub(super) use storage::logged_command;
 use storage::{
     MAX_CALL_OUTPUT, Recorded, cannot_write, entry_of, highest_run, hold_run_lock, json_line,
     last_run, live_threads, open_log, record_last_run,
