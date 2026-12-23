@@ -153,6 +153,29 @@ export function postedReviewLine(past) {
     : `Posted as a comment · ${comments}`;
 }
 
+// How many of the files left out of a review's diff are named on the page.
+const LEFT_OUT_NAMED = 5;
+
+// What the page says of a review whose prompts gave only a part of the pull request's diff
+// (`leftOut`, the pipeline's `diffLeftOut`), and every name kept of what was left out; null when
+// they gave all of it.
+export function partlyRead(leftOut) {
+  if (!leftOut?.files?.length) return null;
+
+  const { files, more } = leftOut;
+  const total = files.length + more;
+  const named = files.slice(0, LEFT_OUT_NAMED).join(", ");
+  const others = total - Math.min(files.length, LEFT_OUT_NAMED);
+  const which = others > 0 ? `${named} and ${others} more` : named;
+
+  return {
+    text:
+      `Partial review: the diff is too long to give the reviewers whole. ` +
+      `${total === 1 ? "1 file was" : `${total} files were`} cut or left out, for them to open themselves: ${which}.`,
+    all: [...files, ...(more > 0 ? [`and ${more} more`] : [])].join("\n"),
+  };
+}
+
 // What the findings of a review with none say, by the status of its review.
 export function noFindingsText(prStatus) {
   if (prStatus === "completed") return "The reviewers found nothing to raise.";

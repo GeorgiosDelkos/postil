@@ -21,6 +21,7 @@ import {
   shownCommit,
   verdictMeta,
   noFindingsText,
+  partlyRead,
   postedReviewLine,
   prReviewDock,
 } from "./reviews-overview.js";
@@ -395,4 +396,15 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
     ready: "aside",
     next: false,
   });
+});
+
+test("a review given only a part of the diff names the files left out", () => {
+  assert.equal(partlyRead(undefined), null);
+
+  const one = partlyRead({ files: ["src/a.rs"], more: 0 });
+  assert.match(one.text, /^Partial review: .* 1 file was cut or left out, .*: src\/a\.rs\.$/);
+
+  const many = partlyRead({ files: ["a", "b", "c", "d", "e", "f"], more: 4 });
+  assert.match(many.text, /10 files were cut or left out, .*: a, b, c, d, e and 5 more\.$/);
+  assert.equal(many.all, "a\nb\nc\nd\ne\nf\nand 4 more");
 });

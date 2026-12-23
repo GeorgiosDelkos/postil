@@ -421,7 +421,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/folders.rs` | The file list's open folders, `<git dir>/postil/folders.json`. |
 | `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
 | `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
-| `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
+| `src/run/pipeline.rs`, `src/lane.rs`, `src/lane/diff.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs`, `src/autopilot/{ci_log,notify}.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
@@ -3329,7 +3329,12 @@ engineer turns on one by one.
   the commit it reviewed. The page's diff, where the engineer adds comments of their own, is
   that review's too, though the pull request was pushed to since (it says so then), so their
   comments and the review's are on the lines of one commit; a review recorded without its diff
-  shows the pull request's diff as it is now. Each review's diff is kept apart in the page, as two
+  shows the pull request's diff as it is now. A prompt gives 48 KB of a diff at most
+  (`src/lane/diff.rs`). Past that it names the files cut or left out, a hundred in 8 KB at most and
+  the others counted, to be read in the worktree, and a reviewer is asked to say which it did not
+  read (no judge is, whose reply is read line by line); the pipeline
+  keeps them (`diffLeftOut`), and the review says on the page that it is partial, and of which
+  files. Each review's diff is kept apart in the page, as two
   reviews of one pull request may have read different diffs. A comment of theirs is saved
   (`pr-reviews/PR<n>.json`, version 2; a file of an older version reads as no drafts, and a
   newer Postil's file is neither read nor written over) with the commit of the diff it was written

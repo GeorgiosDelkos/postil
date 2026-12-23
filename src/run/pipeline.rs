@@ -293,6 +293,10 @@ pub(crate) struct PipelineRun {
     /// copies of the pipeline list ([`Runner::pipelines`]) do not copy it.
     #[serde(skip)]
     pub(crate) pr_diff: Option<Arc<str>>,
+    /// The files whose changes its prompts leave out of that diff, or cut: what the page says the
+    /// review was not given. `None` when they give all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) diff_left_out: Option<lane::LeftOut>,
     pub(crate) human_gate: bool,
     pub(crate) use_memory: bool,
     pub(crate) status: PipelineStatus,
@@ -2540,12 +2544,8 @@ impl Runner {
 
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
-        if writable_pr
-            && request
-                .head_branch
-                .as_deref()
-                .is_none_or(|s| s.trim().is_empty())
-        {
+        let head_branch = request.head_branch.as_deref().unwrap_or_default();
+        if writable_pr && head_branch.trim().is_empty() {
             return Err(Error::BadRequest(format!(
                 "PR #{} is missing a head branch name; sync Hub before launching writable Fix & Ready mode",
                 request.number
@@ -2606,6 +2606,7 @@ impl Runner {
             base_branch: request.base_branch,
             head_branch: request.head_branch,
             head_oid,
+            diff_left_out: pr_diff.as_deref().and_then(lane::LeftOut::of),
             pr_diff,
             human_gate,
             use_memory,

@@ -503,30 +503,6 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         pr_prompt.contains("Pull request diff:\n```diff\ndiff --git a/src/a.rs b/src/a.rs\n```"),
         "the diff, fenced: {pr_prompt}"
     );
-
-    // A diff past the cap is cut on a character boundary, and says so; one with a fence of
-    // its own is quoted in a longer one; an empty one is left out.
-    let mut long = pr_task.clone();
-    long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)).into());
-
-    let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None, strict());
-    assert!(
-        long_prompt.contains("Pull request diff:\n````diff\n+```"),
-        "{long_prompt}"
-    );
-    assert!(
-        long_prompt.contains("(diff truncated from "),
-        "{long_prompt}"
-    );
-
-    let mut empty = pr_task.clone();
-    empty.diff = Some(" \n".into());
-
-    let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None, strict());
-    assert!(
-        !empty_prompt.contains("Pull request diff:"),
-        "{empty_prompt}"
-    );
     assert!(
         pr_prompt.contains("Architectural impact: Replace booleans with an explicit enum"),
         "{pr_prompt}"
@@ -546,6 +522,55 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     assert!(
         pr_prompt.contains("Critical or missing test scenarios: roundtrip_stage_state_v1"),
         "{pr_prompt}"
+    );
+}
+
+#[test]
+fn a_prompt_cuts_a_long_diff_and_asks_only_a_reviewer_what_it_did_not_read() {
+    // A diff past the cap is cut on a character boundary, and says so; one with a fence of
+    // its own is quoted in a longer one; an empty one is left out.
+    let long = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 99,
+        title: "Refactor state machine".to_owned(),
+        body: String::new(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("feat/state".to_owned()),
+        diff: Some(format!("+```\n{}", "é".repeat(diff::MAX_PROMPT_DIFF_BYTES)).into()),
+        evaluation: None,
+    };
+
+    let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None, strict());
+    assert!(
+        long_prompt.contains("Pull request diff:\n````diff\n+```"),
+        "{long_prompt}"
+    );
+    assert!(
+        long_prompt.contains("(diff truncated from "),
+        "{long_prompt}"
+    );
+
+    // Only a reviewer is asked to name what it did not read: a judge's reply is read by lines.
+    assert!(long_prompt.contains("`Not read:`"), "{long_prompt}");
+    let judge = pr_synthesis_prompt(&long, &MemoryBlock::default(), &[], strict());
+    assert!(judge.contains("The diff above is cut"), "{judge}");
+    assert!(!judge.contains("Not read"), "{judge}");
+
+    let mut short = long.clone();
+    short.diff = Some("diff --git a/src/a.rs b/src/a.rs\n".into());
+
+    let short_prompt = pr_review_prompt(&short, &MemoryBlock::default(), None, strict());
+    assert!(!short_prompt.contains("Not read"), "{short_prompt}");
+
+    let mut empty = long;
+    empty.diff = Some(" \n".into());
+
+    let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None, strict());
+    assert!(
+        !empty_prompt.contains("Pull request diff:"),
+        "{empty_prompt}"
     );
 }
 

@@ -9019,6 +9019,21 @@ const PR_REVIEW = {
   createdAt: 1,
 };
 
+test("a review given only a part of a long diff says so, and which files", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const partial = { ...PR_REVIEW, diffLeftOut: { files: ["src/b.rs", "src/c.rs"], more: 0 } };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [partial] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+  const said = page.locator("#hub .hub-stage-wb-embedded .hub-banner.tone-warn");
+  assert.match(
+    await said.textContent(),
+    /^Partial review: .* 2 files .*: src\/b\.rs, src\/c\.rs\.$/,
+  );
+});
+
 test("a review the server posted but could not record is not offered to be posted again", async (t) => {
   const { page } = await openProject(t, "plain");
   const posts = [];
