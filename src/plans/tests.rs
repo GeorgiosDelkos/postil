@@ -1,5 +1,10 @@
 use super::*;
 
+/// The wording of an agent nobody has checked, as a custom one gets.
+fn strict() -> PromptProfile {
+    PromptProfile::of("Fake")
+}
+
 #[test]
 fn parses_plan_and_sub_issues_from_conversational_reply() {
     let reply = "Here is the architectural plan after inspecting `src/site.rs`.\n\n\
@@ -162,7 +167,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         repo_files: &files,
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false, strict());
     assert!(prompt.contains("Read-only tool constraint:"));
     assert!(prompt.contains("- `src/run.rs`"));
     assert!(!prompt.contains("Earlier Evaluation"), "{prompt}");
@@ -391,7 +396,7 @@ fn a_planning_turn_quotes_the_hub_s_evaluation_of_its_issue_as_data() {
         evaluation: Some(&note),
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false, strict());
     assert!(
         prompt.contains(&format!(
             "### Earlier Evaluation of the Linked Issue (reference data)\n\
@@ -439,7 +444,16 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
         kind: Some("decision".to_owned()),
         summary: "Never hold slot lock across disk I/O".to_owned(),
     };
-    let judge_prompt = planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()]).unwrap();
+    let judge_prompt =
+        planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()], strict()).unwrap();
+    let claude = PromptProfile::of("Claude");
+    for prompt in [
+        planning_turn_prompt(&plan, "Draft", &TurnReference::default(), false, claude),
+        planning_judge_prompt(&plan, &[], &[], claude).unwrap(),
+    ] {
+        assert!(prompt.contains("shell commands that only read"), "{prompt}");
+    }
+
     assert!(
         judge_prompt.contains("Linked GitHub Issue: #42 (Fix lock ordering)"),
         "{judge_prompt}"

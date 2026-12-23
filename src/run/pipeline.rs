@@ -22,9 +22,10 @@ use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
     self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
-    ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
+    PlanStanding, ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
+use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{
@@ -621,12 +622,12 @@ impl PipelineRun {
     /// implementer's prompt, whose instructions to edit and to recall memory are not theirs,
     /// and whose memory block would come twice.
     ///
-    /// A plan is approved once the pipeline implements it. Before that (one that failed or
-    /// was stopped while it planned) the pipeline holds a plan nobody approved and proposals
-    /// ticked by default: neither is told as approved.
+    /// A plan is the work's once the pipeline implements it. Before that (one that failed or was
+    /// stopped while it planned) the pipeline holds a plan it never went by and proposals ticked
+    /// by default: neither is told.
     fn review_task(&self) -> String {
-        let approved = self.implement_run_id.is_some();
-        let accepted = if approved {
+        let implemented = self.implement_run_id.is_some();
+        let accepted = if implemented {
             self.accepted_proposal_items()
         } else {
             Vec::new()
@@ -635,7 +636,8 @@ impl PipelineRun {
             &self.task_context(None),
             &lane::ImplementInputs {
                 lane: self.lane,
-                plan: self.plan.as_ref().filter(|_| approved),
+                plan: self.plan.as_ref().filter(|_| implemented),
+                plan_standing: self.plan_standing(),
                 accepted_proposals: &accepted,
                 extra_instructions: self.extra_instructions.as_deref(),
                 ci_context: self.ci_context.as_deref(),
@@ -667,6 +669,22 @@ impl PipelineRun {
             "pipeline {} {why}",
             self.id
         )))
+    }
+
+    /// Whose word the pipeline's plan is. An engineer approved it at the Plan Gate, which follows
+    /// the plan's judge, or in Planning Mode, whose plan leaves the pipeline no stage that
+    /// plans. With the gate off, the plan goes to the implementer unseen.
+    fn plan_standing(&self) -> PlanStanding {
+        if self.plan.is_none() {
+            return PlanStanding::NoPlan;
+        }
+
+        let has = |kind| self.stages.iter().any(|stage| stage.kind == kind);
+        if !has(StageKind::Plan) || (self.human_gate && has(StageKind::PlanJudge)) {
+            PlanStanding::Approved
+        } else {
+            PlanStanding::Unapproved
+        }
     }
 
     fn accepted_proposal_items(&self) -> Vec<PlanProposal> {
@@ -1723,9 +1741,15 @@ impl Runner {
             return None;
         }
 
+        // The task below tells the plan only once the pipeline implemented it.
+        let plan = if pipeline.implement_run_id.is_some() {
+            pipeline.plan_standing()
+        } else {
+            PlanStanding::NoPlan
+        };
         let mut text = format!(
             "{}\nThe task:\n\n{}\n",
-            lane::follow_up_rules(pipeline.resolve_conflicts),
+            lane::follow_up_rules(pipeline.resolve_conflicts, plan),
             pipeline.review_task()
         );
 
@@ -3997,6 +4021,7 @@ impl Runner {
         let task = pipeline.task_context(diff);
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
+        let profile = PromptProfile::of(&stage.agent);
         let conflict_base_oid = pipeline
             .resolve_conflicts
             .then_some(pipeline.conflict_base_oid.as_deref())
@@ -4012,6 +4037,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,
@@ -4023,6 +4049,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::Implement) => {
                 let accepted = pipeline.accepted_proposal_items();
@@ -4032,6 +4059,7 @@ impl Runner {
                     &lane::ImplementInputs {
                         lane: pipeline.lane,
                         plan: pipeline.plan.as_ref(),
+                        plan_standing: pipeline.plan_standing(),
                         accepted_proposals: &accepted,
                         extra_instructions: pipeline.extra_instructions.as_deref(),
                         ci_context: pipeline.ci_context.as_deref(),
@@ -4044,7 +4072,7 @@ impl Runner {
             }
             (WorkKind::Issue, StageKind::ReviewPropose) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
-                review::propose_prompt(&work)
+                review::propose_prompt(&work, profile)
             }
             (WorkKind::Issue, StageKind::ReviewJudge) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
@@ -4056,14 +4084,16 @@ impl Runner {
 
                 prompt
             }
-            (WorkKind::PullRequest, StageKind::Plan) => lane::pr_context_prompt(&task, &mem_block),
+            (WorkKind::PullRequest, StageKind::Plan) => {
+                lane::pr_context_prompt(&task, &mem_block, profile)
+            }
             (WorkKind::PullRequest, StageKind::ReviewPropose) => {
-                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref())
+                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref(), profile)
             }
             (
                 WorkKind::PullRequest,
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
-            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
+            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings, profile),
         };
 
         let role = standards::for_pipeline_stage(effective_kind, stage.kind);
