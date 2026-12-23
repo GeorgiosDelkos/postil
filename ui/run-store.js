@@ -590,19 +590,23 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
     const ask = {};
     onlyHereAsk.set(id, ask);
-    const keep = (answer) => {
+    void readOnlyHere(id).then((answer) => {
       if (onlyHereAsk.get(id) === ask) onlyHeres.set(id, answer);
       render();
-    };
-    fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await response.text());
-
-        keep({ found: (await response.json()) ?? [] });
-      })
-      .catch((error) => keep({ failed: String(error.message ?? error) }));
+    });
 
     return onlyHeres.get(id);
+  }
+
+  async function readOnlyHere(id) {
+    try {
+      const response = await fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error(await response.text());
+
+      return { found: (await response.json()) ?? [] };
+    } catch (error) {
+      return { failed: String(error.message ?? error) };
+    }
   }
 
   // Notes that the page drew what `onlyHere` last read of thread `id`.
@@ -618,14 +622,14 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
   // Once `response` refused to end or delete thread `id` for what is only in its worktree
   // (src/site/http.rs, `x-postil-refused`), which its words name: reads all of it, for the next
-  // ask to send. None when it cannot be read, which the refusal says.
+  // ask to send, and for the note on its page, which would otherwise go on naming what was there
+  // before. None when it cannot be read, which the refusal says.
   async function noteRefused(id, response) {
     if (response.headers.get("x-postil-refused") !== "only-here") return;
 
-    const read = await fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`)
-      .then((reply) => (reply.ok ? reply.json() : []))
-      .catch(() => []);
-    toldOnlyHere.set(id, read ?? []);
+    onlyHeres.set(id, await readOnlyHere(id));
+    saidOnlyHere(id);
+    render();
   }
 
   // Ends thread `id`: `"apply"` writes its changes into the working tree, `"discard"` drops

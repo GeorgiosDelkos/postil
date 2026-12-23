@@ -599,11 +599,12 @@ test("what only a thread's folder holds is read once, again after a change, and 
 
 test("an ending refused for what only the folder holds goes on when it is asked again", async (t) => {
   const posts = [];
+  let empty = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(init.body);
       posts.push(body);
-      if (body.seen) return new Response("{}");
+      if (body.seen?.length) return new Response("{}");
 
       const headers = { "x-postil-refused": "only-here" };
 
@@ -611,7 +612,7 @@ test("an ending refused for what only the folder holds goes on when it is asked 
     }
 
     if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
-    if (url.startsWith("api/thread/only-here")) return new Response('[".env"]');
+    if (url.startsWith("api/thread/only-here")) return new Response(empty ? "[]" : '[".env"]');
 
     return new Response("null");
   });
@@ -628,11 +629,25 @@ test("an ending refused for what only the folder holds goes on when it is asked 
   await settle();
   store.saidOnlyHere("R3");
   assert.equal(await store.endThread("R3", "discard"), true, "its page said so");
+  // A file there since, with no run between: the note drawn again names it too, so the next ask
+  // sends it.
+  empty = true;
+  store.onlyHere("R4");
+  await settle();
+  store.saidOnlyHere("R4");
+  empty = false;
+  assert.equal(await store.endThread("R4", "discard"), false);
+  assert.deepEqual(store.onlyHere("R4"), { found: [".env"] });
+  store.saidOnlyHere("R4");
+  assert.equal(await store.endThread("R4", "discard"), true);
+
   assert.deepEqual(posts, [
     { thread: "R1" },
     { thread: "R1", seen: [".env"] },
     { thread: "R2" },
     { thread: "R3", seen: [".env"] },
+    { thread: "R4", seen: [] },
+    { thread: "R4", seen: [".env"] },
   ]);
 });
 

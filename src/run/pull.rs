@@ -274,7 +274,7 @@ impl Runner {
 
     /// Refuses the engineer's ending or delete of thread `id` while its worktree holds what is
     /// nowhere else, or it is not known whether it does, so that they are told by name first and
-    /// ask again: `seen` is what the page named to them, nothing of it when it could not be read.
+    /// ask again: `seen` is what the page named to them, empty when it said it could not be read.
     /// Refused again for anything it does not name. Nothing for a thread at work, which is refused
     /// for that.
     ///
@@ -299,7 +299,7 @@ impl Runner {
                 Ok(())
             }
             Ok(found) => Err(thread::holds_only_here(&thread, &found)),
-            Err(_) if seen.is_some() => Ok(()),
+            Err(_) if seen.is_some_and(<[String]>::is_empty) => Ok(()),
             Err(unread) => Err(Error::ThreadChanged {
                 path: thread.path,
                 found: format!("Postil could not read it: {}", error_chain(&unread)),
