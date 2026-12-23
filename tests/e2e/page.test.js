@@ -897,6 +897,47 @@ test("the note dialog keeps its scroll and its two-click Delete while its run st
   );
 });
 
+test("deleting the last note of a thread with unapplied work says that the work goes too", async (t) => {
+  const { page, api } = await openProject(t, "writes");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => (await (await fetch("api/run")).json())?.status === "ended");
+  const card = page.locator("#notes .note-item");
+  const remove = card.getByRole("button", { name: /^Delete note N1 and (any )?unapplied work$/ });
+  await remove.waitFor();
+
+  await card.locator(".note").click();
+  const dialog = page.locator("#note-dialog");
+  await dialog.getByRole("button", { name: /^Delete note and (any )?unapplied work$/ }).click();
+
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
+  await dialog
+    .getByRole("button", { name: /^Click again to delete the note and (any )?unapplied work$/ })
+    .click();
+  await card.waitFor({ state: "detached" });
+  assert.equal(await api("api/thread?id=R1"), null, "the thread went with its note");
+});
+
+test("the Hub says that a repository's pipelines are not being saved, and why", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const why =
+    "The pipelines of repo are not being saved to pipelines.json: it could not be written.";
+  await page.route("**/api/hub", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), pipelinesNotSaved: [why] },
+    });
+  });
+  await page.reload();
+
+  // Said in any view as it begins, and in the Hub for as long as it lasts.
+  await page.locator("#toast").filter({ hasText: why }).waitFor();
+  await page.locator("#toggle-hub").click();
+  await page.locator(".hub-main-banner").filter({ hasText: why }).waitFor();
+});
+
 test("notes that failed to read show why until a read brings the same notes back", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");

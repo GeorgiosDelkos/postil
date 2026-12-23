@@ -39,6 +39,23 @@ export function sentIn(note) {
   return note.state.run ?? null;
 }
 
+// What deleting `note`, one of `notes`, deletes besides it, for its confirmation: "" for
+// nothing, "unapplied work" when it is the last note of a thread with commits nobody applied or
+// pushed (src/run/ending.rs, `delete_runs_without_notes`), and "any unapplied work" when the
+// thread was not read yet. `thread` is the record of the thread that starts with the run the
+// note was sent in, null for none, undefined when not read.
+export function workDeletedWith(note, notes, thread) {
+  const run = sentIn(note);
+  if (run === null || isAsk(note)) return "";
+  if (notes.some((other) => other.id !== note.id && sentIn(other) === run)) return "";
+  if (thread === undefined) return "any unapplied work";
+  if (thread === null || (thread.state !== "open" && thread.state !== "evicted")) return "";
+
+  const kept = thread.tip !== thread.fork && thread.pullRequest?.lastPushed !== thread.tip;
+
+  return kept ? "unapplied work" : "";
+}
+
 // Folds a run's entries into what the panel shows: the latest plan, and the items in the
 // order they happened. Consecutive message parts form one message, and so do thought parts;
 // a tool call's changes are applied to the call; an answer is set on its request.

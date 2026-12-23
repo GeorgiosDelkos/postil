@@ -43,6 +43,7 @@ export function notesPanel({
   resolveNote,
   reopenNote,
   deleteNote,
+  workDeletedWith,
   rememberNote,
   makeNoteFromAsk,
   sendNoteAlone,
@@ -342,6 +343,7 @@ export function notesPanel({
       };
       tools.push(iconButton("note", "Edit", edit, { key: `note-edit-open:${note.id}` }));
       const kept = isMemoryId(note.memory);
+      const work = workDeletedWith(note);
       tools.push(
         iconButton(
           "database",
@@ -349,7 +351,7 @@ export function notesPanel({
           () => (kept ? openMemory(note.memory) : rememberNote(note)),
           { key: `note-memory:${note.id}`, disabled: Boolean(threadBusy) },
         ),
-        holdButton("trash", "Delete", () => void deleteNote(note), {
+        holdButton("trash", work ? `Delete with ${work}` : "Delete", () => void deleteNote(note), {
           key: `note-delete:${note.id}`,
           ...confirmOf.noteDelete("work", note.id),
         }),

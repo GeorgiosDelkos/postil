@@ -303,6 +303,43 @@ fn a_thread_goes_with_its_last_note_worktree_branch_record_and_lock() {
 }
 
 #[test]
+fn a_thread_s_unapplied_work_outlives_a_new_note_that_took_its_note_s_id() {
+    let (repo, site, _nudges, worktree) = written("thread-review-moved");
+    let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
+    let review = repo.root.join(".git/postil/review.json");
+    fs::rename(&review, review.with_extension("aside")).unwrap();
+
+    // The notes start again at N1, the id R1's log names, on the same line.
+    post_note(&site, "a.txt", 1, 1, "unrelated");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(worktree.is_dir());
+    assert_ne!(git_out(&repo.root, &["branch", "--list", &branch]), "");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert!(repo.root.join(".git/postil/runs/R1.jsonl").exists());
+}
+
+#[test]
+fn a_thread_whose_note_was_deleted_goes_at_the_next_delete_once_its_worktree_is_clean() {
+    let (repo, site, _nudges, worktree) = written("thread-forget-later");
+    let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
+    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(worktree.join("mine.txt").exists());
+
+    fs::remove_file(worktree.join("mine.txt")).unwrap();
+    post_note(&site, "a.txt", 1, 1, "another");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N2");
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(!worktree.exists());
+    assert_eq!(git_out(&repo.root, &["branch", "--list", &branch]), "");
+}
+
+#[test]
 fn a_record_pointing_outside_the_worktrees_never_gets_that_folder_deleted() {
     let (repo, site, _nudges, worktree) = written("thread-guard");
     // A hand edit points the thread at a folder of the engineer's.

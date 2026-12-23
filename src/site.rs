@@ -2320,11 +2320,11 @@ impl Site {
     /// other notes.
     fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
         let (repo, runner) = self.repo_and_runner()?;
-        let review = notes::delete(&repo, id)?;
+        let (review, sent_in) = notes::delete(&repo, id)?;
 
         // A run goes with its last note (docs/design.md, "Runs"). The note is deleted by now:
         // a log that cannot be removed is reported, and tried again at the next delete.
-        runner.delete_runs_without_notes()?;
+        runner.delete_runs_without_notes(sent_in.as_deref())?;
 
         Ok(to_json(&review))
     }

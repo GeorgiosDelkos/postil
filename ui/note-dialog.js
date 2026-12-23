@@ -33,8 +33,9 @@ import {
 // `dialogEl` is the `<dialog>`. `find(id)` gives `{ note, run }` for a note id, or null once the
 // note is gone; `canSend(note)` whether it can be sent now. The callbacks act on the note:
 // `showInCode(note)`, `send(note, { review })` (review: open the send step with it alone ticked),
-// `remove(note)`, `resolve(note)`, `reopen(note)`, `editNote(note, body)` (resolves to whether the
-// new text was saved), `showRun()`, and `answerQuestion(runId, request, content)` for the run's
+// `remove(note)`, which deletes the work `workDeletedWith(note)` names too (run.js),
+// `resolve(note)`, `reopen(note)`, `editNote(note, body)` (resolves to whether the new text was
+// saved), `showRun()`, and `answerQuestion(runId, request, content)` for the run's
 // open question (`content` null to skip). `agent()` names the agent Send sends to, the default one,
 // or null when none is set. `reviewOf(runId)` gives a run's latest review (status.js),
 // `reviewers()` the settings' reviewers, `startReview(runId)` starts them, and `busy(runId)` says
@@ -52,6 +53,7 @@ export function noteDialog(
     showInCode,
     send,
     remove,
+    workDeletedWith,
     resolve,
     reopen,
     editNote,
@@ -674,15 +676,21 @@ export function noteDialog(
 
   // A note is the engineer's writing, so deleting takes two clicks, as on the card.
   function deleteButton(note) {
-    const button = el("button", "button note-dialog-delete", "Delete note");
+    const button = el("button", "button note-dialog-delete");
     button.type = "button";
+
+    const work = workDeletedWith(note);
+    const name = work ? `Delete note and ${work}` : "Delete note";
+    button.textContent = name;
     actOnSecondClick(button, {
       ...confirmOf.noteDelete("dialog", note.id),
       arm: () => {
-        button.textContent = "Click again to delete";
+        button.textContent = work
+          ? `Click again to delete the note and ${work}`
+          : "Click again to delete";
       },
       disarm: () => {
-        button.textContent = "Delete note";
+        button.textContent = name;
       },
       act: () => {
         dialogEl.close();

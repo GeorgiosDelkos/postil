@@ -71,6 +71,7 @@ import {
   isOpen,
   isResolved,
   sentIn,
+  workDeletedWith,
 } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
@@ -185,6 +186,7 @@ const code = codeView({
   },
   onActiveLine: syncCodeToMap,
   deleteNote,
+  workDeletedWith: workGoingWith,
   noteChange,
   beforeOpen: () => {
     if (!changes.close()) return false;
@@ -364,6 +366,7 @@ const tray = notesTray({
   openNote: (id) => noteDetail.open(id),
   drawNoteDetail: () => noteDetail.draw(),
   deleteNote,
+  workDeletedWith: workGoingWith,
   openSettings: (section) => settings.open(section),
   beforeSend,
   restoreHeader,
@@ -543,6 +546,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   showInCode: showNoteInCode,
   send: (note, options) => tray.sendAlone(note, options),
   remove: deleteNote,
+  workDeletedWith: workGoingWith,
   resolve: (note) => changeNote("resolve", note),
   editNote,
   reopen: (note) => changeNote("reopen", note),
@@ -1169,6 +1173,7 @@ const runsMain = runsView({
   resolveNote: (note) => changeNote("resolve", note),
   reopenNote: (note) => changeNote("reopen", note),
   deleteNote,
+  workDeletedWith: workGoingWith,
   rememberNote,
   makeNoteFromAsk: makeNote,
   createNoteFromFinding,
@@ -1533,6 +1538,12 @@ async function makeNote(ask) {
   if (outcome.taken) redrawNotes();
 
   return null;
+}
+
+// The work that goes with `note` when it is deleted (run.js, `workDeletedWith`), by the threads
+// read so far: asking for each here would read one per card drawn.
+function workGoingWith(note) {
+  return workDeletedWith(note, state.notes, runs.knownThreads()[sentIn(note)]);
 }
 
 // Deletes the note, and with it every run none of whose notes is left (src/run.rs,
