@@ -1,15 +1,16 @@
 //! What a prompt says differently to each agent.
 //!
-//! The stage prompts (`lane.rs`, `review.rs`, `plans.rs`) are the same for every agent and
-//! model. What an agent's own tools make different is here, so a prompt never names an agent.
-//! An agent this file does not name, a custom one or one just added to the catalog, gets the
-//! strict wording. It is wording alone: what an agent may do is decided by the permission
-//! answers (`run/events.rs`) and the sandbox, whatever its prompt says.
+//! The prompts of the stages (`lane.rs`, `review.rs`, `plans.rs`), of the asks, memory drafts
+//! and analyses (`notes.rs`, `run/prompts.rs`) and of the Hub's evaluations (`hub/eval.rs`) are
+//! the same for every agent and model. What an agent's own tools make different is here, so a
+//! prompt never names an agent. An agent this file does not name, a custom one or one just added
+//! to the catalog, gets the strict wording. It is wording alone: what an agent may do is decided
+//! by the permission answers (`run/events.rs`) and the sandbox, whatever its prompt says.
 
 /// The wording one agent's prompts take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PromptProfile {
-    /// Whether the agent is told, in a stage that only reads, that it may search with shell
+    /// Whether the agent is told, in a run that only reads, that it may search with shell
     /// commands that read.
     reads_with_commands: bool,
 }
@@ -35,7 +36,7 @@ impl PromptProfile {
         }
     }
 
-    /// How the agent of a stage that only reads may search the repository: whole sentences, for
+    /// How the agent of a run that only reads may search the repository: whole sentences, for
     /// a prompt's opening paragraph.
     ///
     /// A command can fail to start inside Postil's sandbox, where Claude Code's own cannot

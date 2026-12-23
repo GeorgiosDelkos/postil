@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::acp::ContentBlock;
 use crate::notes::{self, Prompt};
+use crate::profile::PromptProfile;
 use crate::report;
 use crate::run::log::Run;
 use crate::run::pull;
@@ -44,47 +45,56 @@ pub(super) fn edited_once(thread: &[Arc<Run>]) -> Vec<String> {
 /// writes memory"). The owner chose a draft over the note's raw text: a note written for one
 /// agent in one moment does not stand on its own. The block's shape is what `run/log.rs`
 /// (`draft_of`) reads.
-const DRAFT_ASK: &str = "The engineer wants to record what this work taught as a team memory: \
-     a note that teammates and their agents recall later, without this conversation. Draft it \
-     from the note below and what you know of the work on it.\nDo not edit, create or delete \
-     any file, do not run shell or terminal commands (shell execution is disabled in read-only \
-     mode), do not commit, and do not call any tool \
-     that writes team memory: the engineer reads your draft, edits it, and saves it.\nWrite one \
-     self-contained fact: a decision, a convention, a gotcha, a reference, or context, with its \
-     reason and where it applies. End your reply with a ```json block holding one object: \
-     {\"summary\": \"one line, with the words a teammate would search for\", \"body\": \"the \
-     fact in full\"}.\n";
+///
+/// `note` is quoted as a prompt quotes a note, and `profile` says how the agent may search.
+fn draft_ask(note: &str, profile: PromptProfile) -> String {
+    let read_only = profile.read_only_rule();
 
-/// The ask of a memory draft about `note`, quoted as a prompt quotes a note.
-fn draft_ask(note: &str) -> String {
-    format!("{DRAFT_ASK}\n{note}")
+    format!(
+        "The engineer wants to record what this work taught as a team memory: a note that \
+         teammates and their agents recall later, without this conversation. Draft it from the \
+         note below and what you know of the work on it.\nDo not edit, create or delete any \
+         file, do not commit, and do not call any tool that writes team memory: the engineer \
+         reads your draft, edits it, and saves it. {read_only}\nWrite one self-contained fact: \
+         a decision, a convention, a gotcha, a reference, or context, with its reason and where \
+         it applies. End your reply with a ```json block holding one object: \
+         {{\"summary\": \"one line, with the words a teammate would search for\", \"body\": \
+         \"the fact in full\"}}.\n\n{note}"
+    )
 }
 
-/// The prompt of a memory draft about `note` to a fresh agent in a thread in `mode`: the
-/// thread so far ([`thread_so_far`]), then [`draft_ask`].
-pub(super) fn fresh_draft(thread: &[Arc<Run>], note: &str, mode: Mode) -> String {
+/// The prompt of a memory draft about `note` to a fresh agent of `profile` in a thread in
+/// `mode`: the thread so far ([`thread_so_far`]), then [`draft_ask`].
+pub(super) fn fresh_draft(
+    thread: &[Arc<Run>],
+    note: &str,
+    mode: Mode,
+    profile: PromptProfile,
+) -> String {
     let mut prompt = thread_so_far(thread, mode, None);
-    write!(prompt, "\n{}", draft_ask(note)).expect("writing to a String cannot fail");
+    write!(prompt, "\n{}", draft_ask(note, profile)).expect("writing to a String cannot fail");
     prompt
 }
 
 /// The prompt of a follow-up that goes to a fresh agent in a thread in `mode`: the thread so
 /// far ([`thread_so_far`], with `pipeline` when the thread is a pipeline's), then the
 /// engineer's `text`, then the ask for a report ([`report_ask`]), or, in a thread that only
-/// reads, the rule that nothing is changed ([`notes::ASK_RULES`]).
+/// reads, the rule that nothing is changed ([`notes::ask_rules`], as
+/// `profile` words it).
 pub(super) fn fresh_follow_up(
     thread: &[Arc<Run>],
     text: &str,
     mode: Mode,
     pipeline: Option<&str>,
+    profile: PromptProfile,
 ) -> String {
     let mut prompt = thread_so_far(thread, mode, pipeline);
     let ending = match (mode, pipeline) {
         // The whole ask: the thread's first run is a stage, whose prompt this agent is not
         // shown (`thread_so_far`), so there is no first request to be reminded of.
-        (Mode::Work, Some(_)) => report::ASK,
-        (Mode::Work, None) => report_ask(&thread[0].state().header.prompt),
-        (Mode::Read, _) => notes::ASK_RULES,
+        (Mode::Work, Some(_)) => report::ASK.to_owned(),
+        (Mode::Work, None) => report_ask(&thread[0].state().header.prompt).to_owned(),
+        (Mode::Read, _) => notes::ask_rules(profile),
     };
     write!(prompt, "\nThe engineer now asks:\n\n{text}\n\n{ending}")
         .expect("writing to a String cannot fail");

@@ -16,7 +16,6 @@ use super::{
 };
 use crate::anchor::Target;
 use crate::error::{Error, Result};
-use crate::notes::ASK_RULES;
 use crate::repo::{PathKind, Repo};
 use crate::review::one_line;
 
@@ -102,6 +101,8 @@ pub(crate) struct Planned {
     pub(crate) run: AnalysisRun,
     /// What the thread's branch is named from.
     pub(crate) title: String,
+    /// What is asked, whichever agent it goes to. The run's start adds the rule that nothing is
+    /// changed, which depends on the agent (`Runner::start_analysis`).
     pub(crate) prompt: String,
 }
 
@@ -405,7 +406,7 @@ fn analyze_prompt() -> String {
          as approve vs discard, or error/retry paths when central). If this repository is a \
          library or CLI with no GUI, show the primary developer or caller workflow from \
          invocation to output. Anchor each stage to its primary handler, view, or entry point in \
-         code.\n\n{DIAGRAMS}\n{ASK_RULES}"
+         code.\n\n{DIAGRAMS}\n"
     )
 }
 
@@ -414,7 +415,7 @@ fn deeper_prompt(subject: &str) -> String {
         "Analyze one part of this repository in more depth, for an engineer who reviews \
          changes to it: {subject}\n\nDraw one diagram of kind architecture of 5 to 15 nodes: \
          the modules and key internals that make up this subsystem, with an edge for each main \
-         call, message or shared dependency between them.\n\n{DIAGRAMS}\n{ASK_RULES}"
+         call, message or shared dependency between them.\n\n{DIAGRAMS}\n"
     )
 }
 
@@ -424,7 +425,7 @@ fn flow_prompt(question: &str, from: Option<&str>) -> String {
         "Trace one behavior of this repository through its code, for an engineer who reviews \
          changes to it:\n\n{question}{from}\n\nDraw one diagram of kind flow whose nodes are the \
          steps in the order they happen, each citing the code that does it, with an edge from \
-         each step to the next.\n\n{DIAGRAMS}\n{ASK_RULES}"
+         each step to the next.\n\n{DIAGRAMS}\n"
     )
 }
 
@@ -541,7 +542,6 @@ pub(super) fn update_prompt(
          the file has it); for a whole file or folder, or more than 400 lines, give only \
          path.\n\n",
     );
-    text.push_str(ASK_RULES);
 
     text
 }
