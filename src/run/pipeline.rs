@@ -1432,6 +1432,20 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
     }
 }
 
+/// The runs in `dir` whose log names no note and that are no analysis or planning turn: every
+/// stage of a pipeline is among them.
+fn runs_without_notes(dir: &Path) -> Vec<String> {
+    run_numbers(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|number| read_header(&log_file(dir, &format!("R{number}"))).ok())
+        .filter(|header| {
+            header.notes.is_empty() && header.analysis.is_none() && header.plan.is_none()
+        })
+        .map(|header| header.id)
+        .collect()
+}
+
 /// RAII guard removing an in-flight `(WorkKind, u64)` key from `Runner::starting_pipelines`.
 struct StartReservation<'a> {
     runner: &'a Runner,
@@ -1670,7 +1684,7 @@ impl Runner {
     pub(super) fn is_pipeline(&self, id: &str) -> bool {
         lock(&self.pipelines).contains_key(id)
             || self
-                .with_runs_on_disk(|owners| owners.contains_key(id))
+                .with_runs_on_disk(|owners| owners.is_some_and(|owners| owners.contains_key(id)))
                 .unwrap_or(false)
     }
 
@@ -1716,7 +1730,9 @@ impl Runner {
 
     /// Run ids owned by any pipeline, this window's and those the file holds, which another
     /// window may have started since this one read it (so `delete_runs_without_notes` keeps
-    /// their logs, a stage under way there included).
+    /// their logs, a stage under way there included). With a file that is there and cannot be
+    /// read, or is a newer Postil's, any run that carries no notes may be one of its pipelines',
+    /// so each such run counts ([`runs_without_notes`]).
     pub(super) fn pipeline_run_ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
         {
@@ -1727,11 +1743,22 @@ impl Runner {
         }
 
         // Each pipeline's own id is among its runs.
-        self.with_runs_on_disk(|owners| ids.extend(owners.keys().cloned()));
+        let known = self
+            .with_runs_on_disk(|owners| {
+                owners
+                    .map(|owners| ids.extend(owners.keys().cloned()))
+                    .is_some()
+            })
+            .unwrap_or(true);
+        if !known {
+            ids.extend(runs_without_notes(&self.repo.runs_dir()));
+        }
 
         ids
     }
 
+    /// Saves `map` to the pipelines file; whether it was saved. A save that fails is kept as
+    /// [`Runner::pipelines_not_saved`], which the Hub says, so a caller need not look.
     pub(super) fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
         let now = now_secs();
         // Another process's pipelines get their times from it.
@@ -1742,9 +1769,36 @@ impl Runner {
             pipeline.stamp_stages(now);
         }
 
+        let file = self.repo.pipelines_file();
         let mut stamp = lock(&self.pipelines_stamp);
+        let saved = save_pipelines_stamped(&file, map, &mut stamp);
+        self.note_pipelines_save(&file, saved);
 
-        save_pipelines_stamped(&self.repo.pipelines_file(), map, &mut stamp)
+        saved
+    }
+
+    /// Keeps whether the latest save of the pipelines to `file` succeeded.
+    fn note_pipelines_save(&self, file: &Path, saved: bool) {
+        *lock(&self.pipelines_unsaved) = (!saved).then(|| {
+            let why = if files::is_newer_version(file, PIPELINES_VERSION) {
+                "a newer version of Postil wrote it, and this one does not replace it"
+            } else {
+                "it could not be written"
+            };
+
+            format!(
+                "The pipelines of {} are not being saved to {}: {why}. What changes in them is \
+                 lost when Postil closes.",
+                self.repo.name(),
+                file.display()
+            )
+        });
+    }
+
+    /// Why the pipelines here are not being saved, when the latest save failed: what changed
+    /// since is only in memory.
+    pub(crate) fn pipelines_not_saved(&self) -> Option<String> {
+        lock(&self.pipelines_unsaved).clone()
     }
 
     fn save_pipelines_dropping_ids(
@@ -1755,13 +1809,20 @@ impl Runner {
         locked: bool,
     ) -> bool {
         let mut stamp = lock(&self.pipelines_stamp);
-        save_pipelines_dropping_stamped(file, map, dropped, &mut stamp, locked)
+        let saved = save_pipelines_dropping_stamped(file, map, dropped, &mut stamp, locked);
+        self.note_pipelines_save(file, saved);
+
+        saved
     }
 
     /// Calls `read` with the run ids of the pipelines file, each with its pipeline's id
     /// ([`runs_in`]): read again only once the file changed, and only for its run ids, with no
-    /// other window's owner lock looked at. `None` when there is no file.
-    fn with_runs_on_disk<T>(&self, read: impl FnOnce(&HashMap<String, String>) -> T) -> Option<T> {
+    /// other window's owner lock looked at. `read` gets `None` for a file that could not be
+    /// read; the result is `None` when there is no file.
+    fn with_runs_on_disk<T>(
+        &self,
+        read: impl FnOnce(Option<&HashMap<String, String>>) -> T,
+    ) -> Option<T> {
         let file = self.repo.pipelines_file();
         let stamp = crate::repo::FileStamp::at(&file)?;
         let mut cached = lock(&self.pipeline_runs_on_disk);
@@ -1773,7 +1834,7 @@ impl Runner {
             }),
         };
 
-        Some(read(&on_disk.owners))
+        Some(read(on_disk.owners.as_ref()))
     }
 
     /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
@@ -1831,7 +1892,7 @@ impl Runner {
             return Some(p.id.clone());
         }
         // Most runs are no pipeline's, and end here.
-        self.with_runs_on_disk(|owners| owners.get(run_id).cloned())?
+        self.with_runs_on_disk(|owners| owners?.get(run_id).cloned())?
     }
 
     /// What a fresh agent that follows up on `thread` is told of `pipeline`, whose thread it

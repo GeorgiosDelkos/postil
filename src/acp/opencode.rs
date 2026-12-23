@@ -901,6 +901,16 @@ pub(super) fn asking_env(
     Ok(env)
 }
 
+/// `content`, an `OPENCODE_CONFIG_CONTENT` of [`asking_env`]'s, with OpenCode's own snapshots of
+/// the worktree turned off, for one that runs in the sandbox: it keeps them in git folders beside
+/// its sessions, which the sandbox does not open (`src/sandbox.rs`).
+pub(super) fn without_snapshots(content: &str) -> String {
+    let mut config = parse_jsonc(content).unwrap_or_else(Json::object);
+    config.set("snapshot", Json::Bool(false));
+
+    config.text()
+}
+
 /// Whether OpenCode would be refused in `cwd` were it started there now ([`asking_env`]). Reads
 /// files and may start a program, so it is never asked under a lock.
 pub(crate) fn refused_in(cwd: &Path) -> bool {

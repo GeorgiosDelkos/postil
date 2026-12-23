@@ -414,6 +414,7 @@ fn probe_models(
         mcp_servers: &[],
         timeout: PROBE_TIMEOUT,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         // The probe sends no prompt.
         read_only: false,
     };

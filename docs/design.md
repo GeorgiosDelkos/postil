@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`) and restricting writes to the worktree and temp/cache paths. |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -1255,10 +1255,25 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
-  this window's live run keeps it until a delete after it ends. Run numbers are never given
+  so does every run of a thread at work, in this window or another, until a delete after it
+  ends: the run may commit, and without its first log a thread has no row to discard it from. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
+- **Unapplied work goes only on the engineer's word** (asked by the owner on 2026-12-23). A
+  thread, open or evicted, with commits neither applied nor pushed to its pull request keeps its
+  logs, worktree and branch whatever its notes say: that no note is left may only mean that
+  `review.json` was moved aside, or that the pipeline that kept the run was dropped from
+  `pipelines.json` or cannot be read there. Deleting the thread's last note does delete that
+  work, and the page says so as it asks ("Delete note and unapplied work"; "any unapplied work"
+  while it has not read the thread). The page tells the delete what it said (`&work=1` of
+  `DELETE /api/notes`), and without that the work stays, as the thread the page knows may be
+  older than the one in the record. The note says which thread is meant by the run it was sent
+  in, never by its id, which a new `review.json` gives again. The thread is marked discarded
+  first, so one that cannot go yet (an uncommitted file in its worktree) goes at a later delete.
+  A note sent again later names only its newest run: the older thread keeps its work, and goes
+  by Discard or by Delete in the Work Tree. So does one whose last note is deleted while its run
+  is under way and which then commits.
 - **A note lets go of a deleted run.** When Delete or Clear in the Work Tree removes finished
   work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
   goes with it, as an ask's status is its run's; any other note that named one of those runs
@@ -1727,6 +1742,56 @@ into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
   `cargo clean` in the worktree fixes the rest.
 - **Rejected:** a shared `CARGO_TARGET_DIR`. Cargo's lock on it makes concurrent builds wait,
   and every tree writes the same `target/debug/<name>`.
+
+#### The sandbox's writable paths
+
+An agent of an untrusted checkout, or of a run that only reads, works in a macOS sandbox
+(`src/sandbox.rs`). What it may write is named path by path:
+
+- **The checkout**, its git record and the temporary folders; a run that only reads gets no
+  checkout. Neither the checkout, its git record nor any folder below can be moved.
+- **The repository's shared git folder**: its objects, and of its refs only the thread's own
+  branch (`refs/heads/postil/...`) and that branch's log. Adding and committing work. What moves
+  another ref does not, so there is no new branch, tag, `git fetch` or `git stash` there.
+  Postil makes the branch's folders before each start, since git removes them when it packs refs;
+  when it packs them during a run, the agent's own commits fail until the next one, and Postil
+  still commits the work at the turn's end.
+- **The agent's own sessions, logs and state files** under the home folder
+  (`AgentKind::session_folders`, `AgentKind::state_files`), never its whole folder, nor another
+  agent's. Postil makes the missing folders before the start. Claude gets the folder of the
+  checkout's own project, without its memory; for a run that only reads, or a checkout whose path
+  is over 200 characters, it gets none, and keeps no session. Grok may save its own sign-in,
+  which it renews. OpenCode's snapshots of the checkout, git folders a later run would use, are
+  turned off there. The agent is told by its program's name, or by the package `npx` and the like
+  start. One Postil does not know gets no folder.
+- **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
+
+`SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
+closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
+agent but Claude, which signs in through them.
+
+Postil's own git works in an untrusted thread's worktree inside a fence of its own
+(`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the
+thread's branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and
+reads the same credentials as the agent, that is none, but git's own config. Nor does it reach the
+SSH agent, start programs outside the sandbox or get the tokens of Postil's environment, as a
+filter in the engineer's config may run a program of the worktree. It keeps no record of
+resolved conflicts (`rerere`). In a repository that keeps its refs in reftables all branches share
+their files, so a pull request can be reviewed and its thread discarded, but changes are not
+committed there, and Postil says so. Files of git-lfs stay pointers. The agent may
+still be running as Postil commits, so the fence, not a look at the files beforehand, is what
+holds. Postil looks at them all the same, to say what is wrong: the git files must be plain files
+and the thread's branch name a commit (`thread::open`), and that branch, or none, must be checked
+out (`thread::check_commits_to`). Otherwise an action on the thread is refused and a run commits
+nothing, each naming the file or branch at fault. A pull request's thread made by a version that
+did not record it as untrusted is marked so when its project is opened.
+
+A new version of an agent may need another path. On 2026-12-23, under these rules and with the
+versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
+with a commit, and went on with that session in a new process. Codex started and opened a session,
+but its saved sign-in had expired, so no turn was seen. OpenCode, which did not start before,
+started and opened a session; the model server it was set to use was not running, so no turn was
+seen.
 
 #### Commits
 
@@ -3219,7 +3284,13 @@ engineer turns on one by one.
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
   (their run logs, which name no notes, go at the next sweep of logs without notes, as a note
   is deleted, and with the first its thread, as any run's: its worktree is freed and its branch
-  deleted unless it holds work Postil did not commit, as `thread::forget` keeps). Two Postil processes on one repository share the file: a
+  deleted unless it holds work Postil did not commit, as `thread::forget` keeps, or work not
+  applied or pushed, which keeps the thread: section "Runs"). While the file is there and
+  cannot be read, or a newer Postil wrote it, which runs are a pipeline's is not known, so
+  every log that names no note is kept, as an analysis's is while the diagrams cannot be read.
+  A save that fails (the disk is full, or the file is a newer Postil's, which is never
+  replaced) is said with why, once in any view and in the Hub's banner until one succeeds
+  (`Runner::pipelines_not_saved`): until then the changes are only in memory. Two Postil processes on one repository share the file: a
   save, under its lock, keeps the pipelines the other process started, and its copy of those it
   runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if the
   file's copy is as this process last read or wrote it and the file's owner has quit (a

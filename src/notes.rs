@@ -441,7 +441,8 @@ impl CheckedNote {
     }
 }
 
-/// Deletes the note whose id is `id` (written `N1`), saves, and returns the other notes.
+/// Deletes the note whose id is `id` (written `N1`), saves, and returns the other notes, and
+/// the run the deleted one was last sent in, if it was.
 ///
 /// Its id is not given again: the file keeps the next id ([`Review::next_id`]), so a page
 /// still holding the deleted note's id finds no note rather than a newer one.
@@ -451,19 +452,19 @@ impl CheckedNote {
 /// [`Error::BadRequest`] when `id` is not a note id, [`Error::NoSuchNote`] when no note has
 /// it, as [`current`] for reading the file, [`Error::WriteRecord`] when the lock or the file
 /// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
-pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
+pub(crate) fn delete(repo: &Repo, id: &str) -> Result<(Review, Option<String>)> {
     let wanted = parse_id(id)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
     let index = review.index_of(wanted)?;
-    review.notes.remove(index);
+    let deleted = review.notes.remove(index);
 
     // Relocate remaining notes after removing the deleted one so we never read its file.
     review.relocate(repo, HashMap::new());
     review.save(&file)?;
 
-    Ok(review)
+    Ok((review, deleted.state.run().map(str::to_owned)))
 }
 
 /// Marks the note `id` resolved, saves, and returns all notes. A resolved note keeps the run

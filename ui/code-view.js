@@ -55,7 +55,8 @@ function searchableLines(lines) {
 // - `openNote(id)` opens a note's detail dialog, a click on its stripe or chip;
 // - `traceFromHere(path)` opens the map's Flows box, to trace a flow from the file at `path`;
 // - `onActiveLine()` follows a change of the line the map follows (`activeLine`);
-// - `deleteNote(note)` deletes a note, from the right-click menu;
+// - `deleteNote(note, withWork)` deletes a note, from the right-click menu;
+//   `workDeletedWith(note)` names the work that goes with it (run.js), "" for none;
 // - `beforeOpen()` clears what covers the code pane before a file opens there, and returns
 //   false when a draft there holds the pane;
 // - `headerHeld()` says whether another view holds the pane's header, so a file read again
@@ -81,6 +82,7 @@ export function codeView({
   traceFromHere,
   onActiveLine,
   deleteNote,
+  workDeletedWith,
   noteChange,
   beforeOpen,
   headerHeld,
@@ -1222,17 +1224,19 @@ export function codeView({
     if (note) {
       // Require a second click within 5s before deleting from the context menu.
       const armed = armedDeleteNoteId === note.id;
+      const work = workDeletedWith(note);
+      const what = `Note ${note.id}${work && ` and ${work}`}`;
       actions.push({
-        label: armed ? `Confirm Delete Note ${note.id}` : `Delete Note ${note.id}`,
+        label: armed ? `Confirm Delete ${what}` : `Delete ${what}`,
         icon: uiIcon("trash"),
         separated: true,
         run: () => {
           if (armedDeleteNoteId === note.id) {
             clearArmedDeleteNote();
-            deleteNote(note);
+            deleteNote(note, Boolean(work));
           } else {
             armDeleteNote(note.id);
-            showToast(`Right-click and choose "Confirm Delete Note ${note.id}" to delete.`);
+            showToast(`Right-click and choose "Confirm Delete ${what}" to delete.`);
           }
         },
       });

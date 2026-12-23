@@ -1266,6 +1266,7 @@ fn run_single_evaluation(
         timeout: EVAL_START_TIMEOUT,
         // macOS Seatbelt read-only containment: denies live repo writes and credential reads.
         sandbox: SandboxMode::ReadOnly,
+        branch: None,
         read_only: true,
     };
     let ask = SessionAsk::of(&job.ctx.agent);

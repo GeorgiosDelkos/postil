@@ -189,6 +189,7 @@ test("canResolve and resolveOpen refuse while an ask run is live and allow once 
       showInCode() {},
       send() {},
       remove() {},
+      workDeletedWith: () => "",
       resolve() {
         resolved += 1;
       },
@@ -243,6 +244,7 @@ test("createIssueButton stays disabled across footer redraws while in flight", a
       showInCode() {},
       send() {},
       remove() {},
+      workDeletedWith: () => "",
       resolve() {},
       reopen() {},
       editNote: async () => true,

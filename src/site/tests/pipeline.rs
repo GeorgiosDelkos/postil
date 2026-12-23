@@ -3648,3 +3648,191 @@ fn an_open_project_route_refuses_another_repository() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     site.shutdown();
 }
+
+/// Completes an easy issue's pipeline, closes the site, changes its `pipelines.json` with
+/// `damage`, opens the site again, and adds and deletes a note that has nothing to do with it.
+/// `between` runs before that note is added. Returns whether the pipeline's thread still has
+/// its branch and its first run's log.
+fn work_left_after(
+    name: &str,
+    damage: impl FnOnce(&Path),
+    between: impl FnOnce(&Site, &mpsc::Receiver<()>, &str),
+) -> (bool, bool) {
+    let repo = TempRepo::new(name);
+    repo.write("src/main.rs", "fn main() {}\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("easy", 7, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let branch = thread_record(&repo, &id)["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let has_branch = || !git_out(&repo.root, &["branch", "--list", &branch]).is_empty();
+    assert!(has_branch(), "the pipeline committed to its branch");
+    site.shutdown();
+    drop(site);
+
+    damage(&repo.root.join(".git/postil/pipelines.json"));
+    let (site, nudges) = run_site(&repo, "pipeline");
+    between(&site, &nudges, &id);
+    post_note(&site, "src/main.rs", 1, 1, "unrelated");
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let log = repo.root.join(format!(".git/postil/runs/{id}.jsonl"));
+
+    (has_branch(), log.exists())
+}
+
+#[test]
+fn a_pipeline_s_work_outlives_the_delete_of_an_unrelated_note() {
+    let left = work_left_after("pipeline-kept", |_| {}, |_, _, _| {});
+
+    assert_eq!(left, (true, true));
+}
+
+#[test]
+fn a_pipeline_s_work_outlives_a_pipelines_file_that_cannot_be_read() {
+    let left = work_left_after(
+        "pipeline-kept-torn",
+        |file| fs::write(file, "{ torn").unwrap(),
+        |_, _, _| {},
+    );
+
+    assert_eq!(left, (true, true));
+}
+
+#[test]
+fn a_pipeline_s_work_outlives_the_save_that_replaces_an_unreadable_pipelines_file() {
+    let left = work_left_after(
+        "pipeline-kept-replaced",
+        |file| fs::write(file, "{ torn").unwrap(),
+        |site, nudges, _| {
+            let next = start(site, &issue("easy", 8, false));
+            wait_for_pipeline(site, nudges, &next, "completed");
+        },
+    );
+
+    assert_eq!(left, (true, true));
+}
+
+#[test]
+fn a_pipeline_s_work_outlives_a_pipelines_file_of_a_newer_postil() {
+    let left = work_left_after(
+        "pipeline-kept-newer",
+        |file| {
+            let text = fs::read_to_string(file).unwrap();
+            let newer = text.replacen("\"version\": 2", "\"version\": 3", 1);
+            assert_ne!(newer, text);
+            fs::write(file, newer).unwrap();
+        },
+        |_, _, _| {},
+    );
+
+    assert_eq!(left, (true, true));
+}
+
+#[test]
+fn a_pipeline_s_work_outlives_its_place_among_the_pipelines_kept() {
+    let left = work_left_after(
+        "pipeline-kept-pruned",
+        |file| {
+            // As many finished ones as are kept, each before this one in the order kept (made
+            // at once, the higher id is first), so that the next save drops this one.
+            let mut stored: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+            let pipelines = stored["pipelines"].as_array_mut().unwrap();
+            let first = pipelines[0].clone();
+            for n in 1000..1200 {
+                let mut newer = first.clone();
+                newer["id"] = format!("R{n}").into();
+                newer["number"] = n.into();
+                newer["stages"] = serde_json::json!([]);
+                newer["historyRunIds"] = serde_json::json!([]);
+                pipelines.push(newer);
+            }
+            fs::write(file, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+        },
+        |site, nudges, id| {
+            let next = start(site, &issue("easy", 8, false));
+            wait_for_pipeline(site, nudges, &next, "completed");
+            let list = get_json(site, PIPELINES);
+            assert!(
+                list.as_array().unwrap().iter().all(|p| p["id"] != id),
+                "the save dropped it"
+            );
+        },
+    );
+
+    assert_eq!(left, (true, true));
+}
+
+#[test]
+fn a_pipeline_that_cannot_be_saved_is_said_to_the_engineer_until_one_can() {
+    let repo = TempRepo::new("pipeline-unsaved");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let unsaved = || get_json(&site, "postil://localhost/api/hub")["pipelinesNotSaved"].clone();
+    let file = repo.root.join(".git/postil/pipelines.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"version": 99}"#).unwrap();
+
+    let id = start(&site, &issue("easy", 7, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+
+    let said = unsaved();
+    assert_eq!(said.as_array().map(Vec::len), Some(1), "{said}");
+    let text = said[0].as_str().unwrap();
+    assert!(text.contains("newer version of Postil"), "{text}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        r#"{"version": 99}"#,
+        "a newer Postil's file is left as it is"
+    );
+
+    fs::remove_file(&file).unwrap();
+    let id = start(&site, &issue("easy", 8, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+
+    assert_eq!(unsaved(), serde_json::Value::Null);
+}
+
+#[test]
+fn an_applied_pipeline_s_logs_stay_while_the_pipelines_file_cannot_be_read() {
+    let repo = TempRepo::new("pipeline-logs-kept");
+    repo.write("src/main.rs", "fn main() {}\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("easy", 7, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let (status, body) = post(
+        &site,
+        &format!("{THREAD}/apply"),
+        &serde_json::json!({ "thread": id }).to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = get_json(&site, "postil://localhost/api/runs")["runs"].clone();
+    assert_eq!(before, serde_json::json!([id]));
+
+    let file = repo.root.join(".git/postil/pipelines.json");
+    site.shutdown();
+    drop(site);
+    fs::write(&file, "{ torn").unwrap();
+    let (site, _nudges) = run_site(&repo, "pipeline");
+    let logs = || get_json(&site, "postil://localhost/api/runs")["runs"].clone();
+    let delete_a_note = || {
+        let added = post_note(&site, "src/main.rs", 1, 1, "unrelated");
+        let note = added["notes"][0]["id"].as_str().unwrap();
+        let (status, body) = delete(&site, &format!("{NOTES}?id={note}"));
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+
+    delete_a_note();
+    let (status, body) = post(&site, "postil://localhost/api/work/clear-done", "{}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(logs(), before);
+
+    // Read again, and naming none of them, the file says they are no pipeline's.
+    fs::write(&file, r#"{"version": 2, "pipelines": []}"#).unwrap();
+    delete_a_note();
+    assert_eq!(logs(), serde_json::json!([]));
+}
