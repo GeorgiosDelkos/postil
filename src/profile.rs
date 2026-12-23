@@ -1,15 +1,16 @@
 //! What a prompt says differently to each agent.
 //!
-//! The stage prompts (`lane.rs`, `review.rs`, `plans.rs`) are the same for every agent and
-//! model. What an agent's own tools make different is here, so a prompt never names an agent.
-//! An agent this file does not name, a custom one or one just added to the catalog, gets the
-//! strict wording. It is wording alone: what an agent may do is decided by the permission
-//! answers (`run/events.rs`) and the sandbox, whatever its prompt says.
+//! The prompts of the stages (`lane.rs`, `review.rs`, `plans.rs`), of the asks, memory drafts
+//! and analyses (`notes.rs`, `run/prompts.rs`) and of the Hub's evaluations (`hub/eval.rs`) are
+//! the same for every agent and model. What an agent's own tools make different is here, so a
+//! prompt never names an agent. An agent this file does not name, a custom one or one just added
+//! to the catalog, gets the strict wording. It is wording alone: what an agent may do is decided
+//! by the permission answers (`run/events.rs`) and the sandbox, whatever its prompt says.
 
 /// The wording one agent's prompts take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PromptProfile {
-    /// Whether the agent is told, in a stage that only reads, that it may search with shell
+    /// Whether the agent is told, in a run that only reads, that it may search with shell
     /// commands that read.
     reads_with_commands: bool,
 }
@@ -35,7 +36,7 @@ impl PromptProfile {
         }
     }
 
-    /// How the agent of a stage that only reads may search the repository: whole sentences, for
+    /// How the agent of a run that only reads may search the repository: whole sentences, for
     /// a prompt's opening paragraph.
     ///
     /// A command can fail to start inside Postil's sandbox, where Claude Code's own cannot
@@ -50,6 +51,16 @@ impl PromptProfile {
             "Do not run shell or terminal commands (`git`, `ls`, `find`, `grep`, `bash`, etc. are \
              disabled in read-only mode and will be automatically rejected); use only your \
              built-in file-read and search tools."
+        }
+    }
+
+    /// What a run that only reads refuses its agent of commands, as one item of a list of what it
+    /// may not do, for an agent that stopped on a refusal ([`crate::run::go_on_prompt`]).
+    pub(crate) const fn refused_commands(self) -> &'static str {
+        if self.reads_with_commands {
+            "run commands that do more than read"
+        } else {
+            "run commands"
         }
     }
 
@@ -80,5 +91,16 @@ mod tests {
         for custom in ["My agent", "claude", "Claude 2", ""] {
             assert_eq!(PromptProfile::of(custom), PromptProfile::STRICT, "{custom}");
         }
+    }
+
+    /// An agent that stopped on a refusal is not told its commands are all refused when its
+    /// prompt let it run some.
+    #[test]
+    fn what_is_refused_after_a_stop_agrees_with_what_the_prompt_allowed() {
+        assert_eq!(
+            PromptProfile::of("Claude").refused_commands(),
+            "run commands that do more than read"
+        );
+        assert_eq!(PromptProfile::STRICT.refused_commands(), "run commands");
     }
 }
