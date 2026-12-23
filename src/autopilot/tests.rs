@@ -498,6 +498,33 @@ fn a_history_full_of_launches_still_keeps_what_waits_and_every_launch_still_coun
 }
 
 #[test]
+fn a_full_history_keeps_its_places_for_launches_and_for_the_rest() {
+    let mgr = AutopilotManager::new(None);
+    let mut pr = sample_pr("bob", &[], false);
+    let full = MAX_HISTORY_ENTRIES as u64;
+    for number in 0..full {
+        pr.number = number;
+        launched(&mgr, &pr, AutopilotOutcome::SkippedNotMyPr);
+        pr.number = full + number;
+        launched(&mgr, &pr, AutopilotOutcome::Launched);
+    }
+
+    let entries = mgr.view(true, 0).entries;
+    let numbers = |launches: bool| -> Vec<u64> {
+        entries
+            .iter()
+            .filter(|entry| (entry.outcome == AutopilotOutcome::Launched) == launches)
+            .map(|entry| entry.number)
+            .collect()
+    };
+    let others = OTHER_ENTRIES_KEPT as u64;
+    let newest_skips: Vec<u64> = (full - others..full).rev().collect();
+    let newest_launches: Vec<u64> = (full + others..2 * full).rev().collect();
+    assert_eq!(numbers(false), newest_skips);
+    assert_eq!(numbers(true), newest_launches);
+}
+
+#[test]
 fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
     let dir = crate::testing::TempDir::new("autopilot-history");
     let file = dir.path().join("autopilot.json");

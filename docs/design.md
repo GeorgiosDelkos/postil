@@ -2972,7 +2972,7 @@ engineer turns on one by one.
   of an older version reads as no history and is replaced), newest first,
   at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A
   deferral that repeats the one before it is not written again, so a queued plan retried every
-  30 seconds does not push the launches out of the history. Two Postil processes write the one
+  30 seconds does not push the rest out of the history. Two Postil processes write the one
   file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
   drops the other's entries, and a launch either made counts for both. A write that cannot
   take the lock writes nothing: its entry is kept in memory, and written with the next that

@@ -40,9 +40,9 @@ const HISTORY_VERSION: u32 = 3;
 /// another fix after every push, for as long as nobody looked.
 pub(crate) const MAX_CI_FIXES: usize = 3;
 const MAX_HISTORY_ENTRIES: usize = 200;
-/// The places in the history that launches never take: a hold runs out from the entry that says
-/// when it began ([`AutopilotManager::first_recorded`]), so what waits must stay there. A few
-/// for each plan the queue holds.
+/// The places in the history that launches never take from other entries: a hold runs out from
+/// the entry that says when it began ([`AutopilotManager::first_recorded`]), so launches must
+/// not push that out. A few for each plan the queue holds.
 const OTHER_ENTRIES_KEPT: usize = 50;
 const MAX_PENDING_ENTRIES: usize = 16;
 
@@ -1063,8 +1063,8 @@ impl AutopilotManager {
     /// persists to disk.
     /// A deferral that repeats the latest entry for the same item, revision and rule is not
     /// recorded again: a plan retried on every scheduler tick would otherwise fill the capped
-    /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
-    /// reads. Returns whether an entry was recorded: the history a page shows changed.
+    /// history with copies, and push the rest out. Returns whether an entry was recorded:
+    /// the history a page shows changed.
     pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) -> bool {
         self.append(Subject::of_item(item), rec)
     }
