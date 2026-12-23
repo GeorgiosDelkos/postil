@@ -39,17 +39,29 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   const threadAsk = new Map();
   let threadAsks = 0;
 
+  // What only the worktree of each thread holds, as last read (`onlyHere`), and the threads it
+  // was asked for since they changed.
+  const onlyHeres = new Map();
+  const onlyHereAsk = new Map();
+
+  // What the engineer was told is only in the worktree of each thread, by the note drawn on its
+  // page or by a refusal: sent with an ending or a delete (`endingBody`), which the server
+  // refuses for anything else it finds, so an old answer deletes nothing that was not named.
+  const toldOnlyHere = new Map();
+
   // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
   // before the change that made it stale, so its answer is dropped, though none newer was asked.
   function forgetThread(id) {
     threads.delete(id);
     threadAsk.delete(id);
+    onlyHereAsk.delete(id);
   }
 
   // The same for every thread, after a change to which ones is not known.
   function forgetThreads() {
     threads.clear();
     threadAsk.clear();
+    onlyHereAsk.clear();
   }
   let fetching = false;
   let again = false;
@@ -568,10 +580,62 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     return undefined;
   }
 
+  // What the worktree of thread `id` holds that is nowhere else (src/thread/only_here.rs), which
+  // ending or deleting the thread deletes: `{ found }`, its paths, or `{ failed }`, why it could
+  // not be read, as nothing found and nothing known are not the same. Undefined until read, and
+  // read again once the thread changes, the last answer standing meanwhile. Apart from the
+  // record, as it asks git about the whole worktree: only for the thread shown.
+  function onlyHere(id) {
+    if (onlyHereAsk.has(id)) return onlyHeres.get(id);
+
+    const ask = {};
+    onlyHereAsk.set(id, ask);
+    void readOnlyHere(id).then((answer) => {
+      if (onlyHereAsk.get(id) === ask) onlyHeres.set(id, answer);
+      render();
+    });
+
+    return onlyHeres.get(id);
+  }
+
+  async function readOnlyHere(id) {
+    try {
+      const response = await fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error(await response.text());
+
+      return { found: (await response.json()) ?? [] };
+    } catch (error) {
+      return { failed: String(error.message ?? error) };
+    }
+  }
+
+  // Notes that the page drew what `onlyHere` last read of thread `id`.
+  function saidOnlyHere(id) {
+    toldOnlyHere.set(id, onlyHeres.get(id)?.found ?? []);
+  }
+
+  // `body`, of a request that ends or deletes thread `id`, with what the engineer was told is only
+  // in its worktree. Not told, the server refuses, naming it.
+  function endingBody(id, body) {
+    return toldOnlyHere.has(id) ? { ...body, seen: toldOnlyHere.get(id) } : body;
+  }
+
+  // Once `response` refused to end or delete thread `id` for what is only in its worktree
+  // (src/site/http.rs, `x-postil-refused`), which its words name: reads all of it, for the next
+  // ask to send, and for the note on its page, which would otherwise go on naming what was there
+  // before. None when it cannot be read, which the refusal says.
+  async function noteRefused(id, response) {
+    if (response.headers.get("x-postil-refused") !== "only-here") return;
+
+    onlyHeres.set(id, await readOnlyHere(id));
+    saidOnlyHere(id);
+    render();
+  }
+
   // Ends thread `id`: `"apply"` writes its changes into the working tree, `"discard"` drops
   // them; either frees its worktree. Resolves to whether it ended.
   function endThread(id, ending) {
-    return post(`api/thread/${ending}`, { thread: id }).then(
+    return post(`api/thread/${ending}`, endingBody(id, { thread: id })).then(
       () => {
         forgetThread(id);
         render();
@@ -664,7 +728,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       onApplied?.(response.ok ? await response.json() : {});
     }
 
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) {
+      await noteRefused(body?.thread, response);
+      throw new Error(await response.text());
+    }
 
     await sync();
   }
@@ -755,6 +822,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     started,
     startReview,
     thread,
+    onlyHere,
+    saidOnlyHere,
+    endingBody,
+    noteRefused,
     endThread,
     openPullRequest,
     markListStale() {

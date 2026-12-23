@@ -358,6 +358,24 @@ export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
 }
 
+// What a thread's worktree holds that is nowhere else, as the store read it (`onlyHere`,
+// run-store.js), in words: "" for nothing. Said before anything that deletes it.
+const ONLY_HERE_NAMED = 5;
+
+export function onlyHereText(read) {
+  if (read?.failed) {
+    return `Postil could not read what is only in this thread's own folder, which Apply, Discard and Delete delete: ${read.failed}`;
+  }
+
+  const found = read?.found ?? [];
+  if (found.length === 0) return "";
+
+  const more = found.length - ONLY_HERE_NAMED;
+  const named = found.slice(0, ONLY_HERE_NAMED).join(", ") + (more > 0 ? ` and ${more} more` : "");
+
+  return `Only in this thread's own folder: ${named}. Apply, Discard and Delete delete it. Copy out what you want to keep.`;
+}
+
 // What the engineer's check says of the work of a pipeline that is theirs to go on from
 // (`ownCheck`, src/run/check.rs): `{ text, tone }`, or null for none. It speaks of one commit, and
 // says nothing once the thread is at another `tip`, or `ended`. One that passed or was stopped says

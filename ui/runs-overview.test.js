@@ -13,6 +13,7 @@ import {
   isPassingCheck,
   pipelineStatusLabel,
   prNumberOf,
+  onlyHereText,
   ownCheckNote,
   pullWorkText,
   runCardLine,
@@ -190,6 +191,14 @@ test("pull request work under way is said in words, and nothing else is", () => 
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));
   }
+});
+
+test("what only a thread's worktree holds is named, a few by name", () => {
+  assert.equal(onlyHereText(undefined), "");
+  assert.equal(onlyHereText({ found: [] }), "");
+  assert.match(onlyHereText({ found: [".env", "data/"] }), /folder: \.env, data\/\. Apply/);
+  assert.match(onlyHereText({ found: [..."abcdefg"] }), /: a, b, c, d, e and 2 more\./);
+  assert.match(onlyHereText({ failed: "no git" }), /could not read .*: no git$/);
 });
 
 test("how the engineer's check of their own pipeline's work went is said", () => {

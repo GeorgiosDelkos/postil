@@ -3101,20 +3101,10 @@ impl Repo {
     ///
     /// The git error.
     pub(crate) fn ignored_folders(&self) -> Result<Vec<String>> {
-        let list = git(
-            self.place(),
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )?;
         // Kept with the trailing `/` git wrote: a rule such as `target/` matches a folder only.
-        let listed: Vec<String> = list
-            .split_terminator('\0')
+        let listed: Vec<String> = self
+            .listed_ignored()?
+            .into_iter()
             .filter(|entry| {
                 entry.strip_suffix('/').is_some_and(|name| {
                     name.rsplit_once('/')
@@ -3123,7 +3113,6 @@ impl Repo {
                             .is_ok_and(|meta| meta.is_dir())
                 })
             })
-            .map(str::to_owned)
             .collect();
         let ignored = self.ignored_among(&listed);
 
@@ -3135,6 +3124,101 @@ impl Repo {
                 entry
             })
             .collect())
+    }
+
+    /// What the working tree holds that git ignores, as paths from the root: each file, and each
+    /// folder a rule ignores, with a trailing `/`, once and not what is in it. A folder git lists
+    /// only because all it holds is ignored (`sub/` with `sub/.env`) is looked into instead, so
+    /// that each path names what a rule ignores.
+    ///
+    /// # Errors
+    ///
+    /// The git error. A folder that cannot be read is given as it is.
+    pub(crate) fn ignored_entries(&self) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        let mut listed = self.listed_ignored()?;
+        while !listed.is_empty() {
+            let (folders, files): (Vec<String>, Vec<String>) =
+                listed.drain(..).partition(|entry| entry.ends_with('/'));
+            found.extend(files);
+
+            let ignored = self.ignored_among(&folders);
+            for folder in folders {
+                if ignored.contains(&folder) {
+                    found.push(folder);
+                    continue;
+                }
+                match fs::read_dir(self.root.join(&folder)) {
+                    Ok(entries) => listed.extend(entries.flatten().map(|entry| {
+                        let end = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                            "/"
+                        } else {
+                            ""
+                        };
+                        format!("{folder}{}{end}", entry.file_name().to_string_lossy())
+                    })),
+                    Err(_) => found.push(folder),
+                }
+            }
+        }
+        found.sort();
+        // git may list a folder and what is in it both.
+        found.dedup();
+
+        Ok(found)
+    }
+
+    /// What `git ls-files` lists as ignored: each file, and each folder that holds nothing else,
+    /// with a trailing `/`, whether or not a rule names it.
+    fn listed_ignored(&self) -> Result<Vec<String>> {
+        let list = git(
+            self.place(),
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        )?;
+
+        Ok(list.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// The submodules commit `commit` names: the path of each, and the commit it is at.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id, and the git error.
+    pub(crate) fn submodules_at(&self, commit: &str) -> Result<Vec<(String, String)>> {
+        check_object_id("commit", commit)?;
+
+        let listed = git(
+            self.place(),
+            &["ls-tree", "-r", "-z", "--full-tree", commit],
+        )?;
+
+        // `<mode> <type> <object>\t<path>`. A submodule is mode 160000, a gitlink.
+        Ok(listed
+            .split_terminator('\0')
+            .filter_map(|entry| entry.strip_prefix("160000 commit ")?.split_once('\t'))
+            .map(|(commit, path)| (path.to_owned(), commit.to_owned()))
+            .collect())
+    }
+
+    /// Whether this working tree's own copy of the submodule at `path` has `commit`. No when it
+    /// is not checked out here, or cannot be asked.
+    pub(crate) fn submodule_has(&self, path: &str, commit: &str) -> bool {
+        let copy = self.root.join(path);
+
+        // With no `.git` there, git would search up and answer for this repository instead.
+        check_object_id("commit", commit).is_ok()
+            && copy.join(".git").exists()
+            && Self::open(&copy).is_ok_and(|copy| {
+                let object = format!("{commit}^{{commit}}");
+                git(copy.place(), &["cat-file", "-e", &object]).is_ok()
+            })
     }
 
     /// Reads one file as text. `file` is a path relative to the root, as [`Repo::files`]

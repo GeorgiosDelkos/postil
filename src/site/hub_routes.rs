@@ -33,6 +33,9 @@ struct RetryPipelineBody {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteWorkBody {
     id: String,
+    /// What the page told the engineer is only in the thread's worktree, which they delete all
+    /// the same ([`Runner::tell_only_here`]).
+    seen: Option<Vec<String>>,
 }
 
 /// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
@@ -837,7 +840,10 @@ impl Site {
 
     fn delete_work_item(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: DeleteWorkBody = parse_body(body, Error::BadRequest)?;
-        let report = self.runner()?.delete_work_item(&request.id)?;
+        let runner = self.runner()?;
+        runner.tell_only_here(&request.id, request.seen.as_deref())?;
+        let report = runner.delete_work_item(&request.id)?;
+
         Ok(to_json(&report))
     }
 

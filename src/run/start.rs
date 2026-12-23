@@ -688,16 +688,16 @@ impl Runner {
         let made = self
             .free_disk(&thread.id)
             .and_then(|()| thread::make(&self.repo, thread))
-            .and_then(|skipped| {
+            .and_then(|given| {
                 if remake {
                     thread::update(&self.repo, &thread.id, |stored| {
                         stored.state = State::Open;
                     })?;
                 }
-                Ok(skipped)
+                Ok(given)
             });
-        let skipped = match made {
-            Ok(skipped) => skipped,
+        let given = match made {
+            Ok(given) => given,
             Err(error) => {
                 if !remake {
                     self.drop_new_thread(&thread.id);
@@ -707,9 +707,9 @@ impl Runner {
             }
         };
         // A remade worktree replaces the list its first one left.
-        if remake || !skipped.is_empty() {
+        if remake || !given.skipped.is_empty() || !given.cloned.is_empty() {
             drop(thread::update(&self.repo, &thread.id, |stored| {
-                stored.skipped = skipped;
+                stored.given(given);
             }));
         }
 

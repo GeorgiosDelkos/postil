@@ -486,6 +486,8 @@ pub enum Error {
         path: PathBuf,
         /// What is there: the changed files, or the unexpected commit.
         found: String,
+        /// Whether it is what git ignores and is nowhere else, which no commit there keeps.
+        only_here: bool,
     },
     /// A thread's record names a folder outside Postil's worktrees folder for the repository,
     /// or one whose `.git` names no worktree record of it, so Postil does not delete it.
@@ -913,7 +915,17 @@ impl fmt::Display for Error {
                 "cannot write {} (check that the git directory is writable)",
                 path.display()
             ),
-            Self::ThreadChanged { path, found } => write!(
+            Self::ThreadChanged {
+                path,
+                found,
+                only_here: true,
+            } => write!(
+                f,
+                "the worktree {} holds what is nowhere else: {found} (copy out what you want to \
+                 keep; ask again to end or delete the thread with it)",
+                path.display()
+            ),
+            Self::ThreadChanged { path, found, .. } => write!(
                 f,
                 "the worktree {} holds work Postil did not commit: {found} (commit it there to \
                  keep it with the thread, or remove it, then try again)",

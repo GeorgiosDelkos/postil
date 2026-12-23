@@ -35,7 +35,9 @@
 //! folder whose `.git` names a worktree record of this repository, and branches under
 //! `postil/`. The record is a file a hand edit can change.
 
+mod only_here;
 mod scratch;
+pub(crate) use only_here::only_here;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
@@ -103,6 +105,10 @@ pub(crate) struct Thread {
     /// What the worktree was not given ([`make`]), each with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) skipped: Vec<String>,
+    /// The folders cloned into the worktree from the engineer's working tree ([`make`]), as paths
+    /// from its root: only these are theirs too ([`only_here()`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cloned: Vec<String>,
     /// The pull request opened from the thread's branch, once one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pull_request: Option<PullRequest>,
@@ -123,7 +129,22 @@ pub(crate) struct Thread {
     pub(crate) session: Option<AgentSession>,
 }
 
+/// What [`make`] gave a new worktree beside the checkout, for the thread's record.
+#[derive(Debug, Default)]
+pub(crate) struct Given {
+    /// As [`Thread::skipped`].
+    pub(crate) skipped: Vec<String>,
+    /// As [`Thread::cloned`].
+    pub(crate) cloned: Vec<String>,
+}
+
 impl Thread {
+    /// Records what a worktree made for it was given, in place of what an earlier one was.
+    pub(crate) fn given(&mut self, given: Given) {
+        self.skipped = given.skipped;
+        self.cloned = given.cloned;
+    }
+
     /// A thread that works, with no run yet, on `branch` at the commit `fork`.
     fn new(id: &str, path: PathBuf, branch: String, fork: &str) -> Self {
         Self {
@@ -136,6 +157,7 @@ impl Thread {
             last_run: 0,
             state: State::Open,
             skipped: Vec::new(),
+            cloned: Vec::new(),
             pull_request: None,
             mode: Mode::Work,
             untrusted: false,
@@ -333,21 +355,21 @@ pub(crate) fn plan(
     })
 }
 
-/// Makes `thread`'s worktree, locked in git, on its branch: a new branch at the fork commit for
-/// an open thread, its existing branch for an evicted one. Then checks out its submodules,
-/// and, for a thread that works, clones the engineer's ignored folders (`target`,
-/// `node_modules`, `tests/e2e/node_modules`) into it: a thread that only reads builds
-/// nothing. Returns what was not given to the worktree, each with the reason: a folder that
-/// could not be cloned or copied, a Python virtual environment (it names its own absolute
-/// path, so a clone would install into the engineer's), or submodules that could not be
-/// checked out. Takes as long as a checkout, plus seconds per large folder; checking out
-/// submodules may fetch over the network ([`Repo::update_submodules`]).
+/// Makes `thread`'s worktree, locked in git, on its branch: a new branch at the fork commit for an
+/// open thread, its existing branch for an evicted one. Then checks out its submodules, and, for a
+/// thread that works, clones the engineer's ignored folders (`target`, `node_modules`,
+/// `tests/e2e/node_modules`) into it: a thread that only reads builds nothing. Returns what was
+/// cloned, and what was not given to the worktree, each with the reason: a folder that could not
+/// be cloned or copied, a Python virtual environment (it names its own absolute path, so a clone
+/// would install into the engineer's), or submodules that could not be checked out. Takes as long
+/// as a checkout, plus seconds per large folder; checking out submodules may fetch over the
+/// network ([`Repo::update_submodules`]).
 ///
 /// # Errors
 ///
 /// [`Error::WriteWorktree`] when the folder above the worktree cannot be made, and the git
 /// error when the worktree cannot be added.
-pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
+pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Given> {
     let parent = thread
         .path
         .parent()
@@ -397,11 +419,15 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         Err(error) => {
             let why = error_chain(&error);
 
-            return Ok(vec![format!("submodules and ignored folders: {why}")]);
+            return Ok(Given {
+                skipped: vec![format!("submodules and ignored folders: {why}")],
+                cloned: Vec::new(),
+            });
         }
     };
 
     let mut skipped = Vec::new();
+    let mut cloned = Vec::new();
     if thread.untrusted {
         // Untrusted checkouts must never run unsandboxed `git submodule update --init`:
         // `.gitmodules` in a fork PR would otherwise write URLs into `<common>/config` and
@@ -414,7 +440,7 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
     }
 
     if thread.mode == Mode::Read {
-        return Ok(skipped);
+        return Ok(Given { skipped, cloned });
     }
 
     let folders = repo.ignored_folders().unwrap_or_else(|error| {
@@ -447,10 +473,12 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             skipped.push(format!("{name}: not ignored by the committed .gitignore"));
         } else if let Err(error) = clone_or_copy(&from, &to) {
             skipped.push(format!("{name}: {error}"));
+        } else {
+            cloned.push(name.to_owned());
         }
     }
 
-    Ok(skipped)
+    Ok(Given { skipped, cloned })
 }
 
 /// The [`Error::WriteWorktree`] of a failed change to `path`.
@@ -753,6 +781,40 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
     Ok(Trashed(to))
 }
 
+/// Refuses to free `thread`'s worktree while it holds what is nowhere else ([`only_here()`]):
+/// asked first wherever Postil would free one of itself.
+///
+/// # Errors
+///
+/// [`Error::ThreadChanged`] naming it, and as [`only_here()`].
+pub(crate) fn refuse_only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
+    let found = only_here(repo, home, thread)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+
+    Err(holds_only_here(thread, &found))
+}
+
+/// The refusal to free `thread`'s worktree, which holds `found` and nowhere else does, a few of
+/// them by name.
+pub(crate) fn holds_only_here(thread: &Thread, found: &[String]) -> Error {
+    /// How many of what is there are named.
+    const NAMED: usize = 5;
+
+    let named = found[..found.len().min(NAMED)].join(", ");
+    let more = match found.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+
+    Error::ThreadChanged {
+        path: thread.path.clone(),
+        found: format!("{named}{more}"),
+        only_here: true,
+    }
+}
+
 /// Frees `thread`'s worktree: renames its folder into the trash beside the worktrees, drops
 /// git's record of that one worktree, and returns the folder in the trash for the caller to
 /// delete. A worktree that is not on disk (never made, freed before, or deleted by hand) only
@@ -838,21 +900,33 @@ pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Resul
 
 /// Moves the ignored folders of `thread`'s worktree (the cloned `target` and `node_modules`,
 /// and whatever the agent's builds made) into the trash, and returns them for
-/// the caller to delete: build output a build makes again, and most of a worktree's size. A
-/// symlink is not followed, and a folder that cannot be moved is left where it is. Opens the
-/// worktree only through [`open`].
+/// the caller to delete: build output a build makes again, and most of a worktree's size. One that
+/// may be more than that ([`only_here()`]) stays. A symlink is not followed, and a folder that
+/// cannot be moved is left where it is. Opens the worktree only through [`open`]. The thread's
+/// record no longer calls them cloned: one of the same name there later is its agent's.
 ///
 /// # Errors
 ///
-/// As [`open`], and the git error when the ignored folders cannot be listed.
+/// As [`open`] and [`update`], nothing then moved, and the git error when the ignored folders
+/// cannot be listed.
 pub(crate) fn trash_build_folders(
     repo: &Repo,
     home: &Path,
     thread: &Thread,
 ) -> Result<Vec<Trashed>> {
     let tree = open(repo, home, thread)?;
-    Ok(tree
-        .ignored_folders()?
+    let mut folders = tree.ignored_folders()?;
+    let mut kept: Vec<String> = folders.iter().map(|name| format!("{name}/")).collect();
+    kept.retain(|entry| !only_here::made_again(entry));
+    only_here::drop_held(repo, thread, &mut kept);
+    folders.retain(|name| !kept.contains(&format!("{name}/")));
+    if thread.cloned.iter().any(|name| folders.contains(name)) {
+        update(repo, &thread.id, |stored| {
+            stored.cloned.retain(|name| !folders.contains(name));
+        })?;
+    }
+
+    Ok(folders
         .into_iter()
         .filter_map(|name| move_to_trash(repo, home, &thread.path.join(&name), &name).ok())
         .collect())
@@ -941,7 +1015,11 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         // Whose it was is not known, so it is not trusted.
         let mut orphan = Thread::new("", path, branch, &head);
         orphan.untrusted = true;
-        if let Ok(Some(trashed)) = free(repo, &home, &orphan) {
+        // Nor what it started from: no submodule's commit counts as GitHub's.
+        orphan.fork.clear();
+        if refuse_only_here(repo, &home, &orphan).is_ok()
+            && let Ok(Some(trashed)) = free(repo, &home, &orphan)
+        {
             trashed.delete_later();
         }
     }
@@ -1116,6 +1194,7 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         Err(Error::ThreadChanged {
             path: thread.path.clone(),
             found,
+            only_here: false,
         })
     };
 
@@ -2388,7 +2467,7 @@ mod tests {
         thread.untrusted = true;
         add(&repo, &thread).unwrap();
 
-        let skipped = make(&repo, &thread).unwrap();
+        let skipped = make(&repo, &thread).unwrap().skipped;
         assert!(
             skipped.iter().any(|s| s.contains("submodules: skipped")),
             "expected untrusted submodule skip notice, got {skipped:?}"

@@ -53,6 +53,7 @@ import {
   checkTone,
   pipelineStatusLabel,
   prNumberOf,
+  onlyHereText,
   ownCheckNote,
   pullWorkText,
 } from "./runs-overview.js";
@@ -270,9 +271,12 @@ export function runsView({
     try {
       const response = await fetch("api/work/delete", {
         method: "POST",
-        body: JSON.stringify({ id }),
+        body: JSON.stringify(runs.endingBody(id, { id })),
       });
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        await runs.noteRefused(id, response);
+        throw new Error(await response.text());
+      }
 
       const report = await response.json();
       runs.deleted(report?.deletedRuns);
@@ -1224,6 +1228,7 @@ export function runsView({
       pipeline.ownCheck ?? null,
       ui.gateBusy,
       record,
+      onlyHereOf(record),
       busyReason,
       inlineRun ? (ui.stepPick.get(inlineRun.id) ?? null) : null,
       gatePeek(pipeline),
@@ -2298,6 +2303,7 @@ export function runsView({
       noteSig,
       reviewKey(review),
       record ?? null,
+      onlyHereOf(record),
       busy,
       changeMapState(),
       ui.followSending.has(root.id),
@@ -2577,6 +2583,12 @@ export function runsView({
   // Whether thread `record` has commits not pushed that a push can send.
   const pushableOf = (record) => commitsOf(record) === "push";
 
+  // What only the worktree of thread `record` holds, asked for while no run changes it.
+  function onlyHereOf(record) {
+    const live = () => runs.liveRuns().some((run) => runs.liveThread(run.id) === record.id);
+    return record && !live() ? runs.onlyHere(record.id) : undefined;
+  }
+
   function extrasSig(threadId) {
     const extras = ui.prExtras.get(threadId);
     return extras
@@ -2729,7 +2741,10 @@ export function runsView({
       try {
         await runs.post(
           "api/thread/apply",
-          threeWay ? { thread: threadId, threeWay: true } : { thread: threadId },
+          runs.endingBody(
+            threadId,
+            threeWay ? { thread: threadId, threeWay: true } : { thread: threadId },
+          ),
         );
         ui.applyConflict.delete(threadId);
         runs.refreshThread(threadId);
@@ -3074,6 +3089,12 @@ export function runsView({
         note.title = record.pullRequestWork.detail;
       }
       sections.push(note);
+    }
+
+    const onlyHere = onlyHereText(onlyHereOf(record));
+    if (onlyHere) {
+      sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
+      runs.saidOnlyHere(record.id);
     }
 
     const checked = ownCheckNote(pipeline, { ...standsAt, tip: record.tip });

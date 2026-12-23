@@ -265,6 +265,55 @@ impl Runner {
         Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView::new(thread, work)))
     }
 
+    /// What the worktree of thread `id` holds that is nowhere else ([`thread::only_here`]), which
+    /// ending or deleting the thread deletes: nothing with no worktree.
+    ///
+    /// # Errors
+    ///
+    /// As [`thread::find`] and [`thread::only_here`].
+    pub(crate) fn only_here(&self, id: &str) -> Result<Vec<String>> {
+        match (self.home.as_deref(), thread::find(&self.repo, id)?) {
+            (Some(home), Some(thread)) => thread::only_here(&self.repo, home, &thread),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Refuses the engineer's ending or delete of thread `id` while its worktree holds what is
+    /// nowhere else, or it is not known whether it does, so that they are told by name first and
+    /// ask again: `seen` is what the page named to them, empty when it said it could not be read.
+    /// Refused again for anything it does not name. Nothing for a thread at work, which is refused
+    /// for that.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ThreadChanged`], and as [`thread::find`].
+    pub(crate) fn tell_only_here(&self, id: &str, seen: Option<&[String]>) -> Result<()> {
+        if self.thread_busy(id) {
+            return Ok(());
+        }
+        let (Some(home), Some(thread)) = (self.home.as_deref(), thread::find(&self.repo, id)?)
+        else {
+            return Ok(());
+        };
+
+        match thread::only_here(&self.repo, home, &thread) {
+            Ok(found)
+                if found
+                    .iter()
+                    .all(|entry| seen.unwrap_or_default().contains(entry)) =>
+            {
+                Ok(())
+            }
+            Ok(found) => Err(thread::holds_only_here(&thread, &found)),
+            Err(_) if seen.is_some_and(<[String]>::is_empty) => Ok(()),
+            Err(unread) => Err(Error::ThreadChanged {
+                path: thread.path,
+                found: format!("Postil could not read it: {}", error_chain(&unread)),
+                only_here: true,
+            }),
+        }
+    }
+
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue
     /// #311): as [`Runner::thread_view`], with no pull request work, as none can be under way
     /// with no runner to do it.
@@ -883,7 +932,10 @@ impl Runner {
                     {
                         // Merged and recorded: what fails now is only the cleanup.
                         runner
-                            .end_thread(&thread_id, crate::run::Ending::Discard)
+                            .refuse_only_here(&stored)
+                            .and_then(|()| {
+                                runner.end_thread(&thread_id, crate::run::Ending::Discard)
+                            })
                             .map_err(|error| {
                                 Error::BadRequest(format!(
                                     "merged {}, but the thread could not be cleaned up: {}",
@@ -911,6 +963,14 @@ impl Runner {
         );
 
         Ok(())
+    }
+
+    /// As [`thread::refuse_only_here`], and nothing refused without Postil's home, where no
+    /// worktree is.
+    pub(super) fn refuse_only_here(&self, thread: &thread::Thread) -> Result<()> {
+        self.home.as_deref().map_or(Ok(()), |home| {
+            thread::refuse_only_here(&self.repo, home, thread)
+        })
     }
 
     /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines

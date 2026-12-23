@@ -210,6 +210,7 @@ const OPEN_PROJECT_READS: &[&str] = &[
     "/api/run/changes",
     "/api/run/contexts",
     "/api/run/uncommitted",
+    "/api/thread/only-here",
 ];
 
 /// Takes the least recently used idle project out of a full background pool, sealed against new

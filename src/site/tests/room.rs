@@ -193,6 +193,178 @@ fn a_thread_with_work_not_committed_is_kept_and_a_send_past_the_cap_is_refused()
     assert!(!repo.root.join(".git/postil/threads/R2.lock").exists());
 }
 
+/// What only the worktree of thread `id` holds, as the page reads it.
+pub(super) fn only_here(site: &Site, id: &str) -> serde_json::Value {
+    get_json(
+        site,
+        &format!("postil://localhost/api/thread/only-here?id={id}"),
+    )
+}
+
+/// What git ignores and is nowhere else keeps a worktree from being freed for room, by name; the
+/// thread's page names it, and the engineer's Discard deletes it with the rest.
+#[test]
+fn a_worktree_with_an_ignored_file_that_is_nowhere_else_is_not_evicted() {
+    let repo = TempRepo::new("room-only-here");
+    repo.write(".gitignore", "target/\n.env\nshared.env\n");
+    repo.write("a.txt", "a\n");
+    repo.write("shared.env", "A=1\n");
+    repo.write("target/app", "built\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    send_ended(&site, &nudges, "one", "R1");
+
+    // Built output, and a copy of the engineer's own file, are nothing to lose.
+    let first = worktree(&site, "R1");
+    fs::write(first.join("shared.env"), "A=1\n").unwrap();
+    assert_eq!(only_here(&site, "R1"), serde_json::json!([]));
+
+    // Named by what is ignored, not by the folder that holds only that.
+    fs::create_dir_all(first.join("sub/target")).unwrap();
+    fs::create_dir(repo.root.join("sub")).unwrap();
+    fs::write(first.join("sub/.env"), "KEY=ours\n").unwrap();
+    fs::write(first.join(".env"), "KEY=mine\n").unwrap();
+    assert_eq!(
+        only_here(&site, "R1"),
+        serde_json::json!([".env", "sub/.env"])
+    );
+
+    site.runner().unwrap().set_test_disk(TestDisk {
+        max_worktrees: Some(1),
+        ..TestDisk::default()
+    });
+    post_note(&site, "a.txt", 1, 1, "two");
+    send(&site, &["N2"]);
+    let error = failure(&wait_for(&site, &nudges, "failed"));
+    assert!(
+        error.contains("nowhere else: .env, sub/.env (copy out"),
+        "{error}"
+    );
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert!(first.join(".env").exists());
+
+    // Told by name first, whichever button it was; asked again, it goes.
+    let delete = |seen: &[&str]| {
+        let body = serde_json::json!({ "id": "R1", "seen": seen }).to_string();
+        post(&site, "postil://localhost/api/work/delete", &body)
+    };
+    for (status, body) in [
+        end(&site, "discard", "R1"),
+        end(&site, "apply", "R1"),
+        delete(&[]),
+        // Told of one, and the other is new since.
+        delete(&["sub/.env"]),
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("nowhere else: .env, sub/.env"), "{body}");
+    }
+    assert!(first.join(".env").exists());
+    let (status, body) = delete(&[".env", "sub/.env"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!first.exists());
+}
+
+/// A folder cloned from the engineer's tree is nothing to lose; one of the same name the agent
+/// made is, and neither the lack of room nor the sweep takes it.
+#[test]
+fn a_folder_the_engineer_s_tree_has_too_counts_only_when_it_was_cloned_from_there() {
+    let repo = TempRepo::new("room-same-name");
+    repo.write(".gitignore", "target/\ndata/\nmine/\n");
+    repo.write("a.txt", "a\n");
+    repo.write("data/seed", "1\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    send_ended(&site, &nudges, "one", "R1");
+
+    let first = worktree(&site, "R1");
+    assert!(first.join("data/seed").is_file(), "cloned");
+    // The engineer's tree has one since, which the thread's was not cloned from.
+    repo.write("mine/other", "theirs\n");
+    fs::create_dir_all(first.join("target")).unwrap();
+    fs::create_dir(first.join("mine")).unwrap();
+    fs::write(first.join("mine/notes"), "kept\n").unwrap();
+    assert_eq!(only_here(&site, "R1"), serde_json::json!(["mine/"]));
+
+    let opened = crate::repo::Repo::open(&repo.root).unwrap();
+    let home = first.ancestors().nth(3).unwrap().to_path_buf();
+    let record = crate::thread::find(&opened, "R1").unwrap().unwrap();
+    for trashed in crate::thread::trash_build_folders(&opened, &home, &record).unwrap() {
+        trashed.delete_now();
+    }
+    assert!(!first.join("target").exists() && !first.join("data").exists());
+    // Its clone gone, one of that name is the agent's.
+    fs::create_dir(first.join("data")).unwrap();
+    fs::write(first.join("data/new"), "2\n").unwrap();
+    assert_eq!(
+        only_here(&site, "R1"),
+        serde_json::json!(["data/", "mine/"])
+    );
+    fs::remove_dir_all(first.join("data")).unwrap();
+    assert!(first.join("mine/notes").is_file());
+
+    // Deleting another note leaves the thread its log and its worktree.
+    let added = post_note(&site, "a.txt", 1, 1, "unrelated");
+    let ids: Vec<String> = added["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["id"].as_str().unwrap().to_owned())
+        .collect();
+    let (status, body) = delete(&site, &format!("{NOTES}?id={}", ids.last().unwrap()));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(first.join("mine/notes").is_file());
+
+    drop(site);
+    let threads = repo.root.join(".git/postil/threads.json");
+    fs::write(&threads, r#"{"version": 6, "threads": []}"#).unwrap();
+    crate::thread::sweep(&opened, &home).unwrap();
+    assert!(first.join("mine/notes").is_file(), "no thread names it");
+
+    fs::remove_dir_all(first.join("mine")).unwrap();
+    crate::thread::sweep(&opened, &home).unwrap();
+    assert!(!first.exists());
+}
+
+/// A submodule's ignored files are its worktree's alone, and so is a commit made there until the
+/// engineer's own copy has it, for a thread and for a worktree no thread names.
+#[test]
+fn a_submodule_s_ignored_files_and_new_commits_keep_its_worktree() {
+    let (repo, site, _nudges, first) = written("room-submodule");
+    let as_someone = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let commit = |dir: &Path| {
+        let args = [&as_someone[..], &["commit", "--quiet", "-m", "more"]].concat();
+        git_out(dir, &args);
+    };
+
+    // As a turn that made a repository there leaves it: a gitlink, with no `.gitmodules`.
+    let sub = first.join("sub");
+    git_out(&first, &["init", "--quiet", "sub"]);
+    fs::write(sub.join(".gitignore"), ".env\n").unwrap();
+    git_out(&sub, &["add", "."]);
+    commit(&sub);
+    let made = git_out(&sub, &["rev-parse", "HEAD"]);
+    let gitlink = format!("160000,{},sub", made.trim());
+    git_out(&first, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    commit(&first);
+    fs::write(sub.join(".env"), "KEY=mine\n").unwrap();
+    let commits = "commits in the submodule sub";
+    assert_eq!(
+        only_here(&site, "R1"),
+        serde_json::json!(["sub/.env", commits])
+    );
+
+    let (theirs, home) = (repo.root.join("sub"), first.ancestors().nth(3).unwrap());
+    let (from, to) = (sub.to_str().unwrap(), theirs.to_str().unwrap());
+    git_out(&repo.root, &["clone", "--quiet", from, to]);
+    assert_eq!(only_here(&site, "R1"), serde_json::json!(["sub/.env"]));
+
+    // No thread names it: what is in the submodule is neither read nor known to be elsewhere.
+    drop(site);
+    let threads = repo.root.join(".git/postil/threads.json");
+    fs::write(&threads, r#"{"version": 6, "threads": []}"#).unwrap();
+    let opened = crate::repo::Repo::open(&repo.root).unwrap();
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(sub.join(".env").is_file());
+}
+
 #[test]
 fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
     let repo = TempRepo::new("room-floor");

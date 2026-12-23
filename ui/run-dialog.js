@@ -31,7 +31,7 @@ import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
 import { reviewCandidates } from "./settings.js";
-import { prNumberOf, pullWorkText } from "./runs-overview.js";
+import { onlyHereText, prNumberOf, pullWorkText } from "./runs-overview.js";
 import {
   CHECK_WORDS,
   elapsed,
@@ -245,6 +245,11 @@ export function runDialog({
     return store.liveRuns().find((run) => store.liveThread(run.id) === root);
   }
 
+  // What only the worktree of thread `record` holds, asked for while no run changes it.
+  function onlyHereOf(record) {
+    return record && !liveOf(record.id) ? store.onlyHere(record.id) : undefined;
+  }
+
   // Why a follow-up or a review of the thread that starts at run `root` cannot start now, or
   // "" when it can: one of its runs is under way, or as many runs as a repository may have.
   function busyThread(root) {
@@ -304,6 +309,7 @@ export function runDialog({
         reviewers(),
         reviewerChoices(),
         record ?? null,
+        onlyHereOf(record),
         rereading,
         tab.key,
         pick.root === root.id
@@ -895,6 +901,12 @@ export function runDialog({
       notes.push("Its worktree was freed to keep disk space; a follow-up makes it again.");
     } else if (record.skipped?.length) {
       notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
+    }
+
+    const onlyHere = onlyHereText(onlyHereOf(record));
+    if (onlyHere) {
+      notes.push(onlyHere);
+      store.saidOnlyHere(record.id);
     }
 
     if (work && work.kind !== "failed") {

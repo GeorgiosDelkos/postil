@@ -39,6 +39,9 @@ pub(crate) struct WorkCleanupReport {
     /// (issue #364). The owner decided Clear keeps them: removing them would delete the
     /// engineer's ask notes.
     pub(crate) kept_asks: usize,
+    /// The finished threads kept, as their worktrees hold what is nowhere else
+    /// ([`thread::only_here`]).
+    pub(crate) kept_only_here: usize,
     /// The ids of the run logs removed, sorted: the page stops asking for them at once, before
     /// it reads the run list again (issue #341).
     pub(crate) deleted_runs: Vec<String>,
@@ -63,6 +66,17 @@ pub(crate) enum Ending {
     ApplyThreeWay,
     /// Ends it with nothing applied.
     Discard,
+}
+
+/// Why a work item is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// The engineer deletes it, whatever it holds that Postil can keep for them no longer.
+    Asked,
+    /// Its pull request was merged from here: its commits are GitHub's.
+    Merged,
+    /// Its pull request or issue was closed: only what is safe to lose goes.
+    Tidying,
 }
 
 impl Runner {
@@ -484,6 +498,7 @@ impl Runner {
                 return Ok(false);
             }
 
+            thread::refuse_only_here(&self.repo, home, &stored)?;
             thread::forget_checked(&self.repo, home, &stored)?;
             thread::update(&self.repo, &thread.id, |t| {
                 t.state = State::Discarded;
@@ -563,13 +578,29 @@ impl Runner {
                 .filter(Self::has_unapplied_or_unpushed)
                 .map(|thread| thread.id),
         );
+        // And one whose worktree holds what is nowhere else, but for the one the engineer deleted
+        // the last note of. Asked only of those about to go: it reads the whole worktree.
+        let pipeline_ids = self.pipeline_run_ids();
+        let going = |thread: &Thread| {
+            thread.mode == Mode::Work
+                && sent_in != Some(thread.id.as_str())
+                && !kept_runs.contains(&thread.id)
+                && !pipeline_ids.contains(&thread.id)
+                && read_header(&log_file(&dir, &thread.id))
+                    .is_ok_and(|header| !header.notes.iter().any(|note| left.contains(note)))
+        };
+        let alone: Vec<String> = thread::all(&self.repo)?
+            .into_iter()
+            .filter(|thread| going(thread) && self.refuse_only_here(thread).is_err())
+            .map(|thread| thread.id)
+            .collect();
+        kept_runs.extend(alone);
         if !kept_runs.is_empty() {
             expand_linked_runs(&dir, &mut kept_runs);
         }
 
         // Diagrams that cannot be read keep every analysis log.
         let named = analysis::runs_named(&self.repo).ok();
-        let pipeline_ids = self.pipeline_run_ids();
         let mut deleted = Vec::new();
         for number in numbers {
             let id = format!("R{number}");
@@ -766,10 +797,10 @@ impl Runner {
     /// active or held by another window; [`Error::ThreadChanged`] when its worktree holds
     /// uncommitted edits; and disk errors.
     pub(crate) fn delete_work_item(&self, id: &str) -> Result<WorkCleanupReport> {
-        self.delete_work_item_inner(id, true)
+        self.remove_work_item(id, Removal::Asked)
     }
 
-    fn delete_work_item_inner(&self, id: &str, allow_unpushed: bool) -> Result<WorkCleanupReport> {
+    fn remove_work_item(&self, id: &str, why: Removal) -> Result<WorkCleanupReport> {
         let id = id.trim();
         if id.is_empty() || run_number(id).is_none() {
             return Err(Error::BadRequest(format!("invalid work item id {id:?}")));
@@ -832,9 +863,15 @@ impl Runner {
             } else {
                 stored.tip.clone()
             };
-            if !allow_unpushed {
+            if why == Removal::Tidying {
                 check_no_unpushed_commits(id, stored, &actual_tip)?;
             }
+        }
+
+        if why != Removal::Asked
+            && let Some(stored) = &existing_thread
+        {
+            self.refuse_only_here(stored)?;
         }
 
         // Validate pipeline deletability and check/evict the thread slot BEFORE removing the
@@ -888,9 +925,16 @@ impl Runner {
     /// Retires finished work item `id` (pipeline, thread, worktree, `postil/*` branch, and linked
     /// logs) when its lifecycle is complete (e.g. PR merged or issue closed) and it is safe to
     /// remove. Returns `true` if retired, or `false` when kept for safety (active turn, dirty
-    /// worktree, unpushed local commits when `!allow_unpushed`, or already gone).
+    /// worktree or one that holds what is nowhere else, unpushed local commits when
+    /// `!allow_unpushed`, or already gone).
     pub(crate) fn retire_if_safe(&self, id: &str, allow_unpushed: bool) -> bool {
-        self.delete_work_item_inner(id, allow_unpushed).is_ok()
+        let why = if allow_unpushed {
+            Removal::Merged
+        } else {
+            Removal::Tidying
+        };
+
+        self.remove_work_item(id, why).is_ok()
     }
 
     /// Removes and releases thread `id`'s slot when idle, or returns [`Error::TurnRunning`].
@@ -1037,7 +1081,8 @@ impl Runner {
             let has_thread =
                 thread_map.contains_key(&pid) || thread::find(&self.repo, &pid)?.is_some();
             if has_thread {
-                let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false)
+                let kept = &mut report.kept_only_here;
+                let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false, kept)
                 else {
                     continue;
                 };
@@ -1074,7 +1119,7 @@ impl Runner {
             }
             if thread.state.ended() {
                 if let Some((lock_guard, Some(fresh))) =
-                    self.lock_and_check_thread(&dir, &thread.id, true)
+                    self.lock_and_check_thread(&dir, &thread.id, true, &mut report.kept_only_here)
                 {
                     held_locks.insert(fresh.id.clone(), lock_guard);
                     threads_to_forget.push(fresh);
@@ -1136,11 +1181,13 @@ impl Runner {
 
     /// Acquires `id`'s thread lock, verifies the thread is not busy in this window, re-reads its
     /// fresh record, verifies eligibility and worktree cleanliness, and releases any kept slot.
+    /// Counts in `kept_only_here` a thread kept for what its worktree alone holds.
     fn lock_and_check_thread(
         &self,
         dir: &Path,
         id: &str,
         standalone_only: bool,
+        kept_only_here: &mut usize,
     ) -> Option<(File, Option<Thread>)> {
         let lock_guard = hold_thread_lock(dir, id).ok()?;
 
@@ -1163,6 +1210,13 @@ impl Runner {
                 && (thread::check_place(&self.repo, home, stored).is_err()
                     || thread::check(&self.repo, home, stored).is_err())
             {
+                return None;
+            }
+
+            if let Err(error) = self.refuse_only_here(stored) {
+                // One that could not be read is kept too, and is not known to hold anything.
+                *kept_only_here += usize::from(matches!(error, Error::ThreadChanged { .. }));
+
                 return None;
             }
         }

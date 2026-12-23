@@ -2596,6 +2596,7 @@ fn seed_test_thread(
             last_run: 1,
             state,
             skipped: Vec::new(),
+            cloned: Vec::new(),
             pull_request: None,
             mode: crate::thread::Mode::Work,
             untrusted: false,
@@ -2733,6 +2734,7 @@ fn clear_done_work_keeps_finished_asks_and_counts_them() {
             last_run: 1,
             state: crate::thread::State::Open,
             skipped: Vec::new(),
+            cloned: Vec::new(),
             pull_request: None,
             mode: crate::thread::Mode::Read,
             untrusted: false,
@@ -2943,6 +2945,7 @@ fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bo
             last_run: 1,
             state: crate::thread::State::Open,
             skipped: Vec::new(),
+            cloned: Vec::new(),
             pull_request: Some(crate::thread::PullRequest {
                 url: format!("https://github.com/o/r/pull/{pr_num}"),
                 state: crate::thread::PullState::Open,

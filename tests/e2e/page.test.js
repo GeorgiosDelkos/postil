@@ -4035,6 +4035,35 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   );
 });
 
+test("what only a thread's folder holds is said before what deletes it, and a failed read is too", async (t) => {
+  const { page, api } = await openProject(t, "echo-session", "new", {
+    files: { ".gitignore": ".env\ntarget/\n", "src/a.rs": "one\n" },
+  });
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  const discard = detail.locator(".run-actions-end button:enabled", { hasText: /^Discard$/ });
+  await discard.waitFor();
+  assert.equal(await detail.getByText("Only in this thread's own folder").count(), 0);
+
+  const { path } = await api("api/thread?id=R1");
+  mkdirSync(join(path, "target"));
+  writeFileSync(join(path, ".env"), "KEY=mine\n");
+  await page.reload();
+  await page.locator("#tab-run").click();
+  const again = await openRunDetail(page);
+  await again.getByText("Only in this thread's own folder: .env. Apply, Discard").waitFor();
+
+  await page.route("**/api/thread/only-here?*", (route) =>
+    route.fulfill({ status: 500, body: "git did not start" }),
+  );
+  await page.reload();
+  await page.locator("#tab-run").click();
+  const failed = await openRunDetail(page);
+  await failed.getByText("Postil could not read what is only in this thread's own").waitFor();
+});
+
 test("the run dialog's Discard stays armed when the thread is read again between its clicks (#328)", async (t) => {
   const { page, api } = await openProject(t, "echo-session");
   const note = await addNote(api, "Reply OK and change nothing.");
@@ -5739,7 +5768,11 @@ test("a lane's stage runs at the effort picked for it, and says when that was no
   await stageOf(page, "implement").click();
   await hub.getByText("no longer offers max, so it ran at its default, low").first().waitFor();
   await hub.locator('.runs-stage-pill[title^="Peer Reviewer: Fake · pro · low, "]').waitFor();
-  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').click();
+  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').waitFor();
+
+  // By its words: under the pointer it has no title (ui/hints.js), so a click tried again on one
+  // drawn anew would not find it.
+  await hub.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
   await hub.locator(".hero", { hasText: "minimal effort" }).waitFor();
 });
 
@@ -10701,6 +10734,40 @@ async function recordFailures(page) {
     }).observe(toast, { attributes: true, childList: true, subtree: true });
   });
 }
+
+// The rail's Delete does not show the thread's page, which names what only its folder holds: the
+// first ask is refused, naming it, and asking again deletes.
+test("the Work Tree's Delete names what only the thread's folder holds before it deletes it", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new", {
+    files: { ".gitignore": ".env\n", "src/a.rs": "one\n" },
+  });
+  const note = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body: "ask?" };
+  await api("api/run/ask", { method: "POST", body: JSON.stringify({ note }) });
+  await until(page, async () => (await (await fetch("api/run?id=R1")).json())?.status === "ended");
+  const { path } = await api("api/thread?id=R1");
+  writeFileSync(join(path, ".env"), "KEY=mine\n");
+
+  await page.locator("#toggle-files").click();
+  const askTwice = async () => {
+    const del = page.locator('#inbox .inbox-row-delete[data-delete-id="R1"]');
+    await del.waitFor({ state: "attached" });
+    const button = page.locator('.inbox-row-delete[data-delete-id="R1"]');
+    await page.locator("#inbox .inbox-item-row", { has: button }).hover();
+    await del.click();
+    // A second click counts only once the first has been seen (`actOnSecondClick`).
+    await page.waitForTimeout(450);
+    const asked = page.waitForResponse((response) => response.url().endsWith("/api/work/delete"));
+    await del.filter({ hasText: "Delete?" }).click();
+
+    return (await asked).status();
+  };
+
+  assert.equal(await askTwice(), 409);
+  await page.locator("#toast").getByText("holds what is nowhere else: .env").waitFor();
+  assert.equal((await api("api/thread?id=R1")).state, "open");
+  assert.equal(await askTwice(), 200);
+  await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor({ state: "detached" });
+});
 
 // #358, #363: the Work Tree's Delete and Clear on finished asks. Each says what it did, with no
 // error, and no note is left naming a deleted run, which a page load would ask for. An ask's

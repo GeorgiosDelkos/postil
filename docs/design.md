@@ -396,6 +396,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
 | `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
+| `src/thread/only_here.rs` | What a thread's worktree holds that git ignores and is nowhere else, which Postil does not free of itself. |
 | `src/thread/scratch.rs` | A copy of a thread's work at one commit, for the check of the engineer's own pipeline. |
 | `src/run/check.rs` | The engineer's check command, run on a thread's work before Autopilot opens its pull request or pushes to it, and to tell the engineer how their own pipeline's work stands. |
 | `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
@@ -1697,8 +1698,8 @@ patterns.
   `git submodule update --init` when `.gitmodules` exists (each fetched again, into the
   worktree's own git folder). A commit made inside a submodule lives only there: Apply leaves
   a submodule's change out, as `git apply` does without `--index`, and ending the thread
-  deletes that folder, so such a commit must be pushed from the worktree first (not yet
-  checked). When the engineer's checkout
+  deletes that folder, so such a commit must be pushed from the worktree first. Postil frees
+  no worktree of itself over one the thread's commits name ("What git ignores"). When the engineer's checkout
   is sparse, the worktree is too, with the same mode (cone or not) and patterns, and the
   files they leave out are never written: in a large monorepo the checkout is the slow part,
   and the disk. Git does this itself: `git worktree add`, run in the engineer's working tree
@@ -1998,8 +1999,7 @@ in the worktree, which is theirs to keep: Apply takes it, and it becomes the tip
 leaves the tip at Postil's commit, so the branch, which then holds the only copy, is kept
 when the thread's last note goes (below). Failing
 either means something Postil did not make, and would lose, is there: Postil shows it and
-asks, and writes nothing and deletes nothing until the engineer answers. Ignored files are
-not checked: they are build output, and every worktree holds cloned ones. Built so far:
+asks, and writes nothing and deletes nothing until the engineer answers. Built so far:
 Postil refuses (409), naming what is there and the worktree's path, so the engineer commits
 it there (and it is kept) or removes it; an answer in the dialog that ends the thread anyway
 is not built. A thread whose run is under way in any window, whose review is between two
@@ -2012,6 +2012,28 @@ kept by a Discard) is the engineer's work: it stays, and the thread is forgotten
 delete is refused for good. The branch goes only while it names Postil's commit, checked
 and deleted in one git call (`update-ref -d <ref> <tip>`). A worktree being made, after a
 Stop or a close too, keeps its run live, and with it the run lock, until git is done.
+
+**What git ignores, and is nowhere else** (`src/thread/only_here.rs`). Most ignored files are build
+output, and every worktree holds cloned ones, but a `.env`, a local database or an agent's notes
+may be there alone. Those are what git ignores but for: the folders and files a tool makes again,
+by a short list of names (`target/`, `node_modules/`, `dist/`, `*.log`, `.DS_Store`); an
+empty folder; a folder Postil cloned from the engineer's working tree, as the thread's record says
+(`cloned`), so a change made in the clone alone is not seen; and a file with the same bytes there.
+A trusted thread's submodules are read for theirs too. With them counts a submodule the thread's
+commits moved, a merge of its base included, when the engineer's own copy of the submodule does
+not have the new commit: a fetch there settles it. A worktree no thread names counts
+every submodule, as what it started from is not known. Postil frees no such worktree of itself: not for room on
+the disk (its build folders may still go), not after a merge, one made on the page included, or a
+closed pull request or issue, not by Clear, which says how many it kept, or the sweep as a
+repository opens, nor with its runs' logs when another note is deleted. The refusal and the thread's page name what is there, up to five by name, and
+the page says so when it could not be read. The page asks for it apart from the thread's record
+(`GET api/thread/only-here`), for the thread shown alone, as it lists the whole worktree. Apply,
+Discard and a delete, the engineer's own clicks, still delete it, but are refused, naming what is
+there, until the page has said it: the request sends the names the page showed (`seen`), and is
+refused for any other found there. The refusal is told by its `x-postil-refused` header, not by its
+words. Deleting the last note of a thread whose work goes with it deletes it too; a thread with no
+work is kept. An analysis's, a plan's or a review's worktree is freed with its run whatever is
+ignored there: its agent only reads.
 
 **Only what Postil made is deleted.** The record is a file a hand edit can change, so a
 worktree, or git's record of one, is freed only when its path is
@@ -2092,10 +2114,11 @@ Built (`src/run/room.rs`).
   could not be made does. Windows check apart, so two making worktrees at once can each see
   room for one: the cap can be passed by the worktrees being made, at most 2.
 - **Eviction** takes idle threads only: its thread lock free (no run in any window), not busy
-  in this window, and a worktree that passes the safety check. A thread with an open pull
+  in this window, and a worktree that passes the safety check and holds nothing that is
+  nowhere else. A thread with an open pull
   request qualifies, since its branch is pushed. They go in order of their last run, oldest
   first. Under the floor, a thread loses its build folders (the worktree's ignored top-level
-  folders, deleted before the space is measured again), and its worktree goes only if still
+  folders but one that may be nowhere else, deleted before the space is measured again), and its worktree goes only if still
   short. Over the cap, whole worktrees go until the count fits; a thread another window
   freed meanwhile counts as gone. Under the thread's lock the folders are only moved into the
   trash and the record changed, milliseconds; the delete comes after the lock is let go,
