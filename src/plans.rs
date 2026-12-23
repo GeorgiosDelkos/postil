@@ -20,6 +20,7 @@ use crate::lane::{
     EVALUATION_NOTE_LEAD, EvaluationNote, PlanDocument, PlanJudgeResult, PlanStep, parse_plan,
 };
 use crate::memory::HubMemoryHit;
+use crate::panics;
 use crate::sync::lock;
 use crate::usage::now_secs;
 
@@ -817,39 +818,9 @@ impl PlanManager {
             })
         };
         if effective_ok {
-            match done.role {
-                PlanTurnRole::Planner => {
-                    let parsed = parse_plan_turn_reply(&display_reply);
-                    if let Some(doc) = parsed.document {
-                        plan.document = Some(doc);
-                    }
-
-                    if let Some(subs) = parsed.sub_issues {
-                        plan.sub_issues = merge_sub_issues(&plan.sub_issues, subs);
-                    }
-
-                    if !parsed.prose.is_empty() {
-                        display_reply = parsed.prose;
-                    }
-                }
-                PlanTurnRole::Judge => match crate::lane::parse_plan_judge(&display_reply) {
-                    Ok(judged) => {
-                        plan.accepted_proposals = judged
-                            .proposals
-                            .iter()
-                            .filter(|p| p.priority == "must" || p.priority == "should")
-                            .map(|p| p.id.clone())
-                            .collect();
-                        plan.judge = Some(judged);
-                    }
-                    Err(reason) => {
-                        effective_error = Some(format!(
-                            "Plan Judge reply could not be parsed as JSON: {reason}"
-                        ));
-                    }
-                },
-                PlanTurnRole::User => {}
-            }
+            // The run is over and let go of above, so a panic is the turn's error.
+            effective_error = panics::catch(|| take_in_reply(plan, done.role, &mut display_reply))
+                .unwrap_or_else(Some);
         }
 
         let turn_id = format!("T{}", plan.turns.len() + 1);
@@ -1158,6 +1129,49 @@ fn normalize_sub_issues(subs: Vec<PlanSubIssue>) -> Vec<PlanSubIssue> {
             Some(sub)
         })
         .collect()
+}
+
+/// Takes `reply`, that of a turn of `role`, into `plan`, leaving in it what the turn shows. Returns
+/// what was wrong with it, when it could not be read.
+fn take_in_reply(plan: &mut PlanSession, role: PlanTurnRole, reply: &mut String) -> Option<String> {
+    #[cfg(test)]
+    panics::panic_if_asked(reply);
+
+    match role {
+        PlanTurnRole::Planner => {
+            let parsed = parse_plan_turn_reply(reply);
+            if let Some(doc) = parsed.document {
+                plan.document = Some(doc);
+            }
+
+            if let Some(subs) = parsed.sub_issues {
+                plan.sub_issues = merge_sub_issues(&plan.sub_issues, subs);
+            }
+
+            if !parsed.prose.is_empty() {
+                *reply = parsed.prose;
+            }
+        }
+        PlanTurnRole::Judge => match crate::lane::parse_plan_judge(reply) {
+            Ok(judged) => {
+                plan.accepted_proposals = judged
+                    .proposals
+                    .iter()
+                    .filter(|p| p.priority == "must" || p.priority == "should")
+                    .map(|p| p.id.clone())
+                    .collect();
+                plan.judge = Some(judged);
+            }
+            Err(reason) => {
+                return Some(format!(
+                    "Plan Judge reply could not be parsed as JSON: {reason}"
+                ));
+            }
+        },
+        PlanTurnRole::User => {}
+    }
+
+    None
 }
 
 /// Preserves previously recorded GitHub issue links on matching sub-issue IDs when a Planner

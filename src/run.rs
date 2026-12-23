@@ -72,7 +72,7 @@ mod slots;
 mod start;
 
 pub(crate) use ending::Ending;
-use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
+use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot};
 #[cfg(test)]
 use events::{
     ends_merge_tool_call, is_destructive_tool_call, is_github_write_tool_call, is_merge_tool_call,
@@ -2729,8 +2729,7 @@ impl Runner {
             // Its exit is not reported, so the snapshot after it is taken here, once nothing
             // can write any more. The run stays live until then, so a send is refused
             // (`TurnRunning`) meanwhile.
-            undo_if_live(self, &run, &thread);
-            self.record_end_snapshot(&run, &thread);
+            self.settle_worktree(&run, &thread);
             run.record(Entry::Failed {
                 error: "stopped: the agent did not stop when asked, so Postil ended it".to_owned(),
             });
@@ -3284,21 +3283,27 @@ impl Runner {
         // the engineer was told of waits for nobody any more (issue #286).
         self.close_all_requests();
         for (run, thread) in runs {
-            // An analysis merging its reply ends the run itself, as a forced Stop leaves it,
-            // and ends its thread then.
-            let aborted = run.claim_end();
-            if aborted {
-                // As a forced Stop does: the agent's exit is not reported, so the snapshot
-                // after the run is taken here, or its changes view would stay empty. It runs
-                // `git add` on the request thread, quitting included.
-                undo_if_live(self, &run, &thread);
-                self.record_end_snapshot(&run, &thread);
-                run.record(Entry::Failed {
-                    error: "stopped: Postil closed the project while it ran".to_owned(),
-                });
-            }
-            self.finish_aborted_run(&run, &thread, aborted);
+            // A panic over one run leaves the others to be ended.
+            drop(panics::catch(|| self.end_closed_run(&run, &thread)));
         }
+    }
+
+    /// Ends `run`, of `thread`, whose agent [`Runner::close`] let go.
+    fn end_closed_run(&self, run: &Run, thread: &Thread) {
+        // An analysis merging its reply ends the run itself, as a forced Stop leaves it, and
+        // ends its thread then.
+        let aborted = run.claim_end();
+        if aborted {
+            // As a forced Stop does: the agent's exit is not reported, so the snapshot after the
+            // run is taken here, or its changes view would stay empty. It runs `git add` on the
+            // request thread, quitting included.
+            self.settle_worktree(run, thread);
+            run.record(Entry::Failed {
+                error: "stopped: Postil closed the project while it ran".to_owned(),
+            });
+        }
+
+        self.finish_aborted_run(run, thread, aborted);
     }
 
     /// Completes cleanup for a run that ended on close or failed startup: finishes any
@@ -3446,7 +3451,8 @@ impl Runner {
         }
     }
 
-    /// Has the next pass of the place `at` panic: `request`, `launch`, `start` or `event`.
+    /// Has the next pass of the place `at` panic: `request`, `launch`, `start`,
+    /// `event`, `turn end`, `undo` or `stage end`.
     pub(crate) fn panic_next(&self, at: &'static str) {
         *lock(&self.panic_at) = Some(at);
     }

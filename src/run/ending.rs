@@ -15,6 +15,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::notes;
 use crate::panics;
 use crate::repo::{Clashes, Repo};
+use crate::run::events::undo_if_live;
 use crate::run::log::{
     Entry, Header, Run, cannot_read, held_threads, hold_thread_lock, log_file, read_header,
     remove_log, remove_thread_lock, run_number, run_numbers,
@@ -289,6 +290,32 @@ impl Runner {
         drop(panics::catch(|| (self.notify)()));
     }
 
+    /// Leaves `thread`'s worktree as the end of `run`'s turn does, for a run that ends without its
+    /// agent saying so: what a run that may only read changed is undone, and the snapshot after
+    /// any other is taken. Called once its agent is gone and before its end is logged, which lets
+    /// go of the thread. A panic in either stops neither the other nor the caller, which still
+    /// has to end the run.
+    pub(super) fn settle_worktree(&self, run: &Run, thread: &Thread) {
+        drop(panics::catch(|| undo_if_live(self, run, thread)));
+        drop(panics::catch(|| self.record_end_snapshot(run, thread)));
+    }
+
+    /// Takes thread `id` out of the record when `run`, live and its first, never got a worktree.
+    /// One that is on disk all the same keeps its thread, by which the engineer can discard it.
+    fn drop_unmade_thread(&self, run: &Run, id: &str) {
+        let first = {
+            let state = run.state();
+            state.live() && state.header.id == id
+        };
+        let on_disk = || {
+            self.thread_record(id)
+                .is_some_and(|thread| Path::new(&thread.path).exists())
+        };
+        if first && !on_disk() {
+            self.drop_new_thread(id);
+        }
+    }
+
     /// Fails `run`, of thread `id`, after work on it panicked, saying `problem`: nothing else
     /// would end it, and it would hold its thread and its agent for ever. `thread` is its record,
     /// once it has one. Does what a turn that fails does: the agent goes before the run's end lets
@@ -303,18 +330,28 @@ impl Runner {
     ) {
         let step = |step: &dyn Fn()| drop(panics::catch(step));
 
-        step(&|| {
-            let released = {
+        // The thread as its slot has it, once its worktree was there for the run to work in: one
+        // made again is at another commit than the caller's record says.
+        let worked_in = panics::catch(|| {
+            let (released, thread) = {
                 let mut slots = self.slots();
-                let slot = slots.by_thread.get_mut(id).filter(|slot| slot.holds(run));
-                slot.map(|slot| {
-                    slot.chain = None;
-                    slot.making = false;
-                    slot.release()
-                })
+                let slot = slots.by_thread.get_mut(id).filter(|slot| slot.holds(run))?;
+                let thread = (!slot.making).then(|| slot.thread.clone());
+                slot.chain = None;
+                slot.making = false;
+                (slot.release(), thread)
             };
             drop(released);
+
+            thread
         });
+
+        // Both while the run is live, and so holds the thread's lock.
+        if let Ok(Some(thread)) = worked_in {
+            self.settle_worktree(run, &thread);
+        } else {
+            step(&|| self.drop_unmade_thread(run, id));
+        }
 
         step(&|| {
             run.record(Entry::Failed {

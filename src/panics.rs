@@ -67,6 +67,16 @@ pub(crate) fn catch<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// The text that has [`panic_if_asked`] panic.
+#[cfg(test)]
+pub(crate) const PANIC_HERE: &str = "[a test's panic]";
+
+/// Panics when `text`, which a test wrote, holds [`PANIC_HERE`].
+#[cfg(test)]
+pub(crate) fn panic_if_asked(text: &str) {
+    assert!(!text.contains(PANIC_HERE), "a test's panic");
+}
+
 /// The message `panic` was started with.
 fn said(panic: &(dyn Any + Send)) -> &str {
     panic

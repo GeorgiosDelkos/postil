@@ -609,8 +609,12 @@ others wait for catches a panic and does what its failing would do:
 - **A page request** gets a 500 that says so, and its worker takes the next one.
 - **A run** fails and says why, whichever thread it happened on: the one that launches it, its
   start thread, or its agent's reader. Its agent is let go first, then the run's end frees the
-  thread, and its pipeline fails at that stage, so Retry works (`Runner::end_after_panic`). A
+  thread, and its pipeline fails at that stage, so Retry works (`Runner::end_after_panic`).
+  Before the end is logged the worktree is left as a turn's end leaves it: what a read-only run
+  changed is undone, other work is committed with its snapshot (`Runner::settle_worktree`, which a
+  forced Stop and a close use too). A new thread that never got a worktree goes from the record. A
   launch that panics is refused as any launch that fails.
+- **A plan's or an issue's reply that Postil panics over** ends that turn with the message.
 - **An agent whose output Postil could not go on reading** is ended, and its exit says why.
 - **Pull request work, a new issue, a model or quota check, a team memory check or call** fails
   with the message. The definitions index finds nothing until its next refresh.

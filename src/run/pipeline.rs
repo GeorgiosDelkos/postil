@@ -890,6 +890,34 @@ enum Step {
     Rest,
 }
 
+/// A run's turn that ended in a pipeline's thread, as [`Runner::advance_pipeline`] read it.
+struct EndedTurn {
+    /// The run's id.
+    id: String,
+    reply: String,
+    failure: Option<String>,
+    ended_well: bool,
+    read_only: bool,
+    /// Whether it was a follow-up that could write.
+    writable_follow_up: bool,
+    /// The call refused last, when its agent said nothing after it.
+    denied: Option<DeniedPermission>,
+    pull_text: Option<PullText>,
+    /// Why it implemented nothing ([`Runner::unimplemented`]).
+    unimplemented: Option<String>,
+}
+
+/// What the end of a turn changed in its thread's pipeline.
+enum Settled {
+    /// Nothing.
+    Unchanged,
+    /// The pipeline, with no stage to carry on from. Holds the pipeline when it is left to its
+    /// engineer now, which Autopilot is told.
+    Changed(Option<Box<PipelineRun>>),
+    /// The end of its current stage, and what follows.
+    Stage(Step),
+}
+
 /// Takes in the reply of the current stage of `pipeline`, whose run `ended_id` ended its turn
 /// well, and returns what follows; a stage that failed has its error set. `denied` is the call
 /// refused last, when its agent said nothing after it.
@@ -3221,7 +3249,7 @@ impl Runner {
     }
 
     /// The record of thread `id`; `None` when there is none, or it cannot be read.
-    fn thread_record(&self, id: &str) -> Option<Thread> {
+    pub(super) fn thread_record(&self, id: &str) -> Option<Thread> {
         thread::find(&self.repo, id).ok().flatten()
     }
 
@@ -3576,87 +3604,145 @@ impl Runner {
             .then(|| self.unimplemented(thread_id, ended))
             .flatten();
 
-        let step = {
+        let turn = EndedTurn {
+            id: ended_id,
+            reply: reply_text,
+            failure,
+            ended_well,
+            read_only: is_read_only,
+            writable_follow_up,
+            denied,
+            pull_text,
+            unimplemented,
+        };
+        let settled = {
             let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map.get_mut(thread_id) else {
+            let Some(pipeline) = map.get(thread_id) else {
                 return;
             };
-            let history_updated =
-                record_pipeline_follow_up(pipeline, &ended_id, writable_follow_up);
+            let on_stage =
+                pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
+            let before = on_stage.then(|| pipeline.clone());
 
-            // Logged only for a writable turn that ended well: the latest one that wrote the
-            // pull request's text has the say.
-            let text_updated = pull_text.is_some();
-            if text_updated {
-                pipeline.pull_text = pull_text;
-            }
-
-            if pipeline.status != PipelineStatus::Running {
-                let decision_updated = pipeline.status == PipelineStatus::NeedsDecision
-                    && apply_decision_follow_up(
-                        pipeline,
-                        &ended_id,
-                        &reply_text,
-                        ended_well && writable_follow_up,
-                        unimplemented,
-                    );
-                let left = pipeline.leave_to_its_engineer();
-                if decision_updated || history_updated || text_updated || left.is_some() {
-                    self.persist_pipelines(&mut map);
-                    drop(map);
-                    self.pipeline_changed();
+            panics::catch(|| self.take_in_turn(&mut map, thread_id, turn)).unwrap_or_else(|why| {
+                // Under the same lock, so nothing came between.
+                if let Some(before) = before {
+                    self.fail_after_panic(&mut map, before, why);
                 }
 
+                Settled::Changed(None)
+            })
+        };
+
+        match settled {
+            Settled::Unchanged => {}
+            Settled::Changed(left) => {
+                self.pipeline_changed();
                 if let Some(ended) = left {
                     self.tell_autopilot_end(&ended);
                 }
-
-                return;
             }
+            Settled::Stage(step) => self.carry_on(thread_id, step),
+        }
+    }
 
-            if !pipeline.is_on_run(&ended_id) {
-                return;
-            }
+    /// Puts `before` back in `map`, a pipeline as it was until taking in the end of its stage's run
+    /// panicked, and fails that stage with `why`. It may have moved on to a stage no run is coming
+    /// for, or be half changed.
+    fn fail_after_panic(
+        &self,
+        map: &mut HashMap<String, PipelineRun>,
+        mut before: PipelineRun,
+        why: String,
+    ) {
+        if let Some(pipeline) = map.get_mut(&before.id) {
+            // It may have been saved since: the copy is this process's change to that.
+            before.seen = pipeline.seen;
+            before.fail_at(before.current_stage, why);
+            *pipeline = before;
+            // Saving may be what panicked: the failure then stands in this window.
+            drop(panics::catch(|| self.persist_pipelines(map)));
+        }
+    }
 
-            let current = pipeline.current_stage;
-
-            let outcome = if ended_well {
-                let outcome = evaluate_stage_turn(
-                    pipeline,
-                    &ended_id,
-                    &reply_text,
-                    is_read_only,
-                    denied.as_ref(),
-                );
-                match unimplemented {
-                    Some(why)
-                        if outcome == StageOutcome::Continue
-                            && pipeline.stages[current].kind == StageKind::Implement =>
-                    {
-                        pipeline.stages[current].error = Some(why);
-                        StageOutcome::Failed
-                    }
-                    _ => outcome,
-                }
-            } else {
-                pipeline.stages[current].error =
-                    Some(stage_failure(failure, denied.as_ref(), is_read_only));
-                StageOutcome::Failed
-            };
-            let step = apply_stage_outcome(pipeline, current, outcome);
-            // Saved with the pipeline's end: a Postil that closes before the step is taken
-            // leaves it said, never a completed pipeline that will be finished some day.
-            if matches!(step, Step::Done { read_only: false })
-                && pipeline.autopilot_step().is_some()
-            {
-                pipeline.autopilot_end = Some(AutopilotEnd::UnderWay);
-            }
-
-            self.persist_pipelines(&mut map);
-            step
+    /// Records the end of `turn`, a run's in thread `thread_id`, in the thread's pipeline in
+    /// `map`, and saves it.
+    fn take_in_turn(
+        &self,
+        map: &mut HashMap<String, PipelineRun>,
+        thread_id: &str,
+        turn: EndedTurn,
+    ) -> Settled {
+        let Some(pipeline) = map.get_mut(thread_id) else {
+            return Settled::Unchanged;
         };
+        let history_updated =
+            record_pipeline_follow_up(pipeline, &turn.id, turn.writable_follow_up);
 
-        self.carry_on(thread_id, step);
+        // Logged only for a writable turn that ended well: the latest one that wrote the
+        // pull request's text has the say.
+        let text_updated = turn.pull_text.is_some();
+        if text_updated {
+            pipeline.pull_text = turn.pull_text;
+        }
+
+        if pipeline.status != PipelineStatus::Running {
+            let decision_updated = pipeline.status == PipelineStatus::NeedsDecision
+                && apply_decision_follow_up(
+                    pipeline,
+                    &turn.id,
+                    &turn.reply,
+                    turn.ended_well && turn.writable_follow_up,
+                    turn.unimplemented,
+                );
+            let left = pipeline.leave_to_its_engineer();
+            if !(decision_updated || history_updated || text_updated || left.is_some()) {
+                return Settled::Unchanged;
+            }
+
+            self.persist_pipelines(map);
+
+            return Settled::Changed(left.map(Box::new));
+        }
+
+        if !pipeline.is_on_run(&turn.id) {
+            return Settled::Unchanged;
+        }
+
+        let current = pipeline.current_stage;
+        let denied = turn.denied.as_ref();
+
+        let outcome = if turn.ended_well {
+            let outcome =
+                evaluate_stage_turn(pipeline, &turn.id, &turn.reply, turn.read_only, denied);
+            match turn.unimplemented {
+                Some(why)
+                    if outcome == StageOutcome::Continue
+                        && pipeline.stages[current].kind == StageKind::Implement =>
+                {
+                    pipeline.stages[current].error = Some(why);
+                    StageOutcome::Failed
+                }
+                _ => outcome,
+            }
+        } else {
+            pipeline.stages[current].error =
+                Some(stage_failure(turn.failure, denied, turn.read_only));
+            StageOutcome::Failed
+        };
+        let step = apply_stage_outcome(pipeline, current, outcome);
+        // Saved with the pipeline's end: a Postil that closes before the step is taken
+        // leaves it said, never a completed pipeline that will be finished some day.
+        if matches!(step, Step::Done { read_only: false }) && pipeline.autopilot_step().is_some() {
+            pipeline.autopilot_end = Some(AutopilotEnd::UnderWay);
+        }
+
+        #[cfg(test)]
+        self.panic_if("stage end");
+
+        self.persist_pipelines(map);
+
+        Settled::Stage(step)
     }
 
     /// Does what `step` says once a stage's end is recorded for the pipeline of `thread_id`:
@@ -3671,13 +3757,22 @@ impl Runner {
                 }
             }
             Step::Done { read_only } => {
-                if read_only {
-                    drop(self.end_thread(thread_id, crate::run::Ending::Discard));
-                }
-                self.pipeline_changed();
-                // The turn's end is logged and its slot let go by now: the step takes the
-                // thread's lock as the page's own Open PR and Push do.
-                if let Err(why) = panics::catch(|| self.take_autopilot_step(thread_id)) {
+                let ended = panics::catch(|| {
+                    if read_only {
+                        drop(self.end_thread(thread_id, crate::run::Ending::Discard));
+                    }
+
+                    self.pipeline_changed();
+                    // The turn's end is logged and its slot let go by now: the step takes the
+                    // thread's lock as the page's own Open PR and Push do.
+                    self.take_autopilot_step(thread_id);
+                });
+                // A step still under way then has nobody to end it.
+                if let Err(why) = ended
+                    && self
+                        .pipeline(thread_id)
+                        .is_some_and(|pipeline| pipeline.step_under_way())
+                {
                     self.end_autopilot_step(thread_id, AutopilotEnd::Failed { why });
                 }
             }

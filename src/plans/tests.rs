@@ -140,6 +140,51 @@ fn formats_plan_as_github_issue_markdown_with_alerts_and_children() {
     assert!(md.contains("- [ ] #101 — Child 1"));
 }
 
+/// A plan left running would wait for ever: its run is over.
+#[test]
+fn a_reply_that_postil_panics_over_ends_the_turn_with_an_error() {
+    let mgr = PlanManager::new(None);
+    let plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Orchestrator".to_owned(),
+            goal: "Single orchestrator".to_owned(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+
+    let tok = mgr.next_launch_token();
+    mgr.begin_run(BeginPlanRun {
+        id: &plan.id,
+        role: PlanTurnRole::Planner,
+        prompt: "Draft plan",
+        run_id: tok.clone(),
+        agent: None,
+        model: None,
+    })
+    .unwrap();
+    let panicked = mgr
+        .finish_run(FinishPlanRun {
+            id: &plan.id,
+            run_id: &tok,
+            launch_token: &tok,
+            role: PlanTurnRole::Planner,
+            ok: true,
+            reply: crate::panics::PANIC_HERE,
+            error: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    assert_ne!(panicked.status, PlanStatus::Running);
+    let error = panicked.last_error.unwrap();
+    assert!(error.contains("Postil hit an error of its own"), "{error}");
+}
+
 #[test]
 fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
     let mgr = PlanManager::new(None);

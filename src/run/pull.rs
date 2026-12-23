@@ -35,6 +35,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
+use crate::panics;
 use crate::repo::{PushTarget, Repo};
 use crate::review::one_line;
 use crate::run::conflicts::{self, Prepared};
@@ -1356,14 +1357,17 @@ impl Runner {
             .spawn(move || {
                 // Blocks until the login shell has said where programs are, a few seconds at
                 // most and only once per app.
-                let search_path = runner.agents.wait();
-                let done = crate::panics::catch(|| job(&search_path))
+                let done = panics::catch(|| job(&runner.agents.wait()))
                     .unwrap_or_else(|problem| Err(Error::Internal(problem)));
                 let (value, done) = match done {
                     Ok(value) => (Some(value), Ok(())),
                     Err(error) => (None, Err(error)),
                 };
-                runner.finish_pull_work(&thread_id, records, done);
+                // Whatever becomes of telling the page, `after` runs: Autopilot's step waits
+                // for it.
+                drop(panics::catch(|| {
+                    runner.finish_pull_work(&thread_id, records, done);
+                }));
 
                 let after = lock(&after_job).take();
                 if let Some(after) = after {

@@ -105,6 +105,10 @@ fn handle_event(runner: &Arc<Runner>, id: &str, generation: u64, event: Event) {
     );
 
     let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+    #[cfg(test)]
+    if ends_turn {
+        runner.panic_if("turn end");
+    }
 
     // Each of these ends the turn too.
     let ends_agent = matches!(
@@ -1879,6 +1883,9 @@ fn is_untouched(tree: &Repo, thread: &Thread) -> bool {
 
 /// [`undo_read_only`], once no other caller undoes in the worktree.
 fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
+    #[cfg(test)]
+    runner.panic_if("undo");
+
     // Who changed files: a proposing reviewer, by its place in the review, or the agent of a
     // read-only run: a run of a thread that only reads, or a memory draft in any thread.
     let reviewer = {

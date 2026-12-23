@@ -15,6 +15,7 @@ use super::http::{parse_body, query_value, to_json};
 use crate::error::{Error, Result};
 use crate::github::NewIssue;
 use crate::hub::HubItem;
+use crate::panics;
 use crate::run::PlanRunRequest;
 use crate::sync::lock;
 use crate::written;
@@ -134,13 +135,16 @@ impl Site {
             memory: settings.team_memory(),
             fork: None,
             on_done: Box::new(move |_run, ok, reply, failure| {
-                let next = match (ok, parse_issue(&reply)) {
-                    (true, Some((title, body))) => DraftState::Written {
+                // Its run is over, so nothing else would move the draft on.
+                let issue = panics::catch(|| parse_issue(&reply));
+                let next = match (ok, issue) {
+                    (true, Err(problem)) => DraftState::Failed(problem),
+                    (true, Ok(Some((title, body)))) => DraftState::Written {
                         labels,
                         title,
                         body,
                     },
-                    (true, None) => DraftState::Failed(
+                    (true, Ok(None)) => DraftState::Failed(
                         "the agent's reply held no issue to open; try again, or say more"
                             .to_owned(),
                     ),
@@ -227,8 +231,7 @@ impl Site {
         let mut unlabelled = false;
         // Whatever became of it, the draft must leave `Opening`: nothing else moves it on.
         let tried = |labels: &[String]| {
-            crate::panics::catch(|| open(labels))
-                .unwrap_or_else(|problem| Err(Error::Internal(problem)))
+            panics::catch(|| open(labels)).unwrap_or_else(|problem| Err(Error::Internal(problem)))
         };
         let mut opened = tried(&labels);
         // A label the repository does not have refuses the whole issue, before it is made:
@@ -243,7 +246,10 @@ impl Site {
 
         let next = match opened {
             Ok(mut item) => {
-                self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+                // The issue is open, with its pipelines shown or not.
+                drop(panics::catch(|| {
+                    self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+                }));
                 DraftState::Done {
                     item: Box::new(item),
                     unlabelled,
@@ -417,6 +423,9 @@ End your reply with the issue between marks, and nothing after them. {marks}
 /// The title and the body of the issue a reply holds between its marks ([`written::parse`]),
 /// or `None` when it holds none.
 fn parse_issue(reply: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    panics::panic_if_asked(reply);
+
     written::parse(reply, written::ISSUE).map(|issue| (issue.title, issue.body))
 }
 
