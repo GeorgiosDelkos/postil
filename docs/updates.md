@@ -106,20 +106,23 @@ shows nothing where that file's content was:
 | `runs/R<n>.jsonl` | Does not read that run |
 | `pipelines.json`, plans, Autopilot's files, the Hub's | Shows none, and saves none |
 
-**Before opening a version whose notes say that a format changed:** quit Postil, and copy
-`~/.config/postil` and, for each folder you open in Postil, linked worktrees included, the folder
+**Before opening a version whose notes say that a format changed:** turn Autopilot off, quit
+Postil, and copy `~/.config/postil` and, for each folder you open in Postil, linked worktrees included, the folder
 `postil` in its git directory (`git rev-parse --git-dir`, run in that folder, names it).
+Then turn Autopilot on again. The copy has it off, so that going back does not start it before you
+have looked.
 
 **To go back to those copies:**
 
-1. Turn Autopilot off: the older records do not know what it started since, so it could start the
-   same work again. Apply, push or finish what is open. Then quit Postil.
+1. Apply, push or finish what is open. Then quit Postil.
 2. Move the newer folders aside, and put the copies in their place.
 3. Copy `runs/active.lock` from each newer `postil` folder over the restored one. It holds the last
    run number given; without it a new run takes a number already used, and can fail on the
    worktree that number still has.
-4. Put the older app in place, open it, and turn Autopilot off there too until you have looked at
-   what waits.
+4. If the copy was made with Autopilot on, set `enabled` under `autopilot` to `false` in the restored
+   `~/.config/postil/settings.json`. The older records do not know what Autopilot started since, so
+   it could start the same work again.
+5. Put the older app in place, and open it.
 
 Notes, plans, settings and runs made in the newer version are then only in the folders moved
 aside. Keep those to read, but do not put them back once the older app has run. The commits of

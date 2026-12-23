@@ -53,14 +53,15 @@ around it. What an installed copy accepts as an update is in [updates.md](update
 
 When a run of the tag fails for a passing reason, run its failed jobs again within 7 days, while
 the built app is kept. When the code must change, release a higher version: a tag is never moved.
+Take the draft along: `gh release edit vOLD --tag vNEW --title "Postil vNEW"`.
 
 The first release does not reach copies built with `scripts/install.sh`: such a copy never replaces
 itself, and one that is also `0.1.0` sees nothing newer. Install the first one by hand.
 
 ## When a release is bad
 
-- Delete the release (`gh release delete vX.Y.Z`), and leave its tag. Postil then offers it to
-  nobody new, and a copy that had already found it cannot download it. Marking it as a prerelease
+- Delete the release (`gh release delete vX.Y.Z`), leave its tag, and do not run its workflow
+  again, which would publish it anew. Postil then offers it to nobody new, and a copy that had already found it cannot download it. Marking it as a prerelease
   only stops new offers: its files can still be downloaded.
 - Copies that already updated stay on it, since Postil never offers an older version. Fix it with a
   higher version. Never replace a published zip.
