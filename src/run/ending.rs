@@ -307,11 +307,12 @@ impl Runner {
             let state = run.state();
             state.live() && state.header.id == id
         };
-        let on_disk = || {
-            self.thread_record(id)
-                .is_some_and(|thread| Path::new(&thread.path).exists())
+        // A record that cannot be read may be of a thread with work: it stays.
+        let unmade = || {
+            thread::find(&self.repo, id)
+                .is_ok_and(|thread| thread.is_none_or(|thread| !thread.path.exists()))
         };
-        if first && !on_disk() {
+        if first && unmade() {
             self.drop_new_thread(id);
         }
     }
@@ -341,7 +342,8 @@ impl Runner {
                 slot.making = false;
                 (slot.release(), thread)
             };
-            drop(released);
+            // Its thread is told all the same when ending the agent is what panics.
+            drop(panics::catch(|| drop(released)));
 
             thread
         });

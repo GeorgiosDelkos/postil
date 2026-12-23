@@ -3453,7 +3453,7 @@ impl Runner {
     }
 
     /// Has the next pass of the place `at` panic: `request`, `launch`, `start`,
-    /// `event`, `turn end`, `undo` or `stage end`.
+    /// `event`, `turn end`, `undo`, `snapshot` or `stage end`.
     pub(crate) fn panic_next(&self, at: &'static str) {
         *lock(&self.panic_at) = Some(at);
     }
