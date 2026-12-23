@@ -37,9 +37,10 @@ pub(crate) enum HubEventKind {
     PrApproved,
     PrClosedOrMerged,
     /// An agent of a pipeline of the item asks the engineer: a permission request Postil left
-    /// to them, or a question. Raised by Postil, not by a sync (`HubManager::raise_for_engineer`).
+    /// to them, or a question; or the pipeline itself waits, for its plan's approval or a
+    /// decision. Raised by Postil, not by a sync (`HubManager::raise_for_engineer`).
     AgentWaits,
-    /// That agent's stage was stopped as nobody answered it in time.
+    /// That agent's stage was stopped as nobody answered it in time, or a stage failed.
     AgentStopped,
     /// An agent of a run ran a merge, a push, a GitHub write or a command that destroys work
     /// without asking Postil, where a gate of Postil's would have refused it

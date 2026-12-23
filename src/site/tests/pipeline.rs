@@ -3082,6 +3082,138 @@ fn a_request_of_a_pipeline_s_item_is_an_unread_activity_entry() {
     assert!(events[0].read);
 }
 
+/// A stage whose agent goes silent, or runs past the time a stage may, is stopped, and its pipeline
+/// fails saying which. An agent that ignores the stop is killed, so its place is free for a Retry.
+#[test]
+fn a_stage_that_goes_silent_or_runs_too_long_is_stopped_and_can_be_retried() {
+    let (short, long) = (Duration::from_millis(400), Duration::from_hours(1));
+    let limits = |idle, total| crate::run::StageLimits { idle, total };
+    for (name, limits, says) in [
+        ("idle", limits(short, long), "its agent did nothing for 0 s"),
+        (
+            "total",
+            limits(long, short),
+            "it ran for 0 s, the most a stage may",
+        ),
+    ] {
+        let repo = TempRepo::new(&format!("lane-limit-{name}"));
+        repo.write("a.txt", "a\n");
+        let (site, nudges) = run_site(&repo, "hang");
+        let told = told_requests(&site);
+        site.runner().unwrap().set_stage_limits(limits);
+
+        let id = start(&site, &issue("easy", 33, false));
+        let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+        let error = failed["stages"][0]["error"].as_str().unwrap();
+        assert_eq!(error, format!("stopped: {says}. Retry runs it again"));
+
+        wait_for(&site, &nudges, "failed");
+        assert!(!site.runner().unwrap().busy(), "its place is free");
+        {
+            let told = lock(&told);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!(told[0].state, RequestState::Failed);
+            assert_eq!(told[0].item, Some((WorkKind::Issue, 33)));
+            assert!(told[0].request.title.ends_with(error), "{told:?}");
+        }
+
+        let retry = serde_json::json!({ "pipeline": id }).to_string();
+        let (status, body) = post(&site, LANE_RETRY, &retry);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        wait_for_pipeline(&site, &nudges, &id, "failed");
+        site.shutdown();
+    }
+}
+
+/// The time a stage waits for the engineer's answer counts for neither of its limits, and a run of
+/// the engineer's own has none.
+#[test]
+fn a_stage_that_waits_for_an_answer_and_an_engineer_s_run_are_not_stopped_for_time() {
+    let limits = crate::run::StageLimits {
+        idle: Duration::from_millis(600),
+        total: Duration::from_hours(1),
+    };
+    let repo = TempRepo::new("lane-limit-waiting");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    site.runner().unwrap().set_stage_limits(limits);
+
+    let id = start(&site, &issue("easy", 33, false));
+    let waiting = wait_for(&site, &nudges, "waiting");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(pipeline(&site, &id)["status"], "running");
+
+    // Answered, the agent says nothing more.
+    let request = first_of_kind(&waiting, "question")["request"].clone();
+    let content = serde_json::json!({ "question_0": "Yes" });
+    let answer =
+        serde_json::json!({ "run": waiting["id"], "request": request, "content": content })
+            .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/question"), &answer);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_pipeline(&site, &nudges, &id, "failed");
+    wait_for(&site, &nudges, "ended");
+    site.shutdown();
+
+    let repo = TempRepo::new("run-limit-own");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "hang");
+    site.runner().unwrap().set_stage_limits(limits);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "running");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(get_json(&site, RUN)["status"], "running");
+    site.shutdown();
+}
+
+/// A plan at its gate and a decision asked for are told of once, and as closed once the engineer
+/// answered them.
+#[test]
+fn a_plan_at_its_gate_and_a_decision_are_told_of_until_answered() {
+    let states = |told: &Mutex<Vec<crate::run::RunRequest>>| {
+        let told = lock(told);
+        told.iter().map(|told| told.state).collect::<Vec<_>>()
+    };
+    let wait_told = |told: &Mutex<Vec<crate::run::RunRequest>>, expected: &[RequestState]| {
+        let deadline = Instant::now() + WAIT;
+        while states(told) != expected {
+            assert!(Instant::now() < deadline, "told {:?}", states(told));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let repo = TempRepo::new("lane-gate-told");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let told = told_requests(&site);
+    let id = start(&site, &issue("hard", 31, true));
+    wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    wait_told(&told, &[RequestState::Gate]);
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_told(&told, &[RequestState::Gate, RequestState::Closed]);
+    {
+        let told = lock(&told);
+        assert_eq!(told[0].item, Some((WorkKind::Issue, 31)));
+        assert_eq!(told[1].run_id, told[0].run_id);
+        assert_eq!(told[1].request, told[0].request);
+    }
+    site.shutdown();
+
+    let repo = TempRepo::new("lane-decision-told");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let told = told_requests(&site);
+    let id = start(&site, &issue("easy", 32, false));
+    wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    wait_told(&told, &[RequestState::Decision]);
+    answer(&site, &id, "The answer: one lock.");
+    wait_told(&told, &[RequestState::Decision, RequestState::Closed]);
+    site.shutdown();
+}
+
 /// A stage's request answered is told of as closed at once, and its answer-wait timer ends
 /// then, not once the wait is over (issue #286).
 #[test]

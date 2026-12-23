@@ -3274,14 +3274,11 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
     );
 }
 
-/// A site whose agent `Fake` has a fresh quota reading at 93%, past the tests' 80% limit, and
-/// Autopilot on, with issue `number` of `repo` in the Hub.
-fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::HubItem>) {
-    use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus, QuotaWindow};
+/// A quota reading of time `now` at 93%.
+fn over_quota_report(now: u64) -> crate::usage::quota::QuotaReport {
+    use crate::usage::quota::{QuotaReport, QuotaStatus, QuotaWindow};
 
-    let (site, _nudges) = run_site(repo, "writes");
-    let now = crate::usage::now_secs();
-    let poller = QuotaPoller::new(move |_, _| QuotaReport {
+    QuotaReport {
         status: QuotaStatus::Ok,
         plan: None,
         windows: vec![QuotaWindow {
@@ -3298,7 +3295,17 @@ fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::H
         retry_after: None,
         unverified_unavailable: false,
         retry_at: None,
-    });
+    }
+}
+
+/// A site whose agent `Fake` has a fresh quota reading at 93%, past the tests' 80% limit, and
+/// Autopilot on, with issue `number` of `repo` in the Hub.
+fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::HubItem>) {
+    use crate::usage::quota::{QuotaFetch, QuotaPoller};
+
+    let (site, _nudges) = run_site(repo, "writes");
+    let now = crate::usage::now_secs();
+    let poller = QuotaPoller::new(move |_, _| over_quota_report(now));
     drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
     poller.join_probes();
     let site = site.with_quota_poller(poller);
@@ -3312,6 +3319,36 @@ fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::H
     site.hub.seed_snapshot(&path, issues.clone());
 
     (site, issues)
+}
+
+/// A pipeline's next stage waits for a fresh reading of its agent's quota, and does not start past
+/// the limit. A quota that cannot be read holds back no work under way.
+#[test]
+fn a_next_stage_reads_the_quota_afresh_and_is_held_only_past_the_limit() {
+    use crate::usage::quota::{QuotaPoller, QuotaReport};
+
+    let repo = TempRepo::new("autopilot-quota-stage");
+    repo.write("a.txt", "a\n");
+    let (site, _) = site_over_quota(&repo, &[6]);
+    assert_eq!(
+        site.stage_over_quota("Fake", Duration::ZERO).unwrap(),
+        "not started: Fake has used 93% of its quota, past Autopilot's limit of 80%. Retry starts \
+         it all the same"
+    );
+
+    // No reading yet: one is asked for, and found past the limit.
+    let now = crate::usage::now_secs();
+    let slow = QuotaPoller::new(move |_, _| {
+        std::thread::sleep(Duration::from_millis(300));
+
+        over_quota_report(now)
+    });
+    let site = site.with_quota_poller(slow);
+    assert!(site.stage_over_quota("Claude", WAIT).is_some());
+
+    let failing = QuotaPoller::new(|_, _| QuotaReport::error("signed out"));
+    let site = site.with_quota_poller(failing);
+    assert_eq!(site.stage_over_quota("Claude", WAIT), None);
 }
 
 /// A launch held back for the quota keeps its place in the queue and the time it began to

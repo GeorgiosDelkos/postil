@@ -1501,7 +1501,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
         .unwrap_err();
     assert!(error.to_string().contains("was stopped"), "{error}");
     runner.undo_failed_launch(prior.clone(), 2);
-    runner.fail_unstarted_stage("R1", 2, &error);
+    runner.fail_unstarted_stage("R1", 2, error_chain(&error));
     let after = runner.pipeline("R1").unwrap();
     assert_eq!(after.status, PipelineStatus::Stopped);
     assert_eq!(
@@ -1514,7 +1514,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
     waiting.current_stage = 2;
     waiting.status = PipelineStatus::Running;
     insert(&runner, waiting.clone());
-    runner.fail_unstarted_stage("R1", 2, &Error::NoCommit);
+    runner.fail_unstarted_stage("R1", 2, error_chain(&Error::NoCommit));
     let failed = runner.pipeline("R1").unwrap();
     assert_eq!(failed.status, PipelineStatus::Failed);
     assert_eq!(failed.stages[2].status, StageStatus::Failed);
@@ -1536,7 +1536,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
 
     // A pipeline gone meanwhile is left gone.
     runner.undo_failed_launch(gated("R9"), 2);
-    runner.fail_unstarted_stage("R9", 2, &Error::NoCommit);
+    runner.fail_unstarted_stage("R9", 2, error_chain(&Error::NoCommit));
     assert!(runner.pipeline("R9").is_none());
 
     let error = runner

@@ -33,6 +33,7 @@ use crate::run::events::checked_run_number;
 use crate::run::log::{
     DeniedPermission, Origin, Run, log_file, read_header, run_number, run_numbers,
 };
+use crate::run::stage_limits::force_stop;
 use crate::run::{
     Content, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest, Runner,
 };
@@ -373,7 +374,7 @@ pub(crate) struct PipelineRun {
 
 impl PipelineRun {
     /// The issue or pull request it works on.
-    fn item(&self) -> (WorkKind, u64) {
+    pub(super) fn item(&self) -> (WorkKind, u64) {
         (self.kind, self.number)
     }
 
@@ -390,7 +391,7 @@ impl PipelineRun {
     }
 
     /// Whether `run_id` is the run of its current stage.
-    fn is_on_run(&self, run_id: &str) -> bool {
+    pub(super) fn is_on_run(&self, run_id: &str) -> bool {
         self.stages
             .get(self.current_stage)
             .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id))
@@ -411,7 +412,7 @@ impl PipelineRun {
     }
 
     /// Fails the pipeline at its stage `index`, which says `why`.
-    fn fail_at(&mut self, index: usize, why: String) {
+    pub(super) fn fail_at(&mut self, index: usize, why: String) {
         self.status = PipelineStatus::Failed;
         let stage = &mut self.stages[index];
         stage.status = StageStatus::Failed;
@@ -1731,7 +1732,7 @@ impl Runner {
         ids
     }
 
-    fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
+    pub(super) fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
         let now = now_secs();
         // Another process's pipelines get their times from it.
         for pipeline in map
@@ -2036,6 +2037,7 @@ impl Runner {
     /// pipeline's own change: a run's part is no change of the Hub's
     /// ([`super::Signals::hub`]).
     pub(super) fn pipeline_changed(&self) {
+        self.close_settled_waits();
         (self.notify)();
         (self.hub_notify)();
     }
@@ -2134,15 +2136,7 @@ impl Runner {
                     return;
                 }
 
-                // An agent that does not stop when asked would keep its place among the
-                // repository's agents, and the thread's lock that Retry needs, with nobody
-                // there to press Stop again: the second Stop, which kills it, is made here.
-                std::thread::sleep(crate::run::FORCE_AFTER);
-                if let Some(runner) = runner.upgrade()
-                    && runner.slots().live_slot(&run_id).is_some()
-                {
-                    drop(runner.cancel(&run_id));
-                }
+                force_stop(&runner, &run_id);
             });
         // No thread: the stage waits for as long as it takes, as before.
         drop(timer);
@@ -2168,31 +2162,15 @@ impl Runner {
         }) else {
             return false;
         };
-        let item = {
-            let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map.get_mut(thread_id) else {
-                return false;
-            };
-            if pipeline.status != PipelineStatus::Running || !pipeline.is_on_run(run_id) {
-                return false;
-            }
+        let item = lock(&self.pipelines).get(thread_id).map(PipelineRun::item);
+        if !self.stop_stage(thread_id, run_id, unanswered(&request, waited)) {
+            return false;
+        }
 
-            pipeline.fail_at(pipeline.current_stage, unanswered(&request, waited));
-
-            let item = pipeline.item();
-            self.persist_pipelines(&mut map);
-            item
-        };
-
-        self.pipeline_changed();
-
-        // The pipeline failed first: a Stop of its running stage would say the engineer
-        // stopped it.
-        drop(self.cancel(run_id));
         self.tell_request(&RunRequest {
             run_id: run_id.to_owned(),
             request,
-            item: Some(item),
+            item,
             state: RequestState::Unanswered(waited),
         });
 
@@ -2220,7 +2198,7 @@ impl Runner {
     }
 
     /// Tells the request callback of `request`, if one is wired.
-    fn tell_request(&self, request: &RunRequest) {
+    pub(super) fn tell_request(&self, request: &RunRequest) {
         let told = lock(&self.request_callback).clone();
         if let Some(tell) = told {
             tell(self.repo.root(), request);
@@ -2311,6 +2289,7 @@ impl Runner {
 
         // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
         (self.hub_notify)();
+        self.tell_where_it_stopped(thread_id);
     }
 
     /// Keeps the effort run `run_id` has in effect with its stage of pipeline `thread_id`, for
@@ -2363,9 +2342,9 @@ impl Runner {
     }
 
     /// Fails stage `stage`, which `advance_pipeline` moved the pipeline to and which could
-    /// not start, with `error`. Not once the pipeline moved on meanwhile: a pipeline stopped
+    /// not start, with `why`. Not once the pipeline moved on meanwhile: a pipeline stopped
     /// while its next stage was launching stays stopped.
-    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, error: &Error) {
+    fn fail_unstarted_stage(&self, thread_id: &str, stage: usize, why: String) {
         let mut map = lock(&self.pipelines);
         let Some(pipeline) = map
             .get_mut(thread_id)
@@ -2373,7 +2352,7 @@ impl Runner {
         else {
             return;
         };
-        pipeline.fail_at(stage, error_chain(error));
+        pipeline.fail_at(stage, why);
         self.persist_pipelines(&mut map);
     }
 
@@ -3781,7 +3760,7 @@ impl Runner {
             effort,
             refused: self.refuse_going_on(thread_id).err(),
         };
-        let settled = {
+        let (settled, concerned) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
             let mut map = lock(&self.pipelines);
@@ -3797,15 +3776,19 @@ impl Runner {
             let on_stage =
                 pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
             let before = (on_stage || turn.answers(pipeline)).then(|| pipeline.clone());
+            let concerned = before.is_some();
 
-            panics::catch(|| self.take_in_turn(&mut map, thread_id, turn)).unwrap_or_else(|why| {
-                // Under the same lock, so nothing came between.
-                if let Some(before) = before {
-                    self.fail_after_panic(&mut map, before, why);
-                }
+            let settled = panics::catch(|| self.take_in_turn(&mut map, thread_id, turn))
+                .unwrap_or_else(|why| {
+                    // Under the same lock, so nothing came between.
+                    if let Some(before) = before {
+                        self.fail_after_panic(&mut map, before, why);
+                    }
 
-                Settled::Changed(None)
-            })
+                    Settled::Changed(None)
+                });
+
+            (settled, concerned)
         };
 
         // From here on the pipeline's status says whether it goes on.
@@ -3824,8 +3807,17 @@ impl Runner {
                     self.tell_autopilot_end(&ended);
                 }
 
+                // One that goes on is told of there, should its next stage not start.
+                let rests = matches!(step, Step::Rest);
                 self.carry_on(thread_id, step);
+                if !rests {
+                    return;
+                }
             }
+        }
+
+        if concerned {
+            self.tell_where_it_stopped(thread_id);
         }
     }
 
@@ -4024,9 +4016,14 @@ impl Runner {
         match step {
             // A stage that starts tells the page itself.
             Step::Launch(next) => {
-                if let Err(error) = self.launch_next_pipeline_stage(thread_id, next, None) {
-                    self.fail_unstarted_stage(thread_id, next, &error);
+                let refused = self.over_quota(thread_id, next).or_else(|| {
+                    let launched = self.launch_next_pipeline_stage(thread_id, next, None);
+                    launched.err().map(|error| error_chain(&error))
+                });
+                if let Some(why) = refused {
+                    self.fail_unstarted_stage(thread_id, next, why);
                     self.pipeline_changed();
+                    self.tell_where_it_stopped(thread_id);
                 }
             }
             Step::Done { read_only } => {

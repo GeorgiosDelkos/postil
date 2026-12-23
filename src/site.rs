@@ -24,6 +24,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use serde::Serialize;
 use wry::http::{Method, Request, StatusCode};
@@ -168,6 +169,10 @@ fn startup_repo(
 /// Busy projects are never closed for room: the pool grows past this instead, since closing
 /// one would kill the user's live runs.
 const BACKGROUND_POOL: usize = 8;
+
+/// How long a pipeline's next stage waits for a fresh reading of its agent's quota
+/// ([`Site::stage_over_quota`]).
+const QUOTA_WAIT: Duration = Duration::from_secs(20);
 
 /// The routes that change something and read `?repo=<path>` to act in that repository's
 /// runner, open or in the background ([`Site::watched_repo`]). Every other route that changes
@@ -763,20 +768,6 @@ impl Site {
         )
     }
 
-    /// Reads the current `HEAD` commit OID for `repo_path` via the fast cached repo handle.
-    pub(super) fn repo_head_for(&self, repo_path: &str) -> Option<String> {
-        if let Ok(open) = self.repo()
-            && open.root() == Path::new(repo_path)
-        {
-            return open.head().ok().flatten();
-        }
-        let repo = self
-            .hub
-            .cached_repo(repo_path)
-            .or_else(|| Repo::open(Path::new(repo_path)).ok().map(Arc::new))?;
-        repo.head().ok().flatten()
-    }
-
     /// Runs one tick of the background issue evaluator (independent of Autopilot on/off): picks
     /// the next stale open issue across selected repos when idle and below quota. Returns `true`
     /// while evaluations remain active or stale issues wait on cooldown so the scheduler re-checks.
@@ -810,18 +801,10 @@ impl Site {
             return self.issue_eval.has_active();
         }
 
-        let mut repo_heads = std::collections::HashMap::new();
-        for item in &items {
-            repo_heads
-                .entry(item.repo_path.clone())
-                .or_insert_with(|| self.repo_head_for(&item.repo_path));
-        }
-
         let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
 
         self.issue_eval.enqueue_background_if_idle(
             &items,
-            &repo_heads,
             interval_secs,
             crate::hub::eval::EvalContext {
                 agent,
@@ -894,14 +877,9 @@ impl Site {
                 return false;
             }
 
-            let head = self.repo_head_for(&item.repo_path);
             let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
-            if !crate::hub::eval::is_evaluation_stale(
-                item,
-                head.as_deref(),
-                interval_secs,
-                crate::usage::now_secs(),
-            ) {
+            if !crate::hub::eval::is_evaluation_stale(item, interval_secs, crate::usage::now_secs())
+            {
                 return false;
             }
 
@@ -1326,6 +1304,10 @@ impl Site {
             let weak_space = std::sync::Weak::clone(&weak_site);
             let weak_open = std::sync::Weak::clone(&weak_site);
             let weak_request = std::sync::Weak::clone(&weak_site);
+            let weak_quota = std::sync::Weak::clone(&weak_site);
+            runner.set_quota_check(Arc::new(move |agent| {
+                weak_quota.upgrade()?.stage_over_quota(agent, QUOTA_WAIT)
+            }));
             runner.set_request_callback(Arc::new(move |repo_root, request| {
                 if let Some(site) = weak_request.upgrade() {
                     site.on_run_request(repo_root, request);

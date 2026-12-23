@@ -69,6 +69,7 @@ mod pull;
 mod resume;
 mod room;
 mod slots;
+mod stage_limits;
 mod start;
 
 pub(crate) use ending::Ending;
@@ -90,6 +91,7 @@ use slots::{
     Chain, Content, Conversation, Created, Held, NewRun, Pending, Place, Released, ReviewSnapshots,
     Slot, Slots, Worktree, analysis_under_way,
 };
+pub(crate) use stage_limits::StageLimits;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -206,10 +208,14 @@ pub(crate) enum PrChange<'a> {
 /// (`Runner::take_autopilot_step`).
 pub(crate) type AutopilotOnCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Why the agent of this name is not to start a stage of Autopilot's: it is over the quota limit.
+pub(crate) type QuotaCheck = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Told, with the repository's root, that a run there asks the engineer something nobody
 /// answered for them, that the request was closed, that its pipeline's stage was stopped
-/// as nobody answered in time ([`Runner::request_opened`], [`Runner::request_closed`]), or
-/// that its agent ran a gated call without asking ([`Runner::ran_unasked`]).
+/// as nobody answered in time ([`Runner::request_opened`], [`Runner::request_closed`]),
+/// that its agent ran a gated call without asking ([`Runner::ran_unasked`]), or that a
+/// pipeline stopped for the engineer ([`Runner::tell_where_it_stopped`]).
 pub(crate) type RunRequestCallback = Arc<dyn Fn(&Path, &RunRequest) + Send + Sync>;
 
 /// A request of a run left to the engineer, or a call its agent ran without asking.
@@ -217,7 +223,8 @@ pub(crate) type RunRequestCallback = Arc<dyn Fn(&Path, &RunRequest) + Send + Syn
 pub(crate) struct RunRequest {
     pub(crate) run_id: String,
     /// The request; for [`RequestState::Unasked`], the call (its command, else its title) as a
-    /// permission request numbered 0, as no request was made.
+    /// permission request numbered 0, as no request was made. For a pipeline that stopped for
+    /// the engineer, what it stopped with, under a number of its own.
     pub(crate) request: OpenRequest,
     /// The issue or pull request of the pipeline whose thread the run is in, if it is one's.
     pub(crate) item: Option<(crate::lane::WorkKind, u64)>,
@@ -236,6 +243,12 @@ pub(crate) enum RequestState {
     /// No request was made: the agent ran the call without asking, and a gate of Postil's
     /// would have refused it (`run/events.rs`, `unasked_warning`). The call has run.
     Unasked,
+    /// A stage of the pipeline failed.
+    Failed,
+    /// The pipeline's plan waits at its gate for the engineer's approval.
+    Gate,
+    /// The pipeline waits for the engineer's decision.
+    Decision,
 }
 
 /// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows
@@ -460,6 +473,13 @@ pub(crate) struct Runner {
     /// How long a pipeline's stage waits for the engineer's answer before it is stopped
     /// ([`pipeline::ANSWER_WAIT`]; shorter in tests).
     answer_wait: Mutex<Duration>,
+    /// How long a pipeline's stage may run (shorter in tests).
+    stage_limits: Mutex<StageLimits>,
+    /// Asked before Autopilot starts a pipeline's next stage; none wired holds nothing back.
+    quota_check: Mutex<Option<QuotaCheck>>,
+    /// The gates and decisions the request callback was told of and not yet as closed, by thread
+    /// id ([`Runner::tell_where_it_stopped`]). A leaf but for the pipelines, taken under it.
+    pipeline_waits: Mutex<HashMap<String, RunRequest>>,
     /// Optional Site-level callback fired after a thread's PR is pushed to or marked ready.
     pr_changed_callback: Mutex<Option<PrChangedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
@@ -567,6 +587,9 @@ impl Runner {
             #[cfg(test)]
             answer_timers: Arc::default(),
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
+            stage_limits: Mutex::new(StageLimits::DEFAULT),
+            quota_check: Mutex::new(None),
+            pipeline_waits: Mutex::default(),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
@@ -640,6 +663,18 @@ impl Runner {
     #[cfg(test)]
     pub(crate) fn set_answer_wait(&self, wait: Duration) {
         *lock(&self.answer_wait) = wait;
+    }
+
+    /// Holds a pipeline's stages to `limits`, from the next to start on.
+    #[cfg(test)]
+    pub(crate) fn set_stage_limits(&self, limits: StageLimits) {
+        *lock(&self.stage_limits) = limits;
+    }
+
+    /// Wires what says that an agent is over the quota limit, asked before Autopilot starts a
+    /// pipeline's next stage ([`Runner::over_quota`]).
+    pub(crate) fn set_quota_check(&self, check: QuotaCheck) {
+        *lock(&self.quota_check) = Some(check);
     }
 
     /// How many answer-wait timers are under way ([`Runner::request_opened`]).

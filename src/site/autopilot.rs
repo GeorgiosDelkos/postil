@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::TryLockError;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use super::Site;
 use crate::autopilot::{
@@ -810,6 +811,44 @@ impl Site {
         }
 
         blocked.map(|said| (AutopilotOutcome::DeferredQuota, said))
+    }
+
+    /// Why Autopilot does not start a pipeline's next stage with `agent`: its quota is past the
+    /// limit that holds launches back. A launch's reading may be hours old by now, so with no fresh
+    /// one it is asked for anew and waited for, up to `wait`; one still not known holds nothing.
+    pub(in crate::site) fn stage_over_quota(&self, agent: &str, wait: Duration) -> Option<String> {
+        use crate::usage::quota::{QuotaFetch, QuotaGate, QuotaStatus};
+
+        let limit = self.current_settings();
+        let limit = f64::from(
+            limit
+                .autopilot()
+                .quota_pause_threshold_percent
+                .clamp(10, 100),
+        );
+
+        if let QuotaGate::NeedsRefresh(stale) = self.quotas.check_gate(&[agent], limit) {
+            let names: Vec<&str> = stale.iter().map(String::as_str).collect();
+            let search_path = self.agents.wait();
+            let deadline = Instant::now() + wait;
+            let loading = || {
+                let reports = self.quotas.query(&names, &search_path, QuotaFetch::Cached);
+                reports
+                    .values()
+                    .any(|report| report.status == QuotaStatus::Loading)
+            };
+            while loading() && Instant::now() < deadline && !self.is_closing() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        match self.quotas.check_gate(&[agent], limit) {
+            QuotaGate::OverLimit { used_percent, .. } => Some(format!(
+                "not started: {agent} has used {used_percent:.0}% of its quota, past Autopilot's \
+                 limit of {limit:.0}%. Retry starts it all the same"
+            )),
+            QuotaGate::Allowed | QuotaGate::NeedsRefresh(_) => None,
+        }
     }
 
     /// The disk's hold on a launch for `item`: `Some` while the worktrees' volume of its

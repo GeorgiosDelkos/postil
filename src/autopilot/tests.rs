@@ -2178,3 +2178,45 @@ fn a_retry_takes_out_of_the_queue_only_what_was_not_queued_again() {
     };
     assert!(PendingLaunchView::of(&legacy).queued_at <= crate::usage::now_secs());
 }
+
+/// What the engineer is told of a pipeline that stopped for them.
+#[test]
+fn a_pipeline_that_stopped_for_the_engineer_is_told_of_in_its_own_words() {
+    use crate::hub::HubEventKind::{AgentStopped, AgentWaits};
+    use crate::run::{OpenRequest, RequestKind, RequestState, RunRequest};
+
+    for (state, title, kind, says) in [
+        (
+            RequestState::Failed,
+            "Review: stopped: its agent did nothing for 30 min. Retry runs it again",
+            AgentStopped,
+            "A pipeline failed at Review: stopped: its agent did nothing for 30 min. Retry runs \
+             it again",
+        ),
+        (
+            RequestState::Gate,
+            "Split the lock",
+            AgentWaits,
+            "A plan waits for your approval",
+        ),
+        (
+            RequestState::Decision,
+            "One lock or two?",
+            AgentWaits,
+            "A pipeline needs your decision: \u{201c}One lock or two?\u{201d}",
+        ),
+    ] {
+        let request = RunRequest {
+            run_id: "R2".to_owned(),
+            request: OpenRequest {
+                number: 1,
+                kind: RequestKind::Question,
+                title: title.to_owned(),
+            },
+            item: None,
+            state,
+        };
+        let told = super::notify::request_summary(&request);
+        assert_eq!(told, Some((kind, says.to_owned())));
+    }
+}

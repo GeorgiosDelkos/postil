@@ -18,7 +18,13 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
 pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEventKind, String)> {
     use crate::run::{RequestKind, RequestState};
     // A command can hold a token: the feed's entry is kept in the events file.
-    let title = shortened(&crate::redact::tokens(&request.request.title), 80);
+    let most = if request.state == RequestState::Failed {
+        160
+    } else {
+        80
+    };
+    let title = shortened(&crate::redact::tokens(&request.request.title), most);
+
     match (request.state, request.request.kind) {
         (RequestState::Closed, _) => None,
         (RequestState::Unasked, _) => Some((
@@ -31,6 +37,18 @@ pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEv
                 "Stopped: nobody answered \u{201c}{title}\u{201d} within {}",
                 crate::run::pipeline::wait_words(waited)
             ),
+        )),
+        (RequestState::Failed, _) => Some((
+            HubEventKind::AgentStopped,
+            format!("A pipeline failed at {title}"),
+        )),
+        (RequestState::Gate, _) => Some((
+            HubEventKind::AgentWaits,
+            "A plan waits for your approval".to_owned(),
+        )),
+        (RequestState::Decision, _) => Some((
+            HubEventKind::AgentWaits,
+            format!("A pipeline needs your decision: \u{201c}{title}\u{201d}"),
         )),
         (RequestState::Asked, RequestKind::Question) => Some((
             HubEventKind::AgentWaits,
