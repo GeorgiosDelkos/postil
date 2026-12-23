@@ -5768,7 +5768,11 @@ test("a lane's stage runs at the effort picked for it, and says when that was no
   await stageOf(page, "implement").click();
   await hub.getByText("no longer offers max, so it ran at its default, low").first().waitFor();
   await hub.locator('.runs-stage-pill[title^="Peer Reviewer: Fake · pro · low, "]').waitFor();
-  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').click();
+  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').waitFor();
+
+  // By its words: under the pointer it has no title (ui/hints.js), so a click tried again on one
+  // drawn anew would not find it.
+  await hub.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
   await hub.locator(".hero", { hasText: "minimal effort" }).waitFor();
 });
 
