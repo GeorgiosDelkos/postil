@@ -670,11 +670,11 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
 }
 
 /// Opening a project the Hub does not list lists it, selected, in `hub.json`, so the page,
-/// reloading into it, shows its issues: from the page, or named on the command line. The
-/// last project reopened at start is not, so one the engineer removed stays off the Hub
-/// until they open it again; nor is one the Hub cannot sync, or one a benchmark opens.
+/// reloading into it, shows its issues: from the page, or named on the command line. One the
+/// engineer removed stays off the Hub at the next start, until they open it again; one the Hub
+/// cannot sync, or one a benchmark opens, is not listed.
 #[test]
-fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_not() {
+fn opening_a_project_lists_it_on_the_hub_until_it_is_removed() {
     let github = TempRepo::new("hub-open-github");
     github.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
 
@@ -683,16 +683,9 @@ fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_no
     let key = site_root(&github.root);
     let saved = || fs::read_to_string(github.config().join("hub.json")).unwrap_or_default();
     let listed = |site: &Site| site.hub.is_monitored(&key);
-    let recent = github.config().join("recent.json");
-    recent::record(&recent, Path::new(&key)).unwrap();
-
     let raw: RawSettings =
         serde_json::from_value(serde_json::json!({ "reopenLastProject": true })).unwrap();
     let reopen = Settings::try_from(raw).unwrap();
-
-    open_at_start(&site, None, &reopen).unwrap();
-    assert_eq!(get_json(&site, "postil://localhost/api/repo")["root"], key);
-    assert!(!listed(&site), "the last project, reopened by itself");
 
     let (status, body) = post(
         &site,
@@ -717,7 +710,9 @@ fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_no
     assert!(hub.to_string().contains(&key), "{hub}");
     assert!(saved().contains(&key), "{}", saved());
 
-    site.hub.remove_repo(&key);
+    let remove = serde_json::json!({ "action": "remove", "path": key }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/hub/repos", &remove);
+    assert_eq!(status, StatusCode::OK, "{body}");
     open_at_start(&site, None, &reopen).unwrap();
     assert!(!listed(&site), "removed, and not opened again");
     open_at_start(&site, Some(&github.root), &reopen).unwrap();
@@ -1033,4 +1028,82 @@ fn opening_a_project_whose_pipelines_file_is_held_does_not_hold_up_requests() {
         site.repo().unwrap().root(),
         Repo::open(&next.root).unwrap().root()
     );
+}
+
+/// The paths of the projects `site` lists, and of the repositories its Hub follows.
+fn projects_and_followed(site: &Site) -> (Vec<String>, Vec<String>) {
+    let recent = get_json(site, "postil://localhost/api/recent");
+    let projects = recent
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["path"].as_str().unwrap().to_owned())
+        .collect();
+
+    (projects, site.hub.listed_paths())
+}
+
+#[test]
+fn a_repository_added_or_removed_on_the_hub_is_one_among_the_projects_too() {
+    let opened = TempRepo::new("link-opened");
+    let added = TempRepo::new("link-added");
+    let site = opened.empty_site();
+    let (opened_path, added_path) = (site_root(&opened.root), site_root(&added.root));
+    let change = |action: &str| {
+        let body = serde_json::json!({ "action": action, "path": added.root }).to_string();
+        let (status, body) = post(&site, "postil://localhost/api/hub/repos", &body);
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&opened.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    change("add");
+    let (projects, followed) = projects_and_followed(&site);
+    assert_eq!(projects, [opened_path.clone(), added_path.clone()]);
+    assert_eq!(followed, [added_path]);
+
+    change("remove");
+    let (projects, followed) = projects_and_followed(&site);
+    assert_eq!(projects, [opened_path]);
+    assert!(followed.is_empty(), "{followed:?}");
+}
+
+/// Lists an older Postil left apart are linked at start, the projects winning; with the list of
+/// projects damaged, it is made again from the Hub, which loses nothing.
+#[test]
+fn a_start_makes_the_hub_follow_the_projects_and_a_damaged_list_does_not_empty_it() {
+    let project = TempRepo::new("link-project");
+    project.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/o/project.git",
+    ]);
+
+    let stray = TempRepo::new("link-stray");
+    let recent = project.config().join("recent.json");
+    let project_path = site_root(&project.root);
+    recent::record(&recent, Path::new(&project_path)).unwrap();
+    project
+        .empty_site()
+        .hub
+        .add_repo(&stray.root, false)
+        .unwrap();
+
+    let start = || {
+        let site = project.empty_site();
+        open_at_start(&site, None, &Settings::default()).unwrap();
+
+        projects_and_followed(&site)
+    };
+    let linked = (vec![project_path.clone()], vec![project_path]);
+    assert_eq!(start(), linked);
+
+    fs::write(&recent, "{ not json").unwrap();
+    assert_eq!(start(), linked, "made again from the Hub");
 }

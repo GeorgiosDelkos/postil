@@ -19,7 +19,7 @@ mod run_routes;
 mod update_routes;
 mod views;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,7 +54,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
 use crate::highlight::{self, Highlighter};
-use crate::hub::HubManager;
+use crate::hub::{HubManager, canonical_or_raw};
 use crate::memory::{self, Memory, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::models::{ModelProber, ModelReport};
 use crate::notes::{self, NewNote, Review};
@@ -124,11 +124,14 @@ pub(crate) fn start_site(
     Ok((site, settings))
 }
 
-/// Opens the project to open at start ([`startup_repo`]). A folder named on the command line
-/// is opened on purpose, as from the page, and is listed on the Hub when it is not
-/// ([`Site::watch_open_project`]). The last project, reopened by itself, is not: one the
-/// engineer removed from the Hub stays off it until they open it themselves.
+/// Makes the Hub follow the projects ([`Site::link_projects`]), then opens the project to open
+/// at start ([`startup_repo`]). A folder named on the command line may be a new project, so it
+/// is listed on the Hub when it is not ([`Site::watch_open_project`]); the last project,
+/// reopened by itself, is one of those just linked.
 fn open_at_start(site: &Site, dir: Option<&Path>, settings: &Settings) -> Result<()> {
+    // Before the open, which writes the list of projects: a damaged one is made again first.
+    site.link_projects();
+
     if let Some(repo) = startup_repo(dir, settings, site.recent_file.as_deref())? {
         site.open_with_settings(repo, LiveRun::Stop, Some(settings))?;
         if dir.is_some() {
@@ -2042,6 +2045,58 @@ impl Site {
         self.watch_open_project();
 
         Ok(b"{}".to_vec())
+    }
+
+    /// Adds the repository at `root`, about to be followed from the Hub, to the projects: the
+    /// Hub follows projects only. A benchmark changes no list.
+    fn add_project(&self, root: &Path) -> Result<()> {
+        let _recent = lock(&self.recent_lock);
+        match self.recent_file.as_deref() {
+            Some(file) if self.bench.is_none() => recent::add(file, root),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes the Hub follow the projects and nothing else, at start: a repository it lists that
+    /// is no project is taken off it, and a project it does not list is added when it syncs with
+    /// GitHub ([`HubManager::watch_opened`]). Every change made to one list since is made to
+    /// the other, so this finds a difference only in lists an older Postil wrote, or in one
+    /// edited or lost. A list of projects that cannot be read or saved changes nothing.
+    fn link_projects(&self) {
+        let Some(file) = self.recent_file.as_deref().filter(|_| self.bench.is_none()) else {
+            return;
+        };
+
+        let followed = self.hub.listed_paths();
+        let projects = {
+            let _recent = lock(&self.recent_lock);
+            let Ok(Some(projects)) = recent::list_or_restore(file, &followed) else {
+                return;
+            };
+
+            projects
+        };
+
+        let kept: HashSet<String> = projects.iter().map(|path| canonical_or_raw(path)).collect();
+        for path in &followed {
+            if !kept.contains(&canonical_or_raw(path)) {
+                self.hub.remove_repo(path);
+                self.issue_eval.clear_repo(path);
+            }
+        }
+
+        for path in &projects {
+            if self.hub.is_monitored(path) {
+                continue;
+            }
+
+            // A folder no longer a repository opens as the one around it, which is no project.
+            if let Ok(repo) = Repo::open(Path::new(path))
+                && repo.root() == Path::new(path)
+            {
+                self.hub.watch_opened(&Arc::new(repo));
+            }
+        }
     }
 
     /// Lists the project the engineer just opened on the Hub, selected, when it is not listed

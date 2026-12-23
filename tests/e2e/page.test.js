@@ -10171,6 +10171,29 @@ test("a project removed on the welcome screen leaves the Hub at once, though it 
   assert.equal(await sheet.getByText("removed-repo").count(), 0);
 });
 
+test("a repository added on the Hub is a project, and removed there is neither", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const { api: otherApi } = await openProject(t, "plain");
+  const { root } = await otherApi("api/repo");
+  const body = JSON.stringify({ action: "add", path: root });
+  await api("api/hub/repos", { method: "POST", body });
+  const isProject = async () => (await api("api/recent")).some(({ path }) => path === root);
+  assert.ok(await isProject());
+
+  await page.reload();
+  await openHubView(page);
+  await page.locator("#hub .hub-repos-btn").click();
+  const sheet = page.locator("#hub-repos");
+  const remove = sheet.locator(".hub-repo-remove");
+  await remove.click();
+  await page.locator("#hub-repos .hub-repo-remove.armed").waitFor();
+  await page.waitForTimeout(600);
+  await remove.click();
+  await remove.waitFor({ state: "detached" });
+  assert.equal(await isProject(), false);
+  assert.equal(await sheet.locator(`[title*="${root}"]`).count(), 0, "not offered again");
+});
+
 test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
   const { page } = await openProject(t, "plain");
   const hint = page.locator("#hover-hint");
