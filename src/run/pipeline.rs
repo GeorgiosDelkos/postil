@@ -1371,6 +1371,9 @@ fn stage_run(pipeline: &PipelineRun, index: usize, memory: TeamMemory, place: Pl
             stage.read_only,
         )),
         untrusted_checkout: pipeline.kind == WorkKind::PullRequest,
+        read_only_sandbox: pipeline.kind == WorkKind::Issue
+            && stage.read_only
+            && matches!(stage.kind, StageKind::Plan | StageKind::PlanJudge),
         ..NewRun::new(stage.choice(), memory, Origin::Notes, place)
     }
 }

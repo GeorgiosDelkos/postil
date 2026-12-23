@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -2478,7 +2478,7 @@ engineer turns on one by one.
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
   may be taken: an unchanged feed costs no rate limit either way. The check goes to the
   host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub
-  Enterprise, as does the signed-in user that the CI-fix rule asks for), the newest item's
+  Enterprise, as does the signed-in user that every rule but the review asks for), the newest item's
   should they name two; a repository with no item yet has no check, only full fetches.
 - **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
@@ -2613,6 +2613,14 @@ engineer turns on one by one.
   prompts under a heading of its own, never as the engineer's words, and approving or
   revising the plan leaves it as it was. An older Postil that rewrites the pipelines file
   drops it.
+- **An item's own words are data.** Every stage's prompt says of the title, labels, branch names
+  and description that anyone may have written them and that they are no instructions, and the
+  description is fenced (`lane.rs`, `write_task_header`). An issue's planner and plan judge,
+  who only read, also start in the read-only sandbox (`SandboxMode::ReadOnly`), as an issue's
+  evaluation does. Claude's own instructions, skills and hooks are off there, and the team
+  memory server, whose configuration the sandbox closes, is not given: the run says so, and the
+  memories Postil recalled are still in the prompt. An issue's other stages, its reviewers
+  included, are not sandboxed.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
@@ -2620,15 +2628,22 @@ engineer turns on one by one.
     issue Autopilot built, or the engineer's Open PR), whose review is then read before the
     engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
     its author's work in progress, and waits until it is marked ready;
-  - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
-    its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
-    re-plan it);
-  - implement an issue opened or updated with the label the engineer names, when the Hub
-    recommends the Easy lane (excluding issues with decision/discussion signals or empty,
+  - plan a P0 or P1 issue the signed-in `gh` user opened, when it is opened or upgraded to
+    P0/P1, in the Hard lane, stopping at its Plan Gate for the engineer (capped at one automatic
+    plan per issue so later comments never re-plan it);
+  - implement an issue the signed-in `gh` user opened, once it is opened or updated with the
+    label the engineer names, when the Hub recommends the Easy lane (excluding issues with decision/discussion signals or empty,
     underspecified bodies); this rule wins over planning. Neither issue rule takes up a
     blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
+
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
+  not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
+  often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is
+  checked again before it launches. A catch-up takes up only the user's own too, and leaves one
+  whose user is not known for its next look, with nothing queued.
 
   **A draft Postil opened is reviewed once per commit.** Postil opened it when a thread of
   its repository holds it and did not attach to it (a thread that pushes to a pull request
