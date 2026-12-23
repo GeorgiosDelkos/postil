@@ -339,6 +339,7 @@ fn an_item_s_body_cannot_write_a_heading_of_the_prompt() {
         &ImplementInputs {
             lane: Lane::Middle,
             plan: None,
+            plan_standing: PlanStanding::NoPlan,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
@@ -377,6 +378,7 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
             &ImplementInputs {
                 lane: Lane::Middle,
                 plan: None,
+                plan_standing: PlanStanding::NoPlan,
                 accepted_proposals: &[],
                 extra_instructions,
                 ci_context,
@@ -464,6 +466,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         &ImplementInputs {
             lane: Lane::Hard,
             plan: Some(&plan),
+            plan_standing: PlanStanding::Approved,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
@@ -692,6 +695,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
         &ImplementInputs {
             lane: Lane::Hard,
             plan: Some(&full),
+            plan_standing: PlanStanding::Approved,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
@@ -786,6 +790,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
         &ImplementInputs {
             lane: Lane::Hard,
             plan: Some(&forged),
+            plan_standing: PlanStanding::Approved,
             accepted_proposals: std::slice::from_ref(&proposal),
             extra_instructions: None,
             ci_context: None,
@@ -877,6 +882,7 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         &ImplementInputs {
             lane: Lane::Middle,
             plan: None,
+            plan_standing: PlanStanding::NoPlan,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
@@ -895,7 +901,7 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         "{impl_prompt}"
     );
     for resolve_conflicts in [false, true] {
-        let rules = follow_up_rules(resolve_conflicts);
+        let rules = follow_up_rules(resolve_conflicts, PlanStanding::NoPlan);
         assert!(rules.contains("Leave GitHub alone"), "{rules}");
     }
 
@@ -1191,7 +1197,10 @@ fn decision_prompt_names_each_field_s_type() {
     assert!(parse_decision_request(&fenced).is_some(), "{fenced}");
 
     // The three prompts that may end in a decision all give this one wording.
-    for rules in [follow_up_rules(false), follow_up_rules(true)] {
+    for rules in [
+        follow_up_rules(false, PlanStanding::NoPlan),
+        follow_up_rules(true, PlanStanding::Approved),
+    ] {
         assert!(rules.contains(DECISION_BLOCK), "{rules}");
     }
 
@@ -1211,6 +1220,7 @@ fn decision_prompt_names_each_field_s_type() {
         let inputs = ImplementInputs {
             lane: Lane::Easy,
             plan: None,
+            plan_standing: PlanStanding::NoPlan,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
@@ -1243,6 +1253,7 @@ fn easy_lane_implement_prompt_scopes_work_without_affecting_other_lanes() {
     let make_inputs = |lane| ImplementInputs {
         lane,
         plan: None,
+        plan_standing: PlanStanding::NoPlan,
         accepted_proposals: &[],
         extra_instructions: None,
         ci_context: None,
@@ -1291,6 +1302,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
     let conflict_inputs = ImplementInputs {
         lane: Lane::Easy,
         plan: None,
+        plan_standing: PlanStanding::NoPlan,
         accepted_proposals: &[],
         extra_instructions: None,
         ci_context: None,
@@ -1323,10 +1335,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
         assert!(!prompt.contains(told), "{told}: {prompt}");
     }
 
-    assert!(
-        prompt.contains("Never merge this pull request or merge into the base/default branch"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("Never merge this pull request or merge into the base/default branch"));
     assert!(!prompt.contains("involves merge conflicts"), "{prompt}");
 
     let hard_plan = plan_prompt(
@@ -1468,13 +1477,14 @@ fn an_implementer_stops_by_its_plan_or_for_a_decision_of_the_engineer_s() {
         risks: Vec::new(),
         tests: Vec::new(),
     };
-    let prompt = |plan, resolve_conflicts| {
+    let prompt = |plan, plan_standing, resolve_conflicts| {
         issue_implement_prompt(
             &task,
             &MemoryBlock::default(),
             &ImplementInputs {
                 lane: Lane::Hard,
                 plan,
+                plan_standing,
                 accepted_proposals: &[],
                 extra_instructions: None,
                 ci_context: None,
@@ -1487,22 +1497,34 @@ fn an_implementer_stops_by_its_plan_or_for_a_decision_of_the_engineer_s() {
     };
 
     for resolve_conflicts in [false, true] {
-        let planned = prompt(Some(&plan), resolve_conflicts);
-        assert!(planned.contains("Follow the approved plan above"));
-        assert!(planned.contains("Stop only if the code proves the plan wrong"));
-        assert!(!planned.contains("Ordinary choices are yours"));
+        let approved = prompt(Some(&plan), PlanStanding::Approved, resolve_conflicts);
+        assert!(approved.contains("Follow the approved plan: the engineer has settled"));
+        assert!(approved.contains("Stop only if the code proves the plan wrong"));
+        assert!(!approved.contains("Ordinary choices are yours"));
 
-        let unplanned = prompt(None, resolve_conflicts);
+        // With the Plan Gate off nobody settled anything: the plan's own decisions may be asked.
+        let unapproved = prompt(Some(&plan), PlanStanding::Unapproved, resolve_conflicts);
+        assert!(unapproved.contains("no engineer has approved it: stop if"));
+        assert!(!unapproved.contains("approved plan"), "{unapproved}");
+        assert!(!unapproved.contains("Approved implementation plan"));
+
+        let unplanned = prompt(None, PlanStanding::NoPlan, resolve_conflicts);
         assert!(unplanned.contains("Ordinary choices are yours"));
-        assert!(!unplanned.contains("approved plan"), "{unplanned}");
+        assert!(!unplanned.contains("Follow the"), "{unplanned}");
 
-        for text in [planned, unplanned] {
+        for text in [approved, unapproved, unplanned] {
             assert!(!text.contains("trivial, unambiguous"), "{text}");
+            assert!(text.contains("comes from a flaky test"), "{text}");
             assert!(text.contains(&format!("end your reply with {DECISION_BLOCK}")));
             // A stopped merge stays under way with what was resolved; other work leaves nothing.
             assert_eq!(text.contains("leave no edits behind"), !resolve_conflicts);
         }
     }
+
+    // A fresh agent that follows up is told the same, not the older, stricter rule.
+    let follow_up = follow_up_rules(false, PlanStanding::Approved);
+    assert!(follow_up.contains(&when_to_stop(PlanStanding::Approved)));
+    assert!(!follow_up.contains("underspecified"), "{follow_up}");
 }
 
 /// A Revise at the Plan Gate starts a fresh planner (2026-12-18: it was told "your previous
@@ -1653,6 +1675,7 @@ fn the_task_header_quotes_the_hub_s_evaluation_as_data() {
     let inputs = ImplementInputs {
         lane: Lane::Easy,
         plan: None,
+        plan_standing: PlanStanding::NoPlan,
         accepted_proposals: &[],
         extra_instructions: None,
         ci_context: None,
@@ -1690,6 +1713,7 @@ fn an_issue_s_implementer_writes_its_pull_request_before_the_report_that_ends_it
             &ImplementInputs {
                 lane: Lane::Easy,
                 plan: None,
+                plan_standing: PlanStanding::NoPlan,
                 accepted_proposals: &[],
                 extra_instructions: None,
                 ci_context: None,

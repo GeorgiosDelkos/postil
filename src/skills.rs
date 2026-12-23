@@ -453,8 +453,12 @@ mod tests {
 
     #[test]
     fn every_directive_written_is_recognized_as_one() {
-        let available = [cmd("code-review"), cmd("simplify"), cmd("plan")];
-        let mut written_any = 0;
+        let available = [
+            cmd("code-review"),
+            cmd("simplify"),
+            cmd("plan"),
+            cmd("implement"),
+        ];
         for agent in ["Claude", "Codex"] {
             for task in [
                 SkillTask::IssuePlan,
@@ -464,18 +468,15 @@ mod tests {
                 SkillTask::Review,
             ] {
                 for access in [SkillAccess::ReadOnly, SkillAccess::ReadWrite] {
-                    if let Some(written) = directive(agent, task, access, Some(&available)) {
+                    let written = directive(agent, task, access, Some(&available));
+                    // Codex, with no skills of its own named here, finds one for every task.
+                    assert!(written.is_some() || agent == "Claude", "{task:?}");
+                    if let Some(written) = written {
                         assert!(is_directive(&written), "{written}");
-                        written_any += 1;
                     }
                 }
             }
         }
-
-        assert!(
-            written_any >= 5,
-            "only {written_any} directives were written"
-        );
     }
 
     fn cmd(name: &str) -> AvailableCommand {

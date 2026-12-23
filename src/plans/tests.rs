@@ -446,6 +446,14 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
     };
     let judge_prompt =
         planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()], strict()).unwrap();
+    let claude = PromptProfile::of("Claude");
+    for prompt in [
+        planning_turn_prompt(&plan, "Draft", &TurnReference::default(), false, claude),
+        planning_judge_prompt(&plan, &[], &[], claude).unwrap(),
+    ] {
+        assert!(prompt.contains("shell commands that only read"), "{prompt}");
+    }
+
     assert!(
         judge_prompt.contains("Linked GitHub Issue: #42 (Fix lock ordering)"),
         "{judge_prompt}"

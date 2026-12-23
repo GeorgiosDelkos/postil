@@ -2585,7 +2585,8 @@ engineer turns on one by one.
   A writable pipeline stage does its task whatever its size, and writes and runs tests for every
   code change without weakening existing assertions. With an approved plan it follows the plan,
   and stops only when the code proves the plan wrong or a decision comes up that the plan does
-  not cover. Without one, ordinary choices are its own, and it stops only for a decision that
+  not cover. A plan no engineer saw (the Plan Gate was off) is followed too, but the decisions
+  it makes by itself may be asked about. Without a plan, ordinary choices are its own, and it stops only for a decision that
   is the engineer's and that neither the task nor the repository settles (owner decision,
   2026-12-23; before, every lane was told to implement only trivial fixes, one with an approved
   plan too). It then leaves no edits behind and returns a structured `needsDecision`

@@ -1210,6 +1210,10 @@ mod tests {
             prompt.contains("Do not run shell or terminal commands"),
             "{prompt}"
         );
+        assert!(
+            propose_prompt(&work(), PromptProfile::of("Claude"))
+                .contains("shell commands that only read")
+        );
         assert!(prompt.contains("rename one"), "{prompt}");
         assert!(prompt.contains("N1: renamed one to two"), "{prompt}");
         assert!(

@@ -846,6 +846,8 @@ pub(crate) fn plan_judge_prompt(
 pub(crate) struct ImplementInputs<'a> {
     pub(crate) lane: Lane,
     pub(crate) plan: Option<&'a PlanDocument>,
+    /// Whose word `plan` is.
+    pub(crate) plan_standing: PlanStanding,
     pub(crate) accepted_proposals: &'a [PlanProposal],
     pub(crate) extra_instructions: Option<&'a str>,
     /// What the server found of the CI failure the run fixes, fenced as data by whoever made
@@ -930,11 +932,7 @@ pub(crate) fn issue_implement_prompt(
          into a base/default branch): leave all pull requests and branches open for the engineer \
          to review and merge.\n\n"
     };
-    let when_to_stop = if inputs.plan.is_some() {
-        STOP_WITH_A_PLAN
-    } else {
-        STOP_WITHOUT_A_PLAN
-    };
+    let when_to_stop = when_to_stop(inputs.plan_standing);
     // A run that resolves conflicts keeps its merge under way when it stops, so its half-done
     // files are no partial edits to undo; any other run is told to leave none.
     let conflicts = if inputs.resolve_conflicts {
@@ -943,7 +941,7 @@ pub(crate) fn issue_implement_prompt(
         "Stop too if the work involves merge conflicts. When you stop, leave no edits behind. "
     };
     for part in [
-        when_to_stop,
+        &when_to_stop,
         conflicts,
         "To stop, end your reply with ",
         DECISION_BLOCK,
@@ -998,24 +996,53 @@ pub(crate) fn pull_request_ask_of_judge() -> String {
     )
 }
 
-/// When an implementer with an approved plan stops for the engineer, before
-/// [`DECISION_BLOCK`]: what the plan settles was decided when it was approved.
-const STOP_WITH_A_PLAN: &str = "Follow the approved plan above: the engineer has settled what it \
-     covers, so do not ask about that again, and work out for yourself the details it leaves \
-     open. Stop only if the code proves the plan wrong, or if a decision comes up that the plan \
-     does not cover and that is the engineer's to make: what the product should do, a public \
-     interface, a stored data format, a security trade-off, or a change of architecture. ";
+/// Whose word the plan an implementer works from is, which says when it stops for the engineer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanStanding {
+    /// It was given no plan.
+    NoPlan,
+    /// An agent's plan that went to the implementer with no engineer in between: the Plan Gate
+    /// was off.
+    Unapproved,
+    /// The engineer approved it, at the Plan Gate or in Planning Mode.
+    Approved,
+}
 
-/// When an implementer with no plan stops for the engineer, before [`DECISION_BLOCK`]. It names
-/// the choices that are the agent's own first: told only to look for an open decision, an agent
-/// finds one in any task.
-const STOP_WITHOUT_A_PLAN: &str = "Do the task, whatever its size. Ordinary choices are yours, \
-     made as the code around them does: names, internal structure, where a test goes, an edge \
-     case with an obvious default, or which of several ways to reach the same result. Stop only \
-     for a decision that is the engineer's to make and that neither the task nor this repository \
-     settles: what the product should do, a public interface, a stored data format, a security \
-     trade-off, or a change of architecture. Stop too if the CI failure you were asked to fix \
-     comes from a flaky test or from outside this repository. ";
+/// When an implementer stops for the engineer rather than go on, by the plan it has.
+///
+/// Without a plan it names the choices that are the agent's own first: told only to look for an
+/// open decision, an agent finds one in any task.
+fn when_to_stop(plan: PlanStanding) -> String {
+    const THE_ENGINEER_S: &str = "what the product should do, a public interface, a stored data \
+         format, a security trade-off, or a change of architecture";
+
+    let rule = match plan {
+        PlanStanding::Approved => format!(
+            "Follow the approved plan: the engineer has settled what it covers, so do not ask \
+             about that again, and work out for yourself the details it leaves open. Stop only if \
+             the code proves the plan wrong, or if a decision comes up that the plan does not \
+             cover and that is the engineer's to make: {THE_ENGINEER_S}."
+        ),
+        PlanStanding::Unapproved => format!(
+            "Follow the plan, and work out for yourself the details it leaves open. Another agent \
+             wrote it and no engineer has approved it: stop if the code proves it wrong, or if it \
+             makes or leaves open a decision that is the engineer's and that neither the task nor \
+             this repository settles: {THE_ENGINEER_S}."
+        ),
+        PlanStanding::NoPlan => format!(
+            "Do the task, whatever its size. Ordinary choices are yours, made as the code around \
+             them does: names, internal structure, where a test goes, an edge case with an obvious \
+             default, or which of several ways to reach the same result. Stop only for a decision \
+             that is the engineer's to make and that neither the task nor this repository settles: \
+             {THE_ENGINEER_S}."
+        ),
+    };
+
+    format!(
+        "{rule} Stop too if a CI failure you were asked to fix comes from a flaky test or from \
+         outside this repository. "
+    )
+}
 
 /// How an implementer that stops for the engineer's decision writes it, which
 /// [`parse_decision_request`] reads. Each option is one object with its tradeoffs beside it, so
@@ -1063,7 +1090,7 @@ const IMPLEMENT_LEAVES: &str = "Leave your changes in this working tree, on the 
 /// of the branch, that nothing is merged, that GitHub is left alone, and how to stop for a
 /// decision. `resolve_conflicts` is whether the pipeline merges its pull request's base in,
 /// the one merge allowed.
-pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
+pub(crate) fn follow_up_rules(resolve_conflicts: bool, plan: PlanStanding) -> String {
     let merging = if resolve_conflicts {
         "Never merge this pull request or merge into the base/default branch (do not run `gh pr \
          merge` or checkout/merge into the base/default branch): only merge the base branch \
@@ -1074,6 +1101,7 @@ pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
          merge into a base/default branch): leave all pull requests and branches open for the \
          engineer to review and merge."
     };
+    let when_to_stop = when_to_stop(plan);
     format!(
         "The rules the pipeline's implementer worked under are yours too. Leave your changes \
          in this working tree, on the branch it has checked out: Postil commits them on that \
@@ -1081,9 +1109,9 @@ pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
          or check out another commit. Do not run `git fetch`, because remote credentials are \
          sandboxed, and do not run `git rebase`, because Postil pushes fast-forward updates \
          without force-pushing and new commits must descend from the ones the branch has. \
-         {merging} {GITHUB_LEFT_ALONE} If what is asked needs a product, UX, API, security, \
-         or architectural decision, or is underspecified with multiple valid approaches, do \
-         not leave partial edits: stop and end your reply with {DECISION_BLOCK}\n"
+         {merging} {GITHUB_LEFT_ALONE} What the engineer asks for or answers now comes before \
+         any plan. {when_to_stop}When you stop, leave no partial edits. To stop, end your reply \
+         with {DECISION_BLOCK}\n"
     )
 }
 
@@ -1122,7 +1150,11 @@ pub(crate) fn issue_review_task(task: &TaskContext, inputs: &ImplementInputs<'_>
 /// extra instructions.
 fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
     if let Some(doc) = inputs.plan {
-        text.push_str("Approved implementation plan:\n\n");
+        text.push_str(if inputs.plan_standing == PlanStanding::Approved {
+            "Approved implementation plan:\n\n"
+        } else {
+            "Implementation plan, which no engineer has approved:\n\n"
+        });
         write_plan(
             text,
             doc,
@@ -1137,7 +1169,11 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
     }
 
     if !inputs.accepted_proposals.is_empty() {
-        text.push_str("Additional approved proposals from the Plan Judge to incorporate:\n\n");
+        text.push_str(if inputs.plan_standing == PlanStanding::Approved {
+            "Additional approved proposals from the Plan Judge to incorporate:\n\n"
+        } else {
+            "Additional proposals from the Plan Judge to incorporate:\n\n"
+        });
 
         // The judge's text, quoted as the plan is.
         let mut proposals = String::new();
