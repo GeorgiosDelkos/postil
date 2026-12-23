@@ -265,6 +265,12 @@ pub(super) fn status_code(xy: &str) -> &'static str {
 pub(super) fn git_command<'a>(place: impl Into<Place<'a>>, search: Search) -> Command {
     let Place { dir, fence } = place.into();
     let mut command = fence.map_or_else(|| Command::new("git"), |fence| fence.command("git"));
+    if fence.is_some() {
+        // Git would record how conflicts were resolved in the shared `rr-cache`, which the fence
+        // keeps shut, and then fail a commit it has made.
+        command.args(["-c", "rerere.enabled=false"]);
+    }
+
     match (search, dir.parent()) {
         // git looks in `dir`, then stops before the ceiling, its parent. It resolves links
         // in both before comparing them. The variable is a colon-separated list with no
