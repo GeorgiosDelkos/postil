@@ -2011,19 +2011,21 @@ Stop or a close too, keeps its run live, and with it the run lock, until git is 
 **What git ignores, and is nowhere else** (`src/thread/only_here.rs`). Most ignored files are build
 output, and every worktree holds cloned ones, but a `.env`, a local database or an agent's notes
 may be there alone. Those are what git ignores but for: the folders and files a tool makes again,
-by a short list of names (`target/`, `node_modules/`, `dist/`, `*.log`, `.DS_Store`); a folder
-Postil clones from the engineer's working tree ("Worktrees"), so a change made in the clone alone
-is not seen; and a file with the same bytes there. With them counts a submodule the thread's
-commits moved, when the engineer's own copy of the submodule does not have the new commit: a fetch
-there settles it, as Postil runs no git in the worktree's. A submodule committed to that the
-thread's commits do not name is not seen. Postil frees no such worktree of itself: not for room on
+by a short list of names (`target/`, `node_modules/`, `dist/`, `*.log`, `.DS_Store`); an
+empty folder; a folder Postil cloned from the engineer's working tree, as the thread's record says
+(`cloned`), so a change made in the clone alone is not seen; and a file with the same bytes there.
+A trusted thread's submodules are read for theirs too. With them counts a submodule the thread's
+commits moved, a merge of its base included, when the engineer's own copy of the submodule does
+not have the new commit: a fetch there settles it. A worktree no thread names counts every
+submodule so, as what it started from is not known. Postil frees no such worktree of itself: not for room on
 the disk (its build folders may still go), not after a merge, one made on the page included, or a
 closed pull request or issue, not by Clear, which says how many it kept, or the sweep as a
-repository opens. The refusal and the thread's page name what is there, up to five by name, and
+repository opens, nor with its runs' logs when another note is deleted. The refusal and the thread's page name what is there, up to five by name, and
 the page says so when it could not be read. The page asks for it apart from the thread's record
 (`GET api/thread/only-here`), for the thread shown alone, as it lists the whole worktree. Apply,
-Discard and a delete, the engineer's own clicks, still delete it, and deleting a thread's last
-note does too. An analysis's, a plan's or a review's worktree is freed with its run whatever is
+Discard and a delete, the engineer's own clicks, still delete it, but are refused once, naming what
+is there, unless the page has said it (`lose` in the request; the refusal is told by its
+`x-postil-refused` header, not by its words). Deleting a thread's last note deletes it too. An analysis's, a plan's or a review's worktree is freed with its run whatever is
 ignored there: its agent only reads.
 
 **Only what Postil made is deleted.** The record is a file a hand edit can change, so a

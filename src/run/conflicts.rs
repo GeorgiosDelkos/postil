@@ -945,10 +945,10 @@ impl Runner {
 
             self.free_disk(id)?;
 
-            let skipped = thread::make(&self.repo, &thread)?;
+            let given = thread::make(&self.repo, &thread)?;
             thread::update(&self.repo, id, |stored| {
                 stored.state = State::Open;
-                stored.skipped = skipped;
+                stored.given(given);
             })?;
             thread::open(&self.repo, home, &thread)?
         };

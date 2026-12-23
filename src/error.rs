@@ -922,7 +922,7 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "the worktree {} holds what is nowhere else: {found} (copy out what you want to \
-                 keep; ending or deleting the thread yourself deletes the rest)",
+                 keep; ask again to end or delete the thread with it)",
                 path.display()
             ),
             Self::ThreadChanged { path, found, .. } => write!(

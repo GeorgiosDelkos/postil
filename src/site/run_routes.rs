@@ -60,9 +60,7 @@ impl Site {
             },
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
-                self.on_thread(query, body, |runner, thread| {
-                    runner.end_thread(thread, Ending::Discard).map(drop)
-                })
+                self.discard_thread(query, body)
             }),
             "/api/thread/pr" => on(method, &Method::POST, "POST", || {
                 self.on_thread(query, body, Runner::open_pull_request)
@@ -423,9 +421,25 @@ impl Site {
         } else {
             Ending::Apply
         };
-        Ok(to_json(
-            &self.runner()?.end_thread(&request.thread, ending)?,
-        ))
+        let runner = self.runner()?;
+        if !request.lose {
+            runner.tell_only_here(&request.thread)?;
+        }
+
+        Ok(to_json(&runner.end_thread(&request.thread, ending)?))
+    }
+
+    /// The reply to `POST /api/thread/discard`: discards the thread in the body, of the
+    /// repository [`Site::on_thread`] would reach, and answers `{}`.
+    fn discard_thread(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        let runner = self.runner_of_thread(query, &request)?;
+        if !request.lose {
+            runner.tell_only_here(&request.thread)?;
+        }
+        runner.end_thread(&request.thread, Ending::Discard)?;
+
+        Ok(b"{}".to_vec())
     }
 
     /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone
@@ -445,15 +459,19 @@ impl Site {
         act: fn(&Arc<Runner>, &str) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
-        let runner = match super::http::query_param(query, "repo")? {
-            Some(path) => {
-                self.live_watched_runner(&path, &format!("its thread {}", request.thread))?
-            }
-            None => self.runner()?,
-        };
-        act(&runner, &request.thread)?;
+        act(&self.runner_of_thread(query, &request)?, &request.thread)?;
 
         Ok(b"{}".to_vec())
+    }
+
+    /// The runner that has the thread of `request`, as [`Site::on_thread`] says.
+    fn runner_of_thread(&self, query: &str, request: &ThreadBody) -> Result<Arc<Runner>> {
+        match super::http::query_param(query, "repo")? {
+            Some(path) => {
+                self.live_watched_runner(&path, &format!("its thread {}", request.thread))
+            }
+            None => self.runner(),
+        }
     }
 
     /// The live runner, open or in the background, of the repository at `path`, which

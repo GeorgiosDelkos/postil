@@ -44,12 +44,17 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   const onlyHeres = new Map();
   const onlyHereAsk = new Map();
 
+  // The threads whose ending or delete was refused for what only their worktrees hold: the
+  // engineer was told what is there, and asking again goes on (`endingBody`).
+  const toldOnlyHere = new Set();
+
   // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
   // before the change that made it stale, so its answer is dropped, though none newer was asked.
   function forgetThread(id) {
     threads.delete(id);
     threadAsk.delete(id);
     onlyHereAsk.delete(id);
+    toldOnlyHere.delete(id);
   }
 
   // The same for every thread, after a change to which ones is not known.
@@ -57,6 +62,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     threads.clear();
     threadAsk.clear();
     onlyHereAsk.clear();
+    toldOnlyHere.clear();
   }
   let fetching = false;
   let again = false;
@@ -600,10 +606,25 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     return onlyHeres.get(id);
   }
 
+  // `body`, of a request that ends or deletes thread `id`, saying whether the engineer was told
+  // what is only in its worktree: by a refusal, or by the note drawn on its page. Not told, the
+  // server refuses, naming it.
+  function endingBody(id, body) {
+    const read = onlyHeres.get(id);
+    const told = toldOnlyHere.has(id) || Boolean(read?.failed || read?.found?.length);
+    return told ? { ...body, lose: true } : body;
+  }
+
+  // Notes from `response` to a request that ends or deletes thread `id` that it was refused for
+  // what is only in the worktree (src/site/http.rs, `x-postil-refused`).
+  function noteRefused(id, response) {
+    if (response.headers.get("x-postil-refused") === "only-here") toldOnlyHere.add(id);
+  }
+
   // Ends thread `id`: `"apply"` writes its changes into the working tree, `"discard"` drops
   // them; either frees its worktree. Resolves to whether it ended.
   function endThread(id, ending) {
-    return post(`api/thread/${ending}`, { thread: id }).then(
+    return post(`api/thread/${ending}`, endingBody(id, { thread: id })).then(
       () => {
         forgetThread(id);
         render();
@@ -696,7 +717,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       onApplied?.(response.ok ? await response.json() : {});
     }
 
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) {
+      noteRefused(body?.thread, response);
+      throw new Error(await response.text());
+    }
 
     await sync();
   }
@@ -788,6 +812,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     startReview,
     thread,
     onlyHere,
+    endingBody,
+    noteRefused,
     endThread,
     openPullRequest,
     markListStale() {

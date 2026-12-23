@@ -3,19 +3,23 @@
 //! no such worktree of itself, and names what is there on the thread's page, since Apply and
 //! Discard delete it (docs/design.md, "The safety check").
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 use crate::error::Result;
 use crate::repo::Repo;
-use crate::thread::{self, Mode, Thread};
+use crate::thread::{self, Thread};
 
 /// The folders a build, a package manager or a test run makes again, by name.
-const REBUILT_FOLDERS: [&str; 30] = [
+const REBUILT_FOLDERS: [&str; 39] = [
+    ".angular",
     ".build",
     ".cache",
+    ".eggs",
     ".gradle",
+    ".hypothesis",
+    ".ipynb_checkpoints",
     ".mypy_cache",
     ".next",
     ".nuxt",
@@ -28,6 +32,7 @@ const REBUILT_FOLDERS: [&str; 30] = [
     ".tox",
     ".turbo",
     ".venv",
+    ".vite",
     "DerivedData",
     "Pods",
     "__pycache__",
@@ -36,27 +41,38 @@ const REBUILT_FOLDERS: [&str; 30] = [
     "coverage",
     "dist",
     "htmlcov",
+    "logs",
     "mutants.out",
+    "mutants.out.old",
     "node_modules",
     "out",
     "playwright-report",
     "target",
     "test-results",
     "venv",
+    "wheels",
+    "xcuserdata",
 ];
 
-/// The files the system or a tool writes for itself, by the end of their names.
-const REBUILT_FILES: [&str; 10] = [
+/// What the name of a file, or of a folder, the system or a tool makes for itself ends with.
+const REBUILT_ENDS: [&str; 17] = [
     ".DS_Store",
     ".class",
     ".coverage",
+    ".egg-info",
     ".eslintcache",
     ".log",
     ".o",
+    ".profdata",
+    ".profraw",
     ".pyc",
     ".swp",
     ".tmp",
     ".tsbuildinfo",
+    "coverage.xml",
+    "install-state.gz",
+    "lcov.info",
+    "next-env.d.ts",
 ];
 
 /// How much of two files is compared at a time.
@@ -78,54 +94,70 @@ pub(crate) fn only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<Vec
 
     let tree = thread::open(repo, home, thread)?;
     let mut found = tree.ignored_entries()?;
-    found.retain(|entry| !made_again(entry));
-    drop_held(repo, thread, &mut found)?;
+
+    // Checked out only as `.gitmodules` says (`thread::make`): with none, git is not asked.
+    let head = tree.head()?;
+    let submodules = match &head {
+        Some(head) if thread.path.join(".gitmodules").exists() => tree.submodules_at(head)?,
+        _ => Vec::new(),
+    };
+    let submodules: Vec<_> = submodules
+        .into_iter()
+        .filter(|(path, _)| thread.path.join(path).join(".git").exists())
+        .collect();
+    // git lists nothing of a submodule from outside it. An untrusted worktree is given none, and
+    // Postil's git does not run in one its agent made.
+    if !thread.untrusted {
+        for (path, _) in &submodules {
+            let entries = Repo::open(&thread.path.join(path))?.ignored_entries()?;
+            found.extend(entries.iter().map(|entry| format!("{path}/{entry}")));
+        }
+    }
+
+    found.retain(|entry| !made_again(entry) && !empty_folder(&thread.path, entry));
+    drop_held(repo, thread, &mut found);
 
     // A commit an agent made in a submodule is in the worktree's own copy of it: whether it was
-    // pushed too is asked of the engineer's copy alone, as git run in the worktree's would read a
-    // config the agent may write.
-    if let Some(head) = tree.head()? {
-        let moved = tree.submodules_moved(&thread.fork, &head)?;
-        let here = moved.into_iter().filter(|(path, commit)| {
-            thread.path.join(path).join(".git").exists() && !repo.submodule_has(path, commit)
-        });
-        found.extend(here.map(|(path, _)| format!("commits in the submodule {path}")));
-    }
+    // pushed too is asked of the engineer's copy alone. One the thread started with is GitHub's;
+    // of a worktree no thread names, which has no start, none is known to be.
+    let started = if submodules.is_empty() || thread.fork.is_empty() {
+        Vec::new()
+    } else {
+        tree.submodules_at(&thread.fork)?
+    };
+    let here = submodules
+        .into_iter()
+        .filter(|at| !started.contains(at) && !repo.submodule_has(&at.0, &at.1));
+    found.extend(here.map(|(path, _)| format!("commits in the submodule {path}")));
 
     Ok(found)
 }
 
-/// Whether the ignored `entry`, a folder's with its trailing `/`, is one a tool makes again.
+/// Whether the ignored `entry` of the worktree at `path` is a folder with nothing in it.
+fn empty_folder(path: &Path, entry: &str) -> bool {
+    entry.ends_with('/')
+        && fs::read_dir(path.join(entry)).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Whether the ignored `entry`, a folder's with its trailing `/`, is one a tool makes again, or is
+/// in a folder of that kind.
 pub(super) fn made_again(entry: &str) -> bool {
-    if let Some(folder) = entry.strip_suffix('/') {
-        let name = folder.rsplit('/').next().unwrap_or(folder);
+    let (above, name) = match entry.strip_suffix('/') {
+        Some(folder) => (folder, folder.rsplit('/').next().unwrap_or(folder)),
+        None => entry.rsplit_once('/').unwrap_or(("", entry)),
+    };
 
-        return REBUILT_FOLDERS.contains(&name);
-    }
-
-    REBUILT_FILES.iter().any(|end| entry.ends_with(end))
+    REBUILT_ENDS.iter().any(|end| name.ends_with(end))
+        || above.split('/').any(|name| REBUILT_FOLDERS.contains(&name))
 }
 
 /// Drops from `entries`, ignored in the worktree of `thread`, those the working tree of `repo`
-/// holds too: a folder cloned from there, or a file of the same bytes.
-///
-/// # Errors
-///
-/// The git error when the ignored folders of `repo` cannot be listed.
-pub(super) fn drop_held(repo: &Repo, thread: &Thread, entries: &mut Vec<String>) -> Result<()> {
-    // A thread that only reads is given no folder (`thread::make`). git is asked for the
-    // engineer's only when there is one to look for.
-    let cloned = if thread.mode == Mode::Work && entries.iter().any(|entry| entry.ends_with('/')) {
-        repo.ignored_folders()?
-    } else {
-        Vec::new()
-    };
+/// holds too: a folder Postil cloned from there, or a file of the same bytes.
+pub(super) fn drop_held(repo: &Repo, thread: &Thread, entries: &mut Vec<String>) {
     entries.retain(|entry| match entry.strip_suffix('/') {
-        Some(folder) => !cloned.iter().any(|name| name == folder),
+        Some(folder) => !thread.cloned.iter().any(|name| name == folder),
         None => !same_file(&repo.root().join(entry), &thread.path.join(entry)),
     });
-
-    Ok(())
 }
 
 /// Whether `theirs` holds the same bytes as the file `here`. A symlink holds nothing of its own.
@@ -164,8 +196,6 @@ fn same_bytes(one: &Path, other: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
     use crate::testing::TempDir;
 
@@ -178,6 +208,8 @@ mod tests {
             ".DS_Store",
             "a/b.pyc",
             "logs/dev.log",
+            "build/static/app.js",
+            "src/tool.egg-info/",
         ] {
             assert!(made_again(entry), "{entry}");
         }
@@ -188,6 +220,7 @@ mod tests {
             "dev.sqlite",
             "target",
             "targets/",
+            "target.d/.env",
         ] {
             assert!(!made_again(entry), "{entry}");
         }

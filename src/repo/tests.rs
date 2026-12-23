@@ -137,10 +137,10 @@ fn an_ignored_file_is_listed_by_its_own_path_in_a_folder_that_holds_nothing_else
     );
 }
 
-/// The submodules a commit moved are read from the trees, each with the commit it names, and
+/// The submodules of a commit are read from its tree, each with the commit it names, and
 /// whether the engineer's copy has that commit is asked of a copy that is there alone.
 #[test]
-fn a_moved_submodule_is_told_with_its_commit_and_whether_the_copy_here_has_it() {
+fn a_submodule_is_told_with_its_commit_and_whether_the_copy_here_has_it() {
     let dir = TempDir::new("repo-submodule-moved");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
@@ -159,11 +159,13 @@ fn a_moved_submodule_is_told_with_its_commit_and_whether_the_copy_here_has_it() 
     let fork = commit("still", &one);
     commit("sub", &one);
     let tip = commit("sub", &two);
+    let (still, sub) = ("still".to_owned(), "sub".to_owned());
+    let at_fork = [(still.clone(), one.clone())];
+    assert_eq!(repo.submodules_at(&fork).unwrap(), at_fork);
     assert_eq!(
-        repo.submodules_moved(&fork, &tip).unwrap(),
-        [("sub".to_owned(), two.clone())]
+        repo.submodules_at(&tip).unwrap(),
+        [(still, one), (sub, two.clone())]
     );
-    assert_eq!(repo.submodules_moved(&tip, &tip).unwrap(), []);
 
     // Not checked out here, the folder is this repository's own: its commits are not the copy's.
     let copy = dir.path().join("sub");

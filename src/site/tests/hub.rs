@@ -4946,6 +4946,7 @@ fn opened_here_by(repo: &TempRepo, pr: &crate::hub::HubItem, agent: &str) {
             last_run: 1,
             state: crate::thread::State::Open,
             skipped: Vec::new(),
+            cloned: Vec::new(),
             pull_request: Some(crate::thread::PullRequest {
                 url: pr.url.clone(),
                 state: crate::thread::PullState::Open,

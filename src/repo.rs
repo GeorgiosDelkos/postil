@@ -3181,47 +3181,25 @@ impl Repo {
         Ok(list.split_terminator('\0').map(str::to_owned).collect())
     }
 
-    /// The submodules that name another commit in commit `to` than in commit `from`, or that are
-    /// new in it: the path of each, and the commit it names in `to`. Reads the two trees, not the
-    /// disk.
+    /// The submodules commit `commit` names: the path of each, and the commit it is at.
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when an id is not a hexadecimal object id, and the git error.
-    pub(crate) fn submodules_moved(&self, from: &str, to: &str) -> Result<Vec<(String, String)>> {
-        check_object_id("commit", from)?;
-        check_object_id("commit", to)?;
+    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id, and the git error.
+    pub(crate) fn submodules_at(&self, commit: &str) -> Result<Vec<(String, String)>> {
+        check_object_id("commit", commit)?;
 
-        let raw = git(
+        let listed = git(
             self.place(),
-            &[
-                "diff",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "--no-ext-diff",
-                from,
-                to,
-                "--",
-            ],
+            &["ls-tree", "-r", "-z", "--full-tree", commit],
         )?;
 
-        // `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0` for each path; a
-        // submodule's mode is 160000.
-        let mut fields = raw.split_terminator('\0');
-        let mut moved = Vec::new();
-        while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
-            let mut change = change.split(' ');
-            if change.nth(1) == Some("160000")
-                && let Some(commit) = change.nth(1)
-            {
-                moved.push((path.to_owned(), commit.to_owned()));
-            }
-        }
-
-        Ok(moved)
+        // `<mode> <type> <object>\t<path>`. A submodule is mode 160000, a gitlink.
+        Ok(listed
+            .split_terminator('\0')
+            .filter_map(|entry| entry.strip_prefix("160000 commit ")?.split_once('\t'))
+            .map(|(commit, path)| (path.to_owned(), commit.to_owned()))
+            .collect())
     }
 
     /// Whether this working tree's own copy of the submodule at `path` has `commit`. No when it

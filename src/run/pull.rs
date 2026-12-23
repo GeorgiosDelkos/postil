@@ -259,19 +259,42 @@ impl Runner {
         Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView::new(thread, work)))
     }
 
-    /// What the worktree of open thread `id` holds that is nowhere else ([`thread::only_here`]),
-    /// which ending or deleting the thread deletes: nothing for any other.
+    /// What the worktree of thread `id` holds that is nowhere else ([`thread::only_here`]), which
+    /// ending or deleting the thread deletes: nothing with no worktree.
     ///
     /// # Errors
     ///
     /// As [`thread::find`] and [`thread::only_here`].
     pub(crate) fn only_here(&self, id: &str) -> Result<Vec<String>> {
         match (self.home.as_deref(), thread::find(&self.repo, id)?) {
-            (Some(home), Some(thread)) if thread.state == thread::State::Open => {
-                thread::only_here(&self.repo, home, &thread)
-            }
+            (Some(home), Some(thread)) => thread::only_here(&self.repo, home, &thread),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// Refuses the engineer's ending or delete of thread `id` while its worktree holds what is
+    /// nowhere else, or it is not known whether it does, so that they are told by name first and
+    /// ask again. Nothing for a thread at work, which is refused for that.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ThreadChanged`], and as [`thread::find`].
+    pub(crate) fn tell_only_here(&self, id: &str) -> Result<()> {
+        if self.thread_busy(id) {
+            return Ok(());
+        }
+        let Some(thread) = thread::find(&self.repo, id)? else {
+            return Ok(());
+        };
+
+        self.refuse_only_here(&thread).map_err(|error| match error {
+            Error::ThreadChanged { .. } => error,
+            unread => Error::ThreadChanged {
+                path: thread.path,
+                found: format!("Postil could not read it: {}", error_chain(&unread)),
+                only_here: true,
+            },
+        })
     }
 
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue

@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wry::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS,
 };
 use wry::http::{Method, Request, Response, StatusCode};
 
@@ -278,7 +278,19 @@ pub(super) fn json_or_error(body: Result<Vec<u8>>) -> Reply {
         Ok(body) => reply(StatusCode::OK, "application/json", body),
         Err(error) => {
             let status = status_of(&error);
-            reply(status, "text/plain", error_chain(&error).into_bytes())
+            let mut refused = reply(status, "text/plain", error_chain(&error).into_bytes());
+            // What the page acts on by name, not by the error's words: asked again with `lose`,
+            // the ending or the delete goes on.
+            if let Error::ThreadChanged {
+                only_here: true, ..
+            } = error
+            {
+                refused
+                    .headers_mut()
+                    .insert("x-postil-refused", HeaderValue::from_static("only-here"));
+            }
+
+            refused
         }
     }
 }

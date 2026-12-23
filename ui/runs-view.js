@@ -270,9 +270,12 @@ export function runsView({
     try {
       const response = await fetch("api/work/delete", {
         method: "POST",
-        body: JSON.stringify({ id }),
+        body: JSON.stringify(runs.endingBody(id, { id })),
       });
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        runs.noteRefused(id, response);
+        throw new Error(await response.text());
+      }
 
       const report = await response.json();
       runs.deleted(report?.deletedRuns);
@@ -2577,11 +2580,10 @@ export function runsView({
   // Whether thread `record` has commits not pushed that a push can send.
   const pushableOf = (record) => commitsOf(record) === "push";
 
-  // What only the worktree of thread `record` holds, asked for while it is open and no run
-  // changes it.
+  // What only the worktree of thread `record` holds, asked for while no run changes it.
   function onlyHereOf(record) {
     const live = () => runs.liveRuns().some((run) => runs.liveThread(run.id) === record.id);
-    return record?.state === "open" && !live() ? runs.onlyHere(record.id) : undefined;
+    return record && !live() ? runs.onlyHere(record.id) : undefined;
   }
 
   function extrasSig(threadId) {
@@ -2735,7 +2737,10 @@ export function runsView({
       try {
         await runs.post(
           "api/thread/apply",
-          threeWay ? { thread: threadId, threeWay: true } : { thread: threadId },
+          runs.endingBody(
+            threadId,
+            threeWay ? { thread: threadId, threeWay: true } : { thread: threadId },
+          ),
         );
         ui.applyConflict.delete(threadId);
         runs.refreshThread(threadId);

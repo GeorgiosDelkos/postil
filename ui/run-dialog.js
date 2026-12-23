@@ -245,10 +245,9 @@ export function runDialog({
     return store.liveRuns().find((run) => store.liveThread(run.id) === root);
   }
 
-  // What only the worktree of thread `record` holds, asked for while it is open and no run
-  // changes it.
+  // What only the worktree of thread `record` holds, asked for while no run changes it.
   function onlyHereOf(record) {
-    return record?.state === "open" && !liveOf(record.id) ? store.onlyHere(record.id) : undefined;
+    return record && !liveOf(record.id) ? store.onlyHere(record.id) : undefined;
   }
 
   // Why a follow-up or a review of the thread that starts at run `root` cannot start now, or

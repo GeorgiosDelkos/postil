@@ -346,6 +346,9 @@ pub(super) struct ApplyThreadBody {
     pub(super) thread: String,
     #[serde(default)]
     pub(super) three_way: bool,
+    /// As [`ThreadBody::lose`].
+    #[serde(default)]
+    pub(super) lose: bool,
 }
 
 /// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
@@ -355,6 +358,10 @@ pub(super) struct ApplyThreadBody {
 pub(super) struct ThreadBody {
     /// The thread, by its first run: `R3`.
     pub(super) thread: String,
+    /// For `discard`: the engineer was told what is only in the thread's worktree, and ends it
+    /// all the same ([`crate::run::Runner::tell_only_here`]).
+    #[serde(default)]
+    pub(super) lose: bool,
 }
 
 /// The body of `POST /api/thread/pr/merge`.

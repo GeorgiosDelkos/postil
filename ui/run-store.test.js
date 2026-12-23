@@ -597,6 +597,31 @@ test("what only a thread's folder holds is read once, again after a change, and 
   assert.deepEqual(errors, []);
 });
 
+test("an ending refused for what only the folder holds goes on when it is asked again", async (t) => {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      if (body.lose) return new Response("{}");
+
+      const headers = { "x-postil-refused": "only-here" };
+      return new Response("nowhere else: .env", { status: 409, headers });
+    }
+
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+
+    return new Response("null");
+  });
+  const { store, errors } = quietStore();
+
+  assert.equal(await store.endThread("R1", "discard"), false);
+  assert.deepEqual(errors, ["nowhere else: .env"]);
+  assert.equal(await store.endThread("R1", "discard"), true);
+  assert.equal(await store.endThread("R2", "discard"), false, "each thread is told of its own");
+  assert.deepEqual(posts, [{ thread: "R1" }, { thread: "R1", lose: true }, { thread: "R2" }]);
+});
+
 test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { reads } = fakeServer(t, { threads: { R1: { id: "R1", state: "open" } } });

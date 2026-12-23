@@ -576,13 +576,29 @@ impl Runner {
                 .filter(Self::has_unapplied_or_unpushed)
                 .map(|thread| thread.id),
         );
+        // And one whose worktree holds what is nowhere else, but for the one the engineer deleted
+        // the last note of. Asked only of those about to go: it reads the whole worktree.
+        let pipeline_ids = self.pipeline_run_ids();
+        let going = |thread: &Thread| {
+            thread.mode == Mode::Work
+                && sent_in != Some(thread.id.as_str())
+                && !kept_runs.contains(&thread.id)
+                && !pipeline_ids.contains(&thread.id)
+                && read_header(&log_file(&dir, &thread.id))
+                    .is_ok_and(|header| !header.notes.iter().any(|note| left.contains(note)))
+        };
+        let alone: Vec<String> = thread::all(&self.repo)?
+            .into_iter()
+            .filter(|thread| going(thread) && self.refuse_only_here(thread).is_err())
+            .map(|thread| thread.id)
+            .collect();
+        kept_runs.extend(alone);
         if !kept_runs.is_empty() {
             expand_linked_runs(&dir, &mut kept_runs);
         }
 
         // Diagrams that cannot be read keep every analysis log.
         let named = analysis::runs_named(&self.repo).ok();
-        let pipeline_ids = self.pipeline_run_ids();
         let mut deleted = Vec::new();
         for number in numbers {
             let id = format!("R{number}");
@@ -1191,8 +1207,9 @@ impl Runner {
                 return None;
             }
 
-            if self.refuse_only_here(stored).is_err() {
-                *kept_only_here += 1;
+            if let Err(error) = self.refuse_only_here(stored) {
+                // One that could not be read is kept too, and is not known to hold anything.
+                *kept_only_here += usize::from(matches!(error, Error::ThreadChanged { .. }));
 
                 return None;
             }
