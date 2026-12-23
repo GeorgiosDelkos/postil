@@ -360,8 +360,11 @@ impl Line {
 
     /// Whether the line ends at a command that fails, at the one at `at`: `set -e` ran before it.
     fn stops_at(&self, at: usize) -> bool {
-        self.last_set(at, |words| {
-            words.first().filter(|flags| flags.contains('e'))
+        self.last_set(at, |words| match words {
+            [flags, option] if option == "errexit" && flags.ends_with('o') => Some(flags),
+            _ => words
+                .iter()
+                .rfind(|word| word.starts_with(['-', '+']) && word.contains('e')),
         })
         .unwrap_or_default()
     }
@@ -386,11 +389,13 @@ impl Line {
             away,
             ..Stashes::default()
         };
-        for part in &self.parts {
+        for (at, part) in self.parts.iter().enumerate() {
+            // One whose result the line hides may have failed.
+            let shows = self.shows(at, part);
             if let Some(script) = &part.script {
                 let inner = script.stashes(stashes.away);
                 stashes = Stashes {
-                    away: inner.away,
+                    away: inner.away || (stashes.away && !shows),
                     puts: stashes.puts || inner.puts,
                     apart: stashes.apart || inner.apart,
                 };
@@ -402,7 +407,7 @@ impl Line {
                 .map(String::as_str)
                 .collect();
             match words[..] {
-                ["stash", "pop" | "apply" | "branch", ..] => stashes.away = false,
+                ["stash", "pop" | "apply" | "branch", ..] => stashes.away &= !shows,
                 [
                     "stash",
                     "list" | "show" | "drop" | "clear" | "create" | "store",
@@ -854,6 +859,7 @@ mod tests {
             "cargo test\nset -e\ngit diff",
             "set -e\ncd ui\nset +e\nnpm test\necho $?",
             "set -o pipefail; set +o pipefail; cargo test | tail",
+            "set -e; set +o errexit; cargo test; git diff",
             "cargo test\ngit diff",
             "cargo test # don't stop\ngit diff",
             "cargo test &",
@@ -918,6 +924,11 @@ mod tests {
             "uv run pytest",
             "uv run --frozen pytest",
             "npm exec -- eslint .",
+            "uv run --extra dev pytest",
+            "mvn -B -ntp test",
+            "mvn clean install -DskipITs",
+            "./gradlew test -Penv=ci",
+            "bash scripts/test.sh -run Foo",
             "python3 -m pytest tests",
             "poetry run ruff check .",
             "npm run build",
@@ -954,6 +965,7 @@ mod tests {
             "pnpm exec playwright install",
             "python -m playwright install",
             "make -n test",
+            "uv run --with pytest python fix.py",
             "npm run dev",
             "make install",
             "python fix.py",

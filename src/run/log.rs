@@ -2673,6 +2673,18 @@ fn past_runners<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
         ("yarn", "exec"),
         ("npm", "exec"),
     ];
+    /// Their options that take the word after them.
+    const VALUED: &[&str] = &[
+        "--with",
+        "--extra",
+        "--group",
+        "--package",
+        "--python",
+        "-p",
+        "-u",
+        "--directory",
+        "--project",
+    ];
 
     while let [first, rest @ ..] = words {
         let bin = program(first);
@@ -2681,8 +2693,15 @@ fn past_runners<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
             _ if matches!(bin.as_str(), "sudo" | "bunx") => rest,
             _ => break,
         };
-        let options = words.iter().take_while(|word| word.starts_with('-'));
-        words = &words[options.count()..];
+        while let [option, rest @ ..] = words
+            && option.starts_with('-')
+        {
+            words = if VALUED.contains(option) {
+                rest.get(1..).unwrap_or_default()
+            } else {
+                rest
+            };
+        }
     }
 
     words
@@ -2732,14 +2751,7 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         return false;
     };
     let bin = program(first);
-    // `bash -n` only parses the script, and `make -n` prints what it would do.
-    let dry = || {
-        rest.iter().any(|word| {
-            matches!(*word, "--dry-run" | "--just-print")
-                || (word.starts_with('-') && !word.starts_with("--") && word.contains('n'))
-        })
-    };
-    if rest.first() == Some(&"install") {
+    if rest.first() == Some(&"install") && !bin.starts_with("mvn") {
         return false;
     }
     // `test:unit`, `check.sh`.
@@ -2776,10 +2788,26 @@ pub(super) fn names_a_check<'a>(words: impl Iterator<Item = &'a str>) -> bool {
             "run" => named(next()),
             script => named(script),
         },
-        "make" | "just" | "gradle" | "gradlew" | "mvn" => !dry() && named(next()),
+        // `make -n` prints what it would do.
+        "make" | "just" => {
+            !rest
+                .iter()
+                .any(|word| matches!(*word, "-n" | "--dry-run" | "--just-print"))
+                && named(next())
+        }
+        "gradle" | "gradlew" => {
+            !rest.iter().any(|word| matches!(*word, "-m" | "--dry-run")) && named(next())
+        }
+        // Maven names what it does in its own words.
+        "mvn" | "mvnw" => rest
+            .iter()
+            .any(|word| matches!(*word, "test" | "verify" | "package" | "install" | "compile")),
+        // `bash -n` only parses the script.
         "sh" | "bash" | "zsh" => {
+            let mut flags = rest.iter().take_while(|word| word.starts_with('-'));
+            let parses = flags.any(|word| word.contains('n'));
             let script = next();
-            !dry()
+            !parses
                 && script.contains('.')
                 && (named(script) || script.ends_with("comment-width.sh"))
         }

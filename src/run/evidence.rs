@@ -236,14 +236,16 @@ impl Evidence {
             .claims
             .iter()
             .map(|claim| {
-                let (work, _) = work_of(&claim.command, self.root.as_deref());
+                // The run's own work, when there is one: a claim has lost its line breaks.
+                let work = last_run(&claim.command).map_or_else(
+                    || work_of(&claim.command, self.root.as_deref()).0,
+                    |run| run.work.clone(),
+                );
                 // `cargo test`, run as `cd <the worktree> && cargo test`.
                 let run = runs.iter().rfind(|run| {
                     run.command == claim.command || (!work.is_empty() && run.work == work)
                 });
-                // The run's own work: a claim has lost its line breaks.
-                let (state, work) =
-                    run.map_or((State::NotSeen, work), |run| (run.state, run.work.clone()));
+                let state = run.map_or(State::NotSeen, |run| run.state);
 
                 Check {
                     command: claim.command.clone(),

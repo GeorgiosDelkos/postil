@@ -190,8 +190,8 @@ A pull request's prefilled Verification section, and Autopilot before it opens o
 the same evidence (`src/run/evidence.rs`) over every turn that could write: the implementer's
 tries, the judge, the follow-ups. A command counts by its last run, and a later turn's edit makes
 an earlier pass stale. A check is a command an agent's report names, or one of the kinds Postil
-knows (`cargo test`, `eslint`, `npm run build`, `make test`), which here it does look for. What
-ran while the work was put away with `git stash` counts for nothing.
+knows (`cargo test`, `eslint`, `npm run build`, `make test`), which here it does look for. A
+pass while the work was put away with `git stash` counts for nothing.
 
 - **A result its command hides is no pass.** `cargo test | tail`, `cargo test || true` and
   `cargo test; git diff` succeed when the tests fail. After `&&`, after a harmless command such as

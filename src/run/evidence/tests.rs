@@ -372,6 +372,12 @@ fn a_pass_of_the_stashed_away_tree_is_not_the_work_s() {
         ],
         &[("git stash && cargo test && git stash pop", 0)],
         &[(stash, 0), ("cargo test && git stash pop", 0)],
+        &[
+            (test, 1),
+            (stash, 0),
+            ("git stash pop | tail", 0),
+            (test, 0),
+        ],
     ] {
         assert!(why(refused).is_some(), "{refused:?}");
     }
@@ -380,6 +386,7 @@ fn a_pass_of_the_stashed_away_tree_is_not_the_work_s() {
         &[(test, 1), (stash, 0), (test, 0), (pop, 0), (test, 0)][..],
         &[(stash, 0), ("git stash pop && cargo test", 0)],
         &[("git stash list", 0), (test, 0)],
+        &[("git stash && cargo test; git stash pop", 0), (test, 0)],
     ] {
         assert_eq!(why(proven), None, "{proven:?}");
     }
@@ -388,10 +395,12 @@ fn a_pass_of_the_stashed_away_tree_is_not_the_work_s() {
 /// A claim of a command of several lines is settled by all it ran, though it is named on one.
 #[test]
 fn a_claim_of_several_lines_is_settled_by_each_of_them() {
-    let claims = [("cargo test one npm test", Claimed::Failed)];
-    let first = [ran("1", "cargo test one\nnpm test", 1)];
-    let checks = checks_of(&[(&first, &claims), (&[ran("2", "cargo test", 0)], &[])]);
-    assert!(unproven(&checks).is_some());
+    for command in ["cargo test one\nnpm test", "cargo test # unit\nnpm test"] {
+        let claims = [(&*spaced(command), Claimed::Failed)];
+        let first = [ran("1", command, 1)];
+        let checks = checks_of(&[(&first, &claims), (&[ran("2", "cargo test", 0)], &[])]);
+        assert!(unproven(&checks).is_some(), "{command}");
+    }
 }
 
 /// A claim is found in the log also when the command there first went where the shell was.
