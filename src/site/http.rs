@@ -48,6 +48,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/voice.js", "text/javascript"),
     page_file!("/icons.js", "text/javascript"),
     page_file!("/settings.js", "text/javascript"),
+    page_file!("/effort.js", "text/javascript"),
     page_file!("/settings-controls.js", "text/javascript"),
     page_file!("/settings-dialog.js", "text/javascript"),
     page_file!("/usage.js", "text/javascript"),

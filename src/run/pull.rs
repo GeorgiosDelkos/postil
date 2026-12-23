@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 
 use crate::agents::find_program;
+use crate::effort::EffortJob;
 use crate::error::{Error, Result, error_chain};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
@@ -920,6 +921,7 @@ impl Runner {
         self.refuse_unless_turn_of(latest_run_id, thread_id)?;
 
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        let agent = settings.for_job(agent, EffortJob::Build);
         let memory = settings.team_memory();
 
         self.begin_pull_work(thread_id, PullWork::FixingCi)?;
@@ -987,6 +989,7 @@ impl Runner {
         }
 
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        let agent = settings.for_job(agent, EffortJob::Build);
         let memory = settings.team_memory();
 
         self.begin_pull_work(thread_id, PullWork::ResolvingConflicts)?;
@@ -1148,6 +1151,7 @@ impl Runner {
         let guidance = self.guidance(role, untrusted, settings.team_memory());
         let prompt = standards::attach_to_prompt(&prompt, role, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        let agent = settings.for_job(agent, EffortJob::Build);
 
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }

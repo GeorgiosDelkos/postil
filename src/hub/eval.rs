@@ -28,7 +28,7 @@ use serde::Deserialize;
 
 use crate::acp::{
     Agent, ContentBlock, ElicitationReply, Event, Launch, PermissionKind, PermissionOption,
-    PermissionResponder, SessionUpdate, StopReason, Stopper,
+    PermissionResponder, SessionAsk, SessionUpdate, StopReason, Stopper,
 };
 use crate::agents::{AgentChoice, Scanner};
 use crate::analysis;
@@ -1244,7 +1244,7 @@ fn run_single_evaluation(
         return Ok(());
     }
 
-    let opened = match starting.open_session(job.ctx.agent.model.as_deref()) {
+    let opened = match starting.open_session(&SessionAsk::of(&job.ctx.agent)) {
         Ok(opened) => opened,
         Err(err) => {
             *lock(active_stopper) = None;
@@ -1253,6 +1253,7 @@ fn run_single_evaluation(
         }
     };
     let agent = opened.agent;
+    let effort = agent.effort().level.clone();
     *lock(&responder_slot) = Some(agent.permission_responder());
 
     let blocks = [ContentBlock::Text { text: prompt_text }];
@@ -1273,10 +1274,16 @@ fn run_single_evaluation(
         return Ok(());
     }
 
-    let agent_label = match &job.ctx.agent.model {
-        Some(model) if !model.trim().is_empty() => format!("{} · {}", job.ctx.agent.name, model),
-        _ => job.ctx.agent.name.clone(),
-    };
+    let model = job.ctx.agent.model.as_deref();
+    let agent_label = [
+        Some(job.ctx.agent.name.as_str()),
+        model.filter(|model| !model.trim().is_empty()),
+        effort.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
     let eval = finish_eval_reply(
         turn.ok,
         &turn.reply,
@@ -1611,6 +1618,7 @@ fn wait_for_eval_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effort::EffortChoice;
     use crate::github::GhIssue;
     use crate::hub::evaluate_issue;
 
@@ -2015,6 +2023,7 @@ mod tests {
                 name: "Fake".to_owned(),
                 command: command.to_owned(),
                 model: Some("fast-1".to_owned()),
+                effort: EffortChoice::default(),
             },
             hub,
             agents,
@@ -2273,6 +2282,7 @@ mod tests {
                 name: "Missing".to_owned(),
                 command: "postil-definitely-missing-agent-bin".to_owned(),
                 model: None,
+                effort: EffortChoice::default(),
             },
             hub,
             agents,
@@ -2435,6 +2445,7 @@ rl.on('line', (line) => {{
                 name: "Fake".to_owned(),
                 command: format!("node {}", script.display()),
                 model: None,
+                effort: EffortChoice::default(),
             },
             hub: hub.clone(),
             agents,
@@ -2597,6 +2608,7 @@ rl.on('line', (line) => {{
                 name: "Fake agent".to_owned(),
                 command: format!("node {}", script.display()),
                 model: None,
+                effort: EffortChoice::default(),
             },
             hub: hub.clone(),
             agents,

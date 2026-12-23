@@ -105,6 +105,7 @@ use crate::acp::ToolKind;
 use crate::acp::{ElicitationReply, StopReason};
 use crate::agents::{self, AgentChoice, Scanner};
 use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
+use crate::effort::EffortRan;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
@@ -355,9 +356,19 @@ struct CachedSummary {
     entry: RunIndexEntry,
 }
 
+/// How a Planning Mode run ended.
+#[derive(Debug)]
+pub(crate) struct PlanRunEnd {
+    pub(crate) run_id: String,
+    pub(crate) ok: bool,
+    pub(crate) reply: String,
+    pub(crate) error: Option<String>,
+    /// The effort it had in effect.
+    pub(crate) effort: EffortRan,
+}
+
 /// Completion callback invoked once when a Planning Mode read-only run finishes, fails, or stops.
-pub(crate) type PlanFinishCallback =
-    Box<dyn FnOnce(String, bool, String, Option<String>) + Send + 'static>;
+pub(crate) type PlanFinishCallback = Box<dyn FnOnce(PlanRunEnd) + Send + 'static>;
 
 /// Parameters for launching a read-only Planning Mode run via [`Runner::start_plan_run`].
 pub(crate) struct PlanRunRequest {
@@ -987,7 +998,7 @@ impl Runner {
     /// Success is derived directly from [`RunState`] so concurrent callers (`start`, `cancel`,
     /// `close`, `on_event`) can never turn a clean turn completion into a false failure.
     pub(super) fn finish_plan_run(&self, run: &Run) {
-        let (id, ok, reply, err) = {
+        let end = {
             let state = run.state();
             if state.header.plan.is_none() || state.live() {
                 return;
@@ -1009,11 +1020,17 @@ impl Runner {
                 ));
             }
 
-            (state.header.id.clone(), ok, reply, err)
+            PlanRunEnd {
+                run_id: state.header.id.clone(),
+                ok,
+                reply,
+                error: err,
+                effort: state.effort.clone(),
+            }
         };
-        let cb = lock(&self.plan_callbacks).remove(&id);
+        let cb = lock(&self.plan_callbacks).remove(&end.run_id);
         if let Some(cb) = cb {
-            cb(id, ok, reply, err);
+            cb(end);
         }
     }
 
@@ -1383,6 +1400,16 @@ impl Runner {
         // the judge that fixes was skipped). A follow-up asks for work, so it never goes on in
         // that conversation: a fresh agent starts, told what the pipeline did.
         let told_to_change_nothing = record.mode == Mode::Work && followed.state().header.read_only;
+        // The effort asked for goes on with the thread, as its agent does, whatever the
+        // settings now say; what follows a stage that only read is another job, the building.
+        let agent = if told_to_change_nothing {
+            agent
+        } else {
+            AgentChoice {
+                effort: followed.state().header.effort.clone(),
+                ..agent
+            }
+        };
         let refused = self.keeps_refused_opencode(&first, evicted, followed);
         let keeps = |slots: &Slots| {
             kept_agent(slots, &first, evicted, followed)
@@ -2280,7 +2307,7 @@ impl Runner {
         );
 
         let Created { run, prompt, marks } =
-            self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
+            self.create_run(&agent, origin, &place, stage_read_only, content)?;
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
@@ -2472,7 +2499,7 @@ impl Runner {
     )]
     fn create_run(
         &self,
-        agent: &str,
+        agent: &AgentChoice,
         origin: Origin,
         place: &Place,
         stage_read_only: bool,
@@ -2492,7 +2519,8 @@ impl Runner {
             sent = Some(prompt);
 
             Ok(Opening {
-                agent,
+                agent: &agent.name,
+                effort: agent.effort.clone(),
                 notes,
                 prompt: text,
                 origin,

@@ -5478,6 +5478,215 @@ test("Settings shows one page at a time, and stays on it when it is drawn again"
   assert.deepEqual(await size(), before, "no edge moves");
 });
 
+// The texts of the choices of the select `locator`.
+const choicesOf = (locator) =>
+  locator.locator("option").evaluateAll((options) => options.map((each) => each.textContent));
+
+test("Settings gives each job an effort word, and says what it comes to on the models in use", async (t) => {
+  const { page, api } = await openProject(t, "plain effort");
+  const { revision, settings: saved } = await api("api/settings");
+  const slot = (model) => ({ name: "Fake", model });
+  const modelTiers = { frontier: [slot("pro")], standard: [slot("fast")], fast: [slot(null)] };
+  await api("api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ revision, settings: { ...saved, modelTiers } }),
+  });
+  await page.reload();
+  await openSettingsPage(page, "Models");
+  const dialog = page.locator("#settings");
+
+  const rows = dialog.locator(".effort-table tbody tr");
+  await until(page, () => {
+    const read = [...document.querySelectorAll(".effort-table tbody tr")].map((row) =>
+      [...row.children].map((cell) => cell.textContent),
+    );
+    const wanted = [
+      ["Fake, Pro", "minimal", "low", "low"],
+      ["Fake, Fast", "Offers no effort setting"],
+      ["Fake, agent default", "low", "medium", "high"],
+    ];
+
+    return JSON.stringify(read) === JSON.stringify(wanted);
+  });
+  assert.equal(await rows.count(), 3, "each model once");
+
+  // Changed from the keyboard, as a radio group is.
+  const build = dialog.getByRole("radiogroup", { name: "Effort: Build" });
+  const chosen = (name) => build.locator('[aria-checked="true"]', { hasText: name });
+  await chosen("Normal").focus();
+  await page.keyboard.press("ArrowRight");
+  await chosen("Deep").waitFor();
+  await until(page, async () => {
+    const view = await (await fetch("api/settings")).json();
+
+    return view.settings.effort.build === "deep";
+  });
+  const { effort } = (await api("api/settings")).settings;
+  assert.deepEqual(effort, {
+    plan: "deep",
+    judge: "deep",
+    build: "deep",
+    review: "normal",
+    map: "normal",
+    triage: "light",
+  });
+  assert.ok(
+    await dialog.locator(".settings-body").evaluate((body) => body.scrollWidth <= body.clientWidth),
+    "nothing runs over the side",
+  );
+});
+
+test("a lane's stage runs at the effort picked for it, and says when that was no longer offered", async (t) => {
+  const { page, api } = await openProject(t, "pipeline effort");
+  const repo = await api("api/repo");
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number: 12,
+    title: "Round the fees",
+    url: "https://github.com/o/r/issues/12",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "middle",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    const repos = [
+      { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+    ];
+    const json = { ...real, repos, items: [item], events: [], unreadEvents: 0 };
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await openHubView(page);
+  await openLane(page, `issue:${repo.root}::12`);
+  const hub = page.locator("#hub");
+  await hub.locator('[data-focus-key="roster-toggle"]').click();
+  const select = (stage, what) => hub.locator(`[data-key="hub-stage-${stage}-${what}"]`);
+  const picked = (stage, level) =>
+    page.waitForFunction(
+      ([key, wanted]) => document.querySelector(`#hub [data-key="${key}"]`)?.value === wanted,
+      [`hub-stage-${stage}-effort`, level],
+    );
+  const offers = (stage, level) =>
+    select(stage, "effort").locator(`option[value="${level}"]`).waitFor({ state: "attached" });
+
+  // The judge's word is Deep, the implementer's Normal.
+  await offers(0, "xhigh");
+  const levels = ["low", "medium (model default)", "high", "xhigh", "max"];
+  assert.deepEqual(await choicesOf(select(0, "effort")), ["Auto, medium", ...levels]);
+  assert.deepEqual(await choicesOf(select(2, "effort")), ["Auto, high", ...levels]);
+  assert.equal(await select(0, "effort").getAttribute("aria-label"), "Effort for stage 1, Fake");
+
+  // Another model drops a level it does not offer, and keeps one it does.
+  await select(0, "effort").selectOption("low");
+  await picked(0, "low");
+  await select(0, "model").selectOption("pro");
+  await offers(0, "minimal");
+  await picked(0, "low");
+  await select(0, "effort").selectOption("minimal");
+  await picked(0, "minimal");
+  await select(0, "model").selectOption("");
+  await offers(0, "xhigh");
+  await picked(0, "");
+  await select(1, "model").selectOption("fast");
+  await hub.locator(".team-member").nth(1).getByText("No effort setting").waitFor();
+
+  await select(0, "model").selectOption("pro");
+  await offers(0, "minimal");
+  await select(0, "effort").selectOption("minimal");
+  await picked(0, "minimal");
+
+  // By the time the lane starts, the reviewer's model no longer offers the level picked.
+  let sent;
+  await page.route("**/api/lane/start", async (route) => {
+    sent = route.request().postDataJSON();
+    sent.stageOverrides[1] = { agent: "Fake", model: "pro", effort: "max" };
+    await route.continue({ postData: JSON.stringify(sent) });
+  });
+  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement" }).click();
+  await until(page, async () => {
+    const pipes = await (await fetch("api/pipelines")).json();
+
+    return pipes.some((pipe) => pipe.stages[1]?.effortRan?.notice);
+  });
+  assert.deepEqual(sent.stageOverrides[0], { agent: "Fake", model: "pro", effort: "minimal" });
+  assert.equal(sent.stageOverrides[2].effort, null, "Auto");
+
+  await stageOf(page, "implement").click();
+  await hub.getByText("no longer offers max, so it ran at its default, low").first().waitFor();
+  await hub.locator('.runs-stage-pill[title^="Peer Reviewer: Fake · pro · low, "]').waitFor();
+  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').click();
+  await hub.locator(".hero", { hasText: "minimal effort" }).waitFor();
+});
+
+test("a plan keeps the effort picked for its planner until the agent or model lacks it", async (t) => {
+  const { page, api } = await openProject(t, "plain effort");
+  const repo = await api("api/repo");
+  const { id } = await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({
+      repoPath: repo.root,
+      repoName: "repo",
+      title: "Faster start",
+      agent: "Fake",
+    }),
+  });
+  await page.reload();
+  await openWorkView(page);
+  const drawer = page.locator("#hub .hub-item .dock-drawer");
+  const open = async () => {
+    await openLane(page, "plan:");
+    await page.locator('#hub .hub-item [data-focus-key="plan-more"]').click();
+    await drawer.waitFor();
+  };
+  await open();
+  const effort = drawer.getByLabel("Effort for the planner, Fake");
+  const offered = (level) =>
+    effort.locator(`option[value="${level}"]`).waitFor({ state: "attached" });
+  const kept = (level) =>
+    until(
+      page,
+      async ([planId, wanted]) => {
+        const { plans } = await (await fetch("api/plans")).json();
+
+        return (plans.find((plan) => plan.id === planId).effort ?? null) === wanted;
+      },
+      [id, level],
+    );
+  await offered("xhigh");
+  assert.equal((await choicesOf(effort))[0], "Auto, high", "a planner thinks deep");
+  await effort.selectOption("max");
+  await kept("max");
+
+  await page.reload();
+  await openWorkView(page);
+  await open();
+  await offered("xhigh");
+  assert.equal(await effort.inputValue(), "max");
+
+  // "pro" has no max: the pick goes once its levels are known.
+  await drawer.getByLabel("Model for Fake").selectOption("pro");
+  await offered("minimal");
+  await kept(null);
+  assert.equal(await effort.inputValue(), "");
+});
+
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await openSettingsPage(page, "Agents");

@@ -14,6 +14,7 @@ import {
 } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
+import { carriedEffort, effortAsk, effortView, effortWord, whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
 import { openNewSheet } from "./new-sheet.js";
@@ -29,7 +30,7 @@ import {
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
-import { modelReports, modelSelect, picker, selectBox } from "./settings-controls.js";
+import { effortSelect, modelReports, modelSelect, picker, selectBox } from "./settings-controls.js";
 
 const PLAN_POLL_MS = 1200;
 const LAUNCH_LANES = ["easy", "middle", "hard"];
@@ -104,6 +105,8 @@ export function planView({
     loadPromise: null,
     loadEpoch: 0,
     modelsSeq: 0,
+    // The plan whose level was carried to a model before that model's levels were known.
+    effortUnsure: null,
     lastJson: null,
     mainDigest: null,
     // What each plan was before its last turn (`turnState`), and the talk last scrolled to.
@@ -116,10 +119,42 @@ export function planView({
   const models = modelReports({
     onChange: () => {
       ui.modelsSeq += 1;
+      settleEffort();
       if (isRendered()) render();
     },
     onError: () => {},
   });
+
+  // Asks for the models of the settings' agents, and for the effort of the planner's.
+  function askModels(plan) {
+    const settings = getSettingsView?.()?.settings;
+    if (!settings) return;
+
+    const { agent } = plannerOf(plan);
+    models.request(settings, agent ? effortAsk([{ name: agent, model: plan.model ?? null }]) : {});
+  }
+
+  // Another model for `plan`'s planner, which keeps the level picked only when it offers it.
+  function pickModel(plan, agent, model) {
+    const { effort, unsure } = carriedEffort(plan.effort, effortView(models.models[agent], model));
+    // Once saved: until then the plan on screen names the model before.
+    void updatePlanPatch(plan.id, { agent, model, effort }).then(() => {
+      ui.effortUnsure = unsure ? plan.id : null;
+    });
+  }
+
+  // Drops the level carried to a model that turned out not to offer it.
+  function settleEffort() {
+    const plan = ui.plans.find((each) => each.id === ui.effortUnsure);
+    if (!plan) return;
+
+    const view = effortView(models.models[plannerOf(plan).agent], plan.model);
+    const { effort, unsure } = carriedEffort(plan.effort, view);
+    if (unsure) return;
+
+    ui.effortUnsure = null;
+    if (effort !== (plan.effort ?? null)) void updatePlanPatch(plan.id, { effort });
+  }
 
   function mdOptsFor(plan) {
     const root = getCurrentRepoRoot?.();
@@ -195,8 +230,6 @@ export function planView({
         ui.loaded = true;
         syncActiveBadge();
         if (isRendered()) {
-          const settingsView = getSettingsView?.();
-          if (settingsView?.settings) models.request(settingsView.settings);
           render();
         }
 
@@ -884,8 +917,14 @@ export function planView({
       const head = el("div", "plan-turn-head");
       const logo = turn.role === "user" ? null : agentLogoIcon(turn.agent);
       if (logo) head.append(logo);
-      head.append(el("strong", "", who), el("span", "row-end", formatAge(turn.createdAt)));
+      head.append(el("strong", "", who));
+      if (turn.role !== "user" && turn.agent) {
+        head.append(el("span", "plan-turn-ran", whoRuns(turn.agent, turn.model, turn.effort)));
+      }
+
+      head.append(el("span", "row-end", formatAge(turn.createdAt)));
       bubble.append(head);
+      if (turn.effort?.notice) bubble.append(el("div", "plan-turn-notice", turn.effort.notice));
       const said = turn.role === "user" ? turn.prompt : turn.reply;
       if (said) bubble.append(markdownView(said, "hub-prose", mdOptsFor(plan)));
       if (turn.error) bubble.append(el("div", "plan-turn-error", turn.error));
@@ -1028,7 +1067,7 @@ export function planView({
         "Planner agent",
         choices.map((name) => [name, name]),
         agent,
-        (next) => void updatePlanPatch(plan.id, { agent: next, model: null }),
+        (next) => void updatePlanPatch(plan.id, { agent: next, model: null, effort: null }),
       );
       const agentCell = el("span", "slot-agent");
       const logo = agentLogoIcon(agent);
@@ -1038,9 +1077,17 @@ export function planView({
         `plan-model-${plan.id}`,
         { name: agent, model: plan.model ?? null },
         models.models[agent],
-        (next) => void updatePlanPatch(plan.id, { agent, model: next ?? null }),
+        (next) => pickModel(plan, agent, next),
       );
-      controls.append(agentCell, modelCell);
+      const effortCell = effortSelect(
+        `plan-effort-${plan.id}`,
+        { name: agent, model: plan.model ?? null, effort: plan.effort ?? null },
+        models.models[agent],
+        effortWord(getSettingsView?.()?.settings, "plan"),
+        (effort) => void updatePlanPatch(plan.id, { agent, effort }),
+        { of: "the planner" },
+      );
+      controls.append(agentCell, modelCell, effortCell);
       nodes.push(controls);
     }
 
@@ -1229,6 +1276,8 @@ export function planView({
       return;
     }
 
+    askModels(plan);
+
     // Without what streams, so that a poll writes the reply in place and leaves the rest alone.
     const { live: _live, ...structuralPlan } = plan;
     const digest = JSON.stringify([
@@ -1246,6 +1295,7 @@ export function planView({
       [...(ui.selectedProposals.get(plan.id) ?? [])],
       ui.modelsSeq,
       plannerOf(plan),
+      effortWord(getSettingsView?.()?.settings, "plan"),
       mdOptsFor(plan).files,
     ]);
     if (digest === ui.mainDigest) {
@@ -1409,8 +1459,6 @@ export function planView({
       ui.mainDigest = null;
     }
 
-    const settingsView = getSettingsView?.();
-    if (settingsView?.settings) models.request(settingsView.settings);
     render();
     if (!ui.loaded || ui.dirtyWhenHidden) {
       ui.dirtyWhenHidden = false;
@@ -1499,11 +1547,7 @@ export function planView({
     invalidateModels() {
       models.reset();
       ui.modelsSeq += 1;
-      if (isRendered()) {
-        const settingsView = getSettingsView?.();
-        if (settingsView?.settings) models.request(settingsView.settings);
-        render();
-      }
+      if (isRendered()) render();
     },
     hasDraft: () => draftTargetPlanId() !== null,
     // Brings what is written and not saved in view, the cursor in it. The Hub has its plan open.

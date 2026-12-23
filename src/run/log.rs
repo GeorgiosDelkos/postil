@@ -42,6 +42,7 @@ use crate::acp::{
     ToolCallContent, ToolCallStatus, ToolKind, TurnEnd, UsageCost,
 };
 use crate::analysis::AnalysisRun;
+use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result};
 use crate::notes;
 use crate::report::Report;
@@ -73,6 +74,8 @@ pub(super) const MAX_LIVE: usize = 3;
 pub(super) struct Opening<'a> {
     /// The agent's name, as the settings give it.
     pub(super) agent: &'a str,
+    /// The effort the run asks for.
+    pub(super) effort: EffortChoice,
     /// The notes the run carries: it goes with the last of them.
     pub(super) notes: Vec<String>,
     /// The prompt's text as it is built when the run is sent. The agent receives it without
@@ -94,9 +97,13 @@ pub(super) enum InThread<'a> {
     Open(&'a str),
 }
 
-/// The run log's format version, in its header line, and the only one read: a log of another
-/// version is not read, as one that does not parse is not ([`parse_header`]).
-const LOG_VERSION: u32 = 10;
+/// The run log's format version, in its header line. A log of another version is not read, as
+/// one that does not parse is not ([`parse_header`]), save one of
+/// [`LOG_VERSION_BEFORE_EFFORT`].
+const LOG_VERSION: u32 = 11;
+
+/// The older version read too: its header lacks only `effort`, as did every run's of its time.
+const LOG_VERSION_BEFORE_EFFORT: u32 = 10;
 
 /// How many times a run's agent that ended its turn on a refusal is asked to go on
 /// ([`Entry::GoOnAsked`]): an agent that keeps asking for what is refused ends its run.
@@ -278,6 +285,8 @@ pub(super) struct RunState {
     pub(super) unmarked: Option<Vec<String>>,
     /// The underlying model id the agent reported for its session, if any.
     model: Option<String>,
+    /// The effort in effect ([`Entry::Effort`]); empty when the agent reports none.
+    pub(super) effort: EffortRan,
     /// Usage metrics reported by the agent during this run.
     usage: RunUsage,
     end: Option<Status>,
@@ -316,6 +325,11 @@ pub(super) struct Header {
     pub(super) id: String,
     /// The agent's name in the settings.
     pub(super) agent: String,
+    /// The effort asked for, which a follow-up asks for too. Not the level it came to, which
+    /// [`Entry::Effort`] says: a level set again as if picked would outlive a changed model.
+    /// Written only when it asks for something.
+    #[serde(default, skip_serializing_if = "EffortChoice::asks_nothing")]
+    pub(super) effort: EffortChoice,
     /// The ids of the notes sent.
     pub(super) notes: Vec<String>,
     /// The prompt's text as it was built when the run was sent; the agent may have received
@@ -528,6 +542,10 @@ pub(crate) enum Entry {
     /// Why a follow-up's earlier conversation could not be reopened: its prompt went to a new
     /// agent told the thread so far (`run/resume.rs`), not the words alone the header holds.
     SessionNotice { notice: String },
+    /// The effort the agent's session runs at, as the agent reports it, and why it is not the
+    /// one asked for when it is not. Logged before the prompt goes; not at all for an agent
+    /// that reports none.
+    Effort(EffortRan),
     /// The engineer asked the agent to stop.
     CancelRequested,
     /// The turn ended.
@@ -705,6 +723,9 @@ pub(crate) struct RunView {
     #[serde(skip_serializing_if = "Option::is_none")]
     ended_at: Option<u64>,
     status: Status,
+    /// The effort in effect ([`Entry::Effort`]).
+    #[serde(skip_serializing_if = "EffortRan::is_empty")]
+    effort: EffortRan,
     /// The entries from the number the page asked for on.
     entries: Vec<Stamped<Entry>>,
     /// How many entries the run has; the page asks for the ones after it next time.
@@ -870,6 +891,7 @@ impl Run {
         let id = format!("R{number}");
         let Opening {
             agent,
+            effort,
             notes,
             prompt,
             origin,
@@ -888,6 +910,7 @@ impl Run {
             version: LOG_VERSION,
             id,
             agent: agent.to_owned(),
+            effort,
             notes,
             prompt,
             started_at: now_secs(),
@@ -1380,6 +1403,7 @@ impl Run {
             started_at: state.header.started_at,
             ended_at: state.ended_at,
             status: state.status(),
+            effort: state.effort.clone(),
             entries: state.stamped_from(after),
             total: state.entries.len(),
             problem: state.problem.clone(),
@@ -1671,6 +1695,7 @@ impl RunState {
             thread_ending: false,
             unmarked: None,
             model: None,
+            effort: EffortRan::default(),
             usage: RunUsage::default(),
             end: None,
             requested: BTreeSet::new(),
@@ -2021,6 +2046,7 @@ impl RunState {
                 Entry::Unreadable { .. }
                 | Entry::Started
                 | Entry::SessionNotice { .. }
+                | Entry::Effort(_)
                 | Entry::AgentNotStarted
                 | Entry::Plan { .. }
                 | Entry::Answer { .. }
@@ -2383,6 +2409,7 @@ impl RunState {
                 self.problem.get_or_insert_with(|| text.clone());
             }
             Entry::SessionNotice { notice } => self.session_notice = Some(notice.clone()),
+            Entry::Effort(ran) => self.effort = ran.clone(),
             Entry::NoAnalysis { problem } => {
                 self.problem.get_or_insert_with(|| problem.clone());
             }

@@ -14,6 +14,7 @@ import {
   unpushedState,
 } from "./hub.js";
 import { blockerOf } from "./blocked.js";
+import { whoRuns } from "./effort.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -114,11 +115,14 @@ function isPlanningPhase(pipeline) {
   return false;
 }
 
+// The planner's last answer in `plan`, whose effort is the one it was drafted with.
+const lastPlannerTurn = (plan) => plan.turns?.findLast((turn) => turn.role === "planner");
+
 function runAgentSubline(run, stage, nowMs) {
   const parts = [];
   const agent = run?.agent ?? stage?.agent ?? null;
   const model = run?.model ?? stage?.model ?? null;
-  if (agent) parts.push(model ? `${agent} · ${model}` : agent);
+  if (agent) parts.push(whoRuns(agent, model, run?.effort ?? stage?.effortRan));
   const live = run && isLive(run);
   if (live && run.startedAt) {
     const elapsed = formatElapsed(run.startedAt, nowMs);
@@ -1702,7 +1706,7 @@ function buildPlanTimeline(item) {
     subline: running
       ? (plan.live?.activity ?? "")
       : plan?.agent
-        ? `${plan.agent}${plan.model ? ` · ${plan.model}` : ""}`
+        ? whoRuns(plan.agent, plan.model, lastPlannerTurn(plan)?.effort)
         : "",
     chips: draftChips,
     preview: truncateText(plan?.lastError || doc?.summary || plan?.goal || "", 140),

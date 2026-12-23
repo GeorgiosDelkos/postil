@@ -56,7 +56,7 @@ pub(super) struct OpenedUnder<'a> {
 /// Each part is a trust boundary or a promise the conversation was made under: another agent
 /// or model is not the one that wrote it, another worktree is not the one it saw, and a
 /// session reopened with team memory or out of the sandbox it ran in would get what it was
-/// not given.
+/// not given. The effort is none: it is set again as the session is reopened.
 pub(super) fn mismatch(session: &AgentSession, now: &OpenedUnder<'_>) -> Option<&'static str> {
     if session.agent != now.choice.name || session.command != now.choice.command {
         Some("the agent in the settings changed")
@@ -73,11 +73,12 @@ pub(super) fn mismatch(session: &AgentSession, now: &OpenedUnder<'_>) -> Option<
     }
 }
 
-/// The id of `agent`'s session, when the agent offers a way to reopen it: `session/resume` or
-/// `session/load`.
-pub(super) fn reopenable(agent: &Agent) -> Option<String> {
+/// The id of `agent`'s session and the effort level it runs at, when the agent offers a way to
+/// reopen it: `session/resume` or `session/load`.
+pub(super) fn reopenable(agent: &Agent) -> Option<(String, Option<String>)> {
     let capabilities = agent.session_capabilities();
-    (capabilities.resume || capabilities.load).then(|| agent.session_id().to_owned())
+    (capabilities.resume || capabilities.load)
+        .then(|| (agent.session_id().to_owned(), agent.effort().level.clone()))
 }
 
 /// Whether a follow-up of `followed` may go on in a reopened session at all: not when
@@ -270,10 +271,10 @@ impl Runner {
         &self,
         thread: &Thread,
         run: &Run,
-        session: Option<String>,
+        session: Option<(String, Option<String>)>,
         under: &OpenedUnder<'_>,
     ) {
-        let Some(session) = session else {
+        let Some((session, effort)) = session else {
             return;
         };
 
@@ -287,6 +288,7 @@ impl Runner {
             agent: under.choice.name.clone(),
             command: under.choice.command.clone(),
             model: under.choice.model.clone(),
+            effort,
             cwd: under.cwd.to_owned(),
             mcp: under.mcp,
             sandboxed: under.sandboxed,
@@ -319,6 +321,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::effort::EffortChoice;
 
     fn session() -> AgentSession {
         AgentSession {
@@ -327,6 +330,7 @@ mod tests {
             agent: "Claude".to_owned(),
             command: "claude-agent-acp".to_owned(),
             model: Some("opus".to_owned()),
+            effort: None,
             cwd: PathBuf::from("/w/r1"),
             mcp: true,
             sandboxed: false,
@@ -341,6 +345,7 @@ mod tests {
             name: "Claude".to_owned(),
             command: "claude-agent-acp".to_owned(),
             model: Some("opus".to_owned()),
+            effort: EffortChoice::default(),
         };
 
         let cwd = Path::new("/w/r1");

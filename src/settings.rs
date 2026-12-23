@@ -13,6 +13,9 @@
 //! `null` for the agent's own default). With no analyzer, analyses go to the agent notes are
 //! sent to (docs/review-assist.md, "An analysis run").
 //!
+//! How hard the agent thinks is no part of a slot: `effort` gives each job a word, for every
+//! model ([`EffortSettings`]).
+//!
 //! The rules, checked when a [`RawSettings`] becomes a [`Settings`] (`TryFrom`), the only way
 //! to make one:
 //! - the code font size is 11 to 20 px and the tab width 2, 4 or 8;
@@ -37,11 +40,17 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice, BUILT_IN};
+use crate::effort::{EffortChoice, EffortJob, EffortWord};
 use crate::error::{Error, Result};
 use crate::files::{Versioned, other_version, parse_versioned, save_json};
 
-/// The format version this build reads and writes.
-const VERSION: u32 = 6;
+/// The format version this build writes.
+const VERSION: u32 = 7;
+
+/// The older version read too: it lacks only `effort`, which takes its defaults, and the next
+/// save writes the file as [`VERSION`] (decided by the owner on 2026-12-23). An older Postil
+/// refuses a file of version 7 by its version, where its `effort` would fail it.
+const VERSION_BEFORE_EFFORT: u32 = 6;
 
 /// The code font sizes offered, in CSS px. 11 is the smallest Geist Mono size that stays
 /// legible on a non-Retina display; 20 fits about 100 columns in the code pane of a 1440 px
@@ -137,6 +146,32 @@ impl Default for LaneSettings {
             hard_human_gate: true,
             auto_triage: true,
             issue_eval_interval_hours: 24,
+        }
+    }
+}
+
+/// How hard the agent of each job thinks. One word per job, whatever model does it, since one
+/// slot does several jobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct EffortSettings {
+    plan: EffortWord,
+    judge: EffortWord,
+    build: EffortWord,
+    review: EffortWord,
+    map: EffortWord,
+    triage: EffortWord,
+}
+
+impl Default for EffortSettings {
+    fn default() -> Self {
+        Self {
+            plan: EffortWord::Deep,
+            judge: EffortWord::Deep,
+            build: EffortWord::Normal,
+            review: EffortWord::Normal,
+            map: EffortWord::Normal,
+            triage: EffortWord::Light,
         }
     }
 }
@@ -250,6 +285,9 @@ pub(crate) struct RawSettings {
 
     /// Model capability tiers (Fast, Standard, Frontier) used by execution lanes.
     model_tiers: ModelTiers,
+
+    /// How hard the agent of each job thinks.
+    effort: EffortSettings,
 
     /// Execution lane and Hub triage preferences.
     lanes: LaneSettings,
@@ -432,6 +470,28 @@ impl Settings {
         self.slot_choices(self.tier_slots(tier))
     }
 
+    /// The word the settings give `job`.
+    pub(crate) fn effort_word(&self, job: EffortJob) -> EffortWord {
+        let effort = &self.0.effort;
+
+        match job {
+            EffortJob::Plan => effort.plan,
+            EffortJob::Judge => effort.judge,
+            EffortJob::Build => effort.build,
+            EffortJob::Review => effort.review,
+            EffortJob::Map => effort.map,
+            EffortJob::Triage => effort.triage,
+        }
+    }
+
+    /// `choice` with the effort the settings give `job`.
+    pub(crate) fn for_job(&self, choice: AgentChoice, job: EffortJob) -> AgentChoice {
+        AgentChoice {
+            effort: EffortChoice::Auto(self.effort_word(job)),
+            ..choice
+        }
+    }
+
     /// Execution lane and Hub triage preferences.
     pub(crate) fn lanes(&self) -> &LaneSettings {
         &self.0.lanes
@@ -472,6 +532,7 @@ impl Settings {
             name: name.to_owned(),
             command: command.to_owned(),
             model,
+            effort: EffortChoice::default(),
         })
     }
 }
@@ -708,6 +769,7 @@ impl Default for RawSettings {
             reviewers: Vec::new(),
             agent_memory: None,
             model_tiers: ModelTiers::default(),
+            effort: EffortSettings::default(),
             lanes: LaneSettings::default(),
             autopilot: AutopilotSettings::default(),
         }
@@ -802,8 +864,14 @@ fn revision_of(json: &str) -> String {
 
 fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
     let shown = file.display();
-    let stored: SettingsFile<RawSettings> =
-        parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
+    let stored: SettingsFile<RawSettings> = parse_versioned(json.as_bytes(), VERSION)
+        .or_else(|error| match error {
+            Versioned::Other(VERSION_BEFORE_EFFORT) => {
+                parse_versioned(json.as_bytes(), VERSION_BEFORE_EFFORT)
+            }
+            other => Err(other),
+        })
+        .map_err(|error| match error {
             Versioned::Other(version) => {
                 format!("{shown} is {}", other_version(version, VERSION))
             }
@@ -902,7 +970,7 @@ mod tests {
         save(&file, &settings, "").unwrap();
 
         let expected = r#"{
-  "version": 6,
+  "version": 7,
   "settings": {
     "theme": "dark",
     "codeFontSize": 14,
@@ -942,6 +1010,14 @@ mod tests {
       "fast": [],
       "standard": [],
       "frontier": []
+    },
+    "effort": {
+      "plan": "deep",
+      "judge": "deep",
+      "build": "normal",
+      "review": "normal",
+      "map": "normal",
+      "triage": "light"
     },
     "lanes": {
       "hardHumanGate": true,

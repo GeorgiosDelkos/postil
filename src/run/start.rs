@@ -12,7 +12,9 @@ use super::{
     AVAILABLE_COMMANDS_GRACE, Held, MAX_REVIEW_QUERY_PATHS, Pending, ReviewSnapshots, Runner,
     START_TIMEOUT, Slot, Slots, Worktree,
 };
-use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, StopReason};
+use crate::acp::{
+    Agent, AvailableCommand, Event, Launch, McpServer, Opened, SessionAsk, StopReason,
+};
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
 use crate::profile::PromptProfile;
@@ -168,6 +170,7 @@ impl Runner {
                     failed(&error);
                 }
                 Ok(opened) => {
+                    let effort = opened.agent.effort().clone();
                     Self::finish_opened_session(
                         slot,
                         pending,
@@ -176,6 +179,7 @@ impl Runner {
                         available_commands.as_deref(),
                     );
                     drop(slots);
+                    runner.stage_effort(&id, &run_id, effort);
                 }
             }
 
@@ -255,10 +259,16 @@ impl Runner {
                 slot.agent = Held::Starting(starting.stopper());
             }
 
-            let model = pending.agent.model.as_deref();
+            let ask = SessionAsk::of(&pending.agent);
             let opened = match &pending.reopen {
-                Some(from) => starting.reopen_session(&from.session.id, model),
-                None => starting.open_session(model),
+                Some(from) => {
+                    let ask = SessionAsk {
+                        ran_at: from.session.effort.as_deref(),
+                        ..ask
+                    };
+                    starting.reopen_session(&from.session.id, &ask)
+                }
+                None => starting.open_session(&ask),
             };
             let Err(error) = &opened else {
                 // An exit held back while the session was reopened ends the run as any does, and

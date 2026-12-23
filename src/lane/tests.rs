@@ -1,4 +1,5 @@
 use super::*;
+use crate::effort::{EffortChoice, EffortWord};
 use crate::settings::RawSettings;
 
 /// Every agent can start: what a stage looks for past its tier is not narrowed.
@@ -552,6 +553,7 @@ fn a_reviewer_differs_by_agent_first_then_by_model_then_takes_the_first() {
         name: name.to_owned(),
         command: format!("{name} acp"),
         model: model.map(str::to_owned),
+        effort: EffortChoice::default(),
     };
 
     let pool = |choices: &[AgentChoice]| -> Vec<(AgentChoice, CapabilityTier)> {
@@ -1797,6 +1799,7 @@ fn author(name: &str, model: Option<&str>) -> AgentChoice {
         name: name.to_owned(),
         command: String::new(),
         model: model.map(ToOwned::to_owned),
+        effort: EffortChoice::default(),
     }
 }
 
@@ -2017,4 +2020,34 @@ fn a_review_avoids_every_agent_that_wrote_the_pull_request() {
     let stages =
         resolve_review_stages(&settings, Lane::Easy, WorkKind::PullRequest, &authors, ANY).unwrap();
     assert_eq!(agents_of(&stages), [("Grok", None)]);
+}
+
+/// Each stage runs at the word the settings give its job, whatever slot does it.
+#[test]
+fn each_stage_takes_the_effort_of_its_job() {
+    let asks = |settings: &Settings, lane| -> Vec<EffortChoice> {
+        resolve_stages(settings, lane, WorkKind::Issue, ANY)
+            .unwrap()
+            .into_iter()
+            .map(|stage| stage.choice.effort)
+            .collect()
+    };
+    let [deep, normal] = [EffortWord::Deep, EffortWord::Normal].map(EffortChoice::Auto);
+    assert_eq!(
+        asks(&settings_with_tiers(), Lane::Hard),
+        [&deep, &deep, &normal, &normal, &normal, &deep].map(Clone::clone)
+    );
+
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude"],
+        "agent": { "name": "Claude" },
+        "effort": { "build": "light", "judge": "normal" },
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let light = EffortChoice::Auto(EffortWord::Light);
+    assert_eq!(
+        asks(&settings, Lane::Middle),
+        [&light, &normal, &normal].map(Clone::clone)
+    );
 }
