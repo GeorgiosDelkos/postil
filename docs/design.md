@@ -2995,6 +2995,14 @@ engineer turns on one by one.
   its check said and when it is made again (`retryAt`), or how far past the limit it is. It is
   said there because a catch-up records no wait. A hold is said for a minute after the last
   launch it held back, and the next check that lets one through ends it (issue #346).
+  The engineer may also limit how many pipelines Autopilot launches in a day
+  (`dailyLaunchLimit`, 1 to 100, no limit by default; the owner's choice, 2026-12-23), over every
+  repository and window. A day is the last 24 hours, so that no midnight lets twice the limit
+  start at once, and what is counted is the history's launches, whatever became of them. Work the
+  engineer starts, or a plan they approve, counts for nothing. Over the limit a launch is queued
+  as `deferredDailyLimit`, a catch-up launches nothing and keeps what is left, however long the
+  limit holds, and the sheet says when the next may start (`api/autopilot`'s `dailyHold`,
+  `autopilotDailyHoldSays`).
   The quota is looked at again before each next stage of a pipeline Autopilot launched
   (`Runner::over_quota`, `Site::stage_over_quota`), as a launch's reading may be hours old by
   then: with no fresh one, one is asked for and waited for, 20 s at most. Past the limit the

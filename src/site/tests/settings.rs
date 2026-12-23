@@ -49,6 +49,7 @@ fn custom_settings() -> serde_json::Value {
             "notifications": "highSignal",
             "maxConcurrentPipelines": 2,
             "quotaPauseThresholdPercent": 80,
+            "dailyLaunchLimit": 10,
             "autoReviewPrs": false,
             "autoPlanHighPriorityIssues": false,
             "autoFixMyFailingCi": false,

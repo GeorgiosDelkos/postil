@@ -553,6 +553,12 @@ impl Site {
             return Taken::NoRoom;
         }
 
+        // It may hold for a day, far past when what merely waits is given up.
+        let daily = settings.autopilot().daily_launch_limit;
+        if daily.is_some_and(|limit| self.autopilot.daily_hold(limit).is_some()) {
+            return Taken::NoRoom;
+        }
+
         if plan.human_gate && room.gated_repos.contains(&repo_root) {
             return Taken::Waits;
         }

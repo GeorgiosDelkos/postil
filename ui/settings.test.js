@@ -8,6 +8,7 @@ import {
   agentState,
   autopilotOf,
   checkedRepositories,
+  dailyLimits,
   setCheckCommands,
   codeMetrics,
   formatSlot,
@@ -721,4 +722,10 @@ test("check commands are kept by repository, and an empty one is removed", () =>
     "/w/api",
   ]);
   assert.deepEqual(setCheckCommands(set, { "/w/api": "" }).settings.autopilot.checkCommands, {});
+});
+
+test("the daily limits offered hold the one that is set", () => {
+  assert.deepEqual(dailyLimits(null), [5, 10, 20, 50]);
+  assert.deepEqual(dailyLimits(10), [5, 10, 20, 50]);
+  assert.deepEqual(dailyLimits(7), [5, 7, 10, 20, 50]);
 });

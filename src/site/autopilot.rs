@@ -1254,6 +1254,23 @@ impl Site {
             return defer("Deferred: a plan in this repository waits for your approval".to_owned());
         }
 
+        let daily = settings.autopilot().daily_launch_limit;
+        if let Some(hold) = daily.and_then(|limit| self.autopilot.daily_hold(limit)) {
+            if !queues {
+                return None;
+            }
+
+            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            let detail = format!(
+                "Deferred: Autopilot is at your daily limit of {}",
+                hold.limit
+            );
+
+            return Some(
+                record_outcome(AutopilotOutcome::DeferredDailyLimit, detail, None) || dropped,
+            );
+        }
+
         if let Some(hold) = self.autopilot_disk_block(item) {
             if !queues {
                 return None;

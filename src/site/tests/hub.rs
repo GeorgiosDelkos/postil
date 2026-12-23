@@ -2035,6 +2035,82 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
     }
 }
 
+/// With as many pipelines launched in the last day as the engineer lets Autopilot start, the next
+/// launch waits in the queue and the sheet says so, a catch-up launches nothing either, and a
+/// higher limit lets both go on.
+#[test]
+fn the_daily_limit_holds_autopilot_launches_and_keeps_them_queued() {
+    let repos = ["a", "b", "c"].map(|name| {
+        let repo = TempRepo::new(&format!("autopilot-daily-{name}"));
+        repo.write("a.txt", "a\n");
+        repo.commit();
+
+        repo
+    });
+
+    let (site, _nudges) = run_site(&repos[0], "cancel");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 4, false);
+    set_autopilot(&site, |ap| ap["dailyLaunchLimit"] = serde_json::json!(1));
+    assert!(get_json(&site, AUTOPILOT).get("dailyHold").is_none());
+
+    let opens = |repo: &TempRepo, number: u64| {
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{number}"), &item)],
+            std::slice::from_ref(&item),
+        );
+    };
+    opens(&repos[0], 21);
+    opens(&repos[1], 22);
+
+    let why = "Deferred: Autopilot is at your daily limit of 1";
+    let waits = vec![("deferredDailyLimit".to_owned(), why.to_owned())];
+    assert_eq!(launches_of(&site, 21), 1);
+    assert_eq!(said_of(&site, 22), waits);
+
+    // Tried again, it waits on, and the history does not grow.
+    assert!(site.drain_pending_autopilot(), "the launch waits on");
+    assert_eq!(said_of(&site, 22), waits);
+
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["dailyHold"]["limit"], 1, "{view}");
+    let until = view["dailyHold"]["until"].as_u64().unwrap();
+    let left = until - crate::usage::now_secs();
+    assert!((86_000..=86_400).contains(&left), "{left}");
+
+    pause_autopilot(&site, true);
+    assert!(get_json(&site, AUTOPILOT).get("dailyHold").is_none());
+    pause_autopilot(&site, false);
+
+    // Turned off and on, what is open is considered: still over the limit, and not recorded.
+    let path = repos[2].root.to_string_lossy().into_owned();
+    let open = sample_auto_issue(&path, 23, "Fix typo in tooltip");
+    site.hub.seed_snapshot(&path, vec![open]);
+    turn_autopilot(&site, false);
+    turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot(), "#23 is left for the next tick");
+    // The limit holds far longer than what waits is waited for.
+    site.backdate_autopilot_catch_up(crate::autopilot::CHECKS_HOLD_SECS);
+    assert!(site.catch_up_autopilot(), "#23 is not given up");
+    assert_eq!(launches_of(&site, 23), 0);
+    assert_eq!(said_of(&site, 23), vec![]);
+
+    set_autopilot(&site, |ap| ap["dailyLaunchLimit"] = serde_json::json!(2));
+    site.drain_pending_autopilot();
+    assert_eq!(launches_of(&site, 22), 1);
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["dailyHold"]["limit"], 2, "{view}");
+
+    set_autopilot(&site, |ap| ap["dailyLaunchLimit"] = serde_json::json!(3));
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 23), 1, "{}", get_json(&site, AUTOPILOT));
+}
+
 /// A catch-up when Autopilot is turned on launches nothing while the disk is short, and
 /// records nothing, as for the quota; the sheet says why, and lists what the catch-up holds
 /// for as long as it holds it (issue #381), and the catch-up takes the issue up once there is
