@@ -29,7 +29,7 @@ use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::panics;
 use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
-use crate::run::check::Checked;
+use crate::run::check::{Checked, OwnCheck};
 use crate::run::events::checked_run_number;
 use crate::run::evidence;
 use crate::run::log::{
@@ -370,6 +370,10 @@ pub(crate) struct PipelineRun {
     /// What came of that step, once the pipeline completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) autopilot_end: Option<AutopilotEnd>,
+    /// How the engineer's check of its work went, when no step of Autopilot's followed its end
+    /// ([`Runner::check_own_work`]); `None` once a later turn changed the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) own_check: Option<OwnCheck>,
     /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
     /// copy that no longer matches was changed by another process since, and a save takes it
     /// over this one's unless this process owns the pipeline ([`theirs_on_disk`]). Never
@@ -2637,6 +2641,7 @@ impl Runner {
             pull_text: None,
             autopilot: request.autopilot,
             autopilot_end: None,
+            own_check: None,
             seen: None,
         };
 
@@ -4155,7 +4160,12 @@ impl Runner {
                     self.pipeline_changed();
                     // The turn's end is logged and its slot let go by now: the step takes the
                     // thread's lock as the page's own Open PR and Push do.
-                    self.take_autopilot_step(thread_id);
+                    let step = self.pipeline(thread_id).map(|p| p.step_under_way());
+                    match step {
+                        Some(true) => self.take_autopilot_step(thread_id),
+                        Some(false) if !read_only => self.check_own_work(thread_id),
+                        _ => {}
+                    }
                 });
                 self.end_panicked_step(thread_id, ended);
             }
@@ -4915,7 +4925,8 @@ fn within_body(mut body: String, goes_on: &str) -> String {
 }
 
 /// Keeps writable pipeline follow-ups (`NeedsDecision` answers, Fix CI, Address Comments) in
-/// `history_run_ids` so `delete_runs_without_notes` never prunes them.
+/// `history_run_ids` so `delete_runs_without_notes` never prunes them, and drops what the check
+/// said of the work before them.
 fn record_pipeline_follow_up(
     pipeline: &mut PipelineRun,
     ended_id: &str,
@@ -4924,6 +4935,7 @@ fn record_pipeline_follow_up(
     let is_new = writable_follow_up && !pipeline.run_ids().any(|id| id == ended_id);
     if is_new {
         pipeline.history_run_ids.push(ended_id.to_owned());
+        pipeline.own_check = None;
     }
 
     is_new

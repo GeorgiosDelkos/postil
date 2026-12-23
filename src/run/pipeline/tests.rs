@@ -77,6 +77,7 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
         pull_text: None,
         autopilot: None,
         autopilot_end: None,
+        own_check: None,
         seen: None,
     }
 }
@@ -2471,6 +2472,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         pull_text: None,
         autopilot: None,
         autopilot_end: None,
+        own_check: None,
         seen: None,
     };
     map.insert(pipeline.id.clone(), pipeline);
@@ -5350,4 +5352,22 @@ fn a_pull_request_postil_writes_resolves_its_issue_and_closes_no_other() {
         format!("{}f{j}ixes #3 and much… (#42)", "Split ".repeat(8))
     );
     assert!(title.replace(j, "").chars().count() <= super::super::pull::TITLE_LENGTH);
+}
+
+#[test]
+fn a_check_postil_closed_on_was_stopped_and_a_later_turn_drops_what_one_said() {
+    let dir = TempDir::new("pipeline-own-check");
+    let file = dir.path().join("pipelines.json");
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &HARD);
+
+    pipeline.own_check = Some(OwnCheck::UnderWay);
+    pipeline.owner_pid = None;
+    assert!(store::mark_interrupted(&file, &mut pipeline));
+    assert_eq!(pipeline.own_check, Some(OwnCheck::Stopped));
+    assert!(!store::mark_interrupted(&file, &mut pipeline));
+
+    assert!(!record_pipeline_follow_up(&mut pipeline, "R2", false));
+    assert_eq!(pipeline.own_check, Some(OwnCheck::Stopped));
+    assert!(record_pipeline_follow_up(&mut pipeline, "R3", true));
+    assert_eq!(pipeline.own_check, None);
 }

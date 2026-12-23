@@ -107,6 +107,7 @@ impl Runner {
             return Err(Error::TurnRunning);
         }
 
+        self.stop_own_check(id);
         let _lock = hold_thread_lock(&self.repo.runs_dir(), id)?;
 
         if self.thread_busy(id) {
@@ -697,6 +698,7 @@ impl Runner {
                     if let Some(stored) = stored
                         && !self.thread_busy(&stored.id)
                     {
+                        self.stop_own_check(&stored.id);
                         held.push((stored, lock));
                     }
                 }
@@ -800,6 +802,7 @@ impl Runner {
 
         self.refuse_during_pull_work(id)?;
 
+        self.stop_own_check(id);
         let lock_guard = hold_thread_lock(&dir, id)?;
 
         if self.thread_busy(id) {
@@ -1152,6 +1155,8 @@ impl Runner {
             if !eligible {
                 return None;
             }
+
+            self.stop_own_check(id);
 
             if let Some(home) = self.home.as_deref()
                 && (thread::check_place(&self.repo, home, stored).is_err()

@@ -625,6 +625,7 @@ mod tests {
             pull_text: None,
             autopilot: None,
             autopilot_end: None,
+            own_check: None,
             seen: None,
         }
     }

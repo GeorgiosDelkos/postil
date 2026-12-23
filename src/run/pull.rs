@@ -1316,7 +1316,7 @@ impl Runner {
     /// Takes thread `id`'s lock, as ending a thread does (`run.rs`, "Threads and locks"): only
     /// while the thread is not busy in this window, a pipeline between two stages included,
     /// whose next stage would otherwise find the lock held, and fail as if another window
-    /// held it.
+    /// held it. Stops the engineer's check of the thread's work ([`Runner::check_own_work`]).
     ///
     /// # Errors
     ///
@@ -1329,6 +1329,8 @@ impl Runner {
         if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
+
+        self.stop_own_check(id);
 
         let lock = match hold_thread_lock(&self.repo.runs_dir(), id) {
             Ok(lock) => lock,

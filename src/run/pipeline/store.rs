@@ -17,6 +17,7 @@ use crate::files::{
     self, Stored, load_versioned, load_versioned_migrating, save_json, write_atomically,
 };
 use crate::lane::WorkKind;
+use crate::run::check::OwnCheck;
 use crate::sync::lock;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -478,12 +479,18 @@ impl PipelineRun {
 }
 
 /// Marks what Postil closed on in `p`, read from `file`: its run ([`stop_if_interrupted`]) and
-/// Autopilot's step for it ([`end_if_interrupted`]). Returns whether either was marked.
+/// Autopilot's step for it ([`end_if_interrupted`]), and the engineer's check of its work, which
+/// ended with Postil. Returns whether any was marked.
 pub(super) fn mark_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
     let stopped = stop_if_interrupted(file, p);
     let ended = end_if_interrupted(file, p);
 
-    stopped || ended
+    let unchecked = p.own_check == Some(OwnCheck::UnderWay) && !p.owned_elsewhere(file);
+    if unchecked {
+        p.own_check = Some(OwnCheck::Stopped);
+    }
+
+    stopped || ended || unchecked
 }
 
 /// Marks `p`, read from `file`, stopped when it is running and no live Postil process owns it:

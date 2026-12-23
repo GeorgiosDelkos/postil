@@ -100,6 +100,11 @@ impl Groups {
             kill_group(group);
         }
     }
+
+    /// Whether [`Groups::close`] was called.
+    pub(crate) const fn is_closed(&self) -> bool {
+        self.closed
+    }
 }
 
 /// Runs `command` to its end within `limits`, in a process group of its own. Its standard

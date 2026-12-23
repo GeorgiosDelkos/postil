@@ -1,13 +1,18 @@
-//! The check Postil runs itself on a thread's work before Autopilot opens its pull request or
-//! pushes to it: the command the engineer set for the repository in Settings, in the thread's
-//! worktree, on the very commit that is then sent.
+//! The check Postil runs itself on a thread's work: the command the engineer set for the
+//! repository in Settings, in the thread's worktree. Before Autopilot opens the work's pull request
+//! or pushes to it, on the very commit that is then sent ([`Runner::check_work`]); and once a
+//! pipeline that is the engineer's to finish completes, to tell them how the work stands
+//! ([`Runner::check_own_work`]).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::child::{self, ShellEnd};
+use serde::{Deserialize, Serialize};
+
+use crate::child::{self, Groups, ShellEnd};
 use crate::error::{Error, Result, error_chain};
 use crate::redact;
 use crate::review;
@@ -38,6 +43,25 @@ pub(super) enum Checked {
     /// The work is not known to hold, and why.
     Not(String),
 }
+
+/// How the engineer's check of their own pipeline's work went, kept with the pipeline until its
+/// work changes ([`Runner::check_own_work`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum OwnCheck {
+    /// Running. One a load finds with no live Postil behind it was cut short.
+    UnderWay,
+    /// It passed at `commit`.
+    Passed { command: String, commit: String },
+    /// The work is not known to hold, and why.
+    Failed { why: String },
+    /// Stopped before it was done: the engineer went on with the thread, or closed the project.
+    Stopped,
+}
+
+/// The checks of the engineer's own pipelines under way, by thread id: each its own, to be stopped
+/// alone.
+pub(super) type OwnChecks = HashMap<String, Arc<Mutex<Groups>>>;
 
 impl Runner {
     /// Wires what gives the command that checks the repository's work
@@ -94,7 +118,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let job = move |search_path: &std::ffi::OsStr| {
             let _held = held;
-            let ran = runner.run_check(&thread, &command, search_path);
+            let ran = runner.run_check(&thread, &command, search_path, &runner.checks);
 
             Ok(ran.map_or_else(Checked::Not, |()| {
                 left_as_it_was(&runner, &home, &thread, tip)
@@ -105,14 +129,141 @@ impl Runner {
         Ok(())
     }
 
-    /// Runs `command` in the worktree of `thread`: in the sandbox, and without the credentials a
-    /// shell may have exported, when the thread is an untrusted one, as each that Autopilot
-    /// launched is. The error says why the work is not known to hold.
+    /// Runs the check on the work of pipeline `id`, which completed and is the engineer's to
+    /// finish, and keeps with the pipeline how it went (the owner's choice, 2026-12-23). It tells
+    /// them, and never holds them up: it takes no lock of the thread, which would count as one of
+    /// the repository's live runs, and is stopped by whatever they do there next
+    /// ([`Runner::stop_own_check`]). Nothing runs with no command set.
+    pub(super) fn check_own_work(self: &Arc<Self>, id: &str) {
+        let Some(command) = self.check_command() else {
+            return;
+        };
+
+        let groups = Arc::new(Mutex::default());
+        lock(&self.own_checks).insert(id.to_owned(), Arc::clone(&groups));
+        // A project that closed before this check was listed did not stop it.
+        if self.slots().closed {
+            self.stop_own_check(id);
+        }
+        self.keep_own_check(id, OwnCheck::UnderWay);
+
+        let (runner, thread, mine) = (Arc::clone(self), id.to_owned(), Arc::clone(&groups));
+        let job = move |search_path: &std::ffi::OsStr| {
+            runner.run_own_check(&thread, &command, search_path, &mine)
+        };
+        let (runner, thread) = (Arc::clone(self), id.to_owned());
+        let after = move |ended: Option<OwnCheck>| {
+            let ended = match ended {
+                Some(passed @ OwnCheck::Passed { .. }) => passed,
+                _ if lock(&groups).is_closed() => OwnCheck::Stopped,
+                Some(ended) => ended,
+                None => OwnCheck::Failed {
+                    why: "Postil could not run your check".to_owned(),
+                },
+            };
+            {
+                // A pipeline that completed again since has another check, which says how it is.
+                let mut checks = lock(&runner.own_checks);
+                let latest = checks.get(&thread);
+                if latest.is_some_and(|latest| !Arc::ptr_eq(latest, &groups)) {
+                    return;
+                }
+                checks.remove(&thread);
+            }
+            runner.keep_own_check(&thread, ended);
+        };
+        self.spawn_job(id, false, job, after);
+    }
+
+    /// Stops the engineer's check of the work of thread `id`, when one is under way: what they do
+    /// there next neither waits for it nor finds it at work in the worktree.
+    pub(super) fn stop_own_check(&self, id: &str) {
+        let check = lock(&self.own_checks).get(id).cloned();
+        if let Some(check) = check {
+            lock(&check).close();
+        }
+    }
+
+    /// Stops every check of an engineer's own pipeline: the project is closing.
+    pub(super) fn stop_own_checks(&self) {
+        for check in lock(&self.own_checks).values() {
+            lock(check).close();
+        }
+    }
+
+    /// Whether a check of an engineer's own pipeline is under way.
+    pub(super) fn checks_own_work(&self) -> bool {
+        !lock(&self.own_checks).is_empty()
+    }
+
+    /// Keeps `check` with pipeline `id`, and tells the page.
+    fn keep_own_check(&self, id: &str, check: OwnCheck) {
+        {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(id) else {
+                return;
+            };
+            pipeline.own_check = Some(check);
+            self.persist_pipelines(&mut map);
+        }
+
+        self.pipeline_changed();
+    }
+
+    /// Runs `command` on the work of thread `id`, and says how it went: nothing of the work when
+    /// it moved on meanwhile, as another window can make it.
+    fn run_own_check(
+        &self,
+        id: &str,
+        command: &str,
+        search_path: &std::ffi::OsStr,
+        groups: &Mutex<Groups>,
+    ) -> Result<OwnCheck> {
+        if self.thread_busy(id) || self.pull_work_under_way(id) {
+            return Ok(OwnCheck::Stopped);
+        }
+
+        let home = self.home.clone().ok_or(Error::NoHome)?;
+        let Some(thread) = thread::find(&self.repo, id)?
+            .filter(|thread| !thread.state.ended() && thread.path.is_dir())
+        else {
+            return Ok(OwnCheck::Stopped);
+        };
+        let tip = match thread::check(&self.repo, &home, &thread) {
+            Ok(tip) => tip,
+            Err(error) => {
+                let why = format!("your check did not run: {}", error_chain(&error));
+
+                return Ok(OwnCheck::Failed { why });
+            }
+        };
+
+        let ran = self.run_check(&thread, command, search_path, groups);
+        let moved = !thread.path.is_dir()
+            || thread::check(&self.repo, &home, &thread).is_ok_and(|now| now != tip);
+
+        Ok(match ran {
+            Err(_) if moved => OwnCheck::Stopped,
+            Err(why) => OwnCheck::Failed { why },
+            Ok(()) => match left_as_it_was(self, &home, &thread, tip) {
+                Checked::Passed(commit) => OwnCheck::Passed {
+                    command: redact::tokens(command),
+                    commit,
+                },
+                Checked::Not(why) => OwnCheck::Failed { why },
+            },
+        })
+    }
+
+    /// Runs `command` in the worktree of `thread`, stopped when `groups` is closed: in the sandbox,
+    /// and without the credentials a shell may have exported, when the thread is an untrusted one,
+    /// as each that Autopilot launched is. The error says why the work is not known to hold.
     fn run_check(
         &self,
         thread: &Thread,
         command: &str,
         search_path: &std::ffi::OsStr,
+        groups: &Mutex<Groups>,
     ) -> std::result::Result<(), String> {
         let shown = redact::tokens(command);
         let mode = SandboxMode::for_untrusted(thread.untrusted);
@@ -122,7 +273,7 @@ impl Runner {
 
         let limit = *lock(&self.check_limit);
 
-        match child::run_shell(&mut process, limit, READ, &self.checks) {
+        match child::run_shell(&mut process, limit, READ, groups) {
             ShellEnd::NotStarted(error) => Err(format!(
                 "your check `{shown}` could not be started: {error}"
             )),

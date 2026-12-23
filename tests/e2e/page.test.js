@@ -10984,6 +10984,17 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     .waitFor();
   assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
 
+  // The engineer's check is said as it goes, on the page left open, and holds no button up.
+  const checked = async (ownCheck, text) => {
+    pipelines = pipelines.map((p) => (p.id === "R80" ? { ...p, ownCheck } : p));
+    await page.evaluate(() => window.postil.runChanged());
+    await view.locator(".own-check", { hasText: text }).waitFor();
+    assert.equal(await view.locator('button[data-focus-key="pr:R80"]').isEnabled(), true);
+  };
+  await checked({ state: "underWay" }, "Running your check");
+  const why = "your check `npm test` failed (exit 1): 2 broke";
+  await checked({ state: "failed", why }, "Your check `npm test` failed (exit 1): 2 broke");
+
   // Applying it here is behind More.
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();

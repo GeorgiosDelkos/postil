@@ -13,6 +13,7 @@ import {
   isPassingCheck,
   pipelineStatusLabel,
   prNumberOf,
+  ownCheckNote,
   pullWorkText,
   runCardLine,
   runWork,
@@ -189,6 +190,35 @@ test("pull request work under way is said in words, and nothing else is", () => 
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));
   }
+});
+
+test("how the engineer's check of their own pipeline's work went is said", () => {
+  const checked = (ownCheck) => makePipeline("R1", { status: "completed", ownCheck });
+  const open = { hasPr: false, ahead: false };
+  const passed = checked({ state: "passed", command: "npm test", commit: "abc1234def" });
+  const failed = checked({
+    state: "failed",
+    why: "your check `npm test` failed (exit 1): 2 broke",
+  });
+  const text = (pipeline, at) => ownCheckNote(pipeline, at)?.text ?? null;
+
+  assert.equal(text(checked(undefined), open), null);
+  assert.match(text(checked({ state: "underWay" }), open), /^Running your check/);
+  assert.equal(text(passed, open), "Your check `npm test` passed at abc1234");
+  assert.equal(
+    text(checked({ state: "stopped" }), open),
+    "Your check was stopped before it was done",
+  );
+  assert.deepEqual(ownCheckNote(failed, open), {
+    text: "Your check `npm test` failed (exit 1): 2 broke",
+    tone: "error",
+  });
+
+  // On its pull request only a failure still matters, and nothing once the thread ended.
+  const sent = { hasPr: true, ahead: false };
+  assert.equal(text(passed, sent), null);
+  assert.notEqual(text(failed, sent), null);
+  assert.equal(text(failed, { ...open, ended: true }), null);
 });
 
 test("what Autopilot did not do for its pipeline is said until the engineer has done it", () => {

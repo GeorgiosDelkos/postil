@@ -358,6 +358,29 @@ export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
 }
 
+// What the engineer's check says of the work of a pipeline that is theirs to finish (`ownCheck`,
+// src/run/check.rs): `{ text, tone }`, or null for none. One that passed or was stopped says
+// nothing more once the work is on its pull request; one that failed does, until the thread ended.
+export function ownCheckNote(pipeline, { hasPr, ahead, ended = false }) {
+  const check = pipeline?.ownCheck;
+  if (!check || pipeline.status !== "completed" || ended) return null;
+
+  if (check.state === "underWay") {
+    return { text: "Running your check. Anything you do here stops it.", tone: "info" };
+  }
+  if (check.state === "failed") {
+    return { text: check.why.replace(/^y/, "Y"), tone: "error" };
+  }
+  if (hasPr && !ahead) return null;
+
+  return check.state === "passed"
+    ? {
+        text: `Your check \`${check.command}\` passed at ${check.commit.slice(0, 7)}`,
+        tone: "info",
+      }
+    : { text: "Your check was stopped before it was done", tone: "info" };
+}
+
 // The lane stage run `id` ran, as `{ pipeline, stage, failed }`, or null for a run of no lane.
 // A stage's latest run failed when its stage did; one a retry or a revised plan took the place of
 // is named by its record in `earlierTries`, and the pipeline's own id, its first run, is its first

@@ -1082,3 +1082,81 @@ fn autopilot_starts_no_next_stage_over_the_quota_and_a_retry_does() {
     assert!(retried["stages"][1]["runId"].is_string(), "{retried}");
     site.shutdown();
 }
+
+/// The engineer's check of pipeline `id`'s work once it is over.
+fn own_check(site: &Site, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let check = pipeline(site, id)["ownCheck"].clone();
+        if !check.is_null() && check["state"] != "underWay" {
+            return check;
+        }
+
+        assert!(Instant::now() < deadline, "the check never ended: {check}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An engineer's own pipeline is checked too once it completes: how that went is told, a failure
+/// with its reason, and Open PR opens the work whatever it says.
+#[test]
+fn your_own_pipeline_is_checked_once_it_completes_and_opens_whatever_the_check_said() {
+    let (repo, site, nudges, gh, _bare) = published("finish-own-check", "pipeline-pr");
+
+    set_check(&site, &repo, "test -f a.txt");
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let passed = own_check(&site, &id);
+    let tip = thread_record(&repo, &id)["tip"].clone();
+    let expected =
+        serde_json::json!({ "state": "passed", "command": "test -f a.txt", "commit": tip });
+    assert_eq!(passed, expected);
+
+    set_check(&site, &repo, "echo 2 broke; exit 3");
+    let id = start(&site, &issue("easy", 62, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let why = "your check `echo 2 broke; exit 3` failed (exit 3): 2 broke";
+    assert_eq!(
+        own_check(&site, &id),
+        serde_json::json!({ "state": "failed", "why": why })
+    );
+    assert!(pipeline(&site, &id)["autopilotEnd"].is_null());
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+    assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+}
+
+/// A check of the engineer's own work holds nothing up: Open PR goes on at once, and stops it with
+/// what it started.
+#[test]
+fn a_check_of_your_own_work_is_stopped_by_what_you_do_next() {
+    let (repo, site, nudges, gh, _bare) = published("finish-own-check-stops", "pipeline-pr");
+    let (mark, late) = (repo.home().join("mark"), repo.home().join("late"));
+    let slow = format!(
+        "(sleep 2; touch '{}') & touch '{}'; sleep 60",
+        late.display(),
+        mark.display()
+    );
+    set_check(&site, &repo, &slow);
+
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let deadline = Instant::now() + 3 * WAIT;
+    while !mark.exists() {
+        assert!(Instant::now() < deadline, "the check never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(pipeline(&site, &id)["ownCheck"]["state"], "underWay");
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+    assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+    assert_eq!(
+        own_check(&site, &id),
+        serde_json::json!({ "state": "stopped" })
+    );
+
+    std::thread::sleep(Duration::from_millis(2300));
+    assert!(!late.exists(), "what the check started outlived it");
+}
