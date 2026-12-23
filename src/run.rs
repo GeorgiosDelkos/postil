@@ -35,6 +35,15 @@
 //! none of the others). The record's `threads.lock` (inside `thread.rs`, which takes no other)
 //! may be taken while the slots are held, so nothing that holds it may take them.
 //!
+//! The pipelines' lock (`Runner::pipelines`) comes after `runs/active.lock`, a thread's lock, the
+//! slots and a run's state: each may be held as it is taken ([`Run::create`] saves the first stage
+//! of a pipeline, [`Runner::seal_if_idle`] asks for an active one with the slots held, a turn's end
+//! whether its run is a stage). So nothing that holds it takes one of those, tells the page or runs
+//! git. Two locks come right before it, and are held with it: `starting_pipelines`, to check that
+//! an issue or pull request has one pipeline, and `pipeline_waits`. After it come those a save or a
+//! claim takes: `pipelines_stamp`, `pipelines_unsaved`, `pipeline_runs_on_disk`, `owner`, and the
+//! file's own `pipelines.lock`, which another window may hold while it saves.
+//!
 //! [`Runner::launch`] reserves its slot under [`Slots`] (`Slot::launching`,
 //! `Slots::launching_analysis`, `Slots::launching_notes`) and releases [`Slots`] before calling
 //! `create_run` (`runs/active.lock` and `threads/<id>.lock`) and `place` (worktree open/commit),
