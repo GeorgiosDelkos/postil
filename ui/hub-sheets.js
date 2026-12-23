@@ -19,20 +19,31 @@ function repoRow(repo, { count, openRepo, mutate }) {
     () => void mutate({ action: "select", path: repo.path, selected: !repo.selected }),
     { label: `Show ${repo.name} on the timeline`, disabled: !repo.exists },
   );
-  const remove = iconButton("trash", `Stop following ${repo.name} (click twice)`, () => {}, {
-    key: `repo-remove:${repo.path}`,
-  });
+  const remove = iconButton(
+    "trash",
+    `Remove ${repo.name} from the Hub and Projects (click twice)`,
+    () => {},
+    {
+      key: `repo-remove:${repo.path}`,
+    },
+  );
   remove.classList.add("hub-repo-remove");
   actOnSecondClick(remove, {
     ...confirmOf.repoUnfollow(repo.path),
     // Its name is what is read out: the armed one says what the next click does.
     arm: () => {
       remove.classList.add("armed");
-      remove.setAttribute("aria-label", `Click again to stop following ${repo.name}`);
+      remove.setAttribute(
+        "aria-label",
+        `Click again to remove ${repo.name} from the Hub and Projects`,
+      );
     },
     disarm: () => {
       remove.classList.remove("armed");
-      remove.setAttribute("aria-label", `Stop following ${repo.name} (click twice)`);
+      remove.setAttribute(
+        "aria-label",
+        `Remove ${repo.name} from the Hub and Projects (click twice)`,
+      );
     },
     act: () => void mutate({ action: "remove", path: repo.path }),
   });

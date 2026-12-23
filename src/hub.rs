@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) use blocked::{BlockerSource, IssueBlocker};
 #[cfg(test)]
 use cache::cache_path;
+pub(crate) use cache::canonical_or_raw;
 use cache::{
-    Reread, SyncFetch, canonical_or_raw, carry_sync_state, collect_recall_jobs, load_monitored,
-    load_repo_cache, open_with_caches, recall_query, repo_components, resolve_item_memories,
-    save_repo_cache,
+    Reread, SyncFetch, carry_sync_state, collect_recall_jobs, load_monitored, load_repo_cache,
+    open_with_caches, recall_query, repo_components, resolve_item_memories, save_repo_cache,
 };
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use links::HubLinkedPr;
@@ -2675,6 +2675,17 @@ impl HubManager {
         lock(&self.inner)
             .listed_path(&canonical, repo_path)
             .is_some()
+    }
+
+    /// The path of every repository listed, selected or not, as `hub.json` has it now.
+    pub(crate) fn listed_paths(&self) -> Vec<String> {
+        self.follow_file();
+
+        lock(&self.inner)
+            .repos
+            .iter()
+            .map(|repo| repo.path.clone())
+            .collect()
     }
 
     /// Each selected repository, and whether its snapshot is GitHub's as read in this process:

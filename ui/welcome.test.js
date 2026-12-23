@@ -540,6 +540,21 @@ test("a moved or deleted recent project can be removed from its tile", async () 
   );
 });
 
+test("every project is shown, however many: the Hub follows each of them", async () => {
+  setUp([]);
+  const listed = Array.from({ length: 14 }, (_, index) => ({
+    name: `p${index}`,
+    path: `/work/p${index}`,
+    exists: true,
+  }));
+  globalThis.fetch = async () => ({ ok: true, json: async () => listed });
+  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  await welcome.loadRecent();
+
+  // The projects, and Open a folder.
+  assert.equal(document.getElementById("recent").children.length, 15);
+});
+
 test("removing a focused recent project restores focus, guards races, and handles errors", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const page = setUp([]);
