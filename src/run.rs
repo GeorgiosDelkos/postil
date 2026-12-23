@@ -1419,17 +1419,7 @@ impl Runner {
 
         let raw_first = thread[0].state().header.id.clone();
         let first = self.thread_of_first_run(raw_first.clone());
-        // A pipeline under way asks for no follow-up: its next stage starts with no request,
-        // and at its Plan Gate nothing is approved yet, so an agent told to go on with the
-        // work would implement a plan the engineer has not answered.
-        let pipeline = self.pipeline_or_on_disk(&first);
-        if let Some(pipeline) = &pipeline {
-            pipeline.refuse_follow_up()?;
-            // The answer makes the pipeline go on, in the window that holds it.
-            if pipeline.status == pipeline::PipelineStatus::NeedsDecision {
-                self.refuse_if_held_elsewhere(pipeline)?;
-            }
-        }
+        let pipeline = self.pipeline_followed_up(&first)?;
 
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
@@ -3268,12 +3258,16 @@ impl Runner {
     }
 
     /// Whether this window has a run under way, a review between two stages, whose next
-    /// stage starts with no request from the page, or a pull request being opened. Closing the
+    /// stage starts with no request from the page, an answer to a decision being taken in, which
+    /// may start one too, or a pull request being opened. Closing the
     /// project does not stop an opening: it finishes and records its URL.
     pub(crate) fn busy(&self) -> bool {
         // The slots are let go before `pull_work` is taken: the two are never held together.
         let running = self.slots().busy();
-        running || self.opening_pull_request() || self.has_running_pipeline()
+        running
+            || self.taking_any_answer()
+            || self.opening_pull_request()
+            || self.has_running_pipeline()
     }
 
     /// Refuses every run from now on when this window has nothing under way ([`Runner::busy`])
@@ -3282,16 +3276,18 @@ impl Runner {
     /// from or put out of the background pool, and start a run after a check made apart from
     /// the close: the close would kill that run unasked. The slots are checked and sealed
     /// under one lock, the one every run starts under ([`Runner::launch`]), so such a run is
-    /// either seen here, and the project kept, or refused. The pipelines and pull requests are
-    /// asked first, their locks never held with the slots': a pipeline started after its check
+    /// either seen here, and the project kept, or refused. The pull requests are
+    /// asked first, their lock never held with the slots': a pipeline started after its check
     /// launches its first stage the same way.
     pub(crate) fn seal_if_idle(&self) -> bool {
         if self.opening_pull_request() || self.has_active_pipeline() {
             return false;
         }
 
+        // The pipelines are asked again: an answer taken in since may have set one going, and is
+        // no longer being taken in by then.
         let mut slots = self.slots();
-        if slots.busy() {
+        if slots.busy() || self.taking_any_answer() || self.has_active_pipeline() {
             return false;
         }
 

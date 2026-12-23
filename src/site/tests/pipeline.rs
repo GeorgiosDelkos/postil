@@ -1478,6 +1478,40 @@ fn stage_statuses(pipeline: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+/// Answers the decision of pipeline `id`, and stops the turn once it wrote half of its work.
+fn stop_halfway(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
+    let run = answer(site, id, "The answer: half.");
+    wait_for(site, nudges, "running");
+
+    let worktree = super::threads::thread(site, id)["path"].clone();
+    let half = Path::new(worktree.as_str().unwrap()).join("half.txt");
+    let deadline = Instant::now() + WAIT;
+    while !half.exists() {
+        assert!(Instant::now() < deadline, "the agent wrote no file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(stop(site).0, StatusCode::OK);
+    wait_for_run(site, nudges, &run);
+}
+
+/// A second question Postil cannot read fails the implementer's stage, though the thread holds
+/// what an earlier answer left: the reviewers are not sent to half of the work.
+#[test]
+fn a_second_question_postil_cannot_read_is_no_answer_carried_out() {
+    let repo = TempRepo::new("lane-decides-garbled");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("middle", 68, false));
+    wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    stop_halfway(&site, &nudges, &id);
+
+    answer(&site, &id, "The answer: garbled.");
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
+    assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
+}
+
 /// The implementer's answer to a decision is reviewed as any implementer's work is, also when it
 /// asked twice.
 #[test]
@@ -1500,17 +1534,7 @@ fn an_answered_decision_goes_on_to_the_reviews() {
     assert_eq!(stage_statuses(&again), waiting, "{again}");
 
     // An answer stopped in its middle leaves its edits, and the pipeline waiting.
-    let third = answer(&site, &id, "The answer: half.");
-    wait_for(&site, &nudges, "running");
-    let worktree = super::threads::thread(&site, &id)["path"].clone();
-    let half = Path::new(worktree.as_str().unwrap()).join("half.txt");
-    let deadline = Instant::now() + WAIT;
-    while !half.exists() {
-        assert!(Instant::now() < deadline, "the agent wrote no file");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(stop(&site).0, StatusCode::OK);
-    wait_for_run(&site, &nudges, &third);
+    stop_halfway(&site, &nudges, &id);
     assert_eq!(pipeline(&site, &id)["status"], "needsDecision");
 
     answer(&site, &id, "The answer: an env var.");

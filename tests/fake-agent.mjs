@@ -960,6 +960,14 @@ async function prompt(id, params) {
 
           return send({ id, result: { stopReason: "cancelled" } });
         }
+        if (promptText.includes("The answer: garbled")) {
+          // A second question, in a block that is not JSON, and no change.
+          say(
+            'Which store?\n\n```json\n{"needsDecision": true, "options": [{"option": "env",}]}\n```',
+          );
+
+          return send({ id, result: { stopReason: "end_turn" } });
+        }
         writeFileSync(`${process.cwd()}/implemented.txt`, "answered\n");
         if (promptText.includes("The answer: hold")) writeFileSync(`${process.cwd()}/hold`, "");
         // Said in a block of its own: its prompt, which it echoes, has the question after a

@@ -340,12 +340,12 @@ export function pullWorkText(work) {
 // (`autopilotEnd`, src/run/pipeline.rs), while that still matters: `{ text, tone, why }` for a
 // draft pull request it did not open (until one is open, `hasPr`) or a fix it did not push
 // (while the thread is `ahead` of its pull request); null for one taken, one being taken, a
-// pipeline of the engineer's, and once the engineer has done it.
-export function autopilotStepNote(pipeline, { hasPr, ahead }) {
+// pipeline of the engineer's, and once the engineer has done it, or `ended` the thread.
+export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
   const end = pipeline?.autopilotEnd;
   if (end?.state !== "left" && end?.state !== "failed") return null;
   // Left as the engineer answered its decision: its reviews still run, or did not get through.
-  if (pipeline.status !== "completed") return null;
+  if (pipeline.status !== "completed" || ended) return null;
 
   const opens = pipeline.kind === "issue";
   if (opens ? hasPr : !ahead) return null;

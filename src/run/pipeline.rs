@@ -3357,6 +3357,46 @@ impl Runner {
         map.insert(id.to_owned(), theirs);
     }
 
+    /// Pipeline `id` once this window took in what another one did to it since: its answer may
+    /// have been given, and its reviews run, there. `None` when there is none.
+    pub(super) fn refreshed_pipeline(&self, id: &str) -> Option<PipelineRun> {
+        let refreshed = self.load_pipeline_from_file(id);
+        let mut map = lock(&self.pipelines);
+        Self::apply_refreshed_pipeline(&mut map, id, refreshed);
+
+        map.get(id).cloned()
+    }
+
+    /// The pipeline of thread `id`, if it has one, for a follow-up of the engineer's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] for one under way, which asks for no follow-up: its next stage
+    /// starts with no request, and at its Plan Gate nothing is approved yet, so an agent told to
+    /// go on with the work would implement a plan the engineer has not answered. Also for one
+    /// that waits for a decision in another window, where the answer makes it go on, and for one
+    /// whose question, still shown here, was answered in another window.
+    pub(super) fn pipeline_followed_up(&self, id: &str) -> Result<Option<PipelineRun>> {
+        let waits = |pipeline: &PipelineRun| pipeline.status == PipelineStatus::NeedsDecision;
+        let asked = self.pipeline(id).as_ref().is_some_and(waits);
+        let Some(pipeline) = self.refreshed_pipeline(id) else {
+            return Ok(None);
+        };
+
+        pipeline.refuse_follow_up()?;
+        if waits(&pipeline) {
+            self.refuse_if_held_elsewhere(&pipeline)?;
+        } else if asked {
+            self.pipeline_changed();
+
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} no longer waits for a decision: it was answered in another window"
+            )));
+        }
+
+        Ok(Some(pipeline))
+    }
+
     /// The diff `pipeline`, a PR review, was made on ([`pr_diff_of`]).
     pub(crate) fn pr_diff(&self, pipeline: &PipelineRun) -> Option<Arc<str>> {
         pr_diff_of(&self.repo.pipelines_file(), pipeline)
@@ -3800,10 +3840,12 @@ impl Runner {
     /// [`Error::PipelineActive`] when another is active for the same item, and as
     /// [`Runner::claim_owner`].
     fn refuse_going_on(&self, id: &str) -> Result<()> {
-        let waiting = self
-            .pipeline(id)
-            .filter(|pipeline| pipeline.status == PipelineStatus::NeedsDecision);
-        let Some(waiting) = waiting else {
+        let waits = |pipeline: &PipelineRun| pipeline.status == PipelineStatus::NeedsDecision;
+        if !self.pipeline(id).as_ref().is_some_and(waits) {
+            return Ok(());
+        }
+
+        let Some(waiting) = self.refreshed_pipeline(id).filter(waits) else {
             return Ok(());
         };
 
@@ -3831,6 +3873,11 @@ impl Runner {
             runner: Arc::clone(self),
             id: id.to_owned(),
         })
+    }
+
+    /// Whether an answer is being taken in, in any thread ([`Runner::taking_answer`]).
+    pub(super) fn taking_any_answer(&self) -> bool {
+        !lock(&self.taking_answers).is_empty()
     }
 
     /// Whether [`Runner::taking_answer`] holds thread `id`.
@@ -4175,10 +4222,16 @@ impl Runner {
             None => None,
         };
 
-        let kind = lock(&self.pipelines)
+        let (kind, status) = lock(&self.pipelines)
             .get(thread_id)
             .filter(|pipeline| implements(pipeline, &id, writable_follow_up))
-            .map(|pipeline| pipeline.kind)?;
+            .map(|pipeline| (pipeline.kind, pipeline.status))?;
+        // It may be a second question, whatever an answer cut short left in the thread.
+        if status == PipelineStatus::NeedsDecision
+            && let Some(why) = &unreadable
+        {
+            return Some(unreadable_decision(why, &reply));
+        }
 
         if uncommitted {
             return Some(format!(

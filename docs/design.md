@@ -2678,11 +2678,13 @@ engineer turns on one by one.
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
   holding a concurrency slot). The stages after the implementer's wait. Once a follow-up that may
   write carries out the engineer's answer, the lane's remaining stages run on every change since
-  the implementer started, an answer cut short before it included, as they would have without the
+  the run that asked started, an answer cut short before it included, as they would have without the
   question (2026-12-23; until then the answer completed the pipeline and nobody reviewed it). The
-  thread counts as busy until the pipeline says whether it goes on, and a pipeline another window
-  holds is answered there. A turn that asks again keeps the pipeline
-  waiting, and one that leaves no change fails the implementer's stage. Should another pipeline
+  thread, and its project, count as busy until the pipeline says whether it goes on. A pipeline
+  another window holds is answered there, and one answered there is not answered again here. A
+  turn that asks again keeps the pipeline waiting. The implementer's stage fails when it asks in a
+  block Postil cannot read, or leaves a thread with no change in it. A Retry of that stage is a new
+  run, and the reviewers read from there, as after any retry. Should another pipeline
   have been started for the same issue or pull request meanwhile, the next stage fails saying so,
   and Retry runs it later. When the engineer applies the work or opens its pull request without
   answering, the waiting stages are skipped. PR reviews separate mechanical findings from `[Decision]` items and

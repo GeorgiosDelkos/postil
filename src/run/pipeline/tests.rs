@@ -4597,11 +4597,43 @@ fn a_thread_whose_answer_is_taken_in_is_busy() {
 
     let taking = runner.taking_answer("R1");
     assert!(taking.is_some());
-    assert!(runner.thread_busy("R1"));
+    assert!(runner.thread_busy("R1") && runner.busy());
+    assert!(
+        !runner.seal_if_idle(),
+        "the project stays open for its reviews"
+    );
     drop(taking);
-    assert!(!runner.thread_busy("R1"));
+    assert!(!runner.thread_busy("R1") && !runner.busy());
 
     assert!(runner.taking_answer("R5").is_none(), "it asked nothing");
+}
+
+/// A window that still shows a question answered in another, closed since, takes in what that one
+/// did rather than write over it.
+#[test]
+fn a_decision_answered_in_another_window_is_not_answered_again() {
+    let dir = TempDir::new("pipeline-decided-before");
+    let runner = runner(&dir);
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut asked = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::NeedsDecision,
+        &stages,
+    );
+    asked.owner_pid = None;
+    insert(&runner, asked);
+
+    let mut done = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    done.owner_pid = None;
+    write_file(&runner.repo.pipelines_file(), &[done]);
+
+    let refused = runner.pipeline_followed_up("R1").unwrap_err();
+    assert!(refused.to_string().contains("another window"), "{refused}");
+    let now = runner.pipeline("R1").unwrap().status;
+    assert_eq!(now, PipelineStatus::Completed);
+    assert!(runner.refuse_going_on("R1").is_ok());
+    assert!(runner.taking_answer("R1").is_none());
 }
 
 /// Another Postil that is running holds the pipeline: it alone may run its reviews.
