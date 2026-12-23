@@ -68,6 +68,7 @@ fn a_panic_while_reading_an_agent_ends_it_and_is_told_as_its_exit() {
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
     let agent = Agent::spawn(&launch, move |event| match event {
