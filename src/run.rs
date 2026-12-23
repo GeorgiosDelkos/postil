@@ -910,11 +910,12 @@ impl Runner {
             title,
             mode: Mode::Read,
         };
+        let profile = PromptProfile::of(&agent.name);
         let new = NewRun::new(agent, memory, Origin::Notes, place);
 
         let mut saved = None;
         let launched = self.launch(self.slots(), new, |run| {
-            let ask = notes::save_ask(&self.repo, checked, run)?;
+            let ask = notes::save_ask(&self.repo, checked, run, profile)?;
             saved = Some((ask.id.clone(), run.to_owned(), ask.review));
             Ok(Content {
                 notes: vec![ask.id],
@@ -1272,7 +1273,8 @@ impl Runner {
     }
 
     /// Launches the analysis run `planned` of `agent`, with team memory as `memory` says, in a
-    /// new read-only thread at commit `fork`, calling `opening` with the run's id under
+    /// new read-only thread at commit `fork`, its prompt ending with the rule that nothing is
+    /// changed ([`notes::ask_rules`]), calling `opening` with the run's id under
     /// `runs/active.lock` before its log exists ([`Run::create`]): an error there
     /// starts nothing.
     ///
@@ -1293,7 +1295,13 @@ impl Runner {
         planned: Planned,
         opening: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
-        let Planned { run, title, prompt } = planned;
+        let Planned {
+            run,
+            title,
+            mut prompt,
+        } = planned;
+        prompt.push_str(&notes::ask_rules(PromptProfile::of(&agent.name)));
+
         let slots = self.slots();
         if slots.analyzing() {
             return Err(analysis_under_way());
@@ -1524,7 +1532,13 @@ impl Runner {
         let same_conversation = kept.is_some() || reopenable.is_some();
         let reviewed = reviewed_since || kept.as_ref().is_some_and(|kept| kept.reviewed);
         let fresh = |mode| Prompt {
-            text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
+            text: fresh_follow_up(
+                &thread,
+                text,
+                mode,
+                pipeline.as_deref(),
+                PromptProfile::of(&agent.name),
+            ),
             files: thread_files(&thread, mode),
         };
         let prompt = if same_conversation {
@@ -1691,7 +1705,7 @@ impl Runner {
         // save (decided 2026-11-27), and the author's conversation stays as it was, for the
         // engineer's next follow-up.
         let prompt = Prompt {
-            text: fresh_draft(&thread, note, record.mode),
+            text: fresh_draft(&thread, note, record.mode, PromptProfile::of(&agent.name)),
             files: thread_files(&thread, record.mode),
         };
 

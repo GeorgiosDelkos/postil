@@ -4464,7 +4464,19 @@ impl Runner {
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings, profile),
         };
 
-        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        self.dressed_stage_prompt(pipeline, stage, &base)
+    }
+
+    /// `base`, the prompt of `stage`, with what every stage's prompt gets around it: the
+    /// repository's standards and the agent's skills.
+    fn dressed_stage_prompt(
+        &self,
+        pipeline: &PipelineRun,
+        stage: &PipelineStageRecord,
+        base: &str,
+    ) -> String {
+        let work = pipeline.stage_work();
+        let role = standards::for_pipeline_stage(work, stage.kind);
         // A PR pipeline runs inside a checkout of `pull/<n>/head`: keep trusted inline rules from
         // `self.repo.root()`, but never direct the agent to read the PR's own `AGENTS.md` or
         // `CLAUDE.md`.
@@ -4473,9 +4485,8 @@ impl Runner {
             pipeline.kind == WorkKind::PullRequest,
             pipeline.team_memory(),
         );
-        let with_standards = standards::attach_to_prompt(&base, role, &guidance);
-        let (skill_task, access) =
-            skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
+        let with_standards = standards::attach_to_prompt(base, role, &guidance);
+        let (skill_task, access) = skills::for_pipeline_stage(work, stage.kind, stage.read_only);
 
         skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
@@ -4906,5 +4917,7 @@ fn apply_stage_outcome(pipeline: &mut PipelineRun, current: usize, outcome: Stag
     }
 }
 
+#[cfg(test)]
+mod prompt_set;
 #[cfg(test)]
 mod tests;
