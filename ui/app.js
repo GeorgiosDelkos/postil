@@ -925,6 +925,8 @@ const hub = hubView({
   getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
   getActiveRepo: () => (state.projectOpen ? (state.repo ?? null) : null),
   getPipelines: () => pipelineGate.pipelines(),
+  // With no project open there is none to read them of.
+  getPipelinesFailure: () => (state.projectOpen ? pipelineGate.failure() : null),
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),
@@ -2585,7 +2587,8 @@ window.postil = {
   // The run changed (src/run.rs); fetch what is new.
   runChanged: () => {
     void runs.sync();
-    void pipelineGate.sync();
+    // Told of by a project in the background too: with none open there are none to read.
+    if (state.projectOpen) void pipelineGate.sync();
   },
   // The Hub changed (src/hub.rs): a sync ended, an event was raised or read, Autopilot launched
   // or was paused. Not told by `runChanged`, which comes with a run's every chunk.

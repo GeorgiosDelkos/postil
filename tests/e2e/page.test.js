@@ -938,6 +938,73 @@ test("the Hub says that a repository's pipelines are not being saved, and why", 
   await page.locator(".hub-main-banner").filter({ hasText: why }).waitFor();
 });
 
+test("the Hub says what it could not read again, until it can", async (t) => {
+  const { page } = await openProject(t);
+  await openWorkView(page);
+  await page.locator(".line-all-clear, .line-lane").first().waitFor();
+  const banner = page.locator("#hub .hub-stale");
+  assert.equal(await banner.isVisible(), false);
+
+  const down = ["hub", "autopilot", "pipelines"].map((name) => `**/api/${name}`);
+  const refuse = (route) => route.fulfill({ status: 500, body: "the disk is gone" });
+  for (const route of down) await page.route(route, refuse);
+  await page.evaluate(() => {
+    window.postil.hubChanged();
+    window.postil.runChanged();
+  });
+  await banner
+    .filter({
+      hasText: /the Hub, Autopilot and the open project's pipelines, .*\(the disk is gone\)/,
+    })
+    .waitFor();
+
+  // Read again with nothing told: the banner names what is left, then goes.
+  await page.unroute(down[0], refuse);
+  await banner.filter({ hasText: /read Autopilot and the open project's pipelines/ }).waitFor();
+  await page.unroute(down[1], refuse);
+  await page.unroute(down[2], refuse);
+  await banner.waitFor({ state: "hidden" });
+});
+
+test("Autopilot that cannot be read does not slow the other reads of the Hub", async (t) => {
+  const { page } = await openProject(t);
+  await openWorkView(page);
+  await page.route("**/api/autopilot", (route) => route.fulfill({ status: 500, body: "busy" }));
+  let reads = 0;
+  await page.route("**/api/hub", async (route) => {
+    reads += 1;
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), ghScanning: true } });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await page
+    .locator("#hub .hub-stale")
+    .filter({ hasText: /read Autopilot, .*busy/ })
+    .waitFor();
+
+  // Each 400 ms while the search for gh goes on; slowed as the failed reads are, the sixth would
+  // come after 12 s.
+  const deadline = Date.now() + 8000;
+  while (reads < 6 && Date.now() < deadline) await page.waitForTimeout(100);
+  assert.ok(reads >= 6, `read ${reads} times`);
+});
+
+test("with no project open, a background project's run asks for no pipelines", async (t) => {
+  const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
+  const site = new URL((await created.json()).base, bridge);
+  const page = await newPage(t);
+  await page.goto(site.href);
+  await page.locator("#hub").waitFor();
+  let asked = 0;
+  await page.route("**/api/pipelines", (route) => {
+    asked += 1;
+    return route.continue();
+  });
+  await page.evaluate(() => window.postil.runChanged());
+  await page.waitForTimeout(500);
+  assert.equal(asked, 0);
+});
+
 test("notes that failed to read show why until a read brings the same notes back", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");
