@@ -10416,6 +10416,90 @@ test("what went wrong stays until it is dismissed, under the signals that pass",
   assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
 });
 
+test("a failure keeps the focus as others come, is taken back once over, and no more than 5 stay", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  const says = (text) => toast.locator(".toast-text", { hasText: text }).waitFor();
+  const dismiss = toast.getByRole("button", { name: "Dismiss" });
+  const onDismiss = () => dismiss.evaluate((node) => node === document.activeElement);
+  const fail = (text) =>
+    page.evaluate(
+      (said) => import("./dom.js").then((dom) => void (window.takeBack = dom.showError(said))),
+      text,
+    );
+  await page.locator("#toggle-files").focus();
+  await fail("Failure 1");
+  await dismiss.focus();
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) await fail(`Failure ${n}`);
+  await says("Failure 7");
+  assert.ok(await onDismiss(), "the focus is on the new signal's button");
+
+  await page.evaluate(() => window.takeBack());
+  for (const n of [6, 5, 4, 3]) {
+    await says(`Failure ${n}`);
+    assert.ok(await onDismiss());
+    await page.keyboard.press("Enter");
+  }
+  await toast.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
+
+  // Told by something else before, it is not known to be over.
+  await fail("Load failed");
+  await fail("Load failed");
+  await page.evaluate(() => window.takeBack());
+  await says("Load failed");
+});
+
+test("a dialog opened after a failure takes the presses where it lies over it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const toast = page.locator("#toast");
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.style.cssText = "inset: 0; width: 100%; height: 100%; max-width: none; max-height: none";
+    const button = document.createElement("button");
+    button.style.cssText = "position: absolute; inset: 0";
+    window.presses = 0;
+    button.addEventListener("click", () => (window.presses += 1));
+    dialog.append(button);
+    document.body.append(dialog);
+    window.overlay = dialog;
+
+    return import("./dom.js").then((dom) => void dom.showError("It went wrong"));
+  });
+  // On the signal's button, once it stands still: it slides in, and lower while a dialog is open.
+  const press = async () => {
+    const { x, y } = await toast.evaluate(async (node) => {
+      const top = () => node.getBoundingClientRect().top;
+      for (let last = null; last !== top();) {
+        last = top();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      const box = node.querySelector(".dialog-close").getBoundingClientRect();
+
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.click(x, y);
+  };
+  const presses = () => page.evaluate(() => window.presses);
+  await page.evaluate(() => window.overlay.showModal());
+  await press();
+  assert.equal(await presses(), 1);
+  assert.ok(await toast.isVisible(), "the failure waits under the dialog");
+
+  // Raised over the dialog, it takes them, until the dialog is opened again.
+  const raise = () =>
+    page.evaluate(() => import("./dom.js").then((dom) => void dom.showError("It went wrong")));
+  await raise();
+  await page.evaluate(() => window.overlay.close());
+  await page.evaluate(() => window.overlay.showModal());
+  await press();
+  assert.equal(await presses(), 2);
+  await raise();
+  await press();
+  assert.equal(await presses(), 2);
+  await toast.waitFor({ state: "hidden" });
+});
+
 test("an agent half written waits while Settings shows another page", async (t) => {
   const { page } = await openProject(t, "plain");
   await openSettingsPage(page, "Agents");

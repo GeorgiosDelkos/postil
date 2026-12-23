@@ -25,7 +25,8 @@ const isFinal = (view) => view.status === "ended" || view.status === "failed";
 // other than the latest ended in it (an analysis, or a run that frees one of the 3 places);
 // `onLoaded()` after an older run was read; `onApplied({ conflicts, kept })` after an Apply,
 // which may have written the working tree, with the files that clash (`Clashes`, src/repo.rs);
-// `onError(text)` with the reason a request failed.
+// `onError(text)` with the reason a request failed; what it returns, if anything, takes that
+// back once a read tried again succeeds.
 export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // The latest run, followed as it changes.
   let run = null;
@@ -59,6 +60,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
   // How long to wait before fetching again after a failed fetch: doubled each failure.
   let retryIn = 1000;
+  // Takes back the failure told since the last read that succeeded; null when none was.
+  let takeBack = null;
 
   // The one retry waiting, or null.
   let retryTimer = null;
@@ -427,13 +430,19 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
         notifySync(previous, liveEnded);
       } while (again);
       retryIn = 1000;
+      takeBack?.();
+      takeBack = null;
     } catch (error) {
       run = previous;
 
       // Latest again, it is no live run beside the latest: `followLive` may have made it one
       // before the pass failed.
       if (previous) liveViews.delete(previous.id);
-      onError(String(error.message ?? error));
+      // Told once until a read succeeds, not at each try.
+      if (!takeBack) {
+        const back = onError(String(error.message ?? error));
+        takeBack = typeof back === "function" ? back : () => {};
+      }
 
       // The nudge behind the failed fetch may have been the run's last, so the fetch is
       // tried again, less often each time it fails.

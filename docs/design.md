@@ -126,7 +126,8 @@ Rules for this app:
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
   goes by itself after 5 s, what asks for the engineer after 9. What went wrong stays until it is
   dismissed: another signal takes its place only while it stands, and the latest 5 are kept, one
-  after the other.
+  after the other. A read that Postil tries again by itself is told once, and taken back when it
+  succeeds. A dialog opened after a signal lies over it, and takes the presses there.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a

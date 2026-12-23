@@ -32,7 +32,39 @@ test("failed fetches keep one retry waiting, not one per failure", async (t) => 
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(fetches, 3);
-  assert.deepEqual(errors, ["offline", "offline", "offline"]);
+  assert.deepEqual(errors, ["offline"], "told once, not at each try");
+});
+
+test("a failed read is taken back once one succeeds, and told again when they fail anew", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let down = true;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (down) throw new Error("offline");
+
+    return Response.json(url === "api/runs" ? { runs: [] } : null);
+  });
+  const said = [];
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => {
+      said.push(text);
+
+      return () => said.push(`${text}: over`);
+    },
+  });
+
+  await store.sync();
+  await store.sync();
+  down = false;
+  await store.sync();
+  await store.sync();
+  assert.deepEqual(said, ["offline", "offline: over"]);
+
+  down = true;
+  await store.sync();
+  assert.deepEqual(said, ["offline", "offline: over", "offline"]);
 });
 
 test("a later reply updates the run and keeps its notes and prompt, which it leaves out", async (t) => {

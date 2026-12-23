@@ -1793,7 +1793,7 @@ export function runsView({
       () => {
         const root = repoRoot?.();
         if (!root) {
-          onError("Open the project to discard its plan.");
+          showToast("Open the project to discard its plan.", "you");
           return;
         }
         void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id }).then(gone);
