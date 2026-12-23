@@ -1726,9 +1726,12 @@ agent but Claude, which signs in through them.
 Postil's own git works in an untrusted thread's worktree inside a fence of its own
 (`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the
 thread's branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and
-reads the same credentials as the agent, that is none, but git's own config. It keeps no record of
+reads the same credentials as the agent, that is none, but git's own config. Nor does it reach the
+SSH agent, start programs outside the sandbox or get the tokens of Postil's environment, as a
+filter in the engineer's config may run a program of the worktree. It keeps no record of
 resolved conflicts (`rerere`). In a repository that keeps its refs in reftables all branches share
-their files, so a pull request's changes are not committed there, and Postil says so. The agent may
+their files, so a pull request can be reviewed and its thread discarded, but changes are not
+committed there, and Postil says so. Files of git-lfs stay pointers. The agent may
 still be running as Postil commits, so the fence, not a look at the files beforehand, is what
 holds. Postil looks at them all the same, to say what is wrong: the git files must be plain files
 and the thread's branch name a commit (`thread::open`), and that branch, or none, must be checked

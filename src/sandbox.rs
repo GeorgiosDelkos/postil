@@ -22,6 +22,27 @@ use std::process::Command;
 /// Path to macOS's built-in Seatbelt wrapper binary.
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
+/// The credentials a shell may have exported, and the socket of its SSH agent, that an agent of an
+/// untrusted checkout, and Postil's git there, are started without.
+pub(crate) const INHERITED_SECRETS: [&str; 16] = [
+    "SSH_AUTH_SOCK",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "PYPI_API_TOKEN",
+    "TWINE_PASSWORD",
+    "DOCKER_AUTH_CONFIG",
+];
+
 /// Sensitive directories under `$HOME` that an untrusted agent checkout must never read.
 #[cfg(any(target_os = "macos", test))]
 const DENIED_HOME_READ_DIRS: &[&str] = &[
@@ -490,7 +511,14 @@ fn build_profile(work: Work<'_>, host: Host<'_>, agent: AgentKind) -> std::io::R
 
     push_ssh_agent_denies(&mut lines, home_real.as_deref(), host.ssh_socket)?;
 
-    // Block launching unsandboxed processes via LaunchServices, AppleEvents, or launchd.
+    push_launch_denies(&mut lines);
+
+    Ok(lines.join("\n"))
+}
+
+/// Blocks launching unsandboxed processes via `LaunchServices`, `AppleEvents`, or launchd.
+#[cfg(any(target_os = "macos", test))]
+fn push_launch_denies(lines: &mut Vec<String>) {
     lines.push("(deny lsopen)".to_owned());
     lines.push("(deny appleevent-send)".to_owned());
     lines.push(
@@ -498,8 +526,6 @@ fn build_profile(work: Work<'_>, host: Host<'_>, agent: AgentKind) -> std::io::R
          (literal \"/usr/bin/osascript\"))"
             .to_owned(),
     );
-
-    Ok(lines.join("\n"))
 }
 
 /// Keeps the SSH agent, which signs in with the engineer's keys, from the sandbox.
@@ -956,9 +982,10 @@ fn sbpl_escape(raw: &str) -> std::io::Result<String> {
 
 /// What Postil's own git runs inside in the worktree of an untrusted thread: it writes only that
 /// worktree, its git record, the shared objects, the thread's own branch and temporary folders,
-/// and reads none of the credentials an agent there may not. The thread's agent may write the git
-/// files there, and may still run as Postil commits: a link or a ref it puts in git's way then
-/// leads nowhere it could not go itself.
+/// and neither reads the credentials nor reaches the services an agent there may not. The thread's
+/// agent may write the git files there, and may still run as Postil commits: a link or a ref it
+/// puts in git's way, or a program there that a filter of the engineer's runs, then does nothing
+/// the agent could not do itself.
 #[derive(Debug)]
 pub(crate) struct GitFence {
     profile: String,
@@ -1007,20 +1034,18 @@ impl GitFence {
         Self::of(
             worktree,
             branch,
-            Path::new(&home),
-            set("TMPDIR").as_deref().map(Path::new),
+            Host {
+                home: Some(Path::new(&home)),
+                tmpdir: set("TMPDIR").as_deref().map(Path::new),
+                ssh_socket: set("SSH_AUTH_SOCK").as_deref().map(Path::new),
+            },
         )
         .map(Some)
     }
 
-    /// The fence around `worktree` on `branch`, for the engineer whose home folder is `home`.
+    /// The fence around `worktree` on `branch`, on the engineer's `host`.
     #[cfg(target_os = "macos")]
-    fn of(
-        worktree: &Path,
-        branch: &str,
-        home: &Path,
-        tmpdir: Option<&Path>,
-    ) -> std::io::Result<Self> {
+    fn of(worktree: &Path, branch: &str, host: Host<'_>) -> std::io::Result<Self> {
         let linked_git = linked_worktree_git_dirs(worktree);
         let Some((_, Some(common))) = &linked_git else {
             return Err(std::io::Error::new(
@@ -1042,7 +1067,7 @@ impl GitFence {
             push_allow_write(&mut lines, "subpath", folder)?;
         }
 
-        if let Some(tmp) = tmpdir {
+        if let Some(tmp) = host.tmpdir {
             push_allow_write(&mut lines, "subpath", canonical_or_raw(tmp))?;
         }
 
@@ -1061,17 +1086,21 @@ impl GitFence {
 
         push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
 
-        let home = PathBuf::from(canonical_or_raw(home));
-        push_credential_denies(&mut lines, &home)?;
-        push_deny_rule(
-            &mut lines,
-            "file-read*",
-            "subpath",
-            &home.join("Library/Keychains"),
-        )?;
-        for file in [".codex/auth.json", ".config/git/credentials"] {
-            push_deny_rule(&mut lines, "file-read*", "literal", &home.join(file))?;
+        let home_real = host.home.map(canonical_or_raw);
+        if let Some(home) = home_real.as_deref().map(Path::new) {
+            push_credential_denies(&mut lines, home)?;
+            push_deny_rule(
+                &mut lines,
+                "file-read*",
+                "subpath",
+                &home.join("Library/Keychains"),
+            )?;
+            for file in [".codex/auth.json", ".config/git/credentials"] {
+                push_deny_rule(&mut lines, "file-read*", "literal", &home.join(file))?;
+            }
         }
+        push_ssh_agent_denies(&mut lines, home_real.as_deref(), host.ssh_socket)?;
+        push_launch_denies(&mut lines);
 
         Ok(Self {
             profile: lines.join("\n"),
@@ -1092,6 +1121,12 @@ impl GitFence {
     pub(crate) fn command(&self, program: &str) -> Command {
         let mut command = Command::new(SANDBOX_EXEC);
         command.args(["-p", &self.profile, "--", program]);
+        for secret in INHERITED_SECRETS {
+            command.env_remove(secret);
+        }
+        // The worktree was checked out with git-lfs's pointers in place of its files
+        // (`Repo::add_worktree_untrusted`), and there is no signing in to fetch them here.
+        command.env("GIT_LFS_SKIP_SMUDGE", "1");
 
         command
     }
@@ -1735,7 +1770,13 @@ mod tests {
         let Some(sandbox) = RealSandbox::new("fence") else {
             return;
         };
-        let fence = GitFence::of(&sandbox.worktree, "postil/r1-own", &sandbox.home, None).unwrap();
+        let host = Host {
+            home: Some(&sandbox.home),
+            tmpdir: None,
+            ssh_socket: Some(&sandbox.socket),
+        };
+        let fence = GitFence::of(&sandbox.worktree, "postil/r1-own", host).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&sandbox.socket).unwrap();
 
         sandbox.can(
             &fence.profile,
@@ -1754,9 +1795,16 @@ mod tests {
                 r#"cat "$H/.config/git/credentials""#,
                 r#"cat "$H/Library/Keychains/login.keychain-db""#,
                 r#"echo x > "$H/.claude/settings.json""#,
+                r#"perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(shift) or die "$!\n"' "$S""#,
+                "/usr/bin/open -h",
+                "/bin/launchctl version",
                 "git update-ref refs/heads/main HEAD",
             ],
         );
+
+        let command = fence.command("git");
+        let secret = command.get_envs().find(|(name, _)| *name == "GH_TOKEN");
+        assert_eq!(secret, Some((OsStr::new("GH_TOKEN"), None)), "taken away");
     }
 
     #[cfg(target_os = "macos")]

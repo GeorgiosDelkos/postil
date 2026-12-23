@@ -1422,6 +1422,15 @@ impl Repo {
         Ok(self.common_dir.get_or_init(|| common))
     }
 
+    /// Whether the repository keeps its refs in tables all branches share, not in files.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the common git dir cannot be read.
+    pub(crate) fn keeps_refs_in_reftables(&self) -> Result<bool> {
+        Ok(self.common_dir()?.join("reftable").is_dir())
+    }
+
     /// The first of this linked worktree's git files, its record's and those of `branch` in the
     /// shared folder, that git did not write: neither a plain file nor a folder, or a branch
     /// that names another ref in place of a commit. Git writes through both.
@@ -1441,6 +1450,13 @@ impl Repo {
             let kind = match path.symlink_metadata() {
                 Ok(found) => found.file_type(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                // With reftable refs `refs/heads` is a file, and no branch has one of its own.
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotADirectory
+                        && self.keeps_refs_in_reftables()? =>
+                {
+                    continue;
+                }
                 Err(_) => return Ok(Some(path)),
             };
             if kind.is_dir() {

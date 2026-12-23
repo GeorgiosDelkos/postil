@@ -1025,20 +1025,10 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
 ///
 /// # Errors
 ///
-/// [`Error::WorktreeGitFiles`] when another branch is checked out, or the repository keeps its
-/// refs in a way that lets no commit be made inside the fence; and the git errors.
+/// [`Error::WorktreeGitFiles`] when another branch is checked out, and the git errors.
 pub(crate) fn check_commits_to(tree: &Repo, thread: &Thread) -> Result<()> {
     if !thread.untrusted {
         return Ok(());
-    }
-
-    // The fence opens one branch's file, and there all branches share theirs.
-    if tree.common_dir()?.join("reftable").is_dir() {
-        return Err(Error::WorktreeGitFiles {
-            path: thread.path.clone(),
-            problem: "Postil commits no pull request's changes in a repository with reftable refs"
-                .to_owned(),
-        });
     }
 
     let current = tree.branch()?;
@@ -1052,6 +1042,26 @@ pub(crate) fn check_commits_to(tree: &Repo, thread: &Thread) -> Result<()> {
             "it is on branch {current}, not the thread's {}",
             thread.branch
         ),
+    })
+}
+
+/// Checks that a commit can be made in `tree`, `thread`'s worktree as [`open`] gave it: not for an
+/// untrusted thread of a repository with reftable refs. Its fence opens the file of one branch, and
+/// there all branches share theirs.
+///
+/// # Errors
+///
+/// [`Error::WorktreeGitFiles`] when none can, and the git errors.
+pub(crate) fn check_can_commit(tree: &Repo, thread: &Thread) -> Result<()> {
+    if !(thread.untrusted && tree.keeps_refs_in_reftables()?) {
+        return Ok(());
+    }
+
+    Err(Error::WorktreeGitFiles {
+        path: thread.path.clone(),
+        problem: "it holds a pull request's changes, which Postil does not commit in a repository \
+                  with reftable refs"
+            .to_owned(),
     })
 }
 
@@ -2070,10 +2080,45 @@ mod tests {
         fs::write(record.join("HEAD"), format!("{fork}\n")).unwrap();
         let tree = open(&repo, &home, &thread).unwrap();
         check_commits_to(&tree, &thread).unwrap();
+    }
 
-        fs::create_dir(common.join("reftable")).unwrap();
-        let error = check_commits_to(&tree, &thread).unwrap_err();
+    /// With reftable refs a pull request's thread can be reviewed and discarded, not committed to.
+    #[test]
+    fn an_untrusted_thread_with_reftable_refs_is_opened_and_checked_but_takes_no_commit() {
+        let dir = TempDir::new("thread-reftable");
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet", "--ref-format=reftable"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        if !made.status.success() {
+            eprintln!("skipped: this git knows no reftable refs");
+
+            return;
+        }
+
+        let repo = Repo::open(&root).unwrap();
+        git(
+            &root,
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        );
+        let fork = git(&root, &["rev-parse", "HEAD"]);
+        let home = dir.path().join("home");
+        let mut thread = plan(&repo, Some(&home), "R1", &fork, "Fix").unwrap();
+        thread.untrusted = true;
+        make(&repo, &thread).unwrap();
+
+        let tree = open(&repo, &home, &thread).unwrap();
+        check_commits_to(&tree, &thread).unwrap();
+        assert_eq!(tree.commit_all("nothing to commit").unwrap(), fork);
+        assert_eq!(check(&repo, &home, &thread).unwrap(), fork);
+
+        let error = check_can_commit(&tree, &thread).unwrap_err();
         assert!(error.to_string().contains("reftable"), "{error}");
+        thread.untrusted = false;
+        check_can_commit(&tree, &thread).unwrap();
     }
 
     /// What an untrusted thread's agent does to the git files once they were looked at leads
