@@ -1227,10 +1227,25 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
-  this window's live run keeps it until a delete after it ends. Run numbers are never given
+  so does every run of a thread at work, in this window or another, until a delete after it
+  ends: the run may commit, and without its first log a thread has no row to discard it from. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
+- **Unapplied work goes only on the engineer's word** (asked by the owner on 2026-12-23). A
+  thread, open or evicted, with commits neither applied nor pushed to its pull request keeps its
+  logs, worktree and branch whatever its notes say: that no note is left may only mean that
+  `review.json` was moved aside, or that the pipeline that kept the run was dropped from
+  `pipelines.json` or cannot be read there. Deleting the thread's last note does delete that
+  work, and the page says so as it asks ("Delete note and unapplied work"; "any unapplied work"
+  while it has not read the thread). The page tells the delete what it said (`&work=1` of
+  `DELETE /api/notes`), and without that the work stays, as the thread the page knows may be
+  older than the one in the record. The note says which thread is meant by the run it was sent
+  in, never by its id, which a new `review.json` gives again. The thread is marked discarded
+  first, so one that cannot go yet (an uncommitted file in its worktree) goes at a later delete.
+  A note sent again later names only its newest run: the older thread keeps its work, and goes
+  by Discard or by Delete in the Work Tree. So does one whose last note is deleted while its run
+  is under way and which then commits.
 - **A note lets go of a deleted run.** When Delete or Clear in the Work Tree removes finished
   work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
   goes with it, as an ask's status is its run's; any other note that named one of those runs
@@ -3160,7 +3175,13 @@ engineer turns on one by one.
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
   (their run logs, which name no notes, go at the next sweep of logs without notes, as a note
   is deleted, and with the first its thread, as any run's: its worktree is freed and its branch
-  deleted unless it holds work Postil did not commit, as `thread::forget` keeps). Two Postil processes on one repository share the file: a
+  deleted unless it holds work Postil did not commit, as `thread::forget` keeps, or work not
+  applied or pushed, which keeps the thread: section "Runs"). While the file is there and
+  cannot be read, or a newer Postil wrote it, which runs are a pipeline's is not known, so
+  every log that names no note is kept, as an analysis's is while the diagrams cannot be read.
+  A save that fails (the disk is full, or the file is a newer Postil's, which is never
+  replaced) is said with why, once in any view and in the Hub's banner until one succeeds
+  (`Runner::pipelines_not_saved`): until then the changes are only in memory. Two Postil processes on one repository share the file: a
   save, under its lock, keeps the pipelines the other process started, and its copy of those it
   runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if the
   file's copy is as this process last read or wrote it and the file's owner has quit (a

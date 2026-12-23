@@ -40,17 +40,18 @@ pub(in crate::run) fn load_pipelines_file<T: serde::de::DeserializeOwned>(
 }
 
 /// The run ids of the pipelines file, each with its pipeline's id, as read at `stamp`
-/// ([`Runner::thread_of_pipeline_run`]).
+/// ([`Runner::thread_of_pipeline_run`]). `owners` is `None` for a file that is there and could
+/// not be read: which runs are a pipeline's is then not known.
 #[derive(Debug)]
 pub(in crate::run) struct RunsOnDisk {
     pub(super) stamp: crate::repo::FileStamp,
-    pub(super) owners: HashMap<String, String>,
+    pub(super) owners: Option<HashMap<String, String>>,
 }
 
 /// Every run id of the pipelines in `file` (each pipeline's own, its stages', and those of
-/// its history), with its pipeline's id. Empty when the file cannot be read, or a newer
+/// its history), with its pipeline's id. `None` when the file cannot be read, or a newer
 /// Postil wrote it.
-pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
+pub(super) fn runs_in(file: &Path) -> Option<HashMap<String, String>> {
     /// What is read of the file: each pipeline's run ids, and nothing of its task, plan or
     /// findings, which are most of the file and are not kept here.
     #[derive(Deserialize)]
@@ -71,7 +72,7 @@ pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
     }
 
     let Stored::Current(stored) = load_pipelines_file::<Ids>(file) else {
-        return HashMap::new();
+        return None;
     };
 
     let mut owners = HashMap::new();
@@ -83,7 +84,7 @@ pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
         owners.entry(pipeline.id.clone()).or_insert(pipeline.id);
     }
 
-    owners
+    Some(owners)
 }
 
 /// The lock a Postil process holds for as long as its runner of the repository whose
