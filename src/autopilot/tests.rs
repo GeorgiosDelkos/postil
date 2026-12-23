@@ -250,7 +250,7 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&critical, HubEventKind::IssueOpened),
             &critical,
             &settings,
-            None,
+            Some("alice"),
             false
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
@@ -1365,6 +1365,47 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
     ));
 }
 
+/// An urgent issue is planned only when the signed-in user opened it: one of someone else's is
+/// passed over, and one that comes before the user is known waits.
+#[test]
+fn only_my_urgent_issues_are_planned() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_plan_high_priority_issues: true,
+        ..AutopilotSettings::default()
+    };
+    let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
+    let evaluate = |me| {
+        let event = sample_event(&critical, HubEventKind::IssueOpened);
+
+        evaluate_event(&event, &critical, &settings, me, false)
+    };
+
+    assert!(matches!(
+        evaluate(Some("Alice")),
+        Some(RuleMatch::Launch(_))
+    ));
+    assert!(matches!(
+        evaluate(Some("bob")),
+        Some(RuleMatch::Skip {
+            rule: AutopilotRule::PlanIssue,
+            outcome: AutopilotOutcome::SkippedNotMyIssue,
+            ..
+        })
+    ));
+    assert!(matches!(
+        evaluate(None),
+        Some(RuleMatch::Defer {
+            plan: AutopilotPlan {
+                rule: AutopilotRule::PlanIssue,
+                ..
+            },
+            outcome: AutopilotOutcome::DeferredUnknownUser,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
     let settings = AutopilotSettings {
@@ -1380,7 +1421,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
             &sample_event(&upgraded, HubEventKind::IssueUpdated),
             &upgraded,
             &settings,
-            None,
+            Some("alice"),
             false,
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
@@ -1688,14 +1729,18 @@ fn queued_reviews_ask_for_the_signed_in_user_only_when_ci_fixes_are_on() {
         plan(AutopilotRule::ReviewPr),
     );
 
-    let mut issue = sample_issue("Plan me", &[]);
-    issue.url = "https://github.com/org/repo/issues/7".to_owned();
-    mgr.enqueue_pending(issue, plan(AutopilotRule::PlanIssue));
+    let host = ("/tmp/repo".to_owned(), "github.com".to_owned());
     assert_eq!(mgr.pending_authorship_hosts(false), []);
     assert_eq!(
         mgr.pending_authorship_hosts(true),
-        [("/tmp/repo".to_owned(), "github.com".to_owned())]
+        std::slice::from_ref(&host)
     );
+
+    // An issue's plan always does, as it is made for the user's own issues only.
+    let mut issue = sample_issue("Plan me", &[]);
+    issue.url = "https://github.com/org/repo/issues/7".to_owned();
+    mgr.enqueue_pending(issue, plan(AutopilotRule::PlanIssue));
+    assert_eq!(mgr.pending_authorship_hosts(false), [host]);
 }
 
 #[test]

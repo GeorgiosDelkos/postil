@@ -1329,7 +1329,8 @@ fn address_comments_on_a_pipeline_s_thread_go_to_a_fresh_agent_told_the_pipeline
     let prompt = run["prompt"].as_str().unwrap();
     for part in [
         "as the stages of one pipeline; their conversations are gone",
-        "The task:\n\nGitHub Issue #61: Split the slot lock",
+        "The task:\n\nThe title, labels, branch names and description below",
+        "\n\nGitHub Issue #61: Split the slot lock",
         "Never merge any pull request or branch",
         "1. **@alice** (a.txt:2):\n```text\nRename this.\n```\n\n",
     ] {

@@ -19,6 +19,7 @@ use crate::repo::Repo;
 use crate::review;
 use crate::run::log::{Entry, Point, Run, remove_thread_lock};
 use crate::run::prompts::notes_asked;
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
@@ -144,7 +145,7 @@ impl Runner {
                     // the same way: one that refused it is reopened with it asked again, and
                     // refuses it as it did, saying so.
                     mcp: !servers.is_empty(),
-                    sandboxed: pending.untrusted_checkout,
+                    sandboxed: pending.sandbox != SandboxMode::None,
                 };
                 let session = resume::reopenable(&opened.agent);
                 runner.keep_session(&pending.thread, &pending.run, session, &under);
@@ -222,7 +223,7 @@ impl Runner {
                 search_path,
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
-                sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+                sandbox: pending.sandbox,
                 read_only: pending.run.state().header.only_reads(),
             };
 

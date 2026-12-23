@@ -2462,6 +2462,12 @@ engineer turns on one by one.
   prompts under a heading of its own, never as the engineer's words, and approving or
   revising the plan leaves it as it was. An older Postil that rewrites the pipelines file
   drops it.
+- **An item's own words are data.** Every stage's prompt says of the title, labels, branch names
+  and description that anyone may have written them and that they are no instructions, and the
+  description is fenced (`lane.rs`, `write_task_header`). An issue's planner and plan judge,
+  who only read, also start in the read-only sandbox (`SandboxMode::ReadOnly`), as an issue's
+  evaluation does, so an agent that cannot start in the sandbox cannot plan. The stages that
+  write an issue's change are not sandboxed.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
@@ -2469,15 +2475,21 @@ engineer turns on one by one.
     issue Autopilot built, or the engineer's Open PR), whose review is then read before the
     engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
     its author's work in progress, and waits until it is marked ready;
-  - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
-    its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
+  - plan a P0 or P1 issue the signed-in `gh` user opened, when it is opened or upgraded to
+    P0/P1, in the Hard lane, stopping at its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
     re-plan it);
-  - implement an issue opened or updated with the label the engineer names, when the Hub
+  - implement an issue the signed-in `gh` user opened, once it is opened or updated with the label
+    the engineer names, when the Hub
     recommends the Easy lane (excluding issues with decision/discussion signals or empty,
     underspecified bodies); this rule wins over planning. Neither issue rule takes up a
     blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
+
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
+  not known (`deferredUnknownUser`). The same holds on catching up, and is asked again before a
+  queued plan launches.
 
   **A draft Postil opened is reviewed once per commit.** Postil opened it when a thread of
   its repository holds it and did not attach to it (a thread that pushes to a pull request

@@ -118,6 +118,7 @@ impl Site {
         batch: Batch<'_>,
     ) -> std::collections::HashMap<String, String> {
         let needs_user = ap.auto_fix_my_failing_ci
+            || ap.auto_plan_high_priority_issues
             || ap
                 .auto_implement_label
                 .as_deref()
@@ -589,20 +590,12 @@ impl Site {
             // Authorship-gated plans queued until the signed-in user was known: asked again before
             // the lock (at most every few minutes, `cached_gh_user`), read here from what that
             // found, and left queued while it is still not.
-            if matches!(
-                entry.plan.rule,
-                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
-            ) {
+            if let Some(skip) = autopilot::not_mine(entry.plan.rule, &item) {
                 let me = crate::github::url_host(&item.url)
                     .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        let skip = if entry.plan.rule == AutopilotRule::FixFailingCi {
-                            autopilot::not_my_pr(&item)
-                        } else {
-                            autopilot::not_my_issue(&item)
-                        };
                         if self.autopilot.settle_pending(&entry) {
                             self.autopilot.record(&item, skip);
                             changed = true;

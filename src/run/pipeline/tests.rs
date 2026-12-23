@@ -2287,7 +2287,7 @@ fn an_issue_review_without_its_implementation_run_reviews_the_issue_text() {
     let work = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
     assert!(
         work.prompt
-            .starts_with("GitHub Issue #7: Split the slot lock\n")
+            .contains("\n\nGitHub Issue #7: Split the slot lock\n")
             && work.prompt.contains("Runs wait on each other."),
         "{}",
         work.prompt

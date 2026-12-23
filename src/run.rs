@@ -119,6 +119,7 @@ use crate::run::log::{
     run_number, run_numbers, try_run_lock, unreadable_summary,
 };
 use crate::run::prompts::{edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files};
+use crate::sandbox::SandboxMode;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
@@ -2218,6 +2219,7 @@ impl Runner {
             stage_read_only,
             skill_task,
             untrusted_checkout,
+            read_only_sandbox,
             reserve_notes,
             place,
         } = new;
@@ -2405,6 +2407,11 @@ impl Runner {
             };
 
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
+            let sandbox = if read_only_sandbox {
+                SandboxMode::ReadOnly
+            } else {
+                SandboxMode::for_untrusted(untrusted_checkout)
+            };
             let reopen = match conversation {
                 Conversation::Reopen(from) => Some(from),
                 Conversation::Kept(_) | Conversation::Fresh => None,
@@ -2421,6 +2428,7 @@ impl Runner {
                 review_recall,
                 skill_task,
                 untrusted_checkout,
+                sandbox,
                 reopen,
             };
 
