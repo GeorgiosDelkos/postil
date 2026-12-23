@@ -466,6 +466,8 @@ pub(crate) struct Runner {
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
     pipeline_runs_on_disk: Mutex<Option<pipeline::RunsOnDisk>>,
+    /// Why the latest save of the pipelines failed, if it did ([`Runner::pipelines_not_saved`]).
+    pipelines_unsaved: Mutex<Option<String>>,
     /// Taken when this process first runs a pipeline here and held while this runner lives,
     /// so other windows read the pipelines it runs as running ([`pipeline::shared_owner_lock`]).
     owner: Mutex<Option<Arc<pipeline::OwnerLock>>>,
@@ -542,6 +544,15 @@ impl Runner {
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
 
+        let pull_requests: HashSet<&str> = pipelines
+            .values()
+            .filter(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+            .map(|pipeline| pipeline.id.as_str())
+            .collect();
+        // One that cannot be written keeps its flag, and its runs are sandboxed all the same
+        // ([`Runner::is_pr_thread`]).
+        drop(thread::mark_untrusted(&repo, &pull_requests));
+
         Arc::new(Self {
             repo,
             agents,
@@ -569,6 +580,7 @@ impl Runner {
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
+            pipelines_unsaved: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),

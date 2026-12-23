@@ -71,6 +71,8 @@ pub(crate) struct Launch<'a> {
     /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
     /// instructions inside the checkout.
     pub(crate) sandbox: crate::sandbox::SandboxMode,
+    /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
+    pub(crate) branch: Option<&'a str>,
     /// Whether the run only reads: an agent that would reach the web on its own is started
     /// without it ([`agents::launch_args`]).
     pub(crate) read_only: bool,
@@ -1396,26 +1398,6 @@ impl PermissionResponder {
     }
 }
 
-/// The credentials a shell may have exported that an agent of an untrusted checkout is started
-/// without ([`Process::spawn`]).
-const INHERITED_SECRETS: [&str; 15] = [
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_PROFILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "NPM_TOKEN",
-    "NODE_AUTH_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "PYPI_API_TOKEN",
-    "TWINE_PASSWORD",
-    "DOCKER_AUTH_CONFIG",
-];
-
 /// The agent's process and what the threads around it share.
 struct Process {
     child: Child,
@@ -1778,12 +1760,17 @@ impl Process {
 
         let opencode = opencode::launches_opencode(program, &path, &words);
         let asking = asking_env(launch.cwd, opencode)?;
+        let opencode_content = asking
+            .iter()
+            .find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, content)| opencode::without_snapshots(content));
         let not_started = |source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
         };
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
-            .map_err(not_started)?;
+        let mut command =
+            crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox, launch.branch)
+                .map_err(not_started)?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -1816,8 +1803,12 @@ impl Process {
 
             // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
-            for secret in INHERITED_SECRETS {
+            for secret in crate::sandbox::INHERITED_SECRETS {
                 command.env_remove(secret);
+            }
+
+            if let Some(content) = opencode_content {
+                command.env("OPENCODE_CONFIG_CONTENT", content);
             }
         }
 

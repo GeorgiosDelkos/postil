@@ -390,6 +390,10 @@ pub(crate) struct HubView {
     /// change to the list here lasts only until it closes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) list_not_saved: bool,
+    /// Of each repository whose pipelines are not being saved, why
+    /// ([`crate::run::Runner::pipelines_not_saved`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pipelines_not_saved: Vec<String>,
 }
 
 /// Whether the Hub can sync `repo`, as far as opening it can tell without asking GitHub: a
@@ -2874,6 +2878,7 @@ impl HubManager {
             events,
             unread_events,
             list_not_saved,
+            pipelines_not_saved: Vec::new(),
         }
     }
 

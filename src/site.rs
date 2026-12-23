@@ -2327,14 +2327,16 @@ impl Site {
     }
 
     /// The reply to `DELETE /api/notes?id=N1`: removes the note, saves, and returns the
-    /// other notes.
-    fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
+    /// other notes. Work nobody applied, in a thread the note was the last of, goes with it only
+    /// when `with_work` (`&work=1`): when the page said so as it asked. What it knows of the
+    /// thread may be older than what is deleted here.
+    fn delete_note(&self, id: &str, with_work: bool) -> Result<Vec<u8>> {
         let (repo, runner) = self.repo_and_runner()?;
-        let review = notes::delete(&repo, id)?;
+        let (review, sent_in) = notes::delete(&repo, id)?;
 
         // A run goes with its last note (docs/design.md, "Runs"). The note is deleted by now:
         // a log that cannot be removed is reported, and tried again at the next delete.
-        runner.delete_runs_without_notes()?;
+        runner.delete_runs_without_notes(sent_in.as_deref().filter(|_| with_work))?;
 
         Ok(to_json(&review))
     }
@@ -2358,13 +2360,16 @@ impl Site {
     }
 
     /// The replies to `/api/notes`: GET the notes, POST a new one, PATCH `?id=N1` its text, or
-    /// DELETE `?id=N1`.
+    /// DELETE `?id=N1`, with `&work=1` its thread's unapplied work too.
     fn respond_notes(&self, method: &Method, query: &str, body: &[u8]) -> Reply {
         let id = query_value(query, "id");
         match (method, id) {
             (&Method::GET, _) => json_or_error(self.notes()),
             (&Method::POST, _) => json_or_error(self.add_note(body)),
-            (&Method::DELETE, Some(id)) => json_or_error(self.delete_note(&id)),
+            (&Method::DELETE, Some(id)) => {
+                let with_work = query_value(query, "work").as_deref() == Some("1");
+                json_or_error(self.delete_note(&id, with_work))
+            }
             (&Method::PATCH, Some(id)) => json_or_error(self.edit_note(&id, body)),
             (&Method::DELETE | &Method::PATCH, None) => bad_request("expected ?id=<note id>"),
             _ => not_allowed(
