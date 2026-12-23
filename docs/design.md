@@ -396,6 +396,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
 | `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
+| `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
 | `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed read-only on demand. |
 | `src/highlight.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
@@ -2507,7 +2508,8 @@ engineer turns on one by one.
   strictly read-only agent (Fast tier, falling back to Analyzer then Default agent, inside macOS
   Seatbelt read-only containment with only read/search permissions). An issue's evaluation is
   refreshed when it is missing, older than `lanes.issueEvalIntervalHours` (1 to 168 h, 24 by
-  default), or invalidated by a new repository `HEAD` commit or updated issue revision. At most one
+  default), or invalidated by an updated issue revision. A new commit alone refreshes none: every
+  push had every open issue evaluated again. At most one
   evaluation runs at a time (respecting provider quota and a 30 s background cooldown, with 15 min
   backoff on failure); opening a stale issue on the Hub jumps it to the front of the queue via
   `POST /api/hub/evaluate` (`force: false`). Clicking **Re-evaluate** (`force: true`) runs an
@@ -2966,6 +2968,12 @@ engineer turns on one by one.
   its check said and when it is made again (`retryAt`), or how far past the limit it is. It is
   said there because a catch-up records no wait. A hold is said for a minute after the last
   launch it held back, and the next check that lets one through ends it (issue #346).
+  The quota is looked at again before each next stage of a pipeline Autopilot launched
+  (`Runner::over_quota`, `Site::stage_over_quota`), as a launch's reading may be hours old by
+  then: with no fresh one, one is asked for and waited for, 20 s at most. Past the limit the
+  stage does not start, and the pipeline fails there saying whose quota it is; Retry, the
+  engineer's word, starts it all the same. A quota still not known holds nothing back here, as
+  work under way is not given up for a reading that failed.
   A launch while the worktrees' disk of its repository has less free than the 20 GB floor
   ("Keeping the disk in bounds") waits too (`Runner::short_of_disk`, issue #368): started, it
   would fail making its worktree in the same second, be recorded as started, and leave the
@@ -3201,6 +3209,18 @@ engineer turns on one by one.
   issue #316): an older Postil cannot read an event kind it does not know, and would set the
   whole file aside. A file of version 1 or 2 reads as it is, and an older Postil leaves a file
   of a newer version alone, showing an empty Activity feed and saving none over it.
+- **A stage's time, and what the engineer is told.** A pipeline's stage is stopped once nothing
+  was heard from its agent for 30 minutes, or once it ran for 3 hours (`StageLimits`,
+  `src/run/stage_limits.rs`), whoever started the pipeline: it fails saying which, its run is
+  stopped as for an unanswered request, and Retry runs it again. The time its agent waits for
+  the engineer's answer counts for neither, as that wait has its own limit, nor does the time
+  the computer sleeps. A run of the engineer's own has no limit. The limits are the same in every
+  repository, and no setting. The Activity feed and a notification tell the engineer when a
+  stage fails (`agentStopped`, "A pipeline failed at …"), and when a plan waits at its gate or a
+  pipeline needs a decision (`agentWaits`), under the rules of a request above; the entry of the
+  last two is marked read once the pipeline waits no more, also when Postil started again since
+  (`HubManager::close_pipeline_waits`). A Stop, which is the engineer's own,
+  tells nothing. They use the kinds of event there were, so an older Postil reads the feed.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
   pipeline with no gate goes on to Implement whatever the verdict, carrying them. The plan and

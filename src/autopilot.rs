@@ -25,7 +25,9 @@ mod notify;
 pub(crate) use ci_log::{
     cached_ci_failure_excerpt, fetch_ci_failure_excerpt_sync, prefetch_ci_failures,
 };
-pub(crate) use notify::{notify_events, notify_request, request_summary};
+pub(crate) use notify::{
+    notify_events, notify_request, request_summary, tells_of_a_pipeline_s_wait,
+};
 
 /// The count in each history entry's id, one for the process across managers (a test makes
 /// several), so no two entries of one process share an id.

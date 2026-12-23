@@ -254,6 +254,9 @@ pub(super) struct RunState {
     cancel_requested: bool,
     /// When this process asked the agent to stop, for [`FORCE_AFTER`]. Not logged.
     pub(super) cancel_asked: Option<Instant>,
+    /// When the agent was last heard from, whatever it said; when the run was made, before it was.
+    /// Not logged.
+    pub(super) heard_at: Instant,
     /// The permission requests the engineer answered on the page (`Runner::answer`), not a
     /// gate of Postil's: a rejection among them is the engineer's, and its agent is not told
     /// that Postil refused the call ([`RunState::stopped_on_refusal`]). Not logged: only a
@@ -1254,6 +1257,7 @@ impl Run {
                 return None;
             }
 
+            state.heard_at = Instant::now();
             let entry = match event {
                 Event::Update(SessionUpdate::UsageUpdate { used, size, cost }) => {
                     state.usage.record_update(used, size, cost);
@@ -1688,6 +1692,7 @@ impl RunState {
             started: false,
             cancel_requested: false,
             cancel_asked: None,
+            heard_at: Instant::now(),
             answered_by_engineer: HashSet::new(),
             after_claimed: false,
             after_busy: false,

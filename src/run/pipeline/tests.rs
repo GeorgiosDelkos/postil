@@ -1501,7 +1501,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
         .unwrap_err();
     assert!(error.to_string().contains("was stopped"), "{error}");
     runner.undo_failed_launch(prior.clone(), 2);
-    runner.fail_unstarted_stage("R1", 2, &error);
+    runner.fail_unstarted_stage("R1", 2, error_chain(&error));
     let after = runner.pipeline("R1").unwrap();
     assert_eq!(after.status, PipelineStatus::Stopped);
     assert_eq!(
@@ -1514,7 +1514,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
     waiting.current_stage = 2;
     waiting.status = PipelineStatus::Running;
     insert(&runner, waiting.clone());
-    runner.fail_unstarted_stage("R1", 2, &Error::NoCommit);
+    runner.fail_unstarted_stage("R1", 2, error_chain(&Error::NoCommit));
     let failed = runner.pipeline("R1").unwrap();
     assert_eq!(failed.status, PipelineStatus::Failed);
     assert_eq!(failed.stages[2].status, StageStatus::Failed);
@@ -1536,7 +1536,7 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
 
     // A pipeline gone meanwhile is left gone.
     runner.undo_failed_launch(gated("R9"), 2);
-    runner.fail_unstarted_stage("R9", 2, &Error::NoCommit);
+    runner.fail_unstarted_stage("R9", 2, error_chain(&Error::NoCommit));
     assert!(runner.pipeline("R9").is_none());
 
     let error = runner
@@ -4723,6 +4723,28 @@ fn a_decision_answered_in_another_window_is_not_answered_again() {
     assert_eq!(now, PipelineStatus::Completed);
     assert!(runner.refuse_going_on("R1").is_ok());
     assert!(runner.taking_answer("R1").is_none());
+}
+
+/// A gate that waited when the project was last closed is told of as closed once it is settled.
+#[test]
+fn a_gate_read_from_the_file_is_told_of_as_closed_once_settled() {
+    let dir = TempDir::new("pipeline-gate-reopened");
+    let file = runner(&dir).repo.pipelines_file();
+    let mut gated = sample("R1", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD);
+    gated.owner_pid = None;
+    write_file(&file, &[gated]);
+
+    let reopened = runner(&dir);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = Arc::clone(&told);
+    reopened.set_request_callback(Arc::new(move |_, request| {
+        lock(&kept).push(request.state);
+    }));
+    reopened.pipeline_changed();
+    assert!(lock(&told).is_empty(), "it waits still");
+
+    reopened.stop_pipeline("R1");
+    assert_eq!(*lock(&told), [RequestState::Closed]);
 }
 
 /// Another Postil that is running holds the pipeline: it alone may run its reviews.
