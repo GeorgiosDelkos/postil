@@ -2282,3 +2282,55 @@ fn a_followed_repository_s_pull_request_is_merged_in_place_with_the_same_refusal
     );
     site.shutdown();
 }
+
+/// A pull request's fix is a Build job: a fresh agent takes that word of the settings, while the
+/// engineer's own follow-up keeps what its run asked for.
+#[test]
+fn a_fix_by_a_fresh_agent_takes_the_build_effort_and_a_follow_up_keeps_its_run_s() {
+    let (repo, site, nudges, gh, _bare) = published("pull-fix-effort");
+    // A new site starts from settings of its own.
+    let build = |site: &Site, word: &str| {
+        set_agents(site, &[("Fake", &fake_agent("writes effort"))], "Fake");
+        let mut settings = get_json(site, SETTINGS)["settings"].clone();
+        settings["effort"]["build"] = word.into();
+        let (status, body) = save(site, &settings.to_string());
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    build(&site, "deep");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    // No agent is kept over a restart, and this one's session cannot be reopened.
+    let mut dirs = vec![gh];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let asked = |id: &str| {
+        let log = repo.root.join(format!(".git/postil/runs/{id}.jsonl"));
+        let log = fs::read_to_string(log).unwrap();
+        let header: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+
+        header["effort"]["auto"].clone()
+    };
+    assert_eq!(asked("R1"), "deep");
+    drop(site);
+
+    let (site, nudges) = site_on(&repo, &dirs);
+    build(&site, "light");
+    let follow = serde_json::json!({ "of": "R1", "text": "and more" });
+    let (status, body) = post(&site, "/api/run/follow", &follow.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    run_done(&site, &nudges, "R2");
+    assert_eq!(asked("R2"), "deep");
+    drop(site);
+
+    let (site, nudges) = site_on(&repo, &dirs);
+    build(&site, "light");
+    let address = serde_json::json!({ "latestRun": "R2", "comments": [
+        { "id": "c1", "author": "alice", "body": "Rename this." },
+    ]});
+    let (status, body) = ask_with(&site, "address-comments", &address);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fixed = run_done(&site, &nudges, "R3");
+    assert_eq!(asked("R3"), "light");
+    assert_eq!(fixed["effort"]["level"], "low");
+}

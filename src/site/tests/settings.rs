@@ -30,6 +30,14 @@ fn custom_settings() -> serde_json::Value {
             "standard": [],
             "frontier": [],
         },
+        "effort": {
+            "plan": "deep",
+            "judge": "normal",
+            "build": "light",
+            "review": "normal",
+            "map": "normal",
+            "triage": "light",
+        },
         "lanes": {
             "hardHumanGate": true,
             "autoTriage": true,
@@ -84,8 +92,38 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
 
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
     assert_eq!(stored["settings"], custom_settings());
+}
+
+/// A file of the version before effort loads with every job's default, and the next save
+/// writes it as this build's.
+#[test]
+fn a_settings_file_from_before_effort_loads_with_its_defaults_and_is_saved_anew() {
+    let repo = TempRepo::new("settings-before-effort");
+    let file = repo.config().join("settings.json");
+    fs::create_dir_all(repo.config()).unwrap();
+    fs::write(&file, r#"{"version": 6, "settings": {"theme": "dark"}}"#).unwrap();
+
+    let site = repo.empty_site();
+    let view = get_json(&site, SETTINGS);
+    assert_eq!(view["problem"], serde_json::Value::Null);
+    assert_eq!(view["settings"]["theme"], "dark");
+    let defaults = serde_json::json!({
+        "plan": "deep",
+        "judge": "deep",
+        "build": "normal",
+        "review": "normal",
+        "map": "normal",
+        "triage": "light",
+    });
+    assert_eq!(view["settings"]["effort"], defaults);
+
+    let (status, reply) = save(&site, &view["settings"].to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["settings"]["effort"], defaults);
 }
 
 #[test]
@@ -289,8 +327,8 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
             "is not valid settings JSON",
         ),
         (
-            "{\"version\": 7, \"settings\": {}}",
-            "is version 7, and this build of Postil reads version 6",
+            "{\"version\": 8, \"settings\": {}}",
+            "is version 8, and this build of Postil reads version 7",
         ),
         (
             "{\"version\": 6, \"settings\": {\"agent\": 7}}",
@@ -298,11 +336,11 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         ),
         (
             "{\"version\": 0, \"settings\": {}}",
-            "is version 0, and this build of Postil reads version 6",
+            "is version 0, and this build of Postil reads version 7",
         ),
         (
             "{\"version\": 5, \"settings\": {}}",
-            "is version 5, and this build of Postil reads version 6",
+            "is version 5, and this build of Postil reads version 7",
         ),
         (
             "{\"version\": 6, \"settings\": {\"tabWidth\": 5}}",
@@ -788,11 +826,12 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
                 { "value": "deep", "name": "Deep" },
                 { "value": "long", "name": "OpenCode/Nemotron 3.5 Super VL Free" },
             ],
+            "effort": {},
         })
     );
     assert_eq!(
         done["models"]["Draft"],
-        serde_json::json!({ "status": "ready", "current": "m", "options": [] }),
+        serde_json::json!({ "status": "ready", "current": "m", "options": [], "effort": {} }),
         "an agent without a model select offers no choice"
     );
     assert_eq!(done["models"]["Broken"]["status"], "failed");
@@ -823,6 +862,72 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
     let (status, reply) = post(&site, MODELS, &quoted);
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(reply.contains("cannot hold quotes"), "{reply}");
+}
+
+/// The effort of the models asked about, and of those alone, is read by setting a session to
+/// each; what was read is kept as another model is asked about.
+#[test]
+fn an_agent_reports_the_effort_of_the_models_asked_about() {
+    let repo = TempRepo::new("settings-models-effort");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let site = Site::new(
+        Some(&repo.config()),
+        None,
+        None,
+        Scanner::new(move || path.clone()),
+        quiet(),
+    );
+    let ask = |models: &[&str]| {
+        let body = serde_json::json!({
+            "agents": ["Fake"],
+            "customAgents": [{ "name": "Fake", "command": fake_agent("plain effort") }],
+            "effortOf": { "Fake": models },
+        });
+        let (status, reply) = post(&site, MODELS, &body.to_string());
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        site.models.join_probes();
+
+        serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+    };
+
+    ask(&["", "pro"]);
+    let default = serde_json::json!({
+        "levels": ["low", "medium", "high", "xhigh", "max"],
+        "light": "low",
+        "normal": "medium",
+        "deep": "high",
+    });
+    let pro = serde_json::json!({
+        "levels": ["minimal", "low"],
+        "light": "minimal",
+        "normal": "low",
+        "deep": "low",
+    });
+    let read = ask(&["", "pro"]);
+    assert_eq!(read["loading"], false);
+    assert_eq!(
+        read["models"]["Fake"]["effort"],
+        serde_json::json!({ "": default, "pro": pro })
+    );
+
+    // Two more: the report stays while they are read, and says which is not known yet.
+    let more = ask(&["pro", "fast", "gone"]);
+    assert_eq!(more["loading"], true);
+    assert_eq!(more["models"]["Fake"], read["models"]["Fake"]);
+    let read = ask(&["pro", "fast", "gone"]);
+    assert_eq!(read["loading"], false);
+    let effort = &read["models"]["Fake"]["effort"];
+    assert_eq!(effort["pro"], pro);
+    assert_eq!(
+        effort["fast"]["levels"],
+        serde_json::json!([]),
+        "no effort setting"
+    );
+    assert_eq!(
+        effort["gone"],
+        serde_json::Value::Null,
+        "not a model of its"
+    );
 }
 
 #[test]

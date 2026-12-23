@@ -1682,7 +1682,7 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
     let got = got(&fresh);
     for part in [
         "The task:\n\nGitHub Issue #52: Split the slot lock",
-        "Approved implementation plan:\n\n```text\nSummary: Refactor locks\n",
+        "Implementation plan, which no engineer has approved:\n\n```text\nSummary: Refactor locks\n",
         &format!("The implementer (Fake, {implement}) answered:\n\n"),
         "The engineer now asks:\n\nAdd a test.",
     ] {

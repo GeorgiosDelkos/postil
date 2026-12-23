@@ -1,0 +1,7 @@
+{
+  "kind": "review",
+  "title": "Find the price that applies on a day faster",
+  "body": "`priceOn(prices, day)` walks the whole list for each line of an invoice. The list is sorted by `from`, oldest first, and holds each `from` once.\n\nUse a binary search. What it returns must stay the same: the last price whose `from` is not after `day`, or `null` when there is none.",
+  "reply": "`priceOn` is now a binary search for the last price whose `from` is not after `day`. The results are the same; the tests compare it with a plain walk over every day of a small list, before the first price and after the last one.",
+  "known": []
+}

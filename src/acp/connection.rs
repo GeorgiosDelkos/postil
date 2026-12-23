@@ -28,9 +28,10 @@ use crate::acp::wire::{
     SetModeParams, StopReason, ToolCallUpdate, UpdateParams, UsageCost,
 };
 use crate::acp::{grok, opencode};
-use crate::agents;
+use crate::agents::{self, AgentChoice};
 use crate::child;
-use crate::error::{Error, Result};
+use crate::effort::{EffortChoice, EffortOffer, EffortRan, EffortWord};
+use crate::error::{Error, Result, error_chain};
 use crate::sync::lock;
 
 /// How much of the agent's standard error is kept, from the end: enough for the last few
@@ -228,6 +229,16 @@ const GROK_SETTINGS_LIMIT: Duration = if cfg!(test) {
     Duration::from_secs(10)
 };
 
+/// The longest the agent's reply to a session's effort is waited for: past it the process is
+/// replaced ([`Error::EffortNotSet`]), so a start waits this long for an effort, not its whole
+/// timeout. Arbitrary: every agent probed on 2026-12-23 answered within a second; shorter in
+/// tests, whose fake agent answers at once or never.
+const EFFORT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(30)
+};
+
 /// How long an agent that reopened a session with `session/load` must have sent no session
 /// update before the session counts as replayed: Antigravity sends some of its replay after
 /// its reply (probed 2026-12-18), and an update that came once a prompt was sent would show
@@ -257,6 +268,44 @@ impl Stopper {
     }
 }
 
+/// What a session is set to as it opens, before any prompt.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionAsk<'a> {
+    /// The model; `None` for the agent's own default.
+    pub(crate) model: Option<&'a str>,
+    /// The effort, set after the model, whose levels it is one of.
+    pub(crate) effort: EffortChoice,
+    /// For a session reopened, the level it ran at. A job's word is a step from the model's
+    /// default, and a reopened session may report the level it was left at as its current one:
+    /// a step from there would be a second one.
+    pub(crate) ran_at: Option<&'a str>,
+}
+
+impl<'a> SessionAsk<'a> {
+    /// What a new session of `choice` is set to.
+    pub(crate) fn of(choice: &'a AgentChoice) -> Self {
+        Self {
+            model: choice.model.as_deref(),
+            effort: choice.effort.clone(),
+            ran_at: None,
+        }
+    }
+}
+
+/// What a session was set to as it opened.
+#[derive(Debug)]
+struct SessionSettings {
+    /// The model in effect: the one asked for, or the one the agent reported in
+    /// `session/new`, when it sent one.
+    model: Option<String>,
+    /// The agent's model select, when it has one.
+    models: Option<ModelConfig>,
+    /// The effort select of the model in effect, when it has one.
+    offer: Option<EffortOffer>,
+    /// The effort in effect.
+    effort: EffortRan,
+}
+
 /// A running agent with one session open in the repository.
 ///
 /// Dropping it kills the agent's process group. Events can still arrive after the drop
@@ -266,14 +315,9 @@ impl Stopper {
 pub(crate) struct Agent {
     process: Process,
     session: String,
-    /// The model in effect: the one [`Starting::open_session`] set, or the one the agent
-    /// reported in `session/new`, when it sent one.
-    model: Option<String>,
-    /// The models the agent's model select offered in `session/new`, in its order; empty when
-    /// it has none. A boxed slice, as the list never changes: an `Agent` is held by value in
-    /// the slot enum of `run/slots.rs`, whose variants clippy wants within 200 bytes of each
-    /// other, and a `Vec`'s spare capacity word would put it past that.
-    offered: Box<[ModelOption]>,
+    /// What the session was set to as it opened. Boxed: an `Agent` is held by value in the
+    /// slot enum of `run/slots.rs`, whose variants clippy wants within 200 bytes of each other.
+    settings: Box<SessionSettings>,
     /// The session methods the agent advertised in `initialize`.
     session_capabilities: SessionCapabilities,
 }
@@ -331,10 +375,12 @@ impl Starting {
     }
 
     /// Introduces the app (`initialize`) and opens a session in the repository
-    /// (`session/new`) with the launch's MCP servers, then, when `model` is given, sets the
-    /// session to it (`session/set_config_option`), so no prompt can reach the agent before its
-    /// model is set. Blocks until each step is answered, up to the launch's timeout each. An
-    /// agent that refuses the servers is asked once more without them ([`new_session`]).
+    /// (`session/new`) with the launch's MCP servers, then sets the session to the model `ask`
+    /// gives, if any, and to its effort (`session/set_config_option`), so no prompt can reach
+    /// the agent before they are set. An effort the agent does not take leaves the session at
+    /// its default ([`Agent::effort`]). Blocks until each step is answered, up to the launch's
+    /// timeout each. An agent that refuses the servers is asked once more without them
+    /// ([`new_session`]).
     ///
     /// The model is checked against the ones the agent offers first: an agent may take an id
     /// it does not know and fall back to another model without a word.
@@ -346,11 +392,12 @@ impl Starting {
     /// or is stopped; [`Error::AgentRefused`] when the agent answers with an error (a second
     /// time, when it refused the servers); [`Error::AgentProtocol`] when it speaks another
     /// version or replies in a shape the app cannot read; [`Error::ModelNotChoosable`] when
-    /// `model` is given and the agent offers no model choice, and [`Error::ModelNotOffered`]
-    /// when it does not offer `model`.
-    pub(crate) fn open_session(self, model: Option<&str>) -> Result<Opened> {
+    /// a model is given and the agent offers no model choice, and [`Error::ModelNotOffered`]
+    /// when it does not offer that model; [`Error::EffortNotSet`] when the agent exited or fell
+    /// silent as its effort was set, which a new process asked for none is to make good.
+    pub(crate) fn open_session(self, ask: &SessionAsk<'_>) -> Result<Opened> {
         let (session_capabilities, grok) = initialize(&self.process, self.timeout)?;
-        self.open_new(model, session_capabilities, grok, Reopened::New)
+        self.open_new(ask, session_capabilities, grok, Reopened::New)
     }
 
     /// Introduces the app (`initialize`) and reopens session `session`, one an agent of the
@@ -358,9 +405,9 @@ impl Starting {
     /// `session/resume` when the agent offers it, which replays nothing, else with
     /// `session/load`, whose replay of the conversation is not passed on (a session update
     /// outside a turn never is, and the replay is waited out, [`REPLAY_QUIET`]). Then sets
-    /// `model` as [`Starting::open_session`] does, when the reply offers a model select; a
-    /// reply that offers none leaves the session on the model it was opened with, which was
-    /// `model`.
+    /// what `ask` says as [`Starting::open_session`] does, the model when the reply offers a
+    /// model select; a reply that offers none leaves the session on the model it was opened
+    /// with, which was `ask`'s.
     ///
     /// When the agent offers neither method, or refuses the one asked (the session is gone
     /// from its store, its id unknown), or its answer cannot be read, a new session is opened
@@ -371,7 +418,7 @@ impl Starting {
     ///
     /// As [`Starting::open_session`]: an agent that exits or falls silent while it reopens
     /// the session fails here, as no new session can be asked of it.
-    pub(crate) fn reopen_session(self, session: &str, model: Option<&str>) -> Result<Opened> {
+    pub(crate) fn reopen_session(self, session: &str, ask: &SessionAsk<'_>) -> Result<Opened> {
         let (capabilities, grok) = initialize(&self.process, self.timeout)?;
         let (method, how) = if capabilities.resume {
             ("session/resume", Reopened::Resumed)
@@ -379,8 +426,12 @@ impl Starting {
             ("session/load", Reopened::Loaded)
         } else {
             let why = "the agent offers neither session/resume nor session/load".to_owned();
+            let ask = &SessionAsk {
+                ran_at: None,
+                ..ask.clone()
+            };
 
-            return self.open_new(model, capabilities, grok, Reopened::Refused(why));
+            return self.open_new(ask, capabilities, grok, Reopened::Refused(why));
         };
 
         let cwd = cwd_text(&self.cwd)?;
@@ -400,34 +451,47 @@ impl Starting {
                 }
 
                 let reply = reply.into_session(session);
-                let model_config = reply.model_config();
-                let model = match (model, model_config.as_ref()) {
-                    (None, _) => reply.current_model(),
-                    (Some(wanted), Some(_)) => Some(set_model(
-                        &self.process,
-                        session,
-                        model_config.as_ref(),
-                        wanted,
-                        self.timeout,
-                    )?),
-                    (Some(wanted), None) => Some(wanted.to_owned()),
+                // One that offers no model select is on the model it was opened with.
+                let settings = match (ask.model, reply.model_config()) {
+                    (Some(model), None) => SessionSettings {
+                        model: Some(model.to_owned()),
+                        ..set_up(
+                            &self.process,
+                            &reply,
+                            &SessionAsk {
+                                model: None,
+                                ..ask.clone()
+                            },
+                            self.timeout,
+                        )?
+                    },
+                    _ => set_up(&self.process, &reply, ask, self.timeout)?,
                 };
 
                 let asking =
                     set_asking_mode(&self.process, session, &reply, self.read_only, self.timeout)?;
 
-                Ok((model, model_config, asking))
+                Ok((settings, asking))
             });
 
-        let (model, model_config, asking) = match reopened {
+        let (settings, asking) = match reopened {
             Ok(reopened) => reopened,
-            Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
+            Err(
+                error @ (Error::AgentExited { .. }
+                | Error::AgentSilent { .. }
+                | Error::EffortNotSet { .. }),
+            ) => {
                 return Err(error);
             }
             Err(error) => {
                 let why = format!("{method} failed: {error}");
+                // A new session steps from the model's default, not from the old one's level.
+                let ask = &SessionAsk {
+                    ran_at: None,
+                    ..ask.clone()
+                };
 
-                return self.open_new(model, capabilities, grok, Reopened::Refused(why));
+                return self.open_new(ask, capabilities, grok, Reopened::Refused(why));
             }
         };
 
@@ -439,8 +503,7 @@ impl Starting {
         let agent = Agent {
             process: self.process,
             session: session.to_owned(),
-            model,
-            offered: model_config.map_or_else(Box::default, |config| config.options.into()),
+            settings: Box::new(settings),
             session_capabilities: capabilities,
         };
 
@@ -452,13 +515,13 @@ impl Starting {
     }
 
     /// Opens a new session (`session/new`) on an agent `initialize` answered with
-    /// `session_capabilities`, and sets `model`; `reopened` says why it is a new one. Grok's
-    /// (`grok`) is not handed on before its remote settings took it out of Auto mode
+    /// `session_capabilities`, and sets what `ask` says; `reopened` says why it is a new one.
+    /// Grok's (`grok`) is not handed on before its remote settings took it out of Auto mode
     /// ([`Process::await_settings`]): a first prompt sent sooner could have its tool calls
     /// decided by Grok's classifier, unseen by Postil's gates.
     fn open_new(
         self,
-        model: Option<&str>,
+        ask: &SessionAsk<'_>,
         session_capabilities: SessionCapabilities,
         grok: bool,
         reopened: Reopened,
@@ -472,17 +535,7 @@ impl Starting {
             servers_refused,
         } = new_session(&process, cwd, &self.mcp_servers, self.timeout)?;
 
-        let model_config = reply.model_config();
-        let model = match model {
-            None => reply.current_model(),
-            Some(wanted) => Some(set_model(
-                &process,
-                &reply.session_id,
-                model_config.as_ref(),
-                wanted,
-                self.timeout,
-            )?),
-        };
+        let settings = set_up(&process, &reply, ask, self.timeout)?;
 
         let asking = set_asking_mode(
             &process,
@@ -500,8 +553,7 @@ impl Starting {
         let agent = Agent {
             process,
             session: reply.session_id,
-            model,
-            offered: model_config.map_or_else(Box::default, |config| config.options.into()),
+            settings: Box::new(settings),
             session_capabilities,
         };
 
@@ -739,16 +791,137 @@ fn new_session(
     })
 }
 
+/// Sets the session `reply` opened to the model of `ask`, if any, then to its effort: the
+/// levels are read from the reply to the model, as they depend on it.
+///
+/// # Errors
+///
+/// As [`set_model`] and [`set_effort`].
+fn set_up(
+    process: &Process,
+    reply: &NewSessionResult,
+    ask: &SessionAsk<'_>,
+    timeout: Duration,
+) -> Result<SessionSettings> {
+    let session = &reply.session_id;
+    let models = reply.model_config();
+    let (model, options) = match ask.model {
+        None => (reply.current_model(), None),
+        Some(wanted) => {
+            let (model, options) = set_model(process, session, models.as_ref(), wanted, timeout)?;
+            (Some(model), Some(options))
+        }
+    };
+
+    let offer = wire::effort_offer(options.as_ref().unwrap_or(&reply.config_options));
+    let effort = set_effort(
+        process,
+        session,
+        offer.as_ref(),
+        ask,
+        timeout.min(EFFORT_TIMEOUT),
+    )?;
+
+    Ok(SessionSettings {
+        model,
+        models,
+        offer,
+        effort,
+    })
+}
+
+/// Sets session `session` to the effort `ask` gives, one of the levels `offer` holds, and
+/// returns the one in effect. A run is worth more than its effort, so a level that is not
+/// offered, or that the agent refuses, leaves the session as it is and says so.
+///
+/// # Errors
+///
+/// [`Error::EffortNotSet`] when the agent exits, or does not answer within `timeout`: the
+/// process is of no more use, or may yet take the level.
+fn set_effort(
+    process: &Process,
+    session: &str,
+    offer: Option<&EffortOffer>,
+    ask: &SessionAsk<'_>,
+    timeout: Duration,
+) -> Result<EffortRan> {
+    let Some(offer) = offer else {
+        return Ok(EffortRan {
+            level: None,
+            notice: match &ask.effort {
+                EffortChoice::Auto(_) => None,
+                EffortChoice::Level(level) => Some(format!(
+                    "This model has no effort setting, so it ran without {level}"
+                )),
+            },
+        });
+    };
+
+    let wanted = match &ask.effort {
+        EffortChoice::Level(level) if !offer.offers(level) => {
+            let why = format!("This model no longer offers {level}");
+
+            return Ok(EffortRan::unchanged(offer, &why, ask.ran_at.is_some()));
+        }
+        EffortChoice::Level(level) => Some(level.as_str()),
+        EffortChoice::Auto(EffortWord::Normal) => None,
+        EffortChoice::Auto(word) => ask
+            .ran_at
+            .filter(|level| offer.offers(level))
+            .or_else(|| offer.step(*word)),
+    };
+    let Some(wanted) = wanted.filter(|wanted| offer.current.as_deref() != Some(wanted)) else {
+        return Ok(EffortRan {
+            level: offer.current.clone(),
+            notice: None,
+        });
+    };
+
+    let params = SetConfigOptionParams {
+        session_id: session,
+        config_id: &offer.id,
+        value: wanted,
+    };
+    let set =
+        process.call::<_, SetConfigOptionResult>("session/set_config_option", &params, timeout);
+
+    match set {
+        Ok(reply) => {
+            let level = wire::effort_offer(&reply.config_options)
+                .and_then(|offer| offer.current)
+                .unwrap_or_else(|| wanted.to_owned());
+            let notice = (level != wanted)
+                .then(|| format!("The agent was set to {wanted} and reports {level}"));
+
+            Ok(EffortRan {
+                level: Some(level),
+                notice,
+            })
+        }
+        Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
+            Err(Error::EffortNotSet {
+                level: wanted.to_owned(),
+                why: error_chain(&error),
+            })
+        }
+        Err(error) => {
+            let why = format!("Setting the effort to {wanted} failed ({error})");
+
+            Ok(EffortRan::unchanged(offer, &why, ask.ran_at.is_some()))
+        }
+    }
+}
+
 /// Sets session `session` to the model `wanted`, which `config`, the agent's model select,
 /// must offer, and returns the model now in effect: the one the agent's reply reports, else
-/// `wanted`.
+/// `wanted`; and the session's `configOptions` as the reply gives them, for that model.
 fn set_model(
     process: &Process,
     session: &str,
     config: Option<&ModelConfig>,
     wanted: &str,
     timeout: Duration,
-) -> Result<String> {
+) -> Result<(String, Vec<Value>)> {
     let config = config.ok_or_else(|| Error::ModelNotChoosable {
         model: wanted.to_owned(),
     })?;
@@ -772,19 +945,66 @@ fn set_model(
         process.call("session/set_config_option", &params, timeout)?;
     let current = wire::model_config(&reply.config_options).and_then(|config| config.current);
 
-    Ok(current.unwrap_or_else(|| wanted.to_owned()))
+    Ok((
+        current.unwrap_or_else(|| wanted.to_owned()),
+        reply.config_options,
+    ))
 }
 
 impl Agent {
     /// The active model id reported when the session opened, when known.
     pub(crate) fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+        self.settings.model.as_deref()
     }
 
     /// The models the agent offered when the session opened, in its order; empty when it
     /// offers no model choice.
     pub(crate) fn offered_models(&self) -> &[ModelOption] {
-        &self.offered
+        self.settings
+            .models
+            .as_ref()
+            .map_or(&[], |models| &models.options)
+    }
+
+    /// The effort the session opened at.
+    pub(crate) fn effort(&self) -> &EffortRan {
+        &self.settings.effort
+    }
+
+    /// Says of a session opened without the effort asked for why it has none: `why`, what an
+    /// earlier process of the agent did as it was set ([`Error::EffortNotSet`]).
+    pub(crate) fn effort_not_set(&mut self, why: &str) {
+        let settings = &mut *self.settings;
+        settings.effort = settings.offer.as_ref().map_or_else(
+            || EffortRan {
+                level: None,
+                notice: Some(why.to_owned()),
+            },
+            |offer| EffortRan::unchanged(offer, why, false),
+        );
+    }
+
+    /// The effort select of the model the session opened on; `None` when it has none.
+    pub(crate) fn effort_offer(&self) -> Option<&EffortOffer> {
+        self.settings.offer.as_ref()
+    }
+
+    /// Sets the session to `model` and returns the effort select it offers for it, `None` when
+    /// it has none. For a session that is asked nothing (`models.rs`): it is left on `model`,
+    /// and [`Agent::model`] and [`Agent::effort`] still say what it opened with.
+    ///
+    /// # Errors
+    ///
+    /// As [`set_model`].
+    pub(crate) fn effort_offer_of(
+        &self,
+        model: &str,
+        timeout: Duration,
+    ) -> Result<Option<EffortOffer>> {
+        let models = self.settings.models.as_ref();
+        let (_, options) = set_model(&self.process, &self.session, models, model, timeout)?;
+
+        Ok(wire::effort_offer(&options))
     }
 
     /// The session methods the agent said it answers besides `session/new` (`session/load`,

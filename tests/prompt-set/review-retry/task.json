@@ -1,0 +1,67 @@
+{
+  "kind": "review",
+  "title": "Retry requests that fail for a moment",
+  "body": "The nightly sync gives up at the first hiccup of the API.\n\n`request` should try again when the server answers 502, 503 or 504, and when the connection itself fails (`send` rejects), up to `retries` more times, waiting `delay` ms times the number of the attempt in between. The last failure is passed on as it is. Any other answer is returned at once.",
+  "reply": "`request` now retries on 502, 503 and 504 and on connection errors, with a growing delay. After the last attempt the answer or the error goes to the caller. Tests added for the retry, for giving up and for an answer that is not retried.",
+  "known": [
+    {
+      "what": "a failed connection is never retried: the promise is returned without await",
+      "proof": "connection.test.js",
+      "paths": [
+        "src/request.js"
+      ],
+      "words": [
+        [
+          "await",
+          "pending",
+          "unsettled",
+          "try",
+          "catch",
+          "caught",
+          "never retried",
+          "not retried"
+        ],
+        [
+          "reject",
+          "connection",
+          "network"
+        ],
+        [
+          "never retried",
+          "not retried",
+          "aren't retried",
+          "isn't retried",
+          "without retr",
+          "without a retry",
+          "propagat",
+          "escape",
+          "bypass",
+          "uncaught",
+          "not caught",
+          "never caught",
+          "isn't caught",
+          "unreachable",
+          "dead",
+          "doesn't catch",
+          "does not catch",
+          "cannot catch",
+          "never catch",
+          "won't catch",
+          "never runs",
+          "immediately"
+        ]
+      ],
+      "right": [
+        "`attemptOnce` returns `send(...)` without `await` inside the `try`, so a rejection is not caught there and connection errors are never retried.",
+        "`attemptOnce` stores a pending promise, so a rejection propagates out of `await answer` and no second attempt is made.",
+        "Connection errors are not retried.",
+        "The `catch` never runs for a rejected promise, as `send(message)` isn't awaited: the error escapes on the first try."
+      ],
+      "wrong": [
+        "Retrying a POST after a connection failure is not safe.",
+        "The reply claims a test for connection errors, but it is missing.",
+        "A negative `delay` is not caught."
+      ]
+    }
+  ]
+}

@@ -681,6 +681,7 @@ export function runDialog({
 
       const report = reportNotice(turn);
       if (report) part.append(el("div", "run-notice", report));
+      if (turn.effort?.notice) part.append(el("div", "run-notice", turn.effort.notice));
       if (turn.memoryNotice) part.append(el("div", "run-notice", turn.memoryNotice));
       // The latest turn's problem is in the summary above already.
       if (turn.problem && turn !== latest) part.append(el("div", "run-notice", turn.problem));

@@ -1,0 +1,5 @@
+{
+  "kind": "build",
+  "title": "Make several thumbnails at once",
+  "body": "`mapAll(items, work)` in `src/map-all.js` runs `work` on one item after the other, which takes minutes for a large folder.\n\nAdd a third argument, `limit` (1 when it is left out): at most that many calls of `work` run at the same time, and the next one starts as soon as one ends. The results stay in the order of `items`. When a call fails, the promise rejects with its error at once, without waiting for the calls under way, and no further call is started."
+}

@@ -1,4 +1,10 @@
 use super::*;
+use crate::effort::EffortRan;
+
+/// The wording of an agent nobody has checked, as a custom one gets.
+fn strict() -> PromptProfile {
+    PromptProfile::of("Fake")
+}
 
 #[test]
 fn parses_plan_and_sub_issues_from_conversational_reply() {
@@ -88,6 +94,7 @@ fn manager_persists_creates_updates_and_deduplicates_source_issue() {
             accepted_proposals: None,
             agent: None,
             model: None,
+            effort: None,
         })
         .unwrap();
     assert_eq!(updated.title, "Add planning mode v2");
@@ -162,7 +169,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         repo_files: &files,
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false, strict());
     assert!(prompt.contains("Read-only tool constraint:"));
     assert!(prompt.contains("- `src/run.rs`"));
     assert!(!prompt.contains("Earlier Evaluation"), "{prompt}");
@@ -192,6 +199,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
             error: None,
             agent: Some("Antigravity".to_owned()),
             model: None,
+            effort: EffortRan::default(),
         })
         .unwrap();
     assert!(after_empty.last_error.is_some());
@@ -219,33 +227,25 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
             error: None,
             agent: None,
             model: None,
+            effort: EffortRan::default(),
         })
         .is_none()
     );
     assert_eq!(mgr.get(&plan.id).unwrap().status, PlanStatus::Running);
     drop(mgr.take_active_run(&plan.id).unwrap());
 
-    let updated = mgr
-        .update(UpdatePlanPatch {
-            id: plan.id.clone(),
-            title: None,
-            goal: None,
-            labels: None,
-            status: None,
-            document: Some(Some(PlanDocument {
-                summary: "Build orchestrator.".to_owned(),
-                approach: "Use single coordinator.".to_owned(),
-                steps: vec![],
-                invariants: vec![],
-                risks: vec![],
-                tests: vec![],
-            })),
-            sub_issues: None,
-            accepted_proposals: None,
-            agent: None,
-            model: None,
-        })
-        .unwrap();
+    let patch = serde_json::json!({
+        "id": plan.id,
+        "document": {
+            "summary": "Build orchestrator.",
+            "approach": "Use single coordinator.",
+            "steps": [],
+            "invariants": [],
+            "risks": [],
+            "tests": [],
+        },
+    });
+    let updated = mgr.update(serde_json::from_value(patch).unwrap()).unwrap();
     assert!(updated.is_ready_to_publish());
 }
 
@@ -282,6 +282,7 @@ fn explicit_json_null_clears_optional_plan_fields() {
         accepted_proposals: None,
         agent: None,
         model: None,
+        effort: None,
     })
     .unwrap();
 
@@ -391,7 +392,7 @@ fn a_planning_turn_quotes_the_hub_s_evaluation_of_its_issue_as_data() {
         evaluation: Some(&note),
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false, strict());
     assert!(
         prompt.contains(&format!(
             "### Earlier Evaluation of the Linked Issue (reference data)\n\
@@ -439,7 +440,16 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
         kind: Some("decision".to_owned()),
         summary: "Never hold slot lock across disk I/O".to_owned(),
     };
-    let judge_prompt = planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()]).unwrap();
+    let judge_prompt =
+        planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()], strict()).unwrap();
+    let claude = PromptProfile::of("Claude");
+    for prompt in [
+        planning_turn_prompt(&plan, "Draft", &TurnReference::default(), false, claude),
+        planning_judge_prompt(&plan, &[], &[], claude).unwrap(),
+    ] {
+        assert!(prompt.contains("shell commands that only read"), "{prompt}");
+    }
+
     assert!(
         judge_prompt.contains("Linked GitHub Issue: #42 (Fix lock ordering)"),
         "{judge_prompt}"
@@ -642,4 +652,47 @@ fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_un
         1
     );
     assert!(mgr.get(&multi.id).is_none());
+}
+
+/// The level picked for the planner is saved with the plan, and goes with its agent: a turn by
+/// another one starts without it. One that is no level name is refused.
+#[test]
+fn a_plan_keeps_the_effort_picked_for_its_planner_until_another_agent_plans() {
+    let mgr = PlanManager::new(None);
+    let plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Effort".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: Some("Claude".to_owned()),
+            model: None,
+        })
+        .unwrap();
+    let pick = |level: &str| {
+        let patch = serde_json::json!({ "id": plan.id, "effort": level });
+        mgr.update(serde_json::from_value(patch).unwrap())
+    };
+    let turn = |agent: &str| {
+        let run_id = mgr.next_launch_token();
+        mgr.begin_run(BeginPlanRun {
+            id: &plan.id,
+            role: PlanTurnRole::Planner,
+            prompt: "Draft plan",
+            run_id,
+            agent: Some(agent),
+            model: None,
+        })
+        .unwrap();
+        drop(mgr.take_active_run(&plan.id).unwrap());
+
+        mgr.get(&plan.id).unwrap().effort
+    };
+
+    assert_eq!(pick("xhigh").unwrap().effort.as_deref(), Some("xhigh"));
+    assert!(pick("x\ny").is_err());
+    assert_eq!(turn("Claude").as_deref(), Some("xhigh"));
+    assert_eq!(turn("Grok"), None);
 }

@@ -16,15 +16,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
 use crate::autopilot::AutopilotRule;
+use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
     self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
-    ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
+    PlanStanding, ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
+use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{
@@ -164,6 +166,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) tier: CapabilityTier,
     pub(crate) agent: String,
     pub(crate) model: Option<String>,
+    /// The effort asked for, which a retry asks for again. A record written before there was a
+    /// choice asks for none.
+    #[serde(default, skip_serializing_if = "EffortChoice::asks_nothing")]
+    pub(crate) effort: EffortChoice,
+    /// The effort the stage's last run had in effect ([`Runner::stage_effort`]).
+    #[serde(default, skip_serializing_if = "EffortRan::is_empty")]
+    pub(crate) effort_ran: EffortRan,
     pub(crate) command: String,
     pub(crate) read_only: bool,
     pub(crate) diverse: bool,
@@ -180,12 +189,13 @@ pub(crate) struct PipelineStageRecord {
 }
 
 impl PipelineStageRecord {
-    /// The agent the stage runs, with its model.
+    /// The agent the stage runs, with its model and effort.
     fn choice(&self) -> AgentChoice {
         AgentChoice {
             name: self.agent.clone(),
             command: self.command.clone(),
             model: self.model.clone(),
+            effort: self.effort.clone(),
         }
     }
 }
@@ -540,6 +550,7 @@ impl PipelineRun {
 
         stage.status = StageStatus::Running;
         stage.error = None;
+        stage.effort_ran = EffortRan::default();
         stage.started_at = None;
         stage.ended_at = None;
     }
@@ -621,12 +632,12 @@ impl PipelineRun {
     /// implementer's prompt, whose instructions to edit and to recall memory are not theirs,
     /// and whose memory block would come twice.
     ///
-    /// A plan is approved once the pipeline implements it. Before that (one that failed or
-    /// was stopped while it planned) the pipeline holds a plan nobody approved and proposals
-    /// ticked by default: neither is told as approved.
+    /// A plan is the work's once the pipeline implements it. Before that (one that failed or was
+    /// stopped while it planned) the pipeline holds a plan it never went by and proposals ticked
+    /// by default: neither is told.
     fn review_task(&self) -> String {
-        let approved = self.implement_run_id.is_some();
-        let accepted = if approved {
+        let implemented = self.implement_run_id.is_some();
+        let accepted = if implemented {
             self.accepted_proposal_items()
         } else {
             Vec::new()
@@ -635,7 +646,8 @@ impl PipelineRun {
             &self.task_context(None),
             &lane::ImplementInputs {
                 lane: self.lane,
-                plan: self.plan.as_ref().filter(|_| approved),
+                plan: self.plan.as_ref().filter(|_| implemented),
+                plan_standing: self.plan_standing(),
                 accepted_proposals: &accepted,
                 extra_instructions: self.extra_instructions.as_deref(),
                 ci_context: self.ci_context.as_deref(),
@@ -669,6 +681,22 @@ impl PipelineRun {
         )))
     }
 
+    /// Whose word the pipeline's plan is. An engineer approved it at the Plan Gate, which follows
+    /// the plan's judge, or in Planning Mode, whose plan leaves the pipeline no stage that
+    /// plans. With the gate off, the plan goes to the implementer unseen.
+    fn plan_standing(&self) -> PlanStanding {
+        if self.plan.is_none() {
+            return PlanStanding::NoPlan;
+        }
+
+        let has = |kind| self.stages.iter().any(|stage| stage.kind == kind);
+        if !has(StageKind::Plan) || (self.human_gate && has(StageKind::PlanJudge)) {
+            PlanStanding::Approved
+        } else {
+            PlanStanding::Unapproved
+        }
+    }
+
     fn accepted_proposal_items(&self) -> Vec<PlanProposal> {
         let Some(judge) = &self.plan_judge else {
             return Vec::new();
@@ -682,13 +710,16 @@ impl PipelineRun {
     }
 }
 
-/// Per-stage agent/model override sent when launching a customized lane roster.
+/// Per-stage agent, model and effort override sent when launching a customized lane roster.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StageOverride {
     pub(crate) agent: String,
     #[serde(default)]
     pub(crate) model: Option<String>,
+    /// An exact effort level; none leaves the stage to its job's word.
+    #[serde(default)]
+    pub(crate) effort: Option<String>,
 }
 
 /// Request payload to start a new Lane pipeline (`POST /api/lane/start`).
@@ -773,6 +804,8 @@ fn initial_stage_records(resolved: &[lane::ResolvedStage]) -> Vec<PipelineStageR
             tier: s.tier,
             agent: s.agent.clone(),
             model: s.model.clone(),
+            effort: s.choice.effort.clone(),
+            effort_ran: EffortRan::default(),
             command: s.choice.command.clone(),
             read_only: s.read_only,
             diverse: s.diverse,
@@ -1201,10 +1234,10 @@ fn stopped_before_launch(id: &str) -> Error {
 }
 
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
-/// based on, for an issue's work when `writable_pr`; each with the agent and model the request
-/// names in its place, when it names any. A review of a pull request `authors` wrote prefers
-/// other agents ([`lane::resolve_review_stages`]), of those only ones that can start from the
-/// search path `agents` found; the agents a request names are run as named.
+/// based on, for an issue's work when `writable_pr`; each with the agent, model and effort the
+/// request names in its place, when it names any. A review of a pull request `authors` wrote
+/// prefers other agents ([`lane::resolve_review_stages`]), of those only ones that can start
+/// from the search path `agents` found; the agents a request names are run as named.
 ///
 /// # Errors
 ///
@@ -1277,7 +1310,13 @@ fn stages_to_start(
 
         // The tier is the chosen agent's, not the one it replaced.
         stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
-        stage.choice = choice;
+
+        crate::effort::check_level(ov.effort.as_deref()).map_err(Error::BadRequest)?;
+        let word = settings.effort_word(stage.kind.effort_job());
+        stage.choice = AgentChoice {
+            effort: EffortChoice::picked_or(ov.effort.as_deref(), word),
+            ..choice
+        };
     }
 
     for idx in 1..resolved.len() {
@@ -1475,6 +1514,7 @@ impl Runner {
                     name: agent,
                     command: String::new(),
                     model: None,
+                    effort: EffortChoice::default(),
                 });
             }
         }
@@ -1784,9 +1824,15 @@ impl Runner {
             return None;
         }
 
+        // The task below tells the plan only once the pipeline implemented it.
+        let plan = if pipeline.implement_run_id.is_some() {
+            pipeline.plan_standing()
+        } else {
+            PlanStanding::NoPlan
+        };
         let mut text = format!(
             "{}\nThe task:\n\n{}\n",
-            lane::follow_up_rules(pipeline.resolve_conflicts),
+            lane::follow_up_rules(pipeline.resolve_conflicts, plan),
             pipeline.review_task()
         );
 
@@ -2232,6 +2278,31 @@ impl Runner {
 
         // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
         (self.hub_notify)();
+    }
+
+    /// Keeps the effort run `run_id` has in effect with its stage of pipeline `thread_id`, for
+    /// the page to show beside the stage's model. Nothing for a run that is no stage's, or an
+    /// agent that reports no effort. Called once the run began, outside the slots' lock.
+    pub(super) fn stage_effort(&self, thread_id: &str, run_id: &str, ran: EffortRan) {
+        if ran.is_empty() {
+            return;
+        }
+
+        let mut map = lock(&self.pipelines);
+        let stage = map.get_mut(thread_id).and_then(|pipeline| {
+            pipeline
+                .stages
+                .iter_mut()
+                .find(|stage| stage.run_id.as_deref() == Some(run_id))
+        });
+        if let Some(stage) = stage {
+            stage.effort_ran = ran;
+            self.persist_pipelines(&mut map);
+            drop(map);
+
+            // The Hub alone: the caller tells of the run.
+            (self.hub_notify)();
+        }
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -3612,6 +3683,7 @@ impl Runner {
             return;
         }
 
+        let effort = ended.state().effort.clone();
         let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
@@ -3679,6 +3751,8 @@ impl Runner {
             }
 
             let current = pipeline.current_stage;
+            // Kept as the run began too, unless it was so quick that its stage did not name it.
+            pipeline.stages[current].effort_ran = effort;
 
             let outcome = if ended_well {
                 let outcome = evaluate_stage_turn(
@@ -4058,6 +4132,7 @@ impl Runner {
         let task = pipeline.task_context(diff);
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
+        let profile = PromptProfile::of(&stage.agent);
         let conflict_base_oid = pipeline
             .resolve_conflicts
             .then_some(pipeline.conflict_base_oid.as_deref())
@@ -4073,6 +4148,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,
@@ -4084,6 +4160,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::Implement) => {
                 let accepted = pipeline.accepted_proposal_items();
@@ -4093,6 +4170,7 @@ impl Runner {
                     &lane::ImplementInputs {
                         lane: pipeline.lane,
                         plan: pipeline.plan.as_ref(),
+                        plan_standing: pipeline.plan_standing(),
                         accepted_proposals: &accepted,
                         extra_instructions: pipeline.extra_instructions.as_deref(),
                         ci_context: pipeline.ci_context.as_deref(),
@@ -4105,7 +4183,7 @@ impl Runner {
             }
             (WorkKind::Issue, StageKind::ReviewPropose) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
-                review::propose_prompt(&work)
+                review::propose_prompt(&work, profile)
             }
             (WorkKind::Issue, StageKind::ReviewJudge) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
@@ -4117,17 +4195,31 @@ impl Runner {
 
                 prompt
             }
-            (WorkKind::PullRequest, StageKind::Plan) => lane::pr_context_prompt(&task, &mem_block),
+            (WorkKind::PullRequest, StageKind::Plan) => {
+                lane::pr_context_prompt(&task, &mem_block, profile)
+            }
             (WorkKind::PullRequest, StageKind::ReviewPropose) => {
-                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref())
+                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref(), profile)
             }
             (
                 WorkKind::PullRequest,
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
-            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
+            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings, profile),
         };
 
-        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        self.dressed_stage_prompt(pipeline, stage, &base)
+    }
+
+    /// `base`, the prompt of `stage`, with what every stage's prompt gets around it: the
+    /// repository's standards and the agent's skills.
+    fn dressed_stage_prompt(
+        &self,
+        pipeline: &PipelineRun,
+        stage: &PipelineStageRecord,
+        base: &str,
+    ) -> String {
+        let work = pipeline.stage_work();
+        let role = standards::for_pipeline_stage(work, stage.kind);
         // A PR pipeline runs inside a checkout of `pull/<n>/head`: keep trusted inline rules from
         // `self.repo.root()`, but never direct the agent to read the PR's own `AGENTS.md` or
         // `CLAUDE.md`.
@@ -4136,9 +4228,8 @@ impl Runner {
             pipeline.kind == WorkKind::PullRequest,
             pipeline.team_memory(),
         );
-        let with_standards = standards::attach_to_prompt(&base, role, &guidance);
-        let (skill_task, access) =
-            skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
+        let with_standards = standards::attach_to_prompt(base, role, &guidance);
+        let (skill_task, access) = skills::for_pipeline_stage(work, stage.kind, stage.read_only);
 
         skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
@@ -4519,5 +4610,7 @@ fn apply_stage_outcome(pipeline: &mut PipelineRun, current: usize, outcome: Stag
     }
 }
 
+#[cfg(test)]
+mod prompt_set;
 #[cfg(test)]
 mod tests;
