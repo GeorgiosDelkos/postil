@@ -39,14 +39,18 @@ impl PromptProfile {
     /// How the agent of a run that only reads may search the repository: whole sentences, for
     /// a prompt's opening paragraph.
     ///
-    /// A command can fail to start inside Postil's sandbox, where Claude Code's own cannot
-    /// (`sandbox_apply: Operation not permitted`), so the wording says how to go on.
+    /// A command can fail to start inside Postil's sandbox when an organization keeps Claude
+    /// Code's own on there (`sandbox_apply: Operation not permitted`), so the wording says how to
+    /// go on. Claude Code runs `git log -S 'text'` without asking but asks for `git log -S'text'`
+    /// and `git log -n3`, which Postil refuses (2.1.357), so the wording asks for the space.
     pub(crate) const fn read_only_rule(self) -> &'static str {
         if self.reads_with_commands {
             "Search with your file-read and search tools, or with shell commands that only read \
-             (`ls`, `cat`, `grep`, `find`, `git log`, `git diff`, `git show`, `git blame`). Run \
-             no command that writes a file, changes git or GitHub, uses the network, or builds or \
-             tests the project. When a command is refused or cannot start, go on without it."
+             (`ls`, `cat`, `grep`, `find`, `git log`, `git diff`, `git show`, `git blame`). Put \
+             a space between a short option and its value (`git log -S 'text' -n 3`), or the \
+             command may be refused. Run no command that writes a file, changes git or GitHub, \
+             uses the network, or builds or tests the project. When a command is refused or \
+             cannot start, go on without it."
         } else {
             "Do not run shell or terminal commands (`git`, `ls`, `find`, `grep`, `bash`, etc. are \
              disabled in read-only mode and will be automatically rejected); use only your \
