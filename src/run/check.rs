@@ -1,10 +1,11 @@
 //! The check Postil runs itself on a thread's work: the command the engineer set for the
-//! repository in Settings, in the thread's worktree. Before Autopilot opens the work's pull request
-//! or pushes to it, on the very commit that is then sent ([`Runner::check_work`]); and once a
-//! pipeline that is the engineer's to finish completes, to tell them how the work stands
-//! ([`Runner::check_own_work`]).
+//! repository in Settings. In the thread's worktree before Autopilot opens the work's pull request
+//! or pushes to it, on the very commit that is then sent ([`Runner::check_work`]); and in a copy of
+//! the work once a pipeline that is the engineer's to finish completes, to tell them how the work
+//! stands ([`Runner::check_own_work`]).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -16,9 +17,9 @@ use crate::child::{self, Groups, ShellEnd};
 use crate::error::{Error, Result, error_chain};
 use crate::redact;
 use crate::review;
-use crate::run::Runner;
 use crate::run::pipeline::wait_words;
 use crate::run::pull::PullWork;
+use crate::run::{FLOOR, Runner};
 use crate::sandbox::{INHERITED_SECRETS, SandboxMode, agent_command};
 use crate::sync::lock;
 use crate::thread::{self, Scratch, Thread};
@@ -175,18 +176,8 @@ impl Runner {
         self.keep_own_check(id, check.clone());
 
         let (runner, mine) = (Arc::clone(self), Arc::clone(&groups));
-        let job = move |search_path: &std::ffi::OsStr| {
-            let home = runner.home.as_deref().ok_or(Error::NoHome)?;
-
-            Ok(
-                match Scratch::of(&runner.repo, home, &thread, &thread.tip) {
-                    Ok(copy) => runner.run_check(copy.thread(), &command, search_path, &mine),
-                    Err(error) => Err(format!(
-                        "your check did not run: its copy of the work could not be made: {}",
-                        error_chain(&error)
-                    )),
-                },
-            )
+        let job = move |search_path: &OsStr| {
+            Ok(runner.check_in_a_copy(&thread, &command, search_path, &mine))
         };
         let (runner, id_after) = (Arc::clone(self), id.to_owned());
         let after = move |ran: Option<std::result::Result<(), String>>| {
@@ -210,6 +201,42 @@ impl Runner {
             runner.keep_own_check(&id_after, OwnCheck { state, ..check });
         };
         self.spawn_job(id, false, job, after);
+    }
+
+    /// Runs `command` on a copy of the work of `thread` ([`Runner::run_check`]). Not while the disk
+    /// is short, as what the check builds would take the room the engineer's next run needs. A
+    /// failure says what the copy lacks, which may be all that is wrong.
+    fn check_in_a_copy(
+        &self,
+        thread: &Thread,
+        command: &str,
+        search_path: &OsStr,
+        groups: &Mutex<Groups>,
+    ) -> std::result::Result<(), String> {
+        if let Some(free) = self.short_of_disk() {
+            return Err(format!(
+                "your check did not run: {} GB is free on the disk, under the {} GB Postil keeps \
+                 free",
+                free / 1_000_000_000,
+                FLOOR / 1_000_000_000
+            ));
+        }
+
+        let home = self.home.as_deref().ok_or(Error::NoHome);
+        let copy = home
+            .and_then(|home| Scratch::of(&self.repo, home, thread, &thread.tip))
+            .map_err(|error| {
+                format!(
+                    "your check did not run: its copy of the work could not be made: {}",
+                    error_chain(&error)
+                )
+            })?;
+
+        self.run_check(copy.thread(), command, search_path, groups)
+            .map_err(|why| match copy.lacks() {
+                [] => why,
+                lacks => format!("{why} (its copy of the work lacks {})", lacks.join("; ")),
+            })
     }
 
     /// Stops the engineer's check of the work of thread `id`, when one is under way: the thread
@@ -254,7 +281,7 @@ impl Runner {
         &self,
         thread: &Thread,
         command: &str,
-        search_path: &std::ffi::OsStr,
+        search_path: &OsStr,
         groups: &Mutex<Groups>,
     ) -> std::result::Result<(), String> {
         let shown = redact::tokens(command);

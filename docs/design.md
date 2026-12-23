@@ -2978,13 +2978,17 @@ engineer turns on one by one.
   owner's choice, 2026-12-23), since nobody reviews what its judge changed last. That run only
   tells. It works in a copy (`src/thread/scratch.rs`): a worktree beside the thread's, on no
   branch, at the commit the pipeline ended on, with the thread's build folders cloned into it, and
-  no other file git ignores. So what the check writes, or leaves as it is stopped, is never in the
+  no other file git ignores, nor a Python virtual environment, which would lead back to the
+  thread's; a failure says what the copy lacks. It does not run while the disk is short ("Keeping
+  the disk in bounds"). So what the check writes, or leaves as it is stopped, is never in the
   way of Open PR, Push, Apply, Discard or a follow-up, and none of those waits for it. It takes no
   thread lock, which would count as one of the repository's live runs. How it went is kept with
   the pipeline (`ownCheck`) with its commit, and said in the thread while that is at the commit.
-  Ending the thread or closing the project stops it, with what it started; a project left while
-  it runs is kept open until it is done. The copy goes when the check is over; one a crash left
-  goes as the repository opens.
+  Ending the thread, a delete or Clear too, or closing the project stops it, with what it started,
+  and an ending that is refused does not; a project left while
+  it runs is kept open until it is done. The copy goes when the check is over. Its lock
+  (`<common git dir>/postil/copies/<name>.lock`) is taken before it is made: one a crash left has a
+  free lock, and goes as the repository opens.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,

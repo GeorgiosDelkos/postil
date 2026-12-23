@@ -4,10 +4,10 @@
 //! when it is let go. One a crash left is freed as the repository opens ([`super::sweep`]).
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::error::Result;
+use crate::error::{Error, Result, error_chain};
 use crate::repo::{Checkout, Repo};
 use crate::thread::{self, Thread};
 
@@ -21,8 +21,10 @@ pub(crate) struct Scratch<'a> {
     home: &'a Path,
     /// The thread, its path the copy's and its branch none.
     thread: Thread,
-    /// Held while the copy is in use, so that no window sweeps it.
-    _held: Option<File>,
+    /// What the thread has and the copy was not given, each with the reason.
+    lacks: Vec<String>,
+    /// Held from before the copy is made until it is freed, so that no window sweeps it.
+    held: Held,
 }
 
 impl<'a> Scratch<'a> {
@@ -31,7 +33,9 @@ impl<'a> Scratch<'a> {
     ///
     /// # Errors
     ///
-    /// As [`Repo::add_worktree`]. A build folder that cannot be cloned is left out.
+    /// As [`Repo::add_worktree`], and [`Error::WriteWorktree`] when its lock cannot be taken: a
+    /// copy without one could be swept while in use. A build folder that cannot be cloned is left
+    /// out ([`Scratch::lacks`]).
     pub(crate) fn of(
         repo: &'a Repo,
         home: &'a Path,
@@ -42,23 +46,32 @@ impl<'a> Scratch<'a> {
         static MADE: AtomicU64 = AtomicU64::new(0);
 
         let name = format!(
-            "{}{MARK}{}-{}",
+            "{}{MARK}{}-{}-{}",
             thread.id.to_lowercase(),
             std::process::id(),
+            // A process that reuses a crashed one's id meets no copy of its.
+            thread::now(),
             MADE.fetch_add(1, Ordering::Relaxed)
         );
-        let path = thread.path.with_file_name(name);
+        let path = thread.path.with_file_name(&name);
+        let held = Held::take(repo, &name)?;
         let checkout = Checkout::Detached { commit };
-        if thread.untrusted {
-            repo.add_worktree_untrusted(&path, checkout)?;
+        let added = if thread.untrusted {
+            repo.add_worktree_untrusted(&path, checkout)
         } else {
-            repo.add_worktree(&path, checkout)?;
+            repo.add_worktree(&path, checkout)
+        };
+        if let Err(error) = added {
+            held.let_go();
+
+            return Err(error);
         }
 
-        let copy = Self {
+        let mut copy = Self {
             repo,
             home,
-            _held: hold(&path),
+            lacks: Vec::new(),
+            held,
             thread: Thread {
                 path,
                 branch: String::new(),
@@ -75,23 +88,40 @@ impl<'a> Scratch<'a> {
         &self.thread
     }
 
+    /// What the thread has and the copy was not given, each with the reason.
+    pub(crate) fn lacks(&self) -> &[String] {
+        &self.lacks
+    }
+
     /// Gives the copy the submodules and the build folders `from`, the thread copied, has.
-    fn fill(&self, from: &Thread) {
+    fn fill(&mut self, from: &Thread) {
         let path = &self.thread.path;
         // As in a thread's own worktree, an untrusted one gets none (`thread::make`).
-        if !from.untrusted
-            && let Ok(tree) = Repo::open(path)
-        {
-            drop(tree.update_submodules());
+        if from.untrusted {
+            if path.join(".gitmodules").exists() {
+                self.lacks
+                    .push("submodules: skipped, as its agents run in a sandbox".to_owned());
+            }
+        } else if let Err(error) = Repo::open(path).and_then(|tree| tree.update_submodules()) {
+            self.lacks
+                .push(format!("submodules: {}", error_chain(&error)));
         }
 
         let folders = thread::open(self.repo, self.home, from)
             .and_then(|tree| tree.ignored_folders())
             .unwrap_or_default();
         for name in folders {
-            let to = path.join(&name);
-            if to.symlink_metadata().is_err() && thread::inside(path, &to) {
-                drop(thread::clone_or_copy(&from.path.join(&name), &to));
+            let (theirs, to) = (from.path.join(&name), path.join(&name));
+            if theirs.join("pyvenv.cfg").exists() {
+                // It names its own absolute path: a program in the copy that used it would run,
+                // and install into, what the thread has.
+                self.lacks
+                    .push(format!("{name}: a Python virtual environment"));
+            } else if to.symlink_metadata().is_err()
+                && thread::inside(path, &to)
+                && let Err(error) = thread::clone_or_copy(&theirs, &to)
+            {
+                self.lacks.push(format!("{name}: {error}"));
             }
         }
     }
@@ -102,22 +132,72 @@ impl Drop for Scratch<'_> {
         // One that cannot be freed now goes when the repository opens again.
         if let Ok(Some(trashed)) = thread::free_checked(self.repo, self.home, &self.thread) {
             trashed.delete_later();
+            self.held.let_go();
         }
     }
 }
 
-/// The lock on the copy at `path`: on its `.git` file, which is there as long as the copy is.
-fn hold(path: &Path) -> Option<File> {
-    let file = File::open(path.join(".git")).ok()?;
-    file.try_lock().ok()?;
-
-    Some(file)
+/// The lock on one copy, a file of its own by the copy's name, so that it is held before the
+/// copy's folder is there. Let go when dropped, or when its process ends.
+#[derive(Debug)]
+pub(super) struct Held {
+    _lock: File,
+    path: PathBuf,
 }
 
-/// Whether the folder at `path` is a copy no process uses, one a crash left.
-pub(super) fn left_behind(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().contains(MARK))
-        && fs::exists(path.join(".git")).is_ok_and(|there| there)
-        && hold(path).is_some()
+impl Held {
+    /// Takes the lock on the copy named `name`, which nobody else looks for yet.
+    fn take(repo: &Repo, name: &str) -> Result<Self> {
+        let path = lock_path(repo, name)?;
+        let failed = |source| Error::WriteWorktree {
+            path: path.clone(),
+            source,
+        };
+        fs::create_dir_all(path.parent().expect("the lock is in a folder")).map_err(failed)?;
+        let lock = File::create(&path).map_err(failed)?;
+        lock.lock().map_err(failed)?;
+
+        Ok(Self { _lock: lock, path })
+    }
+
+    /// Removes the lock's file, once the copy it is for is gone.
+    pub(super) fn let_go(&self) {
+        drop(fs::remove_file(&self.path));
+    }
+}
+
+/// Where the lock on the copy named `name` is.
+fn lock_path(repo: &Repo, name: &str) -> Result<PathBuf> {
+    let folder = repo.common_dir()?.join("postil").join("copies");
+
+    Ok(folder.join(format!("{name}.lock")))
+}
+
+/// A folder beside the threads' worktrees, as the sweep finds it.
+pub(super) enum Found {
+    /// No copy: a thread's, or one with no thread.
+    Worktree,
+    /// A copy a process uses.
+    InUse,
+    /// A copy a crash left, held for the caller to free.
+    Left(Held),
+}
+
+/// What the folder at `path` is.
+pub(super) fn find(repo: &Repo, path: &Path) -> Found {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if !name.contains(MARK) {
+        return Found::Worktree;
+    }
+
+    // Taken before its copy was made, the lock is free only once its process is gone.
+    let Ok(path) = lock_path(repo, &name) else {
+        return Found::InUse;
+    };
+    let options = File::options().create(true).append(true).open(&path);
+
+    match options.map(|lock| (lock.try_lock().is_ok(), lock)) {
+        Ok((true, lock)) => Found::Left(Held { _lock: lock, path }),
+        _ => Found::InUse,
+    }
 }

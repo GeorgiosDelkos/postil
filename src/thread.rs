@@ -915,13 +915,18 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
             continue;
         }
 
-        if scratch::left_behind(&path) {
-            let copy = Thread::new("", path, String::new(), "");
-            if let Ok(Some(trashed)) = free_checked(repo, &home, &copy) {
-                trashed.delete_later();
-            }
+        match scratch::find(repo, &path) {
+            scratch::Found::Worktree => {}
+            scratch::Found::InUse => continue,
+            scratch::Found::Left(held) => {
+                let copy = Thread::new("", path, String::new(), "");
+                if let Ok(Some(trashed)) = free_checked(repo, &home, &copy) {
+                    trashed.delete_later();
+                    held.let_go();
+                }
 
-            continue;
+                continue;
+            }
         }
 
         let Ok(tree) = Repo::open(&path) else {

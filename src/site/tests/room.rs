@@ -523,7 +523,16 @@ fn a_sweep_frees_the_copy_a_crash_left_and_none_in_use() {
     let opened = crate::repo::Repo::open(&repo.root).unwrap();
     let stored = crate::thread::find(&opened, "R1").unwrap().unwrap();
 
+    // A virtual environment names its own place: one in the copy would lead back to the thread.
+    fs::write(repo.root.join(".git/info/exclude"), "/env/\n/built/\n").unwrap();
+    fs::create_dir(first.join("env")).unwrap();
+    fs::write(first.join("env/pyvenv.cfg"), "").unwrap();
+    fs::create_dir(first.join("built")).unwrap();
+
     let copy = crate::thread::Scratch::of(&opened, home, &stored, &stored.tip).unwrap();
+    assert_eq!(copy.lacks(), ["env: a Python virtual environment"]);
+    assert!(copy.thread().path.join("built").is_dir());
+    assert!(!copy.thread().path.join("env").exists());
     let used = copy.thread().path.clone();
     assert_eq!(fs::read_to_string(used.join("new.txt")).unwrap(), "new\n");
 
@@ -538,6 +547,8 @@ fn a_sweep_frees_the_copy_a_crash_left_and_none_in_use() {
 
     drop(copy);
     assert!(!used.exists());
+    let locks = fs::read_dir(repo.root.join(".git/postil/copies")).unwrap();
+    assert_eq!(locks.count(), 0, "a lock goes with its copy");
     assert!(!git_out(&repo.root, &["worktree", "list"]).contains("-check-"));
 }
 

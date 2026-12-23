@@ -12,6 +12,7 @@ use super::hub::{
 use super::pipeline::{issue, pipeline, start, thread_record, wait_for_pipeline};
 use super::pull::{ask, settled};
 use super::*;
+use crate::run::{FLOOR, TestDisk};
 
 const AUTOPILOT: &str = "postil://localhost/api/autopilot";
 
@@ -1175,12 +1176,47 @@ fn a_check_of_your_own_work_goes_on_beside_what_you_do_and_ends_with_its_thread(
     assert_eq!(opened(&gh), 1, "{}", calls(&gh));
     assert_eq!(pipeline(&site, &id)["ownCheck"]["state"], "underWay");
 
+    // An ending that is refused leaves the thread, and its check.
+    let path = super::threads::thread(&site, &id)["path"].clone();
+    let mine = Path::new(path.as_str().unwrap()).join("mine.txt");
+    fs::write(&mine, "mine\n").unwrap();
+    let (status, body) = super::threads::end(&site, "discard", &id);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(pipeline(&site, &id)["ownCheck"]["state"], "underWay");
+    fs::remove_file(&mine).unwrap();
+
     let (status, body) = super::threads::end(&site, "discard", &id);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(own_check(&site, &id)["state"], "stopped");
 
     std::thread::sleep(Duration::from_millis(3300).saturating_sub(started.elapsed()));
     assert!(!late.exists(), "what the check started outlived it");
+}
+
+/// Short of disk, the check would take the room the engineer's next run needs: it says so instead.
+#[test]
+fn a_check_of_your_own_work_does_not_run_while_the_disk_is_short() {
+    let (repo, site, nudges, _gh, _bare) = published("finish-own-check-disk", "pipeline");
+    let mark = repo.home().join("mark");
+    set_check(&site, &repo, &format!("touch '{}'", mark.display()));
+    // Room for the thread's own worktree, and none once it is made.
+    let groups = repo.home().join("worktrees");
+    let made = move || {
+        let mut found = fs::read_dir(&groups).into_iter().flatten().flatten();
+        found.any(|group| group.path().join("r1").exists())
+    };
+    site.runner().unwrap().set_test_disk(TestDisk {
+        free_space: Some(Box::new(move || if made() { FLOOR - 1 } else { FLOOR })),
+        ..TestDisk::default()
+    });
+
+    let id = start(&site, &issue("easy", 62, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let check = own_check(&site, &id);
+    assert_eq!(check["state"], "failed", "{check}");
+    let why = check["why"].as_str().unwrap();
+    assert!(why.contains("did not run: 19 GB is free"), "{why}");
+    assert!(!mark.exists());
 }
 
 /// Work Autopilot leaves to the engineer before its own check is theirs, and is checked as their
