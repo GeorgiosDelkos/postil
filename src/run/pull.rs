@@ -940,7 +940,7 @@ impl Runner {
     ) -> Result<()> {
         // An open one: a fix pushed to a merged or closed pull request would go unmerged.
         let (thread, pull) = self.thread_with_open_pull(thread_id)?;
-        let untrusted = self.is_untrusted(&thread);
+        let others_code = self.holds_others_code(&thread);
 
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
         self.refuse_unless_turn_of(latest_run_id, thread_id)?;
@@ -956,7 +956,7 @@ impl Runner {
         self.spawn_pull_work(thread_id, move |search_path| {
             let program = gh(search_path)?;
             let prompt =
-                runner.fix_ci_prompt(&program, search_path, &pull.url, (untrusted, memory))?;
+                runner.fix_ci_prompt(&program, search_path, &pull.url, (others_code, memory))?;
             runner.follow_up_at(&latest, (agent, FollowEffort::OfChoice), &prompt, memory)
         });
 
@@ -989,7 +989,7 @@ impl Runner {
         settings: &Settings,
     ) -> Result<()> {
         let (thread, pull) = self.thread_with_open_pull(thread_id)?;
-        let untrusted = self.is_untrusted(&thread);
+        let others_code = self.holds_others_code(&thread);
 
         if thread.mode == Mode::Read {
             return Err(Error::BadRequest(format!(
@@ -1040,8 +1040,12 @@ impl Runner {
             let said = said.map_or_else(String::new, |said| format!("\n\n{said}"));
             match prepared {
                 Prepared::Conflicts { paths, started } => {
-                    let mut prompt =
-                        runner.conflict_prompt(&base, &oid, (&paths, started), (untrusted, memory));
+                    let mut prompt = runner.conflict_prompt(
+                        &base,
+                        &oid,
+                        (&paths, started),
+                        (others_code, memory),
+                    );
                     prompt.push_str(&said);
                     let sent = runner.follow_up_at(
                         &latest,
@@ -1076,7 +1080,7 @@ impl Runner {
         program: &Path,
         search_path: &OsStr,
         url: &str,
-        (untrusted, memory): (bool, TeamMemory),
+        (others_code, memory): (bool, TeamMemory),
     ) -> Result<String> {
         let checks = github::pr_checks(program, self.repo.root(), search_path, url)?;
         let failing: Vec<_> = checks
@@ -1126,7 +1130,7 @@ impl Runner {
              and summarize what you fixed.",
         );
 
-        let guidance = self.guidance(standards::Role::FixCi, untrusted, memory);
+        let guidance = self.guidance(standards::Role::FixCi, others_code, memory);
 
         Ok(standards::attach_to_prompt(
             &prompt,
@@ -1173,12 +1177,12 @@ impl Runner {
             )));
         }
 
-        let untrusted = thread.as_ref().is_some_and(|t| self.is_untrusted(t));
+        let others_code = thread.as_ref().is_some_and(|t| self.holds_others_code(t));
 
         self.refuse_during_pull_work(&thread_id)?;
 
         let role = standards::Role::AddressComments;
-        let guidance = self.guidance(role, untrusted, settings.team_memory());
+        let guidance = self.guidance(role, others_code, settings.team_memory());
         let prompt = standards::attach_to_prompt(&prompt, role, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         let agent = settings.for_job(agent, EffortJob::Build);

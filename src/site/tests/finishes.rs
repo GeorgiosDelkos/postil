@@ -482,6 +482,38 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
     assert!(stored.contains(r#""state": "done""#), "{stored}");
 }
 
+/// Each stage of an issue Autopilot builds starts in the sandbox.
+#[test]
+fn an_issue_autopilot_builds_is_built_in_the_sandbox() {
+    let (repo, site, nudges, _gh, _bare) = published("finish-autopilot-sandbox", "pipeline-pr");
+    let starts = repo.home().join("starts");
+    let script = repo.home().join("agent.sh");
+    fs::write(
+        &script,
+        format!(
+            "echo \"$POSTIL_TEST_SANDBOX\" >> '{}'\nexec {}\n",
+            starts.display(),
+            fake_agent("pipeline-pr")
+        ),
+    )
+    .unwrap();
+    set_agents(
+        &site,
+        &[("Fake", &format!("/bin/sh {}", script.display()))],
+        "Fake",
+    );
+
+    let done = built_by_autopilot(&site, &repo, 5);
+    settled(&site, &nudges, done["id"].as_str().unwrap());
+
+    let told = fs::read_to_string(&starts).unwrap();
+    assert!(!told.is_empty(), "{done}");
+    assert!(
+        told.lines().all(|sandbox| sandbox == "UntrustedWorktree"),
+        "{told}"
+    );
+}
+
 /// Autopilot turned off while a pipeline it launched runs takes no further step (owner's
 /// choice, issue #276): the pipeline finishes, and its draft pull request is not opened on
 /// GitHub but left for the engineer, who opens it as for their own pipeline.

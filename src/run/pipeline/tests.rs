@@ -3517,6 +3517,28 @@ fn a_thread_stays_untrusted_once_marked_or_by_another_window_s_pipeline() {
         runner.is_untrusted(&legacy_thread),
         "PR pipeline on disk from another window must keep thread sandboxed"
     );
+    assert!(runner.holds_others_code(&pruned_thread) && runner.holds_others_code(&legacy_thread));
+
+    // Case 3: An issue Autopilot launched is sandboxed too, on the engineer's own code.
+    let mut launched = sample(
+        "R3",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    launched.owner_pid = Some(std::process::id() + 5);
+    launched.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    let own = PipelineRun {
+        id: "R4".to_owned(),
+        autopilot: None,
+        ..launched.clone()
+    };
+    write_file(&runner.repo.pipelines_file(), &[launched, own]);
+
+    let of = |id| crate::thread::plan(&runner.repo, Some(dir.path()), id, "deadbeef", "i").unwrap();
+    assert!(runner.is_untrusted(&of("R3")));
+    assert!(!runner.holds_others_code(&of("R3")));
+    assert!(!runner.is_untrusted(&of("R4")));
 }
 
 #[test]

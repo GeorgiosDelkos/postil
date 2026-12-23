@@ -66,7 +66,7 @@ pub(crate) struct Launch<'a> {
     /// How long each start-up request (`initialize`, `session/new`, and
     /// `session/set_config_option` when a model is set) may take.
     pub(crate) timeout: Duration,
-    /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for PR checkouts, `ReadOnly` for
+    /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for untrusted threads, `ReadOnly` for
     /// background Hub issue evaluation and an issue's planning stages). Any sandboxed mode also
     /// sets `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers,
     /// and auto-loaded repo instructions inside the checkout.

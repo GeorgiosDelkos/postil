@@ -1063,9 +1063,10 @@ pub(crate) fn check_can_commit(tree: &Repo, thread: &Thread) -> Result<()> {
 
     Err(Error::WorktreeGitFiles {
         path: thread.path.clone(),
-        problem: "it holds a pull request's changes, which Postil does not commit in a repository \
+        problem:
+            "its agents run in a sandbox, whose changes Postil does not commit in a repository \
                   with reftable refs"
-            .to_owned(),
+                .to_owned(),
     })
 }
 
