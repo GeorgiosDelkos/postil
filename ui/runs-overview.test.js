@@ -6,9 +6,7 @@ import {
   checkState,
   checkTone,
   checksOf,
-  collectAttentionItems,
   collectRunThreads,
-  filterRunsAndPipelines,
   isFailingCheck,
   isPassingCheck,
   pipelineStatusLabel,
@@ -42,38 +40,6 @@ const makePipeline = (id, overrides = {}) => ({
   ...overrides,
 });
 
-test("collectAttentionItems extracts awaitingGate pipelines, open permissions, and open questions", () => {
-  const waitingRun = makeRun("R4", {
-    status: "waiting",
-    entries: [
-      {
-        kind: "permission",
-        request: 1,
-        title: "Run cargo test",
-        options: [{ id: "allow", name: "Allow", kind: "allow_once" }],
-      },
-      {
-        kind: "question",
-        request: 2,
-        message: "Pick a target branch",
-        fields: [],
-      },
-    ],
-  });
-  const gatePipeline = makePipeline("P1", { status: "awaitingGate" });
-  const runningPipeline = makePipeline("P2", { status: "running" });
-
-  const items = collectAttentionItems({
-    liveRuns: [waitingRun],
-    pipelines: [gatePipeline, runningPipeline],
-  });
-  assert.equal(items.length, 3);
-  assert.deepEqual(
-    items.map((item) => item.kind),
-    ["gate", "permission", "question"],
-  );
-});
-
 test("collectRunThreads filters out child review, follow-up, analysis, and remember runs", () => {
   const r1 = makeRun("R1", { notes: ["N1"] });
   const r2 = makeRun("R2", {
@@ -100,49 +66,6 @@ test("collectRunThreads filters out child review, follow-up, analysis, and remem
   assert.equal(threads[0].id, "R1");
   assert.equal(threads[0].latest.id, "R2");
   assert.equal(threads[0].live, true);
-});
-
-test("filterRunsAndPipelines handles filters and search queries", () => {
-  const liveRun = makeRun("R2", { status: "running", agent: "Codex", notes: ["N9"], entries: [] });
-  const doneRun = makeRun("R1", { status: "ended", agent: "Claude", notes: ["N1"] });
-  const threads = [
-    {
-      id: "R2",
-      root: liveRun,
-      latest: liveRun,
-      problem: null,
-      live: true,
-      needsAttention: false,
-    },
-    {
-      id: "R1",
-      root: doneRun,
-      latest: doneRun,
-      problem: null,
-      live: false,
-      needsAttention: false,
-    },
-  ];
-  const pipelines = [
-    makePipeline("P1", { status: "awaitingGate", title: "Fix auth flow" }),
-    makePipeline("P2", { status: "completed", title: "Docs cleanup" }),
-  ];
-
-  assert.equal(filterRunsAndPipelines({ pipelines, threads, filter: "live" }).threads.length, 1);
-  assert.equal(
-    filterRunsAndPipelines({ pipelines, threads, filter: "attention" }).pipelines.length,
-    1,
-  );
-  assert.equal(
-    filterRunsAndPipelines({ pipelines, threads, filter: "pipelines" }).threads.length,
-    0,
-  );
-  assert.equal(
-    filterRunsAndPipelines({ pipelines, threads, filter: "completed" }).threads.length,
-    1,
-  );
-  assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "codex" }).threads.length, 1);
-  assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "auth" }).pipelines.length, 1);
 });
 
 test("a check fails in the states the server offers the agent fix for", () => {
@@ -294,31 +217,6 @@ test("a pipeline's status and its pull request's number are read the same in eve
   assert.equal(prNumberOf("https://github.com/o/r/pull/128"), "128");
   assert.equal(prNumberOf("https://github.com/o/r/issues/7"), null);
   assert.equal(prNumberOf(undefined), null);
-});
-
-test("needsDecision pipelines surface in attention items and filters without counting as active", () => {
-  const decisionPipeline = makePipeline("P9", {
-    status: "needsDecision",
-    title: "Ambiguous sync rule",
-    decision: {
-      reason: "Two valid sync behaviors",
-      questions: ["Which default?"],
-      options: ["A", "B"],
-    },
-  });
-  const items = collectAttentionItems({ pipelines: [decisionPipeline] });
-  assert.equal(items.length, 1);
-  assert.equal(items[0].kind, "decision");
-  assert.equal(items[0].pipelineId, "P9");
-
-  assert.equal(
-    filterRunsAndPipelines({ pipelines: [decisionPipeline], filter: "attention" }).pipelines.length,
-    1,
-  );
-  assert.equal(
-    filterRunsAndPipelines({ pipelines: [decisionPipeline], filter: "completed" }).pipelines.length,
-    0,
-  );
 });
 
 test("a turn's worst claimed check is read from its report, and none without one", () => {

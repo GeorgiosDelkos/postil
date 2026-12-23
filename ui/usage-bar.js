@@ -398,7 +398,6 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
         fetchUsage({ force: false });
       }
     },
-    quotaFor,
     inlineBadge,
   };
 }

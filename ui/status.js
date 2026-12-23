@@ -920,58 +920,6 @@ function reviewFact(review) {
   return { label: `Review · ${parts.join(", ")}`, tone: live ? "busy" : "attention" };
 }
 
-// The same summary for a pipeline (src/run/pipeline.rs, `PipelineRun`): its status, a bar with
-// one segment per stage, toned by the stage's status, and the stage under way. Returns
-// `{ tone, text, progress, segments, facts }`, `segments` each a tone.
-export function pipelineSummary(pipeline) {
-  const stages = pipeline.stages ?? [];
-  const STAGE_TONES = {
-    completed: "done",
-    skipped: "idle",
-    running: "busy",
-    failed: "failed",
-    pending: "pending",
-  };
-  const segments = stages.map((stage) => STAGE_TONES[stage.status] ?? "pending");
-  const finished = stages.filter((stage) => ["completed", "skipped"].includes(stage.status)).length;
-  const STATUS = {
-    running: ["busy", "Working"],
-    awaitingGate: ["attention", "Waiting for your approval"],
-    needsDecision: ["attention", "Needs your decision"],
-    completed: ["done", "Completed"],
-    failed: ["failed", "Failed"],
-    stopped: ["idle", "Stopped"],
-  };
-  const [tone, text] = STATUS[pipeline.status] ?? ["idle", pipeline.status];
-  const facts = [];
-  if (stages.length) {
-    const current = stages[pipeline.currentStage];
-    const where =
-      pipeline.status === "running" && current
-        ? `Stage ${pipeline.currentStage + 1} of ${stages.length} · ${current.label}`
-        : `${finished} of ${stages.length} stages done`;
-    facts.push({ label: where, tone: pipeline.status === "running" ? "busy" : "idle" });
-  }
-
-  const failedStage = stages.find((stage) => stage.status === "failed");
-  if (failedStage) {
-    facts.push({ label: `${failedStage.label} failed`, tone: "failed" });
-  }
-
-  const found = pipeline.findings?.length ?? 0;
-  if (found) {
-    facts.push({ label: `${found} ${found === 1 ? "finding" : "findings"}`, tone: "attention" });
-  }
-
-  // Only a pipeline still going runs on with nothing to measure by: one with no stages that
-  // ended is full.
-  const going = ["running", "awaitingGate"].includes(pipeline.status);
-  let progress = going ? null : 1;
-  if (stages.length) progress = finished / stages.length;
-
-  return { tone, text, progress, segments, facts };
-}
-
 // Concise, human-readable activity description for a live agent run (e.g. active tool call or
 // running step count) so the engineer sees what is happening right now instead of "Working".
 export function liveRunActivity(run) {

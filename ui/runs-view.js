@@ -3517,22 +3517,12 @@ export function runsView({
     },
     inboxData,
     selectKey,
-    selectNode(node) {
-      if (node?.key) selectKey(node.key);
-    },
-    selectPipeline(id) {
-      selectKey(`pipeline:${id}`);
-    },
     selectPrReview(id) {
       ui.prViewTab.set(id, "review");
       selectKey(`pipeline:${id}`);
     },
-    selectPlanGate(id) {
-      selectKey(`pipeline:${id}`);
-    },
     activePermissionRunId: () => (isRendered() ? ui.activePermissionRunId : undefined),
     selectRun,
-    selectNote,
     deleteWorkItem,
     clearDoneWork,
     hasDraft: () => draftHolder() !== null,

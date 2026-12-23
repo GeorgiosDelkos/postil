@@ -16,7 +16,6 @@ import {
   noteHistory,
   noteStatus,
   notStartedWarning,
-  pipelineSummary,
   planProgress,
   prLiveRunKey,
   runSummary,
@@ -878,50 +877,6 @@ test("each turn of a thread of several says who asked it, and in which run", () 
   assert.equal(turnLabel({ id: "R1", notes: ["N1"] }), "Note N1 · R1");
   assert.equal(turnLabel({ id: "R1", notes: [], prompt: "Do it." }), "Prompt · R1");
   assert.equal(turnLabel({ id: "R1", notes: [] }), null);
-});
-
-test("a pipeline's summary has a segment per stage and names the stage under way", () => {
-  const stage = (label, status) => ({ label, status });
-  const running = pipelineSummary({
-    status: "running",
-    currentStage: 1,
-    stages: [
-      stage("Implementer", "completed"),
-      stage("Peer Reviewer", "running"),
-      stage("Final Judge & Fixer", "pending"),
-    ],
-    findings: [],
-  });
-  assert.equal(running.tone, "busy");
-  assert.deepEqual(running.segments, ["done", "busy", "pending"]);
-  assert.equal(running.progress, 1 / 3);
-  assert.deepEqual(running.facts, [{ label: "Stage 2 of 3 · Peer Reviewer", tone: "busy" }]);
-
-  const failed = pipelineSummary({
-    status: "failed",
-    currentStage: 2,
-    stages: [
-      stage("Implementer", "completed"),
-      stage("Peer Reviewer", "completed"),
-      stage("Final Judge & Fixer", "failed"),
-    ],
-    findings: [{}, {}],
-  });
-  assert.equal(failed.tone, "failed");
-  assert.deepEqual(failed.facts, [
-    { label: "2 of 3 stages done", tone: "idle" },
-    { label: "Final Judge & Fixer failed", tone: "failed" },
-    { label: "2 findings", tone: "attention" },
-  ]);
-
-  // With no stages, only a pipeline still going runs on: an ended one's bar is full.
-  const bare = (status) => pipelineSummary({ status, currentStage: 0, stages: [], findings: [] });
-  assert.equal(bare("running").progress, null);
-  assert.equal(bare("awaitingGate").progress, null);
-  assert.equal(bare("needsDecision").tone, "attention");
-  assert.equal(bare("needsDecision").text, "Needs your decision");
-  assert.equal(bare("failed").progress, 1);
-  assert.equal(bare("completed").progress, 1);
 });
 
 test("stageReason and reviewOutcome explain stopped and failed reviews instead of calling them Clean", () => {

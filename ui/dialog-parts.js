@@ -1,11 +1,9 @@
 // Parts that dialogs and views share: a diff, a Review section, the review button with its
-// picker of reviewers, the summary a run or a pipeline leads with, the tabs below it, the
-// warning an ask shows, a list's filter pill and search box, a CI check's row and a
-// permission request's card.
+// picker of reviewers, the summary a run leads with, the tabs below it, the warning an ask
+// shows, a list's filter pill and search box, and a permission request's card.
 
-import { closeButton, el, uiIcon, webUrl } from "./dom.js";
+import { closeButton, el, uiIcon } from "./dom.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
-import { checkState, checkTone } from "./runs-overview.js";
 import { pickedReviewers } from "./settings.js";
 
 // A dialog's header: `lead` (an icon) before the title `title`, whose id `titleId` labels the
@@ -38,27 +36,6 @@ export function dialogSection(label, ...content) {
   part.append(heading, ...content);
 
   return part;
-}
-
-// One CI check of a pull request as a row, in the Hub's inspector and a thread's CI drawer:
-// its state in its tone, its workflow and name, and a link to its log when it has one.
-export function checkRow(check) {
-  const row = el("div", "ci-check-row");
-  const status = el("span", `ci-check-status tone-${checkTone(check)}`, checkState(check));
-  const name = el(
-    "span",
-    "ci-check-name",
-    check.workflowName ? `${check.workflowName} / ${check.name}` : check.name,
-  );
-  row.append(status, name);
-  if (webUrl(check.detailsUrl)) {
-    const link = el("a", "md-link ci-check-link", "Log ↗");
-    link.href = webUrl(check.detailsUrl);
-    link.rel = "noopener noreferrer";
-    row.append(link);
-  }
-
-  return row;
 }
 
 // Run `run`'s permission request `request` as a card, under `label`, with a button per option:
@@ -283,12 +260,11 @@ export function tabBar(tabs, current, choose) {
   return bar;
 }
 
-// The box a run's dialog, its Runs detail and a pipeline's detail lead with, as a pull request's
-// page on GitHub leads with its checks: `summary` from status.js (`runSummary`,
-// `pipelineSummary`), drawn as its status in words, a bar, and its facts as chips. The bar
-// fills to `progress`, runs on while that is null, or shows one segment per stage when there
-// are `segments`. `meta`, when given, is a node beside the status (the time it took, say).
-export function summaryBox({ tone, text, progress, segments, facts }, meta = null) {
+// The box a run's dialog leads with, as a pull request's page on GitHub leads with its checks:
+// `summary` from status.js (`runSummary`), drawn as its status in words, a bar, and its facts as
+// chips. The bar fills to `progress`, or runs on while that is null. `meta`, when given, is a node
+// beside the status (the time it took, say).
+export function summaryBox({ tone, text, progress, facts }, meta = null) {
   const box = el("section", `run-summary summary-${tone}`);
   const head = el("div", "run-summary-head");
   head.append(el("span", "run-summary-text", text));
@@ -298,11 +274,7 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
   bar.setAttribute("aria-label", text);
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
-  if (segments?.length) {
-    bar.classList.add("segmented");
-    for (const segment of segments)
-      bar.append(el("span", `run-progress-segment summary-${segment}`));
-  } else if (progress === null) {
+  if (progress === null) {
     bar.classList.add("indeterminate");
     bar.append(el("span", "run-progress-fill"));
   } else {
