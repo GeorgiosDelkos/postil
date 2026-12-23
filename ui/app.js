@@ -1543,14 +1543,21 @@ async function makeNote(ask) {
 // The work that goes with `note` when it is deleted (run.js, `workDeletedWith`), by the threads
 // read so far: asking for each here would read one per card drawn.
 function workGoingWith(note) {
-  return workDeletedWith(note, state.notes, runs.knownThreads()[sentIn(note)]);
+  const run = sentIn(note);
+
+  return workDeletedWith(note, state.notes, {
+    thread: runs.knownThreads()[run],
+    sent: runs.knownViews().find((view) => view.id === run)?.notes,
+    live: runs.threadLive(run),
+  });
 }
 
 // Deletes the note, and with it every run none of whose notes is left (src/run.rs,
 // `delete_runs_without_notes`): the runs read before are dropped and the latest is fetched again.
-async function deleteNote(note) {
+async function deleteNote(note, withWork) {
+  const work = withWork ? "&work=1" : "";
   const outcome = await noteChange(() =>
-    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, { method: "DELETE" }),
+    fetch(`api/notes?id=${encodeURIComponent(note.id)}${work}`, { method: "DELETE" }),
   );
   if (!outcome.ok) {
     // A run log that could not be removed: the note may be gone all the same.

@@ -33,7 +33,7 @@ import {
 // `dialogEl` is the `<dialog>`. `find(id)` gives `{ note, run }` for a note id, or null once the
 // note is gone; `canSend(note)` whether it can be sent now. The callbacks act on the note:
 // `showInCode(note)`, `send(note, { review })` (review: open the send step with it alone ticked),
-// `remove(note)`, which deletes the work `workDeletedWith(note)` names too (run.js),
+// `remove(note, withWork)`, which deletes the work `workDeletedWith(note)` names too (run.js),
 // `resolve(note)`, `reopen(note)`, `editNote(note, body)` (resolves to whether the new text was
 // saved), `showRun()`, and `answerQuestion(runId, request, content)` for the run's
 // open question (`content` null to skip). `agent()` names the agent Send sends to, the default one,
@@ -694,7 +694,7 @@ export function noteDialog(
       },
       act: () => {
         dialogEl.close();
-        remove(note);
+        remove(note, Boolean(work));
       },
     });
 

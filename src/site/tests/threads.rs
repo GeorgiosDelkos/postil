@@ -287,7 +287,7 @@ fn a_thread_goes_with_its_last_note_worktree_branch_record_and_lock() {
     let lock = repo.root.join(".git/postil/threads/R1.lock");
     assert!(lock.exists(), "its run held it");
 
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
     assert_eq!(status, StatusCode::OK, "{body}");
 
     assert!(!worktree.exists());
@@ -311,7 +311,7 @@ fn a_thread_s_unapplied_work_outlives_a_new_note_that_took_its_note_s_id() {
 
     // The notes start again at N1, the id R1's log names, on the same line.
     post_note(&site, "a.txt", 1, 1, "unrelated");
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
     assert_eq!(status, StatusCode::OK, "{body}");
 
     assert!(worktree.is_dir());
@@ -321,12 +321,57 @@ fn a_thread_s_unapplied_work_outlives_a_new_note_that_took_its_note_s_id() {
 }
 
 #[test]
+fn a_thread_s_work_stays_when_the_page_did_not_say_that_it_goes_too() {
+    let (repo, site, _nudges, worktree) = written("thread-work-unsaid");
+    let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
+
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(get_json(&site, NOTES)["notes"], serde_json::json!([]));
+    assert!(worktree.is_dir());
+    assert_ne!(git_out(&repo.root, &["branch", "--list", &branch]), "");
+    assert!(repo.root.join(".git/postil/runs/R1.jsonl").exists());
+}
+
+#[test]
+fn a_thread_at_work_keeps_its_first_log_when_its_note_is_deleted() {
+    let repo = TempRepo::new("thread-first-log");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes-on-ask");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let record = thread(&site, "R1");
+    assert_eq!(record["tip"], record["fork"], "it committed nothing yet");
+
+    // As while a follow-up runs, in this window or another: the thread's lock is held.
+    let held = fs::File::create(repo.root.join(".git/postil/threads/R1.lock")).unwrap();
+    held.try_lock().unwrap();
+    let log = repo.root.join(".git/postil/runs/R1.jsonl");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(log.exists(), "the thread is listed by its first run");
+
+    // Over, with nothing committed, it goes.
+    drop(held);
+    post_note(&site, "a.txt", 1, 1, "two");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N2");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!log.exists());
+    assert_eq!(
+        get(&site, &format!("{THREAD}?id=R1")),
+        (StatusCode::OK, "null".to_owned())
+    );
+}
+
+#[test]
 fn a_thread_whose_note_was_deleted_goes_at_the_next_delete_once_its_worktree_is_clean() {
     let (repo, site, _nudges, worktree) = written("thread-forget-later");
     let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
     fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
 
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(worktree.join("mine.txt").exists());
 
@@ -351,7 +396,7 @@ fn a_record_pointing_outside_the_worktrees_never_gets_that_folder_deleted() {
     let real = worktree.to_str().unwrap();
     fs::write(&record, text.replace(real, decoy.to_str().unwrap())).unwrap();
 
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
@@ -554,7 +599,7 @@ fn a_record_naming_a_branch_outside_postil_s_never_gets_it_deleted() {
     let text = fs::read_to_string(&record).unwrap();
     fs::write(&record, text.replace(&format!("\"{branch}\""), "\"trunk\"")).unwrap();
 
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
 
     // The worktree is never opened, so nothing is freed, reset or deleted.
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
@@ -680,7 +725,7 @@ fn a_worktree_deleted_by_hand_takes_no_more_work_and_still_goes_with_its_note() 
 
     // Git still records the worktree, which keeps its branch checked out: deleting the note
     // removes that record, then the branch.
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(git_out(&repo.root, &["branch", "--list", &branch]), "");
     assert_eq!(
@@ -838,7 +883,7 @@ fn deleting_a_note_frees_the_worktree_and_keeps_a_branch_with_the_engineer_s_com
     git_out(&worktree, &["add", "mine.txt"]);
     git_out(&worktree, &["commit", "--quiet", "--message", "mine"]);
 
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
+    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!worktree.exists());

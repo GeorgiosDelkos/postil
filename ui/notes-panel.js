@@ -2,7 +2,7 @@
 // Supports filtering notes, inline editing (`⌘↵` save), code navigation, sending a note alone,
 // resolving/reopening, remembering to team memory, and inspecting a linked run's response.
 
-import { hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
+import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
 import { el, focusUnlessTyping, isComposing, showToast, statusIcon } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
@@ -351,10 +351,16 @@ export function notesPanel({
           () => (kept ? openMemory(note.memory) : rememberNote(note)),
           { key: `note-memory:${note.id}`, disabled: Boolean(threadBusy) },
         ),
-        holdButton("trash", work ? `Delete with ${work}` : "Delete", () => void deleteNote(note), {
-          key: `note-delete:${note.id}`,
-          ...confirmOf.noteDelete("work", note.id),
-        }),
+        // An icon says nothing of the work that goes too: then it is a button of words.
+        work
+          ? confirmPill(`Delete with ${work}`, () => void deleteNote(note, true), {
+              key: `note-delete:${note.id}`,
+              ...confirmOf.noteDelete("work", note.id),
+            })
+          : holdButton("trash", "Delete", () => void deleteNote(note, false), {
+              key: `note-delete:${note.id}`,
+              ...confirmOf.noteDelete("work", note.id),
+            }),
       );
       if (ask) {
         const make = pill("Make a change note", async () => {

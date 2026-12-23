@@ -43,11 +43,15 @@ export function sentIn(note) {
 // nothing, "unapplied work" when it is the last note of a thread with commits nobody applied or
 // pushed (src/run/ending.rs, `delete_runs_without_notes`), and "any unapplied work" when the
 // thread was not read yet. `thread` is the record of the thread that starts with the run the
-// note was sent in, null for none, undefined when not read.
-export function workDeletedWith(note, notes, thread) {
+// note was sent in, null for none, undefined when not read; `sent` the ids of the notes that
+// run was sent, when read; `live` whether a run of the thread is under way, which keeps it.
+// The delete is told what was said, and deletes no work it was not said of.
+export function workDeletedWith(note, notes, { thread, sent = [], live = false }) {
   const run = sentIn(note);
-  if (run === null || isAsk(note)) return "";
-  if (notes.some((other) => other.id !== note.id && sentIn(other) === run)) return "";
+  if (run === null || isAsk(note) || live) return "";
+
+  const keeps = (other) => sentIn(other) === run || sent.includes(other.id);
+  if (notes.some((other) => other.id !== note.id && keeps(other))) return "";
   if (thread === undefined) return "any unapplied work";
   if (thread === null || (thread.state !== "open" && thread.state !== "evicted")) return "";
 

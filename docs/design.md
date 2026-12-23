@@ -1224,7 +1224,8 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
-  this window's live run keeps it until a delete after it ends. Run numbers are never given
+  so does every run of a thread at work, in this window or another, until a delete after it
+  ends: the run may commit, and without its first log a thread has no row to discard it from. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
   takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
@@ -1234,7 +1235,9 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `review.json` was moved aside, or that the pipeline that kept the run was dropped from
   `pipelines.json` or cannot be read there. Deleting the thread's last note does delete that
   work, and the page says so as it asks ("Delete note and unapplied work"; "any unapplied work"
-  while it has not read the thread). The note says which thread is meant by the run it was sent
+  while it has not read the thread). The page tells the delete what it said (`&work=1` of
+  `DELETE /api/notes`), and without that the work stays, as the thread the page knows may be
+  older than the one in the record. The note says which thread is meant by the run it was sent
   in, never by its id, which a new `review.json` gives again. The thread is marked discarded
   first, so one that cannot go yet (an uncommitted file in its worktree) goes at a later delete.
   A note sent again later names only its newest run: the older thread keeps its work, and goes
