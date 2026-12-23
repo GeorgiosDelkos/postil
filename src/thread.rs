@@ -57,18 +57,18 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, the one written; read too are versions 6, 7 and 8,
-/// which lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8) and a
-/// pull request's `isDraftAt` (added in 9). A record of another version is refused and left as
-/// it is, never read as no threads, since the sweep would then free the worktrees its threads
-/// use; an older Postil refuses a record of version 9 so, by its version, where its own fields
-/// would fail it.
-const THREADS_VERSION: u32 = 9;
+/// The format version of `threads.json`, the one written; read too are versions 6 to 9, which
+/// lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8), a pull
+/// request's `isDraftAt` (added in 9) and a session's `effort` (added in 10). A record of
+/// another version is refused and left as it is, never read as no threads, since the sweep
+/// would then free the worktrees its threads use; an older Postil refuses a record of version
+/// 10 so, by its version, where its own fields would fail it.
+const THREADS_VERSION: u32 = 10;
 
-/// The older versions read as they are: their shape is version 9's, without the optional
+/// The older versions read as they are: their shape is version 10's, without the optional
 /// fields added since (the owner approved reading the previous version and writing the next
 /// on 2026-12-19).
-const THREADS_VERSIONS_READ: [u32; 3] = [6, 7, 8];
+const THREADS_VERSIONS_READ: [u32; 4] = [6, 7, 8, 9];
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -157,6 +157,10 @@ pub(crate) struct AgentSession {
     /// The model the session was set to, `None` for the agent's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
+    /// The effort level the session ran at, as the agent reported it, for its reopening to go
+    /// on at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) effort: Option<String>,
     /// The session's working directory, the thread's worktree.
     pub(crate) cwd: PathBuf,
     /// Whether the session was asked with hippius-mem's MCP server: an agent may have
@@ -1547,7 +1551,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 9,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 10,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );
@@ -1555,10 +1559,11 @@ mod tests {
     }
 
     /// A record of version 6, from before `lastPushedAt`, of version 7, from before `session`,
-    /// or of version 8, from before `isDraftAt`, is read as it is and written back as version
-    /// 9; one of version 5, or of a later version, is refused and left as it is.
+    /// of version 8, from before `isDraftAt`, or of version 9, from before a session's `effort`,
+    /// is read as it is and written back as version 10; one of version 5, or of a later
+    /// version, is refused and left as it is.
     #[test]
-    fn a_version_6_7_or_8_record_is_read_and_written_as_version_9() {
+    fn an_older_record_this_build_reads_is_written_back_as_version_10() {
         let dir = TempDir::new("thread-version-6");
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
@@ -1572,7 +1577,7 @@ mod tests {
                 "state": "open", "lastPushed": "f0"}}}}]}}"#
             )
         };
-        for version in [6, 7, 8] {
+        for version in [6, 7, 8, 9] {
             fs::write(&file, record(version)).unwrap();
 
             let read = all(&repo).unwrap();
@@ -1582,10 +1587,10 @@ mod tests {
             change(&repo, |_| Ok(())).unwrap();
 
             let written = fs::read_to_string(&file).unwrap();
-            assert!(written.starts_with("{\n  \"version\": 9,"), "{written}");
+            assert!(written.starts_with("{\n  \"version\": 10,"), "{written}");
         }
 
-        for version in [5, 10] {
+        for version in [5, 11] {
             fs::write(&file, record(version)).unwrap();
 
             let error = all(&repo).unwrap_err().to_string();
@@ -1752,6 +1757,7 @@ mod tests {
             agent: "Claude".to_owned(),
             command: "claude-agent-acp".to_owned(),
             model: Some("opus".to_owned()),
+            effort: None,
             cwd: PathBuf::from("/w/R1"),
             mcp: true,
             sandboxed: false,
@@ -1953,9 +1959,9 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":9,"threads":"none"}"#);
+        let known = problem(r#"{"version":10,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
-        for older in [6, 7, 8] {
+        for older in [6, 7, 8, 9] {
             let older = problem(&format!(r#"{{"version":{older},"threads":"none"}}"#));
             assert!(older.contains("invalid type"), "{older}");
         }
@@ -1964,11 +1970,14 @@ mod tests {
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 9"
+            "version 99, and this build of Postil reads version 10"
         );
 
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this build of Postil reads version 9");
+        assert_eq!(
+            older,
+            "version 5, and this build of Postil reads version 10"
+        );
 
         // No file: no threads.
         fs::remove_file(&file).unwrap();

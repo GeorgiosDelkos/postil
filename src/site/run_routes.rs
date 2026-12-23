@@ -16,9 +16,11 @@ use super::views::{
     ReviewRun, SendRun, ThreadBody, UncommittedView,
 };
 use crate::agents;
+use crate::effort::EffortJob;
 use crate::error::{Error, Result, error_chain};
 use crate::layout::{self, Layout, RawLayout};
 use crate::repo::Repo;
+use crate::review::Stage;
 use crate::run::{Ending, Runner};
 
 impl Site {
@@ -267,6 +269,7 @@ impl Site {
             Some(name) => settings.chosen_agent(name)?,
             None => settings.default_agent()?,
         };
+        let agent = settings.for_job(agent, EffortJob::Build);
         self.runner()?
             .send(agent, &request.notes, settings.team_memory())?;
 
@@ -279,7 +282,7 @@ impl Site {
     fn ask(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: AskRun = parse_body(body, Error::InvalidNote)?;
         let settings = self.current_settings();
-        let agent = settings.default_agent()?;
+        let agent = settings.for_job(settings.default_agent()?, EffortJob::Build);
         let review = self
             .runner()?
             .ask(agent, request.note, settings.team_memory())?;
@@ -348,6 +351,24 @@ impl Site {
             Some(slots) => settings.slot_choices(slots)?,
             None => settings.reviewer_choices()?,
         };
+        let count = reviewers.len();
+        let reviewers = reviewers
+            .into_iter()
+            .zip(1..)
+            .map(|(choice, reviewer)| {
+                let stage = Stage {
+                    of: review.of.clone(),
+                    reviewer,
+                    reviewers: count,
+                };
+                let job = if stage.judges() {
+                    EffortJob::Judge
+                } else {
+                    EffortJob::Review
+                };
+                settings.for_job(choice, job)
+            })
+            .collect();
         self.runner()?
             .review(&review.of, reviewers, settings.team_memory())?;
 
@@ -362,6 +383,7 @@ impl Site {
         let runner = self.runner()?;
         let settings = self.current_settings();
         let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
+        let agent = settings.for_job(agent, EffortJob::Build);
         runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
 
         Ok(b"{}".to_vec())

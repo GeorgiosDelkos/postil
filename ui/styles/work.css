@@ -486,6 +486,21 @@
   color: var(--text-soft);
 }
 
+.runs-stage-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The stage ran, but not at the effort asked for. */
+.runs-stage-notice {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--attention);
+  white-space: normal;
+}
+
 .runs-stage-who .run-id {
   margin-left: auto;
 }

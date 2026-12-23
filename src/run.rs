@@ -105,6 +105,7 @@ use crate::acp::ToolKind;
 use crate::acp::{ElicitationReply, StopReason};
 use crate::agents::{self, AgentChoice, Scanner};
 use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
+use crate::effort::EffortRan;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
@@ -156,6 +157,15 @@ fn same_conversation_prompt(text: &str, mode: Mode, reviewed: bool) -> Prompt {
 /// the hint to run the agent in a terminal (an agent waiting for a browser sign-in never
 /// answers). Stop ends the wait sooner.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The effort a fresh agent starts a follow-up at ([`Runner::follow_up_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowEffort {
+    /// What the followed run asked for: the engineer goes on with its work.
+    Followed,
+    /// The agent choice's own: the follow-up is a job of its own, a pull request's fixes.
+    OfChoice,
+}
 
 /// How long after the first Stop a second one kills the agent. Arbitrary: longer than a double
 /// click or a second Escape, short enough that a hung agent is not waited on. The page learns
@@ -355,9 +365,19 @@ struct CachedSummary {
     entry: RunIndexEntry,
 }
 
+/// How a Planning Mode run ended.
+#[derive(Debug)]
+pub(crate) struct PlanRunEnd {
+    pub(crate) run_id: String,
+    pub(crate) ok: bool,
+    pub(crate) reply: String,
+    pub(crate) error: Option<String>,
+    /// The effort it had in effect.
+    pub(crate) effort: EffortRan,
+}
+
 /// Completion callback invoked once when a Planning Mode read-only run finishes, fails, or stops.
-pub(crate) type PlanFinishCallback =
-    Box<dyn FnOnce(String, bool, String, Option<String>) + Send + 'static>;
+pub(crate) type PlanFinishCallback = Box<dyn FnOnce(PlanRunEnd) + Send + 'static>;
 
 /// Parameters for launching a read-only Planning Mode run via [`Runner::start_plan_run`].
 pub(crate) struct PlanRunRequest {
@@ -987,7 +1007,7 @@ impl Runner {
     /// Success is derived directly from [`RunState`] so concurrent callers (`start`, `cancel`,
     /// `close`, `on_event`) can never turn a clean turn completion into a false failure.
     pub(super) fn finish_plan_run(&self, run: &Run) {
-        let (id, ok, reply, err) = {
+        let end = {
             let state = run.state();
             if state.header.plan.is_none() || state.live() {
                 return;
@@ -1009,11 +1029,17 @@ impl Runner {
                 ));
             }
 
-            (state.header.id.clone(), ok, reply, err)
+            PlanRunEnd {
+                run_id: state.header.id.clone(),
+                ok,
+                reply,
+                error: err,
+                effort: state.effort.clone(),
+            }
         };
-        let cb = lock(&self.plan_callbacks).remove(&id);
+        let cb = lock(&self.plan_callbacks).remove(&end.run_id);
         if let Some(cb) = cb {
-            cb(id, ok, reply, err);
+            cb(end);
         }
     }
 
@@ -1321,7 +1347,26 @@ impl Runner {
     }
 
     /// Sends `text`, the engineer's follow-up to run `of`, to `agent` as a new run that
-    /// follows it (docs/design.md, "Follow-ups"). It goes to the same conversation when the
+    /// follows it (docs/design.md, "Follow-ups"), at the effort `of` asked for, whatever the
+    /// settings now say. After a stage that only read it is another job, the building, and
+    /// `agent`'s effort holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::follow_up_at`].
+    pub(crate) fn follow_up(
+        self: &Arc<Self>,
+        of: &str,
+        agent: AgentChoice,
+        text: &str,
+        memory: TeamMemory,
+    ) -> Result<()> {
+        self.follow_up_at(of, (agent, FollowEffort::Followed), text, memory)
+    }
+
+    /// Sends `text` to `agent` as a new run that follows run `of`; `effort` says at which
+    /// effort a fresh agent starts, while one that goes on in the same conversation keeps the
+    /// effort that has. It goes to the same conversation when the
     /// kept agent is `agent` and ran `of`, this window's latest run. Otherwise a fresh agent
     /// gets the thread's earlier prompts and replies before the text. On a pipeline's thread
     /// it is told the pipeline ([`Runner::pipeline_so_far`]) in place of the stage `of` names,
@@ -1341,10 +1386,10 @@ impl Runner {
     /// follows a run that is not older; [`Error::ReadRun`] when the runs directory cannot be
     /// listed; [`Error::WriteRun`] when the run log cannot be created; and as
     /// [`Runner::open_thread`] for the thread, and [`Runner::launch`].
-    pub(crate) fn follow_up(
+    fn follow_up_at(
         self: &Arc<Self>,
         of: &str,
-        agent: AgentChoice,
+        (agent, effort): (AgentChoice, FollowEffort),
         text: &str,
         memory: TeamMemory,
     ) -> Result<()> {
@@ -1453,7 +1498,16 @@ impl Runner {
             (None, None) => Conversation::Fresh,
         };
 
-        let agent = kept.map_or(agent, |kept| kept.choice);
+        let followed_effort =
+            same_conversation || (effort == FollowEffort::Followed && !told_to_change_nothing);
+        let agent = match kept {
+            Some(kept) => kept.choice,
+            None if followed_effort => AgentChoice {
+                effort: followed.state().header.effort.clone(),
+                ..agent
+            },
+            None => agent,
+        };
         let origin = Origin::FollowUp(FollowUp {
             of: of.to_owned(),
             text: text.to_owned(),
@@ -2280,7 +2334,7 @@ impl Runner {
         );
 
         let Created { run, prompt, marks } =
-            self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
+            self.create_run(&agent, origin, &place, stage_read_only, content)?;
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
@@ -2472,7 +2526,7 @@ impl Runner {
     )]
     fn create_run(
         &self,
-        agent: &str,
+        agent: &AgentChoice,
         origin: Origin,
         place: &Place,
         stage_read_only: bool,
@@ -2492,7 +2546,8 @@ impl Runner {
             sent = Some(prompt);
 
             Ok(Opening {
-                agent,
+                agent: &agent.name,
+                effort: agent.effort.clone(),
                 notes,
                 prompt: text,
                 origin,

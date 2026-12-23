@@ -4,6 +4,7 @@
 
 import { contextMenu } from "./context-menu.js";
 import { agentLogoIcon, el, isComposing, radioArrowKeys, uiIcon } from "./dom.js";
+import { effortOptions, effortView } from "./effort.js";
 import { agentState, sameJson } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
@@ -314,6 +315,34 @@ export function modelSelect(key, slot, report, choose, { disabled = false, of = 
   return node;
 }
 
+// A picker of the effort a job runs at, among the levels `report` says `slot`'s model offers:
+// "Auto", what the settings' `word` for the job comes to, or one exact level. `slot` is
+// `{ name, model, effort }`, its `effort` the level picked or null; `choose` gets the level, or
+// null for Auto. A model with no effort setting says so in its place.
+export function effortSelect(key, slot, report, word, choose, { disabled = false, of = "" } = {}) {
+  const node = el("div", "model-select effort-select");
+  const options = effortOptions(effortView(report, slot.model), word, slot.effort);
+  if (!options) {
+    node.append(el("span", "effort-none", "No effort setting"));
+
+    return node;
+  }
+
+  const select = selectBox(
+    key,
+    `Effort for ${of ? `${of}, ${slot.name}` : slot.name}`,
+    options,
+    slot.effort ?? "",
+    (value) => choose(value || null),
+    { disabled },
+  );
+  const shown = picker(select);
+  shown.classList.toggle("is-picked", Boolean(slot.effort));
+  node.append(shown);
+
+  return node;
+}
+
 // The agent cell of a slot row: the agent's logo, then `name`, an element.
 function agentCell(agentName, name) {
   const node = el("span", "slot-agent");
@@ -447,7 +476,11 @@ export function modelReports({ onChange, onError }) {
 
       const changed = !sameJson(reply.models, models);
       models = reply.models;
-      const failed = Object.values(models).some((report) => report.status === "failed");
+      // One whose effort could not be read is asked again too, as a failed agent is.
+      const unread = (report) => Object.values(report.effort ?? {}).includes(null);
+      const failed = Object.values(models).some(
+        (report) => report.status === "failed" || unread(report),
+      );
       if (reply.loading) {
         failedRetries = 0;
         schedule(body, id, SCAN_POLL_MS);
@@ -470,10 +503,15 @@ export function modelReports({ onChange, onError }) {
       return models;
     },
     // Asks for the models of `settings`' enabled agents, its custom agents as they are (saved
-    // or not), unless the last request asked for the same.
-    request(settings) {
+    // or not), unless the last request asked for the same. `effortOf`, the models whose effort
+    // levels are shown too (`effortAsk`): each is asked of the agent, so only those in sight.
+    request(settings, effortOf = {}) {
       const agents = settings.enabledAgents;
-      const body = JSON.stringify({ agents, customAgents: settings.customAgents });
+      const body = JSON.stringify({
+        agents,
+        customAgents: settings.customAgents,
+        effortOf,
+      });
       if (body === asked) return;
 
       asked = body;

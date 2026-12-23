@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentChoice;
+use crate::effort::EffortJob;
 use crate::error::{Error, Result};
 use crate::profile::PromptProfile;
 use crate::report;
@@ -97,6 +98,16 @@ impl StageKind {
             }
             (Self::ReviewJudge, WorkKind::Issue) => "Final Judge & Fixer".to_owned(),
             (Self::ReviewJudge, WorkKind::PullRequest) => "Synthesis Judge".to_owned(),
+        }
+    }
+
+    /// The job whose effort the stage runs at.
+    pub(crate) const fn effort_job(self) -> EffortJob {
+        match self {
+            Self::Plan => EffortJob::Plan,
+            Self::PlanJudge | Self::ReviewJudge => EffortJob::Judge,
+            Self::Implement => EffortJob::Build,
+            Self::ReviewPropose => EffortJob::Review,
         }
     }
 
@@ -314,7 +325,7 @@ pub(crate) fn resolve_review_stages(
             model: choice.model.clone(),
             read_only: stage.read_only(kind),
             diverse,
-            choice,
+            choice: settings.for_job(choice, stage.effort_job()),
         })
     };
     let set_or = |tier, other| if settings.has_tier(tier) { tier } else { other };

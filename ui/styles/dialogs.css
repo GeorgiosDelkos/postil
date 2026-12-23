@@ -1027,6 +1027,91 @@ body.keyboard-input .slot-add:focus-visible {
   gap: 2px;
 }
 
+/* An exact level picked for this run or plan, against Auto. */
+.effort-select > .picker.is-picked {
+  border-color: var(--accent-border);
+}
+
+.effort-none {
+  padding: 0 9px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A job's row says under its name what the job covers. */
+.effort-row {
+  padding-block: 8px;
+}
+
+.effort-row .settings-label > small {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.effort-hint {
+  margin: 0;
+  padding-left: 12px;
+}
+
+/* What each word comes to on the models in use. */
+.effort-card {
+  overflow-x: auto;
+}
+
+.effort-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--fs-sm);
+}
+
+.effort-table :is(th, td) {
+  height: 40px;
+  padding: 0 12px;
+  overflow: hidden;
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.effort-table :is(th, td):first-child {
+  width: 46%;
+}
+
+.effort-table thead th {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.effort-table tbody tr {
+  border-top: 1px solid var(--border);
+}
+
+.effort-table tbody th {
+  color: var(--text-strong);
+}
+
+.effort-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.effort-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.effort-unknown {
+  color: var(--text-muted);
+}
+
 .model-hint {
   margin: 0;
   overflow: hidden;
