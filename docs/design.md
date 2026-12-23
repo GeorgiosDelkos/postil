@@ -380,7 +380,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
 | `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted threads (a pull request's, and those Autopilot launched) and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
-| `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
+| `src/recent.rs` | The projects, `~/.config/postil/recent.json`, for the welcome screen; the Hub follows them. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
@@ -2362,6 +2362,17 @@ engineer turns on one by one.
   (`shownOnHub` in `ui/hub-model.js`). A plan still planning, or the one whose page is open,
   stays until its run ends or the page is left, so no agent is stranded out of sight. Nothing
   is deleted: once the clone is added to the Hub, or selected again, its plans are back.
+- **The Hub follows the projects, and nothing else** (owner decision, 2026-12-23): a repository
+  on the Hub that the welcome screen did not list could not be explained, nor removed there.
+  Adding a repository in the Repositories sheet adds it to `recent.json`, last, so it is not
+  the one `reopenLastProject` opens; removing it in either place removes it from both. The
+  list of projects has no limit, or opening one more would unfollow the oldest. At start
+  (`Site::link_projects`) the projects win: a repository of `hub.json` that is no project is
+  taken off, and a project not listed is added if opening it would list it. Two kinds become
+  projects instead, being off the list by no choice of the engineer's: any, when the list
+  holds exactly the 10 an older Postil cut it to, and a clone one of whose worktrees is a
+  project. A `recent.json` missing or unreadable is made again from `hub.json`, at start and
+  before each write, and a newer Postil's is left alone, with the Hub.
 - **Opening a project lists it** (owner decision, issue #277): a project opened from the page
   (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
   to `hub.json`, selected, under the file's lock as every list change is, so the page,
@@ -2371,10 +2382,9 @@ engineer turns on one by one.
   - A project listed already is left as it is: one the engineer unselected stays unselected,
     and opening it costs no fetch.
   - One the engineer removed is listed again when they open it again: opening is an act of
-    their own, as removing was, and the newer act wins. The last project reopened by itself
-    at start (`reopenLastProject`) is not listed: nobody asked for it, so a project removed
-    on purpose does not come back at every start. No list of removed projects is kept for
-    this, which `hub.json` would need a new version for.
+    their own, as removing was, and the newer act wins. One removed does not come back at the
+    next start: it is no project any more, so nothing reopens or lists it. If another
+    working tree of its clone is a project, the Hub follows that one from then on.
   - A linked worktree of a listed clone is not listed, nor a clone one of whose worktrees is
     listed: its issues are on the Hub already, and would show, and be synced, twice.
   - One with no remote on GitHub is not listed: `gh` lists nothing for it, and every sync

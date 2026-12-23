@@ -473,7 +473,7 @@ export function welcomeScreen({
     const recentEl = $("recent");
     const here = state.projectOpen ? state.repo : null;
     const isHere = ({ path }) => path === here?.root;
-    const others = recentProjects.filter((project) => !isHere(project)).slice(0, here ? 10 : 11);
+    const others = recentProjects.filter((project) => !isHere(project));
 
     // The open project takes the first number.
     const numberAt = (index) => (index < NUMBERED ? String(index + 1) : "");
@@ -492,7 +492,7 @@ export function welcomeScreen({
       const remove = el("button", "project-remove");
       remove.type = "button";
       remove.disabled = removing.has(project.path);
-      const label = `Remove ${project.name} from recent projects`;
+      const label = `Remove ${project.name} from Projects and the Hub`;
       remove.title = label;
       remove.setAttribute("aria-label", label);
       remove.append(uiIcon("close"));
