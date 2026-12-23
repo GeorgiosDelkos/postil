@@ -1260,7 +1260,7 @@ pub(crate) fn pr_review_prompt(
         );
     }
 
-    write_pr_diff(&mut text, task);
+    let cut = write_pr_diff(&mut text, task);
     text.push_str(
         "Review this pull request for bugs, edge cases, regressions, security or concurrency \
          issues, missing tests, and violations of team memory. Back every claim about behavior \
@@ -1276,6 +1276,13 @@ pub(crate) fn pr_review_prompt(
         "finding (what is wrong), fix (what to change) and memory (the id of the team memory \
          above it is about, such as mem_01ABC, or null)"
     };
+
+    if cut {
+        text.push_str(
+            "Before the findings, name on one line, after `Not read:`, each file the diff leaves \
+             out that you did not read.\n\n",
+        );
+    }
 
     writeln!(
         text,
@@ -1383,10 +1390,12 @@ fn write_task_header(text: &mut String, task: &TaskContext) {
     }
 }
 
-fn write_pr_diff(text: &mut String, task: &TaskContext) {
-    if let Some(diff) = task.diff.as_deref().filter(|d| !d.trim().is_empty()) {
-        diff::write(text, diff);
-    }
+/// Writes the pull request's diff, when `task` has one; returns whether files are left out of it.
+fn write_pr_diff(text: &mut String, task: &TaskContext) -> bool {
+    task.diff
+        .as_deref()
+        .filter(|diff| !diff.trim().is_empty())
+        .is_some_and(|diff| diff::write(text, diff))
 }
 
 /// A field an agent may write as `null`, read as its empty value, as a missing one is:

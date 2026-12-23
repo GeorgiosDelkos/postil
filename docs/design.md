@@ -3318,8 +3318,9 @@ engineer turns on one by one.
   that review's too, though the pull request was pushed to since (it says so then), so their
   comments and the review's are on the lines of one commit; a review recorded without its diff
   shows the pull request's diff as it is now. A prompt gives 48 KB of a diff at most
-  (`src/lane/diff.rs`). Past that it names the files cut or left out, a hundred at most and the
-  others counted, for the reviewer to open in the worktree and to say which it did not; the pipeline
+  (`src/lane/diff.rs`). Past that it names the files cut or left out, a hundred in 8 KB at most and
+  the others counted, to be read in the worktree, and a reviewer is asked to say which it did not
+  read (no judge is, whose reply is read line by line); the pipeline
   keeps them (`diffLeftOut`), and the review says on the page that it is partial, and of which
   files. Each review's diff is kept apart in the page, as two
   reviews of one pull request may have read different diffs. A comment of theirs is saved
