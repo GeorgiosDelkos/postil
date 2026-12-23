@@ -100,6 +100,8 @@ pub(crate) enum PullWork {
     /// Fetching the base branch and starting its merge in the worktree, for the follow-up
     /// that resolves the conflicts.
     ResolvingConflicts,
+    /// Running the engineer's check before Autopilot opens or pushes (`run/check.rs`).
+    RunningCheck,
     /// The last pull request operation failed, saying why.
     Failed {
         error: String,
@@ -122,6 +124,22 @@ impl PullWork {
 /// The refusal of pull request work for thread `id` while other work is under way for it.
 fn under_way_already(id: &str) -> Error {
     Error::BadRequest(format!("pull request work is already under way for {id}"))
+}
+
+/// Refuses to send `tip` when `checked` names another commit, the one the engineer's check passed
+/// on.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] then.
+fn refuse_unchecked(tip: &str, checked: Option<&str>) -> Result<()> {
+    if checked.is_some_and(|checked| checked != tip) {
+        return Err(Error::BadRequest(
+            "its thread is no longer at the commit your check passed on".to_owned(),
+        ));
+    }
+
+    Ok(())
 }
 
 /// The refusal of what needs a pull request of thread `id`, which has none.
@@ -273,19 +291,21 @@ impl Runner {
     /// one whose pull request work is under way; [`Error::PullRequestRefused`] with the reason
     /// (module docs); as [`thread::check`], for work Postil did not commit; and the git errors.
     pub(crate) fn open_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        self.open_pull_request_then(id, |_| {})
+        self.open_pull_request_then(id, None, |_| {})
     }
 
     /// [`Runner::open_pull_request`], with `after` called once the work it started has
     /// ended and is no longer under way: with why it failed, or `None` when the pull request
-    /// is open. Not called when this returns an error, as nothing was started.
+    /// is open. Not called when this returns an error, as nothing was started. With `checked`,
+    /// the one commit it may be opened at.
     ///
     /// # Errors
     ///
-    /// As [`Runner::open_pull_request`].
+    /// As [`Runner::open_pull_request`], and as [`refuse_unchecked`].
     pub(super) fn open_pull_request_then(
         self: &Arc<Self>,
         id: &str,
+        checked: Option<&str>,
         after: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Result<()> {
         // Before the thread's lock, which an opening of this window holds: taking it again
@@ -293,6 +313,7 @@ impl Runner {
         self.refuse_during_pull_work(id)?;
 
         let opening = self.check_opening(id)?;
+        refuse_unchecked(&opening.tip, checked)?;
 
         // Several page workers serve requests, so another Open may have started its work since
         // the check above: this one is refused rather than push and open a second time.
@@ -573,23 +594,25 @@ impl Runner {
     /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        self.push_pull_request_then(id, |_| {})
+        self.push_pull_request_then(id, None, |_| {})
     }
 
-    /// [`Runner::push_pull_request`], with `after` as [`Runner::open_pull_request_then`]
-    /// calls it.
+    /// [`Runner::push_pull_request`], with `checked` and `after` as
+    /// [`Runner::open_pull_request_then`] takes them.
     ///
     /// # Errors
     ///
-    /// As [`Runner::push_pull_request`].
+    /// As [`Runner::push_pull_request`], and as [`refuse_unchecked`].
     pub(super) fn push_pull_request_then(
         self: &Arc<Self>,
         id: &str,
+        checked: Option<&str>,
         after: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Result<()> {
         self.refuse_during_pull_work(id)?;
 
         let push = self.check_pushing(id)?;
+        refuse_unchecked(&push.tip, checked)?;
 
         self.begin_pull_work(id, PullWork::Pushing)?;
 
@@ -1337,7 +1360,7 @@ impl Runner {
     /// Marks `work` under way for thread `id` and tells the page, refusing as
     /// [`Runner::refuse_during_pull_work`] does when other work is under way there. A failure
     /// before is replaced.
-    fn begin_pull_work(&self, id: &str, work: PullWork) -> Result<()> {
+    pub(super) fn begin_pull_work(&self, id: &str, work: PullWork) -> Result<()> {
         {
             let mut pulls = lock(&self.pull_work);
             if pulls.get(id).is_some_and(PullWork::under_way) {
@@ -1397,7 +1420,7 @@ impl Runner {
     /// Then calls `after` with what `job` returned, or `None` when it failed. The work is no
     /// longer under way by then, so retiring what a merge concluded sees the thread as idle,
     /// and can still prune the Hub's state when the local cleanup failed after GitHub merged.
-    fn spawn_job<T>(
+    pub(super) fn spawn_job<T>(
         self: &Arc<Self>,
         id: &str,
         records: bool,

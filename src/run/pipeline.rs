@@ -29,6 +29,7 @@ use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::panics;
 use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
+use crate::run::check::Checked;
 use crate::run::events::checked_run_number;
 use crate::run::evidence;
 use crate::run::log::{
@@ -4169,6 +4170,10 @@ impl Runner {
     /// off since the launch takes no further step (owner's choice, issue #276): the pipeline
     /// finished its stage, and its pull request is the engineer's to open or push, as for
     /// their own pipeline.
+    ///
+    /// Before it, the command the engineer set for the repository in Settings checks the work
+    /// ([`Runner::check_work`]), and the step is taken only at the commit it passed on; with no
+    /// command set, or one that does not pass, it is the engineer's.
     fn take_autopilot_step(self: &Arc<Self>, id: &str) {
         let Some(pipeline) = self.pipeline(id) else {
             return;
@@ -4181,20 +4186,54 @@ impl Runner {
             return;
         }
 
+        let left = self
+            .autopilot_turned_off()
+            .or_else(|| self.left_to_the_engineer(&pipeline, step));
+        if let Some(why) = left {
+            self.end_autopilot_step(id, AutopilotEnd::Left { why });
+
+            return;
+        }
+
+        let Some(command) = self.check_command() else {
+            let why = "Settings, Autopilot, has no check command for this repository".to_owned();
+            self.end_autopilot_step(id, AutopilotEnd::Left { why });
+
+            return;
+        };
+
+        let runner = Arc::clone(self);
+        let thread = id.to_owned();
+        let after = move |checked: Option<Checked>| {
+            let end = match checked {
+                // Turned off while the check ran: no further step, as before one.
+                Some(Checked::Passed(tip)) => match runner.autopilot_turned_off() {
+                    None => return runner.send_checked(&thread, step, &tip),
+                    Some(why) => AutopilotEnd::Left { why },
+                },
+                Some(Checked::Not(why)) => AutopilotEnd::Left { why },
+                None => AutopilotEnd::Failed {
+                    why: "Postil could not run your check".to_owned(),
+                },
+            };
+            runner.end_autopilot_step(&thread, end);
+        };
+        if let Err(error) = self.check_work(id, command, after) {
+            self.end_refused_step(id, step, &error);
+        }
+    }
+
+    /// Why Autopilot takes no further step, when it was turned off.
+    fn autopilot_turned_off(&self) -> Option<String> {
         let check = lock(&self.autopilot_on).clone();
-        if check.is_some_and(|on| !on()) {
-            let why = "Autopilot was turned off".to_owned();
-            self.end_autopilot_step(id, AutopilotEnd::Left { why });
 
-            return;
-        }
+        check
+            .is_some_and(|on| !on())
+            .then(|| "Autopilot was turned off".to_owned())
+    }
 
-        if let Some(why) = self.left_to_the_engineer(&pipeline, step) {
-            self.end_autopilot_step(id, AutopilotEnd::Left { why });
-
-            return;
-        }
-
+    /// Takes `step` for thread `id`, whose work the engineer's check passed at commit `tip`.
+    fn send_checked(self: &Arc<Self>, id: &str, step: AutopilotStep, tip: &str) {
         let runner = Arc::clone(self);
         let thread = id.to_owned();
         let after = move |failure: Option<String>| {
@@ -4202,19 +4241,28 @@ impl Runner {
             runner.end_autopilot_step(&thread, end);
         };
         let started = match step {
-            AutopilotStep::Open => self.open_pull_request_then(id, after),
-            AutopilotStep::Push => self.push_pull_request_then(id, after),
+            AutopilotStep::Open => self.open_pull_request_then(id, Some(tip), after),
+            AutopilotStep::Push => self.push_pull_request_then(id, Some(tip), after),
         };
         if let Err(error) = started {
-            // Refused because the engineer got there first: the work is theirs, not failed.
-            let end = match self.taken_by_the_engineer(id, step) {
-                Some(why) => AutopilotEnd::Left { why },
-                None => AutopilotEnd::Failed {
-                    why: error_chain(&error),
-                },
-            };
-            self.end_autopilot_step(id, end);
+            self.end_refused_step(id, step, &error);
         }
+    }
+
+    /// Ends `step` for thread `id`, which `error` refused: left when it is refused because the
+    /// engineer got there first, as the work is theirs, and failed otherwise.
+    fn end_refused_step(&self, id: &str, step: AutopilotStep, error: &Error) {
+        let theirs = match error {
+            Error::TurnRunning => Some("you started work in its thread".to_owned()),
+            _ => self.taken_by_the_engineer(id, step),
+        };
+        let end = match theirs {
+            Some(why) => AutopilotEnd::Left { why },
+            None => AutopilotEnd::Failed {
+                why: error_chain(error),
+            },
+        };
+        self.end_autopilot_step(id, end);
     }
 
     /// Why `step` for thread `id` is the engineer's already, when it is: their own opening or

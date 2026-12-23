@@ -58,6 +58,7 @@
 //! launch fails before the run log exists. The page is told about every change through `notify`,
 //! and fetches what it has not seen.
 
+mod check;
 mod conflicts;
 pub(crate) use conflicts::CONFLICT_RULES;
 mod ending;
@@ -444,6 +445,13 @@ pub(crate) struct Runner {
     /// What this window is doing about each thread's pull request, by thread id
     /// ([`pull::PullWork`]); a lock never held with another.
     pull_work: Mutex<HashMap<String, pull::PullWork>>,
+    /// Gives the command that checks the repository's work; none wired reads as none set
+    /// ([`Runner::set_check_command`]).
+    check_command: Mutex<Option<check::CheckCommand>>,
+    /// The checks under way, which end with this runner ([`Runner::close`]).
+    checks: Mutex<crate::child::Groups>,
+    /// How long a check may run (shorter in tests).
+    check_limit: Mutex<std::time::Duration>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
     /// Last `FileStamp` of `pipelines.json` loaded or written by this runner, so saves skip
@@ -587,6 +595,9 @@ impl Runner {
             index_cache: Mutex::new(HashMap::new()),
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
+            check_command: Mutex::new(None),
+            checks: Mutex::default(),
+            check_limit: Mutex::new(check::CHECK_LIMIT),
             pipeline_waits: Mutex::new(stage_limits::waits_in(&pipelines)),
             pipelines: Mutex::new(pipelines),
             pipelines_stamp: Mutex::new(pipelines_stamp),
@@ -3410,6 +3421,7 @@ impl Runner {
         // drops their events anyway. Stop pipelines before the synchronous git cleanup loop so
         // an in-flight `TurnEnded` callback cannot advance a pipeline while closing.
         drop(released);
+        lock(&self.checks).close();
         self.stop_all_pipelines();
 
         // Their runs end here, with no turn's end or Stop to close what they asked: what

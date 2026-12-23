@@ -54,6 +54,7 @@ fn custom_settings() -> serde_json::Value {
             "autoFixMyFailingCi": false,
             "autoImplementLabel": null,
             "ignoreLabels": ["wip", "do-not-merge", "blocked"],
+            "checkCommands": { "/work/api": "npm test" },
         },
     })
 }

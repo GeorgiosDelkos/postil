@@ -1299,6 +1299,16 @@ impl Site {
                 .is_some_and(|file| settings::load(file).settings.autopilot().enabled)
         }));
 
+        // Read at each step too, and from the settings alone: a command the repository's own
+        // files gave would be one the checked work may have written.
+        let settings_file = self.settings_file.clone();
+        let root = runner.repo().root().to_path_buf();
+        runner.set_check_command(Arc::new(move || {
+            let settings = settings::load(settings_file.as_deref()?).settings;
+
+            settings.autopilot().check_command(&root).map(str::to_owned)
+        }));
+
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);
@@ -2694,6 +2704,12 @@ impl Site {
             revision: loaded.revision,
             file,
             first_run: loaded.first_run,
+            repositories: self
+                .hub
+                .watched_repos()
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect(),
             agents,
             memory: MemoryView::from(memory_status),
             tools,
