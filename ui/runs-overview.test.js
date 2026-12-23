@@ -181,6 +181,10 @@ test("pull request work under way is said in words, and nothing else is", () => 
     pullWorkText({ kind: "resolvingConflicts" }),
     "Merging the base branch for its conflicts to be resolved…",
   );
+  assert.equal(
+    pullWorkText({ kind: "runningCheck" }),
+    "Running your check before Autopilot goes on…",
+  );
   assert.equal(pullWorkText({ kind: "pushing" }), "Pushing the new commits…");
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));

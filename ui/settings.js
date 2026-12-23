@@ -413,6 +413,7 @@ const DEFAULT_AUTOPILOT = {
   autoFixMyFailingCi: false,
   autoImplementLabel: null,
   ignoreLabels: ["wip", "do-not-merge", "blocked"],
+  checkCommands: {},
 };
 
 export function autopilotOf(settings) {
@@ -422,4 +423,29 @@ export function autopilotOf(settings) {
 // Updates one or more proactive Hub / Autopilot settings fields.
 export function updateAutopilot(settings, patch) {
   return { settings: { ...settings, autopilot: { ...autopilotOf(settings), ...patch } } };
+}
+
+// The repositories that may have a check command, by path: the ones the Hub watches, then any other
+// that has one, so that it can be read and removed.
+export function checkedRepositories(view) {
+  const set = Object.keys(autopilotOf(view.settings).checkCommands);
+
+  return [...new Set([...(view.repositories ?? []), ...set])];
+}
+
+// The settings with the check commands typed in `drafts` (repository path to text), or null when
+// they change nothing. An empty text removes the repository's command.
+export function setCheckCommands(settings, drafts) {
+  const before = autopilotOf(settings).checkCommands;
+  const checkCommands = { ...before };
+  for (const [path, text] of Object.entries(drafts)) {
+    const command = text.trim();
+    if (command) checkCommands[path] = command;
+    else delete checkCommands[path];
+  }
+
+  const paths = Object.keys({ ...before, ...checkCommands });
+  const same = paths.every((path) => before[path] === checkCommands[path]);
+
+  return same ? null : updateAutopilot(settings, { checkCommands });
 }

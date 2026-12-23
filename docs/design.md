@@ -396,6 +396,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
 | `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
+| `src/run/check.rs` | The engineer's check command, run on a thread's work before Autopilot opens its pull request or pushes to it. |
 | `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
 | `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed read-only on demand. |
@@ -2928,7 +2929,23 @@ engineer turns on one by one.
   - the fix's thread holds no commit the pull request lacks;
   - the run logs of the work, from its implementer's first try on, do not show that its checks
     passed (docs/review-assist.md, "Checks before a pull request"), or cannot be read;
-  - Autopilot was turned off since it launched the pipeline.
+  - Autopilot was turned off since it launched the pipeline;
+  - the engineer's check did not pass on the work, or none is set.
+
+  **The engineer's check** (`src/run/check.rs`, the owner's choice, 2026-12-23) is one command for
+  each repository, set in Settings, Autopilot (`autopilot.checkCommands`, by the repository's
+  root). It is read from the settings alone, never from the repository, whose files the work may
+  have changed. Once everything above lets the step be taken, `/bin/sh -c` runs it in the thread's
+  worktree, with the search path agents get, for 15 minutes at most. It is pull request work of
+  the thread ("Running your check before Autopilot goes on…"): it holds the thread's lock, so
+  nothing else changes the work meanwhile, and keeps its project busy. In the thread of a pull
+  request's checkout it runs in the sandbox its agents run in, without the credentials a shell
+  exported. When it ends, or its time is up, what it left running is killed (`child::run_shell`),
+  but for a process that left its group. It passes when it exits with 0 and leaves the worktree
+  with no change git would commit, at the commit it started on, files git ignores aside; the pull request is then opened, or the fix pushed, at that commit
+  only. Otherwise the step is left with the reason: how the check ended and the end of what it
+  printed, its secrets masked. Closing the project ends a check under way, with what it started.
+  The page's own Open PR and Push run no check: they are the engineer's word.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,

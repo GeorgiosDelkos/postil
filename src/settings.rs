@@ -27,11 +27,13 @@
 //!   tier (fast, standard, frontier), is an enabled agent. A reviewer may be listed more than
 //!   once: each entry is one independent review;
 //! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, and pauses at a quota
-//!   threshold of 10 to 100 %;
+//!   threshold of 10 to 100 %; the command that checks a repository is one line of at most 1000
+//!   characters, and its repository an absolute path;
 //! - a slot's model, when set, is 1 to 200 characters with no space at either end and no
 //!   control character. Whether the agent offers it is checked when a run starts, against
 //!   the list the agent reports then (`acp`, `Starting::open_session`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::ops::RangeInclusive;
@@ -62,6 +64,9 @@ pub(crate) const TAB_WIDTHS: [u8; 3] = [2, 4, 8];
 
 /// The longest custom agent name, in characters. Arbitrary: it fits one row of the dialog.
 const MAX_NAME: usize = 40;
+
+/// The longest check command, in characters. Arbitrary: a longer one belongs in a script.
+const MAX_CHECK_COMMAND: usize = 1000;
 
 /// The longest model id, in characters. Arbitrary: far above any id an agent reported on
 /// 2026-11-26 (the longest, `claude-fable-5-2[1m]`, has 20).
@@ -218,6 +223,52 @@ pub(crate) struct AutopilotSettings {
     pub(crate) auto_implement_label: Option<String>,
     /// Labels that always suppress autopilot (case-insensitive).
     pub(crate) ignore_labels: Vec<String>,
+    /// The command that checks each repository's work before Autopilot opens a pull request or
+    /// pushes there, by the repository's root. A repository with none has both left to the
+    /// engineer. Kept here and never read from the repository, whose files the work may change.
+    pub(crate) check_commands: BTreeMap<String, String>,
+}
+
+impl AutopilotSettings {
+    /// The command that checks the repository at `root`, if one is set.
+    pub(crate) fn check_command(&self, root: &Path) -> Option<&str> {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let root = real(root);
+
+        self.check_commands
+            .iter()
+            .find(|(path, _)| real(Path::new(path)) == root)
+            .map(|(_, command)| command.as_str())
+    }
+
+    /// Checks the rules of the check commands (module docs).
+    fn check_check_commands(&self) -> std::result::Result<(), String> {
+        for (path, command) in &self.check_commands {
+            if !Path::new(path).is_absolute() {
+                return Err(format!(
+                    "a check command's repository must be an absolute path, not {path:?}"
+                ));
+            }
+
+            if command.trim().is_empty() || command.trim() != command {
+                return Err(format!(
+                    "the check command of {path} cannot be empty or start or end with a space"
+                ));
+            }
+
+            if command.chars().any(char::is_control) {
+                return Err(format!("the check command of {path} must be one line"));
+            }
+
+            if command.chars().count() > MAX_CHECK_COMMAND {
+                return Err(format!(
+                    "the check command of {path} can be at most {MAX_CHECK_COMMAND} characters"
+                ));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl Default for AutopilotSettings {
@@ -237,6 +288,7 @@ impl Default for AutopilotSettings {
                 "do-not-merge".to_owned(),
                 "blocked".to_owned(),
             ],
+            check_commands: BTreeMap::new(),
         }
     }
 }
@@ -592,6 +644,7 @@ impl TryFrom<RawSettings> for Settings {
             10..=100,
             autopilot.quota_pause_threshold_percent,
         )?;
+        autopilot.check_check_commands()?;
 
         Ok(Self(raw))
     }
@@ -936,6 +989,7 @@ fn write(file: &Path, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn the_revision_is_fnv_1a_so_every_build_agrees_on_it() {
@@ -1038,12 +1092,40 @@ mod tests {
         "wip",
         "do-not-merge",
         "blocked"
-      ]
+      ],
+      "checkCommands": {}
     }
   }
 }
 "#;
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_check_command_is_one_line_for_an_absolute_path_and_found_by_its_repository() {
+        let settings = |path: &str, command: &str| {
+            let raw: RawSettings = serde_json::from_value(serde_json::json!({
+                "autopilot": { "checkCommands": { path: command } },
+            }))
+            .unwrap();
+            Settings::try_from(raw)
+        };
+
+        let refused = |path: &str, command: &str| settings(path, command).unwrap_err();
+        assert!(refused("api", "npm test").contains("absolute path"));
+        assert!(refused("/work/api", " ").contains("cannot be empty"));
+        assert!(refused("/work/api", "npm test\nrm x").contains("one line"));
+        assert!(refused("/work/api", &"x".repeat(1001)).contains("at most 1000"));
+
+        let dir = TempDir::new("settings-check-command");
+        let link = dir.path().join("link");
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let set = settings(link.to_str().unwrap(), "npm test").unwrap();
+        assert_eq!(set.autopilot().check_command(&real), Some("npm test"));
+        assert_eq!(set.autopilot().check_command(dir.path()), None);
     }
 
     #[test]
