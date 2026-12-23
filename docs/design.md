@@ -2990,8 +2990,9 @@ engineer turns on one by one.
   repository and window. A day is the last 24 hours, so that no midnight lets twice the limit
   start at once, and what is counted is the history's launches, whatever became of them. Work the
   engineer starts, or a plan they approve, counts for nothing. Over the limit a launch is queued
-  as `deferredDailyLimit`, a catch-up launches nothing, and the sheet says when the next may start
-  (`api/autopilot`'s `dailyHold`, `autopilotDailyHoldSays`).
+  as `deferredDailyLimit`, a catch-up launches nothing and keeps what is left, however long the
+  limit holds, and the sheet says when the next may start (`api/autopilot`'s `dailyHold`,
+  `autopilotDailyHoldSays`).
   The quota is looked at again before each next stage of a pipeline Autopilot launched
   (`Runner::over_quota`, `Site::stage_over_quota`), as a launch's reading may be hours old by
   then: with no fresh one, one is asked for and waited for, 20 s at most. Past the limit the

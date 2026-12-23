@@ -2066,7 +2066,7 @@ fn the_daily_limit_holds_autopilot_launches_and_keeps_them_queued() {
     opens(&repos[0], 21);
     opens(&repos[1], 22);
 
-    let why = "Deferred: Autopilot started 1 in the last 24 hours, the most you let it";
+    let why = "Deferred: Autopilot is at your daily limit of 1";
     let waits = vec![("deferredDailyLimit".to_owned(), why.to_owned())];
     assert_eq!(launches_of(&site, 21), 1);
     assert_eq!(said_of(&site, 22), waits);
@@ -2092,6 +2092,10 @@ fn the_daily_limit_holds_autopilot_launches_and_keeps_them_queued() {
     site.hub.seed_snapshot(&path, vec![open]);
     turn_autopilot(&site, false);
     turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot(), "#23 is left for the next tick");
+    // The limit holds far longer than what waits is waited for.
+    site.backdate_autopilot_catch_up(crate::autopilot::CHECKS_HOLD_SECS);
+    assert!(site.catch_up_autopilot(), "#23 is not given up");
     assert_eq!(launches_of(&site, 23), 0);
     assert_eq!(said_of(&site, 23), vec![]);
 
@@ -2101,6 +2105,10 @@ fn the_daily_limit_holds_autopilot_launches_and_keeps_them_queued() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
     assert_eq!(view["dailyHold"]["limit"], 2, "{view}");
+
+    set_autopilot(&site, |ap| ap["dailyLaunchLimit"] = serde_json::json!(3));
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 23), 1, "{}", get_json(&site, AUTOPILOT));
 }
 
 /// A catch-up when Autopilot is turned on launches nothing while the disk is short, and

@@ -349,7 +349,7 @@ export function autopilotDailyHoldSays(ap, nowSecs = Date.now() / 1000) {
   const minutes = Math.max(1, Math.ceil((until - nowSecs) / 60));
   const wait = minutes < 60 ? `${minutes} min` : `${Math.ceil(minutes / 60)} h`;
 
-  return `Launches are held: Autopilot started ${limit} in the last 24 hours, the most you let it. The next may start in ${wait}.`;
+  return `Launches are held: Autopilot is at your daily limit of ${limit}. The next may start in ${wait}.`;
 }
 
 // What the catch-up of the rules turned on would launch first in each repository, held for

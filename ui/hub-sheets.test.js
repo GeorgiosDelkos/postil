@@ -243,7 +243,7 @@ test("the Autopilot sheet says when the daily limit lets the next launch start",
   const ap = { enabled: true, paused: false, dailyHold: { limit: 10, until: 10_000 } };
   assert.equal(
     autopilotDailyHoldSays(ap, 10_000 - 3 * 3600 + 60),
-    "Launches are held: Autopilot started 10 in the last 24 hours, the most you let it. The next may start in 3 h.",
+    "Launches are held: Autopilot is at your daily limit of 10. The next may start in 3 h.",
   );
   assert.match(autopilotDailyHoldSays(ap, 10_000 - 90), /in 2 min\.$/);
   assert.match(autopilotDailyHoldSays(ap, 10_001), /in 1 min\.$/);

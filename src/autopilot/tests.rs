@@ -95,6 +95,8 @@ fn a_daily_limit_holds_until_the_launch_that_took_its_last_place_is_a_day_old() 
     // A launch a day old counts no more.
     assert_eq!(hold(&[NOW - DAY, NOW - 5], 2), None);
     assert_eq!(hold(&[NOW - DAY + 1, NOW - 5], 2), until(NOW + 1));
+    // Nor does one dated after now.
+    assert_eq!(hold(&[NOW + DAY, NOW - 5], 2), None);
 }
 
 #[test]

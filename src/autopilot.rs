@@ -248,10 +248,13 @@ pub(crate) struct DailyHold {
 }
 
 /// The hold of a limit of `limit` launches a day at `now`, given when each launch was made
-/// (`launches`, in any order); `None` while there is room for one more.
+/// (`launches`, in any order); `None` while there is room for one more. One dated after `now`, by a
+/// clock since set back, counts for nothing: it would hold its place past its day.
 fn daily_hold(launches: impl Iterator<Item = u64>, limit: u8, now: u64) -> Option<DailyHold> {
     let day = LAUNCH_DAY.as_secs();
-    let mut recent: Vec<u64> = launches.filter(|at| at.saturating_add(day) > now).collect();
+    let mut recent: Vec<u64> = launches
+        .filter(|at| *at <= now && at.saturating_add(day) > now)
+        .collect();
     recent.sort_unstable_by_key(|at| std::cmp::Reverse(*at));
 
     // Room comes once the launch that takes the limit's last place is a day old.

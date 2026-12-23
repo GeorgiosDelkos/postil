@@ -1262,7 +1262,7 @@ impl Site {
 
             let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
             let detail = format!(
-                "Deferred: Autopilot started {} in the last 24 hours, the most you let it",
+                "Deferred: Autopilot is at your daily limit of {}",
                 hold.limit
             );
 
