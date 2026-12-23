@@ -178,7 +178,7 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
     }
 }
 
-pub(super) fn canonical_or_raw(path: &str) -> String {
+pub(crate) fn canonical_or_raw(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))

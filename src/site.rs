@@ -19,7 +19,7 @@ mod run_routes;
 mod update_routes;
 mod views;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,7 +55,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
 use crate::highlight::{self, Highlighter};
-use crate::hub::HubManager;
+use crate::hub::{HubManager, canonical_or_raw};
 use crate::memory::{self, Memory, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::models::{ModelProber, ModelReport};
 use crate::notes::{self, NewNote, Review};
@@ -125,11 +125,14 @@ pub(crate) fn start_site(
     Ok((site, settings))
 }
 
-/// Opens the project to open at start ([`startup_repo`]). A folder named on the command line
-/// is opened on purpose, as from the page, and is listed on the Hub when it is not
-/// ([`Site::watch_open_project`]). The last project, reopened by itself, is not: one the
-/// engineer removed from the Hub stays off it until they open it themselves.
+/// Makes the Hub follow the projects ([`Site::link_projects`]), then opens the project to open
+/// at start ([`startup_repo`]). A folder named on the command line may be a new project, so it
+/// is listed on the Hub when it is not ([`Site::watch_open_project`]); the last project,
+/// reopened by itself, is one of those just linked.
 fn open_at_start(site: &Site, dir: Option<&Path>, settings: &Settings) -> Result<()> {
+    // Before the open, which writes the list of projects: a damaged one is made again first.
+    site.link_projects();
+
     if let Some(repo) = startup_repo(dir, settings, site.recent_file.as_deref())? {
         site.open_with_settings(repo, LiveRun::Stop, Some(settings))?;
         if dir.is_some() {
@@ -163,6 +166,11 @@ fn startup_repo(
     let last = recent.first();
 
     Ok(last.and_then(|root| Repo::open(Path::new(root)).ok()))
+}
+
+/// The git directory the repository at `path` shares with every working tree of its clone.
+fn clone_of(path: &str) -> Option<PathBuf> {
+    Repo::open(Path::new(path)).ok()?.shared_git_dir()
 }
 
 /// How many projects the background pool keeps before it closes an idle one to make room.
@@ -1248,6 +1256,7 @@ impl Site {
     }
 
     fn record_recent(&self, root: &Path) -> Option<String> {
+        self.restore_projects();
         let _recent = lock(&self.recent_lock);
         match (&self.recent_file, &self.bench) {
             (_, Some(_)) => None,
@@ -1985,6 +1994,12 @@ impl Site {
         if self.bench.is_none() {
             self.hub.remove_repo(path);
             self.issue_eval.clear_repo(path);
+
+            // Another working tree of the same clone may be a project, which the Hub left out
+            // while it listed this one: it is followed now, not only at the next start.
+            if let Some(file) = self.recent_file.as_deref() {
+                self.follow_projects(&recent::list(file));
+            }
         }
 
         Ok(reply)
@@ -2039,6 +2054,90 @@ impl Site {
         self.watch_open_project();
 
         Ok(b"{}".to_vec())
+    }
+
+    /// Adds the repository at `root`, about to be followed from the Hub, to the projects: the
+    /// Hub follows projects only. A benchmark changes no list.
+    fn add_project(&self, root: &Path) -> Result<()> {
+        self.restore_projects();
+        let _recent = lock(&self.recent_lock);
+        match self.recent_file.as_deref() {
+            Some(file) if self.bench.is_none() => recent::add(file, root),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes the Hub follow the projects and nothing else, at start: a repository it lists that
+    /// is no project is taken off it, and a project it does not list is added when it syncs with
+    /// GitHub ([`HubManager::watch_opened`]). Every change made to one list since is made to
+    /// the other, so this finds a difference only in lists an older Postil wrote, or in one
+    /// edited or lost. A list of projects that cannot be read or saved changes nothing.
+    ///
+    /// A repository of the Hub becomes a project instead of being taken off when the list may
+    /// miss it for no choice of the engineer's: an older Postil may have cut the list
+    /// ([`recent::OLD_LIMIT`]), or a worktree of it is a project.
+    fn link_projects(&self) {
+        let Some((projects, followed)) = self.restore_projects() else {
+            return;
+        };
+
+        let kept: HashSet<String> = projects.iter().map(|path| canonical_or_raw(path)).collect();
+        let strays: Vec<&String> = followed
+            .iter()
+            .filter(|path| !kept.contains(&canonical_or_raw(path)))
+            .collect();
+        let maybe_cut = projects.len() == recent::OLD_LIMIT;
+        // Read only when there is a stray to compare: opening a repository runs git.
+        let clones: HashSet<PathBuf> = if strays.is_empty() {
+            HashSet::new()
+        } else {
+            projects.iter().filter_map(|path| clone_of(path)).collect()
+        };
+
+        for path in strays {
+            let is_project = maybe_cut || clone_of(path).is_some_and(|dir| clones.contains(&dir));
+            if is_project && self.add_project(Path::new(path)).is_ok() {
+                continue;
+            }
+
+            self.hub.remove_repo(path);
+            self.issue_eval.clear_repo(path);
+        }
+
+        self.follow_projects(&projects);
+    }
+
+    /// The projects, and the repositories the Hub lists. Projects that are missing or cannot be
+    /// read are made again from the Hub's first ([`recent::list_or_restore`]), so every write of
+    /// the list calls this before: it would replace a damaged one by its own entry alone.
+    /// `None` in a benchmark, with no configuration directory, and for a list this build cannot
+    /// read or save.
+    fn restore_projects(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let file = self
+            .recent_file
+            .as_deref()
+            .filter(|_| self.bench.is_none())?;
+        let followed = self.hub.listed_paths();
+        let _recent = lock(&self.recent_lock);
+        let projects = recent::list_or_restore(file, &followed).ok()??;
+
+        Some((projects, followed))
+    }
+
+    /// Lists on the Hub each of `projects` it does not list, as opening it would.
+    fn follow_projects(&self, projects: &[String]) {
+        for path in projects {
+            if self.hub.is_monitored(path) {
+                continue;
+            }
+
+            // A folder no longer a repository opens as the one around it, which is no project.
+            if let Ok(repo) = Repo::open(Path::new(path))
+                && repo.root() == Path::new(path)
+            {
+                self.hub.watch_opened(&Arc::new(repo));
+            }
+        }
     }
 
     /// Lists the project the engineer just opened on the Hub, selected, when it is not listed

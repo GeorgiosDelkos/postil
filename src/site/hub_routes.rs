@@ -345,12 +345,12 @@ impl Site {
 
                 let use_memory =
                     triages_with_memory(&self.current_settings(), self.memory.is_ready());
-                self.hub.add_repo(Path::new(path), use_memory)?;
+                let repo = Repo::open(Path::new(path))?;
+                self.add_project(repo.root())?;
+                self.hub.add_repo(repo.root(), use_memory)?;
             }
             "remove" => {
-                let target = path("remove")?;
-                self.hub.remove_repo(target);
-                self.issue_eval.clear_repo(target);
+                self.remove_recent(path("remove")?)?;
             }
             "select" => self.hub.set_selected(path("select")?, selected),
             "selectAll" => self.hub.set_all_selected(selected),

@@ -437,10 +437,10 @@ export function hubView({
         sync ? "api/hub/sync" : "api/hub",
         sync ? { method: "POST" } : undefined,
       );
+      // Null for the projects read before, taken once this load ends: a change made meanwhile
+      // may have dropped one, which a copy taken now would bring back.
       const recentPromise =
-        background && ui.recent.length > 0
-          ? Promise.resolve(ui.recent)
-          : fetchJson("api/recent").catch(() => []);
+        background && ui.recent.length > 0 ? null : fetchJson("api/recent").catch(() => []);
       const autopilotPromise = fetchText("api/autopilot").catch(() => null);
       const [hubText, recent, autopilotText] = await Promise.all([
         hubPromise,
@@ -457,7 +457,7 @@ export function hubView({
         ui.autopilot !== null &&
         (autopilotText === null || autopilotText === ui.lastAutopilotText);
       if (hubUnchanged && autopilotUnchanged) {
-        ui.recent = recent;
+        ui.recent = recent ?? ui.recent;
         onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
 
@@ -465,10 +465,19 @@ export function hubView({
       }
 
       const hub = JSON.parse(hubText);
+      // The Hub follows the projects: with other repositories on it, the projects kept from an
+      // earlier read are old, and would offer one just removed.
+      const paths = (repos) => JSON.stringify((repos ?? []).map((repo) => repo.path));
+      let projects = recent ?? ui.recent;
+      if (!recent && ui.data && paths(hub.repos) !== paths(ui.data.repos)) {
+        projects = await fetchJson("api/recent").catch(() => ui.recent);
+        if (seq !== ui.loadSeq) return;
+      }
+
       setHub(hub, hubText);
       ui.loadError = null;
       flushPendingSelections();
-      ui.recent = recent;
+      ui.recent = projects;
       // The text is kept only with the state it was parsed into: kept for a state a pause or
       // resume made older, the same text read again would pass for what is drawn.
       if (autopilotText !== null && autopilotSeq === ui.autopilotSeq) {
@@ -708,6 +717,11 @@ export function hubView({
         method: "POST",
         body: JSON.stringify(payload),
       });
+      // Off the Hub, it is no project either: the sheet must not offer it as one.
+      if (payload.action === "remove") {
+        ui.recent = ui.recent.filter((project) => project.path !== payload.path);
+      }
+
       if (seq === ui.loadSeq) {
         setHub(next);
         syncPoll();
