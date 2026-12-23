@@ -14,20 +14,73 @@ pub(crate) fn evaluate_issue(
     memories: Vec<HubMemoryHit>,
     components: &[String],
 ) -> HubItem {
-    let rev = issue.updated_at.clone();
-    let base = HubItem {
+    let item = unscored_item(repo_path, repo_name, WorkKind::Issue, issue);
+
+    re_score_item(item, memories, components)
+}
+
+/// Evaluates an open GitHub Pull Request deterministically + with `hippius-mem` context.
+pub(crate) fn evaluate_pr(
+    repo_path: &str,
+    repo_name: &str,
+    pr: GhPr,
+    memories: Vec<HubMemoryHit>,
+    components: &[String],
+) -> HubItem {
+    let given = |field: String| (!field.is_empty()).then_some(field);
+    let revision = format!("{}:{}", pr.updated_at, pr.head_oid);
+    let head_oid = given(pr.head_oid);
+    let checks_state = given(pr.checks_state);
+    let settled_checks = SettledChecks::of(checks_state.as_deref(), head_oid.as_ref());
+    let listed = GhIssue {
+        number: pr.number,
+        title: pr.title,
+        body: pr.body,
+        url: pr.url,
+        labels: pr.labels,
+        assignees: pr.assignees,
+        author: pr.author,
+        created_at: pr.created_at,
+        updated_at: pr.updated_at,
+    };
+    let item = HubItem {
+        head_ref: given(pr.head_ref),
+        head_oid,
+        base_ref: given(pr.base_ref),
+        is_draft: pr.is_draft,
+        is_fork: pr.is_cross_repository,
+        mergeable: given(pr.mergeable),
+        review_decision: given(pr.review_decision),
+        checks_state,
+        checks: pr.checks,
+        additions: pr.additions,
+        deletions: pr.deletions,
+        changed_files: pr.changed_files,
+        settled_checks,
+        revision,
+        ..unscored_item(repo_path, repo_name, WorkKind::PullRequest, listed)
+    };
+
+    re_score_item(item, memories, components)
+}
+
+/// The item of `kind` with what GitHub lists of an issue and a pull request alike, and nothing
+/// else: its priority and lane are for [`re_score_item`] to say.
+fn unscored_item(repo_path: &str, repo_name: &str, kind: WorkKind, listed: GhIssue) -> HubItem {
+    HubItem {
         repo_path: repo_path.to_owned(),
         repo_name: repo_name.to_owned(),
-        kind: WorkKind::Issue,
-        number: issue.number,
-        title: issue.title,
-        body: issue.body,
-        url: issue.url,
-        labels: issue.labels,
-        assignees: issue.assignees,
-        author: issue.author,
-        created_at: issue.created_at,
-        updated_at: issue.updated_at,
+        kind,
+        number: listed.number,
+        title: listed.title,
+        body: listed.body,
+        url: listed.url,
+        labels: listed.labels,
+        assignees: listed.assignees,
+        author: listed.author,
+        created_at: listed.created_at,
+        revision: listed.updated_at.clone(),
+        updated_at: listed.updated_at,
         head_ref: None,
         head_oid: None,
         base_ref: None,
@@ -47,7 +100,6 @@ pub(crate) fn evaluate_issue(
         lane_reason: String::new(),
         memories: Vec::new(),
         affected_components: Vec::new(),
-        revision: rev,
         memories_checked: false,
         ci_failure_excerpt: None,
         settled_checks: None,
@@ -61,71 +113,7 @@ pub(crate) fn evaluate_issue(
         settling: false,
         head_as_of: None,
         blocked_by: Vec::new(),
-    };
-    re_score_item(base, memories, components)
-}
-
-/// Evaluates an open GitHub Pull Request deterministically + with `hippius-mem` context.
-pub(crate) fn evaluate_pr(
-    repo_path: &str,
-    repo_name: &str,
-    pr: GhPr,
-    memories: Vec<HubMemoryHit>,
-    components: &[String],
-) -> HubItem {
-    let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
-    let head_oid = (!pr.head_oid.is_empty()).then_some(pr.head_oid);
-    let checks_state = (!pr.checks_state.is_empty()).then_some(pr.checks_state);
-    let settled_checks = SettledChecks::of(checks_state.as_deref(), head_oid.as_ref());
-    let base = HubItem {
-        repo_path: repo_path.to_owned(),
-        repo_name: repo_name.to_owned(),
-        kind: WorkKind::PullRequest,
-        number: pr.number,
-        title: pr.title,
-        body: pr.body,
-        url: pr.url,
-        labels: pr.labels,
-        assignees: pr.assignees,
-        author: pr.author,
-        created_at: pr.created_at,
-        updated_at: pr.updated_at,
-        head_ref: (!pr.head_ref.is_empty()).then_some(pr.head_ref),
-        head_oid,
-        base_ref: (!pr.base_ref.is_empty()).then_some(pr.base_ref),
-        is_draft: pr.is_draft,
-        is_fork: pr.is_cross_repository,
-        mergeable: (!pr.mergeable.is_empty()).then_some(pr.mergeable),
-        review_decision: (!pr.review_decision.is_empty()).then_some(pr.review_decision),
-        checks_state,
-        checks: pr.checks,
-        additions: pr.additions,
-        deletions: pr.deletions,
-        changed_files: pr.changed_files,
-        priority: Priority::P2,
-        priority_score: 55,
-        priority_reason: String::new(),
-        recommended_lane: Lane::Middle,
-        lane_reason: String::new(),
-        memories: Vec::new(),
-        affected_components: Vec::new(),
-        revision: rev,
-        memories_checked: false,
-        ci_failure_excerpt: None,
-        settled_checks,
-        created_here: false,
-        pipeline: None,
-        linked_pr: None,
-        linked_issues: Vec::new(),
-        ai_evaluation: None,
-        ai_evaluating: false,
-        ai_eval_error: None,
-        settling: false,
-        head_as_of: None,
-        blocked_by: Vec::new(),
-    };
-
-    re_score_item(base, memories, components)
+    }
 }
 
 /// Computes priority score (`0..=100`), tier (`P0..P3`), rationale, affected architecture map

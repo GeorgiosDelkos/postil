@@ -3169,8 +3169,7 @@ impl HubManager {
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.
-        let recall_jobs =
-            collect_recall_jobs(&items, &prev_by_key, use_memory, Some(MAX_SYNC_RECALLS));
+        let recall_jobs = collect_recall_jobs(&items, &prev_by_key, use_memory, MAX_SYNC_RECALLS);
         let fresh_memories = self.recall_batch(repo.root(), memory_repo.as_deref(), &recall_jobs);
         let checked_now = mem_ready || self.memory.is_ready();
 

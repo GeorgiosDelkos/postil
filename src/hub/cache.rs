@@ -58,11 +58,18 @@ pub(super) fn recall_query(title: &str, labels: &[String]) -> String {
         .join(" ")
 }
 
+/// `prev`, the item as last held, when its memories are those of revision `rev`.
+fn recalled_before<'a>(prev: Option<&'a HubItem>, rev: &str) -> Option<&'a HubItem> {
+    prev.filter(|p| p.revision == rev && (p.memories_checked || !p.memories.is_empty()))
+}
+
+/// What to ask team memory for: each of `items` whose memories `prev_by_key` does not hold at
+/// its revision, with its query; the `limit` of highest priority when there are more.
 pub(super) fn collect_recall_jobs(
     items: &[HubItem],
     prev_by_key: &HashMap<(WorkKind, u64), HubItem>,
     use_memory: bool,
-    cold_limit: Option<usize>,
+    limit: usize,
 ) -> Vec<((WorkKind, u64), String)> {
     if !use_memory {
         return Vec::new();
@@ -72,10 +79,7 @@ pub(super) fn collect_recall_jobs(
         .iter()
         .filter_map(|item| {
             let key = (item.kind, item.number);
-            let has_cached = prev_by_key.get(&key).is_some_and(|p| {
-                p.revision == item.revision && (p.memories_checked || !p.memories.is_empty())
-            });
-            if has_cached {
+            if recalled_before(prev_by_key.get(&key), &item.revision).is_some() {
                 return None;
             }
 
@@ -86,9 +90,7 @@ pub(super) fn collect_recall_jobs(
             ))
         })
         .collect();
-    if let Some(limit) = cold_limit
-        && candidates.len() > limit
-    {
+    if candidates.len() > limit {
         candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
         candidates.truncate(limit);
     }
@@ -109,10 +111,7 @@ pub(super) fn resolve_item_memories(
     if !use_memory {
         return (Vec::new(), false);
     }
-    if let Some(p) = prev
-        && p.revision == rev
-        && (p.memories_checked || !p.memories.is_empty())
-    {
+    if let Some(p) = recalled_before(prev, rev) {
         return (p.memories.clone(), true);
     }
     (fresh.cloned().unwrap_or_default(), checked_now)

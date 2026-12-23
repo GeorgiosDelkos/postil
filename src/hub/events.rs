@@ -2,7 +2,7 @@
 //! transitions across monitored repositories, persisted as a bounded ring buffer in
 //! `<config dir>/hub-events.json`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,14 @@ pub(crate) enum HubEventKind {
 }
 
 impl HubEventKind {
+    /// The event of an item of `kind` seen for the first time.
+    const fn opened(kind: WorkKind) -> Self {
+        match kind {
+            WorkKind::Issue => Self::IssueOpened,
+            WorkKind::PullRequest => Self::PrOpened,
+        }
+    }
+
     /// Whether this event warrants a high-signal notification by default.
     pub(crate) const fn is_high_signal(self, priority: Priority) -> bool {
         match self {
@@ -314,11 +322,11 @@ pub(crate) fn standing_event(item: &HubItem, event_kind: HubEventKind, summary: 
 pub(crate) fn standing_events(items: &[HubItem], summary: &str) -> Vec<HubEvent> {
     let mut out = Vec::new();
     for item in items {
-        let opened = match item.kind {
-            WorkKind::Issue => HubEventKind::IssueOpened,
-            WorkKind::PullRequest => HubEventKind::PrOpened,
-        };
-        out.push(standing_event(item, opened, summary));
+        out.push(standing_event(
+            item,
+            HubEventKind::opened(item.kind),
+            summary,
+        ));
         // Failing at the commit it is at, not at an older one a push since left behind (an
         // issue has no checks).
         if settled(item) == Some(("failing", item.head_oid.as_deref())) {
@@ -359,19 +367,17 @@ fn diff_pr_transition(
         _ => {}
     }
 
-    if prev.mergeable.as_deref() != Some("CONFLICTING")
-        && next.mergeable.as_deref() == Some("CONFLICTING")
-    {
+    let became = |before: &Option<String>, after: &Option<String>, state: &str| {
+        before.as_deref() != Some(state) && after.as_deref() == Some(state)
+    };
+    if became(&prev.mergeable, &next.mergeable, "CONFLICTING") {
         out.push(make_event(next, HubEventKind::PrConflicting, now, seq));
     }
 
-    if prev.review_decision.as_deref() != Some("CHANGES_REQUESTED")
-        && next.review_decision.as_deref() == Some("CHANGES_REQUESTED")
-    {
+    let (before, after) = (&prev.review_decision, &next.review_decision);
+    if became(before, after, "CHANGES_REQUESTED") {
         out.push(make_event(next, HubEventKind::PrChangesRequested, now, seq));
-    } else if prev.review_decision.as_deref() != Some("APPROVED")
-        && next.review_decision.as_deref() == Some("APPROVED")
-    {
+    } else if became(before, after, "APPROVED") {
         out.push(make_event(next, HubEventKind::PrApproved, now, seq));
     }
 
@@ -423,8 +429,7 @@ pub(crate) fn diff_items(
 ) -> Vec<HubEvent> {
     let prev_map: HashMap<(WorkKind, u64), &HubItem> =
         prev.iter().map(|i| ((i.kind, i.number), i)).collect();
-    let next_map: HashMap<(WorkKind, u64), &HubItem> =
-        next.iter().map(|i| ((i.kind, i.number), i)).collect();
+    let listed: HashSet<(WorkKind, u64)> = next.iter().map(|i| (i.kind, i.number)).collect();
 
     // A list as long as `gh` gives holds the newest only (`github::LIST_LIMIT`): an item older
     // than its oldest may be open past the end. One missing from such a list is not closed, and
@@ -436,11 +441,7 @@ pub(crate) fn diff_items(
         match prev_map.get(&(item.kind, item.number)) {
             None if past_the_end(&prev_cut, item) => {}
             None => {
-                let kind = match item.kind {
-                    WorkKind::Issue => HubEventKind::IssueOpened,
-                    WorkKind::PullRequest => HubEventKind::PrOpened,
-                };
-                out.push(make_event(item, kind, now, seq));
+                out.push(make_event(item, HubEventKind::opened(item.kind), now, seq));
                 // Failed before it was first seen (between two syncs): no later snapshot can
                 // tell it, as each would compare one failure with the same failure.
                 if matches!(settled(item), Some(("failing", _))) {
@@ -468,7 +469,7 @@ pub(crate) fn diff_items(
     }
 
     for old in prev {
-        if !next_map.contains_key(&(old.kind, old.number)) && !past_the_end(&next_cut, old) {
+        if !listed.contains(&(old.kind, old.number)) && !past_the_end(&next_cut, old) {
             let kind = match old.kind {
                 WorkKind::Issue => HubEventKind::IssueClosed,
                 WorkKind::PullRequest => HubEventKind::PrClosedOrMerged,
