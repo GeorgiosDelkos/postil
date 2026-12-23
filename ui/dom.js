@@ -690,13 +690,17 @@ function withdraw(failure) {
   failures.splice(at, 1);
 }
 
-function drawToast(text, tone, action) {
+// `rising` puts the signal over every open dialog; without it, it stays under those opened since
+// it was last raised.
+function drawToast(text, tone, action, rising = true) {
   const toast = $("toast");
   if (toast.addEventListener && !TOASTS_HELD.has(toast)) {
     TOASTS_HELD.add(toast);
     toast.addEventListener("focusin", (event) => {
       clearTimeout(showToast.timer);
-      if (!toast.contains(event.relatedTarget)) toastOpener = event.relatedTarget;
+      // None is given as the window comes back with the focus where it was.
+      const from = event.relatedTarget;
+      if (from && !toast.contains(from)) toastOpener = from;
     });
     toast.addEventListener("focusout", (event) => {
       if (toast.hidden || toast.contains(event.relatedTarget)) return;
@@ -717,7 +721,7 @@ function drawToast(text, tone, action) {
     // What went wrong before this, and is not dismissed, is there again.
     const left = failures.at(-1);
     if (left) {
-      drawToast(left.text, "fail", left.action);
+      drawToast(left.text, "fail", left.action, false);
 
       return;
     }
@@ -729,6 +733,7 @@ function drawToast(text, tone, action) {
     }
 
     if (hadFocus && toastOpener?.isConnected) toastOpener.focus();
+    toastOpener = null;
   };
   const said = el("span", "toast-text", text);
 
@@ -750,8 +755,9 @@ function drawToast(text, tone, action) {
   toast.replaceChildren(...parts, dismiss);
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
-  if (toast.hidePopover && toast.isConnected) {
-    if (toast.matches(":popover-open")) toast.hidePopover();
+  const shown = toast.hidePopover && toast.isConnected && toast.matches(":popover-open");
+  if (toast.hidePopover && toast.isConnected && (rising || !shown)) {
+    if (shown) toast.hidePopover();
     toast.showPopover();
     toastOver = new Set(document.querySelectorAll("dialog:modal"));
   }

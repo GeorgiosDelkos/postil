@@ -10498,6 +10498,16 @@ test("a dialog opened after a failure takes the presses where it lies over it", 
   await press();
   assert.equal(await presses(), 2);
   await toast.waitFor({ state: "hidden" });
+
+  // One that waited under a passing signal comes back where that was: under the dialog.
+  await page.evaluate(() => window.overlay.close());
+  await raise();
+  await page.evaluate(() => import("./dom.js").then((dom) => dom.showToast("Saved")));
+  await page.evaluate(() => window.overlay.showModal());
+  await toast.locator(".toast-text", { hasText: "It went wrong" }).waitFor();
+  await press();
+  assert.equal(await presses(), 3);
+  assert.ok(await toast.isVisible());
 });
 
 test("an agent half written waits while Settings shows another page", async (t) => {
