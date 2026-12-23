@@ -43,6 +43,7 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
         mcp_servers: &[],
         timeout,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
 
@@ -69,6 +70,7 @@ fn open(command: &str, session: Option<&str>) -> Result<(Opened, Receiver<Event>
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
 
@@ -702,6 +704,7 @@ fn a_repository_path_that_is_not_utf8_is_refused_before_an_agent_starts() {
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
 
@@ -1040,6 +1043,7 @@ fn a_starting_agent_can_be_stopped_from_another_thread() {
         // Far longer than the test: only the stop can end the wait.
         timeout: Duration::from_secs(600),
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
 
@@ -1364,6 +1368,7 @@ fn grok_s_throwaway_session_is_deleted_and_no_other() {
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        branch: None,
         read_only: false,
     };
 

@@ -66,10 +66,12 @@ pub(crate) struct Launch<'a> {
     /// `session/set_config_option` when a model is set) may take.
     pub(crate) timeout: Duration,
     /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for PR checkouts, `ReadOnly` for
-    /// background Hub issue evaluation). Any sandboxed mode also sets `CLAUDE_CODE_SAFE_MODE=1`
-    /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
-    /// instructions inside the checkout.
+    /// background Hub issue evaluation and an issue's planning stages). Any sandboxed mode also
+    /// sets `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers,
+    /// and auto-loaded repo instructions inside the checkout.
     pub(crate) sandbox: crate::sandbox::SandboxMode,
+    /// The branch of the thread the agent works on, the one an agent in the sandbox may move.
+    pub(crate) branch: Option<&'a str>,
     /// Whether the run only reads: an agent that would reach the web on its own is started
     /// without it ([`agents::launch_args`]).
     pub(crate) read_only: bool,
@@ -1176,9 +1178,10 @@ impl PermissionResponder {
     }
 }
 
-/// The credentials a shell may have exported that an agent of an untrusted checkout is started
-/// without ([`Process::spawn`]).
-const INHERITED_SECRETS: [&str; 15] = [
+/// The credentials a shell may have exported, and the socket of its SSH agent, that an agent of an
+/// untrusted checkout is started without ([`Process::spawn`]).
+const INHERITED_SECRETS: [&str; 16] = [
+    "SSH_AUTH_SOCK",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -1558,12 +1561,17 @@ impl Process {
 
         let opencode = opencode::launches_opencode(program, &path, &words);
         let asking = asking_env(launch.cwd, opencode)?;
+        let opencode_content = asking
+            .iter()
+            .find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, content)| opencode::without_snapshots(content));
         let not_started = |source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
         };
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
-            .map_err(not_started)?;
+        let mut command =
+            crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox, launch.branch)
+                .map_err(not_started)?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -1589,6 +1597,10 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // No agent of a test is sandboxed: this says how it would have been.
+        #[cfg(test)]
+        command.env("POSTIL_TEST_SANDBOX", format!("{:?}", launch.sandbox));
+
         if launch.sandbox != crate::sandbox::SandboxMode::None {
             // Untrusted or read-only checkouts can contain `.claude/settings.json` hooks or
             // `.mcp.json` servers that execute outside ACP permission prompts on `session/new`.
@@ -1598,6 +1610,10 @@ impl Process {
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
             for secret in INHERITED_SECRETS {
                 command.env_remove(secret);
+            }
+
+            if let Some(content) = opencode_content {
+                command.env("OPENCODE_CONFIG_CONTENT", content);
             }
         }
 

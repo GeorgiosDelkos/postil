@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::error::{Error, Result};
 use crate::github::closing::{Markup, defuse};
+use crate::sandbox::GitFence;
 use crate::sync::lock;
 
 /// The largest file [`Repo::read`] reads, in bytes: 20 MB, the owner's choice (2026-11-23).
@@ -497,6 +499,9 @@ pub(crate) struct Repo {
     /// This working tree's git directory: `.git`, or `.git/worktrees/<name>` for a linked
     /// worktree, so each worktree keeps its own notes.
     git_dir: PathBuf,
+    /// What every `git` of this working tree runs inside, when it is an untrusted thread's
+    /// ([`Repo::fence_in`]).
+    fence: Option<GitFence>,
     /// Held while a snapshot writes its index ([`Repo::snapshot`]): a run's snapshot and the
     /// changes view's may come at once.
     snapshotting: Mutex<()>,
@@ -627,6 +632,7 @@ impl Repo {
         Ok(Self {
             root,
             git_dir,
+            fence: None,
             snapshotting: Mutex::new(()),
             snapshot_stamps: Mutex::new(None),
             memory_name_cache: Mutex::new(None),
@@ -731,7 +737,7 @@ impl Repo {
     pub(crate) fn remote_hosts(&self) -> Vec<String> {
         // Fails, exiting 1, when no key matches.
         let Ok(out) = git(
-            &self.root,
+            self.place(),
             &["config", "--get-regexp", r"^remote\..*\.url$"],
         ) else {
             return Vec::new();
@@ -762,7 +768,7 @@ impl Repo {
         }
 
         // Fails when there is no `origin`: no name then, as for hippius-mem.
-        let url = git(&self.root, &["remote", "get-url", "origin"]).ok();
+        let url = git(self.place(), &["remote", "get-url", "origin"]).ok();
         let name = url
             .as_deref()
             .and_then(|u| memory_repo_name(u).map(str::to_owned));
@@ -815,7 +821,7 @@ impl Repo {
                 return Ok(String::new());
             }
         }
-        let branch = git(&self.root, &["branch", "--show-current"])?;
+        let branch = git(self.place(), &["branch", "--show-current"])?;
         Ok(branch.trim_end().to_owned())
     }
 
@@ -838,8 +844,8 @@ impl Repo {
     fn files_uncached(&self) -> Result<Vec<String>> {
         let untracked_args = ["ls-files", "-z", "--others", "--exclude-standard"];
         let (tracked, untracked) = both(
-            || git(&self.root, &TRACKED_ARGS),
-            || git(&self.root, &untracked_args),
+            || git(self.place(), &TRACKED_ARGS),
+            || git(self.place(), &untracked_args),
         );
         let tracked = tracked?;
         let untracked = untracked?;
@@ -879,8 +885,8 @@ impl Repo {
         ];
 
         let (tracked, status_raw) = both(
-            || git(&self.root, &TRACKED_ARGS),
-            || git(&self.root, &status_args),
+            || git(self.place(), &TRACKED_ARGS),
+            || git(self.place(), &status_args),
         );
         let tracked = tracked?;
         let Ok(raw) = status_raw else {
@@ -945,27 +951,30 @@ impl Repo {
             }
         }
 
-        let listed =
-            git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit]).map_err(|error| {
-                // Asked only once listing failed: a commit gone (a history rewritten, or one
-                // pruned) is the caller's to report as missing, not a git failure. Only git's
-                // own answer that it has no such object says so: one that could not be asked
-                // (git did not start), or a repository git cannot read (its `.git` deleted, its
-                // objects unreadable), keeps the listing's error.
-                let present = git(
-                    &self.root,
-                    &["cat-file", "-e", &format!("{commit}^{{tree}}")],
-                );
-                if matches!(&present, Err(Error::Git { stderr, .. })
+        let listed = git(
+            self.place(),
+            &["ls-tree", "-r", "-z", "--full-tree", commit],
+        )
+        .map_err(|error| {
+            // Asked only once listing failed: a commit gone (a history rewritten, or one
+            // pruned) is the caller's to report as missing, not a git failure. Only git's
+            // own answer that it has no such object says so: one that could not be asked
+            // (git did not start), or a repository git cannot read (its `.git` deleted, its
+            // objects unreadable), keeps the listing's error.
+            let present = git(
+                self.place(),
+                &["cat-file", "-e", &format!("{commit}^{{tree}}")],
+            );
+            if matches!(&present, Err(Error::Git { stderr, .. })
                     if stderr.contains("Not a valid object name"))
-                {
-                    Error::NoSuchCommit {
-                        commit: commit.to_owned(),
-                    }
-                } else {
-                    error
+            {
+                Error::NoSuchCommit {
+                    commit: commit.to_owned(),
                 }
-            })?;
+            } else {
+                error
+            }
+        })?;
         // `<mode> <type> <object>\t<path>`. A submodule is mode 160000, a gitlink.
         let set: Arc<HashSet<String>> = Arc::new(
             listed
@@ -1039,8 +1048,8 @@ impl Repo {
         // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
         // index is Postil's, not the engineer's.
         let add = without_hooks(&["add", "--all", "--sparse"]);
-        let mut tree = run_git(&self.root, Some(&index), &add)
-            .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
+        let mut tree = run_git(self.place(), Some(&index), &add)
+            .and_then(|_| run_git(self.place(), Some(&index), &["write-tree"]));
 
         // If `git add` changed the snapshot index while we skipped `ignored_differ`, check
         // whether a new nested `.gitignore` appeared that makes an already-snapshotted path
@@ -1054,8 +1063,8 @@ impl Repo {
             if &now_paths != prev_paths && self.ignored_differ(&index).must_copy {
                 *lock(&self.snapshot_stamps) = None;
                 self.copy_index(&index)?;
-                tree = run_git(&self.root, Some(&index), &add)
-                    .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
+                tree = run_git(self.place(), Some(&index), &add)
+                    .and_then(|_| run_git(self.place(), Some(&index), &["write-tree"]));
             }
             fresh_ignore_paths = Some(now_paths);
         }
@@ -1097,7 +1106,7 @@ impl Repo {
         ];
 
         if let Ok(out) = git(
-            &self.root,
+            self.place(),
             &[
                 "ls-files",
                 "-z",
@@ -1180,8 +1189,8 @@ impl Repo {
             "--exclude-standard",
         ];
         let listed = both(
-            || run_git(&self.root, Some(index), &args),
-            || git(&self.root, &args),
+            || run_git(self.place(), Some(index), &args),
+            || git(self.place(), &args),
         );
         match listed {
             (Ok(ours), Ok(real)) => {
@@ -1225,7 +1234,7 @@ impl Repo {
         check_object_id("snapshot", before)?;
         check_object_id("snapshot", after)?;
         // `--`: a file named like an id (a short one, from a hand-edited log) is no path.
-        page_diff(&self.root, &[before, after, "--"], DiffLimits::PAGE)
+        page_diff(self.place(), &[before, after, "--"], DiffLimits::PAGE)
     }
 
     /// The commit `HEAD` names, or `None` in a repository with no commit yet.
@@ -1250,7 +1259,7 @@ impl Repo {
 
         let max = limit.to_string();
         let Ok(out) = git(
-            &self.root,
+            self.place(),
             &[
                 "log",
                 "-n",
@@ -1397,7 +1406,7 @@ impl Repo {
             }
         }
 
-        run_git_with(&self.root, Search::Here, None, &args, None).map(drop)
+        run_git_with(self.place(), Search::Here, None, &args, None).map(drop)
     }
 
     /// The git directory every worktree of this repository shares, asked of git once.
@@ -1411,6 +1420,67 @@ impl Repo {
             "--git-common-dir",
         )?);
         Ok(self.common_dir.get_or_init(|| common))
+    }
+
+    /// The first of this linked worktree's git files, its record's and those of `branch` in the
+    /// shared folder, that git did not write: neither a plain file nor a folder, or a branch
+    /// that names another ref in place of a commit. Git writes through both.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the common git dir cannot be read. A file or folder that cannot be read
+    /// counts as one git did not write.
+    pub(crate) fn file_git_did_not_write(&self, branch: &str) -> Result<Option<PathBuf>> {
+        let common = self.common_dir()?;
+        let reference = common.join("refs/heads").join(branch);
+        let log = common.join("logs/refs/heads").join(branch);
+        // Git's own file monitor, which the engineer may have turned on, listens here.
+        let monitor = self.git_dir.join("fsmonitor--daemon.ipc");
+        let mut left = vec![reference.clone(), log, self.git_dir.clone()];
+        while let Some(path) = left.pop() {
+            let kind = match path.symlink_metadata() {
+                Ok(found) => found.file_type(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return Ok(Some(path)),
+            };
+            if kind.is_dir() {
+                let Ok(entries) = fs::read_dir(&path) else {
+                    return Ok(Some(path));
+                };
+                left.extend(entries.flatten().map(|entry| entry.path()));
+            } else if !(kind.is_file() || kind.is_socket() && path == monitor) {
+                return Ok(Some(path));
+            }
+        }
+
+        // Read once it is known to be a file: reading a pipe would wait for ever.
+        let mut start = Vec::new();
+        let read = fs::File::open(&reference)
+            .and_then(|file| file.take(4).read_to_end(&mut start))
+            .is_ok();
+
+        Ok((read && start == b"ref:").then_some(reference))
+    }
+
+    /// Runs every later `git` of this working tree, an untrusted thread's on `branch`, inside a
+    /// fence: it writes only what a commit there writes, whatever that thread's agent, which may
+    /// still run, does to the files meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SpawnGit`] when the fence cannot be put up, and git must then not run.
+    pub(crate) fn fence_in(&mut self, branch: &str) -> Result<()> {
+        self.fence = GitFence::around(&self.root, branch).map_err(Error::SpawnGit)?;
+
+        Ok(())
+    }
+
+    /// Where this working tree's `git` runs.
+    fn place(&self) -> Place<'_> {
+        Place {
+            dir: &self.root,
+            fence: self.fence.as_ref(),
+        }
     }
 
     /// The folder in which git keeps its record of the linked worktree at `path`
@@ -1545,7 +1615,7 @@ impl Repo {
             }));
         }
 
-        let remotes = git(&self.root, &["remote"])?;
+        let remotes = git(self.place(), &["remote"])?;
 
         Ok(remotes
             .lines()
@@ -1558,7 +1628,7 @@ impl Repo {
 
     /// The value of config `key`, or `None` when it is not set or empty.
     fn config_value(&self, key: &str) -> Result<Option<String>> {
-        match git(&self.root, &["config", "--get", key]) {
+        match git(self.place(), &["config", "--get", key]) {
             Ok(value) => Ok(Some(value.trim().to_owned()).filter(|value| !value.is_empty())),
             // `git config --get` exits 1, printing nothing, for a key that is not set.
             Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => Ok(None),
@@ -1579,7 +1649,7 @@ impl Repo {
         // With `log.showSignature` set, git writes a line or more about each signed commit's
         // signature before the commit's own.
         let log = ["log", "--no-show-signature", &count, "--format=%h %s"];
-        let log = git(&self.root, &[&log[..], &[&range, "--"]].concat())?;
+        let log = git(self.place(), &[&log[..], &[&range, "--"]].concat())?;
 
         Ok(log.lines().map(str::to_owned).collect())
     }
@@ -1611,7 +1681,7 @@ impl Repo {
             "--",
             file,
         ];
-        let log = git(&self.root, &log)?;
+        let log = git(self.place(), &log)?;
         let fields: Vec<&str> = log.split('\0').collect();
 
         Ok(fields
@@ -1639,7 +1709,7 @@ impl Repo {
         self.check_path(file)?;
 
         let parents = git(
-            &self.root,
+            self.place(),
             &["log", "--no-show-signature", "-1", "--format=%P", id, "--"],
         )?;
         let before = match parents.split_whitespace().next() {
@@ -1648,12 +1718,12 @@ impl Repo {
         };
         let file = format!(":(literal){file}");
 
-        page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
+        page_diff(self.place(), &[&before, id, "--", &file], DiffLimits::PAGE)
     }
 
     /// The id of the empty tree, whatever the repository's hash.
     fn empty_tree(&self) -> Result<String> {
-        let id = git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?;
+        let id = git(self.place(), &["hash-object", "-t", "tree", "/dev/null"])?;
         Ok(id.trim().to_owned())
     }
 
@@ -1693,7 +1763,7 @@ impl Repo {
         args.extend(lease.as_deref().map(OsStr::new));
         args.extend([OsStr::new(remote), OsStr::new(refspec.as_str())]);
 
-        let mut command = git_command(&self.root, Search::Here);
+        let mut command = git_command(self.place(), Search::Here);
         command.args(&args).env("PATH", search_path);
 
         output_of(command, &args, None).map(drop)
@@ -1703,7 +1773,7 @@ impl Repo {
     /// it (`refs/remotes/<remote>/HEAD`): its default branch. `None` when none is recorded.
     pub(crate) fn remote_head(&self, remote: &str) -> Option<String> {
         let head = format!("refs/remotes/{remote}/HEAD");
-        let target = git(&self.root, &["symbolic-ref", "--quiet", &head]).ok()?;
+        let target = git(self.place(), &["symbolic-ref", "--quiet", &head]).ok()?;
         target
             .trim()
             .strip_prefix(&format!("refs/remotes/{remote}/"))
@@ -1728,7 +1798,7 @@ impl Repo {
             return Ok(Some(remote));
         }
 
-        let remotes = git(&self.root, &["remote"])?;
+        let remotes = git(self.place(), &["remote"])?;
         let mut names = remotes.lines().map(str::trim).filter(|l| !l.is_empty());
         let first = names.clone().next();
 
@@ -1781,7 +1851,7 @@ impl Repo {
         if trimmed.is_empty()
             || trimmed.starts_with('-')
             || git(
-                &self.root,
+                self.place(),
                 &["check-ref-format", &format!("refs/heads/{trimmed}")],
             )
             .is_err()
@@ -1821,7 +1891,7 @@ impl Repo {
         ]
         .map(OsStr::new);
 
-        let mut command = git_command(&self.root, Search::Here);
+        let mut command = git_command(self.place(), Search::Here);
         command.args(args).env("PATH", search_path);
         drop(output_of(command, &args, None)?);
 
@@ -1890,7 +1960,7 @@ impl Repo {
         ]
         .map(OsStr::new);
 
-        let mut command = git_command(&self.root, Search::Here);
+        let mut command = git_command(self.place(), Search::Here);
         command.args(args).env("PATH", search_path);
         // It may fail with no network, or lose the ref's lock to another start's fetch.
         drop(output_within(command, &args, None, UPSTREAM_TIMEOUT));
@@ -1922,7 +1992,7 @@ impl Repo {
         let tree = self.snapshot()?;
         let head = self.head()?.ok_or(Error::NoCommit)?;
         let started = git(
-            &self.root,
+            self.place(),
             &[
                 "rev-parse",
                 "--verify",
@@ -1936,7 +2006,7 @@ impl Repo {
 
         let message = "Postil: what was in the worktree before it was put back";
         let kept = git(
-            &self.root,
+            self.place(),
             &[
                 "-c",
                 "commit.gpgSign=false",
@@ -1962,7 +2032,7 @@ impl Repo {
             .collect();
         let short = kept.get(..12).unwrap_or(kept);
         let kept_at = format!("refs/postil/taken-back/{name}/{short}");
-        git(&self.root, &["update-ref", &kept_at, kept])?;
+        git(self.place(), &["update-ref", &kept_at, kept])?;
 
         Ok(Some(kept_at))
     }
@@ -1981,7 +2051,7 @@ impl Repo {
     /// checked-out branch's, stage 3 the merged commit's. `None` when that side has no such
     /// file (it deleted it, or never had it), or the path is not unmerged.
     pub(crate) fn conflict_side(&self, stage: u8, path: &str) -> Option<Vec<u8>> {
-        run_git_bytes(&self.root, None, &["show", &format!(":{stage}:{path}")]).ok()
+        run_git_bytes(self.place(), None, &["show", &format!(":{stage}:{path}")]).ok()
     }
 
     /// How many characters long git writes the conflict markers of `path`: its
@@ -1989,7 +2059,7 @@ impl Repo {
     pub(crate) fn conflict_marker_size(&self, path: &str) -> usize {
         const USUAL: usize = 7;
         let attribute = "conflict-marker-size";
-        git(&self.root, &["check-attr", "-z", attribute, "--", path])
+        git(self.place(), &["check-attr", "-z", attribute, "--", path])
             .ok()
             .and_then(|listed| {
                 listed
@@ -2008,7 +2078,7 @@ impl Repo {
     ///
     /// The git error if `git ls-files --unmerged` fails.
     pub(crate) fn unmerged_paths(&self) -> Result<Vec<String>> {
-        let listed = git(&self.root, &["ls-files", "--unmerged", "-z"])?;
+        let listed = git(self.place(), &["ls-files", "--unmerged", "-z"])?;
         let mut paths = Vec::new();
         for entry in listed.split_terminator('\0') {
             if let Some((_, path)) = entry.split_once('\t')
@@ -2037,7 +2107,7 @@ impl Repo {
     pub(crate) fn merge_no_commit(&self, commit: &str) -> Result<MergeStart> {
         check_object_id("commit", commit)?;
         let merged = git(
-            &self.root,
+            self.place(),
             &without_hooks(&[
                 "merge",
                 "--no-commit",
@@ -2072,7 +2142,7 @@ impl Repo {
     ///
     /// The git error, such as no merge being under way.
     pub(crate) fn abort_merge(&self) -> Result<()> {
-        git(&self.root, &without_hooks(&["merge", "--abort"])).map(drop)
+        git(self.place(), &without_hooks(&["merge", "--abort"])).map(drop)
     }
 
     /// Marks `paths` resolved in the index as they are in the working tree (`git add`), a path
@@ -2088,7 +2158,7 @@ impl Repo {
         let mut args = without_hooks(&["add", "--all", "--sparse", "--"]);
         args.extend(paths.iter().map(String::as_str));
 
-        git(&self.root, &args).map(drop)
+        git(self.place(), &args).map(drop)
     }
 
     /// The commit a local branch `branch` (`refs/heads/<branch>`) resolves to, if it exists.
@@ -2104,7 +2174,7 @@ impl Repo {
     /// nothing.
     fn ref_commit(&self, name: &str) -> Result<Option<String>> {
         let name = format!("{name}^{{commit}}");
-        match git(&self.root, &["rev-parse", "--verify", "--quiet", &name]) {
+        match git(self.place(), &["rev-parse", "--verify", "--quiet", &name]) {
             Ok(id) => Ok(Some(id.trim_end().to_owned())),
             // With `--quiet`, a name that resolves to nothing exits 1 and prints nothing. Any
             // other failure prints why.
@@ -2120,7 +2190,7 @@ impl Repo {
     /// The git error, such as an id that names no commit.
     pub(crate) fn is_ancestor(&self, commit: &str, descendant: &str) -> Result<bool> {
         match git(
-            &self.root,
+            self.place(),
             &["merge-base", "--is-ancestor", commit, descendant],
         ) {
             Ok(_) => Ok(true),
@@ -2168,7 +2238,7 @@ impl Repo {
             to,
             "--",
         ];
-        let listed = git(&self.root, &args)?;
+        let listed = git(self.place(), &args)?;
 
         // `<status>\0<path>\0` for each path: with `-z` the path is written as it is, unquoted.
         let mut fields = listed.split_terminator('\0');
@@ -2222,7 +2292,7 @@ impl Repo {
         }
 
         let args = ["check-ignore", "--stdin", "-z"].map(OsStr::new);
-        let listed = match run_git_with(&self.root, Search::Here, None, &args, Some(&input)) {
+        let listed = match run_git_with(self.place(), Search::Here, None, &args, Some(&input)) {
             Ok(listed) => listed,
             // Exit 1, with nothing on standard error, is "none ignored".
             Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return HashSet::new(),
@@ -2253,12 +2323,12 @@ impl Repo {
     /// The git errors.
     pub(crate) fn reset_to(&self, branch: &str, commit: &str) -> Result<()> {
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
-        git(&self.root, &without_hooks(&checkout))?;
+        git(self.place(), &without_hooks(&checkout))?;
 
         // Forced twice: a repository an agent cloned inside the worktree goes too.
         let clean = ["clean", "-d", "--force", "--force", "--quiet"];
 
-        git(&self.root, &without_hooks(&clean)).map(drop)
+        git(self.place(), &without_hooks(&clean)).map(drop)
     }
 
     /// Deletes the local branch `branch` while it names commit `expected`, and keeps it when it
@@ -2277,7 +2347,7 @@ impl Repo {
         // One line per branch: its commit, then the folder that has it checked out, empty when
         // none does. No line: no such branch.
         let format = "--format=%(objectname) %(worktreepath)";
-        let line = git(&self.root, &["for-each-ref", format, &name])?;
+        let line = git(self.place(), &["for-each-ref", format, &name])?;
         let Some((at, checked_out)) = line.trim_end_matches('\n').split_once(' ') else {
             return Ok(());
         };
@@ -2286,12 +2356,12 @@ impl Repo {
             return Ok(());
         }
 
-        match git(&self.root, &["update-ref", "-d", &name, expected]) {
+        match git(self.place(), &["update-ref", "-d", &name, expected]) {
             Ok(_) => Ok(()),
             // Refused: when the branch moved between the two calls, it is kept, which is the
             // point; any other failure is git's to report.
             Err(error) => {
-                let now = git(&self.root, &["rev-parse", "--verify", "--quiet", &name]);
+                let now = git(self.place(), &["rev-parse", "--verify", "--quiet", &name]);
                 match now {
                     Ok(now) if now.trim_end() != expected => Ok(()),
                     // Deleted meanwhile: as asked. As in `ref_commit`, nothing on stderr is a
@@ -2316,7 +2386,7 @@ impl Repo {
             return Ok(());
         }
         let update = ["submodule", "update", "--init", "--quiet"];
-        git(&self.root, &without_hooks(&update)).map(drop)
+        git(self.place(), &without_hooks(&update)).map(drop)
     }
 
     /// The engineer's changes since the last commit, for the warning at send: the entries
@@ -2330,7 +2400,7 @@ impl Repo {
     /// The git error.
     pub(crate) fn uncommitted(&self) -> Result<Vec<(String, Option<String>)>> {
         let status = git(
-            &self.root,
+            self.place(),
             &[
                 "--no-optional-locks",
                 "status",
@@ -2354,7 +2424,7 @@ impl Repo {
     /// The git error.
     pub(crate) fn changed(&self) -> Result<Vec<String>> {
         let status = git(
-            &self.root,
+            self.place(),
             // Without taking the index's lock: the engineer may be using git in this worktree.
             &[
                 "--no-optional-locks",
@@ -2405,7 +2475,7 @@ impl Repo {
         // worktree with a sparse checkout, which it takes from the engineer's, a file the agent
         // writes outside the patterns is refused without it ("outside of your sparse-checkout
         // definition"), and every later commit of the thread fails with it.
-        git(&self.root, &without_hooks(&["add", "--all", "--sparse"]))?;
+        git(self.place(), &without_hooks(&["add", "--all", "--sparse"]))?;
 
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
@@ -2413,7 +2483,7 @@ impl Repo {
         // When `MERGE_HEAD` is present (e.g. conflicts all resolved in favor of `HEAD`), git
         // still needs a merge commit even if the staged tree matches `HEAD`.
         let staged = git(
-            &self.root,
+            self.place(),
             &[
                 "diff",
                 "--cached",
@@ -2426,7 +2496,7 @@ impl Repo {
         .is_err();
         if staged || merging {
             git(
-                &self.root,
+                self.place(),
                 &without_hooks(&[
                     "-c",
                     "commit.gpgSign=false",
@@ -2464,7 +2534,7 @@ impl Repo {
         check_object_id("commit", from)?;
         check_object_id("commit", to)?;
         run_git_bytes(
-            &self.root,
+            self.place(),
             None,
             &[
                 "-c",
@@ -2510,7 +2580,7 @@ impl Repo {
         let args = ["apply", "--whitespace=nowarn", "-"].map(OsStr::new);
         let kept = self.keep(&changes)?;
 
-        match run_git_with(&self.root, Search::Here, None, &args, Some(&patch)) {
+        match run_git_with(self.place(), Search::Here, None, &args, Some(&patch)) {
             Ok(_) => {
                 kept.forget();
                 Ok(())
@@ -2584,14 +2654,19 @@ impl Repo {
         // Told apart from the apply's own failure: a tracked file git cannot read here is no
         // conflict of the patch's.
         let add = without_hooks(&["add", "--update"]);
-        run_git(&self.root, Some(&index), &add).map_err(|error| match error {
+        run_git(self.place(), Some(&index), &add).map_err(|error| match error {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
         })?;
         self.add_untracked(written, &index)?;
 
         let unmerged = || {
-            run_git(&self.root, Some(&index), &["ls-files", "--unmerged", "-z"]).unwrap_or_default()
+            run_git(
+                self.place(),
+                Some(&index),
+                &["ls-files", "--unmerged", "-z"],
+            )
+            .unwrap_or_default()
         };
         let before = unmerged();
 
@@ -2599,7 +2674,13 @@ impl Repo {
         let args: Vec<&OsStr> = apply.into_iter().map(OsStr::new).collect();
         let kept = self.keep(&changes)?;
 
-        match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(&patch)) {
+        match run_git_with(
+            self.place(),
+            Search::Here,
+            Some(&index),
+            &args,
+            Some(&patch),
+        ) {
             Ok(_) => {
                 kept.forget();
                 Ok(Clashes::default())
@@ -2645,7 +2726,7 @@ impl Repo {
             to,
             "--",
         ];
-        let raw = run_git_bytes(&self.root, None, &args)?;
+        let raw = run_git_bytes(self.place(), None, &args)?;
         let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
 
         // Each `:<old mode> <new mode> <old id> <new id> <status>`, then its path, or for a
@@ -2777,7 +2858,7 @@ impl Repo {
     /// `git apply --3way` refuses the whole patch over it otherwise, when two threads each add
     /// the same file.
     fn add_untracked(&self, written: &[Written], index: &Path) -> Result<()> {
-        let tracked = run_git_bytes(&self.root, Some(index), &["ls-files", "-z"])?;
+        let tracked = run_git_bytes(self.place(), Some(index), &["ls-files", "-z"])?;
         let tracked: HashSet<&[u8]> = tracked.split(|&byte| byte == 0).collect();
 
         let mut add = Vec::new();
@@ -2795,7 +2876,7 @@ impl Repo {
         }
         let args = ["update-index", "--add", "-z", "--stdin"].map(OsStr::new);
 
-        run_git_with(&self.root, Search::Here, Some(index), &args, Some(&add))
+        run_git_with(self.place(), Search::Here, Some(index), &args, Some(&add))
             .map(drop)
             .map_err(|error| match error {
                 Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
@@ -2846,7 +2927,7 @@ impl Repo {
             args.extend(["--", glob]);
         }
 
-        let mut command = git_command(&self.root, Search::Here);
+        let mut command = git_command(self.place(), Search::Here);
         command
             .args(&args)
             .stdin(Stdio::null())
@@ -2958,12 +3039,12 @@ impl Repo {
         against.extend(after.as_deref());
         against.push("--");
         against.extend(file.as_deref());
-        let diff = page_diff(&self.root, &against, limits)?;
+        let diff = page_diff(self.place(), &against, limits)?;
 
         // The diff of one file git tracks is whole without the new ones.
         let new_files_left_out = after.is_none()
             && match file.as_deref() {
-                Some(file) => git(&self.root, &["ls-files", "--", file])?.is_empty(),
+                Some(file) => git(self.place(), &["ls-files", "--", file])?.is_empty(),
                 None => true,
             };
 
@@ -2989,7 +3070,7 @@ impl Repo {
     /// The git error.
     pub(crate) fn ignored_folders(&self) -> Result<Vec<String>> {
         let list = git(
-            &self.root,
+            self.place(),
             &[
                 "ls-files",
                 "-z",
@@ -3133,7 +3214,7 @@ impl Repo {
             return results;
         }
 
-        let Ok(mut child) = git_command(&self.root, Search::Here)
+        let Ok(mut child) = git_command(self.place(), Search::Here)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -3453,9 +3534,9 @@ mod kept;
 use diff::{DIFF_CHUNK, DiffFilter};
 use diff::{page_diff, read_stderr};
 use git::{
-    RemovedOnDrop, Search, both, git, git_command, output_of, output_within, parse_grep_line,
-    read_bounded_line, rev_parse_path, rev_parse_root_and_git_dir, run_git, run_git_bytes,
-    run_git_with, status_code, status_entries, without_hooks,
+    Place, RemovedOnDrop, Search, both, git, git_command, output_of, output_within,
+    parse_grep_line, read_bounded_line, rev_parse_path, rev_parse_root_and_git_dir, run_git,
+    run_git_bytes, run_git_with, status_code, status_entries, without_hooks,
 };
 
 #[cfg(test)]

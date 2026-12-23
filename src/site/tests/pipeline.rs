@@ -198,7 +198,7 @@ fn an_issue_s_planning_stages_start_in_the_sandbox() {
     fs::write(
         &script,
         format!(
-            "echo \"${{CLAUDE_CODE_SAFE_MODE:-no}}\" >> '{}'\nexec {}\n",
+            "echo \"$POSTIL_TEST_SANDBOX\" >> '{}'\nexec {}\n",
             starts.display(),
             fake_agent("pipeline")
         ),
@@ -218,11 +218,14 @@ fn an_issue_s_planning_stages_start_in_the_sandbox() {
         .iter()
         .filter(|stage| !stage["runId"].is_null())
         .map(|stage| match stage["kind"].as_str().unwrap() {
-            "plan" | "planJudge" => "1",
-            _ => "no",
+            "plan" | "planJudge" => "ReadOnly",
+            _ => "None",
         })
         .collect();
-    assert!(expected.starts_with(&["1", "1", "no"]), "{done}");
+    assert!(
+        expected.starts_with(&["ReadOnly", "ReadOnly", "None"]),
+        "{done}"
+    );
 
     let told = fs::read_to_string(&starts).unwrap();
     assert_eq!(told.lines().collect::<Vec<_>>(), expected, "{done}");

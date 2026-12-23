@@ -359,7 +359,7 @@ Read it before a change of any size.
 | `src/highlight.rs`     | Syntax colors (single-file & batched) with a shared watchdog       |
 | `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
-| `src/sandbox.rs`       | macOS Seatbelt wrapper for untrusted fork-PR checkouts             |
+| `src/sandbox.rs`       | macOS Seatbelt wrapper for fork-PR checkouts and issue planning     |
 | `src/settings.rs`      | Settings and `settings.json`                                       |
 | `src/analysis.rs`, `src/analysis/` | Diagrams of the repository: prompts, checks, updates   |
 | `src/hub.rs`, `src/hub/` | The Hub: monitored repositories, cache, sync, scoring, events    |

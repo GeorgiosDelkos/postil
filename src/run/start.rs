@@ -14,6 +14,7 @@ use super::{
 };
 use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, StopReason};
 use crate::error::{Error, Result, error_chain};
+use crate::memory::RunMemory;
 use crate::notes;
 use crate::repo::Repo;
 use crate::review;
@@ -115,7 +116,7 @@ impl Runner {
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = runner.agents.wait();
-            let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
+            let servers = mcp_servers(&pending.run, runner.memory_for(&pending));
             pending.check_reopen(!servers.is_empty());
             let Some(opened) = runner.open_agent(&mut pending, &search_path, &servers) else {
                 return;
@@ -198,6 +199,22 @@ impl Runner {
             .map(drop)
     }
 
+    /// What `pending`'s agent gets of team memory ([`Memory::for_run`]): nothing in the read-only
+    /// sandbox, which keeps the server from its configuration.
+    fn memory_for(&self, pending: &Pending) -> RunMemory {
+        if pending.sandbox != SandboxMode::ReadOnly {
+            return self.memory.for_run(pending.memory);
+        }
+
+        RunMemory::None {
+            notice: (pending.memory == TeamMemory::On).then(|| {
+                "team memory was not given: this run only reads, in a sandbox that keeps the \
+                 server out. The memories Postil recalled for it are in its prompt."
+                    .to_owned()
+            }),
+        }
+    }
+
     /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
     /// session: the thread's session to reopen when `pending` names one, else a new one. An
     /// agent that exits or falls silent as it reopens the session is let go, and a new process
@@ -224,6 +241,7 @@ impl Runner {
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
                 sandbox: pending.sandbox,
+                branch: Some(&pending.thread.branch),
                 read_only: pending.run.state().header.only_reads(),
             };
 
@@ -683,6 +701,8 @@ impl Runner {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             thread::open(&self.repo, home, thread)?
         };
+        thread::check_commits_to(&repo, thread)?;
+
         // A merge of Postil's that waits for its conflicts to be resolved cannot be committed:
         // the run then starts from the commit the merge started on (`run/conflicts.rs`).
         let waiting = if point == Point::Before {

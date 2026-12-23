@@ -1162,10 +1162,22 @@ fn an_issue_someone_else_opened_is_never_planned() {
     comes(&theirs);
     assert_eq!(said_of(&site, 30)[0].0, "skippedNotMyIssue");
 
+    // Commented on, it is not said again.
+    let mut commented = theirs.clone();
+    commented.revision = format!("{}-commented", theirs.revision);
+    comes(&commented);
+    assert_eq!(said_of(&site, 30).len(), 1);
+
     // Nobody known: it waits, and is passed over once the user is known to be someone else.
     site.autopilot.set_gh_user("github.com", None);
     comes(&queued);
     assert_eq!(said_of(&site, 31)[0].0, "deferredUnknownUser");
+
+    // The one planned already does not join it.
+    let mut planned = mine.clone();
+    planned.revision = format!("{}-commented", mine.revision);
+    comes(&planned);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
     assert!(site.drain_pending_autopilot(), "still waits");
 
     site.autopilot.set_gh_user("github.com", Some("alice"));
@@ -6022,6 +6034,48 @@ fn an_awaited_evaluation_while_paused_is_queued_and_launched_once_resumed() {
         get_json(&other, AUTOPILOT)
     );
     wait_until_completed(&other.runner_for_repo(&repo.root).unwrap(), 24);
+}
+
+/// An issue only its evaluation makes urgent, which lands while the signed-in user is not known,
+/// waits in the queue for the user, as its event would, and is planned once it is theirs.
+#[test]
+fn an_awaited_evaluation_while_the_user_is_unknown_is_queued_and_planned_later() {
+    let repo = TempRepo::new("autopilot-evaluated-unknown");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "pipeline");
+    enable_autopilot(&site, &[]);
+    set_autopilot(&site, |ap| {
+        ap["autoPlanHighPriorityIssues"] = serde_json::json!(true);
+        ap["autoImplementLabel"] = serde_json::Value::Null;
+    });
+    assert!(!site.catch_up_autopilot(), "nothing watched yet");
+    site.autopilot.set_gh_user("github.com", None);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 24, "Tidy the fee cap");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(entries_of(&site), 0, "not urgent: no rule takes it");
+
+    let mut urgent = easy_evaluation(&issue);
+    urgent.priority = crate::hub::Priority::P0;
+    site.hub
+        .set_ai_evaluation(&path, WorkKind::Issue, 24, urgent);
+    let evaluated = site.hub.find_item(&path, WorkKind::Issue, 24).unwrap();
+    site.consider_evaluated_issue(&evaluated);
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(said_of(&site, 24)[0].0, "deferredUnknownUser", "{view}");
+
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    site.drain_pending_autopilot();
+    assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
+    wait_until("the plan never reached its gate", || {
+        get_json(&site, "postil://localhost/api/pipelines")[0]["status"] == "awaitingGate"
+    });
 }
 
 /// What a catch-up finds waiting on is given up once the catch-up has looked at it for as

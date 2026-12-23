@@ -453,6 +453,35 @@ fn a_session_opened_under_another_sandbox_is_not_reopened() {
     assert_eq!(kept_session(&repo, "R1")["sandboxed"], false);
 }
 
+/// Postil commits nothing in an untrusted thread's worktree that has another branch checked out
+/// than the thread's: the run says so, naming the branch, which stays where it was.
+#[test]
+fn an_untrusted_thread_s_work_is_committed_only_on_its_own_branch() {
+    let repo = TempRepo::new("untrusted-branch");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    drop(site);
+
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["untrusted"] = true.into();
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    git_out(&repo.root, &["branch", "other"]);
+    let worktree = PathBuf::from(record["threads"][0]["path"].as_str().unwrap());
+    git_out(&worktree, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    fs::write(worktree.join("b.txt"), "b\n").unwrap();
+    let before = git_out(&repo.root, &["rev-parse", "other"]);
+
+    let (site, nudges) = run_site(&repo, "writes");
+    let run = follow_up(&site, &nudges, "R1", "and more", "R2");
+    assert!(run.to_string().contains("it is on branch other"), "{run}");
+    assert_eq!(git_out(&repo.root, &["rev-parse", "other"]), before);
+}
+
 /// An author that exits while a memory draft runs beside it, parked or let go first, leaves
 /// the thread's session as it was: the draft's agent keeps none, and a follow-up of the
 /// author's run reopens the author's session in a new process.
