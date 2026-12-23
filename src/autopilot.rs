@@ -40,6 +40,10 @@ const HISTORY_VERSION: u32 = 3;
 /// another fix after every push, for as long as nobody looked.
 pub(crate) const MAX_CI_FIXES: usize = 3;
 const MAX_HISTORY_ENTRIES: usize = 200;
+/// The places in the history that launches never take: a hold runs out from the entry that says
+/// when it began ([`AutopilotManager::first_recorded`]), so what waits must stay there. A few
+/// for each plan the queue holds.
+const OTHER_ENTRIES_KEPT: usize = 50;
 const MAX_PENDING_ENTRIES: usize = 16;
 
 /// Autopilot rule that matched a [`HubEvent`].
@@ -1943,32 +1947,39 @@ fn merge_entries(entries: &mut Vec<AutopilotEntry>, on_disk: Vec<AutopilotEntry>
     cap_history(entries);
 }
 
-/// Cuts `entries`, newest first, to [`MAX_HISTORY_ENTRIES`], dropping the oldest entries that
-/// are not launches first: the launches are what [`AutopilotManager::has_launched_revision`]
-/// and the limit on CI fixes ([`MAX_CI_FIXES`]) count, and a busy repository's skips would
-/// otherwise push them out, and the fixes start again.
+/// Cuts `entries`, newest first, to [`MAX_HISTORY_ENTRIES`]. The oldest entries that are not
+/// launches go first, down to [`OTHER_ENTRIES_KEPT`]: a busy repository's skips would otherwise
+/// push out the launches, which name the item a finished pipeline was for
+/// ([`AutopilotManager::record_step`]). Then the oldest launches go, which the state file still
+/// counts.
 fn cap_history(entries: &mut Vec<AutopilotEntry>) {
-    let mut excess = entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+    let excess = entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
     if excess == 0 {
         return;
     }
 
-    let mut kept = vec![true; entries.len()];
-    for (index, entry) in entries.iter().enumerate().rev() {
-        if excess == 0 {
-            break;
-        }
-        if entry.outcome != AutopilotOutcome::Launched {
-            kept[index] = false;
-            excess -= 1;
-        }
-    }
+    let is_launch = |entry: &AutopilotEntry| entry.outcome == AutopilotOutcome::Launched;
+    let others = entries.iter().filter(|entry| !is_launch(entry)).count();
+    let mut others_to_drop = excess.min(others.saturating_sub(OTHER_ENTRIES_KEPT));
+    let mut launches_to_drop = excess - others_to_drop;
 
-    let mut kept = kept.into_iter();
-    entries.retain(|_| kept.next().unwrap_or(true));
+    // From the oldest on.
+    entries.reverse();
+    entries.retain(|entry| {
+        let to_drop = if is_launch(entry) {
+            &mut launches_to_drop
+        } else {
+            &mut others_to_drop
+        };
+        if *to_drop == 0 {
+            return true;
+        }
 
-    // Launches only, past the cap: the oldest go.
-    entries.truncate(MAX_HISTORY_ENTRIES);
+        *to_drop -= 1;
+
+        false
+    });
+    entries.reverse();
 }
 
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {

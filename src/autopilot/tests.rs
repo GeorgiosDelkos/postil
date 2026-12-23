@@ -451,6 +451,53 @@ fn skips_that_fill_the_history_do_not_push_out_its_launches() {
 }
 
 #[test]
+fn a_history_full_of_launches_still_keeps_what_waits_and_every_launch_still_counts() {
+    let dir = crate::testing::TempDir::new("autopilot-history-full");
+    let file = dir.path().join("autopilot.json");
+    let mgr = AutopilotManager::new(Some(file.clone()));
+    let mut pr = sample_pr("bob", &[], false);
+    for number in 1..=MAX_HISTORY_ENTRIES as u64 {
+        pr.number = number;
+        launched(&mgr, &pr, AutopilotOutcome::Launched);
+    }
+
+    let mut waiting = pr.clone();
+    waiting.number = 1000;
+    let deferral = || AutopilotRecord {
+        rule: AutopilotRule::ReviewPr,
+        outcome: AutopilotOutcome::DeferredChecks,
+        detail: String::new(),
+        pipeline_id: None,
+    };
+    assert!(mgr.record(&waiting, deferral()));
+    assert!(!mgr.record(&waiting, deferral()), "said once, not again");
+
+    let first = mgr.first_recorded(
+        &waiting,
+        AutopilotRule::ReviewPr,
+        AutopilotOutcome::DeferredChecks,
+    );
+    assert!(first.is_some(), "a hold has a start to run out from");
+
+    // Launches that follow leave it there, up to the places kept.
+    for number in 2000..2000 + MAX_HISTORY_ENTRIES as u64 {
+        pr.number = number;
+        launched(&mgr, &pr, AutopilotOutcome::Launched);
+    }
+
+    let reread = AutopilotManager::new(Some(file));
+    let entries = reread.view(true, 0).entries;
+    assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+    assert!(entries.iter().any(|entry| entry.number == waiting.number));
+
+    // The oldest launch left the history, and is not made again.
+    pr.number = 1;
+    assert!(entries.iter().all(|entry| entry.number != pr.number));
+    assert!(reread.has_launched_revision(&pr, AutopilotRule::ReviewPr));
+    assert_eq!(reread.launches_for(&pr, AutopilotRule::ReviewPr), 1);
+}
+
+#[test]
 fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
     let dir = crate::testing::TempDir::new("autopilot-history");
     let file = dir.path().join("autopilot.json");

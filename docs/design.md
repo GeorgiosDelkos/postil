@@ -2634,12 +2634,11 @@ engineer turns on one by one.
   asked again at most every 5 minutes, rather than be passed over as someone else's. A user
   read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes
   are for the new account's pull requests. A pull
-  request gets at most 3 CI fixes, as far back as the history goes: a fix that does not work
-  pushes a new commit whose CI fails again, and each failure would otherwise launch another
-  fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
-  entries of every repository together, letting the oldest that are not launches go first:
-  only once 200 launches are newer do a pull request's fixes fall out of it, and its count
-  starts again.
+  request gets at most 3 CI fixes: a fix that does not work pushes a new commit whose CI fails
+  again, and each failure would otherwise launch another fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
+  entries of every repository together, letting the oldest that are not launches go first, down
+  to 50 of them: what waits is timed from its entry there. The oldest launches go after that,
+  and a pull request's count of fixes goes on from `autopilot-state.json`.
 - **A pipeline's pull request is written by its agent.** The implementer of an issue's
   pipeline is asked to end its reply with the pull request's title and text between marks,
   `<pull-request>`, `<title>` and `<body>` (`src/written.rs`, the marks a new issue is written
@@ -2845,8 +2844,8 @@ engineer turns on one by one.
   know, leaves a file of 2 alone as newer (keeping no queue of its own and not knowing the
   pause) instead of setting it aside as unreadable and writing over it; a file of version 1
   reads as one not paused. Running alongside, or after, a newer Postil, an old one so launches
-  while it is paused, and knows the launches already made only from the history (the last 200),
-  not from the saved deduplication keys and counts.
+  while it is paused, and knows the launches already made only from the history (at least the
+  last 150), not from the saved deduplication keys and counts.
 
   Turning Autopilot off ends a pause (`Site::end_pause_at_switch`, at a save or reset of the
   settings that turns it off, from the sheet or Settings), so turned on again it runs. Off
