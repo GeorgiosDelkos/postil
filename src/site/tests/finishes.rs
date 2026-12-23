@@ -1109,6 +1109,23 @@ fn worktrees(repo: &TempRepo) -> Vec<String> {
         .collect()
 }
 
+/// A check that ends its own process group did not pass, and is told how to stop doing that.
+#[test]
+fn a_check_ended_by_its_own_signal_says_so() {
+    let (repo, site, nudges, _gh, _bare) = published("finish-own-signal", "pipeline-pr");
+
+    set_check(&site, &repo, "kill 0; sleep 20");
+    let id = start(&site, &issue("easy", 63, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let check = own_check(&site, &id);
+    assert_eq!(check["state"], "failed", "{check}");
+    let why = check["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("your check `kill 0; sleep 20` ended its own process group before"),
+        "{why}"
+    );
+}
+
 /// An engineer's own pipeline is checked too once it completes: how that went is told, a failure
 /// with its reason, and Open PR opens the work whatever it says. The check runs in a copy of the
 /// work, so what it leaves is not in the way.
