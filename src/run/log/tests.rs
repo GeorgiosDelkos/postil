@@ -31,6 +31,7 @@ fn a_caller_waits_for_git_work_another_does_in_the_run_s_worktree() {
 fn opening(prompt: &str) -> Opening<'static> {
     Opening {
         agent: "Fake",
+        effort: EffortChoice::default(),
         notes: vec!["N1".to_owned()],
         prompt: prompt.to_owned(),
         origin: Origin::Notes,
@@ -1107,7 +1108,7 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
     let file = dir.join("R1.jsonl");
     let written = fs::read_to_string(&file).unwrap();
     let (head, entries) = written.split_once('\n').unwrap();
-    assert!(head.starts_with(r#"{"version":10,"#), "{head}");
+    assert!(head.starts_with(r#"{"version":11,"#), "{head}");
     assert!(
         entries.contains(r#""fix":null,"memory":"mem_01A"},{"id":"F1""#),
         "{entries}"
@@ -1133,15 +1134,15 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
     };
     assert_eq!(read(&file), [Some("mem_01A".to_owned()), None]);
 
-    for version in [9, 11] {
-        let other = head.replace(r#""version":10"#, &format!(r#""version":{version}"#));
+    for version in [9, 12] {
+        let other = head.replace(r#""version":11"#, &format!(r#""version":{version}"#));
         assert_ne!(other, head);
 
         let file = dir.join(format!("V{version}.jsonl"));
         fs::write(&file, format!("{other}\n")).unwrap();
 
         let problem = Run::read(&file).unwrap_err();
-        let wanted = format!("it is version {version}, and this build of Postil reads version 10");
+        let wanted = format!("it is version {version}, and this build of Postil reads version 11");
         assert!(problem.contains(&wanted), "{problem}");
     }
 }

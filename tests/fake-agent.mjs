@@ -475,7 +475,7 @@ const saveSession = () => {
   if (!REOPENS.includes(scenario) || sessionId === null) return;
 
   const all = storedSessions();
-  all[sessionId] = { cwd: process.cwd(), prompts, mode: claudeModes.get(sessionId) };
+  all[sessionId] = { cwd: process.cwd(), prompts, mode: claudeModes.get(sessionId), effort };
   writeFileSync(sessionStore, JSON.stringify(all));
 };
 const reopen = (id, method, params) => {
@@ -501,6 +501,7 @@ const reopen = (id, method, params) => {
 
   sessionId = params.sessionId;
   prompts = stored.prompts;
+  effort = stored.effort ?? null;
   reopenedBy = method;
   sessions.push(params);
   if (GROK.includes(scenario)) grokOpened(sessionId, false);
@@ -587,6 +588,37 @@ const MODELS = [
     ],
   },
 ];
+// The effort levels each model offers, in a scenario followed by the word "effort": as real
+// agents do (probed 2026-12-23), highest first, and not the same for each model. A model not
+// named here has no effort setting. "effort-refused" in
+// its place offers the same and refuses every change; "effort-exits" ends the process at one,
+// and "effort-silent" never answers one.
+const EFFORTS = {
+  m: { offered: ["max", "xhigh", "high", "medium", "low"], normal: "medium" },
+  pro: { offered: ["low", "minimal"], normal: "low" },
+};
+const offersEffort = extra.some((word) => /^effort(-|$)/.test(word));
+const effortOf = (current) => (offersEffort ? EFFORTS[current] : undefined);
+// The level set, until another model is.
+let effort = null;
+const effortOption = (current) => {
+  const levels = effortOf(current);
+  if (!levels) return [];
+
+  const options = levels.offered.map((value) => ({ value, name: value }));
+  const currentValue = effort ?? levels.normal;
+
+  return [
+    {
+      id: "effort",
+      name: "Effort",
+      category: "thought_level",
+      type: "select",
+      currentValue,
+      options,
+    },
+  ];
+};
 const configOptions = (current) => [
   { id: "model", name: "Use the model", category: "model", type: "boolean", currentValue: true },
   {
@@ -597,6 +629,7 @@ const configOptions = (current) => [
     currentValue: current,
     options: MODELS,
   },
+  ...effortOption(current),
 ];
 const offered = (value) =>
   MODELS.some(
@@ -765,6 +798,7 @@ async function prompt(id, params) {
   if (reopenedBy !== null) say(`reopened by ${reopenedBy}`);
   reopenedBy = null;
   if (model !== null) say(`model ${model}`);
+  if (offersEffort) say(`effort ${effort ?? "not set"}`);
   say(`got ${blocks.join(" | ")}`);
 
   // Grok 1.0.116 writes its skills reload into the stream in every run, mid-reply (issues
@@ -2493,6 +2527,15 @@ const handle = (line) => {
         return send({ id: message.id, result: { configOptions: claudeConfig(session) } });
       }
 
+      const levels = effortOf(model ?? "m");
+      if (configId === "effort" && extra.includes("effort-exits")) return process.exit(3);
+      if (configId === "effort" && extra.includes("effort-silent")) return;
+      if (configId === "effort" && levels?.offered.includes(value) && extra.includes("effort")) {
+        effort = value;
+
+        return send({ id: message.id, result: { configOptions: configOptions(model ?? "m") } });
+      }
+
       if (scenario === "no-config" || configId !== "model" || !offered(value)) {
         return send({
           id: message.id,
@@ -2501,6 +2544,7 @@ const handle = (line) => {
       }
 
       model = value;
+      effort = null;
       if (CLAUDE.includes(scenario)) {
         const config = claudeConfig(message.params.sessionId);
         return send({ id: message.id, result: { configOptions: config } });

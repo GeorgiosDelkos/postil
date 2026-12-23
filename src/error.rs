@@ -275,6 +275,14 @@ pub enum Error {
         /// The models the agent offers, in its order.
         offered: Vec<String>,
     },
+    /// An agent exited, or fell silent, as its session's effort was set. No run fails for it:
+    /// a new process of the agent is started without that effort.
+    EffortNotSet {
+        /// The level asked for.
+        level: String,
+        /// What the agent did, as an error message says it.
+        why: String,
+    },
     /// The settings choose a model for an agent that offers no model choice.
     ModelNotChoosable {
         /// The model the settings choose.
@@ -731,6 +739,9 @@ impl fmt::Display for Error {
             Self::AgentNotStarted { agent, why } => {
                 write!(f, "{agent} is not started in this repository: {why}")
             }
+            Self::EffortNotSet { level, why } => {
+                write!(f, "Setting the effort to {level} failed ({why})")
+            }
             Self::ModelNotOffered { model, offered } => {
                 let mut listed = offered[..offered.len().min(MODELS_LISTED)].join(", ");
                 if offered.is_empty() {
@@ -1007,6 +1018,7 @@ impl std::error::Error for Error {
             | Self::AgentProtocol(_)
             | Self::Internal(_)
             | Self::AgentNotStarted { .. }
+            | Self::EffortNotSet { .. }
             | Self::ModelNotOffered { .. }
             | Self::ModelNotChoosable { .. }
             | Self::TurnRunning

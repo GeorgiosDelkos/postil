@@ -185,6 +185,10 @@ pub(super) struct ModelsRequest {
     /// name found here is probed with this command, before the saved settings' one.
     #[serde(default)]
     pub(super) custom_agents: Vec<CustomAgent>,
+    /// The models whose effort levels the page shows, by their agent's name: those in use or
+    /// being picked, as each is asked of the agent. An empty id is the agent's own default.
+    #[serde(default)]
+    pub(super) effort_of: BTreeMap<String, Vec<String>>,
 }
 
 /// The reply to `POST /api/agents/models`.

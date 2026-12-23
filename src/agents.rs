@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
+use crate::effort::EffortChoice;
 use crate::sync::lock;
 
 /// An agent in the catalog.
@@ -118,6 +119,8 @@ pub(crate) struct AgentChoice {
     /// The model id set on the session before its first prompt (`session/set_config_option`);
     /// `None` keeps the agent's own default.
     pub(crate) model: Option<String>,
+    /// The effort asked for, set on the session after its model ([`crate::effort`]).
+    pub(crate) effort: EffortChoice,
 }
 
 /// How long the login shell may take to print its `PATH`. Arbitrary: a slow shell start-up
@@ -555,6 +558,7 @@ mod tests {
             name: name.to_owned(),
             command: command.to_owned(),
             model: None,
+            effort: EffortChoice::default(),
         };
 
         let command = |name: &str| built_in(name).unwrap().command;

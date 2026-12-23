@@ -2645,8 +2645,8 @@ fn an_unreadable_newest_log_is_skipped_and_named() {
         ("\n", "its first line is not a run header"),
         ("not a header\n", "its first line is not a run header"),
         (
-            r#"{"version":11,"id":"R3","newField":1}"#,
-            "it is version 11, and this build of Postil reads version 10",
+            r#"{"version":12,"id":"R3","newField":1}"#,
+            "it is version 12, and this build of Postil reads version 11",
         ),
         (
             &*header("R3").replace(

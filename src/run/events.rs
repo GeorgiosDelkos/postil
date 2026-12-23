@@ -2286,6 +2286,10 @@ pub(super) fn edited_files(diffs: &[Diff]) -> Vec<String> {
 /// The prompt links files in `root`, the worktree the agent works in.
 pub(super) fn begin(agent: &Agent, run: &Run, ids: &[String], prompt: &Prompt, root: &Path) {
     run.set_model(agent.model());
+    if !agent.effort().is_empty() {
+        run.record(Entry::Effort(agent.effort().clone()));
+    }
+
     if !ids.is_empty() {
         run.state().unmarked = Some(ids.to_vec());
     }

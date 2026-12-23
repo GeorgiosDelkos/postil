@@ -404,6 +404,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
+| `ui/effort.js` | What the page says of effort: a job's level on a model, the choices of an effort picker, who ran at what. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
 | `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>` (in GitHub's forms only: its tag at the start of a line with nothing or its `<summary>` after it, closed by `</details>` alone on a line or at the end of the line that opened it, so a sentence about the tag folds nothing), safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, percent-decoded as GitHub reads it so `%20` or a space inside `<…>` is a space of the name, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. A Markdown file opened in the code pane is drawn through the same two modules as a document (`fillMarkdown` with `document`, the pane's Rendered and Source switch), read as CommonMark reads a file where a reply is read as agents write one: a line break inside a paragraph is a space unless two spaces or a backslash end the line, a line of `=` or `-` under text makes it a heading, YAML front matter on the first line is a small table of its keys (or its text as written when it is more than `key: value` lines), an image that names an image file of the repository is drawn from `GET /api/image`, and GFM footnotes are raised numbers that jump to the notes listed at the end and back. Headings are `h1`–`h6` named by `data-md-anchor`, which links, footnotes and `#anchor` jumps go by: no element takes an `id` from the text. |
@@ -426,7 +427,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/profile.rs` | What a prompt says differently to each agent, in one place: how a stage that only reads may search (Claude with commands that only read, every other agent, custom ones included, with its file and search tools alone). It is wording; what an agent may do is the permission answers' and the sandbox's. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
-| `src/models.rs` | The models each agent offers, asked of the agent itself. |
+| `src/models.rs` | The models each agent offers, and the effort levels of those in use, asked of the agent itself. |
+| `src/effort.rs` | How hard an agent thinks: the word each job has in the settings, and the level it becomes on a model (section "Effort per job"). |
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
@@ -1600,7 +1602,7 @@ patterns.
   worktree by deleting git's record of it, the lock with it, so it never unlocks one. Chosen
   2026-11-25 over locking only while a run is live, which the design said before: that takes
   two git calls per run and a sweep to unlock what a crash left locked, and guards less.
-- **The record** is `<git dir>/postil/threads.json` (version 9), one entry per thread: `id`,
+- **The record** is `<git dir>/postil/threads.json` (version 10), one entry per thread: `id`,
   its first run; `path`, the worktree's absolute path; `branch`; `fork`, the commit it starts
   from; `base`, the branch `HEAD` was on at send; `tip`, the last commit Postil made or found,
   before or after a run; `lastRun`, when its latest run started, in milliseconds since the
@@ -1614,10 +1616,11 @@ patterns.
   clones no build folders and cannot be applied, reviewed or opened as a pull request); and
   `session`, the ACP session a follow-up reopens (section "Follow-ups"): its `id`, `run`, the
   latest run sent to it, the `agent`, `command` and `model` it ran, its `cwd`, and whether it
-  was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 9 is read, and
-  versions 6, 7 and 8, which lack only `lastPushedAt` (added in 7), `session` (added in 8) and
-  `isDraftAt` (added in 9) and are read as they are (decided with the owner on 2026-12-10 that
-  no older shape is read; each is the shape of 9 with optional fields fewer, an exception the owner approved on 2026-12-19,
+  was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Its `effort`
+  is the level it ran at. Only version 10 is read, and versions 6 to 9, which lack only
+  `lastPushedAt` (added in 7), `session` (added in 8), `isDraftAt` (added in 9) and the session's
+  `effort` (added in 10) and are read as they are (decided with the owner on 2026-12-10 that
+  no older shape is read; each is the shape of 10 with optional fields fewer, an exception the owner approved on 2026-12-19,
   as an older Postil, whose record denies unknown fields, would otherwise fail on the new field
   rather than refuse the version): a record of any other version, older or newer, is refused
   with its version named and left as it is, never read as no threads, since the sweep would
@@ -2162,10 +2165,10 @@ same one allowed more than once, that review a run's work in turn when the engin
 (section "Reviews"). An empty list means no review. Asked for by the owner on 2026-11-22.
 
 Each of those is a slot, an agent and the model it runs, so one agent may review twice on two
-models (chosen by the owner on 2026-11-26: a model per slot, the model only, no reasoning
-effort). The models are the agent's own: every agent probed on 2026-11-26 (agy, Grok, OpenCode,
+models (chosen by the owner on 2026-11-26: a model per slot). The effort is not part of a slot:
+it goes with the job (section "Effort per job"). The models are the agent's own: every agent probed on 2026-11-26 (agy, Grok, OpenCode,
 Claude's adapter) reports a model select in `session/new`'s `configOptions`, and the dialogs
-show that list. `POST /api/agents/models {agents, customAgents}` answers it (`src/models.rs`):
+show that list. `POST /api/agents/models {agents, customAgents, effortOf}` answers it (`src/models.rs`):
 it starts each agent once in `$TMPDIR/postil-models`, opens a session, reads the select, and
 stops it, on a thread of its own, so the page asks again while a probe runs. A list is kept until
 Rescan; a failed probe is tried again after 5 s. The custom agents travel in the body, so the
@@ -2175,6 +2178,61 @@ be checked before a run.
 
 Login is not handled in version 1 of the app: when an agent reports that it needs
 authentication, the run panel says which command to run in a terminal.
+
+### Effort per job
+
+How hard an agent thinks is set per job, since 2026-12-23. This reverses the owner's decision of
+2026-11-26, "the model only, no reasoning effort". It belongs to the job and not to the model
+slot, because one Frontier slot plans, judges and builds.
+
+The settings give each job a word, `light`, `normal` or `deep` (`effort` in `settings.json`):
+
+| Job | Default | What runs at it |
+| --- | --- | --- |
+| `plan` | `deep` | A Hard lane's Plan stage, Planning Mode's planner |
+| `judge` | `deep` | The judges of a plan, of a lane's reviews, of a plan in Planning Mode, of a review of notes |
+| `build` | `normal` | Implementing stages, runs of notes, a pull request's fixes by a fresh agent |
+| `review` | `normal` | A lane's reviewers, the reviewers of a run of notes |
+| `map` | `normal` | The analyzer |
+| `triage` | `light` | The Hub's evaluation of an issue |
+
+A run that drafts a new issue or a memory asks for no effort.
+
+- **The levels are the agent's own**, read from the select of category `thought_level` as a
+  session opens, and never written down in Postil: they differ by model and change with the
+  agents' releases. The model is set first, since the levels depend on it; then the effort, from
+  the complete options in that reply; then the prompt goes out (`Starting::set_up`,
+  `src/acp/connection.rs`).
+- **From a word to a level** (`EffortOffer::step`, `src/effort.rs`): `normal` sends nothing,
+  `light` is the nearest level offered below the model's default, `deep` the nearest above. The
+  default is the level current once the model is set. Levels are put in order by their names
+  (none, minimal, low, medium, high, xhigh, max), as ACP makes an agent's order its preference:
+  Grok lists the highest first. A word never comes to `none` or `max`. With no step to take, a
+  default that is not known (Claude can report "default"), or a level name Postil does not know,
+  the default stays.
+- **The exact pick comes first**: a stage of a customized lane (`stageOverrides[].effort`) and a
+  plan (`effort`) may name one level, `max` included; then the job's word; then the model's
+  default. Another agent drops the pick, and another model keeps it only when it offers it.
+- **Effort never fails a run.** A model with no effort setting runs as it is. A level picked that
+  is no longer offered, or that the agent refuses, leaves the session at its default, and the
+  stage says so. An agent that exits as the level is set, or does not answer within 30 s, is
+  replaced by a new process that is asked for none (`Error::EffortNotSet`). A missing model still
+  fails the run.
+- **What ran is what the agent reports**: the run log keeps the level in effect and the notice
+  (`Entry::Effort`), and its header the choice asked for. A follow-up and a retry ask for the
+  same choice again, not for the level it came to. A session reopened goes on at the level it ran
+  at (`session.effort` in `threads.json`), since its current level is then no default to step from.
+  A follow-up of a stage that only read builds, so it takes the Build word. So do a pull
+  request's fixes (Fix CI, conflicts, comments), unless they go on in a conversation: that keeps
+  its effort, as its default is no longer known to step from.
+- **The page asks for levels only of the models in sight** (`effortOf` in the body of
+  `POST /api/agents/models`, model ids by agent, `""` for the agent's default). Each is read by
+  setting a probe's session to that model, with no prompt, and kept as the model list is; one a
+  failed probe left unread is asked for again after 5 s.
+
+Seen on 2026-12-23, without a prompt: Claude's adapter 0.119.2 (`effort`), Grok
+(`reasoning_effort`), Antigravity 1.6.3 (`thought_level`) and OpenCode 1.19.6, for some of its
+models, offer the select. Codex was not installed, so it is not checked.
 
 ### The Hub and Autopilot
 
@@ -3164,12 +3222,14 @@ height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start wit
 reopens the last project, the agents above, and whether agents get team memory
 (`agentMemory`, docs/review-assist.md, "Milestone 9: team memory").
 
-The file is format version 6: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
+The file is format version 7: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
 `null` for the agent's default), `analyzer` a slot or `null` (analyses then go to `agent`, on
 its model), `reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
-tiers and the lane and Hub settings, and the proactive Hub and Autopilot settings,
+tiers, the word of each job (`effort`, section "Effort per job"), the lane and Hub settings, and the proactive Hub and Autopilot settings,
 `autopilot`. Each slot names an enabled agent, so an agent in use cannot be turned
-off or removed. A file of any other version, older or newer, is not read and not written over:
+off or removed. A file of version 6, from before `effort`, is read with the default words and
+written as version 7 by the next save (decided by the owner on 2026-12-23). A file of any other
+version, older or newer, is not read and not written over:
 the defaults are in effect and saving is off until Reset. A model id is 1 to 200 characters with no space at either end and no control
 character; whether the agent offers it is checked when a run starts (section "Runs").
 
