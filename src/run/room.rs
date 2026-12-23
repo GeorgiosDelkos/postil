@@ -6,11 +6,12 @@
 //! being made at that moment, at most `MAX_LIVE - 1` (`log.rs`).
 //!
 //! Room is made by evicting idle threads, the one whose latest run is oldest first: a thread
-//! with no run in any window, not busy in this one, and nothing in its worktree that Postil did
-//! not commit. Short of space, a thread first loses its build folders, and its worktree only
-//! if that is not enough; over the cap, whole worktrees go. An evicted thread's agent kept in
-//! this window is stopped, and its worktree freed; its branch and record stay, and its next
-//! run makes the worktree again from the branch. Another window's kept agent for it is not
+//! with no run in any window, not busy in this one, and nothing in its worktree that Postil
+//! did not commit, nor anything git ignores that is nowhere else ([`thread::only_here`]).
+//! Short of space, a thread first loses its build folders, and its worktree only if that is
+//! not enough; over the cap, whole worktrees go. An evicted thread's agent kept in this
+//! window is stopped, and its worktree freed; its branch and record stay, and its next run
+//! makes the worktree again from the branch. Another window's kept agent for it is not
 //! reachable from here: that window starts a fresh agent for the thread's next run.
 //!
 //! An idle thread is taken under its lock, as an ending is (module docs of `run.rs`, "Threads
@@ -335,9 +336,11 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// As [`thread::update`], nothing then freed, and as [`thread::free`], the thread then
-    /// marked open again.
+    /// As [`thread::refuse_only_here`] and [`thread::update`], nothing then freed, and as
+    /// [`thread::free`], the thread then marked open again.
     fn evict(&self, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
+        thread::refuse_only_here(&self.repo, home, thread)?;
+
         let released = {
             let mut slots = self.slots();
             if slots

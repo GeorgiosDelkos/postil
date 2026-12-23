@@ -31,7 +31,7 @@ import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
 import { reviewCandidates } from "./settings.js";
-import { prNumberOf, pullWorkText } from "./runs-overview.js";
+import { onlyHereText, prNumberOf, pullWorkText } from "./runs-overview.js";
 import {
   CHECK_WORDS,
   elapsed,
@@ -896,6 +896,9 @@ export function runDialog({
     } else if (record.skipped?.length) {
       notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
     }
+
+    const onlyHere = record.state === "open" ? onlyHereText(record) : "";
+    if (onlyHere) notes.push(onlyHere);
 
     if (work && work.kind !== "failed") {
       const label = pullWorkText(work);

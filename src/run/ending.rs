@@ -65,6 +65,17 @@ pub(crate) enum Ending {
     Discard,
 }
 
+/// Why a work item is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// The engineer deletes it, whatever it holds that Postil can keep for them no longer.
+    Asked,
+    /// Its pull request was merged from here: its commits are GitHub's.
+    Merged,
+    /// Its pull request or issue was closed: only what is safe to lose goes.
+    Tidying,
+}
+
 impl Runner {
     /// Ends the open thread `id` as `ending` says (docs/design.md, "Ending a thread"), and
     /// frees its worktree: renamed into the trash and deleted in the background. Its branch
@@ -482,6 +493,7 @@ impl Runner {
                 return Ok(false);
             }
 
+            thread::refuse_only_here(&self.repo, home, &stored)?;
             thread::forget_checked(&self.repo, home, &stored)?;
             thread::update(&self.repo, &thread.id, |t| {
                 t.state = State::Discarded;
@@ -761,10 +773,10 @@ impl Runner {
     /// active or held by another window; [`Error::ThreadChanged`] when its worktree holds
     /// uncommitted edits; and disk errors.
     pub(crate) fn delete_work_item(&self, id: &str) -> Result<WorkCleanupReport> {
-        self.delete_work_item_inner(id, true)
+        self.remove_work_item(id, Removal::Asked)
     }
 
-    fn delete_work_item_inner(&self, id: &str, allow_unpushed: bool) -> Result<WorkCleanupReport> {
+    fn remove_work_item(&self, id: &str, why: Removal) -> Result<WorkCleanupReport> {
         let id = id.trim();
         if id.is_empty() || run_number(id).is_none() {
             return Err(Error::BadRequest(format!("invalid work item id {id:?}")));
@@ -827,9 +839,15 @@ impl Runner {
             } else {
                 stored.tip.clone()
             };
-            if !allow_unpushed {
+            if why == Removal::Tidying {
                 check_no_unpushed_commits(id, stored, &actual_tip)?;
             }
+        }
+
+        if why != Removal::Asked
+            && let (Some(stored), Some(home)) = (&existing_thread, self.home.as_deref())
+        {
+            thread::refuse_only_here(&self.repo, home, stored)?;
         }
 
         // Validate pipeline deletability and check/evict the thread slot BEFORE removing the
@@ -882,9 +900,16 @@ impl Runner {
     /// Retires finished work item `id` (pipeline, thread, worktree, `postil/*` branch, and linked
     /// logs) when its lifecycle is complete (e.g. PR merged or issue closed) and it is safe to
     /// remove. Returns `true` if retired, or `false` when kept for safety (active turn, dirty
-    /// worktree, unpushed local commits when `!allow_unpushed`, or already gone).
+    /// worktree or one that holds what is nowhere else, unpushed local commits when
+    /// `!allow_unpushed`, or already gone).
     pub(crate) fn retire_if_safe(&self, id: &str, allow_unpushed: bool) -> bool {
-        self.delete_work_item_inner(id, allow_unpushed).is_ok()
+        let why = if allow_unpushed {
+            Removal::Merged
+        } else {
+            Removal::Tidying
+        };
+
+        self.remove_work_item(id, why).is_ok()
     }
 
     /// Removes and releases thread `id`'s slot when idle, or returns [`Error::TurnRunning`].
@@ -1155,7 +1180,8 @@ impl Runner {
 
             if let Some(home) = self.home.as_deref()
                 && (thread::check_place(&self.repo, home, stored).is_err()
-                    || thread::check(&self.repo, home, stored).is_err())
+                    || thread::check(&self.repo, home, stored).is_err()
+                    || thread::refuse_only_here(&self.repo, home, stored).is_err())
             {
                 return None;
             }

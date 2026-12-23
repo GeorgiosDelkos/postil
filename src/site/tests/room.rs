@@ -193,6 +193,42 @@ fn a_thread_with_work_not_committed_is_kept_and_a_send_past_the_cap_is_refused()
     assert!(!repo.root.join(".git/postil/threads/R2.lock").exists());
 }
 
+/// What git ignores and is nowhere else keeps a worktree from being freed for room, by name; the
+/// thread's page names it, and the engineer's Discard deletes it with the rest.
+#[test]
+fn a_worktree_with_an_ignored_file_that_is_nowhere_else_is_not_evicted() {
+    let repo = TempRepo::new("room-only-here");
+    repo.write(".gitignore", "target/\n.env\nshared.env\n");
+    repo.write("a.txt", "a\n");
+    repo.write("shared.env", "A=1\n");
+    repo.write("target/app", "built\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    send_ended(&site, &nudges, "one", "R1");
+
+    // Built output, and a copy of the engineer's own file, are nothing to lose.
+    let first = worktree(&site, "R1");
+    fs::write(first.join("shared.env"), "A=1\n").unwrap();
+    assert!(thread(&site, "R1")["onlyHere"].is_null());
+
+    fs::write(first.join(".env"), "KEY=mine\n").unwrap();
+    assert_eq!(thread(&site, "R1")["onlyHere"], serde_json::json!([".env"]));
+
+    site.runner().unwrap().set_test_disk(TestDisk {
+        max_worktrees: Some(1),
+        ..TestDisk::default()
+    });
+    post_note(&site, "a.txt", 1, 1, "two");
+    send(&site, &["N2"]);
+    let error = failure(&wait_for(&site, &nudges, "failed"));
+    assert!(error.contains("nowhere else, .env ("), "{error}");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert!(first.join(".env").exists());
+
+    let (status, body) = end(&site, "discard", "R1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!first.exists());
+}
+
 #[test]
 fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
     let repo = TempRepo::new("room-floor");

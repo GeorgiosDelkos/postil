@@ -358,6 +358,20 @@ export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
 }
 
+// What a thread's worktree holds that git ignores and is nowhere else (`onlyHere`,
+// src/thread/only_here.rs), in words: "" for nothing. Said before anything that deletes it.
+const ONLY_HERE_NAMED = 5;
+
+export function onlyHereText(record) {
+  const found = record?.onlyHere ?? [];
+  if (found.length === 0) return "";
+
+  const more = found.length - ONLY_HERE_NAMED;
+  const named = found.slice(0, ONLY_HERE_NAMED).join(", ") + (more > 0 ? ` and ${more} more` : "");
+
+  return `Only in this thread's own folder: ${named}. Apply and Discard delete it. Copy out what you want to keep.`;
+}
+
 // The lane stage run `id` ran, as `{ pipeline, stage, failed }`, or null for a run of no lane.
 // A stage's latest run failed when its stage did; one a retry or a revised plan took the place of
 // is named by its record in `earlierTries`, and the pipeline's own id, its first run, is its first

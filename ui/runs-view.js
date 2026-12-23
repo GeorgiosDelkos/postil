@@ -53,6 +53,7 @@ import {
   checkTone,
   pipelineStatusLabel,
   prNumberOf,
+  onlyHereText,
   pullWorkText,
 } from "./runs-overview.js";
 import {
@@ -3074,6 +3075,9 @@ export function runsView({
       }
       sections.push(note);
     }
+
+    const onlyHere = actionable ? onlyHereText(record) : "";
+    if (onlyHere) sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
 
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));

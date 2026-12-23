@@ -13,6 +13,7 @@ import {
   isPassingCheck,
   pipelineStatusLabel,
   prNumberOf,
+  onlyHereText,
   pullWorkText,
   runCardLine,
   runWork,
@@ -189,6 +190,13 @@ test("pull request work under way is said in words, and nothing else is", () => 
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));
   }
+});
+
+test("what only a thread's worktree holds is named, a few by name", () => {
+  assert.equal(onlyHereText(null), "");
+  assert.equal(onlyHereText({ onlyHere: [] }), "");
+  assert.match(onlyHereText({ onlyHere: [".env", "data/"] }), /folder: \.env, data\/\. Apply/);
+  assert.match(onlyHereText({ onlyHere: [..."abcdefg"] }), /: a, b, c, d, e and 2 more\./);
 });
 
 test("what Autopilot did not do for its pipeline is said until the engineer has done it", () => {

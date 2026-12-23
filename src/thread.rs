@@ -35,6 +35,9 @@
 //! folder whose `.git` names a worktree record of this repository, and branches under
 //! `postil/`. The record is a file a hand edit can change.
 
+mod only_here;
+pub(crate) use only_here::only_here;
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, TryLockError};
@@ -750,6 +753,33 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
     Ok(Trashed(to))
 }
 
+/// Refuses to free `thread`'s worktree while it holds what is nowhere else ([`only_here()`]):
+/// asked first wherever Postil would free one of itself.
+///
+/// # Errors
+///
+/// [`Error::ThreadChanged`] naming it, and as [`only_here()`].
+pub(crate) fn refuse_only_here(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
+    /// How many of what is there are named.
+    const NAMED: usize = 5;
+
+    let found = only_here(repo, home, thread)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+
+    let named = found[..found.len().min(NAMED)].join(", ");
+    let more = match found.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+
+    Err(Error::ThreadChanged {
+        path: thread.path.clone(),
+        found: format!("what is nowhere else, {named}{more}"),
+    })
+}
+
 /// Frees `thread`'s worktree: renames its folder into the trash beside the worktrees, drops
 /// git's record of that one worktree, and returns the folder in the trash for the caller to
 /// delete. A worktree that is not on disk (never made, freed before, or deleted by hand) only
@@ -835,7 +865,8 @@ pub(crate) fn forget_checked(repo: &Repo, home: &Path, thread: &Thread) -> Resul
 
 /// Moves the ignored folders of `thread`'s worktree (the cloned `target` and `node_modules`,
 /// and whatever the agent's builds made) into the trash, and returns them for
-/// the caller to delete: build output a build makes again, and most of a worktree's size. A
+/// the caller to delete: build output a build makes again, and most of a worktree's size. One that
+/// may be more than that ([`only_here()`]) stays. A
 /// symlink is not followed, and a folder that cannot be moved is left where it is. Opens the
 /// worktree only through [`open`].
 ///
@@ -851,6 +882,11 @@ pub(crate) fn trash_build_folders(
     Ok(tree
         .ignored_folders()?
         .into_iter()
+        .filter(|name| {
+            let entry = format!("{name}/");
+
+            only_here::made_again(&entry) || only_here::held_by(repo.root(), &thread.path, &entry)
+        })
         .filter_map(|name| move_to_trash(repo, home, &thread.path.join(&name), &name).ok())
         .collect())
 }
@@ -923,7 +959,9 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         // Whose it was is not known, so it is not trusted.
         let mut orphan = Thread::new("", path, branch, &head);
         orphan.untrusted = true;
-        if let Ok(Some(trashed)) = free(repo, &home, &orphan) {
+        if refuse_only_here(repo, &home, &orphan).is_ok()
+            && let Ok(Some(trashed)) = free(repo, &home, &orphan)
+        {
             trashed.delete_later();
         }
     }

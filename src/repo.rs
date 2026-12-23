@@ -3096,20 +3096,10 @@ impl Repo {
     ///
     /// The git error.
     pub(crate) fn ignored_folders(&self) -> Result<Vec<String>> {
-        let list = git(
-            self.place(),
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )?;
         // Kept with the trailing `/` git wrote: a rule such as `target/` matches a folder only.
-        let listed: Vec<String> = list
-            .split_terminator('\0')
+        let listed: Vec<String> = self
+            .ignored_entries()?
+            .into_iter()
             .filter(|entry| {
                 entry.strip_suffix('/').is_some_and(|name| {
                     name.rsplit_once('/')
@@ -3118,7 +3108,6 @@ impl Repo {
                             .is_ok_and(|meta| meta.is_dir())
                 })
             })
-            .map(str::to_owned)
             .collect();
         let ignored = self.ignored_among(&listed);
 
@@ -3130,6 +3119,66 @@ impl Repo {
                 entry
             })
             .collect())
+    }
+
+    /// What the working tree holds that git ignores, as paths from the root: each file, and each
+    /// folder that holds nothing else, with a trailing `/`, once and not what is in it.
+    ///
+    /// # Errors
+    ///
+    /// The git error.
+    pub(crate) fn ignored_entries(&self) -> Result<Vec<String>> {
+        let list = git(
+            self.place(),
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        )?;
+
+        Ok(list.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// The submodules that name another commit in commit `to` than in commit `from`, or that are
+    /// new in it: their paths. Reads the two trees, not the disk.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when an id is not a hexadecimal object id, and the git error.
+    pub(crate) fn submodules_moved(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        check_object_id("commit", from)?;
+        check_object_id("commit", to)?;
+
+        let raw = git(
+            self.place(),
+            &[
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--no-ext-diff",
+                from,
+                to,
+                "--",
+            ],
+        )?;
+
+        // `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0` for each path; a
+        // submodule's mode is 160000.
+        let mut fields = raw.split_terminator('\0');
+        let mut moved = Vec::new();
+        while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+            if change.split(' ').nth(1) == Some("160000") {
+                moved.push(path.to_owned());
+            }
+        }
+
+        Ok(moved)
     }
 
     /// Reads one file as text. `file` is a path relative to the root, as [`Repo::files`]

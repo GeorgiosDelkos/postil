@@ -184,6 +184,10 @@ pub(crate) struct ThreadView {
     /// then offers to go on with it or to take it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_under_way: Option<Vec<String>>,
+    /// What its worktree holds that is nowhere else ([`thread::only_here`]), which Apply and
+    /// Discard delete; absent with nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    only_here: Vec<String>,
 }
 
 impl ThreadView {
@@ -193,6 +197,7 @@ impl ThreadView {
             merge_under_way: conflicts::under_way_in(&thread.path),
             thread,
             pull_request_work,
+            only_here: Vec::new(),
         }
     }
 }
@@ -256,7 +261,21 @@ impl Runner {
     pub(crate) fn thread_view(&self, id: &str) -> Result<Option<ThreadView>> {
         let work = lock(&self.pull_work).get(id).cloned();
 
-        Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView::new(thread, work)))
+        let Some(thread) = thread::find(&self.repo, id)? else {
+            return Ok(None);
+        };
+        // A worktree that cannot be read is told of by what is then done in it.
+        let only_here = match self.home.as_deref() {
+            Some(home) if thread.state == thread::State::Open => {
+                thread::only_here(&self.repo, home, &thread).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+
+        Ok(Some(ThreadView {
+            only_here,
+            ..ThreadView::new(thread, work)
+        }))
     }
 
     /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue
