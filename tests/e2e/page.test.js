@@ -938,6 +938,32 @@ test("the Hub says that a repository's pipelines are not being saved, and why", 
   await page.locator(".hub-main-banner").filter({ hasText: why }).waitFor();
 });
 
+test("the Hub says what it could not read again, until it can", async (t) => {
+  const { page } = await openProject(t);
+  await openWorkView(page);
+  await page.locator(".line-all-clear, .line-lane").first().waitFor();
+  const banner = page.locator("#hub .hub-stale");
+  assert.equal(await banner.isVisible(), false);
+
+  const down = ["hub", "autopilot", "pipelines"].map((name) => `**/api/${name}`);
+  const refuse = (route) => route.fulfill({ status: 500, body: "the disk is gone" });
+  for (const route of down) await page.route(route, refuse);
+  await page.evaluate(() => {
+    window.postil.hubChanged();
+    window.postil.runChanged();
+  });
+  await banner
+    .filter({ hasText: /the Hub and the open project's pipelines again.*\(the disk is gone\)/ })
+    .waitFor();
+
+  // Read again with nothing told: the banner names what is left, then goes.
+  await page.unroute(down[0], refuse);
+  await banner.filter({ hasText: /read Autopilot and the open project's pipelines/ }).waitFor();
+  await page.unroute(down[1], refuse);
+  await page.unroute(down[2], refuse);
+  await banner.waitFor({ state: "hidden" });
+});
+
 test("notes that failed to read show why until a read brings the same notes back", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");

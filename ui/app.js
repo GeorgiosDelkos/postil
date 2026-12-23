@@ -925,6 +925,8 @@ const hub = hubView({
   getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
   getActiveRepo: () => (state.projectOpen ? (state.repo ?? null) : null),
   getPipelines: () => pipelineGate.pipelines(),
+  // With no project open there is none to read them of.
+  getPipelinesFailure: () => (state.projectOpen ? pipelineGate.failure() : null),
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),

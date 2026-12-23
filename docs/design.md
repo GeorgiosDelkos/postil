@@ -3183,7 +3183,14 @@ engineer turns on one by one.
   engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
   launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after
-  failed reads, to 15), so one that starts shows without a reload. Its sheet lists the last
+  failed reads, to 15), so one that starts shows without a reload.
+
+  A background read that fails (the Hub, Autopilot, the projects, the open project's pipelines)
+  leaves what was drawn, and a banner over the Hub names what could not be read again and why
+  (`staleText`, `ui/hub-model.js`). It is read again by itself after 1 second, then less often, to
+  15, with the Hub hidden too, and the banner goes once it is read.
+
+  Autopilot's sheet lists the last
   12 things Autopilot did, each a row that opens its item: the item, then what the rule was
   for, in the words of its switch in Settings, and the server's reason, drawn as one line of
   Markdown (a failure's as plain text, being an error's own words); then the outcome in

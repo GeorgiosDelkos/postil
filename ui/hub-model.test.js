@@ -5,6 +5,7 @@ import {
   buildUnifiedHubModel,
   openProjectOffHub,
   shownOnHub,
+  staleText,
   unifiedItemId,
   unpushedFixOf,
   waitingRunOf,
@@ -949,5 +950,20 @@ test("the Hub shows plans and items of the open project and its watched reposito
   assert.deepEqual(
     running.draftPlans.map((each) => each.plan.id),
     ["P6", "P7"],
+  );
+});
+
+test("what could not be read again is named, with each reason once", () => {
+  assert.equal(staleText(new Map()), "");
+  assert.match(staleText(new Map([["hub", "no"]])), /read the Hub again, .* old\. .*\(no\)$/);
+  assert.match(
+    staleText(
+      new Map([
+        ["pipelines", "Load failed"],
+        ["projects", "Load failed"],
+        ["autopilot", "busy"],
+      ]),
+    ),
+    /read Autopilot, your projects and the open project's pipelines again.*\(Load failed; busy\)$/,
   );
 });

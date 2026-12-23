@@ -8,7 +8,7 @@ import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { blockerOf } from "./blocked.js";
-import { buildUnifiedHubModel, openProjectOffHub, unifiedItemId } from "./hub-model.js";
+import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
 import {
   autopilotDockLabel,
   autopilotWaiting,
@@ -208,6 +208,8 @@ export function hubView({
   // The open project, as `api/repo` gives it, or null with none open.
   getActiveRepo = () => null,
   getPipelines = () => [],
+  // Why the open project's pipelines could not be read again, or null.
+  getPipelinesFailure = () => null,
   getThreads = () => ({}),
   getRuns = () => [],
   getRunIndex = () => [],
@@ -310,8 +312,9 @@ export function hubView({
     topBarDigest: null,
     headDigest: null,
     wbDigest: null,
-    // Why the Hub could not be read, while nothing of it is drawn yet.
-    loadError: null,
+    // What the last load could not read, by what it is ("hub", "autopilot", "projects"), each
+    // with the reason: what is drawn of it is from an earlier read, and it is read again.
+    failedReads: new Map(),
     // What triage has open under its icons; the item's own words, until the engineer closes it.
     triagePeek: "about",
     doneCount: 0,
@@ -431,6 +434,22 @@ export function hubView({
   async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
     const autopilotSeq = ui.autopilotSeq;
+
+    // Kept only if this load ends as the latest: one a newer load or a change replaced says
+    // nothing of what is drawn. A read that failed answers null.
+    const failed = new Map(ui.failedReads);
+    const tryRead = async (what, reading) => {
+      try {
+        const answer = await reading;
+        failed.delete(what);
+
+        return answer;
+      } catch (error) {
+        failed.set(what, String(error?.message ?? error));
+
+        return null;
+      }
+    };
     if (sync) ui.lastAutoSyncMs = Date.now();
     try {
       const hubPromise = fetchText(
@@ -440,8 +459,10 @@ export function hubView({
       // Null for the projects read before, taken once this load ends: a change made meanwhile
       // may have dropped one, which a copy taken now would bring back.
       const recentPromise =
-        background && ui.recent.length > 0 ? null : fetchJson("api/recent").catch(() => []);
-      const autopilotPromise = fetchText("api/autopilot").catch(() => null);
+        background && ui.recent.length > 0 && !failed.has("projects")
+          ? null
+          : tryRead("projects", fetchJson("api/recent"));
+      const autopilotPromise = tryRead("autopilot", fetchText("api/autopilot"));
       const [hubText, recent, autopilotText] = await Promise.all([
         hubPromise,
         recentPromise,
@@ -449,7 +470,7 @@ export function hubView({
       ]);
       if (seq !== ui.loadSeq) return;
 
-      ui.pollFailures = 0;
+      failed.delete("hub");
       const hubUnchanged =
         background && ui.data !== null && hubText === ui.lastHubText && ui.markedReady.size === 0;
       const autopilotUnchanged =
@@ -457,9 +478,12 @@ export function hubView({
         ui.autopilot !== null &&
         (autopilotText === null || autopilotText === ui.lastAutopilotText);
       if (hubUnchanged && autopilotUnchanged) {
+        const drawn = JSON.stringify([...ui.failedReads]);
+        setFailedReads(failed, autopilotSeq);
         ui.recent = recent ?? ui.recent;
         onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
+        if (JSON.stringify([...ui.failedReads]) !== drawn) render();
 
         return;
       }
@@ -470,12 +494,12 @@ export function hubView({
       const paths = (repos) => JSON.stringify((repos ?? []).map((repo) => repo.path));
       let projects = recent ?? ui.recent;
       if (!recent && ui.data && paths(hub.repos) !== paths(ui.data.repos)) {
-        projects = await fetchJson("api/recent").catch(() => ui.recent);
+        projects = (await tryRead("projects", fetchJson("api/recent"))) ?? ui.recent;
         if (seq !== ui.loadSeq) return;
       }
 
       setHub(hub, hubText);
-      ui.loadError = null;
+      setFailedReads(failed, autopilotSeq);
       flushPendingSelections();
       ui.recent = projects;
       // The text is kept only with the state it was parsed into: kept for a state a pause or
@@ -498,8 +522,6 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
-      ui.loadError = String(error?.message ?? error);
-
       // A sync the engineer asked for says why it failed, even once newer state is drawn.
       if (!background) onError(String(error.message ?? error));
       // A newer load replaced this one: its own end schedules the next poll.
@@ -508,9 +530,18 @@ export function hubView({
       // Polling goes on while the last state read says there is something to wait for, less
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
+      ui.failedReads.set("hub", String(error?.message ?? error));
       syncPoll();
-      if (!ui.data) render();
+      render();
     }
+  }
+
+  // Takes over what a load could not read, `failed`. A pause or resume made since `autopilotSeq`
+  // read Autopilot anew, so what the load found of it is old.
+  function setFailedReads(failed, autopilotSeq) {
+    if (autopilotSeq !== ui.autopilotSeq) failed.delete("autopilot");
+    ui.failedReads = failed;
+    ui.pollFailures = failed.size > 0 ? ui.pollFailures + 1 : 0;
   }
 
   /**
@@ -564,6 +595,7 @@ export function hubView({
   // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
   function setHub(hub, text = null) {
     ui.lastHubText = text;
+    ui.failedReads.delete("hub");
 
     // Pipelines that begin not to be saved are said once in whichever view is open; the Hub's
     // banner says so until they are.
@@ -630,14 +662,18 @@ export function hubView({
     // Hidden, only the search for `gh` is waited for: nothing tells of its end, and a sync's end
     // is told (`changed`).
     const waits = ui.data?.syncing || runsElsewhere || aiEvaluating || deferred;
-    if (scanning || (ui.shown && waits)) {
+    // What could not be read is read again, hidden too: the bell and the dock say what it holds.
+    const failing = ui.failedReads.size > 0;
+    if (scanning || failing || (ui.shown && waits)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
           ? POLL_SYNC_MS
           : runsElsewhere || aiEvaluating
             ? 1500
-            : POLL_DEFERRED_MS;
+            : failing
+              ? POLL_SYNC_MS
+              : POLL_DEFERRED_MS;
       const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
       ui.pollTimer = setTimeout(() => {
         void load({ background: true });
@@ -1524,6 +1560,9 @@ export function hubView({
     shell.id = "hub-inspector";
     const ghBanner = el("div", "hub-banner hub-main-banner");
     ghBanner.hidden = true;
+    const staleBanner = el("div", "hub-banner hub-main-banner hub-stale");
+    staleBanner.setAttribute("role", "status");
+    staleBanner.hidden = true;
 
     const home = el("div", "hub-home");
     const line = lineView({
@@ -1569,12 +1608,13 @@ export function hubView({
     const notice = el("div", "item-notice");
     itemView.append(head, spineHost, notice, workbenchCol);
 
-    shell.append(ghBanner, home, itemView);
+    shell.append(staleBanner, ghBanner, home, itemView);
     hubEl.replaceChildren(shell);
 
     ui.dom = {
       shell,
       ghBanner,
+      staleBanner,
       home,
       line,
       homeDock,
@@ -1757,6 +1797,7 @@ export function hubView({
       ui.autopilotSeq += 1;
       ui.lastAutopilotText = null;
       ui.autopilot = next;
+      ui.failedReads.delete("autopilot");
       syncPoll();
       render();
     } catch (error) {
@@ -1871,13 +1912,26 @@ export function hubView({
     return open.name || open.root;
   }
 
+  // What is drawn from an earlier read than the last one asked for, with the reasons. Of a Hub
+  // never read nothing is drawn, which the timeline says itself (`lineState`).
+  function staleReads() {
+    const reads = new Map(ui.failedReads);
+    if (!ui.data) reads.delete("hub");
+    const pipelines = getPipelinesFailure();
+    if (pipelines !== null) reads.set("pipelines", pipelines);
+
+    return reads;
+  }
+
   // Draws again what stands around the timeline and the items: the banner, the sync button, and
   // the sheet that is open, when what it shows changed.
   function renderTopBar(dom) {
     const syncing = Boolean(ui.data?.syncing);
     const open = Object.keys(sheets).find((name) => sheets[name].isOpen()) ?? null;
+    const stale = staleText(staleReads());
     const digest = JSON.stringify([
       Math.floor(Date.now() / 60_000),
+      stale,
       syncing,
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
@@ -1905,6 +1959,9 @@ export function hubView({
     dom.reposDot.hidden = failed.length === 0;
     dom.reposBtn.title = named ? `Repositories · could not read ${named}` : "Repositories";
     dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
+
+    dom.staleBanner.hidden = !stale;
+    dom.staleBanner.textContent = stale;
 
     const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
     const offHub = offHubName();
@@ -2043,10 +2100,11 @@ export function hubView({
     const broken = repos.find((repo) => repo.selected && repo.error);
     const say = (tone, icon, title, text = "", act = null) => ({ tone, icon, title, text, act });
     const choose = () => openSheet("repos");
-    if (!ui.data && ui.loadError) {
+    const unread = ui.failedReads.get("hub");
+    if (!ui.data && unread !== undefined) {
       const again = { icon: "refresh", label: "Try again", run: () => void load() };
 
-      return say("fail", "alertCircle", "Could not read the Hub", ui.loadError, again);
+      return say("fail", "alertCircle", "Could not read the Hub", unread, again);
     }
 
     if (!ui.data || ui.data.syncing) {
