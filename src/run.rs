@@ -36,13 +36,15 @@
 //! may be taken while the slots are held, so nothing that holds it may take them.
 //!
 //! The pipelines' lock (`Runner::pipelines`) comes after `runs/active.lock`, a thread's lock, the
-//! slots and a run's state: each may be held as it is taken ([`Run::create`] saves the first stage
-//! of a pipeline, [`Runner::seal_if_idle`] asks for an active one with the slots held, a turn's end
-//! whether its run is a stage). So nothing that holds it takes one of those, tells the page or runs
-//! git. Two locks come right before it, and are held with it: `starting_pipelines`, to check that
-//! an issue or pull request has one pipeline, and `pipeline_waits`. After it come those a save or a
-//! claim takes: `pipelines_stamp`, `pipelines_unsaved`, `pipeline_runs_on_disk`, `owner`, and the
-//! file's own `pipelines.lock`, which another window may hold while it saves.
+//! slots and a run's state: each may be held as it is taken (a launch saves its stage inside
+//! [`Run::create`], [`Runner::seal_if_idle`] asks for an active pipeline with the slots held, and a
+//! turn's end asks whether its run is a stage with the run's state held). So nothing that holds it
+//! takes one of those, tells the page or runs git. Two locks come right before it, and are held
+//! with it: `starting_pipelines`, to check that an issue or pull request has one pipeline, and
+//! `pipeline_waits`. Those a save, a claim or a lookup takes come after it, in no order among
+//! themselves, as it is held around them: `pipelines_stamp`, `pipelines_unsaved`,
+//! `pipeline_runs_on_disk`, `owner` with the locks of `pipeline::shared_owner_lock`, and the file's
+//! own `pipelines.lock`, which another window may hold while it saves.
 //!
 //! [`Runner::launch`] reserves its slot under [`Slots`] (`Slot::launching`,
 //! `Slots::launching_analysis`, `Slots::launching_notes`) and releases [`Slots`] before calling
