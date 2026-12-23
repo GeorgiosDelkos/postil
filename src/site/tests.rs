@@ -1,5 +1,5 @@
 //! Tests of the page's API ([`Site`]), through requests as the page sends them, one file per
-//! area. The helpers here are shared by the areas and by the window's tests in `shell.rs`.
+//! area. The helpers here are shared by the areas and by the window's tests in `shell`.
 //! The `analysis`, `memory`, `notes` and `settings` areas hide those crate modules from
 //! `use super::*`: an area that needs those modules imports them by path.
 

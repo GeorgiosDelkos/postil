@@ -357,8 +357,8 @@ loads assets straight from disk for fast frontend iteration without recompiling.
 
 Why threads and not async: the app has three slow things (disk, `git`, the agent pipes). Each
 maps to threads fed by a channel. The page's requests go to two pools of four page workers
-(`shell::spawn_site_worker`), the routes that call `gh` or run heavy `git` work to a pool of
-their own (`shell::is_slow_route`), so one slow request (a `git` call, a commit) does not
+(`shell::workers::spawn_site_worker`), the routes that call `gh` or run heavy `git` work to a pool of
+their own (`shell::workers::is_slow_route`), so one slow request (a `git` call, a commit) does not
 hold the others; "the request thread" in the sections below means whichever worker answers
 that request. Requests from the page can therefore be answered out of order. An executor would be
 one more moving part whose only job is to schedule a handful of tasks.
@@ -368,7 +368,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | File | Holds |
 |---|---|
 | `src/main.rs` | Argument parsing; calls the library. |
-| `src/shell.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
+| `src/shell.rs`, `src/shell/workers.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
 | `src/site.rs`, `src/site/{http,cache,views,run_routes,hub_routes,plan_routes,autopilot}.rs` | The API the page calls over the URL scheme (`Site`), shared HTTP helpers and embedded page assets, file/highlight caches, run/Hub/plan route groups, and Autopilot orchestration. |
 | `src/repo.rs`, `src/repo/{git,diff,kept}.rs` | File listing, snapshots, and diffs by running the `git` binary with bounded output and timeouts (`crate::child::run`). |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
