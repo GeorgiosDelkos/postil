@@ -88,6 +88,48 @@ After an install the sheet offers **Relaunch**: a draft note is asked about firs
 quits as its menu's Quit does and the new version opens. If Postil has not quit within 20
 seconds, nothing is opened, then or at a later quit.
 
+## Going back to the previous version
+
+**The app.** Quit Postil, and put the previous `Postil <its version>.app` from the Trash in the new
+one's place in Applications, named `Postil.app`; or download that version from the releases page.
+The older app then says that the newer one exists; it installs nothing by itself.
+
+**Your files.** Each file Postil keeps has a format version, and an older Postil never saves over
+a file of a newer format, but for Settings › "Reset to defaults…", which asks first. If no format
+changed between the two versions, there is nothing to do. If one did, the older app says so, or
+shows nothing where that file's content was:
+
+| File of a newer format | What the older app does |
+| --- | --- |
+| `~/.config/postil/settings.json` | Uses the defaults, says so, and saves no setting |
+| `review.json` (notes), `threads.json`, `analysis.json` (diagrams) | Says the file's version, and cannot open them |
+| `runs/R<n>.jsonl` | Does not read that run |
+| `pipelines.json`, plans, Autopilot's files, the Hub's | Shows none, and saves none |
+
+**Before opening a version whose notes say that a format changed:** turn Autopilot off, quit
+Postil, and copy `~/.config/postil` and, for each folder you open in Postil, linked worktrees included, the folder
+`postil` in its git directory (`git rev-parse --git-dir`, run in that folder, names it).
+Then turn Autopilot on again. The copy has it off, so that going back does not start it before you
+have looked.
+
+**To go back to those copies:**
+
+1. Apply, push or finish what is open. Then quit Postil.
+2. Move the newer folders aside, and put the copies in their place.
+3. Copy `runs/active.lock` from each newer `postil` folder over the restored one. It holds the last
+   run number given; without it a new run takes a number already used, and can fail on the
+   worktree that number still has.
+4. If the copy was made with Autopilot on, set `enabled` under `autopilot` to `false` in the restored
+   `~/.config/postil/settings.json`. The older records do not know what Autopilot started since, so
+   it could start the same work again.
+5. Put the older app in place, and open it.
+
+Notes, plans, settings and runs made in the newer version are then only in the folders moved
+aside. Keep those to read, but do not put them back once the older app has run. The commits of
+threads made since are still in git, on the branches `postil/…`. The older app frees such a
+thread's worktree only when it is clean and holds nothing found nowhere else; any other stays in
+`~/.postil/worktrees`, or in `.postil/worktrees` at the root of the repository's own volume.
+
 ## For a release
 
 `.github/workflows/release.yml` publishes `SHA256SUMS.txt` beside

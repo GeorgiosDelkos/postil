@@ -149,6 +149,9 @@ dry run with no release. Three things keep this to the owner:
   environment, which the owner must approve for each run. They are not repository secrets, and
   no pull request's workflow can read them.
 
+[docs/releasing.md](docs/releasing.md) has the steps, and [docs/updates.md](docs/updates.md) how to
+go back to the previous version.
+
 `scripts/sign.sh` is what that workflow runs. With a Developer ID certificate of your own it
 signs a bundle on your Mac too, so that it opens on other Macs without a Gatekeeper warning, but
 such a build is yours, not a release of Postil: do not hand it on as one. Store your App Store
