@@ -1789,6 +1789,15 @@ out (`thread::check_commits_to`). Otherwise an action on the thread is refused a
 nothing, each naming the file or branch at fault. A pull request's thread made by a version that
 did not record it as untrusted is marked so when its project is opened.
 
+Claude Code has a sandbox of its own for the commands it runs, which an engineer may have turned
+on. It cannot start inside Postil's, so every command failed there, and Claude's request to run it
+without one is refused in a run that only reads. Postil therefore turns it off for each session it
+opens or reopens with Claude in its own sandbox (`_meta` of `session/new`, `session/resume` and
+`session/load`; the engineer's settings are not changed). Claude's commands there may then reach any
+site, and read what Postil's sandbox leaves open, whatever the engineer's own sandbox settings say.
+It stays as the engineer set it in every other run, and when `POSTIL_NO_SANDBOX` turns Postil's off.
+An organization's managed settings still win.
+
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
 with a commit, and went on with that session in a new process. Codex started and opened a session,

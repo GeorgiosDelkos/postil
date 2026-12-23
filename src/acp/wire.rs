@@ -13,7 +13,7 @@
 //! number for a title) still makes the message unreadable, and the run says so.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::effort::EffortOffer;
 
@@ -279,6 +279,9 @@ pub(crate) struct NewSessionParams<'a> {
     /// The MCP servers the agent starts for this session, besides those of its own
     /// configuration: hippius-mem when team memory is on, else none.
     pub(crate) mcp_servers: &'a [McpServer],
+    /// Settings for the one agent that reads them ([`claude_unsandboxed`]).
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub(crate) meta: Option<&'a Value>,
 }
 
 /// `session/resume` and `session/load` params: the session to reopen, in the same working
@@ -290,6 +293,16 @@ pub(crate) struct ReopenSessionParams<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) cwd: &'a str,
     pub(crate) mcp_servers: &'a [McpServer],
+    /// Settings for the one agent that reads them ([`claude_unsandboxed`]).
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub(crate) meta: Option<&'a Value>,
+}
+
+/// The `_meta` of a session of Claude's adapter that turns Claude Code's own sandbox off, which
+/// outranks the engineer's and the repository's settings and changes no file. Seen on 2026-12-23
+/// with claude-agent-acp 0.119.2, for a new session and a reopened one.
+pub(crate) fn claude_unsandboxed() -> Value {
+    json!({ "claudeCode": { "options": { "settings": { "sandbox": { "enabled": false } } } } })
 }
 
 /// The answer to `session/resume` or `session/load`: the session's settings, as `session/new`
