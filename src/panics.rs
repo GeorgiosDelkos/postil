@@ -150,8 +150,14 @@ fn append(file: &Path, entry: &str) -> io::Result<()> {
     log.write_all(entry.as_bytes())?;
 
     let size = log.metadata()?.len();
-    if !alone || size <= MAX_LOG as u64 {
+    if !alone {
         return Ok(());
+    }
+
+    // Let go of by name: a program being started at this moment holds a copy of the open file, and
+    // with it the lock, until it runs, and the next entry would find the log held.
+    if size <= MAX_LOG as u64 {
+        return log.unlock();
     }
 
     log.seek(SeekFrom::Start(size - (MAX_LOG / 2) as u64))?;
@@ -162,8 +168,9 @@ fn append(file: &Path, entry: &str) -> io::Result<()> {
         .windows(2)
         .position(|pair| pair[0] == b'\n' && pair[1] != b' ');
     log.set_len(0)?;
+    log.write_all(whole.map_or(&[], |at| &newer[at + 1..]))?;
 
-    log.write_all(whole.map_or(&[], |at| &newer[at + 1..]))
+    log.unlock()
 }
 
 /// `secs` since 1970 as a UTC time (`2026-12-23T10:15:00Z`).
