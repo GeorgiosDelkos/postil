@@ -1,0 +1,5 @@
+{
+  "kind": "build",
+  "title": "Support caret ranges",
+  "body": "`satisfies(version, range)` in `src/version.js` only knows exact versions (`1.2.3`) and `>=1.2.3`.\n\nAdd `^1.2.3`: at least that version, and no change to its left-most part that is not zero. So `^1.2.3` takes `1.9.0` and not `2.0.0`, and versions below 1.0.0 are stricter by the same rule. Versions are always three numbers. An unknown range still throws."
+}

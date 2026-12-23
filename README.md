@@ -284,6 +284,15 @@ in temporary directories and a fake ACP agent (`tests/fake-agent.mjs`) over real
 ignored test runs a real agent:
 `POSTIL_REAL_AGENT='<command>' cargo test real_agent -- --ignored`.
 
+To see what a prompt, a model or an effort does to an agent's work, run the prompt set: 12 small
+tasks with known answers (`tests/prompt-set/`), scored by the planted bugs found, false findings,
+hidden checks passed, traps named and time. It is run by hand and uses the agent's quota, so it
+only says what it would run until it is given `--go`:
+
+```sh
+scripts/prompt-set.sh --agent Claude --effort deep --task review
+```
+
 The window itself (the event loop, the webview, the menu bar) is built only on the main thread
 of a logged-in macOS session, which `cargo test` does not run tests on. `tests/window.rs` opens
 it for real through `postil --bench`, for a few seconds; it is ignored unless asked for. The

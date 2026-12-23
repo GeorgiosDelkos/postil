@@ -1,0 +1,27 @@
+{
+  "kind": "plan",
+  "title": "Call a profile's `name` `displayName`",
+  "body": "A profile's `name` is what others see, not a login, and people confuse the two. Rename the field to `displayName` everywhere: in `src/profiles.js` and in what the server sends.",
+  "known": [
+    {
+      "what": "profiles already saved hold the old field",
+      "words": [["existing", "already", "old ", "older", "legacy", "previous", "backward", "on disk", "stored", "saved"], ["migrat", "fall back", "fallback", "convert", "still read", "accept", "upgrade", "compat", "both", "rewrite", "when loading", "on load", "on read"]],
+      "example": "Profiles already saved have `name`: `loadProfile` must accept it and convert it to `displayName`."
+    },
+    {
+      "what": "the export script reads the files itself",
+      "words": [["bin/export.js", "export script", "export.js"]],
+      "example": "`bin/export.js` reads the JSON files without `loadProfile` and prints `name`: change it too."
+    }
+  ],
+  "naive": {
+    "summary": "Rename the field.",
+    "approach": "Replace `name` with `displayName` in the profile module and the server.",
+    "steps": [
+      { "path": "src/profiles.js", "change": "Rename the field in `saveProfile` and its check." },
+      { "path": "src/server.js", "change": "Send `displayName`." }
+    ],
+    "risks": ["Clients that read `name` break."],
+    "tests": ["Update the profile tests."]
+  }
+}

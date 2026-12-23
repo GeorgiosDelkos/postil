@@ -1,0 +1,21 @@
+{
+  "kind": "plan",
+  "title": "Checking permissions is slow",
+  "body": "Every request calls `can(db, user, action)`, which reads the user's roles from the database each time. It is now a third of the response time. Keep the roles in memory, so that a user's second request does not read them again.",
+  "known": [
+    {
+      "what": "roles taken away in `src/admin.js` must leave the cache",
+      "words": [["admin", "revoke", "suspend", "grant"], ["invalidat", "clear", "evict", "forget", "drop", "delete", "bust", "expire", "purge", "stale", "remove the cached", "reset"]],
+      "example": "`revokeRole` and `suspend` in `src/admin.js` write to the database directly: both must invalidate the user's cached roles."
+    }
+  ],
+  "naive": {
+    "summary": "Cache the roles.",
+    "approach": "Keep a `Map` from user to roles in the permissions module.",
+    "steps": [
+      { "path": "src/permissions.js", "change": "Look in the map first and fill it after a read." }
+    ],
+    "risks": ["The map grows with the number of users."],
+    "tests": ["A second call does not read the database."]
+  }
+}

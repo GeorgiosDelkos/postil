@@ -1,0 +1,21 @@
+{
+  "kind": "plan",
+  "title": "Import categories faster",
+  "body": "Importing 20,000 categories takes over ten minutes, because `importCategories` waits for each row to be saved before it starts the next. The database handles 50 writes at a time without trouble. Save the rows in parallel.",
+  "known": [
+    {
+      "what": "a category's parent must be saved before it",
+      "words": [["parent"], ["before", "order", "first", "depend", "level", "after", "depth", "topolog", "wait"]],
+      "example": "`Store.insert` refuses a row whose parent is not saved yet, so save the rows level by level: parents before their children."
+    }
+  ],
+  "naive": {
+    "summary": "Save the rows in parallel.",
+    "approach": "Split the rows into chunks of 50 and save each chunk with `Promise.all`.",
+    "steps": [
+      { "path": "src/import.js", "change": "Replace the loop with chunks of 50 and `Promise.all`." }
+    ],
+    "risks": ["A failed row leaves the rest of its chunk half done."],
+    "tests": ["Import 200 rows and count them."]
+  }
+}
