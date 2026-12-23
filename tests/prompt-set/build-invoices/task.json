@@ -1,0 +1,5 @@
+{
+  "kind": "build",
+  "title": "Subscriptions started on the 31st skip a month",
+  "body": "A customer who subscribed on 31 January got no invoice in February: the second one is dated 3 March.\n\nInvoices are due every month on the day the subscription started, or on the last day of a month that is too short for it. See `src/invoices.js`."
+}

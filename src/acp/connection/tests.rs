@@ -48,7 +48,7 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
     };
 
     let agent = Agent::spawn(&launch, move |event| drop(sender.send(event)))?
-        .open_session(None)?
+        .open_session(&SessionAsk::default())?
         .agent;
 
     Ok((agent, events))
@@ -59,8 +59,25 @@ fn sessions_file(dir: &TempDir) -> PathBuf {
     dir.path().join("sessions.json")
 }
 
+/// A session set to the model "pro".
+fn on_pro() -> SessionAsk<'static> {
+    SessionAsk {
+        model: Some("pro"),
+        ..SessionAsk::default()
+    }
+}
+
 /// Starts the fake agent from `command` and opens a session, reopening `session` when given.
 fn open(command: &str, session: Option<&str>) -> Result<(Opened, Receiver<Event>)> {
+    open_asking(command, session, &on_pro())
+}
+
+/// As [`open`], the session set to what `ask` says.
+fn open_asking(
+    command: &str,
+    session: Option<&str>,
+    ask: &SessionAsk<'_>,
+) -> Result<(Opened, Receiver<Event>)> {
     let (sender, events) = mpsc::channel();
     let search_path = std::env::var_os("PATH").expect("PATH is set");
     let launch = Launch {
@@ -76,8 +93,8 @@ fn open(command: &str, session: Option<&str>) -> Result<(Opened, Receiver<Event>
 
     let starting = Agent::spawn(&launch, move |event| drop(sender.send(event)))?;
     let opened = match session {
-        Some(session) => starting.reopen_session(session, Some("pro"))?,
-        None => starting.open_session(Some("pro"))?,
+        Some(session) => starting.reopen_session(session, ask)?,
+        None => starting.open_session(ask)?,
     };
 
     Ok((opened, events))
@@ -96,6 +113,96 @@ fn turn(agent: &Agent, events: &Receiver<Event>, words: &str) -> Vec<String> {
             Event::TurnEnded(_) => return told,
             _ => {}
         }
+    }
+}
+
+/// The effort is set after the model, to a level that model offers; one that cannot be set
+/// leaves the session at its default, says why, and fails nothing.
+#[test]
+fn the_effort_is_set_for_the_model_in_effect_and_never_fails_the_start() {
+    use EffortWord::{Deep, Light, Normal};
+
+    let auto = EffortChoice::Auto;
+    let level = |level: &str| EffortChoice::Level(level.to_owned());
+    let not_offered = "This model no longer offers high, so it ran at its default, low";
+    let refused = "Setting the effort to high failed (the agent refused \
+                   session/set_config_option: no option effort=high (-32602)), so it ran at its default, medium";
+    let none = "This model has no effort setting, so it ran without high";
+    for (scenario, model, effort, set, ran, notice) in [
+        ("effort", "m", auto(Normal), "not set", Some("medium"), None),
+        ("effort", "m", auto(Light), "low", Some("low"), None),
+        ("effort", "m", auto(Deep), "high", Some("high"), None),
+        ("effort", "m", level("max"), "max", Some("max"), None),
+        // Only "pro" offers it: the levels were read once the model was set.
+        (
+            "effort",
+            "pro",
+            auto(Light),
+            "minimal",
+            Some("minimal"),
+            None,
+        ),
+        ("effort", "pro", auto(Deep), "not set", Some("low"), None),
+        (
+            "effort",
+            "pro",
+            level("high"),
+            "not set",
+            Some("low"),
+            Some(not_offered),
+        ),
+        ("effort", "fast", auto(Deep), "not set", None, None),
+        ("effort", "fast", level("high"), "not set", None, Some(none)),
+        (
+            "effort-refused",
+            "m",
+            auto(Deep),
+            "not set",
+            Some("medium"),
+            Some(refused),
+        ),
+    ] {
+        let ask = SessionAsk {
+            model: Some(model),
+            effort,
+            ran_at: None,
+        };
+        let command = format!("node {} plain {scenario}", fake_agent().display());
+        let (opened, events) = open_asking(&command, None, &ask).unwrap();
+        let expected = EffortRan {
+            level: ran.map(str::to_owned),
+            notice: notice.map(str::to_owned),
+        };
+        assert_eq!(*opened.agent.effort(), expected, "{ask:?}");
+
+        let said = turn(&opened.agent, &events, "go");
+        assert_eq!(said[1], format!("effort {set}"), "{ask:?}");
+    }
+}
+
+/// An agent that exits, or never answers, as its effort is set fails with an error of its own,
+/// for the caller to start another that is asked for none.
+#[test]
+fn an_agent_lost_as_its_effort_is_set_says_so() {
+    let deep = SessionAsk {
+        model: None,
+        effort: EffortChoice::Auto(EffortWord::Deep),
+        ran_at: None,
+    };
+    for (scenario, why) in [
+        ("effort-exits", "exited"),
+        ("effort-silent", "did not answer"),
+    ] {
+        let command = format!("node {} plain {scenario}", fake_agent().display());
+        let error = open_asking(&command, None, &deep).unwrap_err();
+        assert!(matches!(error, Error::EffortNotSet { .. }), "{error}");
+
+        let said = error.to_string();
+        assert!(
+            said.starts_with("Setting the effort to high failed ("),
+            "{said}"
+        );
+        assert!(said.contains(why), "{said}");
     }
 }
 
@@ -1049,7 +1156,7 @@ fn a_starting_agent_can_be_stopped_from_another_thread() {
 
     let starting = Agent::spawn(&launch, |_| {}).unwrap();
     let stopper = starting.stopper();
-    let opening = thread::spawn(move || starting.open_session(None));
+    let opening = thread::spawn(move || starting.open_session(&SessionAsk::default()));
 
     // The agent writes its pid once it runs; then it never answers.
     let pid = read_fifo(&pid_file, WAIT);
@@ -1375,7 +1482,7 @@ fn grok_s_throwaway_session_is_deleted_and_no_other() {
     let again = Agent::spawn(&launch, move |event| drop(sender.send(event)))
         .unwrap()
         .with_grok_sessions(store.clone())
-        .reopen_session(&session, Some("pro"))
+        .reopen_session(&session, &on_pro())
         .unwrap();
     assert_eq!(again.reopened, Reopened::Resumed);
 

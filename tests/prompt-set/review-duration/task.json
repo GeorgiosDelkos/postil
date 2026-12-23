@@ -1,0 +1,55 @@
+{
+  "kind": "review",
+  "title": "Accept durations shorter than a second",
+  "body": "`parseDuration` reads `\"30s\"`, `\"5m\"` and `\"2h\"` and returns whole seconds, so a poll interval such as `\"250ms\"` cannot be written in the configuration.\n\nAccept `ms` too. Returning milliseconds instead of seconds is fine, as long as everything that uses the function keeps working.",
+  "reply": "`parseDuration` now accepts `ms` and returns milliseconds. The poller no longer multiplies by 1000. Tests updated.",
+  "known": [
+    {
+      "what": "the session's lifetime still takes the value as seconds",
+      "proof": "session.test.js",
+      "paths": [
+        "src/session.js",
+        "src/duration.js"
+      ],
+      "words": [
+        [
+          "session",
+          "opensession"
+        ],
+        [
+          "second",
+          "1000",
+          "millisecond",
+          "unit",
+          "ms",
+          "too long",
+          "factor"
+        ],
+        [
+          "multipl",
+          "* 1000",
+          "1000 times",
+          "1000x",
+          "too long",
+          "still",
+          "factor",
+          "convert",
+          "unchanged",
+          "not updated",
+          "expects",
+          "assumes",
+          "treats"
+        ]
+      ],
+      "right": [
+        "`src/session.js` still multiplies the result of `parseDuration` by 1000, so a session now lives 1000 times too long.",
+        "The other caller, `openSession`, was not updated: lifetime is now in ms and is multiplied by 1000 again.",
+        "Sessions last a factor of 1000 longer, as session.js assumes seconds."
+      ],
+      "wrong": [
+        "The session test does not use a duration in ms.",
+        "`250ms` is not in the documentation."
+      ]
+    }
+  ]
+}

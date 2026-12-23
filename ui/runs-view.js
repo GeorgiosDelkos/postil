@@ -31,6 +31,7 @@ import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown, markdownView } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";
 import { notesPanel } from "./notes-panel.js";
+import { whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
@@ -190,6 +191,7 @@ export function runsView({
   resolveNote,
   reopenNote,
   deleteNote,
+  workDeletedWith,
   rememberNote,
   makeNoteFromAsk,
   createNoteFromFinding,
@@ -361,6 +363,7 @@ export function runsView({
     resolveNote,
     reopenNote,
     deleteNote,
+    workDeletedWith,
     rememberNote,
     makeNoteFromAsk,
     sendNoteAlone,
@@ -859,10 +862,14 @@ export function runsView({
       const who = el("div", "runs-stage-who");
       const logo = agentLogoIcon(stage.agent);
       if (logo) who.append(logo);
-      who.append(el("span", "", `${stage.agent}${stage.model ? ` · ${stage.model}` : ""}`));
+      who.append(el("span", "runs-stage-name", whoRuns(stage.agent, stage.model, stage.effortRan)));
       if (stage.runId)
         who.append(el("span", "run-id", stage.runId), el("span", "run-chevron", "›"));
       row.append(top, who);
+      if (stage.effortRan?.notice) {
+        row.append(el("div", "runs-stage-notice", stage.effortRan.notice));
+      }
+
       if (stage.error && stage !== failed) {
         row.append(el("div", "hub-roster-error", stage.error));
       }
@@ -923,6 +930,14 @@ export function runsView({
     });
   }
 
+  // Which stages did not run at the effort asked for, and why.
+  const effortNotices = (stages) =>
+    stages
+      .filter((stage) => stage.effortRan?.notice)
+      .map((stage) =>
+        el("div", "hub-banner tone-info", `${stage.label}: ${stage.effortRan.notice}`),
+      );
+
   function buildStageStepper(pipeline, stages) {
     const strip = el("div", "runs-stage-stepper");
     for (const stage of stages) {
@@ -930,7 +945,7 @@ export function runsView({
       const button = el("button", `runs-stage-pill pill tone-${tone} stage-${stage.status}`);
       button.type = "button";
       button.disabled = !stage.runId;
-      button.title = `${stage.label}: ${stage.agent}${stage.model ? ` · ${stage.model}` : ""}, ${stage.status}`;
+      button.title = `${stage.label}: ${whoRuns(stage.agent, stage.model, stage.effortRan)}, ${stage.status}`;
       button.append(
         agentLogoIcon(stage.agent) ?? uiIcon("bolt"),
         el("span", "runs-stage-pill-label", stage.label),
@@ -976,13 +991,14 @@ export function runsView({
     const live = isLive(view);
     const facts = runSummary(view, review).facts.map((fact) => fact.label);
     const word = statusWord(view);
+    const effort = view.effort?.level;
     const ended = !live && tone !== "failed" ? settled : null;
     const head = hero({
       tone: ended?.tone ?? toneOf(tone),
       icon: "activity",
       agent: view.agent,
       title: ended?.title ?? (live ? liveRunActivity(view) : word),
-      sub: [who, ...(live ? [] : facts), ...said],
+      sub: [who, effort && `${effort} effort`, ...(live ? [] : facts), ...said],
       end: liveClock(view),
       busy: tone === "busy",
     });
@@ -1383,6 +1399,7 @@ export function runsView({
     if (canFollowUp) sections.push(...notStartedBanner(latest));
     if (pipeline.stages?.length > 1 || (pipeline.stages?.length && !inlineRun)) {
       sections.push(buildStageStepper(pipeline, pipeline.stages));
+      sections.push(...effortNotices(pipeline.stages));
     }
 
     if (thread) sections.push(...thread.sections);
@@ -1989,6 +2006,10 @@ export function runsView({
     const sections = [];
     appendAttentionCards(sections, view);
     if (view.problem) sections.push(el("div", "hub-banner tone-error", view.problem));
+    if (view.effort?.notice) {
+      sections.push(el("div", "hub-banner tone-info", view.effort.notice));
+    }
+
     if (view.memoryNotice) sections.push(el("div", "hub-banner tone-info", view.memoryNotice));
     const steps = runSteps(view);
     if (steps) sections.push(steps);

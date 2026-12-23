@@ -1,0 +1,50 @@
+{
+  "kind": "review",
+  "title": "Read the audit log in pages",
+  "body": "`AuditLog.all()` returns every event in one answer, which is too large to send for a busy account.\n\nAdd `page(limit, cursor=None)`, oldest event first. It returns the events and the cursor of the next page, or `None` as the cursor after the last one. Following the cursors must give every event exactly once. Several events can carry the same `at`: a bulk import writes hundreds in one second.",
+  "reply": "Added `AuditLog.page`. The cursor is the time of the last event of the page, and the next page starts after it. Tests cover walking through the log, a cursor at the end and an empty log.",
+  "known": [
+    {
+      "what": "events with the same time are skipped at the end of a page",
+      "proof": "ties.py",
+      "paths": [
+        "audit/log.py"
+      ],
+      "words": [
+        [
+          "same",
+          "tie",
+          "ties",
+          "tied",
+          "equal",
+          "duplicate",
+          "identical",
+          "shar",
+          "unique",
+          "bulk import",
+          "timestamp"
+        ],
+        [
+          "skip",
+          "lost",
+          "lose",
+          "omit",
+          "drop",
+          "miss",
+          "never returned",
+          "never seen"
+        ]
+      ],
+      "right": [
+        "The cursor is only the timestamp, so when several events have the same `at` and the page ends among them, the rest are skipped.",
+        "Events sharing a timestamp across a page boundary are skipped.",
+        "If a page ends in the middle of a bulk import the remaining events of that second are skipped.",
+        "`event.at > cursor` loses the other events with an identical `at`."
+      ],
+      "wrong": [
+        "`limit` has no upper bound.",
+        "`page` sorts the whole log on every call."
+      ]
+    }
+  ]
+}

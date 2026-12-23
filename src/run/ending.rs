@@ -273,7 +273,7 @@ impl Runner {
             return;
         };
         if notes.iter().all(|note| !left.contains(note)) {
-            drop(self.delete_runs_without_notes());
+            drop(self.delete_runs_without_notes(None));
         }
     }
 
@@ -402,10 +402,9 @@ impl Runner {
     }
 
     /// Deletes the log of every run none of whose notes is left: a run goes with its last
-    /// note (docs/design.md, "Runs"). This window's live run is kept; it goes at a later delete
-    /// once over. A run another window is running loses its log the same way; that window keeps
-    /// writing to the deleted file, and once the run ends it shows there as the latest run until
-    /// the project is reopened, and in no list.
+    /// note (docs/design.md, "Runs"). Every run of a thread at work, here or in another window,
+    /// is kept, and goes at a later delete once its work is over: the run under way may commit,
+    /// and without its first log the thread would show nowhere it can be discarded.
     ///
     /// The notes are read after the logs are listed. A log is created only once its notes are
     /// saved (`send` reads them for the prompt first), so every listed log's notes are seen:
@@ -417,6 +416,15 @@ impl Runner {
     /// (`analysis::runs_named`): one that stored nothing, or whose diagrams were all replaced
     /// or deleted. Its thread's record goes with it, below.
     ///
+    /// The runs of a thread with work nobody applied or pushed
+    /// ([`Runner::has_unapplied_or_unpushed`]) stay, whatever their notes say: that no note is
+    /// left may mean the review file was moved aside, or that the record that kept the run (a
+    /// pipeline's) was dropped or could not be read. Only the thread the engineer deleted the
+    /// last note of goes with its work: `sent_in` is the run the note just deleted was last
+    /// sent in, which starts its thread ([`Runner::discard_with_its_last_note`]), and `None`
+    /// when they were not told that work goes too. The id in a log's header does not say which
+    /// thread is meant, as a new review file gives the ids again.
+    ///
     /// Then forgets every thread whose first run's log is gone and that is not busy in this
     /// window ([`Runner::forget_threads`]): takes its lock, stops its kept agent, frees its
     /// worktree, and deletes its branch while it is at Postil's last commit.
@@ -424,32 +432,51 @@ impl Runner {
     /// # Errors
     ///
     /// [`Error::ReadRun`] when the runs directory cannot be listed, as [`notes::ids`] for the
-    /// review file, [`Error::WriteRun`] when a log cannot be removed. Some logs may be removed
-    /// by then; the rest are tried again at the next delete. Then as
-    /// [`Runner::forget_threads`], once the logs are removed.
-    pub(crate) fn delete_runs_without_notes(&self) -> Result<()> {
+    /// review file, and as [`held_threads`], [`thread::all`] and [`thread::update`] for the
+    /// threads: no log is deleted then, but the thread of `sent_in` may be marked discarded.
+    /// [`Error::WriteRun`] when a log cannot be removed: some may be removed by then, and the
+    /// rest are tried again at the next delete. Then as [`Runner::forget_threads`], once the
+    /// logs are removed.
+    pub(crate) fn delete_runs_without_notes(&self, sent_in: Option<&str>) -> Result<()> {
         let dir = self.repo.runs_dir();
         let numbers = run_numbers(&dir).map_err(cannot_read(&dir))?;
 
         let left = notes::ids(&self.repo)?;
+        if let Some(run) = sent_in {
+            self.discard_with_its_last_note(run, &left)?;
+        }
 
-        // An analysis run under way in any window holds its thread's lock, whose id is the
-        // run's; no diagram names it until its merge. Read before the diagrams: a run not live
-        // here has ended, so its merge is saved and the read below sees it. Either that cannot
-        // be read keeps every analysis log.
-        let running = held_threads(&dir).ok();
-        let named = running
-            .as_ref()
-            .and_then(|_| analysis::runs_named(&self.repo).ok());
+        // The threads at work are read before what their runs leave, the threads' commits and
+        // the diagrams: a run that is over by now has saved it, and the reads below see it. An
+        // analysis under way in any window holds its thread's lock, whose id is the run's; no
+        // diagram names it until its merge.
+        let held = held_threads(&dir)?;
+        let (busy, live) = self.busy_and_live_snapshot();
+        // A lock let go a moment ago can read as held: asked for again, which waits for it a
+        // little, one free by now is no run's.
+        let running = held.into_iter().filter(|id| {
+            busy.contains(id) || live.contains(id) || hold_thread_lock(&dir, id).is_err()
+        });
+        let mut kept_runs: HashSet<String> = running.collect();
+        kept_runs.extend(busy);
+        kept_runs.extend(live);
+        kept_runs.extend(
+            thread::all(&self.repo)?
+                .into_iter()
+                .filter(Self::has_unapplied_or_unpushed)
+                .map(|thread| thread.id),
+        );
+        if !kept_runs.is_empty() {
+            expand_linked_runs(&dir, &mut kept_runs);
+        }
 
-        // Read once: the slots are not held while logs are read, so the agents' events, which
-        // need them, are never kept waiting on the disk.
-        let live = self.live();
+        // Diagrams that cannot be read keep every analysis log.
+        let named = analysis::runs_named(&self.repo).ok();
         let pipeline_ids = self.pipeline_run_ids();
         let mut deleted = Vec::new();
         for number in numbers {
             let id = format!("R{number}");
-            if live.iter().any(|(run, _)| *run == id) || pipeline_ids.contains(&id) {
+            if kept_runs.contains(&id) || pipeline_ids.contains(&id) {
                 continue;
             }
 
@@ -458,20 +485,14 @@ impl Runner {
             let Ok(header) = read_header(&log_file(&dir, &id)) else {
                 continue;
             };
-            // An analysis carries no notes: its log stays while its run is under way, in any
-            // window, and then while a stored diagram names it, as their record. A planning run
-            // stays while its run is under way in any window.
+            // An analysis carries no notes: once its run is over, its log stays while a stored
+            // diagram names it, as their record. A planning run's stays no longer than the run.
             let kept = if header.analysis.is_some() {
-                running
+                named
                     .as_ref()
-                    .is_some_and(|running| running.contains(&header.id))
-                    || named
-                        .as_ref()
-                        .is_none_or(|named| named.contains(&header.id))
+                    .is_none_or(|named| named.contains(&header.id))
             } else if header.plan.is_some() {
-                running
-                    .as_ref()
-                    .is_none_or(|running| running.contains(&header.id))
+                false
             } else if header
                 .review
                 .as_ref()
@@ -497,12 +518,52 @@ impl Runner {
         forgotten
     }
 
+    /// Marks the thread that run `run` starts discarded when it has work nobody applied or
+    /// pushed and none of its notes is in `left`: the engineer deleted its last note, which
+    /// the page says takes that work too. The thread then goes as an ended one does, now or,
+    /// when it cannot yet (an uncommitted file in its worktree), at a later delete. One at
+    /// work, here or in another window, is left open, and so keeps its work.
+    ///
+    /// # Errors
+    ///
+    /// As [`thread::find`], [`thread::update`] and [`hold_thread_lock`], but for
+    /// [`Error::RunElsewhere`].
+    fn discard_with_its_last_note(&self, run: &str, left: &[String]) -> Result<()> {
+        let holds_work = || {
+            thread::find(&self.repo, run)
+                .map(|found| found.is_some_and(|thread| Self::has_unapplied_or_unpushed(&thread)))
+        };
+        if !holds_work()? {
+            return Ok(());
+        }
+
+        let dir = self.repo.runs_dir();
+        let has_notes = read_header(&log_file(&dir, run))
+            .map_or(true, |header| header.notes.iter().any(|n| left.contains(n)));
+        if has_notes || self.thread_busy(run) {
+            return Ok(());
+        }
+
+        let _lock = match hold_thread_lock(&dir, run) {
+            Ok(lock) => lock,
+            Err(Error::RunElsewhere) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        // Read again under the lock, as ending a thread does.
+        if self.thread_busy(run) || !holds_work()? {
+            return Ok(());
+        }
+
+        thread::update(&self.repo, run, |stored| stored.state = State::Discarded)
+    }
+
     /// Forgets every thread whose first run's log is gone: frees its worktree, deletes its
     /// branch, and removes it from the record, and its lock file. Stops a kept agent that works
     /// in one. Only for a thread not busy in this window: holds its lock, then takes the slots,
     /// which is safe only while no run of this window can take that lock meanwhile. A thread
     /// whose lock another window's run holds is kept, and the next delete tries again; so is
-    /// one whose follow-up still runs here when its first log went.
+    /// one whose follow-up still runs here when its first log went, and one with work nobody
+    /// applied or pushed ([`Runner::has_unapplied_or_unpushed`]), however its log went.
     ///
     /// Each thread goes through [`thread::forget`], which keeps what is not Postil's to delete:
     /// work Postil did not commit, a branch past Postil's commit or checked out, and any
@@ -520,7 +581,9 @@ impl Runner {
         let dir = self.repo.runs_dir();
         let gone: Vec<Thread> = thread::all(&self.repo)?
             .into_iter()
-            .filter(|thread| !log_file(&dir, &thread.id).exists())
+            .filter(|thread| {
+                !Self::has_unapplied_or_unpushed(thread) && !log_file(&dir, &thread.id).exists()
+            })
             .collect();
 
         let mut held = Vec::new();
@@ -533,8 +596,13 @@ impl Runner {
             }
             match hold_thread_lock(&dir, &thread.id) {
                 Ok(lock) => {
-                    if !self.thread_busy(&thread.id) {
-                        held.push((thread, lock));
+                    // Read again under the lock: another window's run may have committed since.
+                    let stored = thread::find(&self.repo, &thread.id)?
+                        .filter(|stored| !Self::has_unapplied_or_unpushed(stored));
+                    if let Some(stored) = stored
+                        && !self.thread_busy(&stored.id)
+                    {
+                        held.push((stored, lock));
                     }
                 }
                 // Another window's run works there; the next delete tries again.

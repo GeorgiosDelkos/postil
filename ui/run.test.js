@@ -24,6 +24,7 @@ import {
   stopKey,
   toolRow,
   waitsToSend,
+  workDeletedWith,
   worstEvidence,
 } from "./run.js";
 
@@ -906,4 +907,33 @@ test("a session's context fill is a whole percent, high from 80 on, and none unk
   ]) {
     assert.equal(contextFill(unknown), null, JSON.stringify(unknown));
   }
+});
+
+test("a note's delete names the work of its thread that goes with it, and only then", () => {
+  const sent = note("N1", { kind: "sent", run: "R1" });
+  const thread = { state: "open", tip: "b", fork: "a", pullRequest: null };
+  const work = (of, other = {}, notes = [sent]) =>
+    workDeletedWith({ ...sent, ...of }, notes, { thread: { ...thread, ...other } });
+
+  assert.equal(work({}), "unapplied work");
+  assert.equal(work({}, { state: "evicted" }), "unapplied work");
+  assert.equal(work({}, { pullRequest: { lastPushed: "older" } }), "unapplied work");
+  assert.equal(workDeletedWith(sent, [sent], {}), "any unapplied work");
+
+  assert.equal(work({}, { state: "applied" }), "");
+  assert.equal(work({}, { tip: "a" }), "", "no commit");
+  assert.equal(work({}, { pullRequest: { lastPushed: "b" } }), "", "pushed");
+  assert.equal(work({ state: { kind: "open" } }), "", "never sent");
+  assert.equal(work({ intent: "ask" }), "");
+  assert.equal(workDeletedWith(sent, [sent], { thread: null }), "", "the thread is gone");
+
+  const other = note("N2", { kind: "resolved", run: "R1" });
+  assert.equal(work({}, {}, [sent, other]), "", "another note keeps the thread");
+
+  // Sent in R1 with the note, and again later: R1's log still names it.
+  const again = note("N3", { kind: "sent", run: "R5" });
+  const sentWith = { thread, sent: ["N1", "N3"] };
+  assert.equal(workDeletedWith(sent, [sent, again], sentWith), "");
+  assert.equal(workDeletedWith(sent, [sent], sentWith), "unapplied work");
+  assert.equal(workDeletedWith(sent, [sent], { thread, live: true }), "", "at work, it stays");
 });

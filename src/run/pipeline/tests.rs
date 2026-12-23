@@ -3,6 +3,7 @@ use std::process::Command;
 
 use super::*;
 use crate::agents::Scanner;
+use crate::effort::EffortChoice;
 use crate::memory::Memory;
 use crate::repo::Repo;
 use crate::run::log::{Entry, InThread, Opening, Origin, Run};
@@ -39,6 +40,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
                 tier: CapabilityTier::Standard,
                 agent: "Fake".to_owned(),
                 model: None,
+                effort: EffortChoice::default(),
+                effort_ran: crate::effort::EffortRan::default(),
                 command: "fake".to_owned(),
                 read_only: kind != StageKind::Implement,
                 diverse: false,
@@ -2078,6 +2081,71 @@ fn every_stage_s_prompt_names_its_task() {
     }
 }
 
+/// Each stage's prompt takes the wording of the agent that runs that stage, and no other's.
+#[test]
+fn a_read_only_stage_s_prompt_fits_the_agent_that_runs_it() {
+    let dir = TempDir::new("pipeline-agent-wording");
+    let runner = runner(&dir);
+    let stages = [
+        StageKind::Plan,
+        StageKind::PlanJudge,
+        StageKind::ReviewPropose,
+    ];
+    for kind in [WorkKind::Issue, WorkKind::PullRequest] {
+        let mut pipeline = sample("R1", kind, PipelineStatus::Running, &stages);
+        for claude in 0..stages.len() {
+            for (index, stage) in pipeline.stages.iter_mut().enumerate() {
+                let agent = if index == claude { "Claude" } else { "Grok" };
+                agent.clone_into(&mut stage.agent);
+            }
+
+            for index in 0..stages.len() {
+                let prompt = runner.build_stage_prompt(&pipeline, index, None);
+                assert_eq!(
+                    prompt.contains("shell commands that only read"),
+                    index == claude,
+                    "{kind:?} {index}: {prompt}"
+                );
+                assert_eq!(
+                    prompt.contains("Do not run shell or terminal commands"),
+                    index != claude,
+                    "{kind:?} {index}: {prompt}"
+                );
+            }
+        }
+    }
+}
+
+/// A plan is the engineer's word only past the Plan Gate, or when it came from Planning Mode,
+/// which leaves the pipeline no stage that plans.
+#[test]
+fn a_plan_is_told_as_approved_only_when_an_engineer_approved_it() {
+    let dir = TempDir::new("pipeline-plan-approved");
+    let runner = runner(&dir);
+    let doc: PlanDocument = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    for (stages, human_gate, approved) in [
+        (&HARD[..], true, true),
+        (&HARD[..], false, false),
+        (&HARD[2..], false, true),
+        (&[StageKind::Plan, StageKind::Implement][..], true, false),
+    ] {
+        let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Running, stages);
+        pipeline.human_gate = human_gate;
+        pipeline.plan = Some(doc.clone());
+        let implement = stages
+            .iter()
+            .position(|&stage| stage == StageKind::Implement)
+            .unwrap();
+
+        let prompt = runner.build_stage_prompt(&pipeline, implement, None);
+        assert_eq!(
+            prompt.contains("the engineer has settled what it covers"),
+            approved,
+            "{stages:?} {human_gate}: {prompt}"
+        );
+    }
+}
+
 #[test]
 fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
     let dir = TempDir::new("pipeline-retry-feedback");
@@ -2207,6 +2275,7 @@ fn a_review_shows_the_files_a_command_wrote() {
         Run::create(&runs, InThread::New, None, |_| {
             Ok(Opening {
                 agent: "Fake",
+                effort: EffortChoice::default(),
                 notes: Vec::new(),
                 prompt: "p".to_owned(),
                 origin: Origin::Notes,

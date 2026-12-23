@@ -2,6 +2,7 @@
 // summaries, PR readiness signals, and hippius-mem backend labels), tested directly with
 // `node --test`.
 
+import { carriedEffort, effortView } from "./effort.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
 export const PRIORITY_META = {
@@ -84,9 +85,12 @@ export function laneLabel(lane) {
   return "Middle";
 }
 
-// Returns a new stage list with stage `index` updated to `{ agent, model }` and cross-model
-// `diverse` flags recomputed against the preceding stage.
-export function applyStageOverride(stages, index, { agent, model }) {
+// Returns a new stage list with stage `index` updated to `{ agent, model, effort }` and
+// cross-model `diverse` flags recomputed against the preceding stage. Another agent goes back to
+// the job's effort. Another model keeps the level picked only when it offers it, which `reports`
+// (api/agents/models, by agent) say; until they do the stage is marked `effortUnsure`, for
+// `settleEfforts`.
+export function applyStageOverride(stages, index, { agent, model, effort }, reports = {}) {
   const next = stages.map((st, idx) => {
     if (idx !== index) return { ...st };
 
@@ -98,7 +102,14 @@ export function applyStageOverride(stages, index, { agent, model }) {
           ? st.model
           : model;
 
-    return { ...st, agent: nextAgent, model: nextModel || null };
+    const stage = { ...st, agent: nextAgent, model: nextModel || null };
+    if (nextAgent !== st.agent) return { ...stage, effort: null, effortUnsure: false };
+    if (effort !== undefined) return { ...stage, effort: effort || null, effortUnsure: false };
+    if (stage.model === (st.model || null)) return stage;
+
+    const carried = carriedEffort(st.effort, effortView(reports[nextAgent], stage.model));
+
+    return { ...stage, effort: carried.effort, effortUnsure: carried.unsure };
   });
   for (let idx = 1; idx < next.length; idx += 1) {
     const prev = next[idx - 1];
@@ -259,7 +270,7 @@ export function selectLaneOption(state, candidate, recommendedLane, previewStage
   };
 }
 
-export function editCustomStage(state, currentStages, index, patch, recommendedLane) {
+export function editCustomStage(state, currentStages, index, patch, recommendedLane, reports) {
   const baseLane =
     state.chosenLane !== "custom"
       ? (state.chosenLane ?? recommendedLane ?? "middle")
@@ -269,7 +280,7 @@ export function editCustomStage(state, currentStages, index, patch, recommendedL
     chosenLane: "custom",
     baseLane,
     laneCustomized: true,
-    customStages: applyStageOverride(currentStages, index, patch),
+    customStages: applyStageOverride(currentStages, index, patch, reports),
   };
 }
 

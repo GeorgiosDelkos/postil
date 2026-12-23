@@ -14,6 +14,7 @@ import {
   unpushedState,
 } from "./hub.js";
 import { blockerOf } from "./blocked.js";
+import { whoRuns } from "./effort.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -114,11 +115,19 @@ function isPlanningPhase(pipeline) {
   return false;
 }
 
+// Who drafted `plan` last, as it ran; before the first draft, who is picked to.
+function plannedBy(plan) {
+  const { agent, model, effort } =
+    plan.turns?.findLast((turn) => turn.role === "planner" && turn.agent) ?? plan;
+
+  return whoRuns(agent, model, typeof effort === "object" ? effort : null);
+}
+
 function runAgentSubline(run, stage, nowMs) {
   const parts = [];
   const agent = run?.agent ?? stage?.agent ?? null;
   const model = run?.model ?? stage?.model ?? null;
-  if (agent) parts.push(model ? `${agent} · ${model}` : agent);
+  if (agent) parts.push(whoRuns(agent, model, run?.effort ?? stage?.effortRan));
   const live = run && isLive(run);
   if (live && run.startedAt) {
     const elapsed = formatElapsed(run.startedAt, nowMs);
@@ -1699,11 +1708,7 @@ function buildPlanTimeline(item) {
     title: "Draft & Refine",
     state: draftState,
     headline: draftHeadline,
-    subline: running
-      ? (plan.live?.activity ?? "")
-      : plan?.agent
-        ? `${plan.agent}${plan.model ? ` · ${plan.model}` : ""}`
-        : "",
+    subline: running ? (plan.live?.activity ?? "") : plan?.agent ? plannedBy(plan) : "",
     chips: draftChips,
     preview: truncateText(plan?.lastError || doc?.summary || plan?.goal || "", 140),
     actionHint: draftHint,

@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ACTIVE_LOCK_PATIENCE, Entry, Header, LOCK_PATIENCE, LOG_VERSION, Output, Place, Step,
-    ToolCallContent, ToolCallStatus,
+    ACTIVE_LOCK_PATIENCE, Entry, Header, LOCK_PATIENCE, LOG_VERSION, LOG_VERSION_BEFORE_EFFORT,
+    Output, Place, Step, ToolCallContent, ToolCallStatus,
 };
 use crate::acp::{ContentBlock, Location, SessionUpdate, ToolKind};
 use crate::error::{Error, Result};
@@ -288,10 +288,17 @@ pub(in crate::run) fn run_number(id: &str) -> Option<u64> {
 /// its version: its header would otherwise fail on its first new field, with a message that
 /// hides the real reason.
 pub(super) fn parse_header(first: &[u8]) -> std::result::Result<Header, String> {
-    let header: Header = parse_versioned(first, LOG_VERSION).map_err(|error| match error {
-        Versioned::Other(version) => format!("it is {}", other_version(version, LOG_VERSION)),
-        Versioned::Parse(error) => format!("its first line is not a run header ({error})"),
-    })?;
+    let header: Header = parse_versioned(first, LOG_VERSION)
+        .or_else(|error| match error {
+            Versioned::Other(LOG_VERSION_BEFORE_EFFORT) => {
+                parse_versioned(first, LOG_VERSION_BEFORE_EFFORT)
+            }
+            other => Err(other),
+        })
+        .map_err(|error| match error {
+            Versioned::Other(version) => format!("it is {}", other_version(version, LOG_VERSION)),
+            Versioned::Parse(error) => format!("its first line is not a run header ({error})"),
+        })?;
     // `Origin` makes the four exclusive when Postil writes a header, and an analysis and a
     // memory draft read-only; this holds a hand edit to it.
     let origins = [

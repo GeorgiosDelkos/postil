@@ -83,7 +83,15 @@ import {
   syncRecommendedLane,
 } from "./hub.js";
 import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
+import {
+  effortSelect,
+  modelReports,
+  modelSelect,
+  picker,
+  selectBox,
+  toggleSwitch,
+} from "./settings-controls.js";
+import { effortAsk, settleEfforts, stageWord } from "./effort.js";
 import { laneOf, laneTag, lanesOf, nextLabel, nextLanes, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
 import { lineView } from "./line-view.js";
@@ -328,6 +336,7 @@ export function hubView({
   const models = modelReports({
     onChange: () => {
       ui.modelsSeq += 1;
+      if (ui.customStages) ui.customStages = settleEfforts(ui.customStages, models.models);
       if (ui.shown) render();
     },
     onError: () => {},
@@ -546,6 +555,13 @@ export function hubView({
   // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
   function setHub(hub, text = null) {
     ui.lastHubText = text;
+
+    // Pipelines that begin not to be saved are said once in whichever view is open; the Hub's
+    // banner says so until they are.
+    const told = ui.data?.pipelinesNotSaved ?? [];
+    const unsaved = (hub?.pipelinesNotSaved ?? []).filter((why) => !told.includes(why));
+    if (unsaved.length) onError(unsaved.join(" "));
+
     ui.data = keepMarkedReady(hub, ui.markedReady);
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
@@ -1080,11 +1096,17 @@ export function hubView({
     return ui.stagePreview?.stages ?? null;
   }
 
+  // Who runs a stage, in the words of a tooltip: its agent, model, and effort when one is named.
+  const stageWho = (stage, level) =>
+    [stage.agent, stage.model || "default model", level].filter(Boolean).join(", ");
+
   function editStage(index, patch, recommendedLane = null) {
     const current = activeStages();
     if (!current || index < 0 || index >= current.length) return;
 
-    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane), { userEdit: true });
+    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane, models.models), {
+      userEdit: true,
+    });
     render();
   }
 
@@ -1175,6 +1197,7 @@ export function hubView({
           payload.stageOverrides = ui.customStages.map((st) => ({
             agent: st.agent,
             model: st.model ?? null,
+            effort: st.effort ?? null,
           }));
         }
       }
@@ -1598,7 +1621,11 @@ export function hubView({
     const dom = ensureShell();
     const settingsView = getSettingsView?.() ?? null;
     if (settingsView?.settings) {
-      models.request(settingsView.settings);
+      // The effort of the roster's models, while it is open to be changed.
+      const open = ui.chosenLane === "custom" || ui.rosterExpanded;
+      const roster = open ? (activeStages() ?? []) : [];
+      const slots = roster.map((stage) => ({ name: stage.agent, model: stage.model ?? null }));
+      models.request(settingsView.settings, effortAsk(slots));
     }
 
     pruneItemMaps(model);
@@ -1841,6 +1868,7 @@ export function hubView({
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
       Boolean(ui.data?.listNotSaved),
+      ui.data?.pipelinesNotSaved,
       offHubName(),
       open,
       open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
@@ -1866,14 +1894,17 @@ export function hubView({
 
     const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
     const offHub = offHubName();
-    dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing && !offHub;
-    dom.ghBanner.textContent = ui.data?.listNotSaved
-      ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
-      : missing
-        ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
-        : offHub
-          ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
-          : "";
+    const unsaved = ui.data?.pipelinesNotSaved ?? [];
+    dom.ghBanner.hidden = unsaved.length === 0 && !ui.data?.listNotSaved && !missing && !offHub;
+    dom.ghBanner.textContent = unsaved.length
+      ? unsaved.join(" ")
+      : ui.data?.listNotSaved
+        ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
+        : missing
+          ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
+          : offHub
+            ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
+            : "";
     if (open) fillSheet(open);
   }
 
@@ -2394,6 +2425,7 @@ export function hubView({
       ui.rosterExpanded,
       [...ui.discarding],
       ui.customStages,
+      getSettingsView?.()?.settings?.effort,
       ui.humanGate,
       ui.stagePreview,
       ui.stagePreviewError,
@@ -2417,12 +2449,20 @@ export function hubView({
       selected.pipeline?.id ?? null,
       selected.pipeline?.status ?? null,
       selected.pipeline?.currentStage ?? null,
-      (selected.pipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      (selected.pipeline?.stages ?? []).map((s) => [
+        s.status,
+        s.runId ?? null,
+        s.effortRan ?? null,
+      ]),
       selected.pipeline?.waiting ?? null,
       selected.prReviewPipeline?.id ?? null,
       selected.prReviewPipeline?.status ?? null,
       selected.prReviewPipeline?.currentStage ?? null,
-      (selected.prReviewPipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      (selected.prReviewPipeline?.stages ?? []).map((s) => [
+        s.status,
+        s.runId ?? null,
+        s.effortRan ?? null,
+      ]),
       selected.thread?.state ?? null,
       selected.thread?.tip ?? null,
       selected.thread?.pullRequest ?? null,
@@ -3600,7 +3640,7 @@ export function hubView({
         });
         button.classList.add(`tone-${toneName ?? "rest"}`);
         button.disabled = !stage.runId;
-        button.title = `${stage.label}: ${stage.agent}, ${stage.model || "default model"}, ${stage.status}`;
+        button.title = `${stage.label}: ${stageWho(stage, stage.effortRan?.level)}, ${stage.status}`;
         button.setAttribute("aria-label", `${stage.label}, ${stage.status}`);
         const logo = agentLogoIcon(stage.agent);
         if (logo) button.prepend(logo);
@@ -3732,7 +3772,7 @@ export function hubView({
         for (const [index, st] of stages.entries()) {
           const bead = el("button", "bead");
           bead.type = "button";
-          bead.title = `${st.label}: ${st.agent}, ${st.model || "default model"}`;
+          bead.title = `${st.label}: ${stageWho(st, st.effort)}`;
           bead.setAttribute("aria-label", bead.title);
           bead.dataset.focusKey = `team:${index}`;
           bead.append(agentLogoIcon(st.agent) ?? uiIcon("bolt"));
@@ -3788,7 +3828,7 @@ export function hubView({
         factorySec.append(inlineBar);
 
         if (showCards) {
-          const stageList = el("div", "row-card");
+          const stageList = el("div", "row-card team-roster");
           for (const [idx, st] of stages.entries()) {
             const card = el("div", "row-line team-member");
             const name = el("span", "row-name", st.label);
@@ -3817,7 +3857,16 @@ export function hubView({
               { of: `stage ${idx + 1}` },
             );
 
-            controlsRow.append(agentCell, modelCell);
+            const effortCell = effortSelect(
+              `hub-stage-${idx}-effort`,
+              { name: st.agent, model: st.model ?? null, effort: st.effort ?? null },
+              models.models[st.agent],
+              stageWord(settingsView?.settings, st),
+              (effort) => editStage(idx, { effort }, item.recommendedLane),
+              { of: `stage ${idx + 1}` },
+            );
+
+            controlsRow.append(agentCell, modelCell, effortCell);
             card.append(el("span", "row-number num", `${idx + 1}`), name, controlsRow);
             stageList.append(card);
           }

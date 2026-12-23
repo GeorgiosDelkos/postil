@@ -14,12 +14,14 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::effort::{EffortRan, check_level};
 use crate::error::{Error, Record, Result};
 use crate::files::{self, Stored, load_versioned_migrating, save_json};
 use crate::lane::{
     EVALUATION_NOTE_LEAD, EvaluationNote, PlanDocument, PlanJudgeResult, PlanStep, parse_plan,
 };
 use crate::memory::HubMemoryHit;
+use crate::profile::PromptProfile;
 use crate::sync::lock;
 use crate::usage::now_secs;
 
@@ -120,6 +122,9 @@ pub(crate) struct PlanTurn {
     pub(crate) agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
+    /// The effort the turn's run had in effect.
+    #[serde(default, skip_serializing_if = "EffortRan::is_empty")]
+    pub(crate) effort: EffortRan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
     pub(crate) created_at: u64,
@@ -170,6 +175,10 @@ pub(crate) struct PlanSession {
     pub(crate) agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
+    /// The effort level picked for the planner; `None` leaves it to the settings' word for
+    /// plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
     pub(crate) created_at: u64,
@@ -251,6 +260,8 @@ pub(crate) struct UpdatePlanPatch {
     pub(crate) agent: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub(crate) model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub(crate) effort: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,6 +324,7 @@ pub(crate) struct FinishPlanRun<'a> {
     pub(crate) error: Option<String>,
     pub(crate) agent: Option<String>,
     pub(crate) model: Option<String>,
+    pub(crate) effort: EffortRan,
 }
 
 /// RAII guard preventing concurrent publish calls for the same planning session.
@@ -520,6 +532,7 @@ impl PlanManager {
             active_role: None,
             agent: clean_opt(input.agent),
             model: clean_opt(input.model),
+            effort: None,
             last_error: None,
             created_at: now,
             updated_at: now,
@@ -578,11 +591,23 @@ impl PlanManager {
         }
 
         if let Some(agent) = patch.agent {
-            plan.agent = clean_opt(agent);
+            let agent = clean_opt(agent);
+            // A level picked for one agent says nothing of another's; one picked in this same
+            // change is taken below.
+            if agent != plan.agent && plan.agent.is_some() {
+                plan.effort = None;
+            }
+
+            plan.agent = agent;
         }
 
         if let Some(model) = patch.model {
             plan.model = clean_opt(model);
+        }
+
+        if let Some(effort) = patch.effort {
+            check_level(effort.as_deref()).map_err(Error::BadRequest)?;
+            plan.effort = clean_opt(effort);
         }
 
         if let Some(status) = patch.status {
@@ -723,6 +748,11 @@ impl PlanManager {
         let now = now_secs();
         if req.role == PlanTurnRole::Planner {
             if let Some(a) = clean_opt(req.agent.map(str::to_owned)) {
+                // A level picked for one agent says nothing of another's.
+                if plan.agent.as_ref().is_some_and(|before| *before != a) {
+                    plan.effort = None;
+                }
+
                 plan.agent = Some(a);
             }
             plan.model = clean_opt(req.model.map(str::to_owned));
@@ -736,6 +766,7 @@ impl PlanManager {
                     run_id: None,
                     agent: None,
                     model: None,
+                    effort: EffortRan::default(),
                     error: None,
                     created_at: now,
                 });
@@ -861,6 +892,7 @@ impl PlanManager {
             run_id: Some(done.run_id.to_owned()),
             agent: done.agent,
             model: done.model,
+            effort: done.effort,
             error: effective_error.clone(),
             created_at: now,
         });
@@ -1539,11 +1571,16 @@ pub(crate) struct TurnReference<'a> {
     pub(crate) repo_files: &'a [String],
 }
 
-/// The tools a planning prompt leaves its agent, before the files it lists.
-const NO_SHELL: &str = "Read-only tool constraint: shell and terminal commands (`ls`, `find`, \
-     `grep`, `bash`,\netc.) are disabled in this session and will be automatically rejected, so \
-     do not invoke\nshell execution tools — use only your built-in file-read and search tools on \
-     the\nrepository paths listed below.\n\n";
+/// Writes how a planning prompt's agent may search, before the files the prompt lists.
+fn push_read_only_rule(out: &mut String, profile: PromptProfile) {
+    push_line(
+        out,
+        format_args!(
+            "Read-only tool constraint: {} Start from the repository paths listed below.\n",
+            profile.read_only_rule()
+        ),
+    );
+}
 
 /// Builds the read-only Planner prompt for one interactive turn inside Planning Mode.
 pub(crate) fn planning_turn_prompt(
@@ -1551,6 +1588,7 @@ pub(crate) fn planning_turn_prompt(
     user_message: &str,
     reference: &TurnReference<'_>,
     split_requested: bool,
+    profile: PromptProfile,
 ) -> String {
     let mut out = String::new();
     out.push_str(
@@ -1558,7 +1596,7 @@ pub(crate) fn planning_turn_prompt(
          This workspace is read-only: inspect real files in the repository to ground every file\n\
          path, symbol, invariant, and test before replying, and do not edit files.\n\n",
     );
-    out.push_str(NO_SHELL);
+    push_read_only_rule(&mut out, profile);
     append_plan_context(&mut out, plan, reference.memories, reference.evaluation);
     append_repo_files(&mut out, reference.repo_files);
 
@@ -1613,6 +1651,7 @@ pub(crate) fn planning_judge_prompt(
     plan: &PlanSession,
     memories: &[HubMemoryHit],
     repo_files: &[String],
+    profile: PromptProfile,
 ) -> Result<String> {
     let doc = plan.document.as_ref().ok_or_else(|| {
         Error::BadRequest("draft a plan first before requesting a Plan Judge critique".to_owned())
@@ -1624,7 +1663,7 @@ pub(crate) fn planning_judge_prompt(
          Inspect the real repository read-only to verify file paths, assumptions, edge cases,\n\
          and missing invariants; do not edit files.\n\n",
     );
-    out.push_str(NO_SHELL);
+    push_read_only_rule(&mut out, profile);
 
     let one_line = crate::review::one_line;
     push_line(&mut out, format_args!("## Plan: {}", one_line(&plan.title)));

@@ -49,6 +49,7 @@ use crate::agents::{self, BUILT_IN, Scanner};
 use crate::analysis::{self, AnalysisJob, AnalyzeRequest, UpdateRequest, Verdict};
 use crate::autopilot::AutopilotManager;
 use crate::definitions::Definitions;
+use crate::effort::EffortJob;
 use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
@@ -745,6 +746,7 @@ impl Site {
             .issue_evaluator_candidates()
             .into_iter()
             .find(|choice| agents::is_installed(choice, search_path))
+            .map(|choice| settings.for_job(choice, EffortJob::Triage))
     }
 
     /// True when `agent_name`'s provider is currently over the configured quota pause threshold.
@@ -2190,7 +2192,7 @@ impl Site {
 
     fn analyze(&self, job: AnalysisJob) -> Result<Vec<u8>> {
         let settings = self.current_settings();
-        let agent = settings.analyzer()?;
+        let agent = settings.for_job(settings.analyzer()?, EffortJob::Map);
         let run = self.runner()?.analyze(agent, job, settings.team_memory())?;
 
         Ok(to_json(&serde_json::json!({ "run": run })))
@@ -2236,7 +2238,7 @@ impl Site {
                             }
                         } else {
                             match runner.analyze_checked(
-                                agent,
+                                settings.for_job(agent, EffortJob::Map),
                                 settings.team_memory(),
                                 expected.as_ref(),
                                 &head,
@@ -2317,14 +2319,16 @@ impl Site {
     }
 
     /// The reply to `DELETE /api/notes?id=N1`: removes the note, saves, and returns the
-    /// other notes.
-    fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
+    /// other notes. Work nobody applied, in a thread the note was the last of, goes with it only
+    /// when `with_work` (`&work=1`): when the page said so as it asked. What it knows of the
+    /// thread may be older than what is deleted here.
+    fn delete_note(&self, id: &str, with_work: bool) -> Result<Vec<u8>> {
         let (repo, runner) = self.repo_and_runner()?;
-        let review = notes::delete(&repo, id)?;
+        let (review, sent_in) = notes::delete(&repo, id)?;
 
         // A run goes with its last note (docs/design.md, "Runs"). The note is deleted by now:
         // a log that cannot be removed is reported, and tried again at the next delete.
-        runner.delete_runs_without_notes()?;
+        runner.delete_runs_without_notes(sent_in.as_deref().filter(|_| with_work))?;
 
         Ok(to_json(&review))
     }
@@ -2348,13 +2352,16 @@ impl Site {
     }
 
     /// The replies to `/api/notes`: GET the notes, POST a new one, PATCH `?id=N1` its text, or
-    /// DELETE `?id=N1`.
+    /// DELETE `?id=N1`, with `&work=1` its thread's unapplied work too.
     fn respond_notes(&self, method: &Method, query: &str, body: &[u8]) -> Reply {
         let id = query_value(query, "id");
         match (method, id) {
             (&Method::GET, _) => json_or_error(self.notes()),
             (&Method::POST, _) => json_or_error(self.add_note(body)),
-            (&Method::DELETE, Some(id)) => json_or_error(self.delete_note(&id)),
+            (&Method::DELETE, Some(id)) => {
+                let with_work = query_value(query, "work").as_deref() == Some("1");
+                json_or_error(self.delete_note(&id, with_work))
+            }
             (&Method::PATCH, Some(id)) => json_or_error(self.edit_note(&id, body)),
             (&Method::DELETE | &Method::PATCH, None) => bad_request("expected ?id=<note id>"),
             _ => not_allowed(
@@ -2747,7 +2754,8 @@ impl Site {
     }
 
     /// The reply to `POST /api/agents/models`: what each agent in the body reports it offers,
-    /// probing the ones not asked yet in the background (`models.rs`). Never waits for a
+    /// probing the ones not asked yet in the background (`models.rs`), and the effort levels of
+    /// the models the body names. Never waits for a
     /// probe. A built-in agent is reported loading while the agent scan runs, and failed when
     /// it is not installed, without starting it.
     ///
@@ -2761,7 +2769,11 @@ impl Site {
         let settings = self.current_settings();
         let mut models = BTreeMap::new();
         let mut probed: Vec<(String, String)> = Vec::new();
-        for name in request.agents {
+        let in_use = |name: &str| {
+            let models = request.effort_of.get(name);
+            models.map_or(&[][..], Vec::as_slice)
+        };
+        for name in request.agents.iter().cloned() {
             if let Some(agent) = agents::built_in(&name) {
                 let report = match self.agents.find_program(agent.program) {
                     agents::ProgramLookup::Scanning => ModelReport::Loading,
@@ -2790,12 +2802,15 @@ impl Site {
             probed.push((name, command));
         }
 
-        let commands: Vec<&str> = probed.iter().map(|(_, command)| command.as_str()).collect();
-        let reports = self.models.query(&commands);
-        models.extend(probed.into_iter().map(|(name, _)| name).zip(reports));
+        let asked: Vec<(&str, &[String])> = probed
+            .iter()
+            .map(|(name, command)| (command.as_str(), in_use(name)))
+            .collect();
+        let reports = self.models.query(&asked);
+        models.extend(probed.iter().map(|(name, _)| name.clone()).zip(reports));
         let loading = models
-            .values()
-            .any(|report| matches!(report, ModelReport::Loading));
+            .iter()
+            .any(|(name, report)| report.lacks(in_use(name)));
 
         Ok(to_json(&ModelsView { loading, models }))
     }

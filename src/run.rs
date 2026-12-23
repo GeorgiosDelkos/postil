@@ -105,9 +105,11 @@ use crate::acp::ToolKind;
 use crate::acp::{ElicitationReply, StopReason};
 use crate::agents::{self, AgentChoice, Scanner};
 use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
+use crate::effort::EffortRan;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
+use crate::profile::PromptProfile;
 use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
 #[cfg(test)]
@@ -155,6 +157,15 @@ fn same_conversation_prompt(text: &str, mode: Mode, reviewed: bool) -> Prompt {
 /// the hint to run the agent in a terminal (an agent waiting for a browser sign-in never
 /// answers). Stop ends the wait sooner.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The effort a fresh agent starts a follow-up at ([`Runner::follow_up_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowEffort {
+    /// What the followed run asked for: the engineer goes on with its work.
+    Followed,
+    /// The agent choice's own: the follow-up is a job of its own, a pull request's fixes.
+    OfChoice,
+}
 
 /// How long after the first Stop a second one kills the agent. Arbitrary: longer than a double
 /// click or a second Escape, short enough that a hung agent is not waited on. The page learns
@@ -354,9 +365,19 @@ struct CachedSummary {
     entry: RunIndexEntry,
 }
 
+/// How a Planning Mode run ended.
+#[derive(Debug)]
+pub(crate) struct PlanRunEnd {
+    pub(crate) run_id: String,
+    pub(crate) ok: bool,
+    pub(crate) reply: String,
+    pub(crate) error: Option<String>,
+    /// The effort it had in effect.
+    pub(crate) effort: EffortRan,
+}
+
 /// Completion callback invoked once when a Planning Mode read-only run finishes, fails, or stops.
-pub(crate) type PlanFinishCallback =
-    Box<dyn FnOnce(String, bool, String, Option<String>) + Send + 'static>;
+pub(crate) type PlanFinishCallback = Box<dyn FnOnce(PlanRunEnd) + Send + 'static>;
 
 /// Parameters for launching a read-only Planning Mode run via [`Runner::start_plan_run`].
 pub(crate) struct PlanRunRequest {
@@ -444,6 +465,8 @@ pub(crate) struct Runner {
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
     pipeline_runs_on_disk: Mutex<Option<pipeline::RunsOnDisk>>,
+    /// Why the latest save of the pipelines failed, if it did ([`Runner::pipelines_not_saved`]).
+    pipelines_unsaved: Mutex<Option<String>>,
     /// Taken when this process first runs a pipeline here and held while this runner lives,
     /// so other windows read the pipelines it runs as running ([`pipeline::shared_owner_lock`]).
     owner: Mutex<Option<Arc<pipeline::OwnerLock>>>,
@@ -550,6 +573,7 @@ impl Runner {
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
+            pipelines_unsaved: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),
@@ -845,11 +869,12 @@ impl Runner {
             title,
             mode: Mode::Read,
         };
+        let profile = PromptProfile::of(&agent.name);
         let new = NewRun::new(agent, memory, Origin::Notes, place);
 
         let mut saved = None;
         let launched = self.launch(self.slots(), new, |run| {
-            let ask = notes::save_ask(&self.repo, checked, run)?;
+            let ask = notes::save_ask(&self.repo, checked, run, profile)?;
             saved = Some((ask.id.clone(), run.to_owned(), ask.review));
             Ok(Content {
                 notes: vec![ask.id],
@@ -995,7 +1020,7 @@ impl Runner {
     /// Success is derived directly from [`RunState`] so concurrent callers (`start`, `cancel`,
     /// `close`, `on_event`) can never turn a clean turn completion into a false failure.
     pub(super) fn finish_plan_run(&self, run: &Run) {
-        let (id, ok, reply, err) = {
+        let end = {
             let state = run.state();
             if state.header.plan.is_none() || state.live() {
                 return;
@@ -1017,11 +1042,17 @@ impl Runner {
                 ));
             }
 
-            (state.header.id.clone(), ok, reply, err)
+            PlanRunEnd {
+                run_id: state.header.id.clone(),
+                ok,
+                reply,
+                error: err,
+                effort: state.effort.clone(),
+            }
         };
-        let cb = lock(&self.plan_callbacks).remove(&id);
+        let cb = lock(&self.plan_callbacks).remove(&end.run_id);
         if let Some(cb) = cb {
-            cb(id, ok, reply, err);
+            cb(end);
         }
     }
 
@@ -1201,7 +1232,8 @@ impl Runner {
     }
 
     /// Launches the analysis run `planned` of `agent`, with team memory as `memory` says, in a
-    /// new read-only thread at commit `fork`, calling `opening` with the run's id under
+    /// new read-only thread at commit `fork`, its prompt ending with the rule that nothing is
+    /// changed ([`notes::ask_rules`]), calling `opening` with the run's id under
     /// `runs/active.lock` before its log exists ([`Run::create`]): an error there
     /// starts nothing.
     ///
@@ -1222,7 +1254,13 @@ impl Runner {
         planned: Planned,
         opening: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
-        let Planned { run, title, prompt } = planned;
+        let Planned {
+            run,
+            title,
+            mut prompt,
+        } = planned;
+        prompt.push_str(&notes::ask_rules(PromptProfile::of(&agent.name)));
+
         let slots = self.slots();
         if slots.analyzing() {
             return Err(analysis_under_way());
@@ -1329,7 +1367,26 @@ impl Runner {
     }
 
     /// Sends `text`, the engineer's follow-up to run `of`, to `agent` as a new run that
-    /// follows it (docs/design.md, "Follow-ups"). It goes to the same conversation when the
+    /// follows it (docs/design.md, "Follow-ups"), at the effort `of` asked for, whatever the
+    /// settings now say. After a stage that only read it is another job, the building, and
+    /// `agent`'s effort holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::follow_up_at`].
+    pub(crate) fn follow_up(
+        self: &Arc<Self>,
+        of: &str,
+        agent: AgentChoice,
+        text: &str,
+        memory: TeamMemory,
+    ) -> Result<()> {
+        self.follow_up_at(of, (agent, FollowEffort::Followed), text, memory)
+    }
+
+    /// Sends `text` to `agent` as a new run that follows run `of`; `effort` says at which
+    /// effort a fresh agent starts, while one that goes on in the same conversation keeps the
+    /// effort that has. It goes to the same conversation when the
     /// kept agent is `agent` and ran `of`, this window's latest run. Otherwise a fresh agent
     /// gets the thread's earlier prompts and replies before the text. On a pipeline's thread
     /// it is told the pipeline ([`Runner::pipeline_so_far`]) in place of the stage `of` names,
@@ -1349,10 +1406,10 @@ impl Runner {
     /// follows a run that is not older; [`Error::ReadRun`] when the runs directory cannot be
     /// listed; [`Error::WriteRun`] when the run log cannot be created; and as
     /// [`Runner::open_thread`] for the thread, and [`Runner::launch`].
-    pub(crate) fn follow_up(
+    fn follow_up_at(
         self: &Arc<Self>,
         of: &str,
-        agent: AgentChoice,
+        (agent, effort): (AgentChoice, FollowEffort),
         text: &str,
         memory: TeamMemory,
     ) -> Result<()> {
@@ -1440,7 +1497,13 @@ impl Runner {
         let same_conversation = kept.is_some() || reopenable.is_some();
         let reviewed = reviewed_since || kept.as_ref().is_some_and(|kept| kept.reviewed);
         let fresh = |mode| Prompt {
-            text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
+            text: fresh_follow_up(
+                &thread,
+                text,
+                mode,
+                pipeline.as_deref(),
+                PromptProfile::of(&agent.name),
+            ),
             files: thread_files(&thread, mode),
         };
         let prompt = if same_conversation {
@@ -1461,7 +1524,16 @@ impl Runner {
             (None, None) => Conversation::Fresh,
         };
 
-        let agent = kept.map_or(agent, |kept| kept.choice);
+        let followed_effort =
+            same_conversation || (effort == FollowEffort::Followed && !told_to_change_nothing);
+        let agent = match kept {
+            Some(kept) => kept.choice,
+            None if followed_effort => AgentChoice {
+                effort: followed.state().header.effort.clone(),
+                ..agent
+            },
+            None => agent,
+        };
         let origin = Origin::FollowUp(FollowUp {
             of: of.to_owned(),
             text: text.to_owned(),
@@ -1598,7 +1670,7 @@ impl Runner {
         // save (decided 2026-11-27), and the author's conversation stays as it was, for the
         // engineer's next follow-up.
         let prompt = Prompt {
-            text: fresh_draft(&thread, note, record.mode),
+            text: fresh_draft(&thread, note, record.mode, PromptProfile::of(&agent.name)),
             files: thread_files(&thread, record.mode),
         };
 
@@ -2026,7 +2098,7 @@ impl Runner {
             )
         } else {
             (
-                review::propose_prompt(&chain.work),
+                review::propose_prompt(&chain.work, PromptProfile::of(&reviewer.name)),
                 SkillAccess::ReadOnly,
                 standards::Role::ReviewPropose,
             )
@@ -2288,7 +2360,7 @@ impl Runner {
         );
 
         let Created { run, prompt, marks } =
-            self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
+            self.create_run(&agent, origin, &place, stage_read_only, content)?;
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
@@ -2480,7 +2552,7 @@ impl Runner {
     )]
     fn create_run(
         &self,
-        agent: &str,
+        agent: &AgentChoice,
         origin: Origin,
         place: &Place,
         stage_read_only: bool,
@@ -2500,7 +2572,8 @@ impl Runner {
             sent = Some(prompt);
 
             Ok(Opening {
-                agent,
+                agent: &agent.name,
+                effort: agent.effort.clone(),
                 notes,
                 prompt: text,
                 origin,
