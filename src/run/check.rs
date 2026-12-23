@@ -34,7 +34,7 @@ const TOLD: usize = 300;
 
 /// How a check went that a signal to its own group ended ([`ShellEnd::Ended`]).
 const OWN_SIGNAL: &str = "ended its own process group before it told how it went; have it stop \
-                          only what it started, as `trap 'kill $!' EXIT` does, not `kill 0`";
+                          only what it started, as `trap 'kill $! || :' EXIT` does, not `kill 0`";
 
 /// The command that checks the repository's work, as the settings have it now; `None` when none
 /// is set.

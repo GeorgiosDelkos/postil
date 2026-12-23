@@ -1891,9 +1891,14 @@ mod tests {
         assert!(said.ends_with("fine\n"), "{said}");
         assert_eq!(check("exit 3"), (Some(3), String::new()));
 
-        // Its code is now and then lost to the signal, which is then told.
-        let (code, _) = check("sleep 60 & trap 'kill 0' EXIT; exit 4");
-        assert!(code == Some(4) || signalled.get(), "{code:?}");
+        // Its code is now and then lost to the signal, which is then told: not five times.
+        let told = (0..5).any(|_| {
+            let (code, _) = check("sleep 60 & trap 'kill 0' EXIT; exit 4");
+            assert!(code == Some(4) || signalled.get(), "{code:?}");
+
+            code == Some(4)
+        });
+        assert!(told);
 
         let (code, said) = check(r#"echo x > "$H/repo/planted""#);
         assert_eq!(code, Some(1), "{said}");

@@ -587,16 +587,25 @@ mod tests {
             let script = format!("trap 'kill 0' EXIT\nsleep 60 &\nexit {exits}\n");
             std::fs::write(&file, script).unwrap();
 
-            let ended = shell(
-                &format!("/bin/sh '{}'", file.display()),
-                Duration::from_secs(20),
-            );
-            assert!(
-                // Its code is now and then lost to the signal, which is then told.
-                matches!(ended, ShellEnd::Ended { code, by_own_signal, .. }
-                    if code == wants || by_own_signal),
-                "{ended:?}"
-            );
+            // Its code is now and then lost to the signal, which is then told: not five times.
+            let told = (0..5).any(|_| {
+                let ended = shell(
+                    &format!("/bin/sh '{}'", file.display()),
+                    Duration::from_secs(20),
+                );
+                let ShellEnd::Ended {
+                    code,
+                    by_own_signal,
+                    ..
+                } = ended
+                else {
+                    panic!("{ended:?}");
+                };
+                assert!(code == wants || by_own_signal, "{code:?}");
+
+                code == wants
+            });
+            assert!(told, "{wants:?}");
         }
 
         let ended = shell("sh -c 'kill -TERM $$'", Duration::from_secs(20));

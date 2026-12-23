@@ -2996,7 +2996,7 @@ engineer turns on one by one.
   a shell exported. When it ends, or its time is up, what it left running is killed (`child::run_shell`),
   but for a process that left its group. A command that signals its own group, as
   `trap 'kill 0' EXIT` does to stop a server, is now and then ended by that signal before it tells
-  its code, and always when another command follows it or starts it (`a && test.sh`). The check then
+  its code, and nearly always when another command follows it or starts it (`a && test.sh`). The check then
   did not pass, and the reason says so and names the way out: to stop only what it started. It is not
   run again, since such a signal may also tell of a failed test. It passes when it exits with 0 and leaves the worktree
   with no change git would commit, at the commit it started on, files git ignores aside; the pull request is then opened, or the fix pushed, at that commit
