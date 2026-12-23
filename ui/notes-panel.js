@@ -355,11 +355,11 @@ export function notesPanel({
         work
           ? confirmPill(`Delete with ${work}`, () => void deleteNote(note, true), {
               key: `note-delete:${note.id}`,
-              ...confirmOf.noteDelete("work", note.id),
+              ...confirmOf.noteDelete("work", note.id, work),
             })
           : holdButton("trash", "Delete", () => void deleteNote(note, false), {
               key: `note-delete:${note.id}`,
-              ...confirmOf.noteDelete("work", note.id),
+              ...confirmOf.noteDelete("work", note.id, work),
             }),
       );
       if (ask) {

@@ -164,6 +164,7 @@ export function noteDialog(
       reviewers(),
       run ? busy(run.id) : "",
       threadLive(note),
+      workDeletedWith(note),
     ]);
     if (key === drawn) return;
 
@@ -191,6 +192,7 @@ export function noteDialog(
       run?.id ?? null,
       isLive(run),
       threadLive(note),
+      workDeletedWith(note),
       creatingIssue === note.id,
     ]);
     if (foot?.key === footKey && foot.node.parentNode === dialogEl) {
@@ -683,7 +685,7 @@ export function noteDialog(
     const name = work ? `Delete note and ${work}` : "Delete note";
     button.textContent = name;
     actOnSecondClick(button, {
-      ...confirmOf.noteDelete("dialog", note.id),
+      ...confirmOf.noteDelete("dialog", note.id, work),
       arm: () => {
         button.textContent = work
           ? `Click again to delete the note and ${work}`

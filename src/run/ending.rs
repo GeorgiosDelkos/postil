@@ -432,10 +432,11 @@ impl Runner {
     /// # Errors
     ///
     /// [`Error::ReadRun`] when the runs directory cannot be listed, as [`notes::ids`] for the
-    /// review file, as [`thread::all`] and [`thread::update`] for the threads, with nothing
-    /// deleted yet, and [`Error::WriteRun`] when a log cannot be removed. Some logs may be removed
-    /// by then; the rest are tried again at the next delete. Then as
-    /// [`Runner::forget_threads`], once the logs are removed.
+    /// review file, and as [`held_threads`], [`thread::all`] and [`thread::update`] for the
+    /// threads: no log is deleted then, but the thread of `sent_in` may be marked discarded.
+    /// [`Error::WriteRun`] when a log cannot be removed: some may be removed by then, and the
+    /// rest are tried again at the next delete. Then as [`Runner::forget_threads`], once the
+    /// logs are removed.
     pub(crate) fn delete_runs_without_notes(&self, sent_in: Option<&str>) -> Result<()> {
         let dir = self.repo.runs_dir();
         let numbers = run_numbers(&dir).map_err(cannot_read(&dir))?;
@@ -454,9 +455,7 @@ impl Runner {
         // A lock let go a moment ago can read as held: asked for again, which waits for it a
         // little, one free by now is no run's.
         let running = held.into_iter().filter(|id| {
-            busy.contains(id)
-                || live.contains(id)
-                || matches!(hold_thread_lock(&dir, id), Err(Error::RunElsewhere))
+            busy.contains(id) || live.contains(id) || hold_thread_lock(&dir, id).is_err()
         });
         let mut kept_runs: HashSet<String> = running.collect();
         kept_runs.extend(busy);

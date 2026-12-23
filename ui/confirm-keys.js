@@ -98,8 +98,10 @@ export const confirmOf = {
   inboxClearDone: (count, ids = []) =>
     lasting(armKey("inbox-clear", "done", { ask: `clear ${count}: ${[...ids].sort().join(" ")}` })),
   // A note's delete on its card, in its dialog or in the Work view's notes (notes-tray.js,
-  // note-dialog.js, notes-panel.js): each a place of its own.
-  noteDelete: (place, note) => lasting(armKey(`note-delete-${place}`, note)),
+  // note-dialog.js, notes-panel.js): each a place of its own. `work` names what goes with it
+  // (run.js, `workDeletedWith`): once that changes, it asks anew.
+  noteDelete: (place, note, work = "") =>
+    lasting(armKey(`note-delete-${place}`, note, { ask: work })),
   // A plan's Delete (plan-view.js).
   planDelete: (repo, plan) => lasting(armKey("plan-delete", plan, { repo: repo ?? openRepo })),
   // A trace's delete on the map (diagram-view.js).

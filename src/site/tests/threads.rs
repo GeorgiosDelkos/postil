@@ -304,20 +304,27 @@ fn a_thread_goes_with_its_last_note_worktree_branch_record_and_lock() {
 
 #[test]
 fn a_thread_s_unapplied_work_outlives_a_new_note_that_took_its_note_s_id() {
-    let (repo, site, _nudges, worktree) = written("thread-review-moved");
-    let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
-    let review = repo.root.join(".git/postil/review.json");
-    fs::rename(&review, review.with_extension("aside")).unwrap();
+    for state in ["open", "evicted"] {
+        let (repo, site, _nudges, worktree) = written(&format!("thread-review-moved-{state}"));
+        let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
+        let record = repo.root.join(".git/postil/threads.json");
+        let text = fs::read_to_string(&record).unwrap();
+        assert!(text.contains(r#""state": "open""#), "{text}");
+        let text = text.replace(r#""state": "open""#, &format!(r#""state": "{state}""#));
+        fs::write(&record, text).unwrap();
+        let review = repo.root.join(".git/postil/review.json");
+        fs::rename(&review, review.with_extension("aside")).unwrap();
 
-    // The notes start again at N1, the id R1's log names, on the same line.
-    post_note(&site, "a.txt", 1, 1, "unrelated");
-    let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
-    assert_eq!(status, StatusCode::OK, "{body}");
+        // The notes start again at N1, the id R1's log names, on the same line.
+        post_note(&site, "a.txt", 1, 1, "unrelated");
+        let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1&work=1");
+        assert_eq!(status, StatusCode::OK, "{body}");
 
-    assert!(worktree.is_dir());
-    assert_ne!(git_out(&repo.root, &["branch", "--list", &branch]), "");
-    assert_eq!(thread(&site, "R1")["state"], "open");
-    assert!(repo.root.join(".git/postil/runs/R1.jsonl").exists());
+        assert!(worktree.is_dir());
+        assert_ne!(git_out(&repo.root, &["branch", "--list", &branch]), "");
+        assert_eq!(thread(&site, "R1")["state"], state);
+        assert!(repo.root.join(".git/postil/runs/R1.jsonl").exists());
+    }
 }
 
 #[test]

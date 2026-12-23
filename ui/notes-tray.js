@@ -287,6 +287,8 @@ export function notesTray({
       body: note.body,
       outdated: note.anchor === "lost",
       status,
+      // Named on its delete button, which is drawn again when it changes.
+      deletes: workDeletedWith(note),
       sendable: canSendAlone() && !isResolved(note) && !isAsk(note) && !inLiveRun(note, liveIds),
     };
   }
@@ -396,32 +398,26 @@ export function notesTray({
     const button = el("button", "note-delete", "×");
     button.type = "button";
 
-    // What the armed button says goes too, and all the delete is told of. Read as the button
-    // is drawn or armed: the thread may be read, or have work, only after the draw.
-    let work = "";
-    const what = () => `note ${note.id}${work && ` and ${work}`}`;
-    const say = () => {
-      work = workDeletedWith(note);
-      button.setAttribute("aria-label", `Delete ${what()}`);
-    };
-    say();
+    // What the button says goes too, and all the delete is told of: one drawn anew says anew.
+    const work = workDeletedWith(note);
+    const what = `note ${note.id}${work && ` and ${work}`}`;
+    button.setAttribute("aria-label", `Delete ${what}`);
     button.dataset.focusKey = `note-delete:${note.id}`;
     actOnSecondClick(button, {
-      ...confirmOf.noteDelete("card", note.id),
+      ...confirmOf.noteDelete("card", note.id, work),
       area: item,
 
       // A hold deletes with no word but the ×: only what has no work to lose.
       hold: !work,
       arm: () => {
         item.classList.add("confirming");
-        say();
         button.textContent = work ? `Delete with ${work}` : "Delete";
-        button.setAttribute("aria-label", `Click again to delete ${what()}`);
+        button.setAttribute("aria-label", `Click again to delete ${what}`);
       },
       disarm: () => {
         item.classList.remove("confirming");
         button.textContent = "×";
-        say();
+        button.setAttribute("aria-label", `Delete ${what}`);
       },
       act: () => deleteNote(note, Boolean(work)),
     });
