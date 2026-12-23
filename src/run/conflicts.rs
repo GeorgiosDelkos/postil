@@ -954,6 +954,7 @@ impl Runner {
         };
 
         thread::check_commits_to(&tree, &thread)?;
+        thread::check_can_commit(&tree, &thread)?;
 
         let mut said = None;
         let prepared = prepare_saying(&tree, base, label, &mut said)?;
@@ -1092,6 +1093,7 @@ impl Runner {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             let tree = thread::open(&self.repo, home, &pending.thread)?;
             thread::check_commits_to(&tree, &pending.thread)?;
+            thread::check_can_commit(&tree, &pending.thread)?;
 
             prepare_saying(&tree, &base, &label, &mut said)
         })()

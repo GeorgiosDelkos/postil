@@ -723,6 +723,12 @@ impl Runner {
                 stderr,
             });
         } else {
+            if let Err(refused) = thread::check_can_commit(&repo, thread)
+                && !repo.changed()?.is_empty()
+            {
+                return Err(refused);
+            }
+
             let commit = repo.commit_all(&message)?;
             // The commit concluded the merge, when one was under way: its note goes now.
             super::conflicts::settle(&repo);

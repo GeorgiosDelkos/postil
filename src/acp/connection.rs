@@ -1178,27 +1178,6 @@ impl PermissionResponder {
     }
 }
 
-/// The credentials a shell may have exported, and the socket of its SSH agent, that an agent of an
-/// untrusted checkout is started without ([`Process::spawn`]).
-const INHERITED_SECRETS: [&str; 16] = [
-    "SSH_AUTH_SOCK",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_PROFILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "NPM_TOKEN",
-    "NODE_AUTH_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "PYPI_API_TOKEN",
-    "TWINE_PASSWORD",
-    "DOCKER_AUTH_CONFIG",
-];
-
 /// The agent's process and what the threads around it share.
 struct Process {
     child: Child,
@@ -1608,7 +1587,7 @@ impl Process {
 
             // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
-            for secret in INHERITED_SECRETS {
+            for secret in crate::sandbox::INHERITED_SECRETS {
                 command.env_remove(secret);
             }
 
