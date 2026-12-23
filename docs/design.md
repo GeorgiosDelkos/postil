@@ -2223,11 +2223,10 @@ act on it.
    one may still come. A tab with nothing in it is left out.
 
 The Runs view's detail of a run is laid out the same way, its follow-up box under the pane's
-header so it stays in sight. What needs an answer
-now is the exception, above the runs, for every run under way: a card for an agent's open
-question, which opens the run's dialog with the question at its top (the note's dialog shows
-it too), and a permission request Postil could not answer, named with its run. The tray
-header shows the latest run's status, its time and Stop while it runs; Escape presses that
+header so it stays in sight. What needs an answer now is the exception, above the runs, for
+every run under way: a card for an agent's open question, which opens the run's dialog with
+the question at its top (the note's dialog shows it too), and a permission request Postil could
+not answer, named with its run. The tray header shows the latest run's status, its time and Stop while it runs; Escape presses that
 Stop, which asks once more, so a second Escape stops that run, never one the header does not
 show. A thread's dialog has a Stop of its own while one
 of its runs goes on, so a run that is no longer the latest stops from there.

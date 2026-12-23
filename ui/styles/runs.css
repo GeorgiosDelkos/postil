@@ -928,7 +928,6 @@
 .run-progress {
   position: relative;
   display: flex;
-  gap: 3px;
   height: 6px;
   overflow: hidden;
   background: var(--surface);

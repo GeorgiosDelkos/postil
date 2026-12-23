@@ -3523,7 +3523,6 @@ export function runsView({
     },
     activePermissionRunId: () => (isRendered() ? ui.activePermissionRunId : undefined),
     selectRun,
-    selectNote,
     deleteWorkItem,
     clearDoneWork,
     hasDraft: () => draftHolder() !== null,

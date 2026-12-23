@@ -16,7 +16,7 @@ import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
 import { reviewOf, reviewOutcome } from "./status.js";
 
 // How many finished items Done lists when the sidebar is shown outside the Work view.
-export const DONE_SHOWN = 6;
+const DONE_SHOWN = 6;
 
 const MAX_CHAIN_STEPS = 64;
 

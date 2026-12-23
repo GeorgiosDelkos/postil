@@ -1,4 +1,4 @@
-// Pure state, filtering and summary rules for the Runs view and the rail's inbox.
+// Pure state and summary rules for the Runs view and the rail's inbox.
 // Kept free of DOM globals so `node --test ui/runs-overview.test.js` runs them directly.
 
 import {
