@@ -3724,11 +3724,15 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
 ### The prompt set
 
 The other tests prove that a prompt is sent and its answer read, not that the prompt is any good.
-The prompt set measures that, for one agent, model and effort at a time: 12 small tasks with known
+The prompt set measures that, for one agent, model and effort at a time: 15 small tasks with known
 answers, each a folder of `tests/prompt-set/`.
 
-- **Five reviews** of a change whose own tests pass: four hold planted bugs (five in all), one has
-  none. Counted: bugs found, and findings that name none of them.
+- **Eight reviews** of a change whose own tests pass: seven hold planted bugs (eleven in all), one
+  has none. In `review-holds`, `review-renewals` and `review-search` a bug shows only in a file the
+  change left alone, or over several calls. Counted: bugs found, and findings that name none of
+  them. Of those, a finding on the tests of a change with bugs has a count of its own: its tests do
+  miss something. It finds no bug, however well it explains one, since the bug is in the code, and
+  a wrong one is not told apart: read those by hand.
 - **Four builds**, tested afterwards with checks the agent never saw and with the tests it was
   given, put back as they were.
 - **Three plans** for issues with a trap in the code that the issue does not mention: files
@@ -3746,12 +3750,11 @@ compiled for tests only, so nothing of it is in the app. Answers and scores go t
 
 A bug or trap counts as named when the answer has the words `task.json` lists for it, so the
 score needs no second model, and is rough: a finding in unforeseen words reads as false, a stray
-remark may read as the bug, and a real remark on something nobody planted, such as a missing
-test, reads as false although the prompt asks for it. Each `task.json` holds right and wrong
-phrasings the words are tested with: add one there when an answer was misread. Compare settings
-by more than one run each (`--runs`), and read the answers. The set's own tests prove each known
-answer: every planted bug fails a proof that the fixed code passes, and every build's checks fail
-before the solution and pass after it.
+remark may read as the bug, and a real remark on something else nobody planted reads as false.
+Each `task.json` holds right and wrong phrasings the words are tested with: add one there when an
+answer was misread. Compare settings by more than one run each (`--runs`), and read the answers. The
+set's own tests prove each known answer: every planted bug fails a proof that the fixed code passes,
+and every build's checks fail before the solution and pass after it.
 
 ### Dictation
 

@@ -1,0 +1,139 @@
+{
+  "kind": "review",
+  "title": "Let a buyer keep a held seat for longer",
+  "body": "A seat is held for ten minutes, which is too short for a buyer who has to look for their card. The page will offer more time.\n\nAdd `extend(show, seat, buyer)` to `Seats`: the hold then ends ten minutes from now. It gives the hold, or `null` when the seat is not held by that buyer, is sold, or the hold is over. Until the new end nobody else can get the seat; after it the seat is free again, as with any hold.",
+  "reply": "Added `Seats.extend`. It checks the buyer, the sale and the end under the seat's lock, then stores the new end. Tests cover a sale after the first ten minutes, another buyer and a hold that is over.",
+  "known": [
+    {
+      "what": "the sweep still frees an extended hold at its first end",
+      "proof": "swept.test.js",
+      "paths": ["src/seats.js"],
+      "words": [
+        ["sweep", "swept", "#ending", "ending"],
+        ["exten", "longer"],
+        [
+          "old",
+          "original",
+          "first",
+          "initial",
+          "previous",
+          "stale",
+          "ten minutes",
+          "10 minutes",
+          "earlier",
+          "former",
+          "never updated",
+          "not updated",
+          "isn't updated",
+          "still",
+          "does not update",
+          "doesn't update",
+          "new until",
+          "new end",
+          "early",
+          "premature",
+          "too soon",
+          "before the new",
+          "reflect",
+          "only compare",
+          "not check",
+          "10-minute",
+          "pre-exten",
+          "unaware",
+          "does not actually"
+        ],
+        [
+          "free",
+          "delete",
+          "remove",
+          "release",
+          "drop",
+          "lose",
+          "lost",
+          "evict",
+          "cancel",
+          "clear",
+          "expire"
+        ]
+      ],
+      "right": [
+        "`extend` does not touch `#ending`, so `sweep` still frees the seat at the original end of the hold.",
+        "The entry in `#ending` keeps the old `until`: after ten minutes the sweep deletes the extended hold and another buyer can take the seat.",
+        "`sweep()` matches by id only, and `extend` keeps the id, so the stale entry releases a hold that was extended.",
+        "sweep() does not check seat.until before clearing the seat, so an extended hold is dropped early.",
+        "The extension isn't reflected in #ending, so sweep() frees the seat too soon.",
+        "An extended hold is freed prematurely: sweep only compares the id, not the stored until."
+      ],
+      "wrong": [
+        "`sweep` stops at the first error of the store.",
+        "No test runs `sweep` after `extend`.",
+        "There is no limit to how often a hold is extended.",
+        "hold() returns null for a seat whose hold is over but which sweep has not freed yet, so it is still unavailable."
+      ]
+    },
+    {
+      "what": "extend takes another lock than the rest when the seat is typed in lower case",
+      "proof": "lock.test.js",
+      "paths": ["src/seats.js"],
+      "words": [
+        ["lock"],
+        [
+          "key",
+          "seatkey",
+          "normal",
+          "raw",
+          "trim",
+          "typed",
+          "lower case",
+          "lower-case",
+          "lowercase",
+          "upper case",
+          "uppercase",
+          "casing",
+          "a12"
+        ],
+        [
+          "race",
+          "concurren",
+          "at once",
+          "at the same time",
+          "simultaneous",
+          "interleav",
+          "exclu",
+          "serial",
+          "overwrit",
+          "in parallel",
+          "different lock",
+          "another lock",
+          "different key",
+          "not the same",
+          "protect",
+          "resurrect",
+          "undo",
+          "clobber",
+          "mismatch",
+          "bypass",
+          "wrong lock",
+          "lost update",
+          "twice",
+          "both read",
+          "while sell",
+          "revert"
+        ]
+      ],
+      "right": [
+        "`extend` locks `${show}/${seat}` instead of `key`, so for \"a12\" it does not exclude a concurrent `sell` and can overwrite the sale.",
+        "The lock is taken on the raw seat, not on the normalised key: two calls for the same seat race.",
+        "`locked` gets a different key than in `hold` and `sell` when the seat is in lower case, so the calls are not serialized.",
+        "The lock key is not normalized, so extend and sell can both read the hold and the later put clobbers sold: true.",
+        "Lock key mismatch: extend uses the raw seat, so it can run while sell is in progress."
+      ],
+      "wrong": [
+        "`locked` keeps its map for the life of the process.",
+        "The lock is per process, so two servers can sell a seat twice.",
+        "`extend` could reuse `sell`'s check of the hold.",
+        "Two processes do not share the lock: the same seat can be sold concurrently."
+      ]
+    }
+  ]
+}

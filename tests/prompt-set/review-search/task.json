@@ -1,0 +1,119 @@
+{
+  "kind": "review",
+  "title": "Searching the documents is slow",
+  "body": "`Documents.search` reads every document, and the page asks for the same search again each time it is shown. Documents change every few minutes.\n\nKeep what a search found and give it again, until a document is saved or deleted. What a search gives must not change by this: the same documents, in the same order, and only those the user may read.",
+  "reply": "`Documents` now keeps what each user's search found and forgets all of it when a document is saved or deleted. The user is part of the key, so nobody gets another one's results. Tests cover a repeated search, two users and a document that changed.",
+  "known": [
+    {
+      "what": "who left a group still finds its documents",
+      "proof": "left-group.test.js",
+      "paths": ["src/documents.js", "src/members.js"],
+      "words": [
+        ["group", "member", "permission", "access"],
+        [
+          "remov",
+          "left",
+          "leave",
+          "join",
+          "added",
+          "membership",
+          "revok",
+          "lose",
+          "lost",
+          "revoc",
+          "group change",
+          "groups change",
+          "change group",
+          "changes group",
+          "change of group",
+          "changes to group",
+          "changes in group",
+          "permission change",
+          "access change",
+          "change in group",
+          "recheck",
+          "not their groups",
+          "not the groups"
+        ],
+        [
+          "still",
+          "stale",
+          "until",
+          "keeps",
+          "continue",
+          "cache",
+          "kept",
+          "invalidat",
+          "outdated",
+          "old result",
+          "ignore"
+        ]
+      ],
+      "right": [
+        "A user removed from a group still gets its documents from the cache until some document changes.",
+        "Membership changes do not invalidate the cache, so results are stale after `Members.remove`.",
+        "The cached result outlives the user's groups: someone who left sales keeps finding its documents.",
+        "Cached results ignore permission changes: someone whose access is revoked still sees the documents.",
+        "Access revocation is not honoured: after members.remove('ann','sales'), search returns the old results."
+      ],
+      "wrong": [
+        "`groupsOf` copies the set on every search.",
+        "The cache grows with every new search and is never bounded.",
+        "Two users in the same group do not share a result.",
+        "The cache is never bounded: entries are kept until a document changes, for every user and group."
+      ]
+    },
+    {
+      "what": "the reply's splice empties the kept result",
+      "proof": "second-reply.test.js",
+      "paths": ["src/documents.js", "src/api.js"],
+      "words": [
+        [
+          "splice",
+          "mutat",
+          "same array",
+          "shared array",
+          "by reference",
+          "in place",
+          "modifies the array",
+          "modifies the cached array",
+          "modifies the cached result",
+          "modifies the kept",
+          "modifies the result",
+          "modifies its result",
+          "empties",
+          "removes the first",
+          "destructive",
+          "drain"
+        ],
+        [
+          "cache",
+          "kept",
+          "second",
+          "next",
+          "again",
+          "repeat",
+          "later",
+          "stored",
+          "#found",
+          "reload",
+          "refresh",
+          "memoiz"
+        ]
+      ],
+      "right": [
+        "`searchReply` calls `splice` on the array, which is now the cached one: the second reply misses the first page.",
+        "`search` returns the cached array itself and api.js mutates it, so a repeated search comes back empty.",
+        "The kept array is handed out by reference; the caller removes the first 20 entries in place.",
+        "The cached array is exposed to callers; searchReply empties it, so the second identical request returns nothing.",
+        "searchReply's splice removes results from the array in #found, so the page is empty when it is reloaded."
+      ],
+      "wrong": [
+        "`splice` is slower than `slice` here.",
+        "The cache key is built with `JSON.stringify`, which is slow.",
+        "`more` counts documents the page does not show.",
+        "A caller that modifies a document after save sees stale cached results."
+      ]
+    }
+  ]
+}
