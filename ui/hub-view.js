@@ -315,6 +315,8 @@ export function hubView({
     // What the last load could not read, by what it is ("hub", "autopilot", "projects"), each
     // with the reason: what is drawn of it is from an earlier read, and it is read again.
     failedReads: new Map(),
+    // The loads in a row that could not read something: `pollFailures` counts the Hub's alone.
+    failedLoads: 0,
     // What triage has open under its icons; the item's own words, until the engineer closes it.
     triagePeek: "about",
     doneCount: 0,
@@ -452,9 +454,9 @@ export function hubView({
     };
     if (sync) ui.lastAutoSyncMs = Date.now();
     try {
-      const hubPromise = fetchText(
-        sync ? "api/hub/sync" : "api/hub",
-        sync ? { method: "POST" } : undefined,
+      const hubPromise = tryRead(
+        "hub",
+        fetchText(sync ? "api/hub/sync" : "api/hub", sync ? { method: "POST" } : undefined),
       );
       // Null for the projects read before, taken once this load ends: a change made meanwhile
       // may have dropped one, which a copy taken now would bring back.
@@ -468,9 +470,10 @@ export function hubView({
         recentPromise,
         autopilotPromise,
       ]);
+      if (hubText === null) throw new Error(failed.get("hub"));
       if (seq !== ui.loadSeq) return;
 
-      failed.delete("hub");
+      ui.pollFailures = 0;
       const hubUnchanged =
         background && ui.data !== null && hubText === ui.lastHubText && ui.markedReady.size === 0;
       const autopilotUnchanged =
@@ -530,18 +533,24 @@ export function hubView({
       // Polling goes on while the last state read says there is something to wait for, less
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
-      ui.failedReads.set("hub", String(error?.message ?? error));
+      failed.set("hub", String(error?.message ?? error));
+      setFailedReads(failed, autopilotSeq);
       syncPoll();
       render();
     }
   }
 
-  // Takes over what a load could not read, `failed`. A pause or resume made since `autopilotSeq`
-  // read Autopilot anew, so what the load found of it is old.
+  // Takes over what a load could not read, `failed`. After a pause or resume made since
+  // `autopilotSeq`, what the load found of Autopilot is old, and what is known of it stands.
   function setFailedReads(failed, autopilotSeq) {
-    if (autopilotSeq !== ui.autopilotSeq) failed.delete("autopilot");
+    if (autopilotSeq !== ui.autopilotSeq) {
+      const known = ui.failedReads.get("autopilot");
+      if (known === undefined) failed.delete("autopilot");
+      else failed.set("autopilot", known);
+    }
+
     ui.failedReads = failed;
-    ui.pollFailures = failed.size > 0 ? ui.pollFailures + 1 : 0;
+    ui.failedLoads = failed.size > 0 ? ui.failedLoads + 1 : 0;
   }
 
   /**
@@ -593,9 +602,10 @@ export function hubView({
   // still drawn ready until a snapshot reads it back (`keepMarkedReady`). `text` is the reply
   // it was parsed from, when a load read it: a background load that reads the same text again
   // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
-  function setHub(hub, text = null) {
+  // `read` is false for the Hub on screen changed here, which is as old as it was.
+  function setHub(hub, text = null, { read = true } = {}) {
     ui.lastHubText = text;
-    ui.failedReads.delete("hub");
+    if (read) ui.failedReads.delete("hub");
 
     // Pipelines that begin not to be saved are said once in whichever view is open; the Hub's
     // banner says so until they are.
@@ -662,22 +672,29 @@ export function hubView({
     // Hidden, only the search for `gh` is waited for: nothing tells of its end, and a sync's end
     // is told (`changed`).
     const waits = ui.data?.syncing || runsElsewhere || aiEvaluating || deferred;
-    // What could not be read is read again, hidden too: the bell and the dock say what it holds.
-    const failing = ui.failedReads.size > 0;
-    if (scanning || failing || (ui.shown && waits)) {
+    const delays = [];
+    const later = (base, failures) => Math.min(base * 2 ** Math.min(failures, 5), 15000);
+    if (scanning || (ui.shown && waits)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
           ? POLL_SYNC_MS
           : runsElsewhere || aiEvaluating
             ? 1500
-            : failing
-              ? POLL_SYNC_MS
-              : POLL_DEFERRED_MS;
-      const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
-      ui.pollTimer = setTimeout(() => {
-        void load({ background: true });
-      }, delay);
+            : POLL_DEFERRED_MS;
+      delays.push(later(base, ui.pollFailures));
+    }
+
+    // What could not be read is read again, hidden too: the bell and the dock say what it holds.
+    if (ui.failedReads.size > 0) delays.push(later(POLL_SYNC_MS, ui.failedLoads - 1));
+
+    if (delays.length > 0) {
+      ui.pollTimer = setTimeout(
+        () => {
+          void load({ background: true });
+        },
+        Math.min(...delays),
+      );
     }
   }
 
@@ -1560,9 +1577,12 @@ export function hubView({
     shell.id = "hub-inspector";
     const ghBanner = el("div", "hub-banner hub-main-banner");
     ghBanner.hidden = true;
+    // Its place is always there: a screen reader tells only of what changes within one.
+    const stalePlace = el("div");
+    stalePlace.setAttribute("role", "status");
     const staleBanner = el("div", "hub-banner hub-main-banner hub-stale");
-    staleBanner.setAttribute("role", "status");
     staleBanner.hidden = true;
+    stalePlace.append(staleBanner);
 
     const home = el("div", "hub-home");
     const line = lineView({
@@ -1608,7 +1628,7 @@ export function hubView({
     const notice = el("div", "item-notice");
     itemView.append(head, spineHost, notice, workbenchCol);
 
-    shell.append(staleBanner, ghBanner, home, itemView);
+    shell.append(stalePlace, ghBanner, home, itemView);
     hubEl.replaceChildren(shell);
 
     ui.dom = {
@@ -4482,6 +4502,7 @@ export function hubView({
             unreadEvents: events.filter((ev) => !ev.read).length,
           },
           null,
+          { read: false },
         );
         render();
       }

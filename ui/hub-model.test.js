@@ -955,7 +955,8 @@ test("the Hub shows plans and items of the open project and its watched reposito
 
 test("what could not be read again is named, with each reason once", () => {
   assert.equal(staleText(new Map()), "");
-  assert.match(staleText(new Map([["hub", "no"]])), /read the Hub again, .* old\. .*\(no\)$/);
+  assert.match(staleText(new Map([["hub", "no"]])), /read the Hub, .* old or missing\. .*\(no\)$/);
+  assert.match(staleText(new Map([["hub", ""]])), /trying\.$/);
   assert.match(
     staleText(
       new Map([
@@ -964,6 +965,6 @@ test("what could not be read again is named, with each reason once", () => {
         ["autopilot", "busy"],
       ]),
     ),
-    /read Autopilot, your projects and the open project's pipelines again.*\(Load failed; busy\)$/,
+    /read Autopilot, your projects and the open project's pipelines, .*\(Load failed; busy\)$/,
   );
 });

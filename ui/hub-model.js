@@ -919,7 +919,8 @@ export function staleText(reads) {
     .map((what) => READ_NAMES[what]);
   const last = names.pop();
   const named = names.length > 0 ? `${names.join(", ")} and ${last}` : last;
-  const why = [...new Set(reads.values())].join("; ");
+  const why = [...new Set(reads.values())].filter(Boolean).join("; ");
+  const says = `Postil could not read ${named}, so what you see may be old or missing. It keeps trying.`;
 
-  return `Postil could not read ${named} again, so what you see may be old. It keeps trying. (${why})`;
+  return why ? `${says} (${why})` : says;
 }
