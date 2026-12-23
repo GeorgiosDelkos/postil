@@ -3487,7 +3487,7 @@ fn unlocked_stamped_save_never_caches_or_trusts_file_stamp() {
 }
 
 #[test]
-fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_pipelines() {
+fn a_thread_stays_untrusted_once_marked_or_by_another_window_s_pipeline() {
     let dir = TempDir::new("pipeline-pr-thread-untrusted");
     let runner = runner(&dir);
 
@@ -3496,7 +3496,7 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
         crate::thread::plan(&runner.repo, Some(dir.path()), "R1", "deadbeef", "pr").unwrap();
     pruned_thread.untrusted = true;
     assert!(
-        runner.is_pr_thread(&pruned_thread),
+        runner.is_untrusted(&pruned_thread),
         "persisted untrusted flag must keep thread sandboxed after pipeline pruning"
     );
 
@@ -3514,9 +3514,31 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
         crate::thread::plan(&runner.repo, Some(dir.path()), "R2", "deadbeef", "pr").unwrap();
     assert!(!legacy_thread.untrusted);
     assert!(
-        runner.is_pr_thread(&legacy_thread),
+        runner.is_untrusted(&legacy_thread),
         "PR pipeline on disk from another window must keep thread sandboxed"
     );
+    assert!(runner.holds_others_code(&pruned_thread) && runner.holds_others_code(&legacy_thread));
+
+    // Case 3: An issue Autopilot launched is sandboxed too, on the engineer's own code.
+    let mut launched = sample(
+        "R3",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    launched.owner_pid = Some(std::process::id() + 5);
+    launched.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    let own = PipelineRun {
+        id: "R4".to_owned(),
+        autopilot: None,
+        ..launched.clone()
+    };
+    write_file(&runner.repo.pipelines_file(), &[launched, own]);
+
+    let of = |id| crate::thread::plan(&runner.repo, Some(dir.path()), id, "deadbeef", "i").unwrap();
+    assert!(runner.is_untrusted(&of("R3")));
+    assert!(!runner.holds_others_code(&of("R3")));
+    assert!(!runner.is_untrusted(&of("R4")));
 }
 
 #[test]

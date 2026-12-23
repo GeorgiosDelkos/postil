@@ -222,17 +222,17 @@ impl Runner {
             .map(drop)
     }
 
-    /// What `pending`'s agent gets of team memory ([`Memory::for_run`]): nothing in the read-only
-    /// sandbox, which keeps the server from its configuration.
+    /// What `pending`'s agent gets of team memory ([`Memory::for_run`]): nothing in a sandbox,
+    /// which keeps the server from its configuration.
     fn memory_for(&self, pending: &Pending) -> RunMemory {
-        if pending.sandbox != SandboxMode::ReadOnly {
+        if pending.sandbox == SandboxMode::None {
             return self.memory.for_run(pending.memory);
         }
 
         RunMemory::None {
             notice: (pending.memory == TeamMemory::On).then(|| {
-                "team memory was not given: this run only reads, in a sandbox that keeps the \
-                 server out. The memories Postil recalled for it are in its prompt."
+                "team memory was not given: this run is in a sandbox that keeps the server out. \
+                 The memories Postil recalled for it are in its prompt."
                     .to_owned()
             }),
         }
@@ -600,7 +600,7 @@ impl Runner {
         let base = review::propose_prompt(&work, PromptProfile::of(&pending.agent.name));
         let guidance = self.guidance(
             standards::Role::ReviewPropose,
-            pending.untrusted_checkout,
+            self.holds_others_code(&pending.thread),
             pending.memory,
         );
         let with_standards =

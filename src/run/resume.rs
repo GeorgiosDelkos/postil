@@ -242,7 +242,7 @@ impl Runner {
             choice,
             cwd: &record.path,
             mcp,
-            sandboxed: self.is_pr_thread(record),
+            sandboxed: self.is_untrusted(record),
         };
 
         mismatch(session, &now).is_none().then(|| session.clone())

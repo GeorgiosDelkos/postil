@@ -106,6 +106,16 @@ fn history(site: &Site) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the record of thread `id` of `repo` says of its being untrusted: nothing when it is not.
+fn marked_untrusted(repo: &TempRepo, id: &str) -> Option<bool> {
+    let file = repo.root.join(".git/postil/threads.json");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let threads = record["threads"].as_array().unwrap();
+    let thread = threads.iter().find(|thread| thread["id"] == id).unwrap();
+
+    thread["untrusted"].as_bool()
+}
+
 /// Makes `command` the check of `repo`'s work in the settings.
 fn set_check(site: &Site, repo: &TempRepo, command: &str) {
     set_autopilot(site, |ap| {
@@ -164,6 +174,7 @@ fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
     );
     assert!(done["autopilot"].is_null(), "{done}");
     assert!(done["autopilotEnd"].is_null(), "{done}");
+    assert_eq!(marked_untrusted(&repo, &id), None);
 
     // The run logs both blocks: the pull request's as the reply holds it, and the report.
     let implement = done["implementRunId"].as_str().unwrap();
@@ -426,6 +437,7 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{record}"
     );
     assert_eq!(record["pullRequest"]["isDraft"], true, "{record}");
+    assert_eq!(marked_untrusted(&repo, id), Some(true));
 
     let branch = record["branch"].as_str().unwrap();
     assert_eq!(
@@ -468,6 +480,38 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{stored}"
     );
     assert!(stored.contains(r#""state": "done""#), "{stored}");
+}
+
+/// Each stage of an issue Autopilot builds starts in the sandbox.
+#[test]
+fn an_issue_autopilot_builds_is_built_in_the_sandbox() {
+    let (repo, site, nudges, _gh, _bare) = published("finish-autopilot-sandbox", "pipeline-pr");
+    let starts = repo.home().join("starts");
+    let script = repo.home().join("agent.sh");
+    fs::write(
+        &script,
+        format!(
+            "echo \"$POSTIL_TEST_SANDBOX\" >> '{}'\nexec {}\n",
+            starts.display(),
+            fake_agent("pipeline-pr")
+        ),
+    )
+    .unwrap();
+    set_agents(
+        &site,
+        &[("Fake", &format!("/bin/sh {}", script.display()))],
+        "Fake",
+    );
+
+    let done = built_by_autopilot(&site, &repo, 5);
+    settled(&site, &nudges, done["id"].as_str().unwrap());
+
+    let told = fs::read_to_string(&starts).unwrap();
+    assert!(!told.is_empty(), "{done}");
+    assert!(
+        told.lines().all(|sandbox| sandbox == "UntrustedWorktree"),
+        "{told}"
+    );
 }
 
 /// Autopilot turned off while a pipeline it launched runs takes no further step (owner's

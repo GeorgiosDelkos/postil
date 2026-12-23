@@ -521,7 +521,7 @@ pub(super) struct Pending {
     pub(super) review_recall: Option<ReviewSnapshots>,
     /// Workflow task and access mode for reconciling skill directives against live ACP commands.
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
-    /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
+    /// True when the thread is an untrusted one ([`Thread::untrusted`]).
     pub(super) untrusted_checkout: bool,
     /// The sandbox the agent starts in.
     pub(super) sandbox: SandboxMode,
@@ -573,10 +573,10 @@ pub(super) struct NewRun {
     pub(super) stage_read_only: bool,
     /// Workflow task and access mode for reconciling skill directives against live ACP commands.
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
-    /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
+    /// True when the thread is an untrusted one ([`Thread::untrusted`]).
     pub(super) untrusted_checkout: bool,
     /// Whether the agent starts in the sandbox that lets it write nothing of the worktree, even
-    /// in a checkout to be trusted: an issue's planner and its judge, who only read, on words
+    /// in a thread to be trusted: an issue's planner and its judge, who only read, on words
     /// anyone may have written.
     pub(super) read_only_sandbox: bool,
     /// Note ids reserved in `Slots::launching_notes` while `launch` runs outside `slots`.

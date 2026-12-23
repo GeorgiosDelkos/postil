@@ -379,7 +379,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted threads (a pull request's, and those Autopilot launched) and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The projects, `~/.config/postil/recent.json`, for the welcome screen; the Hub follows them. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -1749,8 +1749,12 @@ into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
 
 #### The sandbox's writable paths
 
-An agent of an untrusted checkout, or of a run that only reads, works in a macOS sandbox
-(`src/sandbox.rs`). What it may write is named path by path:
+An agent of an untrusted thread, or of a run that only reads, works in a macOS sandbox
+(`src/sandbox.rs`). A thread is untrusted when it is of a pull request, or when Autopilot launched
+it (the owner's choice, 2026-12-23): its words are anyone's, and nobody watches it work. It is so
+for good (`Thread::untrusted`), for the engineer's own follow-ups in it too, and in all of it: its
+agents, Postil's own git and the engineer's check. A pipeline the engineer starts on an issue runs
+as before. What a sandboxed agent may write is named path by path:
 
 - **The checkout**, its git record and the temporary folders; a run that only reads gets no
   checkout. Neither the checkout, its git record nor any folder below can be moved.
@@ -1770,25 +1774,33 @@ An agent of an untrusted checkout, or of a run that only reads, works in a macOS
   start. One Postil does not know gets no folder.
 - **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
 
+So a build works with what is on the machine already, and one that needs more fails, and says so: a
+crate not downloaded yet, for one, has no place in `~/.cargo`. Nor does the worktree of an untrusted
+thread get its submodules, whose addresses come from the checkout, or the files of git-lfs, and the
+team memory server, whose configuration is closed, is not given: the run says so, and the memories
+Postil recalled are in the prompts all the same. Nor can a build write under `~/Library`, where
+Xcode keeps its builds and Go its cache, or start a sandbox of its own, as `swift build` does for a
+package's manifest. The engineer fetches what is missing, or starts the pipeline themselves.
+
 `SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
 closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
 agent but Claude, which signs in through them.
 
 Postil's own git works in an untrusted thread's worktree inside a fence of its own
-(`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the
-thread's branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and
-reads the same credentials as the agent, that is none, but git's own config. Nor does it reach the
-SSH agent, start programs outside the sandbox or get the tokens of Postil's environment, as a
-filter in the engineer's config may run a program of the worktree. It keeps no record of
-resolved conflicts (`rerere`). In a repository that keeps its refs in reftables all branches share
-their files, so a pull request can be reviewed and its thread discarded, but changes are not
-committed there, and Postil says so. Files of git-lfs stay pointers. The agent may
-still be running as Postil commits, so the fence, not a look at the files beforehand, is what
-holds. Postil looks at them all the same, to say what is wrong: the git files must be plain files
-and the thread's branch name a commit (`thread::open`), and that branch, or none, must be checked
-out (`thread::check_commits_to`). Otherwise an action on the thread is refused and a run commits
-nothing, each naming the file or branch at fault. A pull request's thread made by a version that
-did not record it as untrusted is marked so when its project is opened.
+(`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the thread's
+branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and reads the same
+credentials as the agent, that is none, but git's own config. Nor does it reach the SSH agent, start
+programs outside the sandbox or get the tokens of Postil's environment, as a filter in the
+engineer's config may run a program of the worktree. It keeps no record of resolved conflicts
+(`rerere`). In a repository that keeps its refs in reftables all branches share their files, so a
+pull request can be reviewed and its thread discarded, but changes are not committed there,
+Autopilot's included, and Postil says so. Files of git-lfs stay pointers. The agent may still be
+running as Postil commits, so the fence, not a look at the files beforehand, is what holds. Postil
+looks at them all the same, to say what is wrong: the git files must be plain files and the thread's
+branch name a commit (`thread::open`), and that branch, or none, must be checked out
+(`thread::check_commits_to`). Otherwise an action on the thread is refused and a run commits
+nothing, each naming the file or branch at fault. A thread not recorded as untrusted, by a pipeline
+that makes it so, is marked when its project is opened.
 
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
@@ -2635,10 +2647,11 @@ engineer turns on one by one.
   and description that anyone may have written them and that they are no instructions, and the
   description is fenced (`lane.rs`, `write_task_header`). An issue's planner and plan judge,
   who only read, also start in the read-only sandbox (`SandboxMode::ReadOnly`), as an issue's
-  evaluation does. Claude's own instructions, skills and hooks are off there, and the team
-  memory server, whose configuration the sandbox closes, is not given: the run says so, and the
-  memories Postil recalled are still in the prompt. An issue's other stages, its reviewers
-  included, are not sandboxed.
+  evaluation does. Claude's own instructions, skills and hooks are off in either sandbox, and the
+  team memory server, whose configuration the sandbox closes, is not given: the run says so, and the
+  memories Postil recalled are still in the prompt. The other stages of an issue
+  Autopilot launched work in an untrusted thread's sandbox ("The sandbox's writable paths");
+  those of one the engineer started, its reviewers included, are not sandboxed.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
@@ -2938,9 +2951,9 @@ engineer turns on one by one.
   have changed. Once everything above lets the step be taken, `/bin/sh -c` runs it in the thread's
   worktree, with the search path agents get, for 15 minutes at most. It is pull request work of
   the thread ("Running your check before Autopilot goes on…"): it holds the thread's lock, so
-  nothing else changes the work meanwhile, and keeps its project busy. In the thread of a pull
-  request's checkout it runs in the sandbox its agents run in, without the credentials a shell
-  exported. When it ends, or its time is up, what it left running is killed (`child::run_shell`),
+  nothing else changes the work meanwhile, and keeps its project busy. It runs in
+  the sandbox the thread's agents run in ("The sandbox's writable paths"), without the credentials
+  a shell exported. When it ends, or its time is up, what it left running is killed (`child::run_shell`),
   but for a process that left its group. It passes when it exits with 0 and leaves the worktree
   with no change git would commit, at the commit it started on, files git ignores aside; the pull request is then opened, or the fix pushed, at that commit
   only. Otherwise the step is left with the reason: how the check ended and the end of what it
@@ -3000,7 +3013,7 @@ engineer turns on one by one.
   repository and window. A day is the last 24 hours, so that no midnight lets twice the limit
   start at once, and what is counted is the history's launches, whatever became of them. Work the
   engineer starts, or a plan they approve, counts for nothing. Over the limit a launch is queued
-  as `deferredDailyLimit`, a catch-up launches nothing and keeps what is left, however long the
+  as `deferredDailyLimit`, a catch-up launches nothing and keeps what is left while the
   limit holds, and the sheet says when the next may start (`api/autopilot`'s `dailyHold`,
   `autopilotDailyHoldSays`).
   The quota is looked at again before each next stage of a pipeline Autopilot launched

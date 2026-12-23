@@ -574,14 +574,14 @@ impl Runner {
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
 
-        let pull_requests: HashSet<&str> = pipelines
+        let untrusted: HashSet<&str> = pipelines
             .values()
-            .filter(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+            .filter(|pipeline| pipeline.is_untrusted())
             .map(|pipeline| pipeline.id.as_str())
             .collect();
         // One that cannot be written keeps its flag, and its runs are sandboxed all the same
-        // ([`Runner::is_pr_thread`]).
-        drop(thread::mark_untrusted(&repo, &pull_requests));
+        // ([`Runner::is_untrusted`]).
+        drop(thread::mark_untrusted(&repo, &untrusted));
 
         Arc::new(Self {
             repo,
@@ -801,16 +801,17 @@ impl Runner {
     }
 
     /// The repository's guidance for a prompt of `role`: what [`standards::RepoGuidance::discover`]
-    /// finds, only its trusted inline rules in an `untrusted` checkout, and the team's coding
-    /// taste for the repository's languages when `role` weighs it, `memory` is on (or auto) and
-    /// hippius-mem is Ready ([`Memory::taste`], which never waits for a check and fails open).
+    /// finds, only its trusted inline rules in a checkout of `others_code`
+    /// ([`Runner::holds_others_code`]), and the team's coding taste for the repository's
+    /// languages when `role` weighs it, `memory` is on (or auto) and hippius-mem is Ready
+    /// ([`Memory::taste`], which never waits for a check and fails open).
     pub(crate) fn guidance(
         &self,
         role: standards::Role,
-        untrusted: bool,
+        others_code: bool,
         memory: TeamMemory,
     ) -> standards::RepoGuidance {
-        self.guidance_with(role, untrusted, memory, Memory::taste)
+        self.guidance_with(role, others_code, memory, Memory::taste)
     }
 
     /// As [`Runner::guidance`], with the taste asked of `ask`: [`Memory::taste`], which waits
@@ -818,13 +819,13 @@ impl Runner {
     fn guidance_with(
         &self,
         role: standards::Role,
-        untrusted: bool,
+        others_code: bool,
         memory: TeamMemory,
         ask: fn(&Memory, &Path, &[&str]) -> Option<String>,
     ) -> standards::RepoGuidance {
         let root = self.repo.root();
         let mut guidance = standards::RepoGuidance::discover(root);
-        if untrusted {
+        if others_code {
             guidance = guidance.without_worktree_docs();
         }
 
@@ -1600,7 +1601,7 @@ impl Runner {
         });
         let new = NewRun {
             conversation,
-            untrusted_checkout: self.is_pr_thread(&record),
+            untrusted_checkout: self.is_untrusted(&record),
             ..NewRun::new(agent, memory, origin, Place::Open(Box::new(record)))
         };
 
@@ -1622,15 +1623,25 @@ impl Runner {
         opencode_in.is_some_and(|folder| crate::acp::opencode_refused_in(&folder))
     }
 
-    /// Returns whether `thread` belongs to a pull-request checkout that must be treated as
+    /// Returns whether `thread`, of a pull request or launched by Autopilot, must be treated as
     /// untrusted (Seatbelt sandbox + safe mode): checks the persisted `Thread::untrusted` flag
     /// first (surviving pipeline pruning and cross-window opens), then falls back to both
     /// in-memory and on-disk pipelines for legacy threads created before `untrusted` existed.
-    fn is_pr_thread(&self, thread: &Thread) -> bool {
+    fn is_untrusted(&self, thread: &Thread) -> bool {
         thread.untrusted
             || self
                 .pipeline_or_on_disk(&thread.id)
-                .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+                .is_some_and(|pipeline| pipeline.is_untrusted())
+    }
+
+    /// Whether `thread` may start from code others wrote, whose own rules (`AGENTS.md`) its agents
+    /// are not pointed to: each untrusted one but an issue's, which starts from the engineer's
+    /// branch. One whose pipeline is no longer known counts as such.
+    fn holds_others_code(&self, thread: &Thread) -> bool {
+        self.is_untrusted(thread)
+            && self
+                .pipeline_or_on_disk(&thread.id)
+                .is_none_or(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1736,7 +1747,7 @@ impl Runner {
 
         let origin = Origin::Remember(Remember { of: of.to_owned() });
         let new = NewRun {
-            untrusted_checkout: self.is_pr_thread(&record),
+            untrusted_checkout: self.is_untrusted(&record),
             ..NewRun::new(
                 agent,
                 TeamMemory::Off,
@@ -2164,8 +2175,8 @@ impl Runner {
             )
         };
 
-        let untrusted_checkout = self.is_pr_thread(&record);
-        let guidance = self.guidance(role, untrusted_checkout, chain.memory);
+        let untrusted_checkout = self.is_untrusted(&record);
+        let guidance = self.guidance(role, self.holds_others_code(&record), chain.memory);
         let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
         let text = skills::apply_to_prompt(
             &with_standards,
