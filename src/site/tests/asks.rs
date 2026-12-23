@@ -553,6 +553,24 @@ fn an_ask_that_edits_is_undone_and_says_so_after_a_restart_too() {
     assert_eq!(run["status"], "ended", "{run}");
 }
 
+/// Left there, the edits would be taken in by the next run's commit.
+#[test]
+fn an_ask_that_edits_is_undone_when_its_turn_s_end_panics() {
+    let repo = TempRepo::new("ask-edits-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "reviewer-writes");
+
+    site.runner().unwrap().panic_next("turn end");
+    ask(&site, "Why?");
+    let run = wait_for(&site, &nudges, "failed");
+
+    assert!(entry_kinds(&run).contains(&"undone".to_owned()), "{run}");
+    let record = thread(&site, "R1");
+    let worktree = PathBuf::from(record["path"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(worktree.join("a.txt")).unwrap(), "a\n");
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+}
+
 #[test]
 fn apply_pull_request_and_review_refuse_a_read_thread_and_discard_ends_it() {
     let repo = TempRepo::new("ask-refusals");

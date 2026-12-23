@@ -272,6 +272,25 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
     assert_eq!(index[0]["plan"], true, "{runs}");
 }
 
+/// Its run is over by then, so nothing else would end the draft.
+#[test]
+fn a_new_issue_whose_reply_postil_panics_over_fails() {
+    let repo = TempRepo::new("hub-write-issue-panics");
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", OPENS);
+
+    let id = ask_for_issue(&site, &repo, crate::panics::PANIC_HERE, &[]);
+    let failed = issue_draft_end(&site, &nudges, &id);
+
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(
+        failed
+            .to_string()
+            .contains("Postil hit an error of its own"),
+        "{failed}"
+    );
+    assert!(!gh_calls(&gh).contains("issue create"));
+}
+
 /// In the app the issue is opened when the run ends, with no page asking after it; and one
 /// `gh` is already opening is not stopped, since the issue would be there all the same.
 #[test]

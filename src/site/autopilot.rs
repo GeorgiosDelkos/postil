@@ -833,7 +833,7 @@ impl Site {
         if hold.is_some() && !self.making_disk_room.swap(true, Ordering::SeqCst) {
             let busy = std::sync::Arc::clone(&self.making_disk_room);
             let make_room = move |stop: &dyn Fn() -> bool| {
-                runner.make_room_on_disk(stop);
+                drop(crate::panics::catch(|| runner.make_room_on_disk(stop)));
                 busy.store(false, Ordering::SeqCst);
             };
 

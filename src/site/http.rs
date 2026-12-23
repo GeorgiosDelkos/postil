@@ -260,6 +260,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::ReadUsage { .. }
         | Error::ReadRun { .. }
         | Error::NoHome
+        | Error::Internal(_)
         | Error::WriteWorktree { .. }
         | Error::ReadThreads { .. }
         | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,

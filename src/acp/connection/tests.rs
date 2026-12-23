@@ -54,6 +54,37 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
     Ok((agent, events))
 }
 
+/// Postil's own panic while it reads an agent ends that agent, and its exit says why: whoever
+/// waits for it goes on.
+#[test]
+fn a_panic_while_reading_an_agent_ends_it_and_is_told_as_its_exit() {
+    let (sender, events) = mpsc::channel();
+    let search_path = std::env::var_os("PATH").expect("PATH is set");
+    let command = command("text");
+    let launch = Launch {
+        command: &command,
+        cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
+        search_path: &search_path,
+        mcp_servers: &[],
+        timeout: WAIT,
+        sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
+    };
+    let agent = Agent::spawn(&launch, move |event| match event {
+        Event::Exited { stderr } => sender.send(stderr).unwrap(),
+        _ => panic!("an event's panic"),
+    })
+    .unwrap()
+    .open_session(&SessionAsk::default())
+    .unwrap()
+    .agent;
+
+    agent.prompt(&[text("one")]).unwrap();
+    let stderr = events.recv_timeout(WAIT).expect("its exit is told");
+    assert!(stderr.contains("an event's panic"), "{stderr}");
+    assert!(!agent.is_alive());
+}
+
 /// A fresh file for the fake agent's sessions, in `dir`.
 fn sessions_file(dir: &TempDir) -> PathBuf {
     dir.path().join("sessions.json")

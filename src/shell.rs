@@ -632,9 +632,8 @@ fn build_webview(
                 return;
             }
             let answer: Answer = Box::new(move |reply| answer.respond(reply));
-            // Fails only when the request thread is gone, which in a debug build means it
-            // panicked (a release build aborts on a panic): the request is then answered here,
-            // so the page shows an error instead of waiting forever.
+            // Fails only when the request thread is gone: the request is then answered here, so
+            // the page shows an error instead of waiting forever.
             if let Err(SendError(Job::Answer(_, answer))) = jobs.send(Job::Answer(request, answer))
             {
                 let problem = "the thread that answers the page stopped; restart Postil";

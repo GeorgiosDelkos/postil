@@ -437,6 +437,57 @@ fn a_stage_the_agent_fails_says_what_the_agent_said() {
     assert!(error.contains("model overloaded"), "{failed}");
 }
 
+/// A stage whose run panics, as it runs or as the stage before it ended, fails its pipeline, and a
+/// retry goes on from there.
+#[test]
+fn a_panic_fails_the_pipeline_s_stage_and_a_retry_runs_it_again() {
+    let repo = TempRepo::new("lane-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = site_with(&repo, "pipeline", &[]);
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    runner.panic_next("event");
+    let id = start(&site, &issue("middle", 7, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["currentStage"], 0, "{failed}");
+    assert_eq!(runner.live(), []);
+
+    // Taken by the launch of the second stage, on the first one's reader thread.
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    runner.panic_next("launch");
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["currentStage"], 1, "{failed}");
+    assert_eq!(runner.live(), []);
+
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+}
+
+/// The pipeline has moved to its next stage by then, for which no run is coming.
+#[test]
+fn a_panic_as_a_stage_s_end_is_recorded_fails_that_stage_and_a_retry_goes_on() {
+    let repo = TempRepo::new("lane-end-panics");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = site_with(&repo, "pipeline", &[]);
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    runner.panic_next("stage end");
+    let id = start(&site, &issue("middle", 7, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
+    assert_eq!(failed["currentStage"], 0, "{failed}");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("Postil hit an error of its own"), "{failed}");
+
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+}
+
 #[test]
 fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again() {
     let repo = TempRepo::new("lane-stop-retry");

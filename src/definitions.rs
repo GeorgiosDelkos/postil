@@ -465,20 +465,15 @@ fn work(repo: &Repo, shared: &Shared) {
             state.requested
         };
 
-        let pass = indexer.pass(|| shared.between_files());
-        if matches!(pass, Pass::Closed) {
-            return;
-        }
-
-        // Only this thread changes the index, so it stays absent, or there, until the write.
-        if shared.read_index().is_none() {
-            // With no file to index it is empty, and the project still finishes building.
-            let built = Index::build(&indexer.files);
-            *shared.write_index() = Some(built);
-        } else if let Pass::Changed(delta) = pass
-            && let Some(index) = shared.write_index().as_mut()
-        {
-            index.apply_delta(&delta, &indexer.files);
+        match crate::panics::catch(|| look(&mut indexer, shared)) {
+            Ok(Pass::Closed) => return,
+            Ok(_) => {}
+            // Lookups find nothing until the next refresh, which starts over: what the pass was
+            // changing may be half changed.
+            Err(_) => {
+                indexer = Indexer::new(repo);
+                *shared.write_index() = Some(Index::default());
+            }
         }
 
         {
@@ -487,6 +482,27 @@ fn work(repo: &Repo, shared: &Shared) {
             shared.changed.notify_all();
         }
     }
+}
+
+/// Looks at the files once, and publishes what changed in the index.
+fn look(indexer: &mut Indexer<'_>, shared: &Shared) -> Pass {
+    let pass = indexer.pass(|| shared.between_files());
+    if matches!(pass, Pass::Closed) {
+        return pass;
+    }
+
+    // Only this thread changes the index, so it stays absent, or there, until the write.
+    if shared.read_index().is_none() {
+        // With no file to index it is empty, and the project still finishes building.
+        let built = Index::build(&indexer.files);
+        *shared.write_index() = Some(built);
+    } else if let Pass::Changed(delta) = &pass
+        && let Some(index) = shared.write_index().as_mut()
+    {
+        index.apply_delta(delta, &indexer.files);
+    }
+
+    pass
 }
 
 /// Incremental changes produced by a pass for updating the published [`Index`] in place.

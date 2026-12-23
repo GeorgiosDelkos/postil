@@ -18,6 +18,7 @@ use crate::acp::{
 use crate::effort::EffortChoice;
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
+use crate::panics;
 use crate::profile::PromptProfile;
 use crate::repo::Repo;
 use crate::review;
@@ -67,6 +68,15 @@ impl ExitGate {
     }
 }
 
+/// The snapshot after a run being taken ([`Runner::record_end_snapshot`]), over when dropped.
+struct TakingSnapshot<'a>(&'a Run);
+
+impl Drop for TakingSnapshot<'_> {
+    fn drop(&mut self) {
+        self.0.git_ended(|state| state.after_busy = false);
+    }
+}
+
 impl Runner {
     /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
     /// meanwhile (the run cancelled, the project closed). A new thread's worktree is made
@@ -91,6 +101,9 @@ impl Runner {
             pending.thread.clone(),
         );
         let start_agent = move || {
+            #[cfg(test)]
+            runner.panic_if("start");
+
             let mut pending = pending;
             let id = pending.thread.id.clone();
             let run_id = pending.run.state().header.id.clone();
@@ -187,7 +200,9 @@ impl Runner {
             (runner.notify)();
         };
         let start = move || {
-            start_agent();
+            if let Err(problem) = panics::catch(start_agent) {
+                return cleaner.end_after_panic(&run, &thread, &problem);
+            }
 
             // Every slots guard is dropped by now. A run that ended here (its worktree could not
             // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
@@ -778,11 +793,16 @@ impl Runner {
             wanted
         };
         if wanted {
-            match self.commit_worktree(run, thread, Point::After, None) {
+            // Whatever becomes of it, those who wait for `after_busy` must go on.
+            let _taking = TakingSnapshot(run);
+            let committed = panics::catch(|| self.commit_worktree(run, thread, Point::After, None))
+                .unwrap_or_else(|problem| Err(Error::Internal(problem)));
+            #[cfg(test)]
+            self.panic_if("snapshot");
+            match committed {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }
-            run.git_ended(|state| state.after_busy = false);
         }
     }
 

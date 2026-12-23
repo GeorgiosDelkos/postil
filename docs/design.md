@@ -384,6 +384,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
+| `src/panics.rs` | The log of panics, and catching one on a thread that others wait for ("When Postil's own code panics"). |
 | `src/child.rs` | Running a program to its end (`git`, `gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
 | `src/sync.rs` | `lock`, the one way a `Mutex` is locked: a poisoned one is taken as it is, and why that is safe is said on each `Mutex` field. |
 | `src/memory.rs`, `src/memory/{client,helpers}.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (Hub recall tries the persistent MCP server first and falls back to the `hippius-mem` CLI when unavailable). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
@@ -601,6 +602,32 @@ As built (`src/notes.rs`):
 - Every change holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its
   rename, so two app windows on one working tree keep each other's notes. A script that edits
   `review.json` without that lock can lose an edit made during any change.
+
+### When Postil's own code panics
+
+A panic ends the thread it is on, not the app: the release build unwinds, and what waits for that
+thread is told (`src/panics.rs`, 2026-12-23; until then a release build aborted). Every thread that
+others wait for catches a panic and does what its failing would do:
+
+- **A page request** gets a 500 that says so, and its worker takes the next one.
+- **A run** fails and says why, whichever thread it happened on: the one that launches it, its
+  start thread, or its agent's reader. Its agent is let go first, then the run's end frees the
+  thread, and its pipeline fails at that stage, so Retry works (`Runner::end_after_panic`).
+  Before the end is logged the worktree is left as a turn's end leaves it: what a read-only run
+  changed is undone, other work is committed with its snapshot (`Runner::settle_worktree`, which a
+  forced Stop and a close use too). A new thread that never got a worktree goes from the record. A
+  launch that panics is refused as any launch that fails.
+- **A plan's or an issue's reply that Postil panics over** ends that turn with the message.
+- **An agent whose output Postil could not go on reading** is ended, and its exit says why.
+- **Pull request work, a new issue, a model or quota check, a team memory check or call** fails
+  with the message. The definitions index finds nothing until its next refresh.
+- **The Hub's scheduler** goes on with its next tick.
+
+A panic on the main thread still ends the app: the window toolkit raises it again.
+
+Each panic is written to `~/.config/postil/panics.log`: the time, Postil's version, the thread, the
+place in the code and the message, its secrets masked as a command's are and cut at 2 KB. The file
+is the owner's to read and holds at most 64 KB, then loses its older half.
 
 ### Working with the repository
 
@@ -3335,9 +3362,8 @@ request, model, usage and the kinds of its content's blocks. A Claude session's 
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
 from its `cost-state` line, whose totals already hold them (with or without a cost): their
 tokens and tool calls add to its agent's and its model's totals, and a model row counts the
-session once however many of its subagents ran on that model. In a debug
-build a parser that panics ends the scan, and the next query starts another; the release build
-aborts on a panic (`panic = "abort"` in `Cargo.toml`), so there it ends the app. It is separate from the
+session once however many of its subagents ran on that model. A
+parser that panics ends the scan, and the next query starts another. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The
