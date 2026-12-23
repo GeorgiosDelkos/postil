@@ -2,10 +2,17 @@
 //! intent ask, run read-only in a thread of its own that only reads, against the fake ACP agent
 //! in `tests/fake-agent.mjs`.
 
+use super::memory::run_ended;
 use super::runs::set_reviewers;
 use super::threads::{end, thread};
 use super::*;
+use crate::profile::PromptProfile;
 use crate::run::TestDisk;
+
+/// The rules of an ask to the fake agent, which is told to run no commands.
+fn strict_rules() -> String {
+    crate::notes::ask_rules(PromptProfile::of("Fake"))
+}
 
 const ASK: &str = "postil://localhost/api/run/ask";
 
@@ -414,8 +421,8 @@ fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder()
     ask(&site, "Why?");
 
     let lines = got(&wait_for_run(&site, &nudges, "R1"));
-    let rules = crate::notes::ASK_RULES;
-    assert!(lines.contains(rules), "{lines}");
+    let rules = strict_rules();
+    assert!(lines.contains(&rules), "{lines}");
     assert!(
         lines.contains("[N1] a.txt:1\n> a\nWhy?\n"),
         "the lines quoted: {lines}"
@@ -442,7 +449,10 @@ fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder()
         assert_eq!(status, StatusCode::OK, "{reply}");
 
         let prompt = got(&wait_for_run(&site, &nudges, id));
-        assert!(prompt.contains(rules) && prompt.contains(place), "{prompt}");
+        assert!(
+            prompt.contains(&rules) && prompt.contains(place),
+            "{prompt}"
+        );
     }
 }
 
@@ -502,7 +512,7 @@ fn a_follow_up_of_an_ask_is_read_only_with_its_kept_agent_and_with_a_fresh_one()
     assert_eq!(fresh["readOnly"], true, "{fresh}");
 
     let prompt = got(&fresh);
-    assert!(prompt.contains(crate::notes::ASK_RULES), "{prompt}");
+    assert!(prompt.contains(&strict_rules()), "{prompt}");
     assert!(!prompt.contains(crate::report::ASK_AGAIN), "{prompt}");
     assert!(
         prompt.contains("The engineer now asks:\n\nAnd then?"),
@@ -947,7 +957,7 @@ fn an_evicted_ask_s_follow_up_after_a_restart_makes_a_read_only_worktree_again()
         "{follow}"
     );
     assert!(said(&follow).contains(&"edit no".to_owned()), "{follow}");
-    assert!(got(&follow).contains(crate::notes::ASK_RULES), "{follow}");
+    assert!(got(&follow).contains(&strict_rules()), "{follow}");
 
     let record = thread(&site, "R1");
     assert_eq!(record["state"], "open", "{record}");
@@ -974,4 +984,81 @@ fn the_uncommitted_changes_say_whether_the_asked_file_is_among_them() {
 
     let other = uncommitted("?file=b.txt");
     assert_eq!(other["uncommittedNoted"], serde_json::json!([]), "{other}");
+}
+
+/// A site on `repo` whose agent is the built-in Claude, played by the fake agent in `scenario`:
+/// `npx`, which Claude's command starts, is a script that starts the fake one.
+fn claude_site(repo: &TempRepo, scenario: &str) -> (Site, mpsc::Receiver<()>) {
+    let bin = repo.home().join("test-claude");
+    fs::create_dir_all(&bin).unwrap();
+    for (program, script) in [
+        ("npx", format!("#!/bin/sh\nexec {}\n", fake_agent(scenario))),
+        ("claude", "#!/bin/sh\nexit 1\n".to_owned()),
+    ] {
+        fs::write(bin.join(program), script).unwrap();
+        fs::set_permissions(bin.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let (site, nudges) = super::pipeline::site_with(repo, scenario, &[bin]);
+    let settings = serde_json::json!({
+        "enabledAgents": ["Claude"],
+        "agent": { "name": "Claude" },
+    });
+    let (status, body) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    (site, nudges)
+}
+
+/// Every run that only reads tells its agent how it may search as that agent's profile says:
+/// an ask, its follow-up to a fresh agent, a memory draft and an analysis.
+#[test]
+fn each_run_that_only_reads_tells_its_agent_how_it_may_search() {
+    for agent in ["Claude", "Fake"] {
+        read_only_runs_tell(agent);
+    }
+}
+
+fn read_only_runs_tell(agent: &str) {
+    let repo = TempRepo::new(&format!("ask-search-{agent}"));
+    let open = || match agent {
+        "Claude" => claude_site(&repo, "plain"),
+        _ => run_site(&repo, "plain"),
+    };
+    repo.write("a.txt", "a\n");
+    let rule = PromptProfile::of(agent).read_only_rule();
+    // Read from `start` on: a fresh agent's prompt quotes the ones before it, rule and all.
+    let told = |run: &serde_json::Value, start: &str| {
+        assert_eq!(run["agent"], agent, "{run}");
+        assert_eq!(run["readOnly"], true, "{run}");
+
+        let (_, prompt) = run["prompt"].as_str().unwrap().rsplit_once(start).unwrap();
+        assert_eq!(prompt.matches(rule).count(), 1, "{prompt}");
+        assert!(prompt.contains("Do not edit, create or delete"), "{prompt}");
+    };
+
+    let (site, nudges) = open();
+    ask(&site, "Why?");
+    told(&wait_for_run(&site, &nudges, "R1"), "An engineer reading");
+    drop(site);
+
+    // Another window, so a fresh agent.
+    let (site, nudges) = open();
+    let body = serde_json::json!({ "of": "R1", "text": "And then?" }).to_string();
+    let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    told(
+        &wait_for_run(&site, &nudges, "R2"),
+        "The engineer now asks:",
+    );
+
+    let draft = serde_json::json!({ "note": "N1" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/memory/draft", &draft);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    told(&run_ended(&site, &nudges, "R3"), "as a team memory");
+
+    let analyze = serde_json::json!({ "kind": "analyze" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/analysis", &analyze);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    told(&run_ended(&site, &nudges, "R4"), "Analyze this repository");
 }
