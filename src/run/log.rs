@@ -2234,7 +2234,7 @@ impl RunState {
     /// Adds what this turn ran and claims to `evidence`, when it may write: one that only reads
     /// changes nothing, and its checks are not the author's.
     pub(super) fn add_evidence(&self, evidence: &mut Evidence) {
-        if !self.header.read_only {
+        if !self.header.only_reads() {
             evidence.read(&self.entries, self.report().as_ref());
         }
     }

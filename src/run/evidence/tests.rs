@@ -50,7 +50,7 @@ fn checks_of(turns: &[Turn<'_>]) -> Vec<Check> {
 }
 
 fn text(checks: &[Check]) -> String {
-    verification(checks, &[]).unwrap_or_default()
+    verification(Some(checks), &[]).unwrap_or_default()
 }
 
 /// What the log holds is said of a command, whatever the agent claims of it.
@@ -140,8 +140,15 @@ fn work_with_no_check_in_its_log_is_unproven() {
         assert_eq!(unproven(&checks_of(&[(&turn, &[])])).as_deref(), Some(none));
     }
 
-    let said = checks_of(&[(&[], &[("cargo test", Claimed::Passed)])]);
-    assert_eq!(unproven(&said).as_deref(), Some(none));
+    // Another check that passed does not stand for the one claimed.
+    let said = checks_of(&[(
+        &[ran("1", "cargo fmt", 0)],
+        &[("cargo test", Claimed::Passed)],
+    )]);
+    assert_eq!(
+        unproven(&said).as_deref(),
+        Some("the agent says the check `cargo test` passed, and its run log does not show it")
+    );
 
     let failed = checks_of(&[(
         &[ran("1", "cargo fmt", 0)],
@@ -179,9 +186,120 @@ fn a_call_with_no_command_goes_by_its_title() {
 fn a_command_is_written_safely() {
     let secret = "API_TOKEN=abc cargo test";
     let checks = checks_of(&[(&[ran("1", secret, 1)], &[(secret, Claimed::Failed)])]);
-    assert_eq!(text(&checks), "");
+    assert_eq!(
+        text(&checks),
+        "- Failed: a command not shown, as it may hold a secret"
+    );
     assert_eq!(unproven(&checks).as_deref(), Some("a check failed"));
+
+    for secret in [
+        secret,
+        "npm test -- --password=hunter2",
+        "cargo test --token abcdef",
+    ] {
+        assert_eq!(
+            text(&checks_of(&[(&[ran("1", secret, 0)], &[])])),
+            "",
+            "{secret}"
+        );
+    }
 
     let ticks = checks_of(&[(&[ran("1", "cargo test -- `backtick`", 0)], &[])]);
     assert_eq!(text(&ticks), "- Passed: `` cargo test -- `backtick` ``");
+}
+
+/// A command that succeeds though its check may have failed proves nothing.
+#[test]
+fn a_check_whose_result_its_command_hides_is_no_pass() {
+    for hidden in [
+        "cargo test 2>&1 | tail -20",
+        "cargo test || true",
+        "cargo test; git diff",
+        "cargo test\ngit diff",
+        "cargo test &",
+        "cd ui && npm test | cat",
+    ] {
+        let checks = checks_of(&[(&[ran("1", hidden, 0)], &[])]);
+        assert_eq!(checks[0].state, State::Hidden, "{hidden}");
+        assert_eq!(
+            unproven(&checks).as_deref(),
+            Some("the run log shows no check that ran to its end"),
+            "{hidden}"
+        );
+
+        let failed = checks_of(&[(&[ran("1", hidden, 1)], &[])]);
+        assert_eq!(failed[0].state, State::Failed, "{hidden}");
+    }
+
+    for shown in [
+        "cargo test",
+        "cargo test 2>&1",
+        "cargo test &> out.txt",
+        "cargo fmt && cargo test",
+        "cd ui; npm test",
+        "git status; cargo test;",
+        "cargo test -- 'a|b; c'",
+        "set -o pipefail; cargo test | tail",
+        "cd ui && \\\n npm test",
+    ] {
+        let checks = checks_of(&[(&[ran("1", shown, 0)], &[])]);
+        assert_eq!(checks[0].state, State::Passed, "{shown}");
+    }
+
+    // A claimed command of no known kind: what comes after it still hides it.
+    let own = "scripts/check.sh | tail";
+    let claimed = checks_of(&[(&[ran("1", own, 0)], &[(own, Claimed::Passed)])]);
+    assert_eq!(
+        unproven(&claimed).as_deref(),
+        Some(
+            "the check `scripts/check.sh | tail` may have failed: the command around it hides \
+             its result"
+        )
+    );
+}
+
+/// A failure on the way does not count once the same check passed, or a wider one. A narrower one
+/// says nothing of the rest, and a claimed failure stands.
+#[test]
+fn a_failure_on_the_way_gives_way_to_a_wider_pass() {
+    let after = |failed: &str, passed: &str| {
+        checks_of(&[(
+            &[ran("1", failed, 1), edited("2"), ran("3", passed, 0)],
+            &[],
+        )])
+    };
+    for (failed, passed) in [
+        ("cargo fmt --check", "cargo fmt"),
+        ("cargo test one_test", "cargo test"),
+    ] {
+        assert_eq!(unproven(&after(failed, passed)), None, "{failed}");
+    }
+
+    for (failed, passed) in [
+        ("cargo test", "cargo test one"),
+        ("cargo test", "cargo fmt"),
+    ] {
+        assert_eq!(
+            unproven(&after(failed, passed)).as_deref(),
+            Some("the check `cargo test` failed"),
+            "{passed}"
+        );
+    }
+
+    let claimed = checks_of(&[(
+        &[ran("1", "cargo test one", 1), ran("2", "cargo test", 0)],
+        &[("cargo test one", Claimed::Failed)],
+    )]);
+    assert!(unproven(&claimed).is_some());
+}
+
+#[test]
+fn a_log_that_cannot_be_read_is_said() {
+    assert_eq!(
+        verification(None, &["cargo test".to_owned()]).as_deref(),
+        Some(
+            "- What the checks came to is not known: a run log could not be read\n\
+             - [ ] cargo test"
+        )
+    );
 }

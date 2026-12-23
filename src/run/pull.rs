@@ -39,7 +39,7 @@ use crate::notes;
 use crate::repo::{PushTarget, Repo};
 use crate::review::one_line;
 use crate::run::conflicts::{self, Prepared};
-use crate::run::evidence::{self, Evidence};
+use crate::run::evidence::{self, Check, Evidence};
 use crate::run::log::{hold_thread_lock, log_file, read_header, run_number, run_numbers};
 use crate::run::{FollowEffort, PrChange, Runner};
 use crate::settings::{Settings, TeamMemory};
@@ -1178,33 +1178,33 @@ impl Runner {
             .map(|run| run.state().pr_run_summary())
     }
 
-    /// What the turns `ids`, in the order they ran, show of the checks of their work
-    /// ([`Evidence`]).
+    /// What the checks of the work of the runs `ids` came to ([`Evidence`]), theirs and those of
+    /// every review and follow-up of them.
     ///
     /// # Errors
     ///
-    /// As [`Runner::run_by_id`], for the first that cannot be read.
-    pub(super) fn evidence_of(&self, ids: &[String]) -> Result<Evidence> {
+    /// As [`Runner::run_by_id`], for the first log that cannot be read.
+    pub(super) fn checks_of(&self, ids: Vec<String>) -> Result<Vec<Check>> {
         let mut evidence = Evidence::default();
-        for id in ids {
-            self.run_by_id(id)?.state().add_evidence(&mut evidence);
+        for id in self.with_later_turns(ids) {
+            self.run_by_id(&id)?.state().add_evidence(&mut evidence);
         }
 
-        Ok(evidence)
+        Ok(evidence.checks())
     }
 
-    /// The runs of thread `id`, one of notes, oldest first: its first run, its reviews and its
-    /// follow-ups. A log that cannot be read is passed over, as [`Runner::followed_by`] does.
-    fn turns_of(&self, id: &str) -> Vec<String> {
-        let first = run_number(id);
+    /// The runs `turns`, and every later review and follow-up of one of them, oldest first. A
+    /// log whose header cannot be read is passed over, as [`Runner::followed_by`] does.
+    fn with_later_turns(&self, mut turns: Vec<String>) -> Vec<String> {
+        let first = turns.iter().filter_map(|id| run_number(id)).min();
         let dir = self.repo.runs_dir();
-        let mut turns = vec![id.to_owned()];
         for number in run_numbers(&dir).unwrap_or_default() {
-            if Some(number) <= first {
+            let id = format!("R{number}");
+            if Some(number) <= first || turns.contains(&id) {
                 continue;
             }
 
-            let Ok(header) = read_header(&log_file(&dir, &format!("R{number}"))) else {
+            let Ok(header) = read_header(&log_file(&dir, &id)) else {
                 continue;
             };
             let of = header
@@ -1212,9 +1212,11 @@ impl Runner {
                 .map(|follow_up| follow_up.of)
                 .or_else(|| header.review.map(|stage| stage.of));
             if of.is_some_and(|of| turns.contains(&of)) {
-                turns.push(header.id);
+                turns.push(id);
             }
         }
+
+        turns.sort_by_key(|id| run_number(id));
 
         turns
     }
@@ -1271,8 +1273,8 @@ impl Runner {
             push_section(&mut sections, "Changes", &changes);
         }
 
-        let evidence = self.evidence_of(&self.turns_of(id)).unwrap_or_default();
-        if let Some(verification) = evidence::verification(&evidence.checks(), &[]) {
+        let checks = self.checks_of(vec![id.to_owned()]).ok();
+        if let Some(verification) = evidence::verification(checks.as_deref(), &[]) {
             push_section(&mut sections, "Verification", &verification);
         }
 

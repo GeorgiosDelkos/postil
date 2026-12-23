@@ -535,7 +535,7 @@ fn autopilot_opens_no_pull_request_whose_checks_failed_or_never_ran() {
         ("pipeline-pr-fails", "the check `cargo test` failed"),
         (
             "pipeline-pr-unchecked",
-            "the run log shows no check that ran to its end",
+            "the agent says the check `cargo test` passed, and its run log does not show it",
         ),
     ];
     for (scenario, why) in cases {
@@ -557,14 +557,14 @@ fn autopilot_opens_no_pull_request_whose_checks_failed_or_never_ran() {
     }
 }
 
-/// A fix of failing checks is not pushed either when its agent ran no check.
+/// A fix of failing checks is not pushed either when its agent ran no check, whatever it says.
 #[test]
-fn autopilot_pushes_no_fix_that_ran_no_check() {
+fn autopilot_pushes_no_fix_whose_check_its_log_does_not_show() {
     let (repo, site, _nudges, gh, bare) = published("finish-fix-unchecked", "pipeline");
     let (pr, failed) = failing_pull_request(&repo, &site, &gh);
     site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     let done = stepped(&site, 12);
-    let why = "the run log shows no check that ran to its end";
+    let why = "the agent says the check `cargo test` passed, and its run log does not show it";
     assert_eq!(
         done["autopilotEnd"],
         serde_json::json!({ "state": "left", "why": why })

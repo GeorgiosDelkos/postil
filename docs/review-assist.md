@@ -183,11 +183,26 @@ a command as `completed` ("Open questions", 5). With no exit code, the states re
   and under it every other command the run ran.
 - A claim matches a logged command when the texts are equal after trimming and collapsing
   spaces. Anything looser would show a claim as seen that was not.
-- A pull request's prefilled Verification section, and Autopilot before it opens or pushes, read
-  the same evidence (`src/run/evidence.rs`), over every turn that did the work: a later turn's
-  edit makes an earlier check stale. The section gives the log's state of each claimed check,
-  then of each other command of a kind Postil knows for a check. It leaves out one of those that
-  failed, and any command that may hold a secret.
+
+#### Checks before a pull request
+
+A pull request's prefilled Verification section, and Autopilot before it opens or pushes, read
+the same evidence (`src/run/evidence.rs`) over every turn that could write: the implementer's
+tries, the judge, the follow-ups. A command counts by its last run, and a later turn's edit makes
+an earlier pass stale. A check is a command an agent's report names, or one of the kinds Postil
+knows (`cargo test`, `eslint`), which here it does look for.
+
+- **A result its command hides is no pass.** `cargo test | tail`, `cargo test || true` and
+  `cargo test; git diff` succeed when the tests fail. After `&&`, or as the last command, a
+  check's result shows.
+- **A failure on the way gives way** when no report names it and the same check, or a wider one
+  (`cargo test` after `cargo test one`), passed after it.
+- **Autopilot leaves the step to the engineer** when a check failed, when the log does not show
+  that one a report names passed, or when no check ran to its end. A pass before a later edit is
+  enough here.
+- **The section** gives the log's state of each check a report names, then of up to 8 others. It
+  leaves out one of those that failed, and names no command that may hold a secret. A pull
+  request whose title and text the agent wrote keeps that text and has no such section.
 
 ### Ask without changing
 

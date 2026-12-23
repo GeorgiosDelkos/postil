@@ -2790,11 +2790,8 @@ engineer turns on one by one.
   - the agent wrote no title and text for the pull request: Autopilot opens none with a
     text Postil put together;
   - the fix's thread holds no commit the pull request lacks;
-  - the run logs of the work, from its implementer's on, show a check that failed and did not
-    pass when it ran again, or no check that ran to its end, or cannot be read. A check is a
-    command an agent's report names, or one of the kinds Postil knows (`cargo test`, `eslint`);
-    the log says what came of it, whatever the agent claims (docs/review-assist.md, "Evidence on
-    the run"). A check that passed before a later edit is enough here;
+  - the run logs of the work, from its implementer's first try on, do not show that its checks
+    passed (docs/review-assist.md, "Checks before a pull request"), or cannot be read;
   - Autopilot was turned off since it launched the pipeline.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left

@@ -536,17 +536,28 @@ impl PipelineRun {
         })
     }
 
-    /// The runs of the pipeline's work, oldest first: the implementer's and every one after it.
+    /// The runs of the pipeline's work: the implementer's, from its first try on, as a retry goes
+    /// on in the same worktree, and every one after it.
     fn work_runs(&self) -> Vec<String> {
-        let Some(first) = self.implementer_run().and_then(run_number) else {
+        let Some(implementer) = self.implementer_run().and_then(run_number) else {
             return Vec::new();
         };
 
-        let later = self
-            .run_ids()
-            .filter_map(run_number)
-            .filter(|number| *number > first);
-        let numbers: BTreeSet<u64> = later.chain([first]).collect();
+        let implements = |index: usize| {
+            let stage = self.stages.get(index);
+            stage.is_some_and(|stage| stage.kind == StageKind::Implement)
+        };
+        let first = self
+            .earlier_tries
+            .iter()
+            .filter(|done| implements(done.stage))
+            .filter_map(|done| run_number(&done.run_id))
+            .fold(implementer, u64::min);
+        let later = self.run_ids().filter_map(run_number);
+        let numbers: BTreeSet<u64> = later
+            .filter(|number| *number > first)
+            .chain([first, implementer])
+            .collect();
 
         numbers
             .into_iter()
@@ -3894,8 +3905,8 @@ impl Runner {
             }
         };
 
-        nothing_to_send.or_else(|| match self.evidence_of(&pipeline.work_runs()) {
-            Ok(evidence) => evidence::unproven(&evidence.checks()),
+        nothing_to_send.or_else(|| match self.checks_of(pipeline.work_runs()) {
+            Ok(checks) => evidence::unproven(&checks),
             Err(error) => Some(format!(
                 "its checks could not be read: {}",
                 error_chain(&error)
@@ -4347,9 +4358,9 @@ impl Runner {
         }
 
         // 3. Verification: executed verification commands + report checks + plan test checklist.
-        let evidence = self.evidence_of(&pipeline.work_runs()).unwrap_or_default();
+        let checks = self.checks_of(pipeline.work_runs()).ok();
         let plan_tests: &[String] = pipeline.plan.as_ref().map_or(&[], |p| p.tests.as_slice());
-        if let Some(verify_md) = evidence::verification(&evidence.checks(), plan_tests) {
+        if let Some(verify_md) = evidence::verification(checks.as_deref(), plan_tests) {
             push_section(&mut body, "Verification", &verify_md);
         }
 
