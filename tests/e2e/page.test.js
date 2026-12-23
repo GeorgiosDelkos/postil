@@ -1451,7 +1451,42 @@ test("a message to a lane's thread is brought into view, under its findings", as
   await inView(page, "R3");
 });
 
-// The timeline mounts the plan again with each redraw, every second while an agent works: that
+test("a running item's clock goes on without drawing the Hub again", async (t) => {
+  const { page, api } = await openProject(t, "hang");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const says = page.locator("#hub .spine-say");
+  await says.filter({ hasText: / · \d+s/ }).waitFor({ state: "attached" });
+
+  // Each draw of the Hub sets whether its timeline is hidden, as it was or not.
+  await page.evaluate(() => {
+    window.draws = { count: 0, last: performance.now() };
+    const count = (records) => {
+      window.draws.count += records.length;
+      window.draws.last = performance.now();
+    };
+    new MutationObserver(count).observe(document.querySelector("#hub .hub-home"), {
+      attributeFilter: ["hidden"],
+    });
+  });
+
+  // The run's start draws it a few times, on a slow machine for a while. Drawn by the clock too, it
+  // would never be still for longer than a second.
+  await until(page, async () => (await (await fetch("api/run")).json())?.status === "running");
+  await page.waitForFunction(() => performance.now() - window.draws.last > 2500);
+  await page.evaluate(() => (window.draws.count = 0));
+  const before = await says.textContent();
+  await page.waitForTimeout(4200);
+  assert.notEqual(await says.textContent(), before);
+
+  // One at most: the minute may turn, which the ages shown follow.
+  const draws = await page.evaluate(() => window.draws.count);
+  assert.ok(draws <= 1, `drawn ${draws} times`);
+});
+
+// The timeline mounts the plan again with each redraw, many a second while an agent works: that
 // put off the next reading of the plans each time, and "Preparing…" stayed for the whole turn.
 test("a planner's turn is followed while the timeline redraws", async (t) => {
   const { page, api } = await openProject(t, "plain");

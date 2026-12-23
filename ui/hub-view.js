@@ -98,6 +98,7 @@ import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
 import {
+  buildItemTimeline,
   issueStageOfPipeline,
   resolveInspectedStage,
   summarizePostFixReview,
@@ -336,6 +337,9 @@ export function hubView({
     inspMinute: null,
     liveRaf: null,
     timelineClock: null,
+    // The item the clock runs for, as last drawn, and the minute it was drawn in.
+    clockItem: null,
+    drawnMinute: null,
   };
 
   const models = modelReports({
@@ -1654,17 +1658,31 @@ export function hubView({
     return ui.dom;
   }
 
-  function syncTimelineClock(isActive) {
-    if (!isActive || !ui.shown) {
+  // Keeps the time a running item says it has run up to date. Its words alone are written: the
+  // Hub is drawn again only as the minute turns, for the ages it shows.
+  function tickTimeline() {
+    if (!ui.shown || document.hidden) return;
+
+    const nowMs = Date.now();
+    if (Math.floor(nowMs / 60_000) !== ui.drawnMinute) {
+      render();
+
+      return;
+    }
+
+    const { stages } = buildItemTimeline(ui.clockItem, { nowMs });
+    ui.dom.spine.tell(stages.find((stage) => stage.id === ui.shownStage?.stageId));
+  }
+
+  function syncTimelineClock(item) {
+    ui.clockItem = item?.timeline?.isActive ? item : null;
+    if (!ui.clockItem || !ui.shown) {
       clearInterval(ui.timelineClock);
       ui.timelineClock = null;
       return;
     }
     if (!ui.timelineClock) {
-      ui.timelineClock = setInterval(() => {
-        if (!ui.shown || document.hidden) return;
-        render();
-      }, 1000);
+      ui.timelineClock = setInterval(tickTimeline, 1000);
     }
   }
 
@@ -1752,9 +1770,10 @@ export function hubView({
       ui.selectedSynthesizedPipeId = null;
     }
 
-    syncTimelineClock(Boolean(selected?.timeline?.isActive));
+    syncTimelineClock(selected);
 
     const minuteBucket = Math.floor(nowMs / 60_000);
+    ui.drawnMinute = minuteBucket;
     ui.lanes = currentLanes(model, nowMs);
     renderTopBar(dom);
 

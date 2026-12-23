@@ -98,11 +98,16 @@ export function spineView({ host, onSelect }) {
         node.head.replaceChildren(uiIcon(icon));
       }
     });
+    tell(current);
+  }
+
+  // Says how it is with stage `current`, under the row; the text alone changes.
+  function tell(current) {
     const text = [current?.headline, current?.subline].filter(Boolean).join(" · ");
     if (say.textContent !== text) say.textContent = text;
     say.title = current?.preview ?? "";
     say.hidden = !text;
   }
 
-  return { render };
+  return { render, tell };
 }
