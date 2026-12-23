@@ -911,10 +911,6 @@
   --summary-tone: var(--attention);
 }
 
-.summary-pending {
-  --summary-tone: var(--border-strong);
-}
-
 .run-summary-head {
   display: flex;
   align-items: center;
@@ -965,22 +961,6 @@
   }
 }
 
-/* A pipeline's bar: one segment per stage, each in its stage's tone. */
-.run-progress.segmented {
-  background: none;
-}
-
-.run-progress-segment {
-  flex: 1;
-  height: 100%;
-  background: var(--summary-tone);
-  border-radius: var(--radius-xs);
-}
-
-.run-progress-segment.summary-busy {
-  animation: pulse 3.6s ease-in-out infinite;
-}
-
 .run-summary-facts {
   display: flex;
   flex-wrap: wrap;
@@ -1000,12 +980,6 @@
   font-size: var(--fs-sm);
   color: var(--text-muted);
   overflow-wrap: anywhere;
-}
-
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* The dividers between the panes: each sits in the 10 px gap beside its pane, shows a line

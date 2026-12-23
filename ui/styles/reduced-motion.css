@@ -10,7 +10,6 @@
   .prompt-preview:not([hidden]),
   .ui-icon.spinning,
   .map-run-dot,
-  .run-progress-segment.summary-busy,
   .status-icon.starting,
   .status-icon.working,
   .sheet[open],
@@ -21,11 +20,7 @@
   .spine-head::after,
   .orb::after,
   .welcome.is-arriving
-    :is(
-      .welcome-epigraph > *,
-      .welcome-contents > :not(.project-tiles),
-      .project-tiles > *
-    ),
+    :is(.welcome-epigraph > *, .welcome-contents > :not(.project-tiles), .project-tiles > *),
   .welcome-quote > span,
   .is-holding,
   .hover-hint:popover-open,

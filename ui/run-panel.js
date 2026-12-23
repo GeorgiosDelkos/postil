@@ -139,10 +139,9 @@ export function runPanel({
     // A memory draft or an analysis run started, which no read of the latest run finds: followed
     // from now on, its thread busy.
     started: store.started,
-    // Opens the dialog of run `id`'s thread, one of its steps, or a review finding.
+    // Opens the dialog of run `id`'s thread, or one of its steps.
     openRun: (id) => dialog.open({ kind: "run", id }),
     openStep: (id, key) => dialog.open({ kind: "step", id, key }),
-    openFinding: (id, finding) => dialog.open({ kind: "finding", id, finding }),
     // Draws the open dialog again when what it shows changed: an analysis read since changes
     // its Change map.
     drawDialog: dialog.draw,

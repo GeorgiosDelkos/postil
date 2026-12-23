@@ -2051,7 +2051,6 @@ export function codeView({
     jumpToName,
     stepHistory,
     isRendered,
-    setMarkdownMode,
     scrollToAnchor,
   };
 }

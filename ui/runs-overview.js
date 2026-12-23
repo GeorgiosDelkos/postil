@@ -75,59 +75,6 @@ export function checksOf(turn) {
   return result;
 }
 
-// Collects every item currently waiting for human input across live runs and active pipelines:
-// open permission requests, open agent questions, and Hard Lane Plan Gates.
-export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
-  const items = [];
-  for (const pipeline of pipelines) {
-    if (pipeline.status === "awaitingGate") {
-      items.push({
-        kind: "gate",
-        key: `gate:${pipeline.id}`,
-        pipelineId: pipeline.id,
-        pipeline,
-        title: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}: ${pipeline.title}`,
-      });
-    } else if (pipeline.status === "needsDecision") {
-      items.push({
-        kind: "decision",
-        key: `decision:${pipeline.id}`,
-        pipelineId: pipeline.id,
-        pipeline,
-        decision: pipeline.decision ?? null,
-        title: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}: ${pipeline.title}`,
-      });
-    }
-  }
-
-  for (const run of liveRuns) {
-    const folded = foldRun(run.entries).items;
-    const permission = openPermission(folded);
-    if (permission) {
-      items.push({
-        kind: "permission",
-        key: `permission:${run.id}:${permission.request}`,
-        runId: run.id,
-        run,
-        permission,
-      });
-    }
-
-    const question = openQuestion(folded);
-    if (question) {
-      items.push({
-        kind: "question",
-        key: `question:${run.id}:${question.request}`,
-        runId: run.id,
-        run,
-        question,
-      });
-    }
-  }
-
-  return items;
-}
-
 // Builds the ordered list of root run threads to display, newest first, preserving older thread
 // roots that have a live run or a recent follow-up so active work never vanishes behind newer
 // analysis or review runs. `maxRuns` bounds how many of the newest ids are read.
@@ -207,78 +154,6 @@ export function collectRunThreads({
   }
 
   return threads;
-}
-
-export function filterRunsAndPipelines({
-  pipelines = [],
-  threads = [],
-  filter = "all",
-  query = "",
-}) {
-  const needle = query.trim().toLowerCase();
-
-  const matchesPipeline = (pipeline) => {
-    if (filter === "live" && pipeline.status !== "running") return false;
-
-    if (
-      filter === "attention" &&
-      pipeline.status !== "awaitingGate" &&
-      pipeline.status !== "needsDecision"
-    ) {
-      return false;
-    }
-
-    if (
-      filter === "completed" &&
-      (isPipelineActive(pipeline) || pipeline.status === "needsDecision")
-    ) {
-      return false;
-    }
-
-    if (!needle) return true;
-
-    const haystack = [
-      pipeline.id,
-      pipeline.lane,
-      pipeline.kind,
-      `#${pipeline.number}`,
-      pipeline.title,
-      pipeline.status,
-      ...(pipeline.stages ?? []).map((s) => `${s.label} ${s.agent} ${s.model ?? ""}`),
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-
-    return haystack.includes(needle);
-  };
-
-  const matchesThread = (entry) => {
-    if (filter === "pipelines") return false;
-    if (filter === "live" && !entry.live) return false;
-    if (filter === "attention" && !entry.needsAttention) return false;
-    if (filter === "completed" && entry.live) return false;
-    if (!needle) return true;
-
-    const haystack = [
-      entry.id,
-      entry.latest?.id,
-      entry.root?.agent,
-      ...(entry.root?.notes ?? []),
-      entry.latest ? statusWord(entry.latest) : "",
-      entry.problem ?? "",
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-
-    return haystack.includes(needle);
-  };
-
-  return {
-    pipelines: pipelines.filter(matchesPipeline),
-    threads: threads.filter(matchesThread),
-  };
 }
 
 /**

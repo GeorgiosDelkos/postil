@@ -470,13 +470,6 @@ function finalizeTimeline(track, stages, { headline, activity, tone, microBadge 
     index: idx + 1,
   }));
   const defaultStageId = defaultStageForTimeline(indexed);
-  const activeStage =
-    indexed.find((s) => s.state === "active") ??
-    indexed.find((s) => s.state === "failed") ??
-    indexed.find((s) => s.state === "attention") ??
-    indexed.find((s) => s.id === defaultStageId) ??
-    indexed[0] ??
-    null;
   const needsAttention = indexed.some((s) => s.state === "attention" || s.state === "failed");
   const isActive = indexed.some((s) => s.state === "active");
 
@@ -485,7 +478,6 @@ function finalizeTimeline(track, stages, { headline, activity, tone, microBadge 
     tone,
     headline,
     activity,
-    activeStageId: activeStage?.id ?? null,
     defaultStageId,
     needsAttention,
     isActive,

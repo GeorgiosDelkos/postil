@@ -7,95 +7,10 @@
 import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { plainTitle } from "./line-model.js";
-import { statusLine } from "./run.js";
-import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
-import {
-  DONE_SHOWN,
-  ancestorsOf,
-  flattenVisibleTree,
-  isNodeExpanded,
-  stepTreeKey,
-} from "./work-tree.js";
-
-export { DONE_SHOWN };
+import { ancestorsOf, flattenVisibleTree, isNodeExpanded, stepTreeKey } from "./work-tree.js";
 
 // The marks that have an icon, the one the timeline shows; an agent is its initial.
 const MARK_ICON = { PR: "pr", "#": "issue", "¶": "note", R: "alertCircle" };
-
-/**
- * Legacy flat grouping helper kept for unit tests and compatibility.
- */
-export function groupInbox({ pipelines = [], threads = [], everything = false }) {
-  const needsYou = [];
-  const working = [];
-  const done = [];
-  for (const pipeline of pipelines) {
-    const item = {
-      kind: "pipeline",
-      id: pipeline.id,
-      title: pipeline.title,
-      sub: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}`,
-    };
-    if (pipeline.status === "awaitingGate") {
-      needsYou.push({ ...item, tone: "attention", sub: `${item.sub} · Plan Gate` });
-    } else if (pipeline.status === "needsDecision") {
-      needsYou.push({ ...item, tone: "attention", sub: `${item.sub} · Needs Decision` });
-    } else if (isPipelineActive(pipeline)) {
-      working.push({ ...item, tone: "live", sub: `${item.sub} · Working` });
-    } else {
-      const sub = `${item.sub} · ${pipelineStatusLabel(pipeline.status)}`;
-      done.push({ ...item, tone: "done", sub });
-    }
-  }
-
-  for (const thread of threads) {
-    if (!thread.root) {
-      if (thread.problem) {
-        done.push({
-          kind: "run",
-          id: thread.id,
-          title: thread.id,
-          sub: "Could not be read",
-          tone: "done",
-        });
-      }
-      continue;
-    }
-    const item = {
-      kind: "run",
-      id: thread.id,
-      title: runTitle(thread.root),
-      sub: `${thread.root.agent} · ${statusLine(thread.latest ?? thread.root).text}`,
-    };
-    if (thread.needsAttention) needsYou.push({ ...item, tone: "attention" });
-    else if (thread.live) working.push({ ...item, tone: "live" });
-    else done.push({ ...item, tone: "done" });
-  }
-
-  done.sort((a, b) => runNumber(b.id) - runNumber(a.id));
-  const shown = everything ? done : done.slice(0, DONE_SHOWN);
-
-  return { needsYou, working, done: shown, doneCount: done.length };
-}
-
-function runNumber(id) {
-  const number = Number(/^R(\d+)$/.exec(id)?.[1]);
-  return Number.isFinite(number) ? number : 0;
-}
-
-export function runTitle(root) {
-  if (root.title?.trim()) return root.title.trim();
-  if (root.notes?.length) return root.notes.join(" · ");
-  return root.id;
-}
-
-export function inboxSummary({ needsYou, working }) {
-  const parts = [];
-  if (needsYou.length) parts.push(`${needsYou.length} need${needsYou.length === 1 ? "s" : ""} you`);
-  if (working.length) parts.push(`${working.length} working`);
-
-  return parts.join(" · ");
-}
 
 function digestNode(node, expandedMap, forcedOpen) {
   const expanded = isNodeExpanded(node, expandedMap, forcedOpen);

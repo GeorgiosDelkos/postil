@@ -2223,8 +2223,7 @@ act on it.
    one may still come. A tab with nothing in it is left out.
 
 The Runs view's detail of a run is laid out the same way, its follow-up box under the pane's
-header so it stays in sight; a pipeline's detail leads with the same summary, its bar one
-segment per stage (`pipelineSummary`) and the failed stage's error under it. What needs an answer
+header so it stays in sight. What needs an answer
 now is the exception, above the runs, for every run under way: a card for an agent's open
 question, which opens the run's dialog with the question at its top (the note's dialog shows
 it too), and a permission request Postil could not answer, named with its run. The tray
