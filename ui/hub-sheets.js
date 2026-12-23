@@ -146,6 +146,7 @@ const OUTCOMES = {
   deferredCiFix: ["Waiting for the fix of its checks", "you"],
   deferredChecks: ["Waiting for its checks", "you"],
   deferredDisk: ["Waiting for disk space", "you"],
+  deferredDailyLimit: ["Waiting for the daily limit", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
@@ -339,6 +340,18 @@ export function autopilotDiskHoldSays(ap) {
   return `Launches are held: ${why}. They start once there is room; ending threads frees some.`;
 }
 
+// That the daily limit on launches is reached, and when the next may start, while Autopilot runs: a
+// catch-up records nothing then. `nowSecs` is the clock.
+export function autopilotDailyHoldSays(ap, nowSecs = Date.now() / 1000) {
+  if (!ap?.enabled || ap.paused || !ap.dailyHold) return null;
+
+  const { limit, until } = ap.dailyHold;
+  const minutes = Math.max(1, Math.ceil((until - nowSecs) / 60));
+  const wait = minutes < 60 ? `${minutes} min` : `${Math.ceil(minutes / 60)} h`;
+
+  return `Launches are held: Autopilot started ${limit} in the last 24 hours, the most you let it. The next may start in ${wait}.`;
+}
+
 // What the catch-up of the rules turned on would launch first in each repository, held for
 // the disk, while Autopilot runs: a catch-up queues and records nothing, so this is where it
 // is said, for as long as the hold lasts, and that it is tried again (#381). The scheduler
@@ -421,6 +434,8 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (paused) rows.push(el("p", "hub-ap-note hub-ap-paused-note", paused));
   const disk = autopilotDiskHoldSays(ap);
   if (disk) rows.push(el("p", "hub-ap-note hub-ap-disk-note tone-you", disk));
+  const daily = autopilotDailyHoldSays(ap);
+  if (daily) rows.push(el("p", "hub-ap-note hub-ap-daily-note tone-you", daily));
   for (const held of autopilotCatchUpHeldSays(ap)) {
     rows.push(el("p", "hub-ap-note hub-ap-catch-up-note tone-you", held));
   }

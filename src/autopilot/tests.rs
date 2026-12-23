@@ -78,6 +78,26 @@ fn sample_issue(title: &str, labels: &[&str]) -> HubItem {
 }
 
 #[test]
+fn a_daily_limit_holds_until_the_launch_that_took_its_last_place_is_a_day_old() {
+    const NOW: u64 = 1_000_000;
+    const DAY: u64 = 24 * 60 * 60;
+    let hold = |launches: &[u64], limit| daily_hold(launches.iter().copied(), limit, NOW);
+    let until = |until| Some(DailyHold { limit: 2, until });
+
+    assert_eq!(hold(&[], 1), None);
+    assert_eq!(hold(&[NOW - 5], 2), None);
+    assert_eq!(hold(&[NOW - 50, NOW - 5], 2), until(NOW - 50 + DAY));
+    // A limit lowered under what was launched waits for the launch that leaves room.
+    assert_eq!(
+        hold(&[NOW - 90, NOW - 5, NOW - 50], 2),
+        until(NOW - 50 + DAY)
+    );
+    // A launch a day old counts no more.
+    assert_eq!(hold(&[NOW - DAY, NOW - 5], 2), None);
+    assert_eq!(hold(&[NOW - DAY + 1, NOW - 5], 2), until(NOW + 1));
+}
+
+#[test]
 fn auto_review_pr_skips_drafts_and_ignored_labels() {
     let settings = AutopilotSettings {
         enabled: true,

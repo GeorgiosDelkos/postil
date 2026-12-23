@@ -76,6 +76,7 @@ import {
   setAutoTriage,
   setIssueEvalIntervalHours,
   updateAutopilot,
+  dailyLimits,
   checkedRepositories,
   setCheckCommands,
   setEnabled,
@@ -917,6 +918,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       { disabled: locked() },
     );
 
+    const dailySelect = selectBox(
+      "autopilot-daily-limit",
+      "Most launches in a day",
+      [["", "No limit"], ...dailyLimits(ap.dailyLaunchLimit).map((n) => [String(n), String(n)])],
+      String(ap.dailyLaunchLimit ?? ""),
+      (value) => patch({ dailyLaunchLimit: Number(value) || null }),
+      { disabled: locked() },
+    );
+
     // The rules can be chosen while Autopilot is off, when they start nothing, so that what the
     // catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
     const reviewToggle = toggleSwitch(
@@ -1006,6 +1016,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
             "Starts nothing more once an agent has used this much of its quota",
             quotaSelect,
             { icon: "activity" },
+          ),
+          settingRow(
+            "Launches a day",
+            "The most Autopilot starts in any 24 hours, over every project. The rest wait.",
+            dailySelect,
+            { icon: "clock" },
           ),
         ),
       ),

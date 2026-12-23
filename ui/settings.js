@@ -408,6 +408,7 @@ const DEFAULT_AUTOPILOT = {
   notifications: "highSignal",
   maxConcurrentPipelines: 2,
   quotaPauseThresholdPercent: 80,
+  dailyLaunchLimit: null,
   autoReviewPrs: false,
   autoPlanHighPriorityIssues: false,
   autoFixMyFailingCi: false,
@@ -423,6 +424,14 @@ export function autopilotOf(settings) {
 // Updates one or more proactive Hub / Autopilot settings fields.
 export function updateAutopilot(settings, patch) {
   return { settings: { ...settings, autopilot: { ...autopilotOf(settings), ...patch } } };
+}
+
+// The daily limits on launches offered, `current` among them, which a file edited by hand may hold.
+export function dailyLimits(current) {
+  const offered = new Set([5, 10, 20, 50]);
+  if (current) offered.add(current);
+
+  return [...offered].toSorted((a, b) => a - b);
 }
 
 // The repositories that may have a check command, by path: the ones the Hub watches, then any other

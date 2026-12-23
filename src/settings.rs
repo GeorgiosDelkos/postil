@@ -26,9 +26,9 @@
 //! - the agent notes are sent to, the analyzer, every reviewer, and every slot of a capability
 //!   tier (fast, standard, frontier), is an enabled agent. A reviewer may be listed more than
 //!   once: each entry is one independent review;
-//! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, and pauses at a quota
-//!   threshold of 10 to 100 %; the command that checks a repository is one line of at most 1000
-//!   characters, and its repository an absolute path;
+//! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, launches 1 to 100 a day
+//!   at most when limited, and pauses at a quota threshold of 10 to 100 %; the command that checks
+//!   a repository is one line of at most 1000 characters, and its repository an absolute path;
 //! - a slot's model, when set, is 1 to 200 characters with no space at either end and no
 //!   control character. Whether the agent offers it is checked when a run starts, against
 //!   the list the agent reports then (`acp`, `Starting::open_session`).
@@ -61,6 +61,9 @@ pub(crate) const FONT_SIZES: RangeInclusive<u8> = 11..=20;
 
 /// The tab widths offered, in columns: the ones in common use.
 pub(crate) const TAB_WIDTHS: [u8; 3] = [2, 4, 8];
+
+/// The launches a day the engineer may let Autopilot make at most.
+pub(crate) const DAILY_LAUNCHES: RangeInclusive<u8> = 1..=100;
 
 /// The longest custom agent name, in characters. Arbitrary: it fits one row of the dialog.
 const MAX_NAME: usize = 40;
@@ -211,6 +214,9 @@ pub(crate) struct AutopilotSettings {
     /// Defer autopilot launches when any target provider's primary quota window reaches this
     /// percentage, 10 to 100.
     pub(crate) quota_pause_threshold_percent: u8,
+    /// The most pipelines Autopilot launches in any 24 hours over every repository, 1 to 100; no
+    /// limit when `None`.
+    pub(crate) daily_launch_limit: Option<u8>,
     /// Automatically launch read-only PR reviews on newly opened/updated PRs: those ready for
     /// review, and drafts Postil opened (`autopilot::reviews_pull_request`).
     pub(crate) auto_review_prs: bool,
@@ -279,6 +285,7 @@ impl Default for AutopilotSettings {
             notifications: NotificationLevel::HighSignal,
             max_concurrent_pipelines: 2,
             quota_pause_threshold_percent: 80,
+            daily_launch_limit: None,
             auto_review_prs: false,
             auto_plan_high_priority_issues: false,
             auto_fix_my_failing_ci: false,
@@ -644,6 +651,9 @@ impl TryFrom<RawSettings> for Settings {
             10..=100,
             autopilot.quota_pause_threshold_percent,
         )?;
+        if let Some(limit) = autopilot.daily_launch_limit {
+            check_range("autopilot dailyLaunchLimit", DAILY_LAUNCHES, limit)?;
+        }
         autopilot.check_check_commands()?;
 
         Ok(Self(raw))
@@ -1084,6 +1094,7 @@ mod tests {
       "notifications": "highSignal",
       "maxConcurrentPipelines": 2,
       "quotaPauseThresholdPercent": 80,
+      "dailyLaunchLimit": null,
       "autoReviewPrs": false,
       "autoPlanHighPriorityIssues": false,
       "autoFixMyFailingCi": false,
@@ -1126,6 +1137,25 @@ mod tests {
         let set = settings(link.to_str().unwrap(), "npm test").unwrap();
         assert_eq!(set.autopilot().check_command(&real), Some("npm test"));
         assert_eq!(set.autopilot().check_command(dir.path()), None);
+    }
+
+    #[test]
+    fn a_daily_launch_limit_is_one_to_a_hundred_or_none() {
+        let settings = |limit: serde_json::Value| {
+            let raw: RawSettings = serde_json::from_value(serde_json::json!({
+                "autopilot": { "dailyLaunchLimit": limit },
+            }))
+            .unwrap();
+
+            Settings::try_from(raw).map(|settings| settings.autopilot().daily_launch_limit)
+        };
+
+        assert_eq!(settings(serde_json::Value::Null), Ok(None));
+        assert_eq!(settings(100.into()), Ok(Some(100)));
+        for refused in [0, 101] {
+            let why = settings(refused.into()).unwrap_err();
+            assert!(why.contains("must be 1 to 100"), "{why}");
+        }
     }
 
     #[test]

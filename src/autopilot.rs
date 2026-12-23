@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,11 @@ const MAX_HISTORY_ENTRIES: usize = 200;
 const OTHER_ENTRIES_KEPT: usize = 50;
 const MAX_PENDING_ENTRIES: usize = 16;
 
+/// The time the engineer's daily limit on launches counts over: the last 24 hours, so that no
+/// midnight lets twice the limit start within minutes. The history keeps more launches than the
+/// highest limit ([`crate::settings::DAILY_LAUNCHES`]), so it is what is counted.
+const LAUNCH_DAY: Duration = Duration::from_hours(24);
+
 /// Autopilot rule that matched a [`HubEvent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +86,9 @@ pub(crate) enum AutopilotOutcome {
     /// A launch waiting while the worktrees' disk has less free than Postil keeps
     /// ([`crate::run::FLOOR`]): started, it would fail making its worktree (issue #368).
     DeferredDisk,
+    /// A launch waiting while Autopilot started as many in the last [`LAUNCH_DAY`] as the
+    /// engineer lets it.
+    DeferredDailyLimit,
     SkippedDuplicate,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
@@ -120,6 +129,7 @@ impl AutopilotOutcome {
                 | Self::DeferredCiFix
                 | Self::DeferredChecks
                 | Self::DeferredDisk
+                | Self::DeferredDailyLimit
         )
     }
 
@@ -217,12 +227,40 @@ pub(crate) struct AutopilotView {
     /// catch-up records it nowhere else (issue #368).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) disk_hold: Option<DiskHold>,
+    /// The daily limit on launches, while it holds them. Filled in by the site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) daily_hold: Option<DailyHold>,
     /// What the catch-up of the rules turned on would launch next in each repository, while
     /// the disk holds it: a catch-up queues and records nothing, so the sheet says it here,
     /// for as long as the hold lasts (issue #381). Filled in by the site.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) catch_up_held: Vec<CatchUpHeld>,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// The daily limit on launches, reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyHold {
+    pub(crate) limit: u8,
+    /// When the next launch may start (Unix seconds).
+    pub(crate) until: u64,
+}
+
+/// The hold of a limit of `limit` launches a day at `now`, given when each launch was made
+/// (`launches`, in any order); `None` while there is room for one more.
+fn daily_hold(launches: impl Iterator<Item = u64>, limit: u8, now: u64) -> Option<DailyHold> {
+    let day = LAUNCH_DAY.as_secs();
+    let mut recent: Vec<u64> = launches.filter(|at| at.saturating_add(day) > now).collect();
+    recent.sort_unstable_by_key(|at| std::cmp::Reverse(*at));
+
+    // Room comes once the launch that takes the limit's last place is a day old.
+    let last = recent.get(usize::from(limit).checked_sub(1)?)?;
+
+    Some(DailyHold {
+        limit,
+        until: last + day,
+    })
 }
 
 /// A launch Autopilot's catch-up holds for the disk: the item, and the rule that would launch.
@@ -1047,6 +1085,19 @@ impl AutopilotManager {
         from_entries.max(from_state)
     }
 
+    /// The hold of a limit of `limit` launches a day, counting every window's launches; `None`
+    /// while there is room for one more.
+    pub(crate) fn daily_hold(&self, limit: u8) -> Option<DailyHold> {
+        let state = self.history_read_in();
+        let launches = state
+            .entries
+            .iter()
+            .filter(|entry| entry.outcome == AutopilotOutcome::Launched)
+            .map(|entry| entry.timestamp);
+
+        daily_hold(launches, limit, now_secs())
+    }
+
     /// True when `rule` is a once-per-item issue rule (`PlanIssue` or `ImplementEasyIssue`) that
     /// has already launched for `item` at any revision, so later comments or edits on the same
     /// issue never re-plan or re-implement it.
@@ -1573,6 +1624,7 @@ impl AutopilotManager {
             pending: state.pending.iter().map(PendingLaunchView::of).collect(),
             quota_holds,
             disk_hold,
+            daily_hold: None,
             catch_up_held: Vec::new(),
             entries: state.entries.clone(),
         }
