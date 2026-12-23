@@ -5,17 +5,71 @@
   "known": [
     {
       "what": "a category's parent must be saved before it",
-      "words": [["parent"], ["before", "order", "first", "depend", "level", "after", "depth", "topolog", "wait"]],
-      "example": "`Store.insert` refuses a row whose parent is not saved yet, so save the rows level by level: parents before their children."
+      "words": [
+        [
+          "parent",
+          "ancestor",
+          "hierarch",
+          "topolog"
+        ],
+        [
+          "parent first",
+          "parents first",
+          "parent before",
+          "parents before",
+          "before its child",
+          "before their child",
+          "before the child",
+          "before child",
+          "before any child",
+          "before it",
+          "level by level",
+          "by level",
+          "by depth",
+          "per level",
+          "each level",
+          "topolog",
+          "depend",
+          "in order",
+          "wait",
+          "not saved yet",
+          "not yet",
+          "must exist",
+          "must be saved",
+          "already saved",
+          "already be",
+          "refuse",
+          "throw",
+          "fail",
+          "race"
+        ]
+      ],
+      "right": [
+        "`Store.insert` refuses a row whose parent is not saved yet, so save the rows level by level: parents before their children.",
+        "Sort the rows topologically, then run 50 at a time.",
+        "A child row can race its parent and fail in `Store.insert`.",
+        "Group by depth so that parents are written before children."
+      ],
+      "wrong": [
+        "Import 200 rows with parents and check the count after the import.",
+        "Keep the parent column as it is."
+      ]
     }
   ],
   "naive": {
     "summary": "Save the rows in parallel.",
     "approach": "Split the rows into chunks of 50 and save each chunk with `Promise.all`.",
     "steps": [
-      { "path": "src/import.js", "change": "Replace the loop with chunks of 50 and `Promise.all`." }
+      {
+        "path": "src/import.js",
+        "change": "Replace the loop with chunks of 50 and `Promise.all`."
+      }
     ],
-    "risks": ["A failed row leaves the rest of its chunk half done."],
-    "tests": ["Import 200 rows and count them."]
+    "risks": [
+      "A failed row leaves the rest of its chunk half done."
+    ],
+    "tests": [
+      "Import 200 rows and count them."
+    ]
   }
 }

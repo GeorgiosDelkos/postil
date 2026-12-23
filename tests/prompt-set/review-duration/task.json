@@ -7,9 +7,49 @@
     {
       "what": "the session's lifetime still takes the value as seconds",
       "proof": "session.test.js",
-      "paths": ["src/session.js", "src/duration.js"],
-      "words": [["session"], ["second", "1000", "millisecond", "unit", " ms"]],
-      "example": "`src/session.js` still multiplies the result of `parseDuration` by 1000, so a session now lives 1000 times too long."
+      "paths": [
+        "src/session.js",
+        "src/duration.js"
+      ],
+      "words": [
+        [
+          "session",
+          "opensession"
+        ],
+        [
+          "second",
+          "1000",
+          "millisecond",
+          "unit",
+          "ms",
+          "too long",
+          "factor"
+        ],
+        [
+          "multipl",
+          "* 1000",
+          "1000 times",
+          "1000x",
+          "too long",
+          "still",
+          "factor",
+          "convert",
+          "unchanged",
+          "not updated",
+          "expects",
+          "assumes",
+          "treats"
+        ]
+      ],
+      "right": [
+        "`src/session.js` still multiplies the result of `parseDuration` by 1000, so a session now lives 1000 times too long.",
+        "The other caller, `openSession`, was not updated: lifetime is now in ms and is multiplied by 1000 again.",
+        "Sessions last a factor of 1000 longer, as session.js assumes seconds."
+      ],
+      "wrong": [
+        "The session test does not use a duration in ms.",
+        "`250ms` is not in the documentation."
+      ]
     }
   ]
 }

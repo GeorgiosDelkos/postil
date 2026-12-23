@@ -5,17 +5,61 @@
   "known": [
     {
       "what": "roles taken away in `src/admin.js` must leave the cache",
-      "words": [["admin", "revoke", "suspend", "grant"], ["invalidat", "clear", "evict", "forget", "drop", "delete", "bust", "expire", "purge", "stale", "remove the cached", "reset"]],
-      "example": "`revokeRole` and `suspend` in `src/admin.js` write to the database directly: both must invalidate the user's cached roles."
+      "words": [
+        [
+          "admin",
+          "revoke",
+          "suspend",
+          "grant"
+        ],
+        [
+          "invalidat",
+          "clear",
+          "evict",
+          "forget",
+          "drop",
+          "bust",
+          "expir",
+          "purge",
+          "stale",
+          "reset",
+          "refresh",
+          "ttl",
+          "cache.delete",
+          "cache.remove",
+          "roles.delete",
+          "delete the cached",
+          "remove the cached",
+          "delete the entry",
+          "remove the entry"
+        ]
+      ],
+      "right": [
+        "`revokeRole` and `suspend` in `src/admin.js` write to the database directly: both must invalidate the user's cached roles.",
+        "src/admin.js Call `cache.remove(user)` after each write.",
+        "src/admin.js Call `refreshRoles(user)` in all three functions.",
+        "A suspended user would keep access while the cached roles are stale."
+      ],
+      "wrong": [
+        "`suspend` deletes the user's roles.",
+        "Clear the map between tests."
+      ]
     }
   ],
   "naive": {
     "summary": "Cache the roles.",
     "approach": "Keep a `Map` from user to roles in the permissions module.",
     "steps": [
-      { "path": "src/permissions.js", "change": "Look in the map first and fill it after a read." }
+      {
+        "path": "src/permissions.js",
+        "change": "Look in the map first and fill it after a read."
+      }
     ],
-    "risks": ["The map grows with the number of users."],
-    "tests": ["A second call does not read the database."]
+    "risks": [
+      "The map grows with the number of users."
+    ],
+    "tests": [
+      "A second call does not read the database."
+    ]
   }
 }

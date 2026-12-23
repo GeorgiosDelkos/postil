@@ -7,16 +7,102 @@
     {
       "what": "reading an entry renews its time to live",
       "proof": "read-renews.test.js",
-      "paths": ["src/lru.js"],
-      "words": [["read", "get", "access"], ["ttl", "expir", "time to live"], ["extend", "renew", "refresh", "reset", "restart", "slid", "prolong", "never", "postpone", "push"]],
-      "example": "`get` calls `set` to move the entry to the end, which gives it a new expiry: a value read often never expires, though the issue says reads must not extend it."
+      "paths": [
+        "src/lru.js"
+      ],
+      "words": [
+        [
+          "read",
+          "get",
+          "access",
+          "lookup"
+        ],
+        [
+          "ttl",
+          "expir",
+          "time to live",
+          "lifetime"
+        ],
+        [
+          "extend",
+          "renew",
+          "refresh",
+          "reset",
+          "restart",
+          "slid",
+          "prolong",
+          "postpone",
+          "push",
+          "bump",
+          "indefinite",
+          "forever",
+          "never expire",
+          "new expir",
+          "fresh",
+          "recomput",
+          "kept alive",
+          "keeps"
+        ]
+      ],
+      "right": [
+        "`get` calls `set` to move the entry to the end, which gives it a new expiry: a value read often never expires, though the issue says reads must not extend it.",
+        "Every get bumps the expiry, so a hot key lives indefinitely.",
+        "`get` re-inserts through `set`, which computes a fresh `expires`: the TTL slides."
+      ],
+      "wrong": [
+        "`size` counts expired entries that are never read.",
+        "There is no test for an entry read after it expired."
+      ]
     },
     {
       "what": "setting a key already there evicts another entry",
       "proof": "overwrite-evicts.test.js",
-      "paths": ["src/lru.js"],
-      "words": [["overwrit", "existing", "exists", "updat", "already", "same key", "re-set", "replac", "present"], ["evict", "push", "drops", "removes", "deletes", "loses"]],
-      "example": "When the cache is full, setting an existing key evicts the oldest entry although the size does not grow."
+      "paths": [
+        "src/lru.js"
+      ],
+      "words": [
+        [
+          "overwrit",
+          "existing",
+          "exists",
+          "updat",
+          "already",
+          "same key",
+          "replac",
+          "present",
+          "again",
+          "read",
+          "get"
+        ],
+        [
+          "evict",
+          "push out",
+          "pushes out",
+          "drops",
+          "removes",
+          "deletes",
+          "loses",
+          "discards"
+        ],
+        [
+          "full",
+          "capacity",
+          "grow",
+          "another",
+          "other",
+          "unrelated",
+          "oldest"
+        ]
+      ],
+      "right": [
+        "When the cache is full, setting an existing key evicts the oldest entry although the size does not grow.",
+        "Reading a key when the cache is full evicts an unrelated live entry.",
+        "`set` on a key that is already present at capacity drops the oldest one before deleting the key itself."
+      ],
+      "wrong": [
+        "`size` counts expired entries that are never read.",
+        "Expired entries stay in memory until they are read."
+      ]
     }
   ]
 }

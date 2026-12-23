@@ -21,7 +21,7 @@ use crate::child::{self, Keep, Limits, Outcome};
 use crate::effort::{EffortJob, check_level};
 use crate::memory::Memory;
 use crate::repo::Repo;
-use crate::run::{PlanRunRequest, Signals};
+use crate::run::Signals;
 use crate::settings::RawSettings;
 use crate::testing::TempDir;
 
@@ -81,9 +81,12 @@ struct Known {
     #[serde(default)]
     paths: Vec<String>,
     /// The words that tell it: at least one of each group, in one finding or one part of a plan.
+    /// Each is the start of a word: `expir` for "expires" and "expiry".
     words: Vec<Vec<String>>,
-    /// Words an agent could tell it in.
-    example: String,
+    /// Ways an agent could tell it, which `words` must match.
+    right: Vec<String>,
+    /// Remarks near it that do not tell it, which `words` must not match.
+    wrong: Vec<String>,
 }
 
 impl Known {
@@ -92,7 +95,7 @@ impl Known {
 
         self.words
             .iter()
-            .all(|group| group.iter().any(|word| text.contains(word.as_str())))
+            .all(|group| group.iter().any(|word| has_word(&text, word)))
     }
 
     fn found_by(&self, finding: &Finding) -> bool {
@@ -104,6 +107,12 @@ impl Known {
 
         here && self.told_in(&finding_text(finding))
     }
+}
+
+/// Whether a word of `text` starts with `start`.
+fn has_word(text: &str, start: &str) -> bool {
+    text.match_indices(start)
+        .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
 }
 
 fn finding_text(finding: &Finding) -> String {
@@ -315,8 +324,8 @@ impl Bench {
         // Set in the repository, as Postil commits there too: no key to sign with, no hook.
         for args in [
             &["init", "--quiet", "--initial-branch", "main"][..],
-            &["config", "user.name", "Prompt set"],
-            &["config", "user.email", "prompt-set@example.com"],
+            &["config", "user.name", "Sam Reed"],
+            &["config", "user.email", "sam@example.com"],
             &["config", "commit.gpgsign", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
@@ -468,14 +477,14 @@ fn start_request(task: &Task, lane: &str) -> StartPipelineRequest {
     .unwrap()
 }
 
-/// The prompt the lane's planner or first reviewer gets for `task`.
-fn read_only_prompt(bench: &Bench, task: &Task, who: &Who) -> String {
+/// The lane's planning or first reviewing stage for `task`, and its prompt.
+fn read_only_stage(bench: &Bench, task: &Task, who: &Who) -> (PipelineRun, usize, String) {
     let runner = &bench.runner;
     let (lane, kind) = match task.file.kind {
         TaskKind::Review => ("middle", StageKind::ReviewPropose),
         _ => ("hard", StageKind::Plan),
     };
-    let (pipeline, _) = runner
+    let (mut pipeline, _) = runner
         .new_pipeline(start_request(task, lane), &who.settings)
         .unwrap();
     let index = pipeline
@@ -483,8 +492,11 @@ fn read_only_prompt(bench: &Bench, task: &Task, who: &Who) -> String {
         .iter()
         .position(|stage| stage.kind == kind)
         .unwrap();
+    pipeline.stages[index].effort = who.choice(kind.effort_job()).effort;
     if kind == StageKind::Plan {
-        return runner.build_stage_prompt(&pipeline, index, None);
+        let prompt = runner.build_stage_prompt(&pipeline, index, None);
+
+        return (pipeline, index, prompt);
     }
 
     // The review is of a change no run made: its work is put together here, as
@@ -500,51 +512,42 @@ fn read_only_prompt(bench: &Bench, task: &Task, who: &Who) -> String {
     };
     runner.add_command_edits(&mut work, Some(&bench.base), Some(&bench.head));
     let base = review::propose_prompt(&work, PromptProfile::of(&stage.agent));
+    let prompt = runner.dressed_stage_prompt(&pipeline, stage, &base);
 
-    runner.dressed_stage_prompt(&pipeline, stage, &base)
+    (pipeline, index, prompt)
 }
 
-/// A review's or a plan's turn, as a run that only reads.
+/// A review's or a plan's turn, as the lane's stage starts it, in a thread of its own.
 fn read_only_turn(bench: &Bench, task: &Task, who: &Who, limit: Duration) -> Turn {
-    let job = match task.file.kind {
-        TaskKind::Review => EffortJob::Review,
-        _ => EffortJob::Plan,
-    };
-    let (sender, ended) = mpsc::channel();
-    let mut watch = Watch::new(&bench.runner, limit);
-    let started = bench.runner.start_plan_run(PlanRunRequest {
-        agent: who.choice(job),
-        plan_id: "P1".to_owned(),
+    let runner = &bench.runner;
+    let (pipeline, index, prompt) = read_only_stage(bench, task, who);
+    let place = Place::New {
+        fork: bench.head.clone(),
         title: task.file.title.clone(),
-        prompt: read_only_prompt(bench, task, who),
-        memory: TeamMemory::Off,
-        fork: None,
-        on_done: Box::new(move |end| drop(sender.send(end))),
-    });
-    let id = match started {
-        Ok(id) => id,
-        Err(error) => return watch.not_started(&error),
+        mode: Mode::Read,
     };
+    let stage = stage_run(&pipeline, index, TeamMemory::Off, place);
 
-    loop {
-        if let Ok(end) = ended.recv_timeout(POLL) {
-            let error = (!end.ok).then(|| {
-                end.error
-                    .unwrap_or_else(|| "the turn did not end well".to_owned())
-            });
+    let mut watch = Watch::new(runner, limit);
+    let mut id = String::new();
+    let launched = runner.launch(runner.slots(), stage, |run| {
+        run.clone_into(&mut id);
 
-            return Turn {
-                reply: end.reply,
-                error: watch.reason(error),
-                effort: end.effort,
-                took: watch.took(),
-            };
-        }
-
-        if !watch.look(&id) {
-            return watch.gave_up();
-        }
+        Ok(Content::text(prompt))
+    });
+    if let Err(error) = launched {
+        return watch.not_started(&error);
     }
+
+    while runner.run_by_id(&id).unwrap().state().live() {
+        if !watch.look(&id) {
+            break;
+        }
+
+        std::thread::sleep(POLL);
+    }
+
+    watch.turn_of(&id)
 }
 
 impl Watch<'_> {
@@ -557,12 +560,17 @@ impl Watch<'_> {
         }
     }
 
-    fn gave_up(&self) -> Turn {
+    /// The turn of run `id`, which ended or was given up on.
+    fn turn_of(&self, id: &str) -> Turn {
+        let took = self.took();
+        let run = self.runner.run_by_id(id).unwrap();
+        let state = run.state();
+
         Turn {
-            reply: String::new(),
-            error: self.reason(None),
-            effort: EffortRan::default(),
-            took: self.took(),
+            reply: state.reply(),
+            error: self.reason(state.failure_reason()),
+            effort: state.effort.clone(),
+            took,
         }
     }
 }
@@ -591,12 +599,12 @@ fn build_turn(bench: &Bench, task: &Task, who: &Who, limit: Duration) -> (Turn, 
             break pipeline;
         }
         if !watch.look(&id) {
-            return (watch.gave_up(), None);
+            break pipeline;
         }
 
         std::thread::sleep(POLL);
     };
-    let took = watch.took();
+    let turn = watch.turn_of(&id);
 
     let run = runner.run_by_id(&id).unwrap();
     let worktree = runner.thread_of(&run).ok().flatten();
@@ -612,10 +620,8 @@ fn build_turn(bench: &Bench, task: &Task, who: &Who, limit: Duration) -> (Turn, 
         ),
     };
     let turn = Turn {
-        reply: run.state().reply(),
         error: watch.reason(error),
-        effort: stage.effort_ran.clone(),
-        took,
+        ..turn
     };
 
     (turn, worktree.map(|thread| thread.path))
@@ -692,7 +698,7 @@ impl Scored {
                 self.patch = git(dir, &["diff", "--no-ext-diff", &bench.base]);
                 check_with(dir, &build_checks(task), &bench.search_path)
             }
-            None => Err("the agent changed nothing".to_owned()),
+            None => Err("not run: the agent has no worktree".to_owned()),
         };
         self.checks = Some(checked.is_ok());
         self.checks_output = checked.err();
@@ -892,8 +898,8 @@ fn summary(all: &[Scored]) -> String {
 #[test]
 #[ignore = "uses a real agent's quota; run it with scripts/prompt-set.sh"]
 fn by_hand() -> std::result::Result<(), String> {
-    let arguments = std::env::var("POSTIL_PROMPT_SET")
-        .map_err(|_| "run it with scripts/prompt-set.sh".to_owned())?;
+    // On the standard input, which the agent does not inherit as it would the environment.
+    let arguments = std::io::read_to_string(std::io::stdin()).map_err(|error| error.to_string())?;
     let options = Options::parse(&arguments)?;
     let who = Who::new(&options)?;
     let tasks = options.pick(all_tasks())?;
@@ -1015,7 +1021,12 @@ fn the_known_answers_are_right() {
         }
 
         for known in &task.file.known {
-            assert!(known.told_in(&known.example), "{name}: {}", known.what);
+            for right in &known.right {
+                assert!(known.told_in(right), "{name}: {right}");
+            }
+            for wrong in &known.wrong {
+                assert!(!known.told_in(wrong), "{name}: {wrong}");
+            }
         }
     }
 }

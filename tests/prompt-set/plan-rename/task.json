@@ -5,23 +5,93 @@
   "known": [
     {
       "what": "profiles already saved hold the old field",
-      "words": [["existing", "already", "old ", "older", "legacy", "previous", "backward", "on disk", "stored", "saved"], ["migrat", "fall back", "fallback", "convert", "still read", "accept", "upgrade", "compat", "both", "rewrite", "when loading", "on load", "on read"]],
-      "example": "Profiles already saved have `name`: `loadProfile` must accept it and convert it to `displayName`."
+      "words": [
+        [
+          "existing",
+          "already",
+          "old",
+          "older",
+          "legacy",
+          "previous",
+          "earlier",
+          "backward",
+          "on disk",
+          "stored",
+          "saved",
+          "written"
+        ],
+        [
+          "profile",
+          "file",
+          "record",
+          "json",
+          "data"
+        ],
+        [
+          "migrat",
+          "fall back",
+          "falls back",
+          "fallback",
+          "convert",
+          "still read",
+          "accept",
+          "upgrade",
+          "compat",
+          "either",
+          "??",
+          "rewrite",
+          "normaliz",
+          "normalis"
+        ]
+      ],
+      "right": [
+        "Profiles already saved have `name`: `loadProfile` must accept it and convert it to `displayName`.",
+        "In `loadProfile` use `profile.displayName ?? profile.name`, since files written earlier have only `name`.",
+        "Migrate the JSON files in `data/profiles` that are already there."
+      ],
+      "wrong": [
+        "Update the existing tests in both files.",
+        "Clients of the server that read the old field break."
+      ]
     },
     {
       "what": "the export script reads the files itself",
-      "words": [["bin/export.js", "export script", "export.js"]],
-      "example": "`bin/export.js` reads the JSON files without `loadProfile` and prints `name`: change it too."
+      "words": [
+        [
+          "export.js",
+          "export script",
+          "bin/export",
+          "newsletter"
+        ]
+      ],
+      "right": [
+        "`bin/export.js` reads the JSON files without `loadProfile` and prints `name`: change it too.",
+        "bin/export.js Print `profile.displayName`.",
+        "The newsletter's script prints `name` too."
+      ],
+      "wrong": [
+        "src/profiles.js Rename it in the exported functions."
+      ]
     }
   ],
   "naive": {
     "summary": "Rename the field.",
     "approach": "Replace `name` with `displayName` in the profile module and the server.",
     "steps": [
-      { "path": "src/profiles.js", "change": "Rename the field in `saveProfile` and its check." },
-      { "path": "src/server.js", "change": "Send `displayName`." }
+      {
+        "path": "src/profiles.js",
+        "change": "Rename the field in `saveProfile` and its check."
+      },
+      {
+        "path": "src/server.js",
+        "change": "Send `displayName`."
+      }
     ],
-    "risks": ["Clients that read `name` break."],
-    "tests": ["Update the profile tests."]
+    "risks": [
+      "Clients that read `name` break."
+    ],
+    "tests": [
+      "Update the profile tests."
+    ]
   }
 }

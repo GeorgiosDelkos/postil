@@ -19,9 +19,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# One argument a line, so one may hold spaces.
-POSTIL_PROMPT_SET=$(printf '%s\n' "$@")
-export POSTIL_PROMPT_SET
+# Built first and run without cargo, in no folder of this checkout: the agent inherits the
+# environment, which would name this checkout, where the answers are.
+binary=$(cargo test --locked --lib --no-run --message-format=json |
+  sed -n '/"name":"postil"/s/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+if [ -z "$binary" ]; then
+  echo "prompt-set.sh: the build gave no test program" >&2
+  exit 1
+fi
+cd /
+unset OLDPWD
 
-exec cargo test --quiet --locked --lib -- \
-  run::pipeline::prompt_set::by_hand --exact --ignored --nocapture
+# One argument a line, so one may hold spaces.
+printf '%s\n' "$@" |
+  "$binary" run::pipeline::prompt_set::by_hand --exact --ignored --nocapture --quiet

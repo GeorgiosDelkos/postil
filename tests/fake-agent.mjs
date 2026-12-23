@@ -1059,10 +1059,10 @@ async function prompt(id, params) {
         else writeFileSync(join(process.cwd(), "NOTES.md"), "To do.\n");
         block({ steps: [], checks: [] });
       } else if (task.kind === "plan") {
-        const solved = { summary: task.title, risks: known.map(({ example }) => example) };
+        const solved = { summary: task.title, risks: known.map(({ right }) => right[0]) };
         block(solves ? solved : task.naive);
       } else if (solves) {
-        block(known.map(({ example, paths }) => ({ path: paths[0], line: 1, finding: example })));
+        block(known.map(({ right, paths }) => ({ path: paths[0], line: 1, finding: right[0] })));
       } else {
         block([{ path: "package.json", line: 1, finding: "The package has no description." }]);
       }

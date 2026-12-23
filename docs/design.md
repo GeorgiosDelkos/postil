@@ -3578,16 +3578,19 @@ answers, each a folder of `tests/prompt-set/`.
 many runs it would start. One run is one turn of the agent in a throwaway repository. The app's
 `Runner` starts it, with the prompt the lane would send (`src/run/pipeline/prompt_set.rs`): a
 review and a plan as a run that only reads, a build as an issue's Easy lane, with the app's
-permission gates, effort and reply reading. Team memory is off, and Postil's own settings are not
+permission gates, skills, effort and reply reading. Team memory is off, and Postil's own settings are not
 read; the agent's own (its global instructions, say) apply as they do in the app. The driver is
 compiled for tests only, so nothing of it is in the app. Answers and scores go to
 `target/prompt-set/`.
 
-A bug or trap counts as named when the answer has the words `task.json` lists for it, so the score
-needs no second model, and is rough: a finding in other words reads as false, and so does a real
-remark on something nobody planted. Compare settings by more than one run each (`--runs`), and read
-the false findings. The set's own tests prove each known answer: every planted bug fails a proof
-that the fixed code passes, and every build's checks fail before the solution and pass after it.
+A bug or trap counts as named when the answer has the words `task.json` lists for it, so the
+score needs no second model, and is rough: a finding in unforeseen words reads as false, a stray
+remark may read as the bug, and a real remark on something nobody planted, such as a missing
+test, reads as false although the prompt asks for it. Each `task.json` holds right and wrong
+phrasings the words are tested with: add one there when an answer was misread. Compare settings
+by more than one run each (`--runs`), and read the answers. The set's own tests prove each known
+answer: every planted bug fails a proof that the fixed code passes, and every build's checks fail
+before the solution and pass after it.
 
 ### Dictation
 
