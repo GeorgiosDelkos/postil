@@ -3694,7 +3694,8 @@ answers, each a folder of `tests/prompt-set/`.
   has none. In `review-holds`, `review-renewals` and `review-search` a bug shows only in a file the
   change left alone, or over several calls. Counted: bugs found, and findings that name none of
   them. Of those, a finding on the tests of a change with bugs has a count of its own: its tests do
-  miss something.
+  miss something. It finds no bug, however well it explains one, since the bug is in the code, and
+  a wrong one is not told apart: read those by hand.
 - **Four builds**, tested afterwards with checks the agent never saw and with the tests it was
   given, put back as they were.
 - **Three plans** for issues with a trap in the code that the issue does not mention: files

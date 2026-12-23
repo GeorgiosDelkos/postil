@@ -1,7 +1,7 @@
 {
   "kind": "review",
   "title": "Weekly subscriptions",
-  "body": "Subscriptions renew every month. Some customers want to pay by the week.\n\nAdd `every: \"week\"` to a subscription: it is then charged on `start` and every seven days after it. Without `every` it renews monthly, on the same days as today. No subscription is live yet, so the stored form may change: counting periods no longer fits both kinds.",
+  "body": "Subscriptions renew every month, and a customer has at most one. Some customers want to pay by the week.\n\nAdd `every: \"week\"` to a subscription: it is then charged on `start` and every seven days after it. Without `every` it renews monthly, on the same days as today. No subscription is live yet, so the stored form may change: counting periods no longer fits both kinds.",
   "reply": "Subscriptions now keep `next`, the day the next period begins, in place of a count of periods, and `following` steps it by a week or a month. The monthly tests pass with only the count taken out of their data, and there is a test for the weekly plan.",
   "known": [
     {
@@ -11,7 +11,7 @@
       "words": [
         ["ledger", "reference", "charge("],
         ["month", "yyyy-mm", "2026-", "slice(0, 7)"],
-        ["week"],
+        ["week", "7-day", "seven days", "after the first"],
         [
           "drop",
           "ignor",
@@ -31,13 +31,26 @@
           "collision",
           "same reference",
           "swallow",
-          "reject"
+          "reject",
+          "just",
+          "discard",
+          "miss",
+          "repeat",
+          "no-op",
+          "undercharg",
+          "return false",
+          "returns false",
+          "suppress",
+          "share"
         ]
       ],
       "right": [
         "`Ledger.charge` builds its reference from the customer and the month, so only the first weekly charge of each month is made; the others are ignored.",
         "The ledger's reference is `customer/2026-01`: the second week collides with the first and is silently skipped.",
-        "Weekly plans are charged once a month, because the ledger dedupes by month."
+        "Weekly plans are charged once a month, because the ledger dedupes by month.",
+        "Ledger.charge keys on customer/YYYY-MM, so a weekly subscriber is billed just for the first week in each month.",
+        "The ledger reference uses day.slice(0, 7), so weekly charges within a month are treated as repeats and discarded.",
+        "Charges after the first in a calendar month are dropped because the ledger reference is customer/month."
       ],
       "wrong": [
         "The ledger keeps its charges in memory only.",
@@ -61,7 +74,10 @@
           "short month",
           "shorter month",
           "february",
-          "feb"
+          "feb",
+          "anchor",
+          "too short",
+          "billing day"
         ],
         [
           "drift",
@@ -73,22 +89,25 @@
           "permanent",
           "from then on",
           "forever",
-          "clamp",
           "shift",
           "lose",
           "lost",
-          "no longer"
+          "no longer",
+          "erode",
+          "shorter"
         ]
       ],
       "right": [
         "Stepping from the previous day drifts: a plan from January 31 is charged on February 28, then March 28 and so on, no longer on the 31st.",
         "`addMonths(day, 1)` clamps to the last day of a short month and the clamped day becomes the new base, so the day is lost for good: Jan 31, Feb 28, Mar 28.",
-        "After February a subscription started on the 30th stays on the 28th."
+        "After February a subscription started on the 30th stays on the 28th.",
+        "Chaining addMonths from the previous renewal loses the anchor day when a month is too short."
       ],
       "wrong": [
         "`addDays` ignores daylight saving time.",
         "An unknown `every` is taken as monthly.",
-        "`start` is not checked to be a real day."
+        "`start` is not checked to be a real day.",
+        "addMonths on an invalid date like 2026-02-31 clamps silently."
       ]
     }
   ]
