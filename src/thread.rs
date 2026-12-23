@@ -655,6 +655,29 @@ pub(crate) fn update(repo: &Repo, id: &str, edit: impl FnOnce(&mut Thread)) -> R
     })
 }
 
+/// Records the threads whose ids are in `pull_requests` as untrusted: one made before the record
+/// said so would have Postil's git work in its worktree with no fence ([`open`]). Writes nothing
+/// when each says so already.
+///
+/// # Errors
+///
+/// As [`add`].
+pub(crate) fn mark_untrusted(repo: &Repo, pull_requests: &HashSet<&str>) -> Result<()> {
+    let unmarked =
+        |thread: &Thread| !thread.untrusted && pull_requests.contains(thread.id.as_str());
+    if pull_requests.is_empty() || !all(repo)?.iter().any(unmarked) {
+        return Ok(());
+    }
+
+    change(repo, |threads| {
+        for thread in threads.iter_mut().filter(|thread| unmarked(thread)) {
+            thread.untrusted = true;
+        }
+
+        Ok(())
+    })
+}
+
 /// Removes the threads whose ids are in `ids` from the record. Writes nothing when `ids` is
 /// empty.
 ///
@@ -893,7 +916,9 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         };
 
         // A thread with no record, at the commit it is at: `free` checks it as any other.
-        let orphan = Thread::new("", path, branch, &head);
+        // Whose it was is not known, so it is not trusted.
+        let mut orphan = Thread::new("", path, branch, &head);
+        orphan.untrusted = true;
         if let Ok(Some(trashed)) = free(repo, &home, &orphan) {
             trashed.delete_later();
         }
@@ -945,8 +970,9 @@ pub(crate) fn now() -> u64 {
 /// whose `.git` was deleted after this check (an agent may delete it) fails git's calls
 /// instead of reaching a repository above it (`Repo`'s calls search only their own folder).
 ///
-/// The agent of an untrusted thread may write the worktree's git files, so those must be as git
-/// leaves them ([`Repo::file_git_did_not_write`]): Postil's git runs outside its sandbox.
+/// The agent of an untrusted thread may write the worktree's git files, so Postil's git runs
+/// there inside a fence of its own ([`Repo::fence_in`]). It would fail on files that lead out of
+/// it, so those are looked for first ([`Repo::file_git_did_not_write`]), to say what is wrong.
 ///
 /// # Errors
 ///
@@ -971,7 +997,7 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
     };
     repo.worktree_record(&thread.path)?.ok_or_else(not_ours)?;
 
-    let tree = Repo::open(&thread.path)?;
+    let mut tree = Repo::open(&thread.path)?;
     // `Repo::open` searches up from the folder, so a `.git` deleted since the check above
     // would open the repository that holds it.
     match (tree.root().canonicalize(), thread.path.canonicalize()) {
@@ -986,6 +1012,9 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
             path: thread.path.clone(),
             problem: format!("{} is not as git leaves it", file.display()),
         });
+    }
+    if thread.untrusted {
+        tree.fence_in(&thread.branch)?;
     }
 
     Ok(tree)
@@ -2004,6 +2033,16 @@ mod tests {
             assert!(!refused(&thread), "{}", file.display());
         }
 
+        // The socket of git's own file monitor is git's; one of another name is not.
+        for (name, gits) in [("fsmonitor--daemon.ipc", true), ("other.ipc", false)] {
+            // A socket's path holds 104 bytes at most: bound here by a short one, then moved.
+            let short = PathBuf::from(format!("/tmp/postil-{}.ipc", std::process::id()));
+            drop(std::os::unix::net::UnixListener::bind(&short).unwrap());
+            fs::rename(&short, record.join(name)).unwrap();
+            assert_eq!(!refused(&thread), gits, "{name}");
+            fs::remove_file(record.join(name)).unwrap();
+        }
+
         let reference = common.join("refs/heads").join(&thread.branch);
         let commit = fs::read(&reference).unwrap();
         fs::write(&reference, format!("ref: {engineers}\n")).unwrap();
@@ -2021,6 +2060,95 @@ mod tests {
         fs::write(record.join("HEAD"), format!("{fork}\n")).unwrap();
         let tree = open(&repo, &home, &thread).unwrap();
         check_commits_to(&tree, &thread).unwrap();
+    }
+
+    /// What an untrusted thread's agent does to the git files once they were looked at leads
+    /// Postil's git nowhere: it writes the thread's own branch and worktree, and nothing else.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn postil_s_git_writes_nothing_outside_an_untrusted_worktree() {
+        if !crate::sandbox::sandbox_works() {
+            eprintln!("skipped: sandbox-exec does not work here, as inside another sandbox");
+
+            return;
+        }
+
+        let dir = TempDir::new("thread-fence");
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+
+        let repo = Repo::init(&root).unwrap();
+        git(
+            &root,
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        );
+        let fork = git(&root, &["rev-parse", "HEAD"]);
+        let engineers = git(&root, &["symbolic-ref", "HEAD"]);
+        let home = dir.path().join("home");
+        let mut thread = plan(&repo, Some(&home), "R1", &fork, "Fix").unwrap();
+        thread.untrusted = true;
+        make(&repo, &thread).unwrap();
+        // As git leaves it once it packed the refs: with no folder for the thread's branch.
+        git(&root, &["pack-refs", "--all"]);
+
+        let tree = open(&repo, &home, &thread).unwrap();
+        fs::write(thread.path.join("a.txt"), "one\n").unwrap();
+        let own = tree.commit_all("own").unwrap();
+        assert_eq!(git(&root, &["rev-parse", &thread.branch]), own);
+
+        // The rest of what Postil does there works inside the fence too.
+        git(&root, &["checkout", "--quiet", "-b", "theirs"]);
+        fs::write(root.join("a.txt"), "theirs\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        git(&root, &["commit", "--quiet", "-m", "theirs"]);
+        let theirs = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "--quiet", "-"]);
+        assert!(matches!(
+            tree.merge_no_commit(&theirs).unwrap(),
+            crate::repo::MergeStart::Conflicts(_)
+        ));
+        tree.abort_merge().unwrap();
+        fs::write(thread.path.join("b.txt"), "left\n").unwrap();
+        assert_eq!(tree.changed().unwrap(), ["b.txt"]);
+        tree.keep_worktree(&own, "fix").unwrap().expect("kept");
+        tree.reset_to(&thread.branch, &own).unwrap();
+        assert_eq!(tree.changed().unwrap(), Vec::<String>::new());
+
+        // Put there after `open` looked.
+        let record = repo.worktree_record(&thread.path).unwrap().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "kept\n").unwrap();
+        let message = record.join("COMMIT_EDITMSG");
+        fs::remove_file(&message).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &message).unwrap();
+        fs::write(thread.path.join("a.txt"), "two\n").unwrap();
+        // Git puts a file of its own in place of one it may not write through.
+        drop(tree.commit_all("led away"));
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "kept\n");
+
+        fs::write(record.join("HEAD"), format!("ref: {engineers}\n")).unwrap();
+        tree.commit_all("on the engineer's branch").unwrap_err();
+        assert_eq!(git(&root, &["rev-parse", &engineers]), fork);
+    }
+
+    #[test]
+    fn a_pull_request_s_thread_of_an_older_version_is_marked_untrusted() {
+        let dir = TempDir::new("thread-mark");
+        let repo = Repo::init(dir.path()).unwrap();
+        for id in ["R1", "R2"] {
+            let path = dir.path().join(id);
+            let thread = Thread::new(id, path, format!("postil/{id}"), "f");
+            add(&repo, &thread).unwrap();
+        }
+
+        mark_untrusted(&repo, &HashSet::from(["R2", "R9"])).unwrap();
+
+        let marked: Vec<_> = all(&repo)
+            .unwrap()
+            .into_iter()
+            .map(|thread| (thread.id, thread.untrusted))
+            .collect();
+        assert_eq!(marked, [("R1".to_owned(), false), ("R2".to_owned(), true)]);
     }
 
     #[test]

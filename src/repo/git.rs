@@ -11,10 +11,28 @@ use std::time::Duration;
 use super::SearchMatch;
 use crate::child;
 use crate::error::{Error, Result};
+use crate::sandbox::GitFence;
 
-/// Runs `git` in `dir` and returns what it printed.
-pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    run_git(dir, None, args)
+/// Where a `git` runs: in the folder `dir`, and inside `fence` when that is an untrusted
+/// worktree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Place<'a> {
+    pub(super) dir: &'a Path,
+    pub(super) fence: Option<&'a GitFence>,
+}
+
+impl<'a, P: AsRef<Path> + ?Sized> From<&'a P> for Place<'a> {
+    fn from(dir: &'a P) -> Self {
+        Self {
+            dir: dir.as_ref(),
+            fence: None,
+        }
+    }
+}
+
+/// Runs `git` in `place` and returns what it printed.
+pub(super) fn git<'a>(place: impl Into<Place<'a>>, args: &[&str]) -> Result<String> {
+    run_git(place, None, args)
 }
 
 /// `args` with git's hooks turned off, for a command on an index or a worktree of Postil's own,
@@ -85,18 +103,26 @@ pub(super) fn rev_parse_path(dir: &Path, search: Search, option: &str) -> Result
     Ok(PathBuf::from(OsString::from_vec(path)))
 }
 
-/// Runs `git` in `dir`, with `index` as its index file when given, and returns what it
+/// Runs `git` in `place`, with `index` as its index file when given, and returns what it
 /// printed.
-pub(super) fn run_git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
+pub(super) fn run_git<'a>(
+    place: impl Into<Place<'a>>,
+    index: Option<&Path>,
+    args: &[&str],
+) -> Result<String> {
     // A file name that is not UTF-8 is shown with replacement characters and then fails to
     // open. Accepted: the page and its JSON are UTF-8, so such a name cannot round-trip.
-    run_git_bytes(dir, index, args).map(lossy_text)
+    run_git_bytes(place, index, args).map(lossy_text)
 }
 
 /// [`run_git`], returning the bytes git printed.
-pub(super) fn run_git_bytes(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn run_git_bytes<'a>(
+    place: impl Into<Place<'a>>,
+    index: Option<&Path>,
+    args: &[&str],
+) -> Result<Vec<u8>> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    run_git_with(dir, Search::Here, index, &args, None)
+    run_git_with(place, Search::Here, index, &args, None)
 }
 
 /// Reads up to `MAX_GREP_LINE_BYTES` into `line` up to `\n`, discarding any remaining bytes on
@@ -177,19 +203,19 @@ impl Drop for RemovedOnDrop {
     }
 }
 
-/// Runs `git` in `dir` with arguments that may be paths, writes `input` to its standard input
+/// Runs `git` in `place` with arguments that may be paths, writes `input` to its standard input
 /// when given, and returns what it printed. Without `input` its standard input is empty, so
 /// a command that reads a credential from it fails instead of waiting; with
 /// `GIT_TERMINAL_PROMPT=0` neither does git ask on the terminal. ssh can still read a key's
 /// passphrase from the terminal Postil was started from, which the app from the Dock lacks.
-pub(super) fn run_git_with(
-    dir: &Path,
+pub(super) fn run_git_with<'a>(
+    place: impl Into<Place<'a>>,
     search: Search,
     index: Option<&Path>,
     args: &[&OsStr],
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    let mut command = git_command(dir, search);
+    let mut command = git_command(place, search);
     command.args(args);
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
@@ -235,9 +261,10 @@ pub(super) fn status_code(xy: &str) -> &'static str {
 }
 
 /// `git -C <dir>`, set to find the repository at `dir` as `search` says and never to prompt
-/// ([`run_git_with`]), with no arguments yet.
-pub(super) fn git_command(dir: &Path, search: Search) -> Command {
-    let mut command = Command::new("git");
+/// ([`run_git_with`]), with no arguments yet. In a fenced place it runs inside the fence.
+pub(super) fn git_command<'a>(place: impl Into<Place<'a>>, search: Search) -> Command {
+    let Place { dir, fence } = place.into();
+    let mut command = fence.map_or_else(|| Command::new("git"), |fence| fence.command("git"));
     match (search, dir.parent()) {
         // git looks in `dir`, then stops before the ceiling, its parent. It resolves links
         // in both before comparing them. The variable is a colon-separated list with no

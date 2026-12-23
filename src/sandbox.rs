@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Path to macOS's built-in Seatbelt wrapper binary.
-#[cfg(all(target_os = "macos", not(test)))]
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Sensitive directories under `$HOME` that an untrusted agent checkout must never read.
@@ -178,6 +177,12 @@ struct Host<'a> {
     ssh_socket: Option<&'a Path>,
 }
 
+/// The programs that start another one named by an argument.
+#[cfg(any(target_os = "macos", test))]
+const LAUNCHERS: &[&str] = &[
+    "npx", "npm", "pnpx", "pnpm", "yarn", "bunx", "bun", "node", "deno", "env", "uvx",
+];
+
 /// The agent a command launches, which decides what of the home folder [`build_profile`] opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(any(target_os = "macos", test))]
@@ -195,27 +200,39 @@ enum AgentKind {
 
 #[cfg(any(target_os = "macos", test))]
 impl AgentKind {
+    /// The agent `program` is, or, when it only starts other programs (`npx`), the first of
+    /// `args` that names one. No other argument counts: `opencode --model xai/grok-5` is
+    /// OpenCode, and gets nothing of Grok's.
     fn of(program: &Path, args: &[OsString]) -> Self {
-        if is_codex_command(program, args) {
-            return Self::Codex;
+        let name = |word: &Path| Some(word.file_name()?.to_str()?.to_ascii_lowercase());
+        let Some(program) = name(program) else {
+            return Self::Other;
+        };
+
+        let own = Self::named(&program);
+        if own != Self::Other || !LAUNCHERS.contains(&program.as_str()) {
+            return own;
         }
 
-        // The last part of each word: an adapter's package names its agent
-        // (`@agentclientprotocol/claude-agent-acp`), a folder on the way to a program
-        // (`/Users/claude/bin`) does not.
-        let names: Vec<String> = std::iter::once(program)
-            .chain(args.iter().map(Path::new))
-            .filter_map(|word| Some(word.file_name()?.to_str()?.to_ascii_lowercase()))
-            .collect();
-        let named = |agent: &str| names.iter().any(|name| name.contains(agent));
+        args.iter()
+            .filter_map(|arg| name(Path::new(arg)))
+            .map(|arg| Self::named(&arg))
+            .find(|agent| *agent != Self::Other)
+            .unwrap_or(Self::Other)
+    }
 
-        if named("claude") {
+    /// The agent named by `name`, the last part of a program's path or of an adapter's package
+    /// (`@agentclientprotocol/claude-agent-acp`), in lowercase.
+    fn named(name: &str) -> Self {
+        if name.contains("codex") {
+            Self::Codex
+        } else if name.contains("claude") {
             Self::Claude
-        } else if named("grok") {
+        } else if name.contains("grok") {
             Self::Grok
-        } else if named("opencode") {
+        } else if name.contains("opencode") {
             Self::OpenCode
-        } else if named("antigravity") || names.iter().any(|name| name == "agy") {
+        } else if name == "agy" || name.contains("antigravity") {
             Self::Antigravity
         } else {
             Self::Other
@@ -242,10 +259,9 @@ impl AgentKind {
                 ".gemini/antigravity-cli/implicit",
                 ".gemini/antigravity-cli/log",
             ],
-            Self::OpenCode => &[
-                ".local/share/opencode/log",
-                ".local/share/opencode/snapshot",
-            ],
+            // Not its snapshots, which are git folders with a config of their own that a trusted
+            // run uses: they are off in the sandbox (`acp::opencode::without_snapshots`).
+            Self::OpenCode => &[".local/share/opencode/log"],
         }
     }
 
@@ -267,27 +283,6 @@ impl AgentKind {
             Self::OpenCode => &[".local/share/opencode/opencode.db"],
         }
     }
-}
-
-/// True when the command launches Codex (directly or via `@zed-industries/codex-acp`), so
-/// Seatbelt can allow reading `~/.codex/auth.json` for Codex's own API auth while denying
-/// writes for all agents and denying reads for every other agent.
-#[cfg(any(target_os = "macos", test))]
-fn is_codex_command(program: &Path, args: &[OsString]) -> bool {
-    let prog_is_codex = program
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| {
-            let lower = name.to_ascii_lowercase();
-            lower == "codex" || lower == "codex-acp" || lower.starts_with("codex-")
-        });
-    if prog_is_codex {
-        return true;
-    }
-    args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
-        let lower = arg.to_ascii_lowercase();
-        lower == "codex" || lower.contains("codex-acp") || lower.ends_with("/codex")
-    })
 }
 
 /// Builds a `Command` that executes `program` with `args`, wrapping it in macOS Seatbelt
@@ -468,6 +463,9 @@ fn build_profile(work: Work<'_>, host: Host<'_>, agent: AgentKind) -> std::io::R
         push_deny_rule(&mut lines, "file-write*", "subpath", worktree)?;
     } else {
         push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
+        if let Some((gitdir, _)) = &linked_git {
+            push_git_denies(&mut lines, gitdir, &["postil"], &[])?;
+        }
     }
 
     if let Some(home_real) = &home_real {
@@ -510,9 +508,12 @@ fn push_ssh_agent_denies(
     if let Some(socket) = ssh_socket {
         push_deny_rule(lines, "network-outbound", "literal", socket)?;
 
-        // Nor may it be moved to where no rule names it, with a folder it is in.
-        for part in socket.ancestors() {
-            push_deny_rule(lines, "file-write*", "literal", part)?;
+        // Nor may it be moved to where no rule names it, with a folder it is in; for one named
+        // through a link, that goes for the socket itself too.
+        for spelled in raw_and_canonical(socket) {
+            for part in Path::new(&spelled).ancestors() {
+                push_deny_rule(lines, "file-write*", "literal", part)?;
+            }
         }
     }
 
@@ -692,7 +693,7 @@ fn push_worktree_denies(
     push_git_denies(
         lines,
         gitdir,
-        &["hooks", "postil"],
+        &["hooks"],
         &["config", "config.worktree", "commondir", "gitdir"],
     )?;
     if let Some(common) = commondir {
@@ -941,9 +942,124 @@ fn sbpl_escape(raw: &str) -> std::io::Result<String> {
     Ok(out)
 }
 
+/// What Postil's own git runs inside in the worktree of an untrusted thread: it reads what it
+/// likes and writes only that worktree, its git record, the shared objects and the thread's own
+/// branch. The thread's agent may write the git files there, and may still run as Postil commits:
+/// a link or a ref it puts in git's way then leads nowhere it could not write itself.
+#[derive(Debug)]
+pub(crate) struct GitFence {
+    profile: String,
+}
+
+impl GitFence {
+    /// The fence around `worktree`, a linked one of a thread on `branch`. `None` where there is
+    /// none to put up: off macOS, with `POSTIL_NO_SANDBOX` set, and, for a test, inside another
+    /// sandbox, as macOS nests none.
+    ///
+    /// # Errors
+    ///
+    /// When there should be one and there is not: `worktree` is not a linked one, `branch` is
+    /// not a thread's, a path holds a control character, or `sandbox-exec` is missing.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn around(worktree: &Path, branch: &str) -> std::io::Result<Option<Self>> {
+        if is_sandbox_disabled(std::env::var_os("POSTIL_NO_SANDBOX").as_deref()) {
+            return Ok(None);
+        }
+
+        #[cfg(test)]
+        if !sandbox_works() {
+            return Ok(None);
+        }
+
+        let refuse = |why| Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
+        if !Path::new(SANDBOX_EXEC).is_file() {
+            return refuse("macOS Seatbelt (/usr/bin/sandbox-exec) is unavailable");
+        }
+        if !is_thread_branch(branch) {
+            return refuse("an untrusted worktree's branch must be one of Postil's");
+        }
+
+        let linked_git = linked_worktree_git_dirs(worktree);
+        let Some((_, Some(common))) = &linked_git else {
+            return refuse("an untrusted worktree must be a linked one");
+        };
+        make_branch_folders(Work {
+            worktree,
+            read_only: false,
+            branch: Some(branch),
+        });
+
+        let worktree_real = canonical_or_raw(worktree);
+        let mut lines = vec![
+            "(version 1)".to_owned(),
+            "(allow default)".to_owned(),
+            "(deny file-write* (subpath \"/\"))".to_owned(),
+            "(allow file-write* (subpath \"/dev\"))".to_owned(),
+        ];
+        push_worktree_allows(
+            &mut lines,
+            &worktree_real,
+            linked_git.as_ref(),
+            Some(branch),
+        )?;
+
+        // Where Postil keeps what it took back, and git-lfs the files a commit adds.
+        let common = PathBuf::from(canonical_or_raw(common));
+        for folder in ["refs/postil", "logs/refs/postil", "lfs"] {
+            push_allow_write(&mut lines, "subpath", common.join(folder))?;
+        }
+
+        push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
+
+        Ok(Some(Self {
+            profile: lines.join("\n"),
+        }))
+    }
+
+    /// No fence: there is no Seatbelt off macOS.
+    #[cfg(not(target_os = "macos"))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the macOS build fails when the fence cannot be put up"
+    )]
+    pub(crate) fn around(_worktree: &Path, _branch: &str) -> std::io::Result<Option<Self>> {
+        Ok(None)
+    }
+
+    /// `program` inside the fence, with no arguments yet.
+    pub(crate) fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(SANDBOX_EXEC);
+        command.args(["-p", &self.profile, "--", program]);
+
+        command
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use tests::sandbox_works;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `sandbox-exec` works here, asked once: not inside another sandbox. In CI it must.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sandbox_works() -> bool {
+        static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+        *WORKS.get_or_init(|| {
+            let works = Command::new(SANDBOX_EXEC)
+                .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+                .output()
+                .is_ok_and(|output| output.status.success());
+            assert!(
+                works || std::env::var_os("CI").is_none(),
+                "sandbox-exec must work"
+            );
+
+            works
+        })
+    }
 
     fn host<'a>(home: Option<&'a str>, tmpdir: &'a Path) -> Host<'a> {
         Host {
@@ -1105,23 +1221,6 @@ mod tests {
     }
 
     #[test]
-    fn is_codex_command_detects_direct_and_npx_codex_invocations() {
-        assert!(is_codex_command(Path::new("/opt/homebrew/bin/codex"), &[]));
-        assert!(is_codex_command(
-            Path::new("/usr/local/bin/npx"),
-            &[
-                OsString::from("-y"),
-                OsString::from("@zed-industries/codex-acp")
-            ]
-        ));
-        assert!(!is_codex_command(
-            Path::new("/opt/homebrew/bin/claude"),
-            &[]
-        ));
-        assert!(!is_codex_command(Path::new("/opt/homebrew/bin/agy"), &[]));
-    }
-
-    #[test]
     fn seatbelt_profile_allows_linked_worktree_gitdir_while_denying_redirection_and_hooks() {
         let dir = crate::testing::TempDir::new("sandbox-worktree");
         let common = dir.path().join("repo/.git");
@@ -1238,6 +1337,11 @@ mod tests {
             ("/Users/dev/.local/bin/agy acp", AgentKind::Antigravity),
             ("opencode acp", AgentKind::OpenCode),
             ("/Users/codex/bin/helper legacy", AgentKind::Other),
+            // A model's name is not the agent's.
+            ("agy --model claude-opus-5", AgentKind::Antigravity),
+            ("opencode acp --model xai/grok-5", AgentKind::OpenCode),
+            ("npx -y opencode-ai --model claude-5", AgentKind::OpenCode),
+            ("helper --model claude-5", AgentKind::Other),
         ] {
             let mut words = command.split(' ');
             let program = Path::new(words.next().unwrap());
@@ -1312,14 +1416,7 @@ mod tests {
         /// `None`, saying so, where nothing can be tested: inside another sandbox, as macOS nests
         /// none, and with the build folder in a temporary folder, which every profile opens.
         fn new(name: &str) -> Option<Self> {
-            let works = Command::new("/usr/bin/sandbox-exec")
-                .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-                .output()
-                .unwrap()
-                .status
-                .success();
-            if !works {
-                assert!(std::env::var_os("CI").is_none(), "sandbox-exec must work");
+            if !sandbox_works() {
                 eprintln!("skipped: sandbox-exec does not work here, as inside another sandbox");
 
                 return None;
@@ -1594,5 +1691,16 @@ mod tests {
         let claude = sandbox.profile(false, AgentKind::Claude);
         sandbox.can(&claude, &[keychain]);
         sandbox.cannot(&claude, &closed);
+
+        // Named through a link, the socket itself stays as closed.
+        let link = sandbox.home.join("agent.sock");
+        std::os::unix::fs::symlink(&sandbox.socket, &link).unwrap();
+        let host = Host {
+            home: Some(&sandbox.home),
+            tmpdir: None,
+            ssh_socket: Some(&link),
+        };
+        let linked = build_profile(sandbox.work(false), host, AgentKind::Other).unwrap();
+        sandbox.cannot(&linked, &closed);
     }
 }

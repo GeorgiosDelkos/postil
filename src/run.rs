@@ -514,6 +514,15 @@ impl Runner {
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
 
+        let pull_requests: HashSet<&str> = pipelines
+            .values()
+            .filter(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+            .map(|pipeline| pipeline.id.as_str())
+            .collect();
+        // One that cannot be written keeps its flag, and its runs are sandboxed all the same
+        // ([`Runner::is_pr_thread`]).
+        drop(thread::mark_untrusted(&repo, &pull_requests));
+
         Arc::new(Self {
             repo,
             agents,

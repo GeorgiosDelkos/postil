@@ -1561,6 +1561,10 @@ impl Process {
 
         let opencode = opencode::launches_opencode(program, &path, &words);
         let asking = asking_env(launch.cwd, opencode)?;
+        let opencode_content = asking
+            .iter()
+            .find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, content)| opencode::without_snapshots(content));
         let not_started = |source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
@@ -1602,6 +1606,10 @@ impl Process {
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
             for secret in INHERITED_SECRETS {
                 command.env_remove(secret);
+            }
+
+            if let Some(content) = opencode_content {
+                command.env("OPENCODE_CONFIG_CONTENT", content);
             }
         }
 

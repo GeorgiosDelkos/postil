@@ -1714,18 +1714,24 @@ An agent of an untrusted checkout, or of a run that only reads, works in a macOS
   agent's. Postil makes the missing folders before the start. Claude gets the folder of the
   checkout's own project, without its memory; for a run that only reads, or a checkout whose path
   is over 200 characters, it gets none, and keeps no session. Grok may save its own sign-in,
-  which it renews. An agent Postil does not know gets no folder.
+  which it renews. OpenCode's snapshots of the checkout, git folders a later run would use, are
+  turned off there. The agent is told by its program's name, or by the package `npx` and the like
+  start. One Postil does not know gets no folder.
 - **Postil's cache for such runs**, `~/.postil/sandbox-cache`.
 
 `SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
 closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
 agent but Claude, which signs in through them.
 
-Postil's own git runs outside the sandbox. In an untrusted thread's worktree it works only while
-the git files there are plain files and the thread's branch names a commit (`thread::open`), and it
-commits only with that branch checked out, or none (`thread::check_commits_to`). Otherwise an
-action on the thread is refused and a run commits nothing, each saying which file or branch is at
-fault.
+Postil's own git works in an untrusted thread's worktree inside a fence of its own
+(`sandbox::GitFence`): it reads anything, and writes only the worktree, its git record, the shared
+objects, the thread's branch, Postil's own refs (`refs/postil`) and git-lfs's files. The agent may
+still be running as Postil commits, so the fence, not a look at the files beforehand, is what
+holds. Postil looks at them all the same, to say what is wrong: the git files must be plain files
+and the thread's branch name a commit (`thread::open`), and that branch, or none, must be checked
+out (`thread::check_commits_to`). Otherwise an action on the thread is refused and a run commits
+nothing, each naming the file or branch at fault. A pull request's thread made by a version that
+did not record it as untrusted is marked so when its project is opened.
 
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
