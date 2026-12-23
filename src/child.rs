@@ -151,6 +151,9 @@ pub(crate) enum ShellEnd {
     Ended {
         /// What it exited with; `None` when it was killed before it was done.
         code: Option<i32>,
+        /// Whether a signal to its whole group ended it, as `kill 0` in it sends: `code` is then
+        /// that signal's, and how the script went is not known.
+        by_own_signal: bool,
         /// The end of what it printed, on either stream.
         said: Vec<u8>,
     },
@@ -160,14 +163,13 @@ pub(crate) enum ShellEnd {
 /// it exited with on standard output, which nothing the command starts holds. Then it stays, so
 /// that its group is still its own when that is killed; not for long, should nobody be left to.
 /// The signals a script ends its own group with (`trap 'kill 0' EXIT`, to stop a server it started)
-/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back. Now
-/// and then such a signal ends the script before it exits, and its code is lost: the shell, which
-/// got the signal as well, then runs the command once more, and what that gives counts.
-const SHELL_LEADER: &str = r#"trap 'hit=1' HUP INT TERM
-hit=
-/bin/sh -c "$1" </dev/null >&2; code=$?
-case "$hit$code" in 1129|1130|1143) /bin/sh -c "$1" </dev/null >&2; code=$?;; esac
-echo "$code"; exec /bin/sleep 60"#;
+/// reach the shell too, and are caught, not ignored: what it starts gets their defaults back. Such
+/// a signal can end the script before it exits, its own code lost: the shell, which got it as well,
+/// says so after the code. It does not run the script again: one may signal its group because a
+/// test failed, and a second run that passes would hide that.
+const SHELL_LEADER: &str = r#"trap 'own=" own"' HUP INT TERM
+own=
+/bin/sh -c "$1" </dev/null >&2; echo "$?$own"; exec /bin/sleep 60"#;
 
 /// The arguments of `/bin/sh` for [`run_shell`] to run `script`.
 pub(crate) const fn shell_args(script: &str) -> [&str; 4] {
@@ -204,11 +206,17 @@ pub(crate) fn run_shell(
         // A whole line: a part of one could be a part of the code.
         let line = String::from_utf8_lossy(&lock(&stdout.held).bytes).into_owned();
         if let Some(code) = line.strip_suffix('\n') {
-            break Some(code.parse().ok());
+            let (code, signalled) = code
+                .strip_suffix(" own")
+                .map_or((code, false), |code| (code, true));
+            let code = code.parse().ok();
+
+            // 128 and the signal: HUP, INT or TERM, those the shell caught.
+            break Some((code, signalled && matches!(code, Some(129 | 130 | 143))));
         }
 
         if shut {
-            break Some(None);
+            break Some((None, false));
         }
 
         if left.is_zero() {
@@ -217,7 +225,7 @@ pub(crate) fn run_shell(
     };
 
     drop(running.end());
-    let Some(code) = ended else {
+    let Some((code, by_own_signal)) = ended else {
         return ShellEnd::TimedOut;
     };
 
@@ -226,6 +234,7 @@ pub(crate) fn run_shell(
 
     ShellEnd::Ended {
         code,
+        by_own_signal,
         said: stderr.take().0,
     }
 }
@@ -558,7 +567,7 @@ mod tests {
             ("kill -KILL $$", Some(137), ""),
         ];
         for (script, wants, prints) in cases {
-            let ShellEnd::Ended { code, said } = shell(script, Duration::from_secs(20)) else {
+            let ShellEnd::Ended { code, said, .. } = shell(script, Duration::from_secs(20)) else {
                 panic!("{script} did not end");
             };
             assert_eq!(code, wants, "{script}");
@@ -583,7 +592,9 @@ mod tests {
                 Duration::from_secs(20),
             );
             assert!(
-                matches!(ended, ShellEnd::Ended { code, .. } if code == wants),
+                // Its code is now and then lost to the signal, which is then told.
+                matches!(ended, ShellEnd::Ended { code, by_own_signal, .. }
+                    if code == wants || by_own_signal),
                 "{ended:?}"
             );
         }
@@ -598,33 +609,25 @@ mod tests {
         ));
     }
 
-    /// The signal a script ends its group with now and then ends the script too, before it tells
-    /// its code: only another run can, and one is made for no other end.
+    /// A signal a script sends its own group can end it before it tells its code: that is told
+    /// apart from every other end.
     #[test]
-    fn a_shell_s_script_ended_by_its_own_group_s_signal_runs_once_more() {
-        let dir = crate::testing::TempDir::new("child-shell-again");
-        let ran = dir.path().join("ran");
+    fn a_shell_s_script_ended_by_its_own_group_s_signal_is_told_apart() {
         let cases = [
-            ("[ $(wc -l < \"$R\") -gt 1 ] || kill 0; exit 4", 4, 2),
-            ("[ $(wc -l < \"$R\") -gt 1 ] || kill 0; exit 0", 0, 2),
-            // Ended so each time, it is no pass.
-            ("kill 0; sleep 20", 143, 2),
-            ("kill -TERM $$", 143, 1),
-            ("trap : TERM; kill 0; exit 4", 4, 1),
+            ("kill 0; sleep 20", 143, true),
+            ("kill -HUP 0; sleep 20", 129, true),
+            ("kill -TERM $$", 143, false),
+            ("exit 143", 143, false),
+            ("trap : TERM; kill 0; exit 4", 4, false),
+            ("exit 1", 1, false),
         ];
-        for (script, wants, runs) in cases {
-            std::fs::write(&ran, "").unwrap();
-
-            let ended = shell(
-                &format!("R='{}'; echo ran >> \"$R\"; {script}", ran.display()),
-                Duration::from_secs(20),
-            );
+        for (script, wants, own) in cases {
+            let ended = shell(script, Duration::from_secs(20));
             assert!(
-                matches!(ended, ShellEnd::Ended { code: Some(code), .. } if code == wants),
+                matches!(ended, ShellEnd::Ended { code: Some(code), by_own_signal, .. }
+                    if code == wants && by_own_signal == own),
                 "{script}: {ended:?}"
             );
-            let lines = std::fs::read_to_string(&ran).unwrap().lines().count();
-            assert_eq!(lines, runs, "{script}");
         }
     }
 

@@ -1856,6 +1856,7 @@ mod tests {
             return;
         };
         let profile = sandbox.profile(false, AgentKind::Other);
+        let signalled = std::cell::Cell::new(false);
         let check = |script: &str| {
             let mut command = RealSandbox::clean_of_git(Command::new("/usr/bin/sandbox-exec"));
             command
@@ -1871,7 +1872,15 @@ mod tests {
                 1024,
                 &groups,
             ) {
-                ShellEnd::Ended { code, said } => (code, String::from_utf8(said).unwrap()),
+                ShellEnd::Ended {
+                    code,
+                    by_own_signal,
+                    said,
+                } => {
+                    signalled.set(by_own_signal);
+
+                    (code, String::from_utf8(said).unwrap())
+                }
                 other => panic!("{script}: {other:?}"),
             }
         };
@@ -1881,7 +1890,10 @@ mod tests {
         assert_eq!(code, Some(0), "{said}");
         assert!(said.ends_with("fine\n"), "{said}");
         assert_eq!(check("exit 3"), (Some(3), String::new()));
-        assert_eq!(check("sleep 60 & trap 'kill 0' EXIT; exit 4").0, Some(4));
+
+        // Its code is now and then lost to the signal, which is then told.
+        let (code, _) = check("sleep 60 & trap 'kill 0' EXIT; exit 4");
+        assert!(code == Some(4) || signalled.get(), "{code:?}");
 
         let (code, said) = check(r#"echo x > "$H/repo/planted""#);
         assert_eq!(code, Some(1), "{said}");

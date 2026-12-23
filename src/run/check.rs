@@ -32,6 +32,10 @@ pub(super) const CHECK_LIMIT: Duration = Duration::from_mins(15);
 const READ: usize = 16 * 1024;
 const TOLD: usize = 300;
 
+/// How a check went that a signal to its own group ended ([`ShellEnd::Ended`]).
+const OWN_SIGNAL: &str = "ended its own process group before it told how it went; have it stop \
+                          only what it started, as `trap 'kill $!' EXIT` does, not `kill 0`";
+
 /// The command that checks the repository's work, as the settings have it now; `None` when none
 /// is set.
 pub(crate) type CheckCommand = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -297,7 +301,12 @@ impl Runner {
                 "your check `{shown}` was stopped: it ran for {}, the most it may",
                 wait_words(limit)
             )),
-            ShellEnd::Ended { code, said } => passed(&shown, code, &said),
+            ShellEnd::Ended {
+                by_own_signal: true,
+                said,
+                ..
+            } => Err(told(&shown, OWN_SIGNAL, &said)),
+            ShellEnd::Ended { code, said, .. } => passed(&shown, code, &said),
         }
     }
 }
@@ -351,13 +360,17 @@ fn passed(shown: &str, code: Option<i32>, said: &[u8]) -> std::result::Result<()
         None => "was ended before it was done".to_owned(),
     };
 
-    let said = last_words(&String::from_utf8_lossy(said));
+    Err(told(shown, &how, said))
+}
 
-    Err(if said.is_empty() {
-        format!("your check `{shown}` {how}")
-    } else {
-        format!("your check `{shown}` {how}: {said}")
-    })
+/// How the check shown as `shown` went, with the end of what it `said`.
+fn told(shown: &str, how: &str, said: &[u8]) -> String {
+    let said = last_words(&String::from_utf8_lossy(said));
+    if said.is_empty() {
+        return format!("your check `{shown}` {how}");
+    }
+
+    format!("your check `{shown}` {how}: {said}")
 }
 
 /// `why` a check failed, with what its copy of the work `lacks`, which can be git's own words.
