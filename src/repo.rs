@@ -2343,7 +2343,14 @@ impl Repo {
     /// The git errors.
     pub(crate) fn reset_to(&self, branch: &str, commit: &str) -> Result<()> {
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
-        git(self.place(), &without_hooks(&checkout))?;
+        let restore = ["reset", "--quiet", "--hard"];
+        // An untrusted thread's fence closes the file all branches share with reftable refs, which
+        // the checkout writes even to leave the branch where it is.
+        let there = self.keeps_refs_in_reftables()?
+            && self.branch()? == branch
+            && self.head()?.as_deref() == Some(commit);
+        let back: &[&str] = if there { &restore } else { &checkout };
+        git(self.place(), &without_hooks(back))?;
 
         // Forced twice: a repository an agent cloned inside the worktree goes too.
         let clean = ["clean", "-d", "--force", "--force", "--quiet"];

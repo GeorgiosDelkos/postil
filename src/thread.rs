@@ -2085,7 +2085,13 @@ mod tests {
     /// With reftable refs a pull request's thread can be reviewed and discarded, not committed to.
     #[test]
     fn an_untrusted_thread_with_reftable_refs_is_opened_and_checked_but_takes_no_commit() {
-        let dir = TempDir::new("thread-reftable");
+        #[cfg(target_os = "macos")]
+        let dir = TempDir::outside_temporary_folders("thread-reftable");
+        #[cfg(not(target_os = "macos"))]
+        let dir = Some(TempDir::new("thread-reftable"));
+        let Some(dir) = dir else {
+            return;
+        };
         let root = dir.path().join("app");
         fs::create_dir(&root).unwrap();
         let made = std::process::Command::new("git")
@@ -2100,10 +2106,9 @@ mod tests {
         }
 
         let repo = Repo::open(&root).unwrap();
-        git(
-            &root,
-            &["commit", "--quiet", "--allow-empty", "-m", "first"],
-        );
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        git(&root, &["commit", "--quiet", "-m", "first"]);
         let fork = git(&root, &["rev-parse", "HEAD"]);
         let home = dir.path().join("home");
         let mut thread = plan(&repo, Some(&home), "R1", &fork, "Fix").unwrap();
@@ -2119,6 +2124,20 @@ mod tests {
         assert!(error.to_string().contains("reftable"), "{error}");
         thread.untrusted = false;
         check_can_commit(&tree, &thread).unwrap();
+
+        // What a reviewer that may only read changed all the same is undone.
+        fs::write(thread.path.join("a.txt"), "changed\n").unwrap();
+        fs::write(thread.path.join("left.txt"), "left\n").unwrap();
+        tree.reset_to(&thread.branch, &thread.tip).unwrap();
+        assert_eq!(tree.changed().unwrap(), Vec::<String>::new());
+        assert_eq!(tree.branch().unwrap(), thread.branch);
+        let read = fs::read_to_string(thread.path.join("a.txt")).unwrap();
+        assert_eq!(read, "one\n");
+
+        // Unlike a commit, which moves the branch.
+        fs::write(thread.path.join("a.txt"), "two\n").unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(tree.commit_all("own").is_err());
     }
 
     /// What an untrusted thread's agent does to the git files once they were looked at leads
