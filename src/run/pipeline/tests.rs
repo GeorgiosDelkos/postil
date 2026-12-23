@@ -4080,6 +4080,16 @@ fn autopilot_leaves_unreviewed_work_and_a_pull_request_with_no_text_to_the_engin
         title: "T".to_owned(),
         body: "B".to_owned(),
     });
+    built.implement_run_id = Some("R1".to_owned());
+    assert_eq!(
+        left(&built, AutopilotStep::Open).as_deref(),
+        Some("its checks could not be read: cannot show the run R1: there is no such run log")
+    );
+    let check = serde_json::json!({
+        "kind": "tool", "id": "1", "title": "t", "tool": "execute", "status": "completed",
+        "places": [], "output": [], "command": "cargo test", "exit": 0,
+    });
+    write_log(&runner, "R1", &[], &[check]);
     assert_eq!(left(&built, AutopilotStep::Open), None);
 
     // A finding no judge ruled on: of two, one.
@@ -4132,6 +4142,85 @@ fn write_log(runner: &Runner, id: &str, messages: &[&str], entries: &[serde_json
 
     log.push_str("{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n");
     fs::write(runs_dir.join(format!("{id}.jsonl")), log).unwrap();
+}
+
+/// Writes the log of run `id`, whose header holds `more` too, with one call: `command`, which
+/// exited with `exit`.
+fn write_check(runner: &Runner, id: &str, more: &serde_json::Value, command: &str, exit: i64) {
+    let check = serde_json::json!({
+        "kind": "tool", "id": "1", "title": "t", "tool": "execute", "status": "completed",
+        "places": [], "output": [], "command": command, "exit": exit,
+    });
+    write_log(runner, id, &[], &[check]);
+
+    let file = runner.repo.runs_dir().join(format!("{id}.jsonl"));
+    let log = fs::read_to_string(&file).unwrap();
+    let (header, entries) = log.split_once('\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
+    for (key, value) in more.as_object().into_iter().flatten() {
+        header[key] = value.clone();
+    }
+    fs::write(file, format!("{header}\n{entries}")).unwrap();
+}
+
+/// The checks of a pipeline's work are those of every try of its implementer and of what came
+/// after, a manual review's judge included, and no proposing reviewer's.
+#[test]
+fn the_checks_of_a_pipeline_are_those_of_every_turn_that_wrote() {
+    let dir = TempDir::new("pipeline-checks-of");
+    let runner = runner(&dir);
+    let mut built = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    built.pull_text = Some(PullText {
+        title: "T".to_owned(),
+        body: "B".to_owned(),
+    });
+    built.implement_run_id = Some("R2".to_owned());
+    built.earlier_tries = vec![EarlierTry {
+        run_id: "R1".to_owned(),
+        stage: 0,
+        error: None,
+    }];
+    let left = |pipeline: &PipelineRun| runner.left_to_the_engineer(pipeline, AutopilotStep::Open);
+    let failed = Some("the check `cargo test` failed".to_owned());
+    let nothing = serde_json::json!({});
+    let review = |reviewer: usize| serde_json::json!({ "review": { "of": "R2", "reviewer": reviewer, "reviewers": 2 } });
+
+    // The first try's check failed, and the second never ran it again.
+    write_check(&runner, "R1", &nothing, "cargo test", 1);
+    write_check(&runner, "R2", &nothing, "cargo fmt", 0);
+    assert_eq!(left(&built), failed);
+    write_check(&runner, "R2", &nothing, "cargo test", 0);
+    assert_eq!(left(&built), None);
+
+    // A review the engineer asked for: its proposer's calls are not the work's, its judge's are.
+    write_check(&runner, "R3", &review(1), "cargo test", 1);
+    assert_eq!(left(&built), None);
+    write_check(&runner, "R4", &review(2), "cargo test", 1);
+    assert_eq!(left(&built), failed);
+
+    // Another thread's run is no part of it.
+    write_check(&runner, "R4", &nothing, "cargo test", 1);
+    assert_eq!(left(&built), None);
+
+    // One log that cannot be read: what the rest show is not all there is.
+    fs::write(runner.repo.runs_dir().join("R1.jsonl"), "no log\n").unwrap();
+    assert!(
+        left(&built)
+            .unwrap()
+            .starts_with("its checks could not be read: ")
+    );
+    built.pull_text = None;
+    insert(&runner, built);
+    let (_, body) = runner.pipeline_pr_text("R1").unwrap();
+    assert!(
+        body.contains("### Verification\n- What the checks came to is not known"),
+        "{body}"
+    );
 }
 
 #[test]

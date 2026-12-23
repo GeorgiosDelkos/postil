@@ -62,6 +62,7 @@ mod conflicts;
 pub(crate) use conflicts::CONFLICT_RULES;
 mod ending;
 mod events;
+mod evidence;
 mod log;
 pub(crate) mod pipeline;
 mod prompts;
