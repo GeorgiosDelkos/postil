@@ -1,0 +1,84 @@
+//! What a prompt says differently to each agent.
+//!
+//! The stage prompts (`lane.rs`, `review.rs`, `plans.rs`) are the same for every agent and
+//! model. What an agent's own tools make different is here, so a prompt never names an agent.
+//! An agent this file does not name, a custom one or one just added to the catalog, gets the
+//! strict wording. It is wording alone: what an agent may do is decided by the permission
+//! answers (`run/events.rs`) and the sandbox, whatever its prompt says.
+
+/// The wording one agent's prompts take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PromptProfile {
+    /// Whether the agent is told, in a stage that only reads, that it may search with shell
+    /// commands that read.
+    reads_with_commands: bool,
+}
+
+impl PromptProfile {
+    /// The profile of an agent nobody has checked. `agy acp` and Grok end their whole turn when
+    /// Postil refuses a command (issues #335 and #295), so an agent is told to run none unless
+    /// it is known to go on after a refusal.
+    const STRICT: Self = Self {
+        reads_with_commands: false,
+    };
+
+    /// The profile of the agent the settings call `agent`.
+    pub(crate) fn of(agent: &str) -> Self {
+        match agent {
+            // Claude Code may have no search tool but its shell. It runs commands that only read
+            // without asking, and goes on with its turn after a refusal (run logs of December
+            // 2026: told to run none, planners reported that they could not search).
+            "Claude" => Self {
+                reads_with_commands: true,
+            },
+            _ => Self::STRICT,
+        }
+    }
+
+    /// How the agent of a stage that only reads may search the repository: whole sentences, for
+    /// a prompt's opening paragraph.
+    ///
+    /// A command can fail to start inside Postil's sandbox, where Claude Code's own cannot
+    /// (`sandbox_apply: Operation not permitted`), so the wording says how to go on.
+    pub(crate) const fn read_only_rule(self) -> &'static str {
+        if self.reads_with_commands {
+            "Search with your file-read and search tools, or with shell commands that only read \
+             (`ls`, `cat`, `grep`, `find`, `git log`, `git diff`, `git show`, `git blame`). Run \
+             no command that writes a file, changes git or GitHub, uses the network, or builds or \
+             tests the project. When a command is refused or cannot start, go on without it."
+        } else {
+            "Do not run shell or terminal commands (`git`, `ls`, `find`, `grep`, `bash`, etc. are \
+             disabled in read-only mode and will be automatically rejected); use only your \
+             built-in file-read and search tools."
+        }
+    }
+
+    /// [`Self::read_only_rule`] as one item of a list of what not to do, for the paragraph that
+    /// names the agent's skills: a skill's own steps may run more than the stage allows.
+    pub(crate) const fn read_only_skill_rule(self) -> &'static str {
+        if self.reads_with_commands {
+            "do not run commands that do more than read"
+        } else {
+            "do not run shell or terminal commands"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only an agent known to go on after a refused command is told it may run any: every other
+    /// built-in agent, and any custom one, keeps the strict rule.
+    #[test]
+    fn only_claude_is_told_it_may_search_with_commands() {
+        for agent in crate::agents::BUILT_IN.iter().map(|agent| agent.name) {
+            let strict = PromptProfile::of(agent) == PromptProfile::STRICT;
+            assert_eq!(strict, agent != "Claude", "{agent}");
+        }
+
+        for custom in ["My agent", "claude", "Claude 2", ""] {
+            assert_eq!(PromptProfile::of(custom), PromptProfile::STRICT, "{custom}");
+        }
+    }
+}

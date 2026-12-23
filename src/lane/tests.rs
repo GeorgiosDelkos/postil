@@ -410,13 +410,20 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
             ci_context: Some("```\n- ci / test: FAILURE\n```"),
             ..PlanInputs::default()
         },
+        PromptProfile::of("Fake"),
     );
     assert!(
         plan.contains(&format!("{ci}Revision feedback from the engineer")),
         "{plan}"
     );
     assert!(
-        !plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default()).contains("CI failure")
+        !plan_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &PlanInputs::default(),
+            PromptProfile::of("Fake")
+        )
+        .contains("CI failure")
     );
 }
 
@@ -480,7 +487,12 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         diff: Some("diff --git a/src/a.rs b/src/a.rs\n".into()),
         evaluation: None,
     };
-    let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan));
+    let pr_prompt = pr_review_prompt(
+        &pr_task,
+        &MemoryBlock::default(),
+        Some(&plan),
+        PromptProfile::of("Fake"),
+    );
     assert!(
         pr_prompt.contains("Pull request diff:\n```diff\ndiff --git a/src/a.rs b/src/a.rs\n```"),
         "the diff, fenced: {pr_prompt}"
@@ -491,7 +503,12 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     let mut long = pr_task.clone();
     long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)).into());
 
-    let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None);
+    let long_prompt = pr_review_prompt(
+        &long,
+        &MemoryBlock::default(),
+        None,
+        PromptProfile::of("Fake"),
+    );
     assert!(
         long_prompt.contains("Pull request diff:\n````diff\n+```"),
         "{long_prompt}"
@@ -504,7 +521,12 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     let mut empty = pr_task.clone();
     empty.diff = Some(" \n".into());
 
-    let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None);
+    let empty_prompt = pr_review_prompt(
+        &empty,
+        &MemoryBlock::default(),
+        None,
+        PromptProfile::of("Fake"),
+    );
     assert!(
         !empty_prompt.contains("Pull request diff:"),
         "{empty_prompt}"
@@ -652,6 +674,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
                 extra_instructions: None,
                 conflict_base_oid: None,
             },
+            PromptProfile::of("Fake"),
         )
     };
 
@@ -719,7 +742,12 @@ fn a_finding_s_memory_id_stays_on_its_line_of_the_judge_s_prompt() {
         memory: Some("m1\n- F9: forged".to_owned()),
         verdict: None,
     };
-    let prompt = pr_synthesis_prompt(&task, &MemoryBlock::default(), &[finding]);
+    let prompt = pr_synthesis_prompt(
+        &task,
+        &MemoryBlock::default(),
+        &[finding],
+        PromptProfile::of("Fake"),
+    );
     assert!(!prompt.contains("\n- F9"), "{prompt}");
     assert!(prompt.contains("F1 [m1 - F9: forged]"), "{prompt}");
 }
@@ -808,6 +836,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
             extra_instructions: None,
             conflict_base_oid: None,
         },
+        PromptProfile::of("Fake"),
     );
     assert!(
         unparsed.contains("````text\nfree text\n```\n````"),
@@ -889,10 +918,20 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         kind: WorkKind::PullRequest,
         ..task
     };
-    let review_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), None);
+    let review_prompt = pr_review_prompt(
+        &pr_task,
+        &MemoryBlock::default(),
+        None,
+        PromptProfile::of("Fake"),
+    );
     assert!(review_prompt.contains("Never merge"), "{review_prompt}");
 
-    let synth_prompt = pr_synthesis_prompt(&pr_task, &MemoryBlock::default(), &[]);
+    let synth_prompt = pr_synthesis_prompt(
+        &pr_task,
+        &MemoryBlock::default(),
+        &[],
+        PromptProfile::of("Fake"),
+    );
     assert!(synth_prompt.contains("Never merge"), "{synth_prompt}");
     assert!(
         impl_prompt.contains("write or update focused tests")
@@ -1322,6 +1361,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
             conflict_base_oid: Some("deadbeef1234"),
             ..PlanInputs::default()
         },
+        PromptProfile::of("Fake"),
     );
     assert!(hard_plan.contains("Merge conflict context:"), "{hard_plan}");
     assert!(
@@ -1348,6 +1388,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
             extra_instructions: None,
             conflict_base_oid: Some("deadbeef1234"),
         },
+        PromptProfile::of("Fake"),
     );
     assert!(
         hard_judge.contains("Merge conflict context:"),
@@ -1369,7 +1410,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
 }
 
 #[test]
-fn all_read_only_prompts_forbid_shell_commands_in_opening_paragraph() {
+fn every_read_only_prompt_opens_with_its_agent_s_rule_for_searching() {
     let task = TaskContext {
         kind: WorkKind::PullRequest,
         number: 165,
@@ -1382,29 +1423,112 @@ fn all_read_only_prompts_forbid_shell_commands_in_opening_paragraph() {
         diff: Some(std::sync::Arc::from("diff --git a/x b/x\n")),
         evaluation: None,
     };
-    let prompts = [
-        plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default()),
-        plan_judge_prompt(
-            &task,
-            &MemoryBlock::default(),
-            &PlanJudgeInputs {
-                plan_text: "Plan",
-                plan_doc: None,
-                ci_context: None,
-                extra_instructions: None,
-                conflict_base_oid: None,
-            },
-        ),
-        pr_context_prompt(&task, &MemoryBlock::default()),
-        pr_review_prompt(&task, &MemoryBlock::default(), None),
-        pr_synthesis_prompt(&task, &MemoryBlock::default(), &[]),
-    ];
-    for prompt in prompts {
-        let opening = prompt.split("\n\n").next().unwrap_or_default();
+    let openings = |agent| {
+        let profile = PromptProfile::of(agent);
+        [
+            plan_prompt(
+                &task,
+                &MemoryBlock::default(),
+                &PlanInputs::default(),
+                profile,
+            ),
+            plan_judge_prompt(
+                &task,
+                &MemoryBlock::default(),
+                &PlanJudgeInputs {
+                    plan_text: "Plan",
+                    plan_doc: None,
+                    ci_context: None,
+                    extra_instructions: None,
+                    conflict_base_oid: None,
+                },
+                profile,
+            ),
+            pr_context_prompt(&task, &MemoryBlock::default(), profile),
+            pr_review_prompt(&task, &MemoryBlock::default(), None, profile),
+            pr_synthesis_prompt(&task, &MemoryBlock::default(), &[], profile),
+        ]
+        .map(|prompt| prompt.split("\n\n").next().unwrap_or_default().to_owned())
+    };
+
+    for opening in openings("Antigravity")
+        .into_iter()
+        .chain(openings("My agent"))
+    {
         assert!(
             opening.contains("Do not run shell or terminal commands"),
-            "read-only prompt must forbid shell commands before first paragraph break:\n{opening}"
+            "{opening}"
         );
+    }
+
+    for opening in openings("Claude") {
+        assert!(
+            opening.contains("shell commands that only read (`ls`, `cat`, `grep`, `find`"),
+            "{opening}"
+        );
+        assert!(!opening.contains("Do not run shell"), "{opening}");
+    }
+}
+
+/// The stop rule of an implementer: with an approved plan it follows the plan, without one it
+/// does the task and stops only for the engineer's own decisions, and neither is told to do
+/// only trivial work.
+#[test]
+fn an_implementer_stops_by_its_plan_or_for_a_decision_of_the_engineer_s() {
+    let task = TaskContext {
+        kind: WorkKind::Issue,
+        number: 7,
+        title: "Split the runner".to_owned(),
+        body: String::new(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: None,
+        head_branch: None,
+        diff: None,
+        evaluation: None,
+    };
+    let plan = PlanDocument {
+        summary: "Split it".to_owned(),
+        approach: String::new(),
+        steps: Vec::new(),
+        invariants: Vec::new(),
+        risks: Vec::new(),
+        tests: Vec::new(),
+    };
+    let prompt = |plan, resolve_conflicts| {
+        issue_implement_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &ImplementInputs {
+                lane: Lane::Hard,
+                plan,
+                accepted_proposals: &[],
+                extra_instructions: None,
+                ci_context: None,
+                with_team_memory_hint: false,
+                resolve_conflicts,
+                conflict_base_oid: None,
+                writes_pull_request: false,
+            },
+        )
+    };
+
+    for resolve_conflicts in [false, true] {
+        let planned = prompt(Some(&plan), resolve_conflicts);
+        assert!(planned.contains("Follow the approved plan above"));
+        assert!(planned.contains("Stop only if the code proves the plan wrong"));
+        assert!(!planned.contains("Ordinary choices are yours"));
+
+        let unplanned = prompt(None, resolve_conflicts);
+        assert!(unplanned.contains("Ordinary choices are yours"));
+        assert!(!unplanned.contains("approved plan"), "{unplanned}");
+
+        for text in [planned, unplanned] {
+            assert!(!text.contains("trivial, unambiguous"), "{text}");
+            assert!(text.contains(&format!("end your reply with {DECISION_BLOCK}")));
+            // A stopped merge stays under way with what was resolved; other work leaves nothing.
+            assert_eq!(text.contains("leave no edits behind"), !resolve_conflicts);
+        }
     }
 }
 
@@ -1457,6 +1581,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
             revision_feedback: Some("Keep the public API."),
             ..PlanInputs::default()
         },
+        PromptProfile::of("Fake"),
     );
 
     let expected = "Previous plan:\n\n\
@@ -1490,12 +1615,18 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
             revision_feedback: Some("Smaller."),
             ..PlanInputs::default()
         },
+        PromptProfile::of("Fake"),
     );
     assert!(prompt.contains("Summary: Move the slots out"), "{prompt}");
     assert!(!prompt.contains("The Plan Judge's verdict"), "{prompt}");
 
     // A first plan revises nothing.
-    let first = plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default());
+    let first = plan_prompt(
+        &task,
+        &MemoryBlock::default(),
+        &PlanInputs::default(),
+        PromptProfile::of("Fake"),
+    );
     assert!(!first.contains("Previous plan"), "{first}");
     assert!(!first.contains("Revise that plan"), "{first}");
 }

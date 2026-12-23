@@ -162,7 +162,13 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         repo_files: &files,
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(
+        &plan,
+        "Draft plan",
+        &reference,
+        false,
+        PromptProfile::of("Fake"),
+    );
     assert!(prompt.contains("Read-only tool constraint:"));
     assert!(prompt.contains("- `src/run.rs`"));
     assert!(!prompt.contains("Earlier Evaluation"), "{prompt}");
@@ -391,7 +397,13 @@ fn a_planning_turn_quotes_the_hub_s_evaluation_of_its_issue_as_data() {
         evaluation: Some(&note),
         ..TurnReference::default()
     };
-    let prompt = planning_turn_prompt(&plan, "Draft plan", &reference, false);
+    let prompt = planning_turn_prompt(
+        &plan,
+        "Draft plan",
+        &reference,
+        false,
+        PromptProfile::of("Fake"),
+    );
     assert!(
         prompt.contains(&format!(
             "### Earlier Evaluation of the Linked Issue (reference data)\n\
@@ -439,7 +451,13 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
         kind: Some("decision".to_owned()),
         summary: "Never hold slot lock across disk I/O".to_owned(),
     };
-    let judge_prompt = planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()]).unwrap();
+    let judge_prompt = planning_judge_prompt(
+        &plan,
+        &[mem],
+        &["src/run.rs".to_owned()],
+        PromptProfile::of("Fake"),
+    )
+    .unwrap();
     assert!(
         judge_prompt.contains("Linked GitHub Issue: #42 (Fix lock ordering)"),
         "{judge_prompt}"

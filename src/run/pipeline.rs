@@ -25,6 +25,7 @@ use crate::lane::{
     ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
+use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{
@@ -3997,6 +3998,7 @@ impl Runner {
         let task = pipeline.task_context(diff);
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
+        let profile = PromptProfile::of(&stage.agent);
         let conflict_base_oid = pipeline
             .resolve_conflicts
             .then_some(pipeline.conflict_base_oid.as_deref())
@@ -4012,6 +4014,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,
@@ -4023,6 +4026,7 @@ impl Runner {
                     extra_instructions: pipeline.extra_instructions.as_deref(),
                     conflict_base_oid,
                 },
+                profile,
             ),
             (WorkKind::Issue, StageKind::Implement) => {
                 let accepted = pipeline.accepted_proposal_items();
@@ -4044,7 +4048,7 @@ impl Runner {
             }
             (WorkKind::Issue, StageKind::ReviewPropose) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
-                review::propose_prompt(&work)
+                review::propose_prompt(&work, profile)
             }
             (WorkKind::Issue, StageKind::ReviewJudge) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
@@ -4056,14 +4060,16 @@ impl Runner {
 
                 prompt
             }
-            (WorkKind::PullRequest, StageKind::Plan) => lane::pr_context_prompt(&task, &mem_block),
+            (WorkKind::PullRequest, StageKind::Plan) => {
+                lane::pr_context_prompt(&task, &mem_block, profile)
+            }
             (WorkKind::PullRequest, StageKind::ReviewPropose) => {
-                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref())
+                lane::pr_review_prompt(&task, &mem_block, pipeline.plan.as_ref(), profile)
             }
             (
                 WorkKind::PullRequest,
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
-            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
+            ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings, profile),
         };
 
         let role = standards::for_pipeline_stage(effective_kind, stage.kind);

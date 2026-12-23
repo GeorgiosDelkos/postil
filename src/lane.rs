@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentChoice;
 use crate::error::{Error, Result};
+use crate::profile::PromptProfile;
 use crate::report;
 use crate::review::{self, Finding, MemoryBlock, Ruling, Verdict};
 use crate::settings::{CapabilityTier, Settings};
@@ -667,23 +668,17 @@ pub(crate) struct PlanInputs<'a> {
     pub(crate) conflict_base_oid: Option<&'a str>,
 }
 
-/// Shared shell-execution constraint appended to every read-only pipeline stage prompt.
-/// Agents such as `agy acp` abort their entire turn when a shell-command permission request is
-/// auto-denied by Postil's read-only guard, so read-only prompts must forbid shell execution
-/// up front.
-const READ_ONLY_NO_SHELL_RULE: &str = "Do not run shell or terminal commands (`git`, `ls`, \
-     `find`, `grep`, `bash`, etc. are disabled in read-only mode and will be automatically \
-     rejected); use only your built-in file-read and search tools.";
-
 /// Builds the Stage 1 (`Plan`) prompt, read-only.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     inputs: &PlanInputs<'_>,
+    profile: PromptProfile,
 ) -> String {
+    let read_only_rule = profile.read_only_rule();
     let mut text = format!(
         "You are the Lead Architect planning an implementation for this repository. Do not edit \
-         or create any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
+         or create any files. {read_only_rule}\n\n"
     );
     write_task_header(&mut text, task);
     text.push_str(memories.as_str());
@@ -813,10 +808,12 @@ pub(crate) fn plan_judge_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     inputs: &PlanJudgeInputs<'_>,
+    profile: PromptProfile,
 ) -> String {
+    let read_only_rule = profile.read_only_rule();
     let mut text = format!(
         "You are an independent Principal Engineer judging another architect's implementation plan \
-         for this repository. Do not edit or create any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
+         for this repository. Do not edit or create any files. {read_only_rule}\n\n"
     );
     write_task_header(&mut text, task);
     text.push_str(memories.as_str());
@@ -901,7 +898,7 @@ pub(crate) fn issue_implement_prompt(
         );
     }
 
-    let (when_to_ask, merging) = if inputs.resolve_conflicts {
+    let merging = if inputs.resolve_conflicts {
         // Postil starts the merge before this stage's agent does (`run/conflicts.rs`), and
         // says where it stopped after everything here: the agent never merges, which a
         // pipeline's agent is refused anyway.
@@ -924,31 +921,31 @@ pub(crate) fn issue_implement_prompt(
         )
         .expect("writing to String cannot fail");
 
-        (
-            "Only implement changes directly if the resolution and fix are clear and \
-             self-contained. If the task or CI failure requires a product, UX, API, security, or \
-             architectural decision, is underspecified with multiple valid approaches, or appears \
-             to be a flaky/external CI infrastructure error, do not leave partial edits: stop and \
-             end your reply with ",
-            "Never merge this pull request or merge into the base/default branch (do not \
-             run `gh pr merge` or checkout/merge into the base/default branch): the only merge \
-             is the one Postil started of the base branch into this PR branch, and all pull \
-             requests and branches stay open for the engineer to review and merge.\n\n",
-        )
+        "Never merge this pull request or merge into the base/default branch (do not run `gh pr \
+         merge` or checkout/merge into the base/default branch): the only merge is the one Postil \
+         started of the base branch into this PR branch, and all pull requests and branches stay \
+         open for the engineer to review and merge.\n\n"
     } else {
-        (
-            "Only implement changes directly if the fix is trivial, unambiguous, and \
-             self-contained. If the issue or CI failure requires a product, UX, API, security, or \
-             architectural decision, is underspecified with multiple valid approaches, involves \
-             merge conflicts, or appears to be a flaky/external CI infrastructure error, do not \
-             edit or create any files: stop and end your reply with ",
-            "Never merge any pull request or branch (do not run `gh pr merge`, `git \
-             merge`, or merge into a base/default branch): leave all pull requests and branches \
-             open for the engineer to review and merge.\n\n",
-        )
+        "Never merge any pull request or branch (do not run `gh pr merge`, `git merge`, or merge \
+         into a base/default branch): leave all pull requests and branches open for the engineer \
+         to review and merge.\n\n"
+    };
+    let when_to_stop = if inputs.plan.is_some() {
+        STOP_WITH_A_PLAN
+    } else {
+        STOP_WITHOUT_A_PLAN
+    };
+    // A run that resolves conflicts keeps its merge under way when it stops, so its half-done
+    // files are no partial edits to undo; any other run is told to leave none.
+    let conflicts = if inputs.resolve_conflicts {
+        ""
+    } else {
+        "Stop too if the work involves merge conflicts. When you stop, leave no edits behind. "
     };
     for part in [
-        when_to_ask,
+        when_to_stop,
+        conflicts,
+        "To stop, end your reply with ",
         DECISION_BLOCK,
         IMPLEMENT_CLEANLY,
         merging,
@@ -1000,6 +997,25 @@ pub(crate) fn pull_request_ask_of_judge() -> String {
         pull_request_ask()
     )
 }
+
+/// When an implementer with an approved plan stops for the engineer, before
+/// [`DECISION_BLOCK`]: what the plan settles was decided when it was approved.
+const STOP_WITH_A_PLAN: &str = "Follow the approved plan above: the engineer has settled what it \
+     covers, so do not ask about that again, and work out for yourself the details it leaves \
+     open. Stop only if the code proves the plan wrong, or if a decision comes up that the plan \
+     does not cover and that is the engineer's to make: what the product should do, a public \
+     interface, a stored data format, a security trade-off, or a change of architecture. ";
+
+/// When an implementer with no plan stops for the engineer, before [`DECISION_BLOCK`]. It names
+/// the choices that are the agent's own first: told only to look for an open decision, an agent
+/// finds one in any task.
+const STOP_WITHOUT_A_PLAN: &str = "Do the task, whatever its size. Ordinary choices are yours, \
+     made as the code around them does: names, internal structure, where a test goes, an edge \
+     case with an obvious default, or which of several ways to reach the same result. Stop only \
+     for a decision that is the engineer's to make and that neither the task nor this repository \
+     settles: what the product should do, a public interface, a stored data format, a security \
+     trade-off, or a change of architecture. Stop too if the CI failure you were asked to fix \
+     comes from a flaky test or from outside this repository. ";
 
 /// How an implementer that stops for the engineer's decision writes it, which
 /// [`parse_decision_request`] reads. Each option is one object with its tradeoffs beside it, so
@@ -1079,9 +1095,8 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
     writeln!(
         text,
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
-         pre-fetched base branch commit `{base_oid}`. Use the pull request diff and your built-in \
-         file-read and search tools to plan the resolution (do not run git or shell commands in \
-         this read-only stage). Postil itself starts the merge of `{base_oid}` into the PR branch \
+         pre-fetched base branch commit `{base_oid}`. Plan the resolution from the pull request \
+         diff and the files in this worktree. Postil itself starts the merge of `{base_oid}` into the PR branch \
          before the writable Implement stage, whose agent only resolves the conflicted files and \
          verifies: the plan must not prescribe `git merge`, `git rebase`, `git fetch` or `git \
          commit`, because Postil starts and commits the merge and requires fast-forward \
@@ -1139,10 +1154,15 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
 }
 
 /// Builds the read-only Context/Architecture Audit prompt for Hard Lane PR review.
-pub(crate) fn pr_context_prompt(task: &TaskContext, memories: &MemoryBlock) -> String {
+pub(crate) fn pr_context_prompt(
+    task: &TaskContext,
+    memories: &MemoryBlock,
+    profile: PromptProfile,
+) -> String {
+    let read_only_rule = profile.read_only_rule();
     let mut text = format!(
         "You are performing Stage 1 (Context & Architecture Audit) for a GitHub Pull Request. \
-         Do not edit any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
+         Do not edit any files. {read_only_rule}\n\n"
     );
     write_task_header(&mut text, task);
     text.push_str(memories.as_str());
@@ -1164,10 +1184,12 @@ pub(crate) fn pr_review_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     context_plan: Option<&PlanDocument>,
+    profile: PromptProfile,
 ) -> String {
+    let read_only_rule = profile.read_only_rule();
     let mut text = format!(
         "You are reviewing a GitHub Pull Request in this repository. Do not change any files. \
-         {READ_ONLY_NO_SHELL_RULE} Never merge, approve, or post directly to GitHub — leave the \
+         {read_only_rule} Never merge, approve, or post directly to GitHub — leave the \
          pull request open for the engineer.\n\n"
     );
     write_task_header(&mut text, task);
@@ -1221,10 +1243,12 @@ pub(crate) fn pr_synthesis_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     findings: &[Finding],
+    profile: PromptProfile,
 ) -> String {
+    let read_only_rule = profile.read_only_rule();
     let mut text = format!(
         "You are the Synthesis Judge for a GitHub Pull Request review. Earlier independent \
-         reviewers proposed the findings below. Do not edit any files. {READ_ONLY_NO_SHELL_RULE} \
+         reviewers proposed the findings below. Do not edit any files. {read_only_rule} \
          Never merge, approve, or post directly to GitHub — leave the pull request open for the \
          engineer.\n\n"
     );

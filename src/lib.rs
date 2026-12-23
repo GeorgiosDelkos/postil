@@ -31,6 +31,7 @@ mod menu;
 mod models;
 mod notes;
 mod plans;
+mod profile;
 mod recent;
 mod redact;
 mod repo;
