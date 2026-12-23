@@ -23,6 +23,9 @@ use crate::review::{self, Finding, MemoryBlock, Ruling, Verdict};
 use crate::settings::{CapabilityTier, Settings};
 use crate::written;
 
+mod diff;
+pub(crate) use diff::LeftOut;
+
 /// Execution lane chosen for an issue or pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1380,34 +1383,10 @@ fn write_task_header(text: &mut String, task: &TaskContext) {
     }
 }
 
-/// Cap on inline diff bytes inside a PR review prompt so huge diffs stay within context limits;
-/// the agent has the full read-only worktree to read any file in full.
-const MAX_PROMPT_DIFF_BYTES: usize = 48 * 1024;
-
 fn write_pr_diff(text: &mut String, task: &TaskContext) {
-    let Some(diff) = task.diff.as_deref().filter(|d| !d.trim().is_empty()) else {
-        return;
-    };
-
-    let slice = if diff.len() <= MAX_PROMPT_DIFF_BYTES {
-        diff.trim_end()
-    } else {
-        let cut = diff.floor_char_boundary(MAX_PROMPT_DIFF_BYTES);
-        &diff[..cut]
-    };
-    let fence = crate::standards::fence_for(slice);
-    writeln!(text, "Pull request diff:\n{fence}diff").expect("writing to String cannot fail");
-    text.push_str(slice);
-    if diff.len() > MAX_PROMPT_DIFF_BYTES {
-        writeln!(
-            text,
-            "\n... (diff truncated from {} bytes; read the files in this worktree for full context)",
-            diff.len()
-        )
-        .expect("writing to String cannot fail");
+    if let Some(diff) = task.diff.as_deref().filter(|d| !d.trim().is_empty()) {
+        diff::write(text, diff);
     }
-
-    writeln!(text, "\n{fence}\n").expect("writing to String cannot fail");
 }
 
 /// A field an agent may write as `null`, read as its empty value, as a missing one is:

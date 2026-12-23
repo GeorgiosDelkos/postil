@@ -795,6 +795,39 @@ fn a_ci_failure_read_at_another_head_than_the_run_starts_from_is_let_go() {
     assert!(started("0123456789abcdef").get("ciContext").is_none());
 }
 
+/// A review of a diff too long for a prompt keeps the files it was not given, for the page.
+#[test]
+fn a_review_of_a_long_diff_says_which_files_it_was_not_given() {
+    let repo = TempRepo::new("lane-pr-long-diff");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("head"), git_out(&repo.root, &["rev-parse", "HEAD"])).unwrap();
+    let file = |name: &str, bytes: usize| {
+        let added = "x".repeat(bytes);
+        format!("diff --git a/{name} b/{name}\n+++ b/{name}\n@@ -0,0 +1 @@\n+{added}\n")
+    };
+    let long = file("a.txt", 40_000) + &file("b.txt", 40_000) + &file("c.txt", 1);
+    fs::write(gh.join("diff"), long).unwrap();
+
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let request = serde_json::from_value(serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+    }))
+    .unwrap();
+    let runner = site.runner().unwrap();
+    let started = runner
+        .start_pipeline(request, &site.current_settings())
+        .unwrap();
+
+    let done = wait_for_pipeline(&site, &nudges, &started.id, "completed");
+    let left_out = serde_json::json!({ "files": ["b.txt", "c.txt"], "more": 0 });
+    assert_eq!(done["diffLeftOut"], left_out, "{done}");
+}
+
 /// For review `id` of PR #12, made at `head`: the diff `GET /api/pr/diff` shows.
 fn the_diff_shown_is_the_one_the_review_read(site: &Site, gh: &Path, id: &str, head: &str) {
     // The pull request was pushed to since: the page is shown the diff the review read, which its

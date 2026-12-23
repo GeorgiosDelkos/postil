@@ -507,7 +507,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     // A diff past the cap is cut on a character boundary, and says so; one with a fence of
     // its own is quoted in a longer one; an empty one is left out.
     let mut long = pr_task.clone();
-    long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)).into());
+    long.diff = Some(format!("+```\n{}", "é".repeat(diff::MAX_PROMPT_DIFF_BYTES)).into());
 
     let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None, strict());
     assert!(

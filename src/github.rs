@@ -1368,10 +1368,12 @@ use reviews::resolve_repo;
 #[cfg(test)]
 use reviews::{
     CUT_NOTE, GhRepo, Landing, MAX_REVIEW_BODY, Naming, append_folded_comments,
-    build_review_payload, diff_commentable_hunks, diff_header_path, folded_line, indexes_of,
-    partition_comments, settle, timed_out, unquote_c_style,
+    build_review_payload, diff_commentable_hunks, folded_line, indexes_of, partition_comments,
+    settle, timed_out, unquote_c_style,
 };
-pub(crate) use reviews::{PrReviewSubmission, remote_url_host, submit_pr_review, url_host};
+pub(crate) use reviews::{
+    PrReviewSubmission, diff_header_path, remote_url_host, submit_pr_review, url_host,
+};
 
 fn parse_issue_value(item: &Value) -> Option<GhIssue> {
     Some(GhIssue {

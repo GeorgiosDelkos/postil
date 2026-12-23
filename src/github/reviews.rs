@@ -649,7 +649,7 @@ pub(super) fn indexes_of(all: &[PrReviewComment], some: &[&PrReviewComment]) -> 
 /// The repository path a diff's `--- ` or `+++ ` header names, `prefix` (`a/` or `b/`) taken
 /// off: Git quotes a name with unusual characters in C style, `"b/sp\303\251c.rs"`. A name
 /// without the prefix (a diff made with `--no-prefix`) is taken as it is.
-pub(super) fn diff_header_path(raw: &str, prefix: &str) -> String {
+pub(crate) fn diff_header_path(raw: &str, prefix: &str) -> String {
     let name = unquote_c_style(raw).unwrap_or_else(|| raw.to_owned());
     name.strip_prefix(prefix)
         .map_or(name.clone(), str::to_owned)

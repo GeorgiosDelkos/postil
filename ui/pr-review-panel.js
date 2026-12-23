@@ -16,6 +16,7 @@ import {
   formatPrReviewFixInstructions,
   movedSinceReview,
   noFindingsText,
+  partlyRead,
   postedReviewLine,
   prReviewDock,
   pruneStale,
@@ -1135,6 +1136,13 @@ export function prReviewPanel({
     const sections = [];
     let diffSectionEl = null;
     if (submitError) sections.push(el("div", "hub-banner tone-error", submitError));
+    const partly = partlyRead(pr.diffLeftOut);
+    if (partly) {
+      const banner = el("div", "hub-banner tone-warn", partly.text);
+      banner.title = partly.all;
+      sections.push(banner);
+    }
+
     if (diffView.open) {
       diffSectionEl = renderPrDiffSection(pr, diffState);
       sections.push(diffSectionEl);

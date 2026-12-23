@@ -578,6 +578,7 @@ mod tests {
             head_branch: None,
             head_oid: None,
             pr_diff: None,
+            diff_left_out: None,
             human_gate: false,
             use_memory: false,
             status,
