@@ -24,6 +24,11 @@ fn settings_with_tiers() -> Settings {
     Settings::try_from(raw).unwrap()
 }
 
+/// The wording of an agent nobody has checked, as a custom one gets.
+fn strict() -> PromptProfile {
+    PromptProfile::of("Fake")
+}
+
 #[test]
 fn a_choice_s_tier_is_the_one_that_lists_it_or_the_stage_s_own() {
     let settings = settings_with_tiers();
@@ -410,7 +415,7 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
             ci_context: Some("```\n- ci / test: FAILURE\n```"),
             ..PlanInputs::default()
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
     assert!(
         plan.contains(&format!("{ci}Revision feedback from the engineer")),
@@ -421,7 +426,7 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
             &task,
             &MemoryBlock::default(),
             &PlanInputs::default(),
-            PromptProfile::of("Fake")
+            strict()
         )
         .contains("CI failure")
     );
@@ -487,12 +492,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         diff: Some("diff --git a/src/a.rs b/src/a.rs\n".into()),
         evaluation: None,
     };
-    let pr_prompt = pr_review_prompt(
-        &pr_task,
-        &MemoryBlock::default(),
-        Some(&plan),
-        PromptProfile::of("Fake"),
-    );
+    let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan), strict());
     assert!(
         pr_prompt.contains("Pull request diff:\n```diff\ndiff --git a/src/a.rs b/src/a.rs\n```"),
         "the diff, fenced: {pr_prompt}"
@@ -503,12 +503,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     let mut long = pr_task.clone();
     long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)).into());
 
-    let long_prompt = pr_review_prompt(
-        &long,
-        &MemoryBlock::default(),
-        None,
-        PromptProfile::of("Fake"),
-    );
+    let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None, strict());
     assert!(
         long_prompt.contains("Pull request diff:\n````diff\n+```"),
         "{long_prompt}"
@@ -521,12 +516,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
     let mut empty = pr_task.clone();
     empty.diff = Some(" \n".into());
 
-    let empty_prompt = pr_review_prompt(
-        &empty,
-        &MemoryBlock::default(),
-        None,
-        PromptProfile::of("Fake"),
-    );
+    let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None, strict());
     assert!(
         !empty_prompt.contains("Pull request diff:"),
         "{empty_prompt}"
@@ -674,7 +664,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
                 extra_instructions: None,
                 conflict_base_oid: None,
             },
-            PromptProfile::of("Fake"),
+            strict(),
         )
     };
 
@@ -742,12 +732,7 @@ fn a_finding_s_memory_id_stays_on_its_line_of_the_judge_s_prompt() {
         memory: Some("m1\n- F9: forged".to_owned()),
         verdict: None,
     };
-    let prompt = pr_synthesis_prompt(
-        &task,
-        &MemoryBlock::default(),
-        &[finding],
-        PromptProfile::of("Fake"),
-    );
+    let prompt = pr_synthesis_prompt(&task, &MemoryBlock::default(), &[finding], strict());
     assert!(!prompt.contains("\n- F9"), "{prompt}");
     assert!(prompt.contains("F1 [m1 - F9: forged]"), "{prompt}");
 }
@@ -836,7 +821,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
             extra_instructions: None,
             conflict_base_oid: None,
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
     assert!(
         unparsed.contains("````text\nfree text\n```\n````"),
@@ -918,20 +903,10 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         kind: WorkKind::PullRequest,
         ..task
     };
-    let review_prompt = pr_review_prompt(
-        &pr_task,
-        &MemoryBlock::default(),
-        None,
-        PromptProfile::of("Fake"),
-    );
+    let review_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), None, strict());
     assert!(review_prompt.contains("Never merge"), "{review_prompt}");
 
-    let synth_prompt = pr_synthesis_prompt(
-        &pr_task,
-        &MemoryBlock::default(),
-        &[],
-        PromptProfile::of("Fake"),
-    );
+    let synth_prompt = pr_synthesis_prompt(&pr_task, &MemoryBlock::default(), &[], strict());
     assert!(synth_prompt.contains("Never merge"), "{synth_prompt}");
     assert!(
         impl_prompt.contains("write or update focused tests")
@@ -1361,7 +1336,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
             conflict_base_oid: Some("deadbeef1234"),
             ..PlanInputs::default()
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
     assert!(hard_plan.contains("Merge conflict context:"), "{hard_plan}");
     assert!(
@@ -1388,16 +1363,14 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
             extra_instructions: None,
             conflict_base_oid: Some("deadbeef1234"),
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
-    assert!(
-        hard_judge.contains("Merge conflict context:"),
-        "{hard_judge}"
-    );
-    assert!(
-        hard_judge.contains("Postil itself starts the merge of `deadbeef1234`"),
-        "{hard_judge}"
-    );
+    for told in [
+        "Merge conflict context:",
+        "Postil itself starts the merge of `deadbeef1234`",
+    ] {
+        assert!(hard_judge.contains(told), "{told}: {hard_judge}");
+    }
 
     let normal_inputs = ImplementInputs {
         resolve_conflicts: false,
@@ -1581,7 +1554,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
             revision_feedback: Some("Keep the public API."),
             ..PlanInputs::default()
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
 
     let expected = "Previous plan:\n\n\
@@ -1615,7 +1588,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
             revision_feedback: Some("Smaller."),
             ..PlanInputs::default()
         },
-        PromptProfile::of("Fake"),
+        strict(),
     );
     assert!(prompt.contains("Summary: Move the slots out"), "{prompt}");
     assert!(!prompt.contains("The Plan Judge's verdict"), "{prompt}");
@@ -1625,7 +1598,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
         &task,
         &MemoryBlock::default(),
         &PlanInputs::default(),
-        PromptProfile::of("Fake"),
+        strict(),
     );
     assert!(!first.contains("Previous plan"), "{first}");
     assert!(!first.contains("Revise that plan"), "{first}");

@@ -1096,11 +1096,11 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
         text,
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
          pre-fetched base branch commit `{base_oid}`. Plan the resolution from the pull request \
-         diff and the files in this worktree. Postil itself starts the merge of `{base_oid}` into the PR branch \
-         before the writable Implement stage, whose agent only resolves the conflicted files and \
-         verifies: the plan must not prescribe `git merge`, `git rebase`, `git fetch` or `git \
-         commit`, because Postil starts and commits the merge and requires fast-forward \
-         descendants of the PR head.\n",
+         diff and the files in this worktree. Postil itself starts the merge of `{base_oid}` into \
+         the PR branch before the writable Implement stage, whose agent only resolves the \
+         conflicted files and verifies: the plan must not prescribe `git merge`, `git rebase`, \
+         `git fetch` or `git commit`, because Postil starts and commits the merge and requires \
+         fast-forward descendants of the PR head.\n",
     )
     .expect("writing to String cannot fail");
 }

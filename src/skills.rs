@@ -294,7 +294,8 @@ pub(crate) fn directive(
         ),
         (SkillTask::Review, SkillAccess::ReadOnly) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do not edit any files (`--fix`), {shell}, and do not post comments externally: return your findings strictly in the format required below."
+             Do not edit any files (`--fix`), {shell}, and do not post comments \
+             externally: return your findings strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadWrite) => format!(
             "Load and apply the review methodology from your {list} {noun} to verify each \
