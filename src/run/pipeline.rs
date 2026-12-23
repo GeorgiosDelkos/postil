@@ -33,7 +33,7 @@ use crate::run::events::checked_run_number;
 use crate::run::log::{
     DeniedPermission, Origin, Run, log_file, read_header, run_number, run_numbers,
 };
-use crate::run::stage_limits::force_stop;
+use crate::run::stage_limits::{force_stop, is_news};
 use crate::run::{
     Content, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest, Runner,
 };
@@ -3779,8 +3779,7 @@ impl Runner {
             let on_stage =
                 pipeline.status == PipelineStatus::Running && pipeline.is_on_run(&turn.id);
             let before = (on_stage || turn.answers(pipeline)).then(|| pipeline.clone());
-            // A turn the engineer stopped may end before the Stop has marked its pipeline.
-            let concerned = before.is_some() && !stopped;
+            let concerned = before.is_some();
 
             let settled = panics::catch(|| self.take_in_turn(&mut map, thread_id, turn))
                 .unwrap_or_else(|why| {
@@ -3820,7 +3819,8 @@ impl Runner {
             }
         }
 
-        if concerned {
+        let status = self.pipeline(thread_id).map(|pipeline| pipeline.status);
+        if concerned && status.is_some_and(|status| is_news(status, stopped)) {
             self.tell_where_it_stopped(thread_id);
         }
     }

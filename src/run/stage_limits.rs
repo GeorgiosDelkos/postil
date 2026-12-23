@@ -77,6 +77,13 @@ pub(super) fn waits_in(pipelines: &HashMap<String, PipelineRun>) -> HashMap<Stri
     waits.collect()
 }
 
+/// Whether the engineer is told that a turn left its pipeline at `status`, given whether they
+/// `stopped` that turn. It may end before the Stop has marked the pipeline, which then failed by
+/// their own doing; a plan or a question it ended with all the same waits for them.
+pub(super) fn is_news(status: PipelineStatus, stopped: bool) -> bool {
+    !(stopped && status == PipelineStatus::Failed)
+}
+
 /// What the engineer is told of `pipeline`, which stopped for them: that a stage failed, or that
 /// its plan or a decision waits. `None` for one that did not.
 fn stopped_for_the_engineer(pipeline: &PipelineRun) -> Option<RunRequest> {
@@ -302,6 +309,14 @@ pub(super) fn force_stop(runner: &Weak<Runner>, run_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_turn_is_told_of_for_what_waits_not_for_its_failure() {
+        assert!(!is_news(PipelineStatus::Failed, true));
+        assert!(is_news(PipelineStatus::Failed, false));
+        assert!(is_news(PipelineStatus::AwaitingGate, true));
+        assert!(is_news(PipelineStatus::NeedsDecision, true));
+    }
 
     #[test]
     fn a_stage_is_stopped_once_quiet_or_running_too_long() {

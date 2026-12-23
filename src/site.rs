@@ -1431,9 +1431,11 @@ impl Site {
         let root = repo_root.to_string_lossy();
         // Even as the project or app closes, which stops its runs: the entry is read then.
         let Some((kind, summary)) = crate::autopilot::request_summary(request) else {
-            self.hub
+            let known = self
+                .hub
                 .close_request(&root, &request.run_id, request.request.number);
-            if request.is_pipeline_s()
+            if !known
+                && request.is_pipeline_s()
                 && let Some(item) = request.item
             {
                 self.hub.close_pipeline_waits(&root, item);

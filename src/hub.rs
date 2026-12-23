@@ -1540,18 +1540,27 @@ impl HubManager {
 
     /// Request `number` of run `run_id` of `repo_path` was answered, withdrawn or stopped: the
     /// entry that said it waits ([`Self::raise_for_engineer`]) is marked read, and stays in
-    /// the feed.
-    pub(crate) fn close_request(&self, repo_path: &str, run_id: &str, number: usize) {
+    /// the feed. Returns whether such an entry was known.
+    pub(crate) fn close_request(&self, repo_path: &str, run_id: &str, number: usize) -> bool {
         let key = (repo_path.to_owned(), run_id.to_owned(), number);
         let raised = lock(&self.inner).waits.remove(&key);
-        if let Some(id) = raised {
-            self.mark_events_read(Some(&id));
+        if let Some(id) = &raised {
+            self.mark_events_read(Some(id));
         }
+
+        raised.is_some()
     }
 
-    /// The pipeline of `item` of `repo_path` waits at its gate or for a decision no more: each
-    /// entry that said so is marked read, one kept from before Postil last started too, which
-    /// [`Self::close_request`] does not know of. Not those of an agent's own request.
+    /// Forgets which entry said each request waits, as a restart does.
+    #[cfg(test)]
+    pub(crate) fn forget_waits(&self) {
+        lock(&self.inner).waits.clear();
+    }
+
+    /// The pipeline of `item` of `repo_path` waits at its gate or for a decision no more, and
+    /// [`Self::close_request`] knew no entry that said so: each kept from before Postil last
+    /// started is marked read. Not those of an agent's own request, nor one raised since, which
+    /// tells of another pipeline of the item.
     pub(crate) fn close_pipeline_waits(&self, repo_path: &str, (kind, number): (WorkKind, u64)) {
         let canonical = canonical_or_raw(repo_path);
         let ids: Vec<String> = {
@@ -1563,6 +1572,7 @@ impl HubManager {
                 .filter(|event| !event.read && event.kind == kind && event.number == number)
                 .filter(|event| of_repo(&event.repo_path))
                 .filter(|event| crate::autopilot::tells_of_a_pipeline_s_wait(event))
+                .filter(|event| !inner.waits.values().any(|raised| *raised == event.id))
                 .map(|event| event.id.clone())
                 .collect()
         };

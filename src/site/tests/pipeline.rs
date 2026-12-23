@@ -3215,7 +3215,8 @@ fn a_plan_at_its_gate_and_a_decision_are_told_of_until_answered() {
 }
 
 /// A gate settled after Postil started again, which no longer knows which entry said it waits,
-/// marks that entry read, and leaves an agent's own open request of the same item.
+/// marks that entry read, and leaves an agent's own open request of the same item. One settled
+/// that it does know leaves the entry of another pipeline of the item.
 #[test]
 fn a_settled_gate_s_entry_is_read_also_after_a_restart() {
     let repo = TempRepo::new("lane-gate-restart");
@@ -3225,8 +3226,8 @@ fn a_settled_gate_s_entry_is_read_also_after_a_restart() {
         &root,
         vec![super::hub::sample_auto_issue(&root, 33, "Split")],
     );
-    let request = |number, state| crate::run::RunRequest {
-        run_id: "R2".to_owned(),
+    let request = |run: &str, number, state| crate::run::RunRequest {
+        run_id: run.to_owned(),
         request: crate::run::OpenRequest {
             number,
             kind: crate::run::RequestKind::Question,
@@ -3235,17 +3236,31 @@ fn a_settled_gate_s_entry_is_read_also_after_a_restart() {
         item: Some((WorkKind::Issue, 33)),
         state,
     };
-    site.on_run_request(Path::new(&root), &request(0, RequestState::Asked));
-    // Under a number the closing does not name, as if raised before the restart.
-    site.on_run_request(Path::new(&root), &request(7, RequestState::Gate));
-    site.on_run_request(Path::new(&root), &request(usize::MAX, RequestState::Closed));
+    let tell = |run: &str, number, state| {
+        site.on_run_request(Path::new(&root), &request(run, number, state));
+    };
+    let read = || -> Vec<_> {
+        let events = site.hub.view().events;
 
-    let events = site.hub.view().events;
-    let read: Vec<_> = events
-        .iter()
-        .map(|event| (event.summary.starts_with("A plan"), event.read))
-        .collect();
-    assert_eq!(read, [(true, true), (false, false)], "{events:?}");
+        events
+            .iter()
+            .map(|event| (event.summary.starts_with("A plan"), event.read))
+            .collect()
+    };
+    let gate = usize::MAX;
+    tell("R2", 0, RequestState::Asked);
+    tell("R2", gate, RequestState::Gate);
+    site.hub.forget_waits();
+    tell("R2", gate, RequestState::Closed);
+    assert_eq!(read(), [(true, true), (false, false)]);
+
+    // Newest first: R4's gate is closed, then one from before the restart; R3's waits still.
+    tell("R3", gate, RequestState::Gate);
+    tell("R4", gate, RequestState::Gate);
+    tell("R4", gate, RequestState::Closed);
+    tell("R1", gate, RequestState::Closed);
+    let expected = [(true, true), (true, false), (true, true), (false, false)];
+    assert_eq!(read(), expected);
 }
 
 /// A stage's request answered is told of as closed at once, and its answer-wait timer ends
