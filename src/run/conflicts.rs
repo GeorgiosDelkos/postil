@@ -706,8 +706,8 @@ pub(super) fn settle(tree: &Repo) {
 
 /// Whether a merge Postil started is still under way in `tree` as its turn ends asking for
 /// a decision: it is then kept as it is, with nothing committed, for the turn that answers.
-/// So is one git cannot be asked about: undoing the turn's edits would throw away its
-/// resolutions, kept under no ref.
+/// So is one that could not be checked, or put back once the turn took it out of Postil's
+/// hands: undoing the turn's edits could throw away its resolutions, kept under no ref.
 pub(super) fn kept_for_decision(tree: &Repo) -> bool {
     matches!(standing(tree, true), Ok(Standing::UnderWay(_)) | Err(_))
 }
@@ -1430,12 +1430,17 @@ mod tests {
     fn a_merge_that_cannot_be_checked_is_kept_for_the_decision() {
         let (dir, repo, theirs) = parted("conflicts-decision-unread");
         let root = dir.path();
-        assert!(!kept_for_decision(&repo), "there is no merge");
-
-        prepare(&repo, &theirs, "upstream").unwrap();
-        fs::write(root.join("a.txt"), "both\n").unwrap();
         let config = root.join(".git/config");
         let whole = fs::read(&config).unwrap();
+
+        // With no merge of Postil's, git is not asked, and its failure keeps nothing.
+        fs::write(&config, "no config").unwrap();
+        assert!(repo.merge_head().is_err());
+        assert!(!kept_for_decision(&repo), "there is no merge");
+
+        fs::write(&config, &whole).unwrap();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        fs::write(root.join("a.txt"), "both\n").unwrap();
 
         fs::write(&config, "no config").unwrap();
         assert!(kept_for_decision(&repo), "nothing says the merge is gone");
