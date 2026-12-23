@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   asksStill,
+  findingDrafts,
   covers,
   fullPlace,
   lineText,
@@ -162,4 +163,17 @@ test("a line's text joins the text of its [class, text] tokens", () => {
   assert.equal(lineText([]), "");
   assert.equal(lineText(undefined), "");
   assert.equal(lineText("plain"), "");
+});
+
+// A note saved on a finding's line stays that finding's once the file lost the line, and one saved
+// on the file once the line can be read again; edited, it is neither.
+test("a finding's note is known on its line and on its file", () => {
+  const { onLine, onFile } = findingDrafts({ path: "src/a.rs", line: 100 }, "Fix.");
+  const moved = note("N1", 88, 88, "Fix.");
+  const filed = { ...moved, target: "file", body: "Line 100: Fix." };
+  assert.equal(asksStill(moved, onLine), true);
+  assert.equal(asksStill(filed, onFile), true);
+  assert.equal(asksStill({ ...moved, body: "Fix it." }, onLine), false);
+  assert.equal(asksStill(moved, onFile), false);
+  assert.equal(findingDrafts({ path: "src/a.rs", line: null }, "Fix.").onFile.body, "Fix.");
 });

@@ -57,7 +57,15 @@ import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import { fullPlace, lineText, asksStill, noteMarks, onRepo, openNoteLike } from "./note-place.js";
+import {
+  asksStill,
+  findingDrafts,
+  fullPlace,
+  lineText,
+  noteMarks,
+  onRepo,
+  openNoteLike,
+} from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -1065,21 +1073,25 @@ async function saveNoteForFinding(finding) {
     }
   }
 
+  const { onLine, onFile } = findingDrafts(finding, body);
   let draft;
   if (snippet !== null) {
     const lines = { start: finding.line, end: finding.line };
-    draft = { path: finding.path, lines, snippet, body };
+    draft = { ...onLine, lines, snippet };
   } else if (finding.path) {
-    const line = finding.line ? `Line ${finding.line}: ` : "";
-    draft = { path: finding.path, target: "file", body: `${line}${body}` };
+    draft = onFile;
   } else {
     draft = { path: "", target: "folder", body };
   }
 
-  // The file may have changed since, and moved the note with its lines: known by its id then.
+  // The file may have changed since, and moved the note with its lines, or have lost the finding's
+  // line: known by its id then, on a line or on the file.
   const key = JSON.stringify([finding.path ?? null, finding.line ?? null, body]);
   const known = state.notes.filter((note) => note.id === findingNotes.get(key));
-  const saved = known.find((note) => asksStill(note, draft)) ?? openNoteLike(state.notes, draft);
+  const forms = finding.path ? [onLine, onFile] : [draft];
+  const saved =
+    known.find((note) => forms.some((form) => asksStill(note, form))) ??
+    openNoteLike(state.notes, draft);
   if (saved) return { err: null, id: saved.id, place: fullPlace(saved), had: true };
 
   const before = new Set(state.notes.map((note) => note.id));

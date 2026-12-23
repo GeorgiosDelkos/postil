@@ -62,6 +62,14 @@ export function asksStill(note, draft) {
   );
 }
 
+// The drafts of a note for a finding at `path` and `line` that says `body`: on its line, and on its
+// file, which names the line in words.
+export function findingDrafts({ path, line }, body) {
+  const said = line ? `Line ${line}: ${body}` : body;
+
+  return { onLine: { path, body }, onFile: { path, target: "file", body: said } };
+}
+
 // The note of `notes` (`api/notes`) that still asks for `draft`, a new note, on the very same
 // place.
 export function openNoteLike(notes, draft) {
