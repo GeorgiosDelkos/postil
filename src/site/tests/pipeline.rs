@@ -1486,6 +1486,161 @@ fn an_implementer_whose_options_are_objects_asks_for_a_decision() {
     );
 }
 
+/// Answers the decision pipeline `id` waits for with `text`, after its latest turn, and returns the
+/// answer's run.
+fn answer(site: &Site, id: &str, text: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let asked = pipeline(site, id);
+        let latest = asked["historyRunIds"]
+            .as_array()
+            .and_then(|runs| runs.last());
+        let of = latest.and_then(|run| run.as_str()).unwrap_or(id);
+        let follow = serde_json::json!({ "of": of, "text": text }).to_string();
+        let (status, body) = post(site, &format!("{RUN}/follow"), &follow);
+        if status == StatusCode::OK {
+            break;
+        }
+
+        // The turn before may still be taken in: the thread is busy for that moment, and the
+        // pipeline does not name that turn yet.
+        assert!(
+            status == StatusCode::CONFLICT || body.contains("already follows"),
+            "{body}"
+        );
+        assert!(Instant::now() < deadline, "{body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    get_json(site, RUN)["id"].as_str().unwrap().to_owned()
+}
+
+/// The statuses of `pipeline`'s stages.
+fn stage_statuses(pipeline: &serde_json::Value) -> Vec<&str> {
+    let stages = pipeline["stages"].as_array().unwrap();
+
+    stages
+        .iter()
+        .map(|stage| stage["status"].as_str().unwrap())
+        .collect()
+}
+
+/// Answers the decision of pipeline `id`, and stops the turn once it wrote half of its work.
+fn stop_halfway(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
+    let run = answer(site, id, "The answer: half.");
+    wait_for(site, nudges, "running");
+
+    let worktree = super::threads::thread(site, id)["path"].clone();
+    let half = Path::new(worktree.as_str().unwrap()).join("half.txt");
+    let deadline = Instant::now() + WAIT;
+    while !half.exists() {
+        assert!(Instant::now() < deadline, "the agent wrote no file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(stop(site).0, StatusCode::OK);
+    wait_for_run(site, nudges, &run);
+}
+
+/// A second question Postil cannot read fails the implementer's stage, though the thread holds
+/// what an earlier answer left: the reviewers are not sent to half of the work.
+#[test]
+fn a_second_question_postil_cannot_read_is_no_answer_carried_out() {
+    let repo = TempRepo::new("lane-decides-garbled");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("middle", 68, false));
+    wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    stop_halfway(&site, &nudges, &id);
+
+    answer(&site, &id, "The answer: garbled.");
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
+    assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
+}
+
+/// The implementer's answer to a decision is reviewed as any implementer's work is, also when it
+/// asked twice.
+#[test]
+fn an_answered_decision_goes_on_to_the_reviews() {
+    let repo = TempRepo::new("lane-decides-reviewed");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("middle", 66, false));
+    let asked = wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    let waiting = stage_statuses(&asked);
+    assert_eq!(waiting[0], "completed", "{asked}");
+    assert!(waiting[1..].iter().all(|status| *status == "pending"));
+
+    // Asked again: nothing is reviewed yet.
+    let second = answer(&site, &id, "I do not know.");
+    let ended = wait_for_run(&site, &nudges, &second);
+    assert_eq!(ended["status"], "ended", "{ended}");
+    let again = pipeline(&site, &id);
+    assert_eq!(again["status"], "needsDecision", "{again}");
+    assert_eq!(stage_statuses(&again), waiting, "{again}");
+
+    // An answer stopped in its middle leaves its edits, and the pipeline waiting.
+    stop_halfway(&site, &nudges, &id);
+    assert_eq!(pipeline(&site, &id)["status"], "needsDecision");
+
+    answer(&site, &id, "The answer: an env var.");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert!(done["decision"].is_null(), "{done}");
+
+    let reviewer = &done["stages"][1];
+    assert_eq!(reviewer["status"], "completed", "{done}");
+    let run = reviewer["runId"].as_str().unwrap();
+    let review = get_json(&site, &format!("{RUN}?id={run}"));
+    let prompt = review["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("+answered") && prompt.contains("+halfway"),
+        "the reviewer is given the answers' work: {review}"
+    );
+}
+
+/// A review of an answered decision is stopped, retried and outlasts a restart as any stage does,
+/// with the answer kept.
+#[test]
+fn the_reviews_of_an_answered_decision_stop_retry_and_outlast_a_restart() {
+    let repo = TempRepo::new("lane-decides-restart");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("middle", 67, false));
+    wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    drop((site, nudges));
+
+    // Postil was closed while the question waited.
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    assert_eq!(pipeline(&site, &id)["status"], "needsDecision");
+    answer(&site, &id, "The answer: hold.");
+    wait_for_pipeline(&site, &nudges, &id, "running");
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+
+    wait_for(&site, &nudges, "running");
+    assert_eq!(stop(&site).0, StatusCode::OK);
+    let stopped = wait_for_pipeline(&site, &nudges, &id, "stopped");
+    assert_eq!(stage_statuses(&stopped)[..2], ["completed", "failed"]);
+    wait_for(&site, &nudges, "ended");
+
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "running");
+    drop((site, nudges));
+
+    // Closed while a review ran: the retry goes on from there.
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let closed = pipeline(&site, &id);
+    assert_eq!(stage_statuses(&closed)[..2], ["completed", "failed"]);
+
+    let record = super::threads::thread(&site, &id);
+    fs::remove_file(Path::new(record["path"].as_str().unwrap()).join("hold")).unwrap();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(stage_statuses(&done)[..2], ["completed", "completed"]);
+}
+
 /// An implementer that stops for a decision in a block Postil cannot read fails its stage
 /// saying so, and quoting its reply, not as an implementer that left no commit.
 #[test]

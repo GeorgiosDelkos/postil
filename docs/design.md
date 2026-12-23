@@ -2756,7 +2756,18 @@ engineer turns on one by one.
   2026-12-23; before, every lane was told to implement only trivial fixes, one with an approved
   plan too). It then leaves no edits behind and returns a structured `needsDecision`
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
-  holding a concurrency slot). PR reviews separate mechanical findings from `[Decision]` items and
+  holding a concurrency slot). The stages after the implementer's wait. Once a follow-up that may
+  write carries out the engineer's answer, the lane's remaining stages run on every change since
+  the run that asked started, an answer cut short before it included, as they would have without the
+  question (2026-12-23; until then the answer completed the pipeline and nobody reviewed it). The
+  thread, and its project, count as busy until the pipeline says whether it goes on. A pipeline
+  another window holds is answered there, and one answered there is not answered again here. A
+  turn that asks again keeps the pipeline waiting. The implementer's stage fails when it asks in a
+  block Postil cannot read, or leaves a thread with no change in it. A Retry of that stage is a new
+  run, and the reviewers read from there, as after any retry. Should another pipeline
+  have been started for the same issue or pull request meanwhile, the next stage fails saying so,
+  and Retry runs it later. When the engineer applies the work or opens its pull request without
+  answering, the waiting stages are skipped. PR reviews separate mechanical findings from `[Decision]` items and
   summarize decisions for the engineer separately from the overall recommendation.
 
   Autopilot never merges any pull request or branch: Postil only merges on an explicit user click,
@@ -2889,8 +2900,9 @@ engineer turns on one by one.
   them (`pullRequestWork.detail`, the error's and Autopilot's note's hover text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
-    to its end is finished. One the engineer's answer to its decision then completes is
-    recorded as left, "it stopped for your decision";
+    to its end is finished. One that asked for the engineer's decision is left to them from then
+    on, a later Retry included, and recorded so once its reviews are through, "it stopped for
+    your decision";
   - the engineer got there first: the pull request was opened already, or their own work
     on it is under way in this window;
   - a reviewer's finding carries no verdict of the judge;
