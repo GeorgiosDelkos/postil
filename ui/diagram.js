@@ -601,7 +601,8 @@ export function anchorPlace(anchor) {
 
 // The notes of `notes` (`api/notes`) on the code `anchors` point at: on lines that overlap a
 // reference's lines, anywhere in a file or folder a reference names whole, or on a whole file
-// or folder a reference is in. Unverified references point at nothing.
+// or folder a reference is in. A note on the whole repository is on no reference: it would be on
+// every one. Unverified references point at nothing.
 export function notesOn(notes, anchors) {
   const placed = anchors.filter((anchor) => anchor.state !== "unverified");
   const within = (path, folder) => path === folder || path.startsWith(`${folder}/`);

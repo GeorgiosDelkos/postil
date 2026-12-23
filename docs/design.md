@@ -495,7 +495,9 @@ enum NoteState {
   The line numbers are a cache: whenever the notes are read, `locate` keeps a note where its
   snippet still is, moves it to the only other copy, or marks its anchor `Lost`. It never picks
   the nearest of several copies (see "Notes and their status"). A file or folder note is found
-  while its path is still a file or folder of that kind; a rename is not followed.
+  while its path is still a file or folder of that kind; a rename is not followed. A folder
+  note whose path is empty is on the whole repository: a review's finding that names no file is
+  saved as one, never on a file it does not name.
 - **The target is an enum** because a file or folder note has no lines and no snippet, and
   optional fields would let a note have one without the other. Decided 2026-11-24 with the
   owner, over a separate kind of run that sends a path with no note: a note keeps every view
@@ -542,7 +544,7 @@ As built (`src/notes.rs`):
   fields do not fit its target is refused. The
   page adds one with `POST /api/notes {path, target, body}`; the path must be written as git
   writes it (no `.`, `..`, empty names or trailing `/`) and be a file or folder as `target`
-  says now, or the request fails with 400. A symlink is a file wherever it points, as git
+  says now, or the request fails with 400. Only a folder's may be empty: the whole repository. A symlink is a file wherever it points, as git
   tracks it and the file list shows it. A folder note's dialog lists the files the run changed
   below the folder, each with its counts, rather than their diffs, which the run's Changes
   view shows.
@@ -1070,7 +1072,8 @@ Document the --bench flag.
 
 The quoted snippet travels with the note because line numbers go stale the moment the agent
 edits the file. A file or folder note quotes nothing: the agent reads the path itself. A folder
-gets no `resource_link`, because agents read a link as a file; the path in the text names it.
+gets no `resource_link`, because agents read a link as a file; the path in the text names it,
+or "the whole repository" for a note on that.
 A file or folder that is gone says so under its heading, as lost lines do. The send step lists
 the linked files as `GET /api/run/preview` returns them (`files`).
 
@@ -1376,7 +1379,7 @@ One source of run state, the log, so the Rust process has no second summary to k
   agent said about it, and the run's history for it (tool calls on its file, plan steps that
   name it). Show in code closes it and scrolls to the note. For a folder note the history and
   the diffs are those of every file below the folder, and Show in files opens the folder in the
-  file list (`ui/note-place.js`, `covers`).
+  file list (`ui/note-place.js`, `covers`); a note on the whole repository has no such button.
 - **Sending one note:** the arrow on a card, or Send in the detail, sends that note alone to
   the default agent at once and stays on the notes; Shift-click opens the send step with only
   it ticked and the prompt shown. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
@@ -2142,7 +2145,9 @@ act on it.
    counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
-   request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
+   request, Discard and Apply at its end, Apply last and the main one. Once the thread has a
+   pull request the work goes on there, as in the Hub: its link is last, and the main one while
+   it is open, and Apply stands before Discard. Review is split: its ▾ opens a picker of
    the reviewers for this review, the settings' reviewers ticked and every other enabled agent
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the

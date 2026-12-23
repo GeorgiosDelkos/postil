@@ -14,7 +14,7 @@ import { actOnSecondClick, el, forgetArmed, isComposing, statusIcon } from "./do
 import { confirmOf } from "./confirm-keys.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
-import { fullPlace, onLines } from "./note-place.js";
+import { fullPlace, onLines, onRepo } from "./note-place.js";
 import { keptQuestion } from "./question-form.js";
 import { foldRun, isAsk, isLive, isResolved, openQuestion, statusLine } from "./run.js";
 import {
@@ -235,7 +235,8 @@ export function noteDialog(
       titleClass: status.tone,
       where: where(note),
       lead: [statusIcon(status.kind)],
-      actions: [show],
+      // The files on the left are the whole repository already.
+      actions: onRepo(note) ? [] : [show],
       onClose: () => {
         if (!holdDraft("closing")) dialogEl.close();
       },
