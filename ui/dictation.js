@@ -78,8 +78,9 @@ let active = null;
 let pendingStart = null;
 
 // Starts dictation in `input` if a widget is attached to it. Returns true if started or already
-// active on that input. Optional `onFinal(text)` can inspect/intercept the final utterance and
-// return `true` to drop the dictated text (used by step 10.3 for spoken "save" in the composer).
+// active on that input. Optional `onFinal(text)` sees the final utterance, and returns what to do
+// in place of writing it, or null. That runs once the words not final yet are out of the box, so
+// the composer's spoken "save" (step 10.3) does not save itself as part of the note.
 export function startDictationFor(input, options) {
   const widget = input ? attached.get(input) : null;
   if (!widget) return false;
@@ -197,9 +198,11 @@ export function attachDictation(input, { onError = showError } = {}) {
       return;
     }
 
-    if (isFinal && finalInterceptor?.(text)) {
+    const instead = isFinal ? finalInterceptor?.(text) : null;
+    if (instead) {
       dropPartial();
       forgetUtterance();
+      instead();
 
       return;
     }
