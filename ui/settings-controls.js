@@ -27,6 +27,17 @@ export function controlButton(text, key, onClick, className = "button") {
   return node;
 }
 
+// A `controlButton` of one icon, whose name and hover text are `label`.
+export function iconControl(icon, label, key, onClick, { disabled = false, className = "" } = {}) {
+  const node = controlButton("", key, onClick, `icon-button ${className}`.trim());
+  node.append(uiIcon(icon));
+  node.title = label;
+  node.setAttribute("aria-label", label);
+  node.disabled = disabled;
+
+  return node;
+}
+
 // Settings that belong together, in one card; `title` heads it where a page has more than one.
 export function settingSection(title, ...children) {
   const node = el("section", "settings-section");
@@ -58,61 +69,61 @@ export function settingRow(label, hint, control, { icon = null } = {}) {
   return node;
 }
 
-// Choices as tiles, one of them lit: `options` are `[value, label, icon]` each.
-export function tileChoice(key, options, current, choose, { disabled = false, label } = {}) {
-  const node = el("div", "tiles");
+// A setting that is on or off: its row, whose switch has the same name. `key` is the switch's.
+export function switchRow(label, hint, icon, key, on, flip, { disabled = false } = {}) {
+  return settingRow(label, hint, toggleSwitch(key, on, flip, { label, disabled }), { icon });
+}
+
+// A group of mutually exclusive buttons `radios`, each `{ button, on, disabled }`, with the class
+// `className` and the name `label`.
+function radioGroup(className, label, radios) {
+  const node = el("div", className);
   node.setAttribute("role", "radiogroup");
   if (label) node.setAttribute("aria-label", label);
-  const radios = options.map(([value, text, icon]) => {
-    const tile = controlButton("", `${key}-${value}`, () => choose(value), "tile");
-    tile.setAttribute("role", "radio");
-    tile.setAttribute("aria-checked", String(value === current));
-    tile.disabled = disabled;
-    tile.append(uiIcon(icon), el("span", "tile-name", text));
+  for (const { button, on, disabled } of radios) {
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(on));
+    button.disabled = disabled;
+    node.append(button);
+  }
 
-    return tile;
-  });
-  radioArrowKeys(radios);
-  node.append(...radios);
+  radioArrowKeys(radios.map(({ button }) => button));
 
   return node;
+}
+
+// Choices as tiles, one of them lit: `options` are `[value, label, icon]` each.
+export function tileChoice(key, options, current, choose, { disabled = false, label } = {}) {
+  const radios = options.map(([value, text, icon]) => {
+    const button = controlButton("", `${key}-${value}`, () => choose(value), "tile");
+    button.append(uiIcon(icon), el("span", "tile-name", text));
+
+    return { button, on: value === current, disabled };
+  });
+
+  return radioGroup("tiles", label, radios);
 }
 
 // A row of mutually exclusive choices, as macOS draws a segmented control. `options` are
 // `[value, label]` each, or `[value, label, true]` for one that is off; `label` names the row.
 export function segmented(key, options, current, choose, { disabled = false, label } = {}) {
-  const node = el("div", "segmented");
-  node.setAttribute("role", "radiogroup");
-  if (label) node.setAttribute("aria-label", label);
-  const radios = [];
-  for (const [value, text, off = false] of options) {
-    const option = controlButton(text, `${key}-${value}`, () => choose(value), "segment");
-    option.setAttribute("role", "radio");
-    option.setAttribute("aria-checked", String(value === current));
-    option.disabled = disabled || off;
-    radios.push(option);
-    node.append(option);
-  }
+  const radios = options.map(([value, text, off = false]) => ({
+    button: controlButton(text, `${key}-${value}`, () => choose(value), "segment"),
+    on: value === current,
+    disabled: disabled || off,
+  }));
 
-  radioArrowKeys(radios);
-
-  return node;
+  return radioGroup("segmented", label, radios);
 }
 
 export function fontStepper(size, [smallest, largest], onStep, { disabled = false } = {}) {
   const stepper = el("div", "stepper");
-  const step = (icon, key, label, by) => {
-    const button = controlButton("", key, () => onStep(by), "icon-button");
-    button.append(uiIcon(icon));
-    button.title = label;
-    button.setAttribute("aria-label", label);
-
-    return button;
-  };
-  const smaller = step("minus", "font-smaller", "Smaller", -1);
-  const larger = step("plus", "font-larger", "Larger", 1);
-  smaller.disabled = disabled || size <= smallest;
-  larger.disabled = disabled || size >= largest;
+  const smaller = iconControl("minus", "Smaller", "font-smaller", () => onStep(-1), {
+    disabled: disabled || size <= smallest,
+  });
+  const larger = iconControl("plus", "Larger", "font-larger", () => onStep(1), {
+    disabled: disabled || size >= largest,
+  });
   stepper.append(smaller, el("span", "stepper-value", String(size)), larger);
 
   return stepper;
@@ -197,20 +208,12 @@ export function agentTiles(
     );
     box.append(tile, stateMark(state));
     if (!agent.builtIn) {
-      const action = (icon, label, key, run) => {
-        const button = controlButton("", key, run, "icon-button");
-        button.append(uiIcon(icon));
-        button.title = label;
-        button.setAttribute("aria-label", label);
-        button.disabled = disabled || formOpen;
-        button.tabIndex = 0;
-
-        return button;
-      };
+      const { name } = agent;
+      const off = { disabled: disabled || formOpen };
       const actions = el("div", "agent-tile-actions");
       actions.append(
-        action("pencil", `Edit ${agent.name}`, `edit/${agent.name}`, () => onEdit(agent)),
-        action("trash", `Remove ${agent.name}`, `remove/${agent.name}`, () => onRemove(agent)),
+        iconControl("pencil", `Edit ${name}`, `edit/${name}`, () => onEdit(agent), off),
+        iconControl("trash", `Remove ${name}`, `remove/${name}`, () => onRemove(agent), off),
       );
       box.append(actions);
     }
@@ -228,13 +231,12 @@ export function agentTiles(
 
 // Looks for installed agents again, or says that it is looking.
 export function rescanButton(key, onRescan, { scanning, disabled = scanning }) {
-  const button = controlButton("", key, onRescan, `icon-button${scanning ? " is-busy" : ""}`);
-  button.append(uiIcon("refresh"));
-  button.title = scanning ? "Looking for installed agents…" : "Look for installed agents again";
-  button.setAttribute("aria-label", button.title);
-  button.disabled = disabled;
+  const label = scanning ? "Looking for installed agents…" : "Look for installed agents again";
 
-  return button;
+  return iconControl("refresh", label, key, onRescan, {
+    disabled,
+    className: scanning ? "is-busy" : "",
+  });
 }
 
 // The choices of a model select, as `[value, label]` pairs: "Agent default" (value "") first,
@@ -343,7 +345,7 @@ function agentCell(agentName, name) {
 
 // The agent cell of a slot row whose agent is not picked there: its logo and its name, cut to
 // its column, with a tooltip that shows it whole.
-export function slotAgentName(name) {
+function slotAgentName(name) {
   const node = agentCell(name, el("span", "slot-agent-name", name));
   node.title = name;
   return node;
@@ -393,6 +395,42 @@ export function agentSlotControl(
   return node;
 }
 
+// A labelled field of a dialog's form, `input` under its name `label`: it shows `value`, and each
+// change goes to `type`. `key` is its `data-key`.
+export function formField(label, key, input, { value, placeholder, type }) {
+  input.value = value;
+  input.placeholder = placeholder;
+  input.dataset.key = key;
+  input.addEventListener("input", () => type(input.value));
+  const wrap = el("label", "agent-field");
+  wrap.append(el("span", "settings-hint", label), input);
+
+  return wrap;
+}
+
+// A one-line text box for `formField`, which neither completes nor spell-checks: what goes in it is
+// a name, a command or a key.
+export function plainInput(type = "text") {
+  const input = el("input", "field");
+  input.type = type;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+
+  return input;
+}
+
+// Has Escape in the form `node` close the form (`onCancel`), not the dialog; one cancelling an
+// input method's candidate is the method's.
+export function escapeCloses(node, onCancel) {
+  node.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || isComposing(event)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    onCancel();
+  });
+}
+
 export function customAgentForm(form, { onSubmit, onCancel }) {
   // A submit button, so Enter in either field submits: a form with two fields submits on
   // Enter only when it has one.
@@ -400,30 +438,17 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
   submit.type = "submit";
   submit.dataset.key = "form-save";
   const node = el("form", "agent-form");
-  const field = (label, key, value, placeholder) => {
-    const wrap = el("label", "agent-field");
-    const input = el("input", "field");
-    input.type = "text";
-    input.value = value;
-    input.placeholder = placeholder;
-    input.dataset.key = key;
-    input.spellcheck = false;
-    input.autocomplete = "off";
-    input.addEventListener("input", () => {
-      form[key === "form-name" ? "name" : "command"] = input.value;
+  const field = (label, name, placeholder) =>
+    formField(label, `form-${name}`, plainInput(), {
+      value: form[name],
+      placeholder,
+      type: (text) => {
+        form[name] = text;
+      },
     });
-    wrap.append(el("span", "settings-hint", label), input);
-
-    return wrap;
-  };
   node.append(
-    field("Name", "form-name", form.name, "My agent"),
-    field(
-      "Command that starts it as an ACP server",
-      "form-command",
-      form.command,
-      "my-agent --acp",
-    ),
+    field("Name", "name", "My agent"),
+    field("Command that starts it as an ACP server", "command", "my-agent --acp"),
   );
   if (form.error) node.append(el("p", "form-error", form.error));
   const actions = el("div", "settings-actions");
@@ -433,15 +458,7 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
     event.preventDefault();
     onSubmit();
   });
-  // Escape in the form closes the form, not the dialog; one cancelling an input method's
-  // candidate is the method's.
-  node.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || isComposing(event)) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    onCancel();
-  });
+  escapeCloses(node, onCancel);
 
   return node;
 }
@@ -457,7 +474,6 @@ export function reviewerControls(
   const list = el("ol", "reviewer-list");
   settings.reviewers.forEach((slot, index) => {
     const { name } = slot;
-    const agent = slotAgentName(name);
     const model = modelSelect(
       `reviewer-model-${index}`,
       slot,
@@ -465,37 +481,25 @@ export function reviewerControls(
       (chosen) => onModel(index, chosen),
       { disabled, of: `reviewer ${index + 1}` },
     );
-    const action = (icon, label, key, run) => {
-      const button = controlButton("", key, run, "icon-button");
-      button.append(uiIcon(icon));
-      button.title = label;
-      button.setAttribute("aria-label", label);
-
-      return button;
-    };
-    const up = action("arrowUp", `Move ${name} up`, `up-${index}`, () => onMove(index, -1));
-    const down = action("arrowDown", `Move ${name} down`, `down-${index}`, () => onMove(index, 1));
-    const remove = action("close", `Remove ${name} as a reviewer`, `unreview-${index}`, () =>
-      onRemove(index),
-    );
 
     // A move the row cannot make is not shown; `impossible` hides it and keeps its place, so
     // the buttons of every row stay in one column.
-    const first = index === 0;
-    const last = index === settings.reviewers.length - 1;
-    up.classList.toggle("impossible", first);
-    down.classList.toggle("impossible", last);
-    up.disabled = disabled || first;
-    down.disabled = disabled || last;
-    remove.disabled = disabled;
-    // WebKit's Tab skips buttons under macOS's default keyboard navigation; tabIndex 0 puts
-    // them in the order.
-    up.tabIndex = down.tabIndex = remove.tabIndex = 0;
-    const actions = el("div", "slot-actions");
-    actions.append(up, down, remove);
-    const row = el("li", "slot-row");
-    row.append(el("span", "slot-lead", `${index + 1}.`), agent, model, actions);
-    list.append(row);
+    const move = (icon, way, step, atEnd) => {
+      const run = () => onMove(index, step);
+      const button = iconControl(icon, `Move ${name} ${way}`, `${way}-${index}`, run, {
+        disabled: disabled || atEnd,
+      });
+      button.classList.toggle("impossible", atEnd);
+
+      return button;
+    };
+    const up = move("arrowUp", "up", -1, index === 0);
+    const down = move("arrowDown", "down", 1, index === settings.reviewers.length - 1);
+    const drop = () => onRemove(index);
+    const remove = iconControl("close", `Remove ${name} as a reviewer`, `unreview-${index}`, drop, {
+      disabled,
+    });
+    list.append(slotRow(index, name, model, [up, down, remove]));
   });
 
   const card = el("div", "slot-card");
@@ -503,6 +507,16 @@ export function reviewerControls(
   card.append(list, slotAddRow("reviewer-add", "Add reviewer", settings.enabledAgents, adding));
 
   return card;
+}
+
+// Row `index` of a slot card: its number, its agent `name`, its `model` picker and its `buttons`.
+export function slotRow(index, name, model, buttons) {
+  const actions = el("div", "slot-actions");
+  actions.append(...buttons);
+  const row = el("li", "slot-row");
+  row.append(el("span", "slot-lead", `${index + 1}.`), slotAgentName(name), model, actions);
+
+  return row;
 }
 
 // The last row of a slot card (the reviewers', a capability tier's): "+ `label`", which opens
@@ -525,8 +539,6 @@ export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, on
     },
     "slot-add",
   );
-  // In the Tab order, which WebKit leaves buttons out of (see the reviewers' buttons).
-  add.tabIndex = 0;
   add.setAttribute("aria-haspopup", "menu");
   add.setAttribute("aria-label", label);
   add.append(el("span", "slot-lead", "+"), el("span", "", label));

@@ -27,6 +27,7 @@ import {
   dialogFocus,
   dialogMenu,
   fontStepper,
+  iconControl,
   modelSelect,
   replacePanel,
   restoreDialogFocus,
@@ -37,9 +38,9 @@ import {
   settingRow,
   settingSection,
   slotAddRow,
-  slotAgentName,
+  slotRow,
+  switchRow,
   tileChoice,
-  toggleSwitch,
 } from "./settings-controls.js";
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
@@ -283,10 +284,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const nav = el("nav", "sheet-tabs settings-nav");
     nav.setAttribute("aria-label", "Settings");
     for (const { key, label, icon } of PAGES) {
-      const link = controlButton("", `section-${key}`, () => goToSection(key), "icon-button");
-      link.append(uiIcon(icon));
-      link.title = label;
-      link.setAttribute("aria-label", label);
+      const link = iconControl(icon, label, `section-${key}`, () => goToSection(key));
       if (key === page.key) link.setAttribute("aria-current", "page");
       nav.append(link);
     }
@@ -407,24 +405,24 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
         { icon: "arrowRight" },
       ),
-      settingRow(
+      switchRow(
         "Reopen last project",
         "Instead of the projects, when Postil starts without a folder",
-        toggleSwitch("reopen", on, () => set({ reopenLastProject: !on }), {
-          label: "Reopen last project",
-          disabled: locked(),
-        }),
-        { icon: "folder" },
+        "folder",
+        "reopen",
+        on,
+        () => set({ reopenLastProject: !on }),
+        { disabled: locked() },
       ),
-      settingRow(
+      switchRow(
         "Check for updates",
         "Once a day, ask GitHub whether a newer Postil exists. Postil › Check for Updates… " +
           "asks either way",
-        toggleSwitch("updates", updates, () => set({ checkForUpdates: !updates }), {
-          label: "Check for updates",
-          disabled: locked(),
-        }),
-        { icon: "arrowDown" },
+        "arrowDown",
+        "updates",
+        updates,
+        () => set({ checkForUpdates: !updates }),
+        { disabled: locked() },
       ),
     ];
     if (openWizard) {
@@ -606,23 +604,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           (chosen) => save(setTierSlotModel(ui.view.settings, tierKey, index, chosen)),
           { disabled: locked(), of: `${label} ${index + 1}` },
         );
-        const remove = controlButton(
-          "",
+        const remove = iconControl(
+          "close",
+          `Remove ${slot.name} from ${label}`,
           `tier-${tierKey}-remove-${index}`,
           () => save(removeTierSlot(ui.view.settings, tierKey, index)),
-          "icon-button",
+          { disabled: locked() },
         );
-        remove.append(uiIcon("close"));
-        remove.setAttribute("aria-label", `Remove ${slot.name} from ${label}`);
-        remove.title = `Remove ${slot.name} from ${label}`;
-        remove.disabled = locked();
-        remove.tabIndex = 0;
-        const actions = el("div", "slot-actions");
-        actions.append(remove);
-        const row = el("li", "slot-row");
-        const lead = el("span", "slot-lead", `${index + 1}.`);
-        row.append(lead, slotAgentName(slot.name), model, actions);
-        list.append(row);
+        list.append(slotRow(index, slot.name, model, [remove]));
       });
       const addRow = slotAddRow(`tier-${tierKey}-add`, `Add to ${label}`, settings.enabledAgents, {
         disabled: locked(),

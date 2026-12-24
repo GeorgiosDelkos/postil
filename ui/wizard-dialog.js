@@ -3,7 +3,7 @@
 // readiness summary. All edits live in an in-memory draft and commit in one `PUT /api/settings`
 // on Finish (or Skip on first run); cancelling restores the prior appearance cleanly.
 
-import { asCloseButton, composingGate, el } from "./dom.js";
+import { appendTokens, asCloseButton, composingGate, el } from "./dom.js";
 import { lamps } from "./cockpit-parts.js";
 import {
   THEMES,
@@ -22,8 +22,8 @@ import {
   segmented,
   settingRow,
   settingSection,
+  switchRow,
   tileChoice,
-  toggleSwitch,
 } from "./settings-controls.js";
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
@@ -504,16 +504,14 @@ export function wizardDialog(
           ),
           { icon: "arrowRight" },
         ),
-        settingRow(
+        switchRow(
           "Reopen last project",
           "Instead of the projects, when Postil starts without a folder",
-          toggleSwitch(
-            "wizard-reopen",
-            ui.draft.reopenLastProject,
-            () => updateDraft({ ...ui.draft, reopenLastProject: !ui.draft.reopenLastProject }),
-            { label: "Reopen last project", disabled: ui.saving },
-          ),
-          { icon: "folder" },
+          "folder",
+          "wizard-reopen",
+          ui.draft.reopenLastProject,
+          () => updateDraft({ ...ui.draft, reopenLastProject: !ui.draft.reopenLastProject }),
+          { disabled: ui.saving },
         ),
       ),
     ];
@@ -527,10 +525,7 @@ export function wizardDialog(
       const row = el("div", "wizard-preview-line");
       row.append(el("span", "wizard-preview-num", String(index + 1)));
       const code = el("span", "wizard-preview-code");
-      for (const [kind, text] of tokens) {
-        code.append(kind ? el("span", kind, text) : text);
-      }
-
+      appendTokens(code, tokens);
       row.append(code);
       box.append(row);
     });

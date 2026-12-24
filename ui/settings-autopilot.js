@@ -2,13 +2,7 @@
 // repository's work, and what runs in the background with Autopilot off too.
 
 import { el, isComposing } from "./dom.js";
-import {
-  rowCard,
-  selectBox,
-  settingRow,
-  settingSection,
-  toggleSwitch,
-} from "./settings-controls.js";
+import { rowCard, selectBox, settingRow, settingSection, switchRow } from "./settings-controls.js";
 import {
   lanesOf,
   autopilotOf,
@@ -38,18 +32,6 @@ export function pendingImplLabelSave(draft, view, isLocked) {
 export function autopilotSettings({ ui, save, locked }) {
   function laneRows() {
     const lanes = lanesOf(ui.view.settings);
-    const gate = toggleSwitch(
-      "hard-human-gate",
-      lanes.hardHumanGate,
-      () => save(setHardHumanGate(ui.view.settings, !lanes.hardHumanGate)),
-      { label: "Ask me before building", disabled: locked() },
-    );
-    const triage = toggleSwitch(
-      "auto-triage",
-      lanes.autoTriage,
-      () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
-      { label: "Sort open issues", disabled: locked() },
-    );
     const evalInterval = selectBox(
       "issue-eval-interval",
       "Issue re-evaluation interval",
@@ -67,17 +49,23 @@ export function autopilotSettings({ ui, save, locked }) {
     );
 
     return [
-      settingRow(
+      switchRow(
         "Ask me before building",
         "A Hard lane stops after its plans are judged, until you approve one",
-        gate,
-        { icon: "shieldCheck" },
+        "shieldCheck",
+        "hard-human-gate",
+        lanes.hardHumanGate,
+        () => save(setHardHumanGate(ui.view.settings, !lanes.hardHumanGate)),
+        { disabled: locked() },
       ),
-      settingRow(
+      switchRow(
         "Sort open issues",
         "A read-only agent rates the open issues in the background, also with Autopilot off",
-        triage,
-        { icon: "layers" },
+        "layers",
+        "auto-triage",
+        lanes.autoTriage,
+        () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
+        { disabled: locked() },
       ),
       settingRow(
         "Sort again",
@@ -149,12 +137,19 @@ export function autopilotSettings({ ui, save, locked }) {
     const ap = autopilotOf(ui.view.settings);
     const patch = (next) => save(updateAutopilot(ui.view.settings, next));
 
-    const masterToggle = toggleSwitch(
-      "autopilot-enabled",
-      ap.enabled,
-      () => patch({ enabled: !ap.enabled }),
-      { label: "Autopilot", disabled: locked() },
-    );
+    // A rule, or Autopilot itself, that `field` of the settings turns on and off.
+    const rule = (label, hint, icon, key, field) =>
+      switchRow(
+        label,
+        hint,
+        icon,
+        `autopilot-${key}`,
+        ap[field],
+        () => patch({ [field]: !ap[field] }),
+        {
+          disabled: locked(),
+        },
+      );
 
     const syncSelect = selectBox(
       "autopilot-sync-interval",
@@ -213,27 +208,6 @@ export function autopilotSettings({ ui, save, locked }) {
       { disabled: locked() },
     );
 
-    // The rules can be chosen while Autopilot is off, when they start nothing, so that what the
-    // catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
-    const reviewToggle = toggleSwitch(
-      "autopilot-review-prs",
-      ap.autoReviewPrs,
-      () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
-      { label: "Review pull requests", disabled: locked() },
-    );
-    const planToggle = toggleSwitch(
-      "autopilot-plan-issues",
-      ap.autoPlanHighPriorityIssues,
-      () => patch({ autoPlanHighPriorityIssues: !ap.autoPlanHighPriorityIssues }),
-      { label: "Plan urgent issues", disabled: locked() },
-    );
-    const fixCiToggle = toggleSwitch(
-      "autopilot-fix-ci",
-      ap.autoFixMyFailingCi,
-      () => patch({ autoFixMyFailingCi: !ap.autoFixMyFailingCi }),
-      { label: "Fix my failing checks", disabled: locked() },
-    );
-
     const implLabelInput = draftField("autopilot-impl-label", {
       label: "Build issues labelled",
       placeholder: "postil:auto",
@@ -254,31 +228,37 @@ export function autopilotSettings({ ui, save, locked }) {
       settingSection(
         null,
         rowCard(
-          settingRow(
+          rule(
             "Autopilot",
             ap.enabled
               ? "Starts work on its own when something happens on GitHub. It never merges."
               : "Off: the rules below start nothing. Turned on, it first takes up what is open under them.",
-            masterToggle,
-            { icon: "pilot" },
+            "pilot",
+            "enabled",
+            "enabled",
           ),
-          settingRow(
+          // The rules can be chosen while Autopilot is off, when they start nothing, so that what
+          // the catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
+          rule(
             "Review pull requests",
             "Read-only: ready ones, and drafts Postil opened, before you mark them ready",
-            reviewToggle,
-            { icon: "eye" },
+            "eye",
+            "review-prs",
+            "autoReviewPrs",
           ),
-          settingRow(
+          rule(
             "Plan urgent issues",
             "Plans P0 and P1 issues you opened, then waits for your approval",
-            planToggle,
-            { icon: "note" },
+            "note",
+            "plan-issues",
+            "autoPlanHighPriorityIssues",
           ),
-          settingRow(
+          rule(
             "Fix my failing checks",
             "Writes code: a fix in its own worktree when CI fails on your pull request",
-            fixCiToggle,
-            { icon: "bolt" },
+            "bolt",
+            "fix-ci",
+            "autoFixMyFailingCi",
           ),
           settingRow(
             "Build issues labelled",

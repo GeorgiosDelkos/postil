@@ -1,14 +1,17 @@
 // The team memory page of the settings dialog: where hippius-mem stands, its set up, and the forms
 // that move it to S3 or join a team.
 
-import { el, isComposing } from "./dom.js";
+import { el } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   controlButton,
+  escapeCloses,
+  formField,
+  plainInput,
   rowCard,
   settingRow,
   stateMark,
-  toggleSwitch,
+  switchRow,
 } from "./settings-controls.js";
 import { fetchSettingsJson } from "./settings-requests.js";
 import { canSetUp, memoryState, setAgentMemory } from "./settings.js";
@@ -45,16 +48,15 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
     const rows = [row];
     if (state?.kind === "ready" || on) {
       const flip = () => save(setAgentMemory(ui.view.settings, !on, state));
-      const control = toggleSwitch("agent-memory", on, flip, {
-        label: "Give agents team memory",
-        disabled: locked() || (!on && state?.kind !== "ready"),
-      });
       rows.push(
-        settingRow(
+        switchRow(
           "Give agents team memory",
           "Agents recall the team's decisions and gotchas before they change code",
-          control,
-          { icon: "users" },
+          "users",
+          "agent-memory",
+          on,
+          flip,
+          { disabled: locked() || (!on && state?.kind !== "ready") },
         ),
       );
     }
@@ -95,8 +97,8 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
     }
 
     const setup = memory.setup;
-    if (setup?.status === "succeeded" || setup?.status === "failed") {
-      const failed = setup.status === "failed";
+    const failed = setup?.status === "failed";
+    if (failed || setup?.status === "succeeded") {
       node.append(
         el("pre", `memory-output${failed ? " failed" : ""}`, setup.output ?? setup.error),
       );
@@ -165,35 +167,25 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
 
   function memoryBackendForm(form) {
     const node = el("form", "agent-form");
-    node.addEventListener("keydown", (event) => {
-      // Escape cancelling an input method's candidate is not Escape closing the form.
-      if (event.key !== "Escape" || isComposing(event)) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      // Not while it is sent: its failure would then have no form to be shown in.
-      if (form.submitting) return;
-
+    const sending = Boolean(form.submitting);
+    const close = () => {
       ui.memoryForm = null;
       render();
+    };
+    escapeCloses(node, () => {
+      // Not while it is sent: its failure would then have no form to be shown in.
+      if (!form.submitting) close();
     });
-    const makeField = (label, key, value, placeholder, type = "text") => {
-      const wrap = el("label", "agent-field");
-      const input = el("input", "field");
-      input.type = type;
-      input.value = value;
-      input.placeholder = placeholder;
-      input.dataset.key = `memory-${key}`;
-      input.autocomplete = "off";
-      input.spellcheck = false;
-      input.disabled = Boolean(form.submitting);
-      input.addEventListener("input", () => {
-        form[key] = input.value;
-      });
-      wrap.append(el("span", "settings-hint", label), input);
+    const field = (label, name, placeholder, key = `memory-${name}`, input = plainInput()) => {
+      input.disabled = sending;
 
-      return wrap;
+      return formField(label, key, input, {
+        value: form[name],
+        placeholder,
+        type: (text) => {
+          form[name] = text;
+        },
+      });
     };
     if (form.kind === "s3") {
       node.append(
@@ -203,34 +195,30 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
           "Runs `hippius-mem upgrade` to copy your local vault to a paid Hippius / S3 bucket. " +
             "Your secret key is passed via stdin and never stored by Postil.",
         ),
-        makeField("Bucket", "bucket", form.bucket, "my-team-vault"),
-        makeField("Access key ID", "accessKeyId", form.accessKeyId, "AKIA…"),
-        makeField(
+        field("Bucket", "bucket", "my-team-vault"),
+        field("Access key ID", "accessKeyId", "AKIA…"),
+        field(
           "Secret access key",
           "secretAccessKey",
-          form.secretAccessKey,
           "••••••••",
-          "password",
+          "memory-secretAccessKey",
+          plainInput("password"),
         ),
-        makeField("Endpoint (optional)", "endpoint", form.endpoint, "https://s3.hippius.com"),
-        makeField("Team name (optional)", "team", form.team, "core"),
+        field("Endpoint (optional)", "endpoint", "https://s3.hippius.com"),
+        field("Team name (optional)", "team", "core"),
       );
     } else {
-      const wrap = el("label", "agent-field");
       const area = el("textarea", "field");
       area.rows = 3;
-      area.value = form.bundle;
-      area.dataset.key = "memory-join-bundle";
-      area.placeholder = "Paste founder's hippius-mem invite bundle…";
-      area.disabled = Boolean(form.submitting);
-      area.addEventListener("input", () => {
-        form.bundle = area.value;
-      });
-      wrap.append(
-        el("span", "settings-hint", "Invite bundle (`hippius-mem join --bundle -`)"),
-        area,
+      node.append(
+        field(
+          "Invite bundle (`hippius-mem join --bundle -`)",
+          "bundle",
+          "Paste founder's hippius-mem invite bundle…",
+          "memory-join-bundle",
+          area,
+        ),
       );
-      node.append(wrap);
     }
 
     if (form.error) {
@@ -241,18 +229,15 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
     const submit = el(
       "button",
       "button primary",
-      form.submitting ? "Working…" : form.kind === "s3" ? "Move" : "Join",
+      sending ? "Working…" : form.kind === "s3" ? "Move" : "Join",
     );
     submit.type = "submit";
     // A key, as the custom agent form's has: the redraw that follows a click on it finds no
     // enabled control beside it while the form is sent, and gives the dialog the focus.
     submit.dataset.key = "memory-form-submit";
-    submit.disabled = Boolean(form.submitting);
-    const cancel = controlButton("Cancel", "memory-form-cancel", () => {
-      ui.memoryForm = null;
-      render();
-    });
-    cancel.disabled = Boolean(form.submitting);
+    submit.disabled = sending;
+    const cancel = controlButton("Cancel", "memory-form-cancel", close);
+    cancel.disabled = sending;
     actions.append(cancel, submit);
     node.append(actions);
     node.addEventListener("submit", async (event) => {

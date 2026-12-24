@@ -1,5 +1,5 @@
-// What the settings dialog and the startup wizard ask the process for: the settings, and the models
-// of the agents turned on.
+// What the page asks the process for about its settings: the settings themselves, and the models of
+// the agents turned on.
 
 import { sameJson } from "./settings.js";
 
