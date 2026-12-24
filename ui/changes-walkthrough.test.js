@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { changesWalkthrough } from "./changes-walkthrough.js";
+import { findingsByLine, parsePatch, walkthrough } from "./patch.js";
 
-// What `walkthroughParts` draws, each part as the texts in it, with a finding as its message.
-function drawnParts({ groups, rest }, files, findings) {
+// What `walkthroughParts` draws of `patch` under `steps`, each part as the texts in it. A hunk is
+// drawn as its header, and a finding as its text.
+function drawnParts(patch, steps, findings) {
   const node = () => ({
     dataset: {},
     children: [],
@@ -23,31 +25,47 @@ function drawnParts({ groups, rest }, files, findings) {
       view: { eyesFirst: false, shown: { run: { findings } } },
       lineLimits: () => () => 400,
       riskLabel: named,
-      findingCards: (cards) => named(cards.map(({ message }) => message).join(", ")),
+      findingCards: (cards) => named(cards.map(({ text }) => text).join(", ")),
+      fileHead: ({ path }) => named(path),
+      hunkView: (_file, hunk) => ({
+        node: named(hunk.header),
+        drawn: hunk.lines.length,
+        accounted: hunk.lines.length,
+      }),
     });
-    const marks = new Map(files.map((file) => [file, { findings: { placed: new Map() } }]));
+    const files = parsePatch(patch);
+    const marks = new Map(
+      files.map((file) => [file, { findings: findingsByLine(file, findings) }]),
+    );
 
-    return walkthroughParts({ groups, rest }, files, marks).map(textsOf);
+    return walkthroughParts(walkthrough(files, steps), files, marks).map(textsOf);
   } finally {
     globalThis.document = previous;
   }
 }
 
 test("a finding beside no changed line shows in the first step on its file, even one that names no changes", () => {
-  const files = [{ path: "a.txt", hunks: [] }];
-  const step = { path: "a.txt", risk: "routine", lines: { start: 90, end: 91 } };
-  const groups = [
-    { step, number: 1, entries: [], shownIn: [] },
-    { step: { path: "b.txt", risk: "routine" }, number: 2, entries: [], shownIn: [1] },
+  const patch = `diff --git a/a.txt b/a.txt
+index 7898192..4d1c4fb 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,3 +1,3 @@
+ a
+-prompt 1
++prompt 2
+ c
+`;
+  const steps = [
+    { path: "a.txt", risk: "routine", lines: { start: 90, end: 91 } },
+    { path: "a.txt", risk: "routine", lines: { start: 1, end: 3 } },
   ];
-  const findings = [{ path: "a.txt", line: 50, message: "Unused." }];
+  const findings = [{ path: "a.txt", line: 50, text: "Unused." }];
 
-  const parts = drawnParts({ groups, rest: [] }, files, findings);
-  assert.deepEqual(
-    parts.map((texts) => texts[0]),
-    ["Step 2 of 2", "Step 1 of 2"],
-  );
-  assert.ok(!parts[0].includes("Unused."));
-  assert.ok(parts[1].includes("Names no changed lines."));
-  assert.ok(parts[1].includes("Unused."));
+  const [changed, unchanged, ...more] = drawnParts(patch, steps, findings);
+  assert.deepEqual(more, []);
+  assert.equal(changed[0], "Step 2 of 2");
+  assert.ok(!changed.includes("Unused."));
+  assert.equal(unchanged[0], "Step 1 of 2");
+  assert.ok(unchanged.includes("Names no changed lines."));
+  assert.ok(unchanged.includes("Unused."));
 });
