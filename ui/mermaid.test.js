@@ -7,6 +7,7 @@ import { parseMermaid, renderMermaidSvg } from "./mermaid.js";
 
 const dagre = runInNewContext(
   `${readFileSync(new URL("vendor/dagre.min.js", import.meta.url), "utf8")};dagre`,
+  { structuredClone },
 );
 
 function makeFakeDocument() {
@@ -28,6 +29,19 @@ function makeFakeDocument() {
     },
   };
 }
+
+test("dagre lays a flowchart out, and not the simple layout it falls back to", () => {
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const parsed = parseMermaid("flowchart TD\n  A --> B\n  A --> C");
+    const laidOut = renderMermaidSvg(parsed, dagre).attrs.viewBox;
+    const simple = renderMermaidSvg(parsed).attrs.viewBox;
+    assert.notEqual(laidOut, simple);
+  } finally {
+    globalThis.document = previous;
+  }
+});
 
 test("parseMermaid parses flowchart nodes, shapes, edges, labels, chains, and subgraphs", () => {
   const ir = parseMermaid(`

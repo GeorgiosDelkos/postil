@@ -425,7 +425,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/diagram.js`, `ui/diagram-layout.js`, `ui/diagram-marks.js`, `ui/diagram-touched.js` | The map's rules (tested with `node --test`): a node's state, search, pan and zoom arithmetic; the layout through dagre; the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line; and what a run's diff touches. |
 | `ui/diagram-view.js`, `ui/diagram-pan.js`, `ui/diagram-highlight.js`, `ui/diagram-nodes.js`, `ui/diagram-svg.js` | The map drawn: the interactive canvas and its keyboard, its pan and zoom, what is lit on it, and its cards, boundaries and edges from pure SVG primitives. |
 | `ui/diagram-run.js`, `ui/diagram-change.js`, `ui/diagram-flows.js`, `ui/diagram-unmapped.js`, `ui/diagram-cards.js`, `ui/diagram-node-dialog.js` | What stands around the diagram: the analysis run and its strip, a run's change map, the Traces list, the files not on the map, the cards in place of a diagram, and the node's dialog. |
-| `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
+| `ui/dagre.js`, `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
 | `src/lib.rs` | The library's entry: the modules, and `run`, which `main.rs` calls. |
 | `src/error.rs` | The crate's `Error`, its messages, and (in `site/http.rs`) the HTTP status each maps to. |
@@ -464,7 +464,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
-| `ui/mermaid.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
+| `ui/mermaid.js`, `ui/mermaid-flowchart.js`, `ui/mermaid-sequence.js`, `ui/mermaid-text.js`, `ui/mermaid-layout.js`, `ui/mermaid-flowchart-view.js`, `ui/mermaid-sequence-view.js`, `ui/mermaid-svg.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
 | `ui/dictation.js`, `ui/voice.js` | Dictation on the page, and the voice commands' grammar (tested with `node --test`). |
 | `ui/usage-bar.js` | The quota rings in the top bar, and the quota badges in agent menus. |
 | `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
@@ -3662,7 +3662,7 @@ https://registry.npmjs.org/@dagrejs/dagre/-/dagre-3.1.3.tgz, vendored byte for b
 `ui/vendor/dagre.LICENSE` and checked by `every_vendor_file_is_served`. No crate is added; the
 binary grows by the file's bytes, which `include_bytes!` keeps as they are. It is an IIFE that
 defines `window.dagre` with graphlib bundled, loaded when the map first opens or a Markdown
-flowchart is first drawn (`ui/mermaid.js`, `loadDagre`), whichever comes first. Spike S4
+flowchart is first drawn (`ui/dagre.js`, `loadDagre`), whichever comes first. Spike S4
 (2026-11-26) laid out 200 nodes (160 by 48 px) and 260 edges, left to right and compound, in
 Playwright's WebKit under a load average of 13 in 35 to 52 ms (median 41), the first layout in
 a page in 63 to 77 ms. `--bench` lays out 200 nodes in boundaries of ten with 260 edges,

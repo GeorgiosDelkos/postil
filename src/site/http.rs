@@ -195,8 +195,16 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/diagram-unmapped.js", "text/javascript"),
     page_file!("/diagram-view.js", "text/javascript"),
     page_file!("/mermaid.js", "text/javascript"),
+    page_file!("/mermaid-text.js", "text/javascript"),
+    page_file!("/mermaid-svg.js", "text/javascript"),
+    page_file!("/mermaid-flowchart.js", "text/javascript"),
+    page_file!("/mermaid-sequence.js", "text/javascript"),
+    page_file!("/mermaid-layout.js", "text/javascript"),
+    page_file!("/mermaid-flowchart-view.js", "text/javascript"),
+    page_file!("/mermaid-sequence-view.js", "text/javascript"),
+    page_file!("/dagre.js", "text/javascript"),
     // The map's layout library (ui/vendor/dagre.LICENSE), loaded by a script element when the
-    // map first opens, not imported.
+    // map first opens or a Markdown flowchart is first drawn (dagre.js), not imported.
     page_file!("/vendor/dagre.min.js", "text/javascript"),
     page_file!("/icons.svg", "image/svg+xml"),
     page_file!("/agent-logos.svg", "image/svg+xml"),
