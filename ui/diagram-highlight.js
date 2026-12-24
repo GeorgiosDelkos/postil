@@ -58,78 +58,44 @@ export function diagramHighlight({ view, body, runs, current, isPanning }) {
     if (!view.drawn) return;
 
     const { edgeEls, cards } = view.drawn;
-    if (hoveredEdge) {
-      for (const edge of edgeEls) {
-        const hit = edge.el === hoveredEdge;
-        edge.el.classList.toggle("connected", hit);
-        edge.el.classList.toggle("connected-selected", false);
-        edge.el.classList.toggle("dimmed", !hit);
-        setEdgeMarker(edge, hit ? "url(#map-arrow-accent)" : "url(#map-arrow)");
-      }
-
-      const from = hoveredEdge.dataset.from;
-      const to = hoveredEdge.dataset.to;
-      for (const [id, card] of cards) {
-        const peer = id === from || id === to;
-        card.classList.toggle("neighbor", peer);
-        card.classList.toggle("dimmed", !peer);
-      }
-
-      return;
-    }
-
-    const active = hoveredNode ?? view.selected;
-    const fromHover = Boolean(hoveredNode);
-    if (!active) {
-      for (const edge of edgeEls) {
-        edge.el.classList.remove("connected", "connected-selected", "dimmed");
-        setEdgeMarker(edge, "url(#map-arrow)");
-      }
-      for (const card of cards.values()) {
-        card.classList.remove("neighbor", "dimmed");
-      }
-
-      return;
-    }
-
-    const neighbors = new Set([active]);
+    const hovering = Boolean(hoveredEdge || hoveredNode);
+    const active = hoveredEdge ? null : (hoveredNode ?? view.selected);
+    const joins = ({ el, from, to }) =>
+      hoveredEdge ? el === hoveredEdge : Boolean(active) && (from === active || to === active);
+    const accent = hovering ? "url(#map-arrow-accent)" : "url(#map-arrow-map)";
+    const peers = new Set([active]);
     for (const edge of edgeEls) {
-      const connected = edge.from === active || edge.to === active;
-      if (connected) {
-        neighbors.add(edge.from);
-        neighbors.add(edge.to);
-      }
-
-      edge.el.classList.toggle("connected", connected);
-      edge.el.classList.toggle("connected-selected", connected && !fromHover);
-      edge.el.classList.toggle("dimmed", !connected);
-      setEdgeMarker(
-        edge,
-        connected
-          ? fromHover
-            ? "url(#map-arrow-accent)"
-            : "url(#map-arrow-map)"
-          : "url(#map-arrow)",
-      );
+      const joined = joins(edge);
+      if (joined) peers.add(edge.from).add(edge.to);
+      edge.el.classList.toggle("connected", joined);
+      edge.el.classList.toggle("connected-selected", joined && !hovering);
+      edge.el.classList.toggle("dimmed", !joined && (hovering || Boolean(active)));
+      setEdgeMarker(edge, joined ? accent : "url(#map-arrow)");
     }
 
     for (const [id, card] of cards) {
-      const related = neighbors.has(id);
-      card.classList.toggle("neighbor", related && id !== active);
-      card.classList.toggle("dimmed", fromHover && !related);
+      card.classList.toggle("neighbor", peers.has(id) && id !== active);
+      card.classList.toggle("dimmed", hovering && !peers.has(id));
     }
   }
 
-  // One card is Tab's stop, the selected one else the first: a map of hundreds of nodes is one
+  // The card Tab stops at, the selected one else the first: a map of hundreds of nodes is one
   // stop on the way through the page, and the arrow keys move among its cards.
-  function syncTabStop() {
-    if (!view.drawn) return;
-    const stop = view.drawn.cards.has(view.selected)
-      ? view.selected
-      : view.drawn.cards.keys().next().value;
-    for (const [each, card] of view.drawn.cards) {
-      card.setAttribute("tabindex", each === stop ? "0" : "-1");
+  function tabStop() {
+    const { cards } = view.drawn;
+
+    return cards.has(view.selected) ? view.selected : cards.keys().next().value;
+  }
+
+  // Shows on the cards which one is selected, and what is joined to it.
+  function syncSelected() {
+    const stop = tabStop();
+    for (const [id, card] of view.drawn.cards) {
+      card.classList.toggle("selected", id === view.selected);
+      card.setAttribute("tabindex", id === stop ? "0" : "-1");
     }
+
+    syncFocus();
   }
 
   // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to
@@ -160,5 +126,5 @@ export function diagramHighlight({ view, body, runs, current, isPanning }) {
     hoveredEdge = null;
   }
 
-  return { liveNodes, syncLive, syncRings, syncFocus, syncTabStop, dropHover };
+  return { liveNodes, syncLive, syncRings, syncSelected, tabStop, dropHover };
 }

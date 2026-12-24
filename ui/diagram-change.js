@@ -1,6 +1,7 @@
 // A run's change map: what it touched on the Architecture, drawn in place of the repository's map.
 
 import { touched } from "./diagram-touched.js";
+import { errorText } from "./dom.js";
 import { parsePatch } from "./patch.js";
 
 // `view` is the map's state (diagram-view.js), of which this keeps `change` and `beforeChange`.
@@ -45,7 +46,7 @@ export function diagramChange({ view, stopGlide, ensureDagre, render, onChange }
     try {
       read = await readChange(from, to);
     } catch (error) {
-      read = { status: "error", error: String(error.message ?? error) };
+      read = { status: "error", error: errorText(error) };
     }
 
     if (asked !== changeAsked) return;

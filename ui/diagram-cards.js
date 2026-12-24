@@ -3,6 +3,11 @@
 import { el, plainButton } from "./dom.js";
 import { svgEl } from "./diagram-svg.js";
 
+// A card that says only `text`.
+export function textCard(text) {
+  return el("div", "map-card", text);
+}
+
 // The analysis file cannot be used: the server's reason, and Start over, which moves the
 // file to the Trash, so the next analysis starts from nothing (docs/review-assist-plan.md,
 // 8.1, "Edge cases"). Refused while an analysis runs here, whose merge would write anew.
@@ -18,9 +23,6 @@ export function errorCard({ error, busy, startOver }) {
   return card;
 }
 
-// No analysis yet: who would make one, what it reads, and the one button that starts it.
-// With other diagrams there, the kind shown has none yet: Analyze draws it, and the
-// Architecture's top level again, in place of the one there is.
 function emptyGlyph() {
   const svg = svgEl("svg", "map-empty-glyph", { viewBox: "0 0 24 24", "aria-hidden": "true" });
   svg.append(
@@ -34,39 +36,26 @@ function emptyGlyph() {
   return svg;
 }
 
-export function emptyCard({ analyzer, kindName, uncommitted, busy, analyze: start }) {
+// No analysis yet: who would make one, what it reads, and the one button that starts it. With
+// other diagrams there, `kindName` is the kind that has none yet: Analyze draws it, and the
+// Architecture's top level again, in place of the one there is.
+export function emptyCard({ analyzer, kindName, uncommitted, busy, analyze }) {
+  const title = kindName ? `No ${kindName} diagram yet` : "No map of this repository yet";
+  const text = kindName
+    ? `Analyze has ${analyzer} read the last commit (HEAD), read-only, and draw the high-level Architecture and User Flow diagrams again, in place of those there are.`
+    : `${analyzer} reads the last commit (HEAD), read-only, and draws its systems architecture and end-to-end user flow.`;
   const card = el("div", "map-card map-empty");
-  card.append(emptyGlyph());
-  if (kindName) {
-    card.append(
-      el("h2", "map-empty-title", `No ${kindName} diagram yet`),
-      el(
-        "p",
-        "",
-        `Analyze has ${analyzer} read the last commit (HEAD), read-only, and draw the high-level Architecture and User Flow diagrams again, in place of those there are.`,
-      ),
-    );
-  } else {
-    card.append(
-      el("h2", "map-empty-title", "No map of this repository yet"),
-      el(
-        "p",
-        "",
-        `${analyzer} reads the last commit (HEAD), read-only, and draws its systems architecture and end-to-end user flow.`,
-      ),
-    );
-  }
-
-  const count = uncommitted;
-  if (count) {
-    const changes = count === 1 ? "1 uncommitted change" : `${count} uncommitted changes`;
+  card.append(emptyGlyph(), el("h2", "map-empty-title", title), el("p", "", text));
+  if (uncommitted) {
+    const changes =
+      uncommitted === 1 ? "1 uncommitted change" : `${uncommitted} uncommitted changes`;
     card.append(el("p", "map-empty-note", `It does not see your ${changes}.`));
   }
 
-  const analyze = plainButton("button primary map-analyze", "Analyze");
-  analyze.disabled = busy;
-  analyze.addEventListener("click", start);
-  card.append(analyze);
+  const button = plainButton("button primary map-analyze", "Analyze");
+  button.disabled = busy;
+  button.addEventListener("click", analyze);
+  card.append(button);
 
   return card;
 }

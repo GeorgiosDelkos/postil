@@ -1,5 +1,5 @@
 /* The map (docs/review-assist.md, "What the engineer sees"; ui/diagram-view.js): the diagrams
-   in the code pane, left of the code. Drawn as SVG at fixed sizes in CSS px (ui/diagram.js), so
+   in the code pane, left of the code. Drawn as SVG at fixed sizes in CSS px (ui/diagram-layout.js), so
    the code's font size never moves a node. */
 
 .map-pane {

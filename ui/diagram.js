@@ -73,6 +73,13 @@ export function boundaries(diagram) {
   return new Set(diagram.nodes.map((node) => node.group).filter(Boolean));
 }
 
+// Adds `value` to the list `map` holds for `key`.
+export function addTo(map, key, value) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
 // Whether the code a node stands for was found: "unverified" when none of its references
 // ever matched the code (docs/review-assist.md, "Code references"), "outdated" when one that
 // matched no longer does, else "found".

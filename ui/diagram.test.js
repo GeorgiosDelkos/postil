@@ -148,7 +148,7 @@ test("a straight edge's label goes where no card is over the line", () => {
 test("200 nodes and 260 edges lay out, with edges across boundaries drawn straight", () => {
   const nodes = Array.from({ length: 200 }, (_, index) => node(`D1.${index + 1}`));
   // Groups of ten, each in a boundary of its own, as a large repository's processes. Most
-  // edges cross boundaries: given to dagre 3.1.3, they make it throw (diagram.js).
+  // edges cross boundaries: given to dagre 3.1.3, they make it throw (diagram-layout.js).
   for (let index = 0; index < 200; index += 1) {
     if (index % 10 !== 0) nodes[index].group = `D1.${index - (index % 10) + 1}`;
     else nodes[index].kind = "boundary";

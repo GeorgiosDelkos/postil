@@ -1,7 +1,7 @@
 // The layout of the map's diagrams, by dagre (ui/vendor/): where each card, boundary, edge and
 // edge label is, in CSS px at zoom 1.
 
-import { boundaries } from "./diagram.js";
+import { addTo, boundaries } from "./diagram.js";
 
 // A node's card in CSS px, at zoom 1: a header row (kind icon or step badge + label) and up to
 // two wrapped summary lines. Fixed, so a change of the code font never lays the diagram out again.
@@ -84,12 +84,8 @@ export function layoutDiagram(diagram, dagre, cache) {
 function layoutWith(diagram, dagre) {
   const parents = boundaries(diagram);
   const group = new Map(diagram.nodes.map((node) => [node.id, node.group ?? null]));
-  const childrenOf = new Map([[null, []]]);
-  for (const node of diagram.nodes) {
-    const parent = node.group ?? null;
-    if (!childrenOf.has(parent)) childrenOf.set(parent, []);
-    childrenOf.get(parent).push(node);
-  }
+  const childrenOf = new Map();
+  for (const node of diagram.nodes) addTo(childrenOf, node.group ?? null, node);
 
   const card = (id) => !parents.has(id);
 
@@ -122,15 +118,7 @@ function layoutWith(diagram, dagre) {
   const edgesByContainer = new Map();
   diagram.edges.forEach((edge, index) => {
     const hit = lcaStep(edge.from, edge.to);
-    if (!hit) return;
-
-    let bucket = edgesByContainer.get(hit.container);
-    if (!bucket) {
-      bucket = [];
-      edgesByContainer.set(hit.container, bucket);
-    }
-
-    bucket.push({ edge, index, from: hit.from, to: hit.to });
+    if (hit) addTo(edgesByContainer, hit.container, { edge, index, from: hit.from, to: hit.to });
   });
 
   const stepsByContainer = new Map();
@@ -138,15 +126,7 @@ function layoutWith(diagram, dagre) {
     const allCards = diagram.nodes.filter((node) => card(node.id));
     for (let index = 1; index < allCards.length; index += 1) {
       const hit = lcaStep(allCards[index - 1].id, allCards[index].id);
-      if (!hit) continue;
-
-      let bucket = stepsByContainer.get(hit.container);
-      if (!bucket) {
-        bucket = [];
-        stepsByContainer.set(hit.container, bucket);
-      }
-
-      bucket.push(hit);
+      if (hit) addTo(stepsByContainer, hit.container, hit);
     }
   }
 
@@ -254,27 +234,10 @@ function layoutWith(diagram, dagre) {
       boxes.set(node.id, { x, y, width: box.width, height: box.height });
       const sub = subLayouts.get(node.id);
       if (sub) {
-        const ox = x + GROUP_PAD;
-        const oy = y + GROUP_HEADER;
-        for (const [childId, childBox] of sub.boxes) {
-          boxes.set(childId, {
-            x: childBox.x + ox,
-            y: childBox.y + oy,
-            width: childBox.width,
-            height: childBox.height,
-          });
-        }
-
-        for (const [edgeIndex, pts] of sub.routed) {
-          routed.set(
-            edgeIndex,
-            pts.map((pt) => ({ x: pt.x + ox, y: pt.y + oy })),
-          );
-        }
-
-        for (const [edgeIndex, pos] of sub.labelPositions) {
-          labelPositions.set(edgeIndex, { x: pos.x + ox, y: pos.y + oy });
-        }
+        const moved = (at) => ({ ...at, x: at.x + x + GROUP_PAD, y: at.y + y + GROUP_HEADER });
+        for (const [childId, childBox] of sub.boxes) boxes.set(childId, moved(childBox));
+        for (const [index, points] of sub.routed) routed.set(index, points.map(moved));
+        for (const [index, at] of sub.labelPositions) labelPositions.set(index, moved(at));
       }
     }
 

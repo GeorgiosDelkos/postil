@@ -1,5 +1,7 @@
 // What a run's diff touches on the map: the change map's rules (docs/review-assist-plan.md, 8.6).
 
+import { addTo } from "./diagram.js";
+
 // Whether code reference `anchor`, placed at the run's fork (`GET api/analysis?at=`), is in
 // the change `hunk` (ui/patch.js) of the changed `file`, or in the file's change when `hunk` is
 // null (a binary file, or one whose mode alone changed). The anchor's lines are of the old
@@ -40,28 +42,17 @@ function nodeTouchesFile(node, file) {
 export function touched(analysis, files) {
   const diagrams = (analysis?.diagrams ?? []).filter((diagram) => diagram.kind === "architecture");
 
-  // Map path -> File[] so git type-changes (deleted + added at the same path) keep both entries.
-  const filesByPath = new Map();
-  for (const file of files) {
-    let list = filesByPath.get(file.path);
-    if (!list) {
-      list = [];
-      filesByPath.set(file.path, list);
-    }
-    list.push(file);
-  }
+  const nodesShown = diagrams.flatMap((diagram) => diagram.nodes);
 
-  const nodes = new Set();
-  for (const diagram of diagrams) {
-    for (const node of diagram.nodes) {
-      const hit = node.anchors.some((anchor) => {
-        if (anchor.state === "unverified" || anchor.target === "folder") return false;
-        const matched = filesByPath.get(anchor.path);
-        return matched ? matched.some((file) => nodeTouchesFile(node, file)) : false;
-      });
-      if (hit) nodes.add(node.id);
-    }
-  }
+  // A path may have two files: git gives a change of type as one deleted and one added.
+  const filesByPath = new Map();
+  for (const file of files) addTo(filesByPath, file.path, file);
+
+  const isTouched = (node) =>
+    node.anchors.some(({ path }) =>
+      filesByPath.get(path)?.some((file) => nodeTouchesFile(node, file)),
+    );
+  const nodes = new Set(nodesShown.filter(isTouched).map((node) => node.id));
 
   const near = new Set();
   for (const diagram of diagrams) {
@@ -71,25 +62,16 @@ export function touched(analysis, files) {
     }
   }
 
-  const coveredFiles = new Set();
-  const folderPrefixes = [];
-  for (const diagram of diagrams) {
-    for (const node of diagram.nodes) {
-      for (const anchor of node.anchors) {
-        if (anchor.state === "unverified") continue;
-        coveredFiles.add(anchor.path);
-        if (anchor.target === "folder") folderPrefixes.push(`${anchor.path}/`);
-      }
-    }
-  }
-
+  const cited = nodesShown
+    .flatMap((node) => node.anchors)
+    .filter((anchor) => anchor.state !== "unverified");
+  const paths = new Set(cited.map((anchor) => anchor.path));
+  const folders = cited
+    .filter((anchor) => anchor.target === "folder")
+    .map(({ path }) => `${path}/`);
+  const covered = (path) => paths.has(path) || folders.some((folder) => path.startsWith(folder));
   const unmapped = files
-    .filter(
-      (file) =>
-        file.status === "added" ||
-        (!coveredFiles.has(file.path) &&
-          !folderPrefixes.some((prefix) => file.path.startsWith(prefix))),
-    )
+    .filter((file) => file.status === "added" || !covered(file.path))
     .map((file) => file.path);
 
   return { nodes, near, unmapped };

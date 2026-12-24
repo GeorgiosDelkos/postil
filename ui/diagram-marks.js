@@ -1,7 +1,7 @@
 // The link between the map and the code (docs/review-assist.md): the stripes and chips of a file,
 // and the node a line of it stands in.
 
-import { boundaries, diagramOf } from "./diagram.js";
+import { addTo, boundaries, diagramOf } from "./diagram.js";
 
 // Whether code reference `anchor` was placed in the code: found, or outdated at its last lines
 // (src/analysis.rs, `place`). An unverified one points at nothing.
@@ -124,42 +124,34 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
     shown.add(winner);
     const chip = opens ? chipOf(winner, cited, segStart) : null;
     const step = steps.get(segStart - 1) ?? null;
-    const outdated = winner.state === "outdated";
 
-    // A chip with no other diagram behind it is told from no chip: a row that keeps its node
-    // but gains or loses the chip (an inner node now wins the lines above) is drawn again.
-    const others = chip ? `+${chip.others.map((other) => other.nodeId).join(",")}` : "";
-    const firstMark = {
-      diagramId: winner.diagram.id,
-      nodeId: winner.node.id,
-      label: winner.node.label,
-      outdated,
-      step,
-      chip,
-      key: `${winner.node.id}\0${winner.node.label}\0${outdated ? 1 : 0}\0${step ?? ""}\0${others}`,
-    };
-    marks.set(segStart - 1, firstMark);
+    marks.set(segStart - 1, markOf(winner, step, chip));
 
-    if (segStart + 1 < segEnd) {
-      const contMark =
-        chip === null && step === null
-          ? firstMark
-          : {
-              diagramId: winner.diagram.id,
-              nodeId: winner.node.id,
-              label: winner.node.label,
-              outdated,
-              step: null,
-              chip: null,
-              key: `${winner.node.id}\0${winner.node.label}\0${outdated ? 1 : 0}\0\0`,
-            };
-      for (let line = segStart + 1; line < segEnd; line += 1) {
-        marks.set(line - 1, contMark);
-      }
-    }
+    // The lines after it share one mark, with no step and no chip.
+    const rest = markOf(winner, null, null);
+    for (let line = segStart + 1; line < segEnd; line += 1) marks.set(line - 1, rest);
   }
 
   return marks;
+}
+
+// The mark (`fileMarks`) of the reference `winner` on a line.
+function markOf({ diagram, node, state }, step, chip) {
+  const outdated = state === "outdated";
+
+  // A chip with no other diagram behind it is told from no chip: a row that keeps its node
+  // but gains or loses the chip (an inner node now wins the lines above) is drawn again.
+  const others = chip ? `+${chip.others.map((other) => other.nodeId).join(",")}` : "";
+
+  return {
+    diagramId: diagram.id,
+    nodeId: node.id,
+    label: node.label,
+    outdated,
+    step,
+    chip,
+    key: `${node.id}\0${node.label}\0${outdated ? 1 : 0}\0${step ?? ""}\0${others}`,
+  };
 }
 
 // The chip of `winner` on `line`: its node, and the innermost node of each other diagram among
@@ -196,12 +188,7 @@ function anchorsForPath(diagram, path) {
     byPath = new Map();
     for (const node of diagram.nodes) {
       for (const anchor of node.anchors) {
-        let list = byPath.get(anchor.path);
-        if (!list) {
-          list = [];
-          byPath.set(anchor.path, list);
-        }
-        list.push({ ...anchor, node });
+        addTo(byPath, anchor.path, { ...anchor, node });
       }
     }
     anchorsByPathCache.set(diagram, byPath);

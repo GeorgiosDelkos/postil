@@ -177,32 +177,19 @@ export function nodeCard(box, { step, hasChild, mark, live, selected }) {
 // Quiet floating legend in the bottom-left corner showing only the kinds present here.
 export function mapLegend(positioned, isChange) {
   const items = [];
-  const kinds = new Set(positioned.nodes.map((box) => box.node.kind));
-  const kindLabels = [
-    ["component", "Component"],
-    ["store", "Store"],
-    ["external", "External"],
-  ];
-  for (const [kind, label] of kindLabels) {
-    if (kinds.has(kind)) {
-      const item = el("span", `map-legend-item kind-${kind}`);
-      item.append(el("span", "map-legend-swatch"), el("span", "", label));
-      items.push(item);
-    }
-  }
-
-  if (positioned.groups.length > 0) {
-    const item = el("span", "map-legend-item kind-boundary");
-    item.append(el("span", "map-legend-swatch"), el("span", "", "Boundary"));
+  const add = (kind, label) => {
+    const item = el("span", `map-legend-item kind-${kind}`);
+    item.append(el("span", "map-legend-swatch"), el("span", "", label));
     items.push(item);
-  }
-
+  };
+  const kinds = new Set(positioned.nodes.map((box) => box.node.kind));
+  if (kinds.has("component")) add("component", "Component");
+  if (kinds.has("store")) add("store", "Store");
+  if (kinds.has("external")) add("external", "External");
+  if (positioned.groups.length > 0) add("boundary", "Boundary");
   if (isChange) {
-    const touchedItem = el("span", "map-legend-item kind-touched");
-    touchedItem.append(el("span", "map-legend-swatch"), el("span", "", "Touched"));
-    const nearItem = el("span", "map-legend-item kind-near");
-    nearItem.append(el("span", "map-legend-swatch"), el("span", "", "Adjacent"));
-    items.push(touchedItem, nearItem);
+    add("touched", "Touched");
+    add("near", "Adjacent");
   }
 
   if (items.length <= 1) return null;

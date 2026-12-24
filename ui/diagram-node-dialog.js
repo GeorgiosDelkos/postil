@@ -36,6 +36,14 @@ export function nodeDialog({
     if (!dialogEl.open) dialogEl.showModal();
   }
 
+  // A click on `button` closes the dialog, then does `act`.
+  function closeOnClick(button, act) {
+    button.addEventListener("click", () => {
+      dialogEl.close();
+      act();
+    });
+  }
+
   function nodeBody(node) {
     const main = el("div", "note-dialog-body");
     if (node.summary) main.append(el("div", "note-dialog-note", node.summary));
@@ -43,10 +51,7 @@ export function nodeDialog({
     const show = plainButton("button node-show", "Show in code");
     show.disabled = !found;
     show.title = found ? anchorPlace(found) : notFound(node);
-    show.addEventListener("click", () => {
-      dialogEl.close();
-      showAnchor(found);
-    });
+    closeOnClick(show, () => showAnchor(found));
     main.append(show);
     if (node.detail.trim()) {
       const detail = el("div", "run-message node-detail");
@@ -67,10 +72,7 @@ export function nodeDialog({
     const child = childDiagram(shownAnalysis(), node.id);
     if (child) {
       const deeper = plainButton("button node-deeper", `Open ${child.title}`);
-      deeper.addEventListener("click", () => {
-        dialogEl.close();
-        openDiagram(child.id);
-      });
+      closeOnClick(deeper, () => openDiagram(child.id));
       main.append(deeper);
     }
 
@@ -85,10 +87,7 @@ export function nodeDialog({
     const actions = el("div", "node-actions");
     const action = (text, className, act) => {
       const button = plainButton(`button ${className}`, text);
-      button.addEventListener("click", () => {
-        dialogEl.close();
-        act();
-      });
+      closeOnClick(button, act);
       actions.append(button);
 
       return button;
@@ -119,10 +118,7 @@ export function nodeDialog({
       }
 
       row.disabled = anchor.state === "unverified";
-      row.addEventListener("click", () => {
-        dialogEl.close();
-        showAnchor(anchor);
-      });
+      closeOnClick(row, () => showAnchor(anchor));
       list.append(row);
     }
 
@@ -152,10 +148,7 @@ export function nodeDialog({
       row.append(go, el("span", "node-edge-label", edge.label));
       if (edge.anchor && edge.anchor.state !== "unverified") {
         const code = plainButton("node-edge-code", anchorPlace(edge.anchor));
-        code.addEventListener("click", () => {
-          dialogEl.close();
-          showAnchor(edge.anchor);
-        });
+        closeOnClick(code, () => showAnchor(edge.anchor));
         row.append(code);
       }
 
@@ -180,10 +173,7 @@ export function nodeDialog({
     const button = (text, intent) => {
       const act = plainButton(`button node-${intent}`, text);
       act.disabled = !found;
-      act.addEventListener("click", () => {
-        dialogEl.close();
-        writeNote(found, intent);
-      });
+      closeOnClick(act, () => writeNote(found, intent));
 
       return act;
     };

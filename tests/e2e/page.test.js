@@ -7304,7 +7304,7 @@ test("the keyboard moves between nodes, and Enter opens the dialog", async (t) =
 
   // The arrow that points from Parser to Cache as dagre placed them: the edge between them
   // crosses a boundary, so it is not laid out and does not put Cache to the right
-  // (ui/diagram.js, `layoutDiagram`).
+  // (ui/diagram-layout.js, `layoutDiagram`).
   const from = await node(page, "Parser").boundingBox();
   const to = await node(page, "Cache").boundingBox();
   const [dx, dy] = [to.x - from.x, to.y - from.y];

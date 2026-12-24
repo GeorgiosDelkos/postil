@@ -610,8 +610,9 @@ which moves `checked` there with no run; an analysis with no Architecture is not
 
 - **Postil draws the SVG**: cards as rounded rectangles in the palette's variables, edges as
   paths with their labels, groups as outlined regions. Hover, focus, the ring and the touched
-  fill are CSS classes. `ui/diagram-view.js` draws, `ui/diagram.js` holds the rules that need
-  no document (which node covers a line, which nodes a diff touches) with tests beside it.
+  fill are CSS classes. `ui/diagram-view.js` draws; `ui/diagram.js`, `ui/diagram-marks.js` (which node
+  covers a line) and `ui/diagram-touched.js` (which nodes a diff touches) hold the rules that
+  need no document, with tests beside them.
 - **Layout comes from one vendored file**, the page's first third-party JavaScript:
   `@dagrejs/dagre` (MIT), kept as `ui/vendor/dagre.min.js` with its license, the way
   `ui/icons.svg` is kept at a pinned commit. As built (8.3): version 3.1.3, the newest at

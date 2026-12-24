@@ -1,6 +1,7 @@
 // The map: the analysis's diagrams (`GET api/analysis`, src/analysis.rs) drawn as SVG in the
 // pane left of the code, with pan, zoom, search, the keyboard, and the dialog a node opens
-// (docs/review-assist.md, "What the engineer sees"). ui/diagram.js has the rules.
+// (docs/review-assist.md, "What the engineer sees"). ui/diagram.js has the rules, and
+// the other diagram-*.js files the parts around the diagram.
 //
 // The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
 // time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
@@ -8,7 +9,7 @@
 // as text, and the detail through the Markdown subset (markdown-view.js, `fillMarkdown`), never
 // as HTML.
 
-import { dagreCard, emptyCard, errorCard, noFlowCard } from "./diagram-cards.js";
+import { dagreCard, emptyCard, errorCard, noFlowCard, textCard } from "./diagram-cards.js";
 import { diagramChange } from "./diagram-change.js";
 import { diagramFlows } from "./diagram-flows.js";
 import { diagramHighlight } from "./diagram-highlight.js";
@@ -24,11 +25,9 @@ import { nodeTouchesHunk } from "./diagram-touched.js";
 import {
   arrowTarget,
   breadcrumb,
-  centreOn,
   childDiagram,
   diagramCounts,
   firstFound,
-  fitTransform,
   searchNodes,
 } from "./diagram.js";
 import { backButton, el, isComposing, keepFocus, plainButton } from "./dom.js";
@@ -36,8 +35,6 @@ import { loadDagre } from "./mermaid.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";
-
-const SVG = "http://www.w3.org/2000/svg";
 
 // The kinds a diagram is, as the switcher names them.
 const KINDS = [
@@ -115,8 +112,8 @@ export function diagramView({
     // A run's change map (`showChangeMap`), drawn in place of the repository's map: null, or
     // `{ status, from, to, error, analysis, touched }`, `status` "loading", "ready" or "error",
     // `analysis` placed at the run's fork (`GET api/analysis?at=`), and `touched` what the run's
-    // diff touches there (diagram.js, `touched`). `analysis` above stays the checkout's, which
-    // the code's stripes and chips show, and which the code pane's lines are compared with.
+    // diff touches there (diagram-touched.js, `touched`). `analysis` above stays the checkout's,
+    // which the code's stripes and chips show, and which the code pane's lines are compared with.
     change: null,
     // The drawn diagram: its layout, the SVG's viewport group, and the node elements by id.
     drawn: null,
@@ -134,7 +131,7 @@ export function diagramView({
   let analysisShown = 0;
   let lastAnalysisRaw = null;
 
-  // Layouts by diagram id and run, for the session (diagram.js, `layoutDiagram`).
+  // Layouts by diagram id and run, for the session (diagram-layout.js, `layoutDiagram`).
   const layouts = new Map();
 
   let loading = null;
@@ -197,19 +194,7 @@ export function diagramView({
   let topPickerKey = null;
   tools.append(kindsGroup, searchInput);
 
-  const {
-    viewport,
-    transform,
-    applyTransform,
-    measure,
-    dropScheduled,
-    stopGlide,
-    glideTo,
-    glideIfOff,
-    centrePending,
-    zoomControls,
-    isPanning,
-  } = diagramPan({
+  const pan = diagramPan({
     view,
     body,
     onDrag: () => {
@@ -224,13 +209,13 @@ export function diagramView({
     checkoutDiagram,
     checkoutNode,
     changeMark,
-  } = diagramChange({ view, stopGlide, ensureDagre, render, onChange });
-  const { liveNodes, syncLive, syncRings, syncFocus, syncTabStop, dropHover } = diagramHighlight({
+  } = diagramChange({ view, stopGlide: pan.stopGlide, ensureDagre, render, onChange });
+  const { liveNodes, syncLive, syncRings, syncSelected, tabStop, dropHover } = diagramHighlight({
     view,
     body,
     runs,
     current,
-    isPanning,
+    isPanning: pan.isPanning,
   });
   const { liveRun, divergedShown, startRun, analyzeDeeper, renderStrip, check } = diagramRun({
     view,
@@ -308,8 +293,8 @@ export function diagramView({
     await applyAnalysis(await fetchAnalysis());
   }
 
-  // The reply to `api/analysis`, numbered: `{ number, analysis }`, `analysis` as `view.analysis`
-  // holds it.
+  // The reply to `api/analysis`, numbered: `{ number, raw, analysis }`, `raw` its text, or null
+  // when it failed, `analysis` then the problem as `view.analysis` holds it.
   async function fetchAnalysis() {
     return readAnalysis(fetch("api/analysis"));
   }
@@ -339,34 +324,29 @@ export function diagramView({
 
     analysisShown = reply.number;
 
-    // Reuse the existing `view.analysis` object reference when the payload is unchanged so
-    // `drawn.diagram === diagram` stays true and `drawDiagram()` avoids rebuilding the SVG.
-    if (reply.raw !== null && reply.raw === lastAnalysisRaw) {
-      if (!view.shown) return;
-      if (view.analysis.status !== "ready") await loadUncommitted();
-      render();
-
-      return;
-    }
-
-    if (reply.analysis) {
-      lastAnalysisRaw = null;
-      view.analysis = reply.analysis;
-    } else {
-      const data = JSON.parse(reply.raw);
+    // An unchanged reply keeps the `view.analysis` object, so `drawn.diagram === diagram` stays
+    // true and `drawDiagram()` does not build the SVG again.
+    if (reply.raw === null || reply.raw !== lastAnalysisRaw) {
+      view.analysis = reply.analysis ?? parsedAnalysis(reply.raw);
       lastAnalysisRaw = reply.raw;
-      view.analysis = { status: data ? "ready" : "none", data, error: null };
+
+      const kept = new Set((view.analysis.data?.diagrams ?? []).map((diagram) => diagram.id));
+      for (const id of layouts.keys()) {
+        if (!kept.has(id)) layouts.delete(id);
+      }
+
+      onChange();
     }
 
-    const keptIds = new Set((view.analysis.data?.diagrams ?? []).map((diagram) => diagram.id));
-    for (const key of layouts.keys()) {
-      if (!keptIds.has(key)) layouts.delete(key);
-    }
-
-    onChange();
     if (!view.shown) return;
     if (view.analysis.status !== "ready") await loadUncommitted();
     render();
+  }
+
+  function parsedAnalysis(raw) {
+    const data = JSON.parse(raw);
+
+    return { status: data ? "ready" : "none", data, error: null };
   }
 
   async function loadUncommitted() {
@@ -393,9 +373,10 @@ export function diagramView({
   // The diagram to draw: the one chosen while it is still there, whose kind the switcher then
   // shows, else the first at the top of the chosen kind, else none: that kind's empty card,
   // which offers to make one.
-  // A change map draws Architecture diagrams only (diagram.js, `touched`). While one is still
-  // read, or could not be, there is none to choose among, and the diagram chosen stays chosen
-  // for when it is: the code's stripes ask for the open diagram meanwhile (`openDiagramId`).
+  // A change map draws Architecture diagrams only (diagram-touched.js, `touched`). While one is
+  // still read, or could not be, there is none to choose among, and the diagram chosen stays
+  // chosen for when it is: the code's stripes ask for the open diagram meanwhile
+  // (`openDiagramId`).
   function current() {
     if (view.change && !view.change.analysis) return null;
 
@@ -449,28 +430,29 @@ export function diagramView({
     renderFlows();
     renderUnmapped(diagram);
     renderStrip();
+    const card = cardInstead(diagram);
+    if (card) showCard(card);
+    else drawDiagram(diagram);
+  }
+
+  // The card shown in place of `diagram`, or null when it can be drawn.
+  function cardInstead(diagram) {
     if (view.change) {
       const { status, error } = view.change;
-      if (status === "loading")
-        return showCard(el("div", "map-card", "Reading the run's changes…"));
-      if (status === "error") return showCard(el("div", "map-card map-error", error));
-      if (!diagram) return showCard(el("div", "map-card", "The map has no Architecture diagram."));
-    } else if (view.analysis.status === "loading") {
-      return showCard(el("div", "map-card", "Loading…"));
-    } else if (view.analysis.status === "error")
-      return showCard(
-        errorCard({
-          error: view.analysis.error,
-          busy: Boolean(liveRun()),
-          startOver: () => startOver().catch((error) => onError(String(error))),
-        }),
-      );
-    else if (!diagram) return showCard(view.kind === "flow" ? noFlowCard() : noDiagramCard());
+      if (status === "loading") return textCard("Reading the run's changes…");
+      if (status === "error") return el("div", "map-card map-error", error);
+      if (!diagram) return textCard("The map has no Architecture diagram.");
+    } else {
+      const { status, error } = view.analysis;
+      if (status === "loading") return textCard("Loading…");
+      if (status === "error") return errorCard({ error, busy: Boolean(liveRun()), startOver });
+      if (!diagram) return view.kind === "flow" ? noFlowCard() : noDiagramCard();
+    }
 
-    if (view.dagre === "failed") return showCard(dagreCard(() => ensureDagre()));
-    if (view.dagre !== "ready") return showCard(el("div", "map-card", "Loading the map…"));
+    if (view.dagre === "failed") return dagreCard(ensureDagre);
+    if (view.dagre !== "ready") return textCard("Loading the map…");
 
-    drawDiagram(diagram);
+    return null;
   }
 
   function renderHeader(diagram, counts) {
@@ -478,28 +460,26 @@ export function diagramView({
 
     // The way back is the header's first item, outside the crumbs: they clip what overflows
     // them, and a long trail in a narrow map would hide a button among them.
-    const first = [];
+    const back = view.change
+      ? [backButton(leaveChangeMap, "Back to the repository's map", "map-change-exit")]
+      : [];
+    const separator = () => el("span", "map-crumb-sep", "›");
     if (view.change) {
       const { from, to } = view.change;
       const run = from === to ? from : `${from} to ${to}`;
-      const back = backButton(leaveChangeMap, "Back to the repository's map", "map-change-exit");
-      first.push(back);
       crumbs.append(el("b", "map-change-label", `Change map · ${run}`));
-      if (diagram) crumbs.append(el("span", "map-crumb-sep", "›"));
+      if (diagram) crumbs.append(separator());
+    } else if (!diagram) crumbs.append(el("b", "", "Map"));
+
+    const trail = diagram ? breadcrumb(shownAnalysis(), diagram) : [];
+    const shown = trail.pop();
+    for (const step of trail) {
+      const up = plainButton("map-crumb", step.title);
+      up.addEventListener("click", () => openDiagram(step.id));
+      crumbs.append(up, separator());
     }
 
-    if (diagram) {
-      const trail = breadcrumb(shownAnalysis(), diagram);
-      trail.forEach((step, index) => {
-        if (index > 0) crumbs.append(el("span", "map-crumb-sep", "›"));
-        if (index === trail.length - 1) crumbs.append(el("b", "", step.title));
-        else {
-          const up = plainButton("map-crumb", step.title);
-          up.addEventListener("click", () => openDiagram(step.id));
-          crumbs.append(up);
-        }
-      });
-    } else if (!view.change) crumbs.append(el("b", "", "Map"));
+    if (shown) crumbs.append(el("b", "", shown.title));
 
     const meta = el("div", "meta map-counts");
     if (diagram) {
@@ -520,7 +500,7 @@ export function diagramView({
 
     // Drawn again on every render (a refresh on the window's focus, a check): the button the
     // keyboard was on keeps the focus.
-    keepFocus(header, () => header.replaceChildren(...first, crumbs, meta), { byLook: true });
+    keepFocus(header, () => header.replaceChildren(...back, crumbs, meta), { byLook: true });
   }
 
   // Whether the analysis can be added to: there is none yet, or one that reads.
@@ -532,35 +512,36 @@ export function diagramView({
   reanalyzeButton.title = "Regenerate the repository map from scratch";
   reanalyzeButton.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
 
-  // Update changes the repository's map, which a change map is not. While the strip offers
-  // the Update of a checkout on another history, it is the one Update.
-  function syncMapRefreshTools(diagram, counts) {
-    const stale = counts.outdated > 0 || unmappedOf(diagram);
-    const showUpdate = !view.change && stale && !divergedShown();
-    const showReanalyze = !view.change && !showUpdate && !divergedShown();
-    if (showUpdate) {
-      updateButton.disabled = Boolean(liveRun());
-      if (!updateButton.isConnected) tools.append(updateButton);
-    } else {
-      updateButton.remove();
+  // What asks for `diagram` again: "update" when some of it is outdated or files are not on it,
+  // else "analyze"; or null on a change map, which is not the repository's map, and while the
+  // strip offers the Update of a checkout on another history, which is then the one Update.
+  function refreshOf(diagram, counts) {
+    if (view.change || divergedShown()) return null;
+
+    return counts.outdated > 0 || unmappedOf(diagram) ? "update" : "analyze";
+  }
+
+  // Shows or hides `button`, last among the tools.
+  function syncRefreshButton(button, shown) {
+    if (!shown) {
+      button.remove();
+
+      return;
     }
 
-    if (showReanalyze) {
-      reanalyzeButton.disabled = Boolean(liveRun());
-      if (!reanalyzeButton.isConnected) tools.append(reanalyzeButton);
-    } else {
-      reanalyzeButton.remove();
-    }
+    button.disabled = Boolean(liveRun());
+    if (!button.isConnected) tools.append(button);
   }
 
   // What the one Update or Re-analyze would do now, `{ label, disabled }`, or null for neither.
   function refreshState() {
     const diagram = view.shown && view.analysis.status === "ready" ? current() : null;
-    if (!diagram || view.change || divergedShown()) return null;
+    const refresh = diagram && refreshOf(diagram, diagramCounts(diagram));
+    if (!refresh) return null;
 
-    const stale = diagramCounts(diagram).outdated > 0 || unmappedOf(diagram);
+    const label = refresh === "update" ? "Update the map" : "Draw the map again";
 
-    return { label: stale ? "Update the map" : "Draw the map again", disabled: Boolean(liveRun()) };
+    return { label, disabled: Boolean(liveRun()) };
   }
 
   function renderTools(diagram, counts) {
@@ -572,44 +553,37 @@ export function diagramView({
       button.setAttribute("aria-pressed", String(!view.change && view.kind === kind));
     }
 
-    if (!diagram) {
-      if (topPickerEl) {
-        topPickerEl.remove();
-        topPickerEl = null;
-        topPickerKey = null;
-      }
+    const refresh = diagram && refreshOf(diagram, counts);
+    syncRefreshButton(updateButton, refresh === "update");
+    syncRefreshButton(reanalyzeButton, refresh === "analyze");
+    renderTopPicker(diagram);
+    searchInput.hidden = !diagram;
+    if (diagram && searchInput.value !== view.search) searchInput.value = view.search;
+  }
 
-      searchInput.hidden = true;
-      updateButton.remove();
-      reanalyzeButton.remove();
+  // The choice among several diagrams at the top of the shown kind, built again only when they
+  // change. Analyze deeper of a path no node covers adds an Architecture at the top. The Flows
+  // list chooses among flows.
+  function renderTopPicker(diagram) {
+    const tops = diagram && view.kind !== "flow" ? topOf(view.kind) : [];
+    if (tops.length < 2) {
+      topPickerEl?.remove();
+      topPickerEl = null;
+      topPickerKey = null;
 
       return;
     }
 
-    // Analyze deeper of a path no node covers adds an Architecture at the top: there may be
-    // several. The Flows list chooses among flows.
-    const tops = topOf(view.kind);
-    if (view.kind !== "flow" && tops.length > 1) {
-      const top = breadcrumb(shownAnalysis(), diagram)[0].id;
-      const key = JSON.stringify([top, tops.map((each) => [each.id, each.title])]);
-      if (key !== topPickerKey) {
-        topPickerKey = key;
-        const nextPicker = topPicker(tops, top);
-        if (topPickerEl) topPickerEl.replaceWith(nextPicker);
-        else searchInput.before(nextPicker);
+    const top = breadcrumb(shownAnalysis(), diagram)[0].id;
+    const key = JSON.stringify([top, tops.map((each) => [each.id, each.title])]);
+    if (key === topPickerKey) return;
 
-        topPickerEl = nextPicker;
-      }
-    } else if (topPickerEl) {
-      topPickerEl.remove();
-      topPickerEl = null;
-      topPickerKey = null;
-    }
+    topPickerKey = key;
+    const picker = topPicker(tops, top);
+    if (topPickerEl) topPickerEl.replaceWith(picker);
+    else searchInput.before(picker);
 
-    searchInput.hidden = false;
-    if (searchInput.value !== view.search) searchInput.value = view.search;
-
-    syncMapRefreshTools(diagram, counts);
+    topPickerEl = picker;
   }
 
   // A choice among the diagrams `tops` at the top of the shown kind, `top` selected.
@@ -649,14 +623,18 @@ export function diagramView({
   // focus, else the selected node, else the diagram.
   function focus() {
     if (view.focusFlow && !flows.hidden) focusFlowInput();
-    else (view.drawn?.cards.get(view.selected) ?? body).focus({ preventScroll: true });
+    else focusSelected();
+  }
+
+  function focusSelected() {
+    (view.drawn?.cards.get(view.selected) ?? body).focus({ preventScroll: true });
   }
 
   // ---- The cards in place of a diagram -----------------------------------------------------
 
   function showCard(card) {
     // A glide under way pans the drawn diagram, which this card replaces.
-    stopGlide();
+    pan.stopMoving();
     view.drawn = null;
     keepFocus(body, () => body.replaceChildren(card), { byLook: true });
   }
@@ -675,12 +653,13 @@ export function diagramView({
   }
 
   async function startOver() {
-    const response = await fetch("api/analysis/start-over", { method: "POST" });
-    if (!response.ok) {
-      onError(await response.text());
-      return;
+    try {
+      const response = await fetch("api/analysis/start-over", { method: "POST" });
+      if (response.ok) await load();
+      else onError(await response.text());
+    } catch (error) {
+      onError(String(error));
     }
-    await load();
   }
 
   // ---- The runs ----------------------------------------------------------------------------
@@ -737,53 +716,72 @@ export function diagramView({
   function drawDiagram(diagram) {
     // Skip tearing down and rebuilding the entire SVG when the same diagram and change state
     // are already drawn (e.g. when `render()` runs for a status-strip update or map open).
-    if (view.drawn && view.drawn.diagram === diagram && view.drawn.change === view.change) {
-      const placed = checkoutDiagram(diagram);
-      view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
-      // The diagram opened again lets its selection go (`openDiagram`): the cards say so.
-      for (const [each, card] of view.drawn.cards) {
-        card.classList.toggle("selected", each === view.selected);
-      }
-
-      syncFocus();
-      syncTabStop();
-      syncRings();
-      centrePending();
+    if (view.drawn?.diagram === diagram && view.drawn.change === view.change) {
+      syncDrawn();
 
       return;
     }
 
     // A glide under way is towards a node of the diagram drawn before: it would pan this one.
-    stopGlide();
-    dropScheduled();
+    pan.stopMoving();
 
     let positioned;
     try {
       positioned = layoutDiagram(diagram, window.dagre, layouts);
     } catch (error) {
-      // dagre has thrown on shapes of graph no test foresaw (diagram.js, `layoutDiagram`): the
-      // pane says so, and the rest of the page goes on.
+      // dagre has thrown on shapes of graph no test foresaw (diagram-layout.js,
+      // `layoutDiagram`): the pane says so, and the rest of the page goes on.
       const card = el("div", "map-card map-error");
       card.append(el("p", "", `The map could not lay out ${diagram.title}: ${error.message}`));
 
       return showCard(card);
     }
 
-    if (positioned.byId.has(view.selected) === false) view.selected = null;
+    if (!positioned.byId.has(view.selected)) view.selected = null;
     dropHover();
-    const svg = document.createElementNS(SVG, "svg");
-    svg.classList.add("map-canvas");
-    svg.setAttribute("role", "group");
-    svg.setAttribute("aria-label", diagram.title);
-    svg.append(arrowMarkers());
-    const pane = document.createElementNS(SVG, "g");
-    pane.classList.add("map-viewport");
+    const parts = diagramSvg(diagram, positioned);
+    const zoom = pan.zoomControls();
+    const legend = mapLegend(positioned, Boolean(view.change));
 
-    // Precompute parent node IDs once so `nodeCard` checks deeper-diagram existence in O(1).
-    const parentIds = new Set();
-    for (const each of shownAnalysis()?.diagrams ?? []) {
-      if (each.parent) parentIds.add(each.parent);
-    }
+    // A card that had the focus goes with the old SVG, and the focus with it to the page's
+    // body: the selected card takes it back, as an analysis read again redraws under the
+    // keyboard.
+    const focused = body.contains(document.activeElement);
+    body.replaceChildren(parts.svg, ...(legend ? [legend] : []), zoom.bar);
+    view.drawn = {
+      ...parts,
+      diagram,
+      change: view.change,
+      positioned,
+      zoomReadout: zoom.readout,
+      zoomPercent: null,
+    };
+    if (focused) focusSelected();
+    pan.placeDrawn();
+    syncDrawn();
+  }
+
+  // Shows on the drawn diagram what may have changed since: the selection, which goes when the
+  // diagram is opened again (`openDiagram`), the search, and the code pane's line.
+  function syncDrawn() {
+    view.codeNode = codeNodeNow();
+    syncSelected();
+    syncRings();
+    pan.centrePending();
+  }
+
+  // The node of the drawn diagram for the code pane's line, or null.
+  function codeNodeNow() {
+    const { code, drawn } = view;
+
+    return code && nodeAtLine(checkoutDiagram(drawn.diagram), code.path, code.line);
+  }
+
+  // `diagram` as SVG, laid out as `positioned`: `{ svg, pane, cards, edgeEls }`, `pane` the group
+  // the pan and zoom move, and `cards` the cards by node id.
+  function diagramSvg(diagram, positioned) {
+    const lit = liveNodes();
+    const parentIds = new Set(diagrams().map((each) => each.parent));
 
     // The cards, and the boundaries' labels, which select and open a boundary as a card does.
     const cards = new Map();
@@ -806,7 +804,7 @@ export function diagramView({
     }
 
     // A flow's cards are its steps, in order, numbered as the code's gutter numbers them
-    // (diagram.js, `fileMarks`).
+    // (diagram-marks.js, `fileMarks`).
     const nodesLayer = svgEl("g", "map-nodes");
     const flow = diagram.kind === "flow";
     for (const [index, box] of positioned.nodes.entries()) {
@@ -814,50 +812,19 @@ export function diagramView({
         step: flow ? index + 1 : null,
         hasChild: parentIds.has(box.id),
         mark: changeMark(box.id),
-        live: liveNodes().has(box.id),
+        live: lit.has(box.id),
         selected: box.id === view.selected,
       });
       cards.set(box.id, card);
       nodesLayer.append(card);
     }
 
+    const pane = svgEl("g", "map-viewport");
     pane.append(groupsLayer, edgesLayer, nodesLayer);
-    svg.append(pane);
-    const zoom = zoomControls();
-    const legend = mapLegend(positioned, Boolean(view.change));
+    const svg = svgEl("svg", "map-canvas", { role: "group", "aria-label": diagram.title });
+    svg.append(arrowMarkers(), pane);
 
-    // A card that had the focus goes with the old SVG, and the focus with it to the page's
-    // body: the selected card takes it back, as an analysis read again redraws under the
-    // keyboard.
-    const focused = body.contains(document.activeElement);
-    body.replaceChildren(...(legend ? [svg, legend, zoom.bar] : [svg, zoom.bar]));
-    view.drawn = {
-      diagram,
-      change: view.change,
-      positioned,
-      svg,
-      pane,
-      cards,
-      edgeEls,
-      zoomReadout: zoom.readout,
-      lastZoomPct: null,
-    };
-    if (focused) (cards.get(view.selected) ?? body).focus({ preventScroll: true });
-    // Strip or unmapped changes in the same `render()` alter `body`'s height before ResizeObserver
-    // fires: measure once here so the initial fit does not jump a frame later.
-    measure();
-
-    if (!view.transforms.has(diagram.id) && viewport().width > 0) {
-      view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
-    }
-
-    applyTransform();
-    const placed = checkoutDiagram(diagram);
-    view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
-    syncRings();
-    syncFocus();
-    syncTabStop();
-    centrePending();
+    return { svg, pane, cards, edgeEls };
   }
 
   // ---- Selection and the keyboard ----------------------------------------------------------
@@ -870,11 +837,9 @@ export function diagramView({
     if (!view.drawn) return;
 
     view.selected = id;
-    for (const [each, card] of view.drawn.cards) card.classList.toggle("selected", each === id);
-    syncFocus();
-    syncTabStop();
+    syncSelected();
     const box = view.drawn.positioned.byId.get(id);
-    glideTo(centreOn(box, viewport(), transform()));
+    pan.glideToBox(box);
     view.drawn.cards.get(id)?.focus({ preventScroll: true });
     if (!show) return;
 
@@ -891,34 +856,37 @@ export function diagramView({
     else openNode(node);
   }
 
+  // The card under `event`, a boundary's label too, or null; and the laid out node of a card.
+  const cardAt = (event) => event.target.closest?.("[data-node-id]");
+  const boxOf = (card) => view.drawn?.positioned.byId.get(card.dataset.nodeId);
+
   // The card hit by a single click, with its pointer position: click 1 starts a glide to centre
   // it, which can move it wholly or partly (onto another child element) under the pointer before
   // click 2 of a double click lands, causing WebKit to drop `dblclick`.
   let lastCardClick = null;
   body.addEventListener("click", (event) => {
-    const card = event.target.closest("[data-node-id]");
+    const last = lastCardClick;
+    lastCardClick = null;
     if (
       event.detail === 2 &&
-      lastCardClick &&
-      view.drawn?.diagram.id === lastCardClick.diagram &&
-      Math.hypot(event.clientX - lastCardClick.x, event.clientY - lastCardClick.y) <= 4
+      last &&
+      view.drawn?.diagram.id === last.diagram &&
+      Math.hypot(event.clientX - last.x, event.clientY - last.y) <= 4
     ) {
-      const entry = view.drawn.positioned.byId.get(lastCardClick.id);
-      lastCardClick = null;
-      if (entry && !dialogEl.open) openNode(entry.node);
+      const box = view.drawn.positioned.byId.get(last.id);
+      if (box && !dialogEl.open) openNode(box.node);
 
       return;
     }
-    if (card) {
-      const id = card.dataset.nodeId;
-      lastCardClick =
-        view.drawn && event.detail === 1
-          ? { id, x: event.clientX, y: event.clientY, diagram: view.drawn.diagram.id }
-          : null;
-      select(id, { show: true });
-    } else {
-      lastCardClick = null;
+
+    const id = cardAt(event)?.dataset.nodeId;
+    if (id === undefined) return;
+
+    if (view.drawn && event.detail === 1) {
+      lastCardClick = { id, x: event.clientX, y: event.clientY, diagram: view.drawn.diagram.id };
     }
+
+    select(id, { show: true });
   });
 
   // Selects node `nodeId` of diagram `diagramId`, a click on its stripe or chip in the code: at
@@ -959,41 +927,40 @@ export function diagramView({
     if (!view.shown || !view.drawn) return;
 
     codeSynced = view.drawn;
-    const next = view.code && nodeAtLine(checkoutDiagram(view.drawn.diagram), path, line);
+    const next = codeNodeNow();
     if (next === view.codeNode) return;
 
     view.codeNode = next;
     syncRings();
-    if (next === null || isPanning() || viewport().width === 0) return;
+    if (next === null || pan.isPanning() || !pan.hasSize()) return;
 
     // The checkout's node may be one a change map does not draw.
     const box = view.drawn.positioned.byId.get(next);
-    if (box) glideIfOff(box);
+    if (box) pan.glideIfOff(box);
   }
 
   // A card reached with Tab is brought into view: the map clips what is outside it.
   body.addEventListener("focusin", (event) => {
-    const card = event.target.closest?.("[data-node-id]");
-    const box = card && view.drawn?.positioned.byId.get(card.dataset.nodeId);
-    if (box && !isPanning() && viewport().width > 0) glideIfOff(box);
+    const card = cardAt(event);
+    const box = card && boxOf(card);
+    if (box && !pan.isPanning() && pan.hasSize()) pan.glideIfOff(box);
   });
   body.addEventListener("dblclick", (event) => {
-    if (dialogEl.open) return;
-    const card = event.target.closest("[data-node-id]");
-    if (card) {
-      lastCardClick = null;
-      openNode(view.drawn.positioned.byId.get(card.dataset.nodeId).node);
-    }
+    const card = cardAt(event);
+    if (!card || dialogEl.open) return;
+
+    lastCardClick = null;
+    openNode(boxOf(card).node);
   });
 
   // Right-click on a node: it is selected, and the menu offers what its dialog does to make
   // more of the map.
   body.addEventListener("contextmenu", (event) => {
-    const card = event.target.closest("[data-node-id]");
+    const card = cardAt(event);
     if (!card || !view.drawn) return;
 
     event.preventDefault();
-    const { node } = view.drawn.positioned.byId.get(card.dataset.nodeId);
+    const { node } = boxOf(card);
     select(node.id, { show: false });
 
     // The context-menu key gives no pointer position: the menu opens at the card.
@@ -1030,19 +997,17 @@ export function diagramView({
 
     if (event.key === "0") {
       event.preventDefault();
-      glideTo(fitTransform(view.drawn.positioned, viewport()));
+      pan.glideToFit();
 
       return;
     }
 
-    const card = event.target.closest?.("[data-node-id]");
+    const card = cardAt(event);
     if (!card) {
       // From the pane itself, an arrow goes to the selected card, else the first.
       if (event.target === body && event.key.startsWith("Arrow")) {
         event.preventDefault();
-        const first = view.drawn.cards.has(view.selected)
-          ? view.selected
-          : view.drawn.cards.keys().next().value;
+        const first = tabStop();
         if (first !== undefined) select(first, { show: false });
       }
 
@@ -1058,7 +1023,7 @@ export function diagramView({
       event.preventDefault();
       const child = childDiagram(shownAnalysis(), id);
       if (child) openDiagram(child.id);
-      else openNode(view.drawn.positioned.byId.get(id).node);
+      else openNode(boxOf(card).node);
     } else if (event.key.startsWith("Arrow")) {
       event.preventDefault();
       const next = arrowTarget(view.drawn.positioned, id, event.key);
@@ -1122,9 +1087,7 @@ export function diagramView({
     traceFrom,
     // The dock's tools of the map (code-dock.js).
     canTrace: () => view.shown && usable(),
-    fit: () => {
-      if (view.drawn) glideTo(fitTransform(view.drawn.positioned, viewport()));
-    },
+    fit: pan.glideToFit,
     refreshState,
     refresh: () => (updateButton.isConnected ? updateButton : reanalyzeButton).click(),
     isAnalyzing: () => Boolean(liveRun()),

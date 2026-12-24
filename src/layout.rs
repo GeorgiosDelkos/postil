@@ -32,7 +32,7 @@ pub(crate) const SIDEBAR: RangeInclusive<u32> = 180..=480;
 pub(crate) const TRAY: RangeInclusive<u32> = 280..=720;
 
 /// The map's width in CSS px. 320 px fits two diagram nodes side by side (184 px each at the
-/// default zoom, `ui/diagram.js`, with the pan margin); 960 px is two thirds of a 1440 px
+/// default zoom, `ui/diagram-layout.js`, with the pan margin); 960 px is two thirds of a 1440 px
 /// window. Kept in step with `MAP_MIN` in `ui/panes.js`.
 pub(crate) const MAP: RangeInclusive<u32> = 320..=960;
 

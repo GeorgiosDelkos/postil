@@ -3,7 +3,7 @@
 
 import { confirmOf } from "./confirm-keys.js";
 import { runProblem } from "./diagram.js";
-import { el, plainButton } from "./dom.js";
+import { el, errorText, plainButton } from "./dom.js";
 import { isLive } from "./run.js";
 import { actOnSecondClick } from "./second-click.js";
 
@@ -49,7 +49,7 @@ export function diagramRun({ view, strip, runs, diagrams, load, render, onError 
     try {
       return await sendStart(route, request);
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       return false;
     } finally {
       starting = false;
@@ -90,57 +90,77 @@ export function diagramRun({ view, strip, runs, diagrams, load, render, onError 
     return startRun("api/analysis", { kind: "deeper", of });
   }
 
-  let stripSig = null;
+  let stripKey = null;
 
-  // The strip under the tools: the run under way, with Open run and Stop; the checkout on
-  // another history, with Update; why the forced update could not start; or why the last run
-  // stored nothing, with Open run and Retry.
+  // The strip under the tools (`stripNow`), built again only when what it says changes.
   function renderStrip() {
-    const live = liveRun();
-    const ended = !live && view.runId ? runs.byId(view.runId) : null;
-    const problem = ended ? runProblem(ended) : null;
-    const diverged = !live && divergedShown();
-    const nextSig = live
-      ? `live:${live.id}:${live.agent}:${view.forced?.run === live.id ? view.forced.commit : ""}`
-      : diverged
-        ? "diverged"
-        : view.check?.state === "blocked"
-          ? `blocked:${view.check.reason}`
-          : problem
-            ? `ended:${ended.id}:${problem}:${Boolean(view.retry)}`
-            : "empty";
-    if (stripSig === nextSig) return;
+    const { key, build } = stripNow();
+    if (key === stripKey) return;
 
-    stripSig = nextSig;
-    const parts = [];
-    if (live) {
-      const status =
-        view.forced?.run === live.id
-          ? `Updating after ${view.forced.commit}…`
-          : `Analyzing with ${live.agent}…`;
-      parts.push(el("span", "map-run-dot"));
-      parts.push(el("span", "map-run-status", status));
-      parts.push(stripButton("Open run", () => runs.openRun(live.id)));
-      parts.push(stopButton(live.id));
-    } else if (diverged) {
-      parts.push(el("span", "map-run-status", "The checkout moved to another history."));
-      const update = stripButton("Update", () => startRun("api/analysis/update", {}));
-      update.classList.add("map-update");
-      update.title = "Asks the Analyzer again for what is outdated here, and compares from here on";
-      parts.push(update);
-    } else if (view.check?.state === "blocked") {
-      parts.push(el("span", "map-run-status map-run-problem", view.check.reason));
-    } else if (problem) {
-      parts.push(el("span", "map-run-status map-run-problem", problem));
-      parts.push(stripButton("Open run", () => runs.openRun(ended.id)));
-      if (view.retry) {
-        const { route, request } = view.retry;
-        parts.push(stripButton("Retry", () => startRun(route, request)));
-      }
-    }
-
+    stripKey = key;
+    const parts = build();
     strip.hidden = parts.length === 0;
     strip.replaceChildren(...parts);
+  }
+
+  // What the strip says now: the run under way, with Open run and Stop; the checkout on another
+  // history, with Update; why the forced update could not start; or why the last run stored
+  // nothing, with Open run and Retry. `{ key, build }`: `key` changes when it does, and
+  // `build()` gives its elements.
+  function stripNow() {
+    const live = liveRun();
+    if (live) {
+      const commit = view.forced?.run === live.id ? view.forced.commit : "";
+      const status = commit ? `Updating after ${commit}…` : `Analyzing with ${live.agent}…`;
+
+      return {
+        key: `live:${live.id}:${live.agent}:${commit}`,
+        build: () => [
+          el("span", "map-run-dot"),
+          el("span", "map-run-status", status),
+          stripButton("Open run", () => runs.openRun(live.id)),
+          stopButton(live.id),
+        ],
+      };
+    }
+
+    if (divergedShown()) {
+      return {
+        key: "diverged",
+        build: () => {
+          const update = stripButton("Update", () => startRun("api/analysis/update", {}));
+          update.classList.add("map-update");
+          update.title =
+            "Asks the Analyzer again for what is outdated here, and compares from here on";
+
+          return [el("span", "map-run-status", "The checkout moved to another history."), update];
+        },
+      };
+    }
+
+    const problemText = (text) => el("span", "map-run-status map-run-problem", text);
+    if (view.check?.state === "blocked") {
+      const { reason } = view.check;
+
+      return { key: `blocked:${reason}`, build: () => [problemText(reason)] };
+    }
+
+    const ended = view.runId ? runs.byId(view.runId) : null;
+    const problem = ended && runProblem(ended);
+    if (!problem) return { key: "empty", build: () => [] };
+
+    return {
+      key: `ended:${ended.id}:${problem}:${Boolean(view.retry)}`,
+      build: () => {
+        const parts = [problemText(problem), stripButton("Open run", () => runs.openRun(ended.id))];
+        if (view.retry) {
+          const { route, request } = view.retry;
+          parts.push(stripButton("Retry", () => startRun(route, request)));
+        }
+
+        return parts;
+      },
+    };
   }
 
   function stripButton(text, act) {

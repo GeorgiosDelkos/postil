@@ -14,8 +14,11 @@ const PINCH_RATE = 0.01;
 // `view` is the map's state (diagram-view.js), of which it reads `drawn` and `pendingCentre` and
 // keeps `transforms`; `body` holds the drawn diagram. `onDrag()` follows a drag that moved.
 export function diagramPan({ view, body, onDrag }) {
+  // The frame a glide asked for, and the one a pan or zoom is drawn in, or null.
   let glide = null;
+  let scheduled = null;
 
+  // The size of `body` as the ResizeObserver last gave it.
   let cachedViewport = { width: 0, height: 0 };
   function viewport() {
     if (cachedViewport.width > 0 && cachedViewport.height > 0) return cachedViewport;
@@ -26,46 +29,31 @@ export function diagramPan({ view, body, onDrag }) {
     return view.transforms.get(view.drawn.diagram.id) ?? { x: 0, y: 0, scale: 1 };
   }
 
-  let transformRaf = null;
-  function scheduleApplyTransform() {
-    if (transformRaf !== null) return;
-    transformRaf = requestAnimationFrame(() => {
-      transformRaf = null;
-      if (!view.drawn) return;
-
-      view.transforms.set(
-        view.drawn.diagram.id,
-        clampTransform(view.drawn.positioned, viewport(), transform()),
-      );
-      applyTransform();
+  // Keeps `next` as the drawn diagram's pan and zoom, drawn with the next frame.
+  function setTransform(next) {
+    view.transforms.set(view.drawn.diagram.id, next);
+    scheduled ??= requestAnimationFrame(() => {
+      scheduled = null;
+      if (view.drawn) drawTransform(transform());
     });
   }
 
-  function setTransform(next, { immediate = false } = {}) {
-    if (immediate) {
-      view.transforms.set(
-        view.drawn.diagram.id,
-        clampTransform(view.drawn.positioned, viewport(), next),
-      );
-      applyTransform();
-    } else {
-      view.transforms.set(view.drawn.diagram.id, next);
-      scheduleApplyTransform();
-    }
+  // Draws the diagram at `next`, brought back if that would lose every node.
+  function drawTransform(next) {
+    const { diagram, positioned } = view.drawn;
+    view.transforms.set(diagram.id, clampTransform(positioned, viewport(), next));
+    applyTransform();
   }
 
   function applyTransform() {
-    if (!view.drawn) return;
-
+    const { drawn } = view;
     const { x, y, scale } = transform();
-    view.drawn.pane.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
-    if (view.drawn.zoomReadout) {
-      const pct = Math.round(scale * 100);
-      if (pct !== view.drawn.lastZoomPct) {
-        view.drawn.lastZoomPct = pct;
-        view.drawn.zoomReadout.textContent = `${pct}%`;
-      }
-    }
+    drawn.pane.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
+    const percent = Math.round(scale * 100);
+    if (percent === drawn.zoomPercent) return;
+
+    drawn.zoomPercent = percent;
+    drawn.zoomReadout.textContent = `${percent}%`;
   }
 
   function stopGlide() {
@@ -85,17 +73,32 @@ export function diagramPan({ view, body, onDrag }) {
       const t = Math.min(1, (now - started) / GLIDE_MS);
       const eased = 1 - (1 - t) ** 3;
       const at = (a, b) => a + (b - a) * eased;
-      setTransform(
-        {
-          x: at(from.x, target.x),
-          y: at(from.y, target.y),
-          scale: at(from.scale, target.scale),
-        },
-        { immediate: true },
-      );
+      drawTransform({
+        x: at(from.x, target.x),
+        y: at(from.y, target.y),
+        scale: at(from.scale, target.scale),
+      });
       glide = t < 1 ? requestAnimationFrame(frame) : null;
     };
     glide = requestAnimationFrame(frame);
+  }
+
+  // Glides to show the whole diagram.
+  function glideToFit() {
+    if (view.drawn) glideTo(fitTransform(view.drawn.positioned, viewport()));
+  }
+
+  // Glides to put the centre of `box` in the middle.
+  function glideToBox(box) {
+    glideTo(centreOn(box, viewport(), transform()));
+  }
+
+  // Fits a diagram drawn for the first time, once the pane has a size.
+  function fitOnce() {
+    const { diagram, positioned } = view.drawn;
+    if (!view.transforms.has(diagram.id) && viewport().width > 0) {
+      view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
+    }
   }
 
   // Set from gesturestart to gestureend (below): the pinch's ctrl+wheel events then zoom
@@ -185,11 +188,8 @@ export function diagramPan({ view, body, onDrag }) {
     if (rect) cachedViewport = { width: rect.width, height: rect.height };
     if (!view.drawn || viewport().width === 0) return;
 
-    if (!view.transforms.has(view.drawn.diagram.id)) {
-      view.transforms.set(view.drawn.diagram.id, fitTransform(view.drawn.positioned, viewport()));
-    }
-
-    setTransform(transform(), { immediate: true });
+    fitOnce();
+    drawTransform(transform());
     centrePending();
   }).observe(body);
 
@@ -201,7 +201,7 @@ export function diagramPan({ view, body, onDrag }) {
     const top = y + box.y * scale;
     const off =
       left + box.width * scale < 0 || left > width || top + box.height * scale < 0 || top > height;
-    if (off) glideTo(centreOn(box, viewport(), transform()));
+    if (off) glideToBox(box);
   }
 
   // Quiet floating zoom/fit controls in the bottom-right corner of the canvas.
@@ -216,22 +216,19 @@ export function diagramPan({ view, body, onDrag }) {
       const { width, height } = viewport();
       setTransform(zoomAt(transform(), factor, { x: width / 2, y: height / 2 }));
     };
-    const out = plainButton("map-zoom-btn", "−");
-    out.title = "Zoom out";
-    out.setAttribute("aria-label", "Zoom out");
-    out.addEventListener("click", () => zoomBy(1 / 1.25));
-    const readout = plainButton("map-zoom-btn map-zoom-fit", "100%");
-    readout.title = "Fit diagram (0)";
-    readout.setAttribute("aria-label", "Fit diagram");
-    readout.addEventListener("click", () => {
-      if (!view.drawn) return;
-      glideTo(fitTransform(view.drawn.positioned, viewport()));
-    });
-    const zoomIn = plainButton("map-zoom-btn", "+");
-    zoomIn.title = "Zoom in";
-    zoomIn.setAttribute("aria-label", "Zoom in");
-    zoomIn.addEventListener("click", () => zoomBy(1.25));
-    bar.append(out, readout, zoomIn);
+    const button = (text, title, label, act) => {
+      const made = plainButton("map-zoom-btn", text);
+      made.title = title;
+      made.setAttribute("aria-label", label);
+      made.addEventListener("click", act);
+      bar.append(made);
+
+      return made;
+    };
+    button("−", "Zoom out", "Zoom out", () => zoomBy(1 / 1.25));
+    const readout = button("100%", "Fit diagram (0)", "Fit diagram", glideToFit);
+    readout.classList.add("map-zoom-fit");
+    button("+", "Zoom in", "Zoom in", () => zoomBy(1.25));
 
     return { bar, readout };
   }
@@ -246,32 +243,33 @@ export function diagramPan({ view, body, onDrag }) {
     view.drawn.cards.get(box.id)?.focus({ preventScroll: true });
   }
 
-  // The viewport measured now, before the ResizeObserver says it.
-  function measure() {
-    if (body.clientWidth > 0 && body.clientHeight > 0) {
-      cachedViewport = { width: body.clientWidth, height: body.clientHeight };
-    }
+  // Places the diagram just drawn. What was drawn around it may have changed the height of
+  // `body` before the ResizeObserver says so: it is measured here, so the first fit does not
+  // jump a frame later.
+  function placeDrawn() {
+    const { clientWidth: width, clientHeight: height } = body;
+    if (width > 0 && height > 0) cachedViewport = { width, height };
+    fitOnce();
+    applyTransform();
   }
 
-  // Drops a pan still to be drawn.
-  function dropScheduled() {
-    if (transformRaf !== null) {
-      cancelAnimationFrame(transformRaf);
-      transformRaf = null;
-    }
+  // Stops the glide and the pan still to be drawn: they are the diagram's that is drawn no more.
+  function stopMoving() {
+    stopGlide();
+    if (scheduled !== null) cancelAnimationFrame(scheduled);
+    scheduled = null;
   }
 
   return {
-    viewport,
-    transform,
-    applyTransform,
-    measure,
-    dropScheduled,
+    hasSize: () => viewport().width > 0,
+    isPanning: () => Boolean(panning),
+    placeDrawn,
     stopGlide,
-    glideTo,
+    stopMoving,
+    glideToFit,
+    glideToBox,
     glideIfOff,
     centrePending,
     zoomControls,
-    isPanning: () => Boolean(panning),
   };
 }
