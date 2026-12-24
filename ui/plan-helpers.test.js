@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  draftDocument,
+  editorDraft,
   formatStepsForEditor,
   hasActivePlanRun,
   isPlanReadyToPublish,
@@ -98,4 +100,25 @@ test("isPlanReadyToPublish requires a complete document and no active run", () =
 test("a plan is named as a plan, not by an id that reads as a priority", () => {
   assert.equal(planTag("P2"), "Plan P2");
   assert.equal(planTag(null), "Plan");
+});
+
+test("the editor's draft of a plan holds its document, and gives it back", () => {
+  const document = {
+    summary: "Move it",
+    approach: "In steps",
+    steps: [{ path: "src/a.rs", change: "Add it" }],
+    invariants: ["Stays read-only"],
+    risks: [],
+    tests: ["cargo test", "node --test"],
+  };
+  const draft = editorDraft({ id: "P1", title: "Move", labels: ["ui", "docs"], document });
+  assert.equal(draft.labels, "ui, docs");
+  assert.equal(draft.tests, "cargo test\nnode --test");
+  assert.deepEqual(draftDocument(draft, "Move"), document);
+});
+
+test("an editor with nothing of a document gives none, and one with no summary has the title", () => {
+  const empty = editorDraft({ id: "P1", title: "Move" });
+  assert.equal(draftDocument({ ...empty, approach: "  " }, "Move"), null);
+  assert.equal(draftDocument({ ...empty, approach: "In steps" }, "Move").summary, "Move");
 });
