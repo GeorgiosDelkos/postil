@@ -6,6 +6,45 @@ import { elsewhereMergeId } from "./hub-stages.js";
 import { errorText } from "./dom.js";
 import { repoRoute } from "./hub.js";
 
+// How often, and for how long at most, the record of a thread of a repository not open is
+// read while the merge asked from its Merge stage is under way.
+const ELSEWHERE_POLL_MS = 400;
+const ELSEWHERE_FOLLOW_MS = 120_000;
+
+// Where the record of thread `id` of the repository at `repoPath` is kept in
+// `ui.elsewhereThreads`: ids are each repository's own.
+function elsewhereAt(repoPath, id) {
+  return `${repoPath}\n${id}`;
+}
+
+// What a merge refused for thread record `record` hangs on: its tip, what its pull request
+// was last pushed at, and whether that is a draft or open.
+function mergeStandOf(record) {
+  const pr = record?.pullRequest;
+  return JSON.stringify([
+    record?.tip ?? null,
+    pr?.lastPushed ?? null,
+    pr?.isDraft ?? null,
+    pr?.state ?? null,
+  ]);
+}
+
+// The same for item `selected` of a repository not open: its pull request as the pipelines'
+// summaries say it.
+function elsewhereStandOf(selected) {
+  return JSON.stringify(
+    [selected.pipeline, selected.openedBy, selected.prReviewPipeline].map(
+      (pipe) => pipe?.pullRequest ?? null,
+    ),
+  );
+}
+
+// The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
+// first run), by its id.
+function threadIdOfKey(key) {
+  return /^(?:pipeline|thread):(.+)$/.exec(key ?? "")?.[1] ?? null;
+}
+
 export function stageMerges({
   ui,
   getActiveRepoPath,
@@ -14,63 +53,61 @@ export function stageMerges({
   refreshInBackground,
   render,
 }) {
-  // How often, and for how long at most, the record of a thread of a repository not open is
-  // read while the merge asked from its Merge stage is under way.
-  const ELSEWHERE_POLL_MS = 400;
-  const ELSEWHERE_FOLLOW_MS = 120_000;
+  // The record of the thread of runs key `key`, as the runs store last read it.
+  function threadOfKey(key) {
+    const id = threadIdOfKey(key);
+    return id ? (getThreads()[id] ?? null) : null;
+  }
+
+  // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
+  function refuse(selected, message, at) {
+    ui.mergeRefusedByItem.set(selected.id, { message, at });
+    render();
+  }
+
+  // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as
+  // they did when it was refused: pushed, marked ready or moved on since, its reason may be gone.
+  function refusalOf(selected, at) {
+    const kept = ui.mergeRefusedByItem.get(selected.id);
+    if (kept && kept.at !== at) {
+      ui.mergeRefusedByItem.delete(selected.id);
+
+      return "";
+    }
+
+    return kept?.message ?? "";
+  }
 
   // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
   // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
   // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
-  // A refusal is told only while the thread stands as it did when it was refused: pushed,
-  // marked ready or moved on since, its reason may be gone.
   function stageMerge(selected, key) {
     if (!selected.isActiveRepo) return elsewhereMerge(selected);
 
     const id = threadIdOfKey(key);
-    const runsMain = getRunsMain?.() ?? null;
-    if (!id || !runsMain?.mergeThread) return null;
+    if (!id) return null;
 
     const record = threadOfKey(key);
-    const refused = (message) => {
-      ui.mergeRefusedByItem.set(selected.id, { message, at: mergeStandOf(threadOfKey(key)) });
-      render();
-    };
-    const kept = ui.mergeRefusedByItem.get(selected.id);
-    if (kept && kept.at !== mergeStandOf(record)) ui.mergeRefusedByItem.delete(selected.id);
+    const refused = (message) => refuse(selected, message, mergeStandOf(threadOfKey(key)));
 
     return {
       id,
       record,
-      failure: ui.mergeRefusedByItem.get(selected.id)?.message ?? "",
+      failure: refusalOf(selected, mergeStandOf(record)),
       run: () => {
         if (ui.mergeRefusedByItem.delete(selected.id)) render();
         // A run id is its repository's own: another project opened since this was drawn
         // could hold a thread of the same id, and its pull request is not this one.
-        const open = getActiveRepoPath?.() ?? null;
+        const open = getActiveRepoPath();
         if (selected.repoPath && open && selected.repoPath !== open) {
           refused(`${selected.repoName ?? "Its repository"} is no longer the open project`);
 
           return Promise.resolve();
         }
 
-        return runsMain.mergeThread(id, refused);
+        return getRunsMain().mergeThread(id, refused);
       },
     };
-  }
-
-  // Where the record of thread `id` of the repository at `repoPath` is kept in
-  // `ui.elsewhereThreads`: ids are each repository's own.
-  function elsewhereAt(repoPath, id) {
-    return `${repoPath}\n${id}`;
-  }
-
-  // The record of the thread that merges item `selected`'s pull request in a repository that
-  // is not open, as last read there, or null.
-  function elsewhereRecordOf(selected) {
-    if (selected?.isActiveRepo) return null;
-    const id = elsewhereMergeId(selected);
-    return id ? (ui.elsewhereThreads.get(elsewhereAt(selected.repoPath, id)) ?? null) : null;
   }
 
   // The merge of item `selected`'s pull request when its repository is not the open one (issue
@@ -85,20 +122,10 @@ export function stageMerges({
     const { repoPath } = selected;
     const at = elsewhereAt(repoPath, id);
 
-    // What a refusal hangs on there: the pull request as the pipelines' summaries say it.
-    const stand = () =>
-      JSON.stringify(
-        [selected.pipeline, selected.openedBy, selected.prReviewPipeline].map(
-          (pipe) => pipe?.pullRequest ?? null,
-        ),
-      );
-    const kept = ui.mergeRefusedByItem.get(selected.id);
-    if (kept && kept.at !== stand()) ui.mergeRefusedByItem.delete(selected.id);
-
     return {
       id,
       record: ui.elsewhereThreads.get(at) ?? null,
-      failure: ui.mergeRefusedByItem.get(selected.id)?.message ?? "",
+      failure: refusalOf(selected, elsewhereStandOf(selected)),
       run: async () => {
         ui.mergeRefusedByItem.delete(selected.id);
         // Under way from the click: the stage's Merge waits, as the thread's does.
@@ -112,11 +139,7 @@ export function stageMerges({
           });
         } catch (error) {
           ui.elsewhereThreads.delete(at);
-          ui.mergeRefusedByItem.set(selected.id, {
-            message: errorText(error),
-            at: stand(),
-          });
-          render();
+          refuse(selected, errorText(error), elsewhereStandOf(selected));
 
           return;
         }
@@ -132,56 +155,36 @@ export function stageMerges({
   // once done, as the Hub then says how the pull request stands.
   async function followElsewhereThread(repoPath, id) {
     const at = elsewhereAt(repoPath, id);
+    const route = repoRoute(`api/thread?id=${encodeURIComponent(id)}`, repoPath);
     const deadline = Date.now() + ELSEWHERE_FOLLOW_MS;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, ELSEWHERE_POLL_MS));
-      let record = null;
-      try {
-        const route = `api/thread?id=${encodeURIComponent(id)}`;
-        record = await fetchJson(repoRoute(route, repoPath));
-      } catch {
-        break;
+      const record = await fetchJson(route).catch(() => null);
+      const work = record?.pullRequestWork;
+      if (!work) break;
+
+      ui.elsewhereThreads.set(at, record);
+      if (work.kind === "failed") {
+        render();
+
+        return;
       }
-
-      const work = record?.pullRequestWork ?? null;
-      if (work && work.kind !== "failed") {
-        ui.elsewhereThreads.set(at, record);
-        continue;
-      }
-
-      if (work) ui.elsewhereThreads.set(at, record);
-      else ui.elsewhereThreads.delete(at);
-      render();
-
-      return;
     }
 
     ui.elsewhereThreads.delete(at);
     render();
   }
 
-  // What a merge refused for thread record `record` hangs on: its tip, what its pull request
-  // was last pushed at, and whether that is a draft or open.
-  function mergeStandOf(record) {
-    const pr = record?.pullRequest;
-    return JSON.stringify([
-      record?.tip ?? null,
-      pr?.lastPushed ?? null,
-      pr?.isDraft ?? null,
-      pr?.state ?? null,
-    ]);
+  // What the Merge stage of `selected` says of its merge by the work of runs key `key`, for the
+  // redraw check: under way or failed, here or in its own repository, and what a refusal here
+  // hangs on.
+  function mergeSays(selected, key) {
+    const record = threadOfKey(key);
+    const id = selected.isActiveRepo ? null : elsewhereMergeId(selected);
+    const elsewhere = id ? ui.elsewhereThreads.get(elsewhereAt(selected.repoPath, id)) : null;
+
+    return [record?.pullRequestWork, mergeStandOf(record), elsewhere?.pullRequestWork];
   }
 
-  // The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
-  // first run), by its id, and its record as the runs store last read it.
-  function threadIdOfKey(key) {
-    return /^(?:pipeline|thread):(.+)$/.exec(key ?? "")?.[1] ?? null;
-  }
-
-  function threadOfKey(key) {
-    const id = threadIdOfKey(key);
-    return id ? ((getThreads?.() ?? {})[id] ?? null) : null;
-  }
-
-  return { stageMerge, elsewhereRecordOf, mergeStandOf, threadOfKey };
+  return { stageMerge, mergeSays };
 }

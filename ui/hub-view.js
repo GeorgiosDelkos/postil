@@ -401,7 +401,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, elsewhereRecordOf, mergeStandOf, threadOfKey } = stageMerges({
+  const { stageMerge, mergeSays } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -409,11 +409,10 @@ export function hubView({
     refreshInBackground,
     render,
   });
-  const { renderNativeStageWorkbench, itemLinks } = stagePages({
+  const { renderStagePage, itemLinks } = stagePages({
     ui,
     getRunsMain,
     openRepo,
-    startInRepo,
     onPlanIssue,
     onOpenPlanSession,
     goToPipeline,
@@ -1158,156 +1157,138 @@ export function hubView({
     const saysMore = activeStage?.id === "review_ci" && Boolean(activeStage.subline);
     dom.itemView.classList.toggle("keeps-say", saysMore);
 
-    if (embeddedTarget?.kind === "plan") {
-      const planMain = getPlanView?.();
-      if (planMain?.mountEmbedded) {
-        clearEmbeddedWork({ keepKind: "plan" });
-        dom.wbScroll.hidden = true;
-        dom.wbFooter.hidden = true;
-        dom.wbEmbedded.hidden = false;
-        ui.embeddedSelectionKey = `plan:${embeddedTarget.key}`;
-        ui.wbDigest = null;
-        planMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key);
+    if (embeddedTarget) {
+      mountWork(dom, embeddedTarget, picked);
 
-        return;
-      }
-    }
-
-    if (embeddedTarget?.kind === "runs") {
-      const runsMain = getRunsMain?.();
-      if (runsMain?.mountEmbedded) {
-        clearEmbeddedWork({ keepKind: "runs" });
-        dom.wbScroll.hidden = true;
-        dom.wbFooter.hidden = true;
-        dom.wbEmbedded.hidden = false;
-        ui.embeddedSelectionKey = embeddedTarget.key;
-        ui.wbDigest = null;
-        runsMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key, {
-          prViewTab: embeddedTarget.prViewTab,
-          atRoot: picked,
-        });
-
-        return;
-      }
+      return;
     }
 
     clearEmbeddedWork();
-    dom.itemView.classList.remove("is-embedded");
-
-    const item = selected.hubItem;
-    const linkedPlanId =
-      item?.kind === "issue"
-        ? (findPlanForIssue?.(item.repoPath, item.number)?.id ?? selected.plan?.id ?? null)
-        : (selected.plan?.id ?? null);
-    const linkedPrIssuesKey =
-      item?.kind === "pullRequest"
-        ? linkedOpenIssuesForPr(item).map(({ issue, closes }) => [
-            issue.number,
-            issue.title,
-            closes,
-          ])
-        : null;
     const stageKey = `${selected.id}::${activeStage?.id ?? ""}`;
-    const wbDigest = JSON.stringify([
+    const wbDigest = stageDigest(selected, activeStage, settingsView, [
       stageKey,
       nextKey(),
       reviewSubMode,
       mergeSubMode,
+      Boolean(availEmbedKey),
+      activeStage?.id === "merge" ? mergeSays(selected, availEmbedKey) : null,
+    ]);
+
+    const wbFocused = dom.workbenchCol.contains(document.activeElement);
+    const ageMoved = minuteBucket !== ui.inspMinute && !wbFocused;
+    if (wbDigest === ui.wbDigest && !ageMoved) return;
+
+    ui.wbDigest = wbDigest;
+    ui.inspMinute = minuteBucket;
+    const prevScroll = stageKey === ui.lastStageKey ? dom.wbScroll.scrollTop : 0;
+    ui.lastStageKey = stageKey;
+    keepFocus(dom.workbenchCol, () =>
+      renderStagePage(dom, selected, activeStage, settingsView, localPipelineIds),
+    );
+    dom.wbScroll.scrollTop = prevScroll;
+  }
+
+  // Shows the Plan or the Work view in the item's page, in place of what the Hub draws itself,
+  // at what `resolveEmbeddedTarget` found. With `atRoot`, the Work view opens at the stage's
+  // own view, not at a run opened under it before.
+  function mountWork(dom, { kind, key, prViewTab }, atRoot) {
+    clearEmbeddedWork({ keepKind: kind });
+    dom.wbScroll.hidden = true;
+    dom.wbFooter.hidden = true;
+    dom.wbEmbedded.hidden = false;
+    ui.wbDigest = null;
+    if (kind === "plan") {
+      ui.embeddedSelectionKey = `plan:${key}`;
+      getPlanView().mountEmbedded(dom.wbEmbedded, key);
+
+      return;
+    }
+
+    ui.embeddedSelectionKey = key;
+    getRunsMain().mountEmbedded(dom.wbEmbedded, key, { prViewTab, atRoot });
+  }
+
+  // Everything the page of `stage` of `selected` draws, and `more`, as one text: it is drawn
+  // again only when this changes, so what a stage newly reads goes here too.
+  function stageDigest(selected, stage, settingsView, more) {
+    const { hubItem: item, plan, thread, linkedPrItem } = selected;
+    const settings = settingsView?.settings;
+    const planOfIssue =
+      item?.kind === "issue" ? findPlanForIssue(item.repoPath, item.number)?.id : null;
+    const issuesOfPr = item?.kind === "pullRequest" ? linkedOpenIssuesForPr(item) : [];
+    const says = [
+      ...more,
       ui.chosenLane,
       ui.baseLane,
       ui.prMode,
       ui.rosterExpanded,
       [...ui.discarding],
       ui.customStages,
-      getSettingsView?.()?.settings?.effort,
       ui.humanGate,
       ui.stagePreview,
       ui.stagePreviewError,
       ui.evaluatingKey,
       ui.launching,
       ui.modelsSeq,
-      linkedPlanId,
-      linkedPrIssuesKey,
+      ui.reviewStarting,
       Boolean(ui.data?.ghAvailable),
-      settingsView?.settings?.enabledAgents ?? [],
-      settingsView?.settings?.reviewers?.length ?? 0,
+      settings?.effort,
+      settings?.enabledAgents,
+      settings?.reviewers?.length,
       selected.isActiveRepo,
-      selected.plan?.updatedAt ?? null,
-      selected.plan?.status ?? null,
-      selected.plan?.title ?? null,
-      selected.plan?.document?.goal ?? null,
-      selected.plan?.document?.steps?.length ?? 0,
-      selected.plan?.judge?.verdict ?? null,
-      selected.plan?.judge?.summary ?? null,
-      selected.plan?.lastError ?? null,
-      selected.pipeline?.id ?? null,
-      selected.pipeline?.status ?? null,
-      selected.pipeline?.currentStage ?? null,
-      (selected.pipeline?.stages ?? []).map((s) => [
-        s.status,
-        s.runId ?? null,
-        s.effortRan ?? null,
-      ]),
-      selected.pipeline?.waiting ?? null,
-      selected.prReviewPipeline?.id ?? null,
-      selected.prReviewPipeline?.status ?? null,
-      selected.prReviewPipeline?.currentStage ?? null,
-      (selected.prReviewPipeline?.stages ?? []).map((s) => [
-        s.status,
-        s.runId ?? null,
-        s.effortRan ?? null,
-      ]),
-      selected.thread?.state ?? null,
-      selected.thread?.tip ?? null,
-      selected.thread?.pullRequest ?? null,
-      activeStage?.headline ?? null,
-      activeStage?.state ?? null,
-      Boolean(availEmbedKey),
-      activeStage?.review ?? null,
-      activeStage?.next ?? null,
-      activeStage?.prState ?? null,
+      planOfIssue,
+      issuesOfPr.map(({ issue, closes }) => [issue.number, issue.title, closes]),
+      plan && [
+        plan.id,
+        plan.updatedAt,
+        plan.status,
+        plan.title,
+        plan.document?.goal,
+        plan.document?.steps?.length,
+        plan.judge?.verdict,
+        plan.judge?.summary,
+        plan.lastError,
+      ],
+      pipelineSays(selected.pipeline),
+      selected.pipeline?.waiting,
+      pipelineSays(selected.prReviewPipeline),
+      thread && [thread.state, thread.tip, thread.pullRequest],
+      stage && [stage.headline, stage.state, stage.review, stage.next, stage.prState],
       reviewStandingOf(selected),
       reviewSayOf(selected),
-      ui.reviewStarting,
-      // The Merge stage says in place why its merge was refused, or is under way or failed.
-      ui.mergeRefusedByItem.get(selected.id) ?? null,
-      activeStage?.id === "merge" ? threadOfKey(availEmbedKey)?.pullRequestWork : null,
-      activeStage?.id === "merge" ? mergeStandOf(threadOfKey(availEmbedKey)) : null,
-      activeStage?.id === "merge" ? (elsewhereRecordOf(selected)?.pullRequestWork ?? null) : null,
+      // Why the Merge stage's merge was refused, said in place.
+      ui.mergeRefusedByItem.get(selected.id),
       // Hangs on another item: the issue it repeats, which may close.
       item ? duplicateNote(item, ui.data?.items) : null,
-    ]).concat(
-      "\n",
-      item ? itemDigest(item) : "",
-      "\n",
-      selected.linkedPrItem ? itemDigest(selected.linkedPrItem) : "",
-    );
+    ];
 
-    const wbFocused = dom.workbenchCol.contains(document.activeElement);
-    const ageMoved = minuteBucket !== ui.inspMinute && !wbFocused;
-    if (wbDigest !== ui.wbDigest || ageMoved) {
-      ui.wbDigest = wbDigest;
-      ui.inspMinute = minuteBucket;
-      const sameStage = stageKey === ui.lastStageKey;
-      ui.lastStageKey = stageKey;
-      const prevScroll = sameStage ? dom.wbScroll.scrollTop : 0;
-      keepFocus(dom.workbenchCol, () =>
-        renderNativeStageWorkbench(dom, selected, activeStage, settingsView, localPipelineIds),
-      );
-      dom.wbScroll.scrollTop = prevScroll;
-    }
+    return [
+      JSON.stringify(says),
+      item ? itemDigest(item) : "",
+      linkedPrItem ? itemDigest(linkedPrItem) : "",
+    ].join("\n");
+  }
+
+  // What a stage page draws of pipeline `pipe`, for the redraw check.
+  function pipelineSays(pipe) {
+    if (!pipe) return null;
+
+    const stages = (pipe.stages ?? []).map((stage) => [stage.status, stage.runId, stage.effortRan]);
+
+    return [pipe.id, pipe.status, pipe.currentStage, stages];
   }
 
   // What the review of `selected` by the settings' reviewers came to, for the redraw check.
   function reviewSayOf(selected) {
-    const review = summarizePostFixReview(selected.prPostFixReview ?? selected.postFixReview);
-    const found = (selected.prPostFixReview ?? selected.postFixReview)?.findings ?? [];
+    const review = selected.prPostFixReview ?? selected.postFixReview;
+    const { label, findings, failed, stopped } = summarizePostFixReview(review);
+
     return [
-      review.label,
-      review.findings,
-      review.failed,
-      review.stopped,
-      found.map((each) => [each.id, each.verdict?.word ?? null]),
+      label,
+      findings,
+      failed,
+      stopped,
+      (review?.findings ?? []).map((each) => [each.id, each.verdict?.word ?? null]),
     ];
   }
 
