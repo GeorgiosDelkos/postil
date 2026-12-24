@@ -6,23 +6,17 @@
 import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { fetchJson, hubLoading, postJson, postText } from "./hub-load.js";
+import { hubBar } from "./hub-bar.js";
+import { ONLY_MINE_KEY, RANGE_KEY, hubHome, readChoice, saveChoice } from "./hub-home.js";
 import { issueWriting } from "./hub-writing.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { blockerOf } from "./blocked.js";
-import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
-import {
-  autopilotDockLabel,
-  autopilotWaiting,
-  fillAutopilot,
-  fillEvents,
-  fillRepos,
-} from "./hub-sheets.js";
+import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
   buildRunsElsewhereCard,
-  stopElsewhereActs,
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
@@ -43,12 +37,13 @@ import {
   reviewStageOf,
   reviewStandingOf,
   reviewSubModeFor,
+  stopElsewhereActs,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { el, errorText, keepFocus, plainButton, webUrl } from "./dom.js";
-import { actOnSecondClick, forgetArmed } from "./second-click.js";
-import { agentLogoIcon, uiIcon } from "./ui-icons.js";
+import { forgetArmed } from "./second-click.js";
 import { confirmOf } from "./confirm-keys.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import {
   filesLabel,
   LANES,
@@ -81,10 +76,8 @@ import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.
 import { effortSelect, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { modelReports } from "./settings-requests.js";
 import { effortAsk, settleEfforts, stageWord } from "./effort.js";
-import { laneOf, laneTag, lanesOf, nextLabel, nextLanes, plainTitle } from "./line-model.js";
-import { byRepository } from "./line-groups.js";
+import { laneOf, laneTag, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
-import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
 import {
   buildItemTimeline,
@@ -112,24 +105,6 @@ const LANE_SAYS = {
   },
 };
 const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
-const RANGE_KEY = "postil.lineRange";
-const ONLY_MINE_KEY = "postil.lineOnlyMine";
-
-function readChoice(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function saveChoice(key, value) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // A choice not kept is asked for again; nothing else depends on it.
-  }
-}
 
 // Runs `change`, which redraws the page, easing from what was on screen to what comes.
 function eased(change) {
@@ -311,7 +286,8 @@ export function hubView({
     // The item whose stage was just picked: its embedded work opens at the stage's own view, not
     // at a run opened under it before.
     stagePickedFor: null,
-    // The item on screen, its lane and the stage it shows, for the dock's main action (`ownLane`).
+    // The item on screen, its lane and the stage it shows, for the dock's main action
+    // (`ownLane`, hub-home.js).
     shownStage: null,
     // Whether a pull request's page shows the fix that is not pushed in place of the
     // pipeline it stands for, where the engineer chose, by item: `{ pipelineId, shown }` of
@@ -350,9 +326,9 @@ export function hubView({
   } = hubLoading({
     ui,
     render,
-    renderTopBar,
+    renderTopBar: (dom) => renderTopBar(dom),
     flushPendingSelections,
-    drawBell,
+    drawBell: (unread) => drawBell(unread),
     syncAnswers: () => answers?.sync(ui.data?.items ?? []),
     setAutopilotEnabled,
     openSettings,
@@ -374,6 +350,56 @@ export function hubView({
       onError,
     },
   );
+
+  const { drawBell, openSheet, renderTopBar, leavesSpace } = hubBar({
+    ui,
+    reposDialogEl,
+    autopilotDialogEl,
+    eventsDialogEl,
+    activityEl,
+    showSelf,
+    getSettingsView,
+    getActiveRepo,
+    getPipelinesFailure,
+    openRepo,
+    openSettings,
+    chooseFolderForHub,
+    mutateRepo,
+    mutateAutopilot,
+    openItemOf,
+    openEvent,
+    markEventsRead,
+  });
+  const {
+    focusHome,
+    nextLane,
+    wireClear,
+    currentLanes,
+    renderHome,
+    paletteButton,
+    nextKey,
+    nextButton,
+    paletteEntries,
+  } = hubHome({
+    ui,
+    clearDone,
+    getActiveRepoPath,
+    getRunsMain,
+    gatherRunsForModel,
+    buildModel,
+    writingLanes,
+    render,
+    load,
+    showSelf,
+    openSheet,
+    openMenu,
+    openPalette,
+    chooseFolderForHub,
+    openCreateIssueDialog,
+    newPlan: onCreatePlan && newPlan,
+    openLane,
+    selectStageForItem,
+  });
 
   // Opens active pipeline `pipe` of `item`: at its Plan Gate, or at the run under way.
   function goToActive(item, pipe) {
@@ -1293,185 +1319,6 @@ export function hubView({
     }
   }
 
-  // Gives the focus to the home's Next, else its first lane, else its New.
-  function focusHome(dom) {
-    const target =
-      dom.homeDock.querySelector(".dock-main:not(:disabled)") ??
-      dom.home.querySelector("[data-unified-id]") ??
-      dom.homeDock.querySelector('[data-focus-key="dock-new"]');
-    target?.focus({ preventScroll: true });
-  }
-
-  // ---- The sheets and the bell ---------------------------------------------------------------
-
-  // A sheet that closes gives the focus back to the button that opened it, as a dialog should
-  // (the engine does so as it closes; where it did not and the focus was lost, it is done here).
-  // That button then leaves Space to the Hub, whose key it is for the next lane, until the focus
-  // leaves it: else a bell that got the focus back would open Activity again. Enter still presses
-  // it. A row that moved the focus on (opening an item) keeps it there.
-  let sheetOpener = null;
-  let givenBackTo = null;
-  const giveFocusBack = () => {
-    const opener = sheetOpener;
-    sheetOpener = null;
-    if (!opener?.isConnected) return;
-
-    const active = document.activeElement;
-    if (active !== opener && active && active !== document.body) return;
-    if (active !== opener) opener.focus();
-    if (document.activeElement !== opener) return;
-
-    givenBackTo = opener;
-    opener.addEventListener(
-      "blur",
-      () => {
-        if (givenBackTo === opener) givenBackTo = null;
-      },
-      { once: true },
-    );
-  };
-  const sheets = {
-    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories", onClose: giveFocusBack }),
-    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot", onClose: giveFocusBack }),
-    events: sheet({ dialogEl: eventsDialogEl, title: "Activity", onClose: giveFocusBack }),
-  };
-
-  const bell = iconButton("bell", "Activity", () => {
-    if (!ui.shown) showSelf();
-    openSheet("events");
-  });
-  bell.classList.add("hub-activity-btn");
-  const bellDot = el("span", "top-dot");
-  bellDot.hidden = true;
-  bell.append(bellDot);
-  activityEl.append(bell);
-
-  function drawBell(unread) {
-    bellDot.hidden = unread === 0;
-    const label = unread > 0 ? `Activity (${unread} new)` : "Activity";
-    bell.title = label;
-    bell.setAttribute("aria-label", label);
-  }
-
-  function openSheet(name) {
-    fillSheet(name);
-    if (!sheets[name].isOpen()) {
-      const active = document.activeElement;
-      sheetOpener = active && active !== document.body ? active : null;
-    }
-    sheets[name].open();
-  }
-
-  function fillSheet(name) {
-    const panel = sheets[name];
-    const scroll = panel.body.scrollTop;
-    keepFocus(panel.body.parentElement, () => {
-      if (name === "repos") {
-        fillRepos(panel, {
-          repos: ui.data?.repos ?? [],
-          recent: ui.recent,
-          items: ui.data?.items ?? [],
-          openRepo,
-          mutate: mutateRepo,
-          chooseFolder: () => chooseFolderForHub(),
-        });
-      } else if (name === "autopilot") {
-        fillAutopilot(panel, {
-          ap: ui.autopilot,
-          rules: getSettingsView?.()?.settings?.autopilot ?? null,
-          busy: ui.autopilotBusy,
-          change: (change) => void mutateAutopilot(change),
-          openRules() {
-            panel.close();
-            openSettings?.("autopilot");
-          },
-          openItem: (entry) => void openItemOf(entry),
-        });
-      } else {
-        fillEvents(panel, {
-          events: ui.data?.events ?? [],
-          openEvent: (event) => void openEvent(event),
-          markAllRead: () => void markEventsRead(null),
-        });
-      }
-    });
-    panel.body.scrollTop = scroll;
-  }
-
-  // The name of the open project when the Hub does not list it (`openProjectOffHub`), else "".
-  function offHubName() {
-    const open = getActiveRepo?.() ?? null;
-    if (!ui.data || !openProjectOffHub(ui.data.repos, open)) return "";
-    return open.name || open.root;
-  }
-
-  // What is drawn from an earlier read than the last one asked for, with the reasons. Of a Hub
-  // never read nothing is drawn, which the timeline says itself (`lineState`).
-  function staleReads() {
-    const reads = new Map(ui.failedReads);
-    if (!ui.data) reads.delete("hub");
-    const pipelines = getPipelinesFailure();
-    if (pipelines !== null) reads.set("pipelines", pipelines);
-
-    return reads;
-  }
-
-  // Draws again what stands around the timeline and the items: the banner, the sync button, and
-  // the sheet that is open, when what it shows changed.
-  function renderTopBar(dom) {
-    const syncing = Boolean(ui.data?.syncing);
-    const open = Object.keys(sheets).find((name) => sheets[name].isOpen()) ?? null;
-    const stale = staleText(staleReads());
-    const digest = JSON.stringify([
-      Math.floor(Date.now() / 60_000),
-      stale,
-      syncing,
-      Boolean(ui.data?.ghAvailable),
-      Boolean(ui.data?.ghScanning),
-      Boolean(ui.data?.listNotSaved),
-      ui.data?.pipelinesNotSaved,
-      offHubName(),
-      open,
-      open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
-      open === "autopilot" ? [ui.autopilot, ui.autopilotBusy] : null,
-      open === "events" ? ui.data?.events : null,
-      (ui.data?.repos ?? []).map((repo) => [repo.name, repo.selected, repo.error]),
-    ]);
-    if (digest === ui.topBarDigest) return;
-
-    ui.topBarDigest = digest;
-
-    dom.syncBtn.closest(".line-ruler")?.classList.toggle("is-reading", syncing);
-    const last = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
-    dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
-    dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync · last ${last}` : "Sync";
-    dom.syncBtn.firstElementChild.classList.toggle("spinning", syncing);
-
-    const failed = (ui.data?.repos ?? []).filter((repo) => repo.selected && repo.error);
-    const named = failed.map((repo) => repo.name).join(", ");
-    dom.reposDot.hidden = failed.length === 0;
-    dom.reposBtn.title = named ? `Repositories · could not read ${named}` : "Repositories";
-    dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
-
-    dom.staleBanner.hidden = !stale;
-    dom.staleBanner.textContent = stale;
-
-    const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
-    const offHub = offHubName();
-    const unsaved = ui.data?.pipelinesNotSaved ?? [];
-    dom.ghBanner.hidden = unsaved.length === 0 && !ui.data?.listNotSaved && !missing && !offHub;
-    dom.ghBanner.textContent = unsaved.length
-      ? unsaved.join(" ")
-      : ui.data?.listNotSaved
-        ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
-        : missing
-          ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
-          : offHub
-            ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
-            : "";
-    if (open) fillSheet(open);
-  }
-
   // ---- The timeline --------------------------------------------------------------------------
 
   // Focus goes to the item's name and not to a button, so Space still opens the next one.
@@ -1507,355 +1354,6 @@ export function hubView({
         lanes.find((node) => node.dataset.unifiedId === shown);
       lane?.focus({ preventScroll: true });
     });
-  }
-
-  // The first lane waiting for the engineer, after the item on screen when that waits too:
-  // Space, the dock's Next (here, in Code and on the Map) and a sheet's opener that leaves Space
-  // to the Hub all step in nextLanes' order, an answer first in any repository (#321).
-  function nextLane() {
-    const waiting = nextLanes(ui.lanes);
-    const at = waiting.findIndex((lane) => lane.id === ui.selectedId);
-    return waiting[(at + 1) % waiting.length] ?? null;
-  }
-
-  function wireClear(button, lane) {
-    const name = (text) => {
-      button.title = text;
-      button.setAttribute("aria-label", `${text}: ${lane.title}`);
-    };
-    const disarm = () => {
-      button.classList.remove("armed");
-      name("Delete it and its logs from disk (click twice)");
-    };
-    disarm();
-    actOnSecondClick(button, {
-      ...confirmOf.laneClear(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId),
-      arm() {
-        button.classList.add("armed");
-        name("Click again to delete");
-      },
-      disarm,
-      async act() {
-        disarm();
-        button.disabled = true;
-        try {
-          await clearDone(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId, lane.title);
-        } finally {
-          // Gone with its lane if it worked; to be tried again if not.
-          button.disabled = false;
-        }
-      },
-    });
-  }
-
-  function currentLanes(model, nowMs) {
-    const runById = new Map(gatherRunsForModel().map((run) => [run?.id, run]));
-    const tree = getActiveRepoPath?.() ? getRunsMain?.()?.inboxData?.().tree : null;
-    const done = tree?.done ?? [];
-    const shown = new Set(
-      model.flatItems.flatMap((item) => [item.pipeline?.id, item.threadId]).filter(Boolean),
-    );
-    const idOf = (node) => node.meta?.pipelineId ?? node.meta?.threadId ?? node.key.split(":")[1];
-    let finished = done.filter((node) => !shown.has(idOf(node)));
-    if (finished.length > 0) {
-      // One that could not be opened has no lane: its project's items are not shown, or a newer
-      // try at the same item took its place.
-      const all = buildModel(
-        nowMs,
-        finished.map((node) => node.key),
-      );
-      const opens = new Set(
-        all.flatItems.flatMap((item) => [
-          item.pipeline?.id,
-          item.prReviewPipeline?.id,
-          item.threadId,
-        ]),
-      );
-      finished = finished.filter((node) => opens.has(idOf(node)));
-    }
-
-    // What the tree left out of `done` for being older than the latest few.
-    ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
-    const lanes = writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
-
-    // In the order the timeline draws them, which breaks ties in the order Space steps in.
-    return manyRepos() ? byRepository(lanes, openRepoName()) : lanes;
-  }
-
-  const manyRepos = () => (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1;
-  const openRepoName = () =>
-    ui.data?.repos?.find((repo) => repo.path === getActiveRepoPath?.())?.name ?? "";
-
-  // How it is with the timeline when nothing on it waits: only GitHub read without an error
-  // says that all is clear. `act` is what helps, or null.
-  function lineState() {
-    const repos = ui.data?.repos ?? [];
-    const broken = repos.find((repo) => repo.selected && repo.error);
-    const say = (tone, icon, title, text = "", act = null) => ({ tone, icon, title, text, act });
-    const choose = () => openSheet("repos");
-    const unread = ui.failedReads.get("hub");
-    if (!ui.data && unread !== undefined) {
-      const again = { icon: "refresh", label: "Try again", run: () => void load() };
-
-      return say("fail", "alertCircle", "Could not read the Hub", unread, again);
-    }
-
-    if (!ui.data || ui.data.syncing) {
-      return say("work", "refresh", "Reading GitHub…");
-    }
-
-    if (repos.length === 0) {
-      const add = { icon: "plus", label: "Add repository", run: () => chooseFolderForHub() };
-      const text = "Its issues and pull requests appear here.";
-
-      return say("work", "layers", "Add a repository", text, add);
-    }
-
-    if (!repos.some((repo) => repo.selected)) {
-      const pick = { icon: "layers", label: "Repositories", run: choose };
-
-      return say("work", "layers", "No repository is shown", "", pick);
-    }
-
-    if (broken) {
-      const look = { icon: "layers", label: "Repositories", run: choose };
-
-      return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
-    }
-
-    if (ui.data.ghScanning) return say("work", "refresh", "Reading GitHub…");
-    if (!ui.data.ghAvailable) return say("fail", "alertCircle", "GitHub could not be read");
-
-    return say("work", "check", "All clear", "Nothing needs you.");
-  }
-
-  // What the timeline shows where what waits would stand, when nothing does.
-  function calmNode() {
-    const state = lineState();
-    const node = el("div", "line-all-clear");
-    node.dataset.digest = JSON.stringify([state.title, state.text]);
-    const orb = el("span", `orb tone-${state.tone}${state.icon === "refresh" ? " is-busy" : ""}`);
-    orb.append(uiIcon(state.icon));
-    node.append(orb, el("strong", "", state.title), el("span", "", state.text));
-    if (state.act) {
-      const button = plainButton("pill is-main");
-      button.append(uiIcon(state.act.icon), el("span", "", state.act.label));
-      button.addEventListener("click", state.act.run);
-      node.append(button);
-    }
-
-    return node;
-  }
-
-  function renderHome(dom) {
-    ui.headDigest = null;
-    ui.noticeDigest = null;
-    ui.wbDigest = null;
-    ui.lastStageKey = null;
-    dom.line.render(ui.lanes, {
-      rangeId: ui.rangeId,
-      onlyMine: ui.onlyMine,
-      manyRepos: manyRepos(),
-      openRepo: openRepoName(),
-      repos: (ui.data?.repos ?? []).filter((repo) => repo.selected).map((repo) => repo.name),
-      calm: calmNode(),
-      doneCount: ui.doneCount,
-    });
-    renderHomeDock(dom);
-  }
-
-  function newMenu(button) {
-    const box = button.getBoundingClientRect();
-    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
-    const actions = [
-      {
-        label: "New issue",
-        icon: uiIcon("issue"),
-        run: () => openCreateIssueDialog(),
-        disabled: !canIssue,
-      },
-    ];
-    if (onCreatePlan) {
-      actions.push({ label: "New plan", icon: uiIcon("plan"), run: () => newPlan() });
-    }
-
-    // Over the button: the menu is moved up by what it would cross of the window's bottom.
-    openMenu(box.left, box.top - 8 - actions.length * 32 - 16, actions);
-  }
-
-  function paletteButton() {
-    const button = plainButton("dock-find");
-    button.title = "Find or do anything (⌘K)";
-    button.dataset.focusKey = "dock-find";
-    // Too narrow for its words, it says only Find, never a cut "Find …" (#376).
-    button.append(
-      el("span", "dock-find-long", "Find or do anything"),
-      el("span", "dock-find-short", "Find"),
-      el("kbd", "", "⌘K"),
-    );
-    button.addEventListener("click", () => openPalette());
-
-    return button;
-  }
-
-  // What the dock's way to the next lane shows of it, for a digest.
-  // The lane of the item on screen, while it waits for the engineer somewhere the page does not
-  // show: at another stage, or at this one while a part of it is open (`away`, a run opened
-  // from the stage's work). The dock's main action then leads back there, never to another item.
-  function ownLane(away = false) {
-    const shown = ui.shownStage;
-    if (!ui.shown || !shown || shown.id !== ui.selectedId) return null;
-
-    const { lane } = shown;
-    if (lane.group !== "you") return null;
-
-    return lane.stage !== shown.stageId || away ? lane : null;
-  }
-
-  function nextKey({ away = false } = {}) {
-    const own = ownLane(away);
-    if (own) return ["own", own.id, own.stage, own.ask, own.tone];
-
-    const next = nextLane();
-
-    return next ? [next.id, next.ask, next.tone, next.title] : lineState().title;
-  }
-
-  function renderHomeDock(dom) {
-    const ap = ui.autopilot;
-    const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
-    const label = autopilotDockLabel(ap);
-    const waiting = autopilotWaiting(ap);
-    const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, nextKey()]);
-    if (digest === dom.homeDock.dataset.digest) return;
-
-    dom.homeDock.dataset.digest = digest;
-
-    const tools = el("div", "dock-tools");
-    const add = iconButton("plus", "New", () => newMenu(add));
-    add.classList.add("hub-new-btn");
-    add.dataset.focusKey = "dock-new";
-    const mine = iconButton("target", "Only what needs you", () => {
-      ui.onlyMine = !ui.onlyMine;
-      saveChoice(ONLY_MINE_KEY, String(ui.onlyMine));
-      render();
-    });
-    mine.dataset.focusKey = "dock-mine";
-    mine.setAttribute("aria-pressed", String(ui.onlyMine));
-    const auto = iconButton("bolt", "", () => openSheet("autopilot"));
-    auto.classList.add("hub-autopilot-btn");
-    auto.dataset.focusKey = "dock-auto";
-    auto.dataset.state = apState;
-    // What waits in the queue is counted on the button, as it starts on no click of it.
-    if (waiting > 0) auto.append(el("span", "dock-count num", String(waiting)));
-    auto.title = label;
-    auto.setAttribute("aria-label", label);
-    tools.append(add, mine, auto);
-
-    const acts = el("div", "dock-acts");
-    acts.append(nextButton());
-    keepFocus(dom.homeDock, () => dom.homeDock.replaceChildren(tools, paletteButton(), acts));
-  }
-
-  // The dock's main action where nothing on screen has one of its own: the next thing that
-  // waits for the engineer.
-  function nextButton({ away = false } = {}) {
-    const go = plainButton("pill dock-main");
-    go.dataset.focusKey = "dock-main";
-    const own = ownLane(away);
-    if (own) {
-      go.classList.add("is-hot", `tone-${own.tone}`);
-      go.append(el("span", "", own.ask), uiIcon("arrowRight"));
-      go.title = [own.stageTitle, own.why].filter(Boolean).join(": ");
-      go.addEventListener("click", () => selectStageForItem(own.id, own.stage));
-
-      return go;
-    }
-
-    const next = nextLane();
-
-    // Seen from Code or the Map, what it opens is in the Hub.
-    const here = (act) => () => {
-      if (!ui.shown) showSelf();
-      act();
-    };
-    if (next && (next.id !== ui.selectedId || !ui.shown)) {
-      go.classList.add("is-hot", `tone-${next.tone}`);
-      const said = nextLabel(next, { manyRepos: manyRepos() });
-      go.append(el("span", "", said), uiIcon("arrowRight"));
-      go.title = ui.shown ? `${next.title} (space)` : next.title;
-      go.addEventListener(
-        "click",
-        here(() => openLane(next)),
-      );
-    } else {
-      // The item on screen may be the one thing that waits.
-      const state = next ? null : lineState();
-      go.classList.add("is-calm");
-      go.disabled = !state?.act;
-      go.title = state?.text ?? "";
-      if (state) go.append(uiIcon(state.act?.icon ?? state.icon));
-      go.append(el("span", "", state?.act?.label ?? state?.title ?? "Nothing else"));
-      if (state?.act) go.addEventListener("click", here(state.act.run));
-    }
-
-    return go;
-  }
-
-  // What else a lane is found by.
-  function searchWords({ item, repoName }) {
-    const words = [repoName, item?.hubItem?.priority, ...(item?.hubItem?.labels ?? [])];
-    words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
-    for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
-
-    return words.filter((word) => typeof word === "string").join(" ");
-  }
-
-  // What the palette finds in the Hub: the work first, then what can be done.
-  function paletteEntries() {
-    const model = buildModel();
-    // Where a lane's work came from is found by that lane.
-    const lanes = currentLanes(model, Date.now()).filter((lane) => !lane.source);
-    const icons = { pr: "pr", plan: "plan", thread: "terminal", "open-notes": "note" };
-    const run = (action) => () => {
-      if (!ui.shown) showSelf();
-      action();
-    };
-
-    // A pull request its issue speaks for has no lane, and is found by its own name.
-    const held = new Set(lanes.map((lane) => lane.id));
-    for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
-    const work = lanes.map((lane, index) => ({
-      id: lane.id,
-      icon: icons[lane.kind] ?? "issue",
-      label: lane.title,
-      tag: laneTag(lane),
-      words: searchWords(lane),
-      quiet: index >= 4,
-      run: run(() => openLane(lane)),
-    }));
-    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
-    const acts = [
-      canIssue && {
-        id: "new-issue",
-        icon: "issue",
-        label: "New issue",
-        run: () => openCreateIssueDialog(),
-      },
-      onCreatePlan && { id: "new-plan", icon: "plan", label: "New plan", run: () => newPlan() },
-      { id: "repos", icon: "layers", label: "Repositories", run: () => openSheet("repos") },
-      { id: "autopilot", icon: "bolt", label: "Autopilot", run: () => openSheet("autopilot") },
-      {
-        id: "activity",
-        icon: "bell",
-        label: "Activity",
-        quiet: true,
-        run: () => openSheet("events"),
-      },
-      { id: "sync", icon: "refresh", label: "Sync", quiet: true, run: () => load({ sync: true }) },
-    ];
-
-    return [...work, ...acts.filter(Boolean).map((entry) => ({ ...entry, run: run(entry.run) }))];
   }
 
   function selectStageForItem(unifiedId, stageId) {
@@ -3858,9 +3356,7 @@ export function hubView({
       hubEl.hidden = true;
     },
     isShown: () => ui.shown,
-    // True for a button a closed sheet gave the focus back to, while it keeps it: Space there is
-    // the Hub's next-lane key, not a press of the button.
-    leavesSpace: (target) => target !== null && target === givenBackTo,
+    leavesSpace,
     onLiveWorkChange() {
       if (ui.pendingSelectPlan || ui.pendingSelectWork) {
         flushPendingSelections();
