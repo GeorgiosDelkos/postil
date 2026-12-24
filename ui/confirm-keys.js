@@ -46,13 +46,13 @@ export const confirmOf = {
   // The run dialog's Discard on the thread's branch line (run-dialog.js).
   runDiscard: (thread, { tip = null, readOnly = false } = {}) =>
     lasting(armKey("run-discard", thread, { ask: dropAsk(tip, readOnly) })),
-  // The Work view's Discard, or Clean up for a thread that only read (runs-view.js).
+  // The Work view's Discard, or Clean up for a thread that only read (runs-view-thread.js).
   threadDiscard: (thread, { tip = null, readOnly = false } = {}) =>
     lasting(armKey("discard", thread, { ask: dropAsk(tip, readOnly) })),
-  // Take the merge back (runs-view.js): what was resolved is kept under a ref, but nothing
-  // in the page puts it back, and the merge started again asks every conflict anew.
+  // Take the merge back (runs-view-thread.js): what was resolved is kept under a ref, but
+  // nothing in the page puts it back, and the merge started again asks every conflict anew.
   takeBack: (thread) => lasting(armKey("take-back", thread, { ask: "abort the merge" })),
-  // A thread's Merge in the Work view (runs-view.js), of its pull request at `head`.
+  // A thread's Merge in the Work view (runs-view-thread.js), of its pull request at `head`.
   threadMerge: (thread, { head = null } = {}) =>
     lasting(armKey("merge", thread, { ask: mergeAsk(head) })),
   // The Merge of a pull request's Merge stage, of the open repository or another
@@ -60,11 +60,11 @@ export const confirmOf = {
   stageMerge: (repo, thread, { head = null } = {}) =>
     lasting(armKey("merge-stage", thread, { repo, ask: mergeAsk(head) })),
   // Mark ready of a thread's pull request in the Work view and of a pull request's review
-  // (runs-view.js, pr-review-panel.js). `markReadyPill` adds its question and its wait.
+  // (runs-view-thread.js, pr-review-panel.js). `markReadyPill` adds its question and its wait.
   threadMarkReady: (thread) => armKey("mark-ready", `thread:${thread}`),
   reviewMarkReady: (pipeline) => armKey("mark-ready", `review:${pipeline}`),
   // A plan's Discard at its gate, in the Work view, on the Hub's item or in the sheet that
-  // answers another repository's (runs-view.js, hub-view.js, hub-answer.js). The plan is the
+  // answers another repository's (runs-view-gate.js, hub-view.js, hub-answer.js). The plan is the
   // one the planner's run `plan` wrote: another plan at the gate, asked for meanwhile, asks
   // anew.
   gateDiscard: (repo, pipeline, { plan = null } = {}) =>

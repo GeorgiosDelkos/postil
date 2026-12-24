@@ -110,6 +110,9 @@ export function focusUnlessTyping(box) {
   if (!typing) box.focus();
 }
 
+// What `error` says, whatever was thrown.
+export const errorText = (error) => String(error?.message ?? error);
+
 /**
  * `url` if it is a web address (http or https), else "". A link's address that came from
  * GitHub (a CI check's log, a pull request) goes through this before it is an `href`: a
