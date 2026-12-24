@@ -26,9 +26,9 @@ function textNodesOf(cell) {
 // where the name is defined (src/definitions.rs) and goes there; Cmd-[ and Cmd-] go back
 // and forward (app.js). The changes view and the send step's prompt do not jump.
 //
-// `state` is the page's state, of which it reads `file`. `currentPlace()` is where
-// the pane is, and `showPlace(place)` goes to one, as `jumpHistory().step` takes it.
-// `draftHolds()` says whether a draft note keeps the pane.
+// `state` is the page's state, of which it reads `file`. `currentPlace()` is where the pane is, and
+// `showPlace(place)` goes to one, as `jumpHistory().step` takes it. `draftHolds()` says whether a
+// draft note keeps the pane.
 export function codeJump({ state, rowsEl, currentPlace, showPlace, draftHolds }) {
   const picker = definitionsDialog($("definitions-dialog"));
   const history = jumpHistory();

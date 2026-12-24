@@ -6,16 +6,16 @@ import { el, plainButton } from "./dom.js";
 function markButton(className, text, title) {
   const button = plainButton(className, text);
   button.tabIndex = -1;
-  if (title) button.title = title;
+  if (title !== undefined) button.title = title;
 
   return button;
 }
 
-// The stripe of `mark`, in class `past` and saying so when it is `dimmed`; `kind` names it to a
-// reader.
-function stripeNode(className, mark, { kind, dimmed, past }) {
-  const stripe = markButton(className, "", dimmed ? `${mark.label} (${past})` : mark.label);
-  stripe.classList.toggle(past, dimmed);
+// The stripe of `mark`, `kind` naming it to a reader. One that is `dimmed` has the class `state`
+// ("outdated", "resolved"), and its tooltip says that word too.
+function stripeNode(className, mark, { kind, dimmed, state }) {
+  const stripe = markButton(className, "", dimmed ? `${mark.label} (${state})` : mark.label);
+  stripe.classList.toggle(state, dimmed);
   stripe.setAttribute("aria-label", `${kind}: ${mark.label}`);
 
   return stripe;
@@ -48,7 +48,7 @@ export function drawMark(row, mark) {
   row.dataset.markKey = mark.key;
   const number = row.querySelector(".n");
   number.before(
-    stripeNode("map-stripe", mark, { kind: "Map", dimmed: mark.outdated, past: "outdated" }),
+    stripeNode("map-stripe", mark, { kind: "Map", dimmed: mark.outdated, state: "outdated" }),
   );
   if (mark.step !== null) number.before(el("span", "map-step", String(mark.step)));
   if (!mark.chip) return;
@@ -76,7 +76,7 @@ export function drawNoteMark(row, mark) {
   row
     .querySelector(".n")
     .after(
-      stripeNode("note-stripe", mark, { kind: "Note", dimmed: mark.resolved, past: "resolved" }),
+      stripeNode("note-stripe", mark, { kind: "Note", dimmed: mark.resolved, state: "resolved" }),
     );
   if (!mark.chip) return;
 

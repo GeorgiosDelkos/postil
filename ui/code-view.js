@@ -30,6 +30,7 @@ const ROWS_PADDING = 12;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
 const OVERSCAN = 40;
+
 // `state` is the page's state: the view keeps `file`, `wanted`, `selection` and `composer`,
 // and reads `noteByLine`, `noteMarkByLine`, `markByLine` and `mapMarkers`. `menu` is the context
 // menu (context-menu.js) and `files` the file list (file-list.js), which `reveal`s the open file.
@@ -1074,7 +1075,7 @@ export function codeView({
 
   // Saves the composer's text, and resolves to whether it was. When it was not, the composer
   // stays open with the reason in its label.
-  async function savedComposer(composer) {
+  async function saveComposer(composer) {
     composer.saving = true;
     // What is sent is the text as it is now: an edit typed meanwhile would be lost when the
     // composer closes, so none can be made until the save ends.
@@ -1108,7 +1109,7 @@ export function codeView({
     if (!composer || composer.saving) return;
 
     const saves = save && composer.text.trim() !== "";
-    if (saves && !(await savedComposer(composer))) return;
+    if (saves && !(await saveComposer(composer))) return;
 
     dropComposer();
     state.selection = null;

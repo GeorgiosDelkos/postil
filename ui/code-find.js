@@ -17,7 +17,6 @@ function searchableLines(lines) {
 
 // The bar above the code: what is typed is looked for in the open file's lines (with optional
 // case-sensitive and regex toggles), and `:` then a number goes to that line.
-
 //
 // `state` is the page's state, of which it reads `file`. `showLine(line)` shows a 1-based line,
 // `showSource()` turns a rendered Markdown file to its source, and `redecorateRows()` draws the
