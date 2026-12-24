@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { NODE_HEIGHT, NODE_WIDTH, clearSpot, layoutDiagram } from "./diagram-layout.js";
+import { fileMarks, innermost, nodeAtLine } from "./diagram-marks.js";
+import { nodeTouchesHunk, touched } from "./diagram-touched.js";
 import {
   anchorPlace,
   arrowTarget,
-  NODE_HEIGHT,
-  NODE_WIDTH,
   ZOOM_MAX,
   ZOOM_MIN,
   breadcrumb,
@@ -16,19 +17,12 @@ import {
   clampTransform,
   diagramCounts,
   droppedText,
-  fileMarks,
   fitTransform,
-  innermost,
-  clearSpot,
-  layoutDiagram,
   nearestNode,
-  nodeAtLine,
   nodeState,
-  nodeTouchesHunk,
   notesOn,
   runProblem,
   searchNodes,
-  touched,
   wrapLines,
   zoomAt,
 } from "./diagram.js";

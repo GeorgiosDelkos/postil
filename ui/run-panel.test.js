@@ -43,6 +43,8 @@ function panel() {
 // The modules handed the page's `runs` (ui/app.js): each calls only what the panel gives.
 const callers = [
   "app.js",
+  "diagram-highlight.js",
+  "diagram-run.js",
   "diagram-view.js",
   "notes-panel.js",
   "notes-tray.js",

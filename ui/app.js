@@ -14,7 +14,7 @@ import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
 import { palette } from "./palette.js";
 import { diagramView } from "./diagram-view.js";
-import { fileMarks } from "./diagram.js";
+import { fileMarks } from "./diagram-marks.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
 import {
   getDictationContext,
