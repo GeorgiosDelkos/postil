@@ -5,7 +5,8 @@
 // off cleanly after the previous box reaches `idle`), and `startDictationFor(input)` lets
 // hold-to-talk (step 10.3) dictate into whichever box is focused.
 
-import { el, showError } from "./dom.js";
+import { el } from "./dom.js";
+import { showError } from "./toast.js";
 
 const EDGE_PUNCT = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 

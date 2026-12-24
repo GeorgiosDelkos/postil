@@ -14,17 +14,9 @@ import {
 } from "./dialog-parts.js";
 import { fillInlineMarkdown, fillMarkdown, markdownStream, markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import {
-  actOnSecondClick,
-  agentLogoIcon,
-  composingGate,
-  el,
-  forgetArmed,
-  isComposing,
-  keepFocus,
-  statusIcon,
-  webUrl,
-} from "./dom.js";
+import { composingGate, el, isComposing, keepFocus, statusIcon, webUrl } from "./dom.js";
+import { actOnSecondClick, forgetArmed } from "./second-click.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";

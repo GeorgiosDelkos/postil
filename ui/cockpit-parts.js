@@ -2,7 +2,9 @@
 // says the state first, and a run's steps as a row of beads.
 
 import { diffView } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, uiIcon } from "./dom.js";
+import { el } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { languageForPath, renderDiffText } from "./diff-parts.js";
 import { foldRun, onFile, partLines, stepKey, toolRow } from "./run.js";
 
@@ -26,7 +28,7 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
 // An icon button for what cannot be taken back: held down, or clicked twice, it runs `act`.
 // `armKey`, which names what it acts on, keeps it armed when the view is drawn again, and
 // `confirmAfter` lets no second click act sooner than that after the first, so a double click
-// does not (dom.js, `actOnSecondClick`).
+// does not (second-click.js, `actOnSecondClick`).
 export function holdButton(
   icon,
   label,
@@ -72,7 +74,7 @@ export function pill(
 
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
 // `options` are `pill`'s, and `armKey`, as `holdButton` takes it, and `confirmAfter`, how long
-// a second click does not yet confirm (dom.js, `actOnSecondClick`).
+// a second click does not yet confirm (second-click.js, `actOnSecondClick`).
 export function confirmPill(label, act, { armKey = null, confirmAfter = 0, ...options } = {}) {
   const button = pill(label, null, options);
   const text = button.lastChild;

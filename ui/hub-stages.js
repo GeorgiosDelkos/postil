@@ -4,7 +4,9 @@
 // stage bridges, and deterministic embedded `runsView` routing.
 
 import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
-import { CONFIRM_AFTER_MS, actOnSecondClick, el, uiIcon, webUrl } from "./dom.js";
+import { el, webUrl } from "./dom.js";
+import { CONFIRM_AFTER_MS, actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import {
   checkBucket,
@@ -674,7 +676,7 @@ export const MARK_READY_RAN_LABEL = "Mark ready";
 
 const markReadyLabel = (checksRan) => (checksRan ? MARK_READY_RAN_LABEL : MARK_READY_LABEL);
 
-// Mark ready waits as long as every Merge does before a second click confirms (dom.js).
+// Mark ready waits as long as every Merge does before a second click confirms (second-click.js).
 export { CONFIRM_AFTER_MS };
 
 const STANDING_SAYS = {
@@ -751,7 +753,7 @@ export function markReadyAsk(standing) {
 // within [`CONFIRM_AFTER_MS`] of the first, and holding it down does nothing: the question is
 // to be read. The focus leaving it, or [`ARMED_FOR_MS`] passing, takes the question back.
 // `armKey` names the pull request (`markReadyArmKey`): a redraw between the two clicks draws
-// it still asking, so the second click answers rather than asks again (dom.js,
+// it still asking, so the second click answers rather than asks again (second-click.js,
 // `actOnSecondClick`). Only while it asks the same: a review that ends between the clicks
 // asks anew, and the second click must not answer a question that was never read.
 // Both wordings lie in the button, one over the other (cockpit.css, `.mark-ready-text`), so

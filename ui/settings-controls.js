@@ -3,7 +3,8 @@
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { agentLogoIcon, el, isComposing, radioArrowKeys, uiIcon } from "./dom.js";
+import { el, isComposing, radioArrowKeys } from "./dom.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { effortOptions, effortView } from "./effort.js";
 import { agentState, sameJson } from "./settings.js";
 

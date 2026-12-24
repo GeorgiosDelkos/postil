@@ -3,7 +3,8 @@
 // resolving/reopening, remembering to team memory, and inspecting a linked run's response.
 
 import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
-import { el, focusUnlessTyping, isComposing, showToast, statusIcon } from "./dom.js";
+import { el, focusUnlessTyping, isComposing, statusIcon } from "./dom.js";
+import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";

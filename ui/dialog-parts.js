@@ -2,7 +2,8 @@
 // picker of reviewers, the summary a run leads with, the tabs below it, the warning an ask
 // shows, a list's filter pill and search box, and a permission request's card.
 
-import { closeButton, el, uiIcon } from "./dom.js";
+import { closeButton, el } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
 import { pickedReviewers } from "./settings.js";
 

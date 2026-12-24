@@ -2,7 +2,8 @@
 // shows that stage below. The nodes stay in place while the item changes, so a light that
 // breathes does not start over with every update of a run.
 
-import { el, uiIcon } from "./dom.js";
+import { el } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 import { STAGE_ICON } from "./line-model.js";
 
 const SHORT = {

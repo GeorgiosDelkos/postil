@@ -5,7 +5,8 @@
 // from the other's where it began. The lanes are drawn again only when what they show changed;
 // a running clock alone is written in place.
 
-import { agentLogoIcon, el, keepFocus, uiIcon, webUrl } from "./dom.js";
+import { el, keepFocus, webUrl } from "./dom.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
   LINE_GROUPS,

@@ -123,7 +123,7 @@ Rules for this app:
   is one tab stop, on the checked radio (or the first, when none is), and the arrow keys, Home
   and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
-  the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
+  the colour of what it means, with an icon and a close button (`showToast`, `ui/toast.js`). Work
   goes by itself after 5 s, what asks for the engineer after 9. What went wrong stays until it is
   dismissed: another signal takes its place only while it stands, and the latest 5 are kept, one
   after the other. A read that Postil tries again by itself is told once, and taken back when it
@@ -413,7 +413,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
-| `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
+| `ui/dom.js`, `ui/ui-icons.js`, `ui/toast.js`, `ui/second-click.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/effort.js` | What the page says of effort: a job's level on a model, the choices of an effort picker, who ran at what. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
@@ -2161,7 +2161,7 @@ presses it once), and the map strip's of an analysis (decided by the owner on 20
 issue #364). Force stop, offered only once a confirmed Stop did not stop the agent, acts at
 once. The
 first click arms the button, which says the next click acts; the second, within five seconds,
-acts (`actOnSecondClick`, `ui/dom.js`). Every such button is armed by a key naming the
+acts (`actOnSecondClick`, `ui/second-click.js`). Every such button is armed by a key naming the
 repository, the thing it acts on and the question it asks, or the state it is asked of: the
 commit a Discard drops, the head a Merge merges, the plan a gate's Discard drops, the items a
 Clear clears (`confirmOf`, `ui/confirm-keys.js`; issue #328). The view drawn again between the

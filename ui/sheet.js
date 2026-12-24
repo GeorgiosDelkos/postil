@@ -1,7 +1,8 @@
 // A sheet: the one frame of the app's floating panels. A title and a close button at the top,
 // the content below, and what to do with it at the bottom. Escape and a click outside close it.
 
-import { closeButton, el, forgetArmed } from "./dom.js";
+import { closeButton, el } from "./dom.js";
+import { forgetArmed } from "./second-click.js";
 
 // `dialogEl` becomes the sheet. `onClose` runs however it closes.
 export function sheet({ dialogEl, title, small = false, onClose = null }) {

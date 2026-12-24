@@ -4,7 +4,9 @@
 
 import { permissionCard } from "./dialog-parts.js";
 import { confirmOf } from "./confirm-keys.js";
-import { actOnSecondClick, agentLogoIcon, el, statusIcon } from "./dom.js";
+import { el, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import {
   CHECK_MARKS,
   CHECK_TITLES,

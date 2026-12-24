@@ -1134,10 +1134,10 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   await page.locator('#code-rows .ln.mapped[data-line="2"]').waitFor();
 });
 
-// The markup of the page's icon `name` (ui/dom.js, `uiIcon`), to tell one icon from another.
+// The markup of the page's icon `name` (ui/ui-icons.js, `uiIcon`), to tell one icon from another.
 const uiIconMarkup = (page, name) =>
   page.evaluate(async (named) => {
-    const { uiIcon } = await import("./dom.js");
+    const { uiIcon } = await import("./ui-icons.js");
     return uiIcon(named).innerHTML;
   }, name);
 
@@ -8104,7 +8104,7 @@ test("a flow's question is refused in the page, Trace from Here starts at the fi
 
   // One click arms Delete and the pointer leaving its row disarms it; two delete the flow.
   // WebKit gives a clicked button no focus, so it is the row's mouseleave that disarms here,
-  // not the button's blur (dom.js, `actOnSecondClick`).
+  // not the button's blur (second-click.js, `actOnSecondClick`).
   const row = page.locator(".map-flow-item", {
     has: page.locator(".map-flow-open", { hasText: /^A flow$/ }),
   });
@@ -10558,7 +10558,7 @@ test("a signal over a dialog is dismissed by its button and leaves the dialog op
   const settings = page.locator("#settings");
   await settings.getByRole("heading", { name: "Look" }).waitFor();
   const toast = page.locator("#toast");
-  await page.evaluate(() => import("./dom.js").then((dom) => dom.showError("It went wrong")));
+  await page.evaluate(() => import("./toast.js").then((toast) => toast.showError("It went wrong")));
   await toast.evaluate((node) =>
     Promise.allSettled(node.getAnimations().map((each) => each.finished)),
   );
@@ -10583,7 +10583,7 @@ test("what went wrong stays until it is dismissed, under the signals that pass",
   const dismiss = toast.getByRole("button", { name: "Dismiss" });
   const show = (how, ...given) =>
     page.evaluate(
-      ([name, args]) => import("./dom.js").then((dom) => dom[name](...args)),
+      ([name, args]) => import("./toast.js").then((toast) => toast[name](...args)),
       [how, given],
     );
   await page.locator("#toggle-files").focus();
@@ -10617,7 +10617,8 @@ test("a failure keeps the focus as others come, is taken back once over, and no 
   const onDismiss = () => dismiss.evaluate((node) => node === document.activeElement);
   const fail = (text) =>
     page.evaluate(
-      (said) => import("./dom.js").then((dom) => void (window.takeBack = dom.showError(said))),
+      (said) =>
+        import("./toast.js").then((toast) => void (window.takeBack = toast.showError(said))),
       text,
     );
   await page.locator("#toggle-files").focus();
@@ -10657,7 +10658,7 @@ test("a dialog opened after a failure takes the presses where it lies over it", 
     document.body.append(dialog);
     window.overlay = dialog;
 
-    return import("./dom.js").then((dom) => void dom.showError("It went wrong"));
+    return import("./toast.js").then((toast) => void toast.showError("It went wrong"));
   });
   // On the signal's button, once it stands still: it slides in, and lower while a dialog is open.
   const press = async () => {
@@ -10681,7 +10682,9 @@ test("a dialog opened after a failure takes the presses where it lies over it", 
 
   // Raised over the dialog, it takes them, until the dialog is opened again.
   const raise = () =>
-    page.evaluate(() => import("./dom.js").then((dom) => void dom.showError("It went wrong")));
+    page.evaluate(() =>
+      import("./toast.js").then((toast) => void toast.showError("It went wrong")),
+    );
   await raise();
   await page.evaluate(() => window.overlay.close());
   await page.evaluate(() => window.overlay.showModal());
@@ -10695,7 +10698,7 @@ test("a dialog opened after a failure takes the presses where it lies over it", 
   // One that waited under a passing signal comes back where that was: under the dialog.
   await page.evaluate(() => window.overlay.close());
   await raise();
-  await page.evaluate(() => import("./dom.js").then((dom) => dom.showToast("Saved")));
+  await page.evaluate(() => import("./toast.js").then((toast) => toast.showToast("Saved")));
   await page.evaluate(() => window.overlay.showModal());
   await toast.locator(".toast-text", { hasText: "It went wrong" }).waitFor();
   await press();

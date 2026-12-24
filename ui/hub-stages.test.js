@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ARMED_FOR_MS, forgetArmed } from "./dom.js";
+import { ARMED_FOR_MS, forgetArmed } from "./second-click.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,

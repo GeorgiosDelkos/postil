@@ -36,7 +36,9 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, el, isComposing, keepFocus, uiIcon } from "./dom.js";
+import { backButton, el, isComposing, keepFocus } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";

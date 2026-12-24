@@ -4,7 +4,8 @@
 // matches?(event), disabled?, separated? }`; `icon` is an element drawn before the label, and
 // `badge` an optional element (such as inline quota meters) drawn after it.
 
-import { el, showError } from "./dom.js";
+import { el } from "./dom.js";
+import { showError } from "./toast.js";
 
 // `menuEl` is the menu's element. `codeEl` takes the focus back when the menu closes with the
 // focus inside it, or nowhere.

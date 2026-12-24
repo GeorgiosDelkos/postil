@@ -15,18 +15,10 @@ import {
 } from "./cockpit-parts.js";
 import { decisionChoices } from "./decision-options.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
-import {
-  agentLogoIcon,
-  el,
-  focusUnlessTyping,
-  forgetArmed,
-  keepFocus,
-  postilCheckbox,
-  showToast,
-  statusIcon,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
+import { el, focusUnlessTyping, keepFocus, postilCheckbox, statusIcon, webUrl } from "./dom.js";
+import { forgetArmed } from "./second-click.js";
+import { showToast } from "./toast.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown, markdownView } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";

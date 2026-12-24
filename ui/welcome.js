@@ -6,7 +6,9 @@
 // window opens too. Opening another project replaces the current one in the Rust process; the
 // page then reloads, which resets everything it drew.
 
-import { $, el, showToast, uiIcon } from "./dom.js";
+import { $, el } from "./dom.js";
+import { showToast } from "./toast.js";
+import { uiIcon } from "./ui-icons.js";
 import { dailyFallbackQuote, dayLine, nextFallbackQuote, partOfDay } from "./welcome-quotes.js";
 
 // How long an open waits for what must be saved first (`beforeSwitch`).

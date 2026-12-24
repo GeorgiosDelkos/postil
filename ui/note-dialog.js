@@ -10,7 +10,8 @@ import {
   markdownView,
 } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, el, forgetArmed, isComposing, statusIcon } from "./dom.js";
+import { el, isComposing, statusIcon } from "./dom.js";
+import { actOnSecondClick, forgetArmed } from "./second-click.js";
 import { confirmOf } from "./confirm-keys.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";

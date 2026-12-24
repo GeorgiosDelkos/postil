@@ -5,7 +5,8 @@
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { markReadyPill } from "./hub-stages.js";
-import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
+import { el, focusUnlessTyping, isComposing, postilCheckbox } from "./dom.js";
+import { showError, showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";

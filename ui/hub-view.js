@@ -44,15 +44,9 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import {
-  actOnSecondClick,
-  agentLogoIcon,
-  el,
-  forgetArmed,
-  keepFocus,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
+import { el, keepFocus, webUrl } from "./dom.js";
+import { actOnSecondClick, forgetArmed } from "./second-click.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import {
   filesLabel,

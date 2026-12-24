@@ -6,15 +6,9 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import {
-  agentLogoIcon,
-  asCloseButton,
-  composingGate,
-  el,
-  isComposing,
-  showError,
-  uiIcon,
-} from "./dom.js";
+import { asCloseButton, composingGate, el, isComposing } from "./dom.js";
+import { showError } from "./toast.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import {
   EFFORT_JOBS,
   EFFORT_WORDS,

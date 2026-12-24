@@ -10,7 +10,8 @@
 import { dialogHeader, dialogSection as section } from "./dialog-parts.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing, showError, showToast } from "./dom.js";
+import { el, isComposing } from "./dom.js";
+import { showError, showToast } from "./toast.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,

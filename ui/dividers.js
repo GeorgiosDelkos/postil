@@ -2,7 +2,8 @@
 // kept per Mac in layout.json (src/layout.rs); ui/panes.js has the rules. Until the kept widths
 // arrive, app.css's defaults stand.
 
-import { $, latestOnly, showError } from "./dom.js";
+import { $, latestOnly } from "./dom.js";
+import { showError } from "./toast.js";
 import { BIG_STEP, STEP, drag, fit, reset, step } from "./panes.js";
 
 // Each divider's element, the layout key it sets, and the CSS variable that width goes to.

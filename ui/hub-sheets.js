@@ -2,7 +2,9 @@
 // happened on GitHub. Each is drawn from the state given and calls back for every change.
 
 import { iconButton, pill } from "./cockpit-parts.js";
-import { actOnSecondClick, el, uiIcon } from "./dom.js";
+import { el } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
 import { fillInlineMarkdown } from "./markdown-view.js";

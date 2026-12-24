@@ -4,7 +4,9 @@
 // entry at the top when unsent margin notes exist. Clicking any root or sub-node opens it
 // inline in the unified Work view.
 
-import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
+import { el, keepFocus, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { plainTitle } from "./line-model.js";
 import { ancestorsOf, flattenVisibleTree, isNodeExpanded, stepTreeKey } from "./work-tree.js";

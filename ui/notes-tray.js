@@ -8,7 +8,10 @@
 // Cmd-Shift-Enter again, or Send, sends; Escape closes the step. The run then shows in the Run tab
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
-import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
+import { $, el, keepFocus, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { showError } from "./toast.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { fullPlace, onLines, shortPlace } from "./note-place.js";

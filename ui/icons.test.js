@@ -98,7 +98,7 @@ test("agent-logos.svg holds only symbols of plain paths: no script, link, style 
 });
 
 test("the sprites' comments hold no double hyphen, which XML forbids in a comment", () => {
-  // The page parses each sprite as XML (loadIcons in dom.js): one "--" in a comment, such as
+  // The page parses each sprite as XML (loadIcons in ui-icons.js): one "--" in a comment, such as
   // a CSS variable's name, fails the whole file and every icon in it is an empty box.
   for (const file of [sprite, logos]) {
     for (const [, text] of file.matchAll(/<!--([\s\S]*?)-->/g)) {

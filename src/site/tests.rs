@@ -48,7 +48,7 @@ use crate::usage::quota::QuotaReport;
 
 // The page's files, as the tests that check its links and colours read them.
 const INDEX_HTML: &str = include_str!("../../ui/index.html");
-const DOM_JS: &str = include_str!("../../ui/dom.js");
+const UI_ICONS_JS: &str = include_str!("../../ui/ui-icons.js");
 pub(crate) const APP_CSS: &str = include_str!("../../ui/app.css");
 
 /// A real git working tree in the temporary directory, removed on drop.

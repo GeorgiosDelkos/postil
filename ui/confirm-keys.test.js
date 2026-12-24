@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { armIn, armKey, confirmOf } from "./confirm-keys.js";
-import { ARMED_FOR_MS, CONFIRM_AFTER_MS, actOnSecondClick, forgetArmed } from "./dom.js";
+import { ARMED_FOR_MS, CONFIRM_AFTER_MS, actOnSecondClick, forgetArmed } from "./second-click.js";
 
 // Every button that acts on its second click, as its view arms it: `make(repo, thing, ask)`
 // gives its options for the thing `thing` of the repository `repo` (the open one where the

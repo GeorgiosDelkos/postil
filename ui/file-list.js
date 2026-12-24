@@ -1,7 +1,9 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, isComposing, latestOnly, showError } from "./dom.js";
+import { el, isComposing, latestOnly } from "./dom.js";
+import { showError } from "./toast.js";
+import { icon } from "./ui-icons.js";
 import { preparePaths, rank, splitLine } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";

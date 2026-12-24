@@ -12,7 +12,8 @@
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
-import { el, isComposing, showToast } from "./dom.js";
+import { el, isComposing } from "./dom.js";
+import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";

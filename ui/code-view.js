@@ -14,10 +14,9 @@ import {
   isComposing,
   keepFocus,
   scrollSmoothly,
-  showError,
-  showToast,
-  uiIcon,
 } from "./dom.js";
+import { showError, showToast } from "./toast.js";
+import { uiIcon } from "./ui-icons.js";
 import { fillMarkdown, scrollToMarkdownAnchor } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown.js";
 import { lineText, onLines } from "./note-place.js";

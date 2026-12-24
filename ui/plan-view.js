@@ -3,15 +3,9 @@
 // judge and publish.
 
 import { confirmPill, hero, iconButton, peekRow, pill } from "./cockpit-parts.js";
-import {
-  agentLogoIcon,
-  el,
-  forgetArmed,
-  keepFocus,
-  postilCheckbox,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
+import { el, keepFocus, postilCheckbox, webUrl } from "./dom.js";
+import { forgetArmed } from "./second-click.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
 import { carriedEffort, effortAsk, effortView, effortWord, whoRuns } from "./effort.js";

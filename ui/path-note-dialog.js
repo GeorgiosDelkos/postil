@@ -7,7 +7,9 @@
 
 import { askWarning, dialogHeader, dialogSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el, icon, isComposing, showError } from "./dom.js";
+import { el, isComposing } from "./dom.js";
+import { showError } from "./toast.js";
+import { icon } from "./ui-icons.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
