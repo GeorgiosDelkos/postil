@@ -9,9 +9,6 @@ import {
   issueStageOfPipeline,
   prMergeKey,
 } from "./timeline-model.js";
-import { elsewhereMergeId } from "./timeline-model.js";
-
-export { elsewhereMergeId };
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -40,49 +37,45 @@ export function lastRunSummary(item, pipe, selected = null) {
   const prNum = prNumberOf(pr?.url);
   const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
   const readOnlyPrReview = item.kind === "pullRequest" && !pipe.writablePr;
+  const done = pipe.status === "completed";
+  const ended = pipe.status === "failed" || pipe.status === "stopped";
   const readyWritablePr =
-    pipe.status === "completed" &&
+    done &&
     item.kind === "pullRequest" &&
     pipe.writablePr &&
     threadState === "open" &&
     pr?.state === "open" &&
     hasUnpushedStageCommits(selected, pr);
-  const lane = `${laneLabel(pipe.lane)} Lane`;
-  let summaryText = `${lane} · ${pipelineStatusLabel(pipe.status)}`;
+
+  let says = pipelineStatusLabel(pipe.status);
   if (pipe.status === "needsDecision") {
-    summaryText = `${lane} · Needs your decision`;
+    says = "Needs your decision";
   } else if (readyWritablePr) {
-    summaryText = `${lane} · Completed — Ready to Review & Push`;
+    says = "Completed — Ready to Review & Push";
   } else if (pr) {
-    const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
-    summaryText = `${lane} · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
+    const draft = pr.state === "open" && pr.isDraft ? " · draft" : "";
+    says = `${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draft})`;
   } else if (linkedOpenPr) {
-    const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
-    summaryText = `${lane} · PR #${linkedOpenPr.number} (${suffix})`;
+    says = `PR #${linkedOpenPr.number} (${linkedOpenPr.isDraft ? "open · draft" : "open"})`;
   } else if (
     !readOnlyPrReview &&
-    (((pipe.status === "failed" || pipe.status === "stopped") &&
-      !canRetryPipeline(pipe, threadState)) ||
-      (pipe.status === "completed" && (threadState === "discarded" || threadState === "applied")))
+    ((ended && !canRetryPipeline(pipe, threadState)) ||
+      (done && ["discarded", "applied"].includes(threadState)))
   ) {
     // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
     // pull request): the lanes below start it again.
-    const ended = threadState === "applied" ? "Applied" : "Discarded";
-    summaryText = `${lane} · ${pipelineStatusLabel(pipe.status)} · ${ended}`;
-  } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
-    summaryText = `${lane} · Completed — Ready to Open PR`;
-  } else if (pipe.status === "completed" && readOnlyPrReview) {
-    summaryText = prSubmitted
-      ? `${lane} · Review Submitted`
-      : `${lane} · Completed — Ready to Submit Review`;
+    says += threadState === "applied" ? " · Applied" : " · Discarded";
+  } else if (done && item.kind === "issue" && threadState === "open") {
+    says = "Completed — Ready to Open PR";
+  } else if (done && readOnlyPrReview) {
+    says = prSubmitted ? "Review Submitted" : "Completed — Ready to Submit Review";
   }
 
+  const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open";
+  const readyToSubmit = readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open");
   const readyForAction =
-    pipe.status === "needsDecision" ||
-    readyWritablePr ||
-    (pipe.status === "completed" &&
-      ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
-        (readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open"))));
+    pipe.status === "needsDecision" || readyWritablePr || (done && (readyToOpen || readyToSubmit));
+  const summaryText = `${laneLabel(pipe.lane)} Lane · ${says}`;
 
   return { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction };
 }
@@ -157,8 +150,12 @@ export function reviewStandingOf(item) {
   return reviewStageOf(item)?.review ?? NO_REVIEW;
 }
 
-// Resolves whether `(item, stage)` should host `runsView` or `planView` inline inside the Right
-// Action Workbench, returning `{ kind, key, prViewTab, canToggleNative, ... }` or null.
+const runsTarget = (key, prViewTab = null) => ({ kind: "runs", key, prViewTab });
+const planTarget = (item) => ({ kind: "plan", key: item.plan.id, prViewTab: null });
+
+// The Work or the Plan view that `stage` of `item` shows in place of a page of the Hub's own,
+// `{ kind: "runs" | "plan", key, prViewTab }`, or null. The sub modes are the side picked of a
+// stage with two; `localPipelineIds` names the open project's pipelines.
 export function resolveEmbeddedTarget(
   item,
   stage,
@@ -170,174 +167,67 @@ export function resolveEmbeddedTarget(
   } = {},
 ) {
   if (!item || !stage) return null;
-
-  if (item.kind === "plan" && item.plan?.id) {
-    return { kind: "plan", key: item.plan.id, prViewTab: null, canToggleNative: false };
-  }
-
-  if (item.kind === "open-notes") {
-    return { kind: "runs", key: "open-notes", prViewTab: null, canToggleNative: false };
-  }
+  if (item.kind === "plan" && item.plan?.id) return planTarget(item);
+  if (item.kind === "open-notes") return runsTarget("open-notes");
 
   if (item.kind === "thread" && item.threadId) {
-    if (stage.id === "peer_review" && item.postFixReview) {
-      return {
-        kind: "runs",
-        key: `thread:${item.threadId}:review`,
-        prViewTab: null,
-        canToggleNative: false,
-      };
-    }
+    const ofReview = stage.id === "peer_review" && item.postFixReview;
 
-    return {
-      kind: "runs",
-      key: `thread:${item.threadId}`,
-      prViewTab: null,
-      canToggleNative: false,
-    };
+    return runsTarget(`thread:${item.threadId}${ofReview ? ":review" : ""}`);
   }
 
-  // Issues with an attached Planning Mode session can embed `planView` on their `plan` stage
-  // regardless of which repo is currently open in Code mode (Plan API is multi-repo). When both
-  // a Hard-Lane Plan Gate and an attached Draft Plan exist, `planSubMode` toggles between them.
-  // A gate of another repository is not embedded: its native card leads there (#245).
   if (item.kind === "issue" && stage.id === "plan") {
-    // Another repository's lane that ended while it planned: its card says so (#359).
-    if (endedElsewhere(item, stage) && planSubMode !== "plan") return null;
-
-    const gate = planGateOf(item, localPipelineIds);
-    if (gate && (!item.plan?.id || planSubMode !== "plan")) {
-      if (!gate.here) return null;
-
-      return {
-        kind: "runs",
-        key: `pipeline:${gate.pipe.id}`,
-        prViewTab: null,
-        canToggleNative: false,
-      };
-    }
-
-    if (item.plan?.id) {
-      return { kind: "plan", key: item.plan.id, prViewTab: null, canToggleNative: false };
-    }
-
-    return null;
+    return planStageTarget(item, stage, planSubMode, localPipelineIds);
   }
 
   if (!item.isActiveRepo) return null;
 
-  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
-  const prReviewPipe = isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds)
-    ? item.prReviewPipeline
+  if (stage.id === "review_ci" && reviewSubMode !== "ci") {
+    const key = availableEmbeddedKeyForStage(item, stage, { localPipelineIds });
+    const pipe = reviewPipeOf(item, localPipelineIds);
+    // A review that only read opens on what it found; the work that built it, on itself.
+    const ofBuild = item.kind === "issue" && pipe === item.pipeline;
+    const tab = pipe && !pipe.writablePr && !ofBuild ? "review" : null;
+
+    return key ? runsTarget(key, tab) : null;
+  }
+
+  if (stage.id === "merge" && mergeSubMode === "embedded") {
+    const key = availableEmbeddedKeyForStage(item, stage, { localPipelineIds });
+
+    return key ? runsTarget(key) : null;
+  }
+
+  const showsPipe =
+    item.kind === "issue"
+      ? stage.id === "implement" || (stage.id === "open_pr" && !item.linkedPrItem)
+      : item.kind === "pr" && stage.id === "fix";
+
+  return showsPipe && isEmbeddablePipeline(item.pipeline, localPipelineIds)
+    ? runsTarget(`pipeline:${item.pipeline.id}`)
     : null;
-  const prRecord = effectiveStagePr(item, pipe);
-
-  if (item.kind === "issue") {
-    if (stage.id === "implement" && pipe) {
-      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
-    }
-
-    if (stage.id === "open_pr" && pipe && !item.linkedPrItem) {
-      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
-    }
-
-    if (stage.id === "review_ci") {
-      const targetPipe = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
-      if (targetPipe && reviewSubMode !== "ci") {
-        return {
-          kind: "runs",
-          key: `pipeline:${targetPipe.id}`,
-          prViewTab: targetPipe.writablePr || targetPipe === pipe ? null : "review",
-          canToggleNative: true,
-        };
-      }
-
-      if (!targetPipe && item.thread?.id && reviewSubMode !== "ci") {
-        return {
-          kind: "runs",
-          key: `thread:${item.thread.id}`,
-          prViewTab: null,
-          canToggleNative: true,
-        };
-      }
-
-      return null;
-    }
-
-    if (stage.id === "merge") {
-      const mergePipe = prReviewPipe?.writablePr
-        ? prReviewPipe
-        : pipe && (prRecord || item.linkedPrItem)
-          ? pipe
-          : null;
-      const mergeKey = mergePipe
-        ? `pipeline:${mergePipe.id}`
-        : item.thread?.id
-          ? `thread:${item.thread.id}`
-          : null;
-      if (mergeKey && mergeSubMode === "embedded") {
-        return {
-          kind: "runs",
-          key: mergeKey,
-          prViewTab: null,
-          canToggleNative: true,
-        };
-      }
-
-      return null;
-    }
-  }
-
-  if (item.kind === "pr") {
-    if (stage.id === "fix" && pipe) {
-      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
-    }
-    if (stage.id === "review_ci") {
-      if (pipe && reviewSubMode !== "ci") {
-        return {
-          kind: "runs",
-          key: `pipeline:${pipe.id}`,
-          prViewTab: pipe.writablePr ? null : "review",
-          canToggleNative: Boolean(item.hubItem),
-        };
-      }
-      if (!pipe && item.thread?.id && reviewSubMode !== "ci") {
-        return {
-          kind: "runs",
-          key: `thread:${item.thread.id}`,
-          prViewTab: null,
-          canToggleNative: Boolean(item.hubItem),
-        };
-      }
-
-      return null;
-    }
-    if (stage.id === "merge") {
-      const mergeKey = prMergeKey(item, localPipelineIds);
-      if (mergeKey && mergeSubMode === "embedded") {
-        return {
-          kind: "runs",
-          key: mergeKey,
-          prViewTab: null,
-          canToggleNative: true,
-        };
-      }
-
-      return null;
-    }
-  }
-
-  return null;
 }
 
-function hasPlanStages(pipe) {
-  return (pipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge");
+// What an issue's Plan stage embeds. A plan attached to it shows whichever repository is open,
+// as the plans' routes serve them all. With a Plan Gate too, `planSubMode` says which of the two
+// shows. A gate of another repository is not embedded: its card leads there (#245).
+function planStageTarget(item, stage, planSubMode, localPipelineIds) {
+  const attached = item.plan?.id ? planTarget(item) : null;
+  // Another repository's lane that ended while it planned: its card says so (#359).
+  if (endedElsewhere(item, stage) && planSubMode !== "plan") return null;
+
+  const gate = planGateOf(item, localPipelineIds);
+  if (!gate || (attached && planSubMode === "plan")) return attached;
+
+  return gate.here ? runsTarget(`pipeline:${gate.pipe.id}`) : null;
 }
+
+const isPlanStage = (stage) => stage?.kind === "plan" || stage?.kind === "planJudge";
 
 // The lane pipeline whose plan issue `item`'s Plan stage shows, as `{ pipe, here }`, or null.
 // `here`: it runs in the project open in this window and can be embedded; any of its plan
 // stages counts. Else, one of another repository counts only while its plan waits at the gate
-// or is being drafted, the page leading there (`buildPlanBridgeStage`'s `gateElsewhere`).
+// or is being drafted, the page leading there (`buildPlanBridgeStage`).
 export function planGateOf(item, localPipelineIds = null) {
   const pipe = item?.pipeline;
   if (!pipe?.id) return null;
@@ -345,12 +235,12 @@ export function planGateOf(item, localPipelineIds = null) {
   if (item.isActiveRepo) {
     if (!isEmbeddablePipeline(pipe, localPipelineIds)) return null;
 
-    return pipe.status === "awaitingGate" || hasPlanStages(pipe) ? { pipe, here: true } : null;
+    const planned = pipe.status === "awaitingGate" || pipe.stages?.some(isPlanStage);
+
+    return planned ? { pipe, here: true } : null;
   }
 
-  const drafting =
-    pipe.status === "running" &&
-    ["plan", "planJudge"].includes(pipe.stages?.[pipe.currentStage ?? 0]?.kind);
+  const drafting = pipe.status === "running" && isPlanStage(pipe.stages?.[pipe.currentStage ?? 0]);
 
   return pipe.status === "awaitingGate" || drafting ? { pipe, here: false } : null;
 }
@@ -411,46 +301,45 @@ export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) 
   return reviewEmbedsBuild(item, { localPipelineIds }) ? "ci" : "embedded";
 }
 
-// Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view
-// from the `review_ci` or `merge` stage header.
+// The pipeline of issue `item` that built the pull request it has, when it can be embedded.
+function buildPipeOf(item, localPipelineIds) {
+  const pipe = item.pipeline;
+  if (!isEmbeddablePipeline(pipe, localPipelineIds)) return null;
+
+  return item.linkedPrItem || effectiveStagePr(item, pipe) ? pipe : null;
+}
+
+// The pipeline the Review stage of `item`, an issue or a pull request, embeds, or null.
+function reviewPipeOf(item, localPipelineIds) {
+  const own = item.kind === "pr" ? item.pipeline : item.prReviewPipeline;
+  if (isEmbeddablePipeline(own, localPipelineIds)) return own;
+
+  return item.kind === "pr" ? null : buildPipeOf(item, localPipelineIds);
+}
+
+// The work of the open project that the Review or the Merge stage of `item` can show instead of
+// its own page, as a runs key, or null.
 export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = null } = {}) {
-  if (!item?.isActiveRepo || !stage) return null;
+  if (!item?.isActiveRepo || !["issue", "pr"].includes(item.kind)) return null;
 
-  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
-  const prReviewPipe = isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds)
-    ? item.prReviewPipeline
-    : null;
-  const prRecord = effectiveStagePr(item, pipe);
-  if (stage.id === "review_ci") {
-    if (item.kind === "issue") {
-      const target = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
-      if (target) return `pipeline:${target.id}`;
-      if (item.thread?.id) return `thread:${item.thread.id}`;
-
-      return null;
-    }
-    if (item.kind === "pr") {
-      if (pipe) return `pipeline:${pipe.id}`;
-      if (item.thread?.id) return `thread:${item.thread.id}`;
-    }
-  }
-
-  if (stage.id === "merge") {
-    if (item.kind === "issue") {
-      const target = prReviewPipe?.writablePr
-        ? prReviewPipe
-        : pipe && (prRecord || item.linkedPrItem)
-          ? pipe
-          : null;
-      if (target) return `pipeline:${target.id}`;
-      if (item.thread?.id) return `thread:${item.thread.id}`;
-
-      return null;
-    }
+  let pipe = null;
+  if (stage?.id === "review_ci") {
+    pipe = reviewPipeOf(item, localPipelineIds);
+  } else if (stage?.id === "merge") {
     if (item.kind === "pr") return prMergeKey(item, localPipelineIds);
+
+    const fix = item.prReviewPipeline;
+    pipe =
+      fix?.writablePr && isEmbeddablePipeline(fix, localPipelineIds)
+        ? fix
+        : buildPipeOf(item, localPipelineIds);
+  } else {
+    return null;
   }
 
-  return null;
+  if (pipe) return `pipeline:${pipe.id}`;
+
+  return item.thread?.id ? `thread:${item.thread.id}` : null;
 }
 
 // The run of `item`'s pipeline, of another repository, that its Stop stops there (issue
@@ -468,21 +357,25 @@ export function runToStopOf(item) {
 // How pipeline `pipe` of `repoName`, another repository, stands there: `title` for its card,
 // `state` for its hint, null while it runs, and `why` one switches there.
 export function standsElsewhere(pipe, repoName) {
-  if (pipe.status === "completed")
-    return { title: `Built in ${repoName}`, state: "is done there", why: "to see its work" };
-  if (pipe.status === "needsDecision")
-    return {
-      title: `Needs your decision in ${repoName}`,
-      state: "stopped there for your decision",
-      why: "to decide",
-    };
-  if (pipe.status === "failed")
-    return { title: `Failed in ${repoName}`, state: "failed there", why: "to see its work" };
-  if (pipe.status === "stopped")
-    return { title: `Stopped in ${repoName}`, state: "stopped there", why: "to see its work" };
+  const { title, ...stands } = STANDS[pipe.status] ?? {
+    title: "It runs",
+    state: null,
+    why: "to follow it",
+  };
 
-  return { title: `It runs in ${repoName}`, state: null, why: "to follow it" };
+  return { title: `${title} in ${repoName}`, ...stands };
 }
+
+const STANDS = {
+  completed: { title: "Built", state: "is done there", why: "to see its work" },
+  needsDecision: {
+    title: "Needs your decision",
+    state: "stopped there for your decision",
+    why: "to decide",
+  },
+  failed: { title: "Failed", state: "failed there", why: "to see its work" },
+  stopped: { title: "Stopped", state: "stopped there", why: "to see its work" },
+};
 
 // The stage of `item`, of another repository, where its pipeline stopped or failed there, or
 // null: for an issue, Plan when it ended while it planned, else Implement

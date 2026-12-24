@@ -1367,7 +1367,7 @@ function buildReviewAndCiStage({
 }
 
 // What the Review stage of a pull request that can be merged says of a review not done, as
-// its card does (hub-stages.js, `saysOf`).
+// its card does (mark-ready.js, `saysOf`).
 function unreviewedSays(standing) {
   if (standing.state === "stale") return "Reviewed before the last commits";
   if (standing.state === "lane") return "Reviewed in the lane only";

@@ -1427,7 +1427,7 @@ export function prReviewPanel({
       key: `pr-post:${pr.id}`,
     });
     if (postLeads) postBtnEl.classList.add("dock-main");
-    // Mark ready, as the pull request's Checks side offers it (hub-stages.js, `markReadyPill`).
+    // Mark ready, as the pull request's Checks side offers it (mark-ready.js, `markReadyPill`).
     let readyBtnEl = null;
     if (dock.ready) {
       readyBtnEl = markReadyPill({

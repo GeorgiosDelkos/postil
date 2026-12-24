@@ -3,7 +3,6 @@
 import { pill } from "./cockpit-parts.js";
 import { el } from "./dom.js";
 import { CONFIRM_AFTER_MS, actOnSecondClick } from "./second-click.js";
-import { NO_REVIEW } from "./hub-stages.js";
 
 export const MARK_READY_LABEL = "Mark ready (starts CI)";
 
@@ -97,7 +96,7 @@ export function markReadyAsk(standing) {
 // redraw gives back by key never lands on it from another main button. `checksRan` is whether
 // any check ran on the draft (`checksRanOn`): it then says nothing of starting CI.
 export function markReadyPill({
-  standing = NO_REVIEW,
+  standing = null,
   main = false,
   checksRan = false,
   key = "mark-ready",

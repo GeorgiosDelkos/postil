@@ -117,7 +117,6 @@ export function hubView({
   requestThread = null,
   getRunsMain = () => null,
   getPlanView = () => null,
-  onOpenPlanSession = null,
   onCreatePlan = null,
   onBadgeChange,
   // The Hub (`{ repos, items }`) as each read of it, or a change made here, draws it.
@@ -414,7 +413,6 @@ export function hubView({
     getRunsMain,
     openRepo,
     onPlanIssue,
-    onOpenPlanSession,
     goToPipeline,
     answerElsewhere,
     retryElsewhere,

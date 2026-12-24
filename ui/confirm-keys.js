@@ -56,7 +56,7 @@ export const confirmOf = {
   threadMerge: (thread, { head = null } = {}) =>
     lasting(armKey("merge", thread, { ask: mergeAsk(head) })),
   // The Merge of a pull request's Merge stage, of the open repository or another
-  // (hub-stages.js), at `head`: a thread id is its repository's own.
+  // (hub-merge-stage.js), at `head`: a thread id is its repository's own.
   stageMerge: (repo, thread, { head = null } = {}) =>
     lasting(armKey("merge-stage", thread, { repo, ask: mergeAsk(head) })),
   // Mark ready of a thread's pull request in the Work view and of a pull request's review
@@ -75,7 +75,7 @@ export const confirmOf = {
       }),
     ),
   // Stop of run `run` of another repository, on the Hub's item or in the sheet that answers
-  // it (hub-stages.js, hub-answer.js; issue #340), or of the open one (`repo` null) in the
+  // it (hub-stage-cards.js, hub-answer.js; issue #340), or of the open one (`repo` null) in the
   // Work view (runs-view.js; issue #364): a run's id is its repository's own.
   runStop: (repo, run) => lasting(armKey("run-stop", run, { repo: repo ?? openRepo })),
   // Stop of the open project's run `run` in its dialog, the Run tab's header (and Escape,

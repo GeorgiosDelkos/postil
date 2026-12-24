@@ -7,7 +7,6 @@ import {
   endedBeforeElsewhere,
   endedElsewhere,
   itemHasPr,
-  planGateOf,
   reviewStandingOf,
 } from "./hub-stages.js";
 import { buildMergeChecklistStage } from "./hub-merge-stage.js";
@@ -60,7 +59,6 @@ export function stagePages({
   getRunsMain,
   openRepo,
   onPlanIssue,
-  onOpenPlanSession,
   goToPipeline,
   answerElsewhere,
   retryElsewhere,
@@ -92,13 +90,6 @@ export function stagePages({
   // What `stage` of `selected` shows and can do, `{ nodes, acts }`, as every function here that
   // draws one returns it.
   function stagePage(selected, stage, settingsView, localPipelineIds) {
-    // Draft Plan track (`draft` / `judge` / `publish`)
-    if (selected.kind === "plan") {
-      return buildPlanBridgeStage(selected, stage, {
-        onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
-      });
-    }
-
     const item = selected.hubItem;
     if (!item) {
       return buildStageFallbackCard({
@@ -173,15 +164,11 @@ export function stagePages({
   }
 
   // An issue's Plan stage.
-  function planPage({ selected, stage, localPipelineIds, item, pipe, switchRepo, stop }) {
+  function planPage({ selected, item, pipe, switchRepo, stop }) {
     const { repoPath, repoName, isActiveRepo } = selected;
-    const gate = planGateOf(selected, localPipelineIds);
-    const showsPlan = ui.planSubModeByItem.get(selected.id) === "plan";
 
-    return buildPlanBridgeStage(selected, stage, {
+    return buildPlanBridgeStage(selected, {
       hasOpenPr: issueHasOpenPr(item),
-      gateElsewhere: Boolean(gate && !gate.here) && !showsPlan,
-      onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
       onPlanIssue,
       onSwitchRepo: switchRepo,
       onReviewGate:

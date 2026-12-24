@@ -7,78 +7,53 @@ import { confirmOf } from "./confirm-keys.js";
 import { checkBucket, checksRanOn, isConflictingPr, openPrInfo } from "./hub.js";
 import { isFailingCheck, pullWorkText } from "./runs-overview.js";
 import { evaluatePostedPrReview } from "./timeline-model.js";
-import { effectiveStagePr, stageCommitsState, NO_REVIEW, reviewStageOf } from "./hub-stages.js";
+import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
-import { buildStageFallbackCard } from "./hub-stage-cards.js";
+import { buildStageFallbackCard, switchPill } from "./hub-stage-cards.js";
 import { reviewPill } from "./hub-review-stage.js";
 
-// Summarizes the Code Review row of the Merge Readiness Checklist consistently with
-// `evaluatePostedPrReview`: only marks a locally posted review green when it was clean or
-// followed by a completed, pushed Fix PR.
+// The Review light of the Merge stage, as `evaluatePostedPrReview` judges the review: one posted
+// from here is green only when it was clean or a completed fix, pushed, followed it.
 export function summarizeMergeCodeReview(
   item,
   { prHub = null, prThread = null, unpushed = false } = {},
 ) {
-  const reviewDecision = prHub?.reviewDecision ?? null;
-  const submittedReview =
-    item?.submittedPrReview ??
-    item?.prReviewPipeline?.prReviewSubmitted ??
-    item?.pipeline?.prReviewSubmitted ??
+  const { pipeline, prReviewPipeline } = item;
+  const decision = prHub?.reviewDecision ?? null;
+  const submitted =
+    item.submittedPrReview ??
+    prReviewPipeline?.prReviewSubmitted ??
+    pipeline?.prReviewSubmitted ??
     null;
-  const fixPipeline = item?.pipeline?.writablePr
-    ? item.pipeline
-    : item?.prReviewPipeline?.writablePr
-      ? item.prReviewPipeline
-      : null;
-  const activeThread = item?.prThread?.pullRequest ? item.prThread : (item?.thread ?? null);
-  const {
-    fixedAfterReview,
-    fixSuppressesChangesRequested,
-    reviewClearedWithoutFix,
-    postedUnfixedFindingsCount,
-    changesRequestedLocally,
-  } = evaluatePostedPrReview({
-    reviewSubmitted: submittedReview,
-    fixPipeline,
-    thread: activeThread,
+  const posted = evaluatePostedPrReview({
+    reviewSubmitted: submitted,
+    fixPipeline: [pipeline, prReviewPipeline].find((pipe) => pipe?.writablePr) ?? null,
+    thread: item.prThread?.pullRequest ? item.prThread : (item.thread ?? null),
     prItem: prHub,
     pr: prThread,
     ahead: unpushed,
   });
+  const findings = posted.postedUnfixedFindingsCount;
 
-  if (reviewDecision === "APPROVED") {
-    return { value: "Approved", tone: "done", icon: "check" };
+  if (decision === "APPROVED") return { value: "Approved", tone: "done" };
+
+  if (decision === "CHANGES_REQUESTED" && !posted.fixSuppressesChangesRequested) {
+    return { value: "Changes requested", tone: "attention" };
   }
 
-  if (reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
-    return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
+  if (posted.fixedAfterReview) return { value: "Review posted & fixes pushed", tone: "done" };
+  if (posted.reviewClearedWithoutFix) return { value: "Review posted", tone: "done" };
+  if (posted.changesRequestedLocally) return { value: "Changes requested", tone: "attention" };
+
+  if (findings > 0) {
+    const word = findings === 1 ? "finding" : "findings";
+
+    return { value: `Review posted · ${findings} ${word}`, tone: "attention" };
   }
 
-  if (fixedAfterReview) {
-    return { value: "Review posted & fixes pushed", tone: "done", icon: "check" };
-  }
+  if (submitted) return { value: "Review posted", tone: "attention" };
 
-  if (reviewClearedWithoutFix) {
-    return { value: "Review posted", tone: "done", icon: "check" };
-  }
-
-  if (changesRequestedLocally) {
-    return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
-  }
-
-  if (postedUnfixedFindingsCount > 0) {
-    return {
-      value: `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`,
-      tone: "attention",
-      icon: "alertCircle",
-    };
-  }
-
-  if (submittedReview) {
-    return { value: "Review posted", tone: "attention", icon: "alertCircle" };
-  }
-
-  return { value: "Awaiting review", tone: "neutral", icon: "issue" };
+  return { value: "Awaiting review", tone: "neutral" };
 }
 
 // What must be right before a merge, a light each. `merge` is the work that merges the pull
@@ -87,6 +62,8 @@ export function summarizeMergeCodeReview(
 // merge itself, the thread's own (runs-view.js, `mergeThread`), or, in a repository that is
 // not open, the same merge sent to its runner (issue #311). With it, Merge merges at its second
 // click, as the thread's does; without, Merge… opens the work.
+// `onReview` goes to the Review stage: the main thing to do for a draft whose review is not
+// done.
 export function buildMergeChecklistStage(
   item,
   {
@@ -94,8 +71,7 @@ export function buildMergeChecklistStage(
     canOpenEmbedded = false,
     merge = null,
     onMarkReady,
-    // Goes to the Review stage: the main thing to do for a draft whose review is not done.
-    onReview = null,
+    onReview,
     onFixConflicts,
     onOpenEmbeddedControls,
     onSwitchRepo,
@@ -104,7 +80,6 @@ export function buildMergeChecklistStage(
   const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
   const fallbackPr = item.kind === "issue" && item.hubItem ? openPrInfo(item.hubItem) : null;
   const prThread = effectiveStagePr(item, item.pipeline);
-
   if (!prHub && !fallbackPr && !prThread) {
     return buildStageFallbackCard({
       icon: "gitMerge",
@@ -114,107 +89,39 @@ export function buildMergeChecklistStage(
   }
 
   const isDraft = Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
-  const checks = prHub?.checks ?? [];
-  const failingChecks = checks.filter(isFailingCheck).length;
-  const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
-  const unpushed = commits === "push";
-  const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
-
-  const some = (n, word) => `${n} ${word}`;
-
-  // Just pushed to or marked ready: the checks the Hub holds are of before.
-  const settling = Boolean(prHub?.settling);
-  const checksLamp = settling
-    ? ["Waiting", "live"]
-    : failingChecks > 0
-      ? [some(failingChecks, "failing"), "failed"]
-      : pendingChecks > 0
-        ? [some(pendingChecks, "running"), "live"]
-        : checks.length > 0
-          ? [`${checks.length} pass`, "done"]
-          : ["None", "neutral"];
-  const items = [
-    {
-      label: "Pull request",
-      icon: isDraft ? "prDraft" : "pr",
-      value: isDraft ? "Draft" : "Ready",
-      tone: isDraft ? "attention" : "done",
-      title: isDraft ? "a draft, to be marked ready before the merge" : "ready for review",
-    },
-    { label: "Review", ...codeReviewRow, icon: "shieldCheck" },
-    { label: "Checks", icon: "activity", value: checksLamp[0], tone: checksLamp[1] },
-    {
-      label: "Merge",
-      icon: "gitMerge",
-      value: !prHub ? "Checking" : conflicts ? "Conflicts" : "No conflicts",
-      tone: !prHub ? "neutral" : conflicts ? "failed" : "done",
-      title: conflicts ? "conflicts with the base branch" : undefined,
-    },
-  ];
-  if (unpushed) {
-    items.push({
-      label: "Commits",
-      icon: "cloud",
-      value: "Not pushed",
-      tone: "attention",
-      title: "commits in the worktree are to be pushed before the merge",
-    });
-  } else if (commits === "outdated") {
-    items.push({
-      label: "Commits",
-      icon: "cloud",
-      value: "Out of date",
-      tone: "neutral",
-      title: "the work's commits were made on a head the pull request moved on from: not to push",
-    });
-  }
+  const checks = checksLamp(prHub);
+  const lights = mergeLamps(item, { prHub, prThread, isDraft, conflicts, commits, checks });
 
   const acts = [];
-  if (conflicts && prHub && onFixConflicts) {
-    const fix = pill("Fix conflicts", () => onFixConflicts(prHub), {
-      icon: "bolt",
-      disabled: launching,
-      key: "fix-conflicts",
-    });
-    acts.push(fix);
+  if (conflicts) {
+    acts.push(
+      pill("Fix conflicts", () => onFixConflicts(prHub), {
+        icon: "bolt",
+        disabled: launching,
+        key: "fix-conflicts",
+      }),
+    );
   }
 
   // The Review stage says what is next for a draft: until that is to mark it ready, the way
   // there leads, and Mark ready stands by, asking once more.
   const reviewStage = reviewStageOf(item);
-  const standing = reviewStage?.review ?? NO_REVIEW;
+  const standing = reviewStage?.review ?? null;
   const readyNext = reviewStage?.next === "ready";
-  const reviewFirst = isDraft && !readyNext && Boolean(onReview);
-  const ready =
-    isDraft && prHub && onMarkReady
-      ? markReadyPill({
-          standing,
-          main: readyNext,
-          checksRan: checksRanOn(prHub),
-          armKey: markReadyArmKey(prHub),
-          run: () => onMarkReady(prHub, ready),
-        })
-      : null;
-  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
+  const reviewFirst = isDraft && !readyNext;
+  const clear = !isDraft && !conflicts && ["done", "neutral"].includes(checks.tone);
 
-  // Nothing in the way that only the work's own dock deals with: Merge merges from here.
-  const direct = Boolean(
-    (canOpenEmbedded || !item.isActiveRepo) &&
-    merge?.run &&
-    !unpushed &&
-    !conflicts &&
-    commits !== "outdated",
-  );
   const work = merge?.record?.pullRequestWork ?? null;
-  const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");
+  // Nothing in the way that only the work's own dock deals with: Merge merges from here.
+  const direct =
+    merge && (canOpenEmbedded || !item.isActiveRepo) && !conflicts && commits === "none";
   if (direct) {
     // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
     // Review stage says the merge is next; else it stays at hand, asking once more all the
     // same. A draft is marked ready first, as GitHub merges none.
-    const reviewed = (reviewStage?.next ?? "merge") === "merge";
-    const lead = clear && reviewed && !reviewFirst;
+    const lead = clear && (reviewStage?.next ?? "merge") === "merge";
     const busy = Boolean(work && work.kind !== "failed");
     // Armed by what it merges: a thread id is its repository's own, so another repository's
     // thread of the same id never takes the second click.
@@ -231,64 +138,140 @@ export function buildMergeChecklistStage(
     if (lead) button.classList.add("dock-main");
     if (isDraft) button.title = "A draft is marked ready before it is merged";
     acts.push(button);
-  } else if (canOpenEmbedded && onOpenEmbeddedControls) {
+  } else if (canOpenEmbedded) {
     // The work's own dock merges or pushes: this one says which is next there.
-    const next =
-      commits === "outdated"
-        ? "Open the work…"
-        : unpushed
-          ? "Push…"
-          : conflicts
-            ? "Merge or push"
-            : "Merge…";
+    let next = conflicts ? "Merge or push" : "Merge…";
+    if (commits === "outdated") next = "Open the work…";
+    else if (commits === "push") next = "Push…";
+
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    // Out of date, the work's dock has nothing to merge or push: it leads nothing.
-    if (ready || reviewFirst || commits === "outdated") {
+    // A draft is reviewed or marked ready first. Out of date, the work's dock has nothing to
+    // merge or push: it leads nothing.
+    if (reviewFirst || (isDraft && prHub) || commits === "outdated") {
       open.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
     acts.push(open);
-  } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
-    acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
+  } else if (!item.isActiveRepo && item.pipeline) {
+    acts.push(switchPill(item, onSwitchRepo));
   }
 
-  if (ready) acts.push(ready);
+  if (isDraft && prHub) {
+    const ready = markReadyPill({
+      standing,
+      main: readyNext,
+      checksRan: checksRanOn(prHub),
+      armKey: markReadyArmKey(prHub),
+      run: () => onMarkReady(prHub, ready),
+    });
+    acts.push(ready);
+  }
+
   if (reviewFirst) {
     const title = `The draft is not ready to be marked so (${saysOf(standing).title}): go to its Review stage`;
     acts.push(reviewPill("Review", onReview, true, title));
   }
 
-  const nodes = [lamps(items)];
+  const nodes = [lights];
 
   // What the merge, or other pull request work of the thread, is doing or why it failed, in
   // place: the thread's dock says the same.
   const doing = pullWorkText(work);
+  const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");
   if (doing) nodes.push(el("div", "hub-banner tone-info", doing));
   if (failed) nodes.push(el("div", "hub-banner tone-error merge-failed", failed));
-  const number = prHub?.number ?? fallbackPr?.number ?? null;
-  const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
 
-  // In the repository open here, with no work to merge from, GitHub is the way to merge.
-  const mergesHere = Boolean(canOpenEmbedded && onOpenEmbeddedControls);
-  if (url && clear && (!prThread || (item.isActiveRepo && !mergesHere))) {
-    // No thread of Postil's opened it, or none is at hand, so its controls cannot merge it.
-    const merge = el("a", "pill is-main dock-main tone-cyan");
-    merge.href = url;
-    merge.rel = "noopener noreferrer";
-    merge.dataset.focusKey = "dock-main";
-    merge.title = "Open the pull request on GitHub to merge it";
-    merge.append(uiIcon("gitMerge"), el("span", "", "Merge on GitHub"));
-    acts.push(merge);
-  } else if (url) {
-    const link = el("a", "pill");
-    link.href = url;
-    link.rel = "noopener noreferrer";
+  const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
+  if (!url) return { nodes, acts };
+
+  // No thread of Postil's opened it, or, in the repository open here, none is at hand: its
+  // controls cannot merge it, and GitHub is the way to.
+  if (clear && (!prThread || (item.isActiveRepo && !canOpenEmbedded))) {
+    const link = gitHubLink(url, "gitMerge", "Merge on GitHub");
+    link.classList.add("is-main", "dock-main", "tone-cyan");
+    link.dataset.focusKey = "dock-main";
+    link.title = "Open the pull request on GitHub to merge it";
+    acts.push(link);
+  } else {
+    const number = prHub?.number ?? fallbackPr?.number;
+    const link = gitHubLink(url, "externalLink", number ? `PR #${number}` : "Pull request");
     link.title = "Open the pull request on GitHub";
-    link.append(uiIcon("externalLink"), el("span", "", number ? `PR #${number}` : "Pull request"));
     const row = el("div", "peeks");
     row.append(link);
     nodes.push(row);
   }
 
   return { nodes, acts };
+}
+
+function gitHubLink(url, icon, label) {
+  const link = el("a", "pill");
+  link.href = url;
+  link.rel = "noopener noreferrer";
+  link.append(uiIcon(icon), el("span", "", label));
+
+  return link;
+}
+
+// What the Checks light says of pull request `prHub`, `{ value, tone }`.
+function checksLamp(prHub) {
+  // Just pushed to or marked ready: the checks the Hub holds are of before.
+  if (prHub?.settling) return { value: "Waiting", tone: "live" };
+
+  const checks = prHub?.checks ?? [];
+  const failing = checks.filter(isFailingCheck).length;
+  if (failing > 0) return { value: `${failing} failing`, tone: "failed" };
+
+  const running = checks.filter((check) => checkBucket(check) === "running").length;
+  if (running > 0) return { value: `${running} running`, tone: "live" };
+  if (checks.length > 0) return { value: `${checks.length} pass`, tone: "done" };
+
+  return { value: "None", tone: "neutral" };
+}
+
+// The lights of the Merge stage: one for each thing that must be right before the merge.
+function mergeLamps(item, { prHub, prThread, isDraft, conflicts, commits, checks }) {
+  const unpushed = commits === "push";
+  const review = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
+  const lights = [
+    isDraft
+      ? {
+          label: "Pull request",
+          icon: "prDraft",
+          value: "Draft",
+          tone: "attention",
+          title: "a draft, to be marked ready before the merge",
+        }
+      : {
+          label: "Pull request",
+          icon: "pr",
+          value: "Ready",
+          tone: "done",
+          title: "ready for review",
+        },
+    { label: "Review", icon: "shieldCheck", ...review },
+    { label: "Checks", icon: "activity", ...checks },
+  ];
+
+  const merge = { label: "Merge", icon: "gitMerge" };
+  if (!prHub) {
+    lights.push({ ...merge, value: "Checking", tone: "neutral" });
+  } else if (conflicts) {
+    const title = "conflicts with the base branch";
+    lights.push({ ...merge, value: "Conflicts", tone: "failed", title });
+  } else {
+    lights.push({ ...merge, value: "No conflicts", tone: "done" });
+  }
+
+  const own = { label: "Commits", icon: "cloud" };
+  if (unpushed) {
+    const title = "commits in the worktree are to be pushed before the merge";
+    lights.push({ ...own, value: "Not pushed", tone: "attention", title });
+  } else if (commits === "outdated") {
+    const title =
+      "the work's commits were made on a head the pull request moved on from: not to push";
+    lights.push({ ...own, value: "Out of date", tone: "neutral", title });
+  }
+
+  return lamps(lights);
 }
