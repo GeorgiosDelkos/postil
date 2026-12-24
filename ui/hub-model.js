@@ -437,10 +437,8 @@ export function buildUnifiedHubModel({
 
     // A thread whose open pull request GitHub's list has goes on that item, not beside it.
     const pull = thread?.pullRequest;
-    const pr =
-      pull?.state === "open"
-        ? byId.get(unifiedItemId("pr", activeRepoPath, pullNumber(pull.url)))
-        : null;
+    const number = pull?.state === "open" ? pullNumber(pull.url) : null;
+    const pr = number && byId.get(unifiedItemId("pr", activeRepoPath, number));
     if (pr) {
       pr.thread ||= thread;
       pr.liveRun ||= work.liveRun;

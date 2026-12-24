@@ -247,9 +247,9 @@ Rules for this app:
   Find, issue #376), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
   activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`, `ui/autopilot-sheet.js`).
-  A sheet that closes gives the focus back to the button that opened it, and that button leaves Space to the Hub until the
-  focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
-  sheet again; Enter still presses the button.
+  A sheet that closes gives the focus back to the button that opened it, and that button leaves
+  Space to the Hub until the focus leaves it: Space opens the next lane that waits, as after
+  Usage or Settings, not the sheet again; Enter still presses the button.
 - **An item's dock leads to the item's own work first.** Where the view on screen has no
   action of its own, the dock's main action is the item's: while the item waits for the
   engineer at another stage, or at this one with a part of it open (a stage's run opened from
@@ -2395,7 +2395,7 @@ engineer turns on one by one.
   that says so ("The plan waits in …", or "The plan is being drafted in …" while it drafts),
   before any Planning Mode plan attached to the issue, which the Gate / Plan toggle still shows
   (`planGateOf`). At the gate, "Read the plan" opens
-  the plan over the Hub (`ui/hub-answer.js`): its summary, steps, what must stay true, risks
+  the plan over the Hub (`ui/hub-answer-gate.js`): its summary, steps, what must stay true, risks
   and tests (`planLists`, as the open project's gate names them), the judge's verdict, a
   checkbox per proposal and the instructions' box, approved or sent back with
   `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302), or discarded, held or
