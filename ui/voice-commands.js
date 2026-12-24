@@ -6,11 +6,12 @@ import { hasBeforeSnapshot, isAsk, isOpen } from "./run.js";
 import { showToast } from "./toast.js";
 import { command } from "./voice.js";
 
-// The views are the page's own (app.js). `isCodeInView()` is whether the open project's Code
-// workspace is what is on screen. Returns `run(transcript)`, which does what was said.
+// The views are the page's own (app.js). `isProjectInView()` is whether the open project's
+// workspace (code, changes or map) is on screen, and not the Hub or the projects. Returns
+// `run(transcript)`, which does what was said.
 export function voiceCommands({
   state,
-  isCodeInView,
+  isProjectInView,
   code,
   changes,
   files,
@@ -24,7 +25,7 @@ export function voiceCommands({
   leaveFocus,
 }) {
   function context() {
-    const projectOpen = isCodeInView();
+    const projectOpen = isProjectInView();
     const dialogOpen = Boolean(document.querySelector("dialog[open]"));
     const latestRun = projectOpen ? runs.run() : null;
     const canSend = projectOpen && state.notes.some((note) => isOpen(note) && !isAsk(note));

@@ -1710,7 +1710,7 @@ holdToTalk({
   },
   runCommand: voiceCommands({
     state,
-    isCodeInView: () => state.projectOpen && !welcome.isShown() && inWorkspace(),
+    isProjectInView: () => state.projectOpen && !welcome.isShown() && inWorkspace(),
     code,
     changes,
     files,
