@@ -60,19 +60,30 @@ export function compareRepos(a, b, openRepo = "") {
   return byName(a, b);
 }
 
-// The lanes as they are drawn and stepped through: by group, then by repository, and otherwise in
-// the order given. A lane that came from another (`from`) goes with it, whatever its own
-// repository, so a piece of work is never split.
-export function byRepository(lanes, openRepo = "") {
-  const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
+// The repository each of `lanes` stands under, in their order: its own, or that of the lane before
+// it that it came from (`from`), whatever its own, so a piece of work is never split.
+function reposUnder(lanes, openRepo) {
   const repoById = new Map();
-  const keyed = lanes.map((lane, index) => {
+
+  return lanes.map((lane) => {
     const repo = (lane.from && repoById.get(lane.from)) ?? repoOf(lane, openRepo);
     repoById.set(lane.id, repo);
-    const group = rank.get(lane.shelf ?? lane.group) ?? LINE_GROUPS.length;
 
-    return { lane, index, repo, group };
+    return repo;
   });
+}
+
+// The lanes as they are drawn and stepped through: by group, then by repository, and otherwise in
+// the order given.
+export function byRepository(lanes, openRepo = "") {
+  const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
+  const repos = reposUnder(lanes, openRepo);
+  const keyed = lanes.map((lane, index) => ({
+    lane,
+    index,
+    repo: repos[index],
+    group: rank.get(lane.shelf ?? lane.group) ?? LINE_GROUPS.length,
+  }));
 
   return keyed
     .toSorted(
@@ -85,10 +96,9 @@ export function byRepository(lanes, openRepo = "") {
 // section per repository that has a lane there, none empty. `hues` are repoHues'.
 export function repoSections(lanes, openRepo = "", hues = new Map()) {
   const sections = [];
-  const repoById = new Map();
-  for (const lane of lanes) {
-    const repo = (lane.from && repoById.get(lane.from)) ?? repoOf(lane, openRepo);
-    repoById.set(lane.id, repo);
+  const repos = reposUnder(lanes, openRepo);
+  for (const [index, lane] of lanes.entries()) {
+    const repo = repos[index];
     const last = sections.at(-1);
     if (last && last.repo === repo) last.lanes.push(lane);
     else sections.push({ repo, hue: hues.get(repo) ?? repoHue(repo), lanes: [lane] });
