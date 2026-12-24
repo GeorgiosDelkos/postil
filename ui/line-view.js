@@ -48,10 +48,26 @@ export function headIconName(lane) {
   return STAGE_ICON[lane.stage] ?? "issue";
 }
 
-function spanNode(span, lane, nowSecs, range) {
-  const end = span.live ? nowSecs : (span.to ?? span.from);
-  const left = placeOnLine((nowSecs - span.from) / 60, range.minutes);
-  const right = placeOnLine((nowSecs - end) / 60, range.minutes);
+// The axis of `range` as it is at `nowSecs`: where a time (Unix seconds) stands on it, from 0 to 1,
+// its age in one short word, and the oldest time on it.
+function axisAt(nowSecs, range) {
+  const minutesSince = (secs) => (nowSecs - secs) / 60;
+
+  return {
+    nowSecs,
+    oldest: nowSecs - range.minutes * 60,
+    place: (secs) => placeOnLine(minutesSince(secs), range.minutes),
+    age: (secs) => shortAge(minutesSince(secs)),
+  };
+}
+
+// When `span` ended: now for one still running, its start for one whose end is not known.
+const endOf = (span, axis) => (span.live ? axis.nowSecs : (span.to ?? span.from));
+
+function spanNode(span, axis) {
+  const end = endOf(span, axis);
+  const left = axis.place(span.from);
+  const right = axis.place(end);
   const tone = span.live ? "work" : span.failed ? "fail" : "done";
   const node = el("span", `line-span tone-${tone}${span.live ? " is-live" : ""}`);
   node.style.left = onAxis(left);
@@ -108,51 +124,46 @@ function forkNode(lane, rise) {
 }
 
 // `rise` is how many lanes above the one this lane came from stands, or 0 for none.
-function trackNode(lane, nowSecs, range, rise = 0) {
+function trackNode(lane, axis, rise = 0) {
   const track = el("div", "line-track");
   const seam = el("span", "line-seam");
   track.append(seam);
   if (lane.source && lane.ended !== null) {
     // Its line ends where what it led to takes over.
-    const end = onAxis(placeOnLine((nowSecs - lane.ended) / 60, range.minutes));
-    seam.style.right = `calc(100% - ${end})`;
+    seam.style.right = `calc(100% - ${onAxis(axis.place(lane.ended))})`;
   }
 
   // The line drops in where this lane began, when that is known and on the axis: one from
   // before it was there all along, and the names alone say what it came from.
   const began = rise > 0 ? lane.born : null;
-  if (began !== null && began >= nowSecs - range.minutes * 60) {
-    const at = onAxis(placeOnLine((nowSecs - began) / 60, range.minutes));
+  if (began !== null && began >= axis.oldest) {
+    const at = onAxis(axis.place(began));
     seam.style.left = `calc(${at} + ${FORK}px)`;
     const fork = forkNode(lane, rise);
     fork.style.left = at;
     track.append(fork);
   }
 
-  const oldest = nowSecs - range.minutes * 60;
   for (const span of lane.past) {
-    const end = span.live ? nowSecs : (span.to ?? span.from);
-    if (end >= oldest) track.append(spanNode(span, lane, nowSecs, range));
+    if (endOf(span, axis) >= axis.oldest) track.append(spanNode(span, axis));
   }
 
   if (lane.group === "you" && lane.since !== null) {
-    const from = placeOnLine((nowSecs - lane.since) / 60, range.minutes);
+    const from = axis.place(lane.since);
     const wait = el("span", `line-span is-waiting tone-${lane.tone}`);
     wait.style.left = onAxis(from);
     wait.style.width = onAxis(1 - from);
-    wait.title = `Waiting ${shortAge((nowSecs - lane.since) / 60)}`;
+    wait.title = `Waiting ${axis.age(lane.since)}`;
     track.append(wait);
   } else if (lane.past.length === 0 && lane.born !== null && lane.group === "next") {
     const dot = el("span", "line-born");
-    dot.style.left = onAxis(placeOnLine((nowSecs - lane.born) / 60, range.minutes));
-    dot.title = `Opened ${shortAge((nowSecs - lane.born) / 60)} ago`;
+    dot.style.left = onAxis(axis.place(lane.born));
+    dot.title = `Opened ${axis.age(lane.born)} ago`;
     track.append(dot);
   }
 
   const head = el("span", `line-head tone-${lane.tone}`);
-  head.style.left = onAxis(
-    lane.ended === null ? 1 : placeOnLine((nowSecs - lane.ended) / 60, range.minutes),
-  );
+  head.style.left = onAxis(lane.ended === null ? 1 : axis.place(lane.ended));
   head.title = lane.why;
   head.append(uiIcon(headIconName(lane)));
   track.append(head);
@@ -266,12 +277,12 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     ui.clock = wanted ? setInterval(writeClocks, 1000) : null;
   }
 
-  function actNode(lane, nowSecs) {
+  function actNode(lane, axis) {
     const act = el("div", "line-act");
     if (lane.group === "work") {
       // Checks on GitHub and an evaluation are work whose start is not known.
       if (lane.liveFrom !== null) {
-        const clock = el("span", "line-clock num", clockText(nowSecs - lane.liveFrom));
+        const clock = el("span", "line-clock num", clockText(axis.nowSecs - lane.liveFrom));
         clock.dataset.from = String(lane.liveFrom);
         act.append(clock);
       }
@@ -298,7 +309,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
 
     if (lane.group === "done") {
       if (lane.ended !== null) {
-        act.append(el("span", "num", shortAge((nowSecs - lane.ended) / 60)));
+        act.append(el("span", "num", axis.age(lane.ended)));
       }
       // Where another lane's work came from is not a thing of its own to delete.
       if (onClear && !lane.source) {
@@ -326,7 +337,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
   // `repo` is the lane's repository, when there is more than one, else null: `{ name, hue,
   // under }`, `under` true when it stands under that repository's head, which names it already.
-  function laneNode(lane, nowSecs, repo, rise = 0, parent = null) {
+  function laneNode(lane, axis, repo, rise = 0, parent = null) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
     if (rise > 0) {
@@ -370,7 +381,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     if (repo) tag.classList.add("is-repo", `repo-hue-${repo.hue}`);
     if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
     who.append(icon, title, tag);
-    node.append(who, trackNode(lane, nowSecs, ui.range, rise), actNode(lane, nowSecs));
+    node.append(who, trackNode(lane, axis, rise), actNode(lane, axis));
 
     return node;
   }
@@ -431,6 +442,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     ui.repoOfLane = manyRepos ? (lane) => repoOf(lane, openRepo) : null;
     root.dataset.mood = moodOf(lanes);
     drawTicks();
+    const axis = axisAt(nowMs / 1000, range);
     const parts = [];
     for (const group of LINE_GROUPS) {
       if (onlyMine && group.id !== "you") continue;
@@ -463,9 +475,9 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
           const above = lane.from
             ? section.lanes.findLastIndex((each, i) => i < at && each.id === lane.from)
             : -1;
-          if (above < 0) return laneNode(lane, nowMs / 1000, repo);
+          if (above < 0) return laneNode(lane, axis, repo);
 
-          return laneNode(lane, nowMs / 1000, repo, at - above, section.lanes[above]);
+          return laneNode(lane, axis, repo, at - above, section.lanes[above]);
         });
         const list = el("div", "line-list");
         list.setAttribute("role", "list");

@@ -5,6 +5,7 @@
 
 import { blockerOf } from "./blocked.js";
 import { planTag } from "./plan-helpers.js";
+import { isLive } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
@@ -134,8 +135,6 @@ function timelineStageOf(stage, pipeline) {
   return "implement";
 }
 
-const LIVE_RUN = new Set(["starting", "running", "waiting", "cancelling"]);
-
 // What worked on the item when, oldest first: `{ stage, from, to, agent, live, failed }` in Unix
 // seconds. `to` is null for one whose end was not recorded, and such a one is drawn as a point.
 export function pastOf(item, runById = new Map()) {
@@ -166,7 +165,7 @@ export function pastOf(item, runById = new Map()) {
     if (!run?.id || held.has(run.id)) continue;
 
     held.add(run.id);
-    const live = LIVE_RUN.has(run.status);
+    const live = isLive(run);
     add({
       stage: run.review ? "review_ci" : item.kind === "thread" ? "run" : "implement",
       from: run.startedAt ?? null,
@@ -318,6 +317,17 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   };
 }
 
+// What every lane of finished work has in common.
+const DONE_LANE = {
+  group: "done",
+  stage: "merge",
+  stageTitle: "Done",
+  ask: "Open",
+  liveFrom: null,
+  next: [],
+  score: 0,
+};
+
 // A finished piece of work, from a node of the work tree (work-tree.js): where it ended is all
 // its lane says.
 export function doneLaneOf(node, runById = new Map()) {
@@ -332,6 +342,7 @@ export function doneLaneOf(node, runById = new Map()) {
     node.tone === "failed" ? "fail" : /discarded|closed|stopped/i.test(why) ? "rest" : "done";
 
   return {
+    ...DONE_LANE,
     id: `done:${node.key}`,
     item: null,
     node,
@@ -339,19 +350,12 @@ export function doneLaneOf(node, runById = new Map()) {
     number: null,
     title: plainTitle(node.label ?? id),
     repoName: "",
-    group: "done",
     tone,
-    stage: "merge",
-    stageTitle: "Done",
     why,
-    ask: "Open",
     agent: run?.agent ?? "",
     past: [],
     born: run?.startedAt ?? null,
     since: ended || null,
-    liveFrom: null,
-    next: [],
-    score: 0,
     ended: ended || null,
   };
 }
@@ -399,25 +403,19 @@ export function nextLanes(lanes) {
 function sourceLaneOf(lane, { id, kind, tag, title, past = [], born, ended }) {
   return {
     ...lane,
+    ...DONE_LANE,
     id: `from:${id}:${lane.id}`,
     kind,
     tag,
     source: true,
     title: plainTitle(title),
-    group: "done",
     tone: "done",
-    stage: "merge",
-    stageTitle: "Done",
     why:
       lane.kind === "pr" ? `Led to pull request #${lane.number}` : `Led to issue #${lane.number}`,
-    ask: "Open",
     agent: past.at(-1)?.agent ?? "",
     past,
     born,
     since: ended,
-    liveFrom: null,
-    next: [],
-    score: 0,
     ended,
   };
 }
