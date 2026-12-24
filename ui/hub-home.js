@@ -68,6 +68,7 @@ export function hubHome({
   }
 
   function wireClear(button, lane) {
+    const id = lane.node.meta?.pipelineId ?? lane.node.meta?.threadId;
     const name = (text) => {
       button.title = text;
       button.setAttribute("aria-label", `${text}: ${lane.title}`);
@@ -78,7 +79,7 @@ export function hubHome({
     };
     disarm();
     actOnSecondClick(button, {
-      ...confirmOf.laneClear(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId),
+      ...confirmOf.laneClear(id),
       arm() {
         button.classList.add("armed");
         name("Click again to delete");
@@ -88,7 +89,7 @@ export function hubHome({
         disarm();
         button.disabled = true;
         try {
-          await clearDone(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId, lane.title);
+          await clearDone(id, lane.title);
         } finally {
           // Gone with its lane if it worked; to be tried again if not.
           button.disabled = false;
@@ -141,7 +142,7 @@ export function hubHome({
     const repos = ui.data?.repos ?? [];
     const broken = repos.find((repo) => repo.selected && repo.error);
     const say = (tone, icon, title, text = "", act = null) => ({ tone, icon, title, text, act });
-    const choose = () => openSheet("repos");
+    const choose = { icon: "layers", label: "Repositories", run: () => openSheet("repos") };
     const unread = ui.failedReads.get("hub");
     if (!ui.data && unread !== undefined) {
       const again = { icon: "refresh", label: "Try again", run: () => void load() };
@@ -161,15 +162,11 @@ export function hubHome({
     }
 
     if (!repos.some((repo) => repo.selected)) {
-      const pick = { icon: "layers", label: "Repositories", run: choose };
-
-      return say("work", "layers", "No repository is shown", "", pick);
+      return say("work", "layers", "No repository is shown", "", choose);
     }
 
     if (broken) {
-      const look = { icon: "layers", label: "Repositories", run: choose };
-
-      return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
+      return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, choose);
     }
 
     if (ui.data.ghScanning) return say("work", "refresh", "Reading GitHub…");
@@ -213,15 +210,17 @@ export function hubHome({
     renderHomeDock(dom);
   }
 
+  const canIssue = () =>
+    Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
+
   function newMenu(button) {
     const box = button.getBoundingClientRect();
-    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
     const actions = [
       {
         label: "New issue",
         icon: uiIcon("issue"),
         run: () => openCreateIssueDialog(),
-        disabled: !canIssue,
+        disabled: !canIssue(),
       },
     ];
     if (newPlan) {
@@ -247,7 +246,6 @@ export function hubHome({
     return button;
   }
 
-  // What the dock's way to the next lane shows of it, for a digest.
   // The lane of the item on screen, while it waits for the engineer somewhere the page does not
   // show: at another stage, or at this one while a part of it is open (`away`, a run opened
   // from the stage's work). The dock's main action then leads back there, never to another item.
@@ -261,6 +259,7 @@ export function hubHome({
     return lane.stage !== shown.stageId || away ? lane : null;
   }
 
+  // What the dock's way to the next lane shows of it, for a digest.
   function nextKey({ away = false } = {}) {
     const own = ownLane(away);
     if (own) return ["own", own.id, own.stage, own.ask, own.tone];
@@ -383,9 +382,8 @@ export function hubHome({
       quiet: index >= 4,
       run: run(() => openLane(lane)),
     }));
-    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
     const acts = [
-      canIssue && {
+      canIssue() && {
         id: "new-issue",
         icon: "issue",
         label: "New issue",

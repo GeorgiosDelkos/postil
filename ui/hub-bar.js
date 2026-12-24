@@ -139,6 +139,24 @@ export function hubBar({
     return reads;
   }
 
+  // The one thing the engineer should know of the Hub as a whole, or "".
+  function bannerText() {
+    const unsaved = ui.data?.pipelinesNotSaved ?? [];
+    if (unsaved.length) return unsaved.join(" ");
+    if (ui.data?.listNotSaved) {
+      return "A newer Postil wrote this list: changes made to it here last only until this window closes.";
+    }
+    if (ui.data && !ui.data.ghAvailable && !ui.data.ghScanning) {
+      return "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests.";
+    }
+
+    const offHub = offHubName();
+
+    return offHub
+      ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
+      : "";
+  }
+
   // Draws again what stands around the timeline and the items: the banner, the sync button, and
   // the sheet that is open, when what it shows changed.
   function renderTopBar(dom) {
@@ -179,19 +197,9 @@ export function hubBar({
     dom.staleBanner.hidden = !stale;
     dom.staleBanner.textContent = stale;
 
-    const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
-    const offHub = offHubName();
-    const unsaved = ui.data?.pipelinesNotSaved ?? [];
-    dom.ghBanner.hidden = unsaved.length === 0 && !ui.data?.listNotSaved && !missing && !offHub;
-    dom.ghBanner.textContent = unsaved.length
-      ? unsaved.join(" ")
-      : ui.data?.listNotSaved
-        ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
-        : missing
-          ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
-          : offHub
-            ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
-            : "";
+    const banner = bannerText();
+    dom.ghBanner.hidden = !banner;
+    dom.ghBanner.textContent = banner;
     if (open) fillSheet(open);
   }
 

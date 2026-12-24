@@ -105,6 +105,7 @@ const LANE_SAYS = {
   },
 };
 const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
+
 // Runs `change`, which redraws the page, easing from what was on screen to what comes.
 function eased(change) {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -285,7 +286,8 @@ export function hubView({
     // The item whose stage was just picked: its embedded work opens at the stage's own view, not
     // at a run opened under it before.
     stagePickedFor: null,
-    // The item on screen, its lane and the stage it shows, for the dock's main action (`ownLane`).
+    // The item on screen, its lane and the stage it shows, for the dock's main action
+    // (`ownLane`, hub-home.js).
     shownStage: null,
     // Whether a pull request's page shows the fix that is not pushed in place of the
     // pipeline it stands for, where the engineer chose, by item: `{ pipelineId, shown }` of
