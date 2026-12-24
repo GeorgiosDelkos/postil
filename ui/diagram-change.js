@@ -93,7 +93,7 @@ export function diagramChange({ view, stopGlide, ensureDagre, render, onChange }
     return true;
   }
 
-  // Escape on a change map (app.js): back to the repository's map.
+  // Escape on a change map (page-keys.js): back to the repository's map.
   function leaveChangeMap() {
     if (!leaveChange()) return;
     render();

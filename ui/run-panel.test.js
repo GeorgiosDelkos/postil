@@ -49,6 +49,7 @@ const callers = [
   "finding-notes.js",
   "notes-panel.js",
   "notes-tray.js",
+  "page-keys.js",
   "page-notes.js",
   "runs-view-gate.js",
   "runs-view-thread.js",

@@ -19,7 +19,7 @@ import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
 import { setDictationContext } from "./dictation.js";
 import { dictationBridge } from "./dictation-bridge.js";
 import { dividers } from "./dividers.js";
-import { $, backButton, el, isComposing, keepClicksAcrossRedraws } from "./dom.js";
+import { $, backButton, el, keepClicksAcrossRedraws } from "./dom.js";
 import { showError, showToast, toastOverDialogs } from "./toast.js";
 import { loadIcons } from "./ui-icons.js";
 import { armIn } from "./confirm-keys.js";
@@ -39,6 +39,16 @@ import {
   switchedToShowSays,
 } from "./hub.js";
 import { hints } from "./hints.js";
+import { pageKeys } from "./page-keys.js";
+import {
+  PENDING_PIPELINE,
+  PENDING_VIEW,
+  dropPending,
+  dropPendingFor,
+  keepPending,
+  takePending,
+} from "./pending-open.js";
+import { readChoice, saveChoice } from "./storage.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
@@ -55,7 +65,7 @@ import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import { foldRun } from "./run-fold.js";
-import { escapeAction, isAsk, isOpen, isResolved, sentIn } from "./run.js";
+import { isAsk, isOpen, isResolved, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { followTip, threadTip } from "./run-threads.js";
@@ -608,36 +618,17 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
   },
 });
 
-// What Space presses or chooses where it has the focus: a list and its rows are no controls.
-const PRESSED_BY_SPACE = 'button, a, summary, [role]:not([role="list"], [role="listitem"])';
-
 // Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, whether beside
 // the code or alone, and which of the two shows while they do not share the window.
 const MAP_BESIDE_KEY = "postil.mapBeside";
-const mapMode = { open: false, shows: "map", beside: readStorage(MAP_BESIDE_KEY) === "true" };
+const mapMode = { open: false, shows: "map", beside: readChoice(MAP_BESIDE_KEY) === "true" };
 
 // Whether the file list drawer shows beside the activity bar (View > Files, Cmd-B).
 const MODE_STORAGE_KEY = "postil.appMode";
 const READER_TRAY_STORAGE_KEY = "postil.readerTrayOpen";
 
-function readStorage(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key, value) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-}
-
 let filesOpen = true;
-let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
+let trayOpen = readChoice(READER_TRAY_STORAGE_KEY) !== "false";
 let hubOpenCount = 0;
 let planActivity = { active: false, attention: false };
 
@@ -705,21 +696,8 @@ const welcome = welcomeScreen({
     return { tone: "work", text: `${hubOpenCount} ${items}` };
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
-  onQuestionDropped: (path) => {
-    for (const key of [PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
-      let pending = null;
-      try {
-        pending = JSON.parse(sessionStorage.getItem(key));
-      } catch {
-        // Not JSON: kept, and checked against the project as it opens.
-      }
-      if (sameRepoPath(pending?.repoPath, path)) sessionStorage.removeItem(key);
-    }
-  },
+  onQuestionDropped: dropPendingFor,
 });
-
-const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
-const PENDING_VIEW_KEY = "postil.hub.pendingView";
 
 const pipelineGate = planGateView();
 
@@ -827,19 +805,20 @@ async function openPipelineInRepo({ repoPath, pipelineId, runId, threadId = null
     return;
   }
 
+  await openToGoOn(PENDING_PIPELINE, { repoPath, pipelineId, runId, threadId });
+}
+
+// Opens the project at `pending.repoPath`, where the page goes on with `pending` (pending-open.js)
+// once it has reloaded into it. `persist` is `hideHub`'s.
+async function openToGoOn(key, pending, { persist = true } = {}) {
   // A draft refuses the open before the question standing is dropped for it.
   if (guardDraft("opening another project")) return;
 
   welcome.dropQuestion();
-  sessionStorage.setItem(
-    PENDING_PIPELINE_KEY,
-    JSON.stringify({ repoPath, pipelineId, runId, threadId }),
-  );
-  hideHub();
-  const outcome = await welcome.requestProject("api/open", repoPath);
-  if (outcome !== true && outcome !== "conflict") {
-    sessionStorage.removeItem(PENDING_PIPELINE_KEY);
-  }
+  keepPending(key, pending);
+  hideHub({ persist });
+  const outcome = await welcome.requestProject("api/open", pending.repoPath);
+  if (outcome !== true && outcome !== "conflict") dropPending(key);
 }
 
 const plan = planView({
@@ -1184,7 +1163,7 @@ function syncModeNav(mode) {
 }
 
 function saveMode(mode) {
-  writeStorage(MODE_STORAGE_KEY, mode);
+  saveChoice(MODE_STORAGE_KEY, mode);
 }
 
 // Presses the rail's button of `view` ("hub" or "files") and clears the other.
@@ -1283,16 +1262,8 @@ async function openWorkspaceFromHub({ openMap = false } = {}) {
   }
 
   if (repoPath) {
-    if (guardDraft("opening another project")) return;
-
-    welcome.dropQuestion();
-    const pending = openMap ? "map" : "code";
-    sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
-    hideHub({ persist: false });
-    const outcome = await welcome.requestProject("api/open", repoPath);
-    if (outcome !== true && outcome !== "conflict") {
-      sessionStorage.removeItem(PENDING_VIEW_KEY);
-    }
+    const pending = { repoPath, view: openMap ? "map" : "code" };
+    await openToGoOn(PENDING_VIEW, pending, { persist: false });
   } else {
     hideHub({ persist: false });
     welcome.show();
@@ -1451,245 +1422,38 @@ hints({ root: document.body, hintEl: $("hover-hint") });
 
 // ---- Input --------------------------------------------------------------------------------
 
-window.addEventListener("keydown", (event) => {
-  // A key that picks or cancels an input method's candidate (Japanese, Chinese) is the input
-  // method's: as a command, Escape would throw away the draft it was typed in.
-  if (isComposing(event)) return;
-  // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P, Cmd-B, Cmd-Shift-M, Cmd-Shift-U, Cmd-, and Cmd-\
-  // belong to the menu bar (src/menu.rs), which calls `window.postil.menu`. The page leaves them
-  // alone, so each shortcut is defined once. A dialog and the welcome screen cover the panes: their
-  // keys must not act on what cannot be seen. Each dialog handles its own keys (Escape closes it).
-  if (document.querySelector("dialog[open]")) return;
-
-  if (event.metaKey && event.key === "1") {
-    event.preventDefault();
-    goToTimeline();
-
-    return;
-  }
-
-  if (event.metaKey && event.key === "2") {
-    event.preventDefault();
-    goToCode();
-
-    return;
-  }
-
-  if (event.metaKey && event.key === "3") {
-    event.preventDefault();
-    goToMap();
-
-    return;
-  }
-
-  if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "k") {
-    event.preventDefault();
-    finder.open();
-
-    return;
-  }
-
-  if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
-    event.preventDefault();
-    hideViews();
-    welcome.hide();
-    showFiles();
-    files.openSearch();
-
-    return;
-  }
-
-  if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "e" && state.projectOpen) {
-    event.preventDefault();
-    mru.open();
-
-    return;
-  }
-
-  if (welcome.isShown()) {
-    if (event.key === "Escape" && state.projectOpen) welcome.hide();
-    else welcome.key(event);
-
-    return;
-  }
-
-  if (event.metaKey && event.altKey && event.code === "KeyB") {
-    event.preventDefault();
-    if (inWorkspace() && state.projectOpen) {
-      leaveFocus();
-      setTrayOpen(!trayOpen);
-    }
-
-    return;
-  }
-
-  if (hub.isShown()) {
-    const typing = event.target.matches("input, textarea, select, [contenteditable]");
-    if (typing) {
-      // Out of the box first; what is typed in it stays.
-      if (event.key === "Escape") event.target.blur();
-
-      return;
-    }
-
-    if (runsMain.isEmbedded() && runs.keydown(event)) return;
-
-    if (event.key === "Escape" && (plan.closeDrawer() || runsMain.closeDrawer() || hub.back())) {
-      event.preventDefault();
-    } else if (
-      event.key === " " &&
-      (!event.target.closest(PRESSED_BY_SPACE) || hub.leavesSpace(event.target))
-    ) {
-      event.preventDefault();
-      hub.openNext();
-    }
-
-    return;
-  }
-
-  // Cmd-F finds in the open file (or open diff, or the map alone), and Cmd-G goes to a line.
-  // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
-  const find = { f: "", g: ":" }[event.key?.toLowerCase()];
-  const prompting = Boolean(state.send?.preview);
-  if (event.metaKey && !event.shiftKey && find !== undefined && isMapAlone()) {
-    event.preventDefault();
-    if (find === "") map.openFind();
-
-    return;
-  }
-
-  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !prompting) {
-    event.preventDefault();
-    changes.openFind();
-
-    return;
-  }
-
-  if (
-    event.metaKey &&
-    !event.shiftKey &&
-    find !== undefined &&
-    state.file &&
-    !changes.isOpen() &&
-    !prompting
-  ) {
-    event.preventDefault();
-    code.openFind(find);
-
-    return;
-  }
-
-  if (event.key === "Enter" && event.metaKey && event.shiftKey) {
-    event.preventDefault();
-    if (state.send) tray.sendNotes();
-    else if (state.projectOpen) {
-      setTrayOpen(true, { animate: false });
-      tray.openSend();
-    }
-
-    return;
-  }
-
-  // A dropdown too: its letters jump to an option.
-  const typing = event.target.matches("input, textarea, select, [contenteditable]");
-  // Cmd-[ and Cmd-] go back and forward through the places jumped from and to (code-view.js).
-  // Claimed even when they do nothing, so WebKit never takes them for page history.
-  if (event.metaKey && (event.key === "[" || event.key === "]")) {
-    event.preventDefault();
-    if (!typing && !prompting && !changes.isOpen() && !isMapAlone())
-      code.stepHistory(event.key === "[" ? -1 : 1);
-
-    return;
-  }
-
-  // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
-  const runShown = state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
-  if (runShown && !typing && !state.composer && runs.keydown(event)) return;
-
-  if (event.key === "Escape") {
-    if (code.closeFind() || changes.closeFind()) {
-      event.preventDefault();
-
-      return;
-    }
-
-    // A jump still waiting for the index is not wanted any more.
-    code.cancelJump();
-
-    // Behind the map alone, a note being written or a diff is not closed unseen: it comes back.
-    if (isMapAlone() && !typing && !map.showsChangeMap() && (state.composer || changes.isOpen())) {
-      event.preventDefault();
-      showCode();
-      if (state.composer) state.composer.node.querySelector("textarea").focus();
-      else codeEl.focus();
-
-      return;
-    }
-
-    // In another text box (the map's search) Escape is that box's: a note being written is
-    // not thrown away by it. An empty composer may close from anywhere.
-    const composerHeld =
-      Boolean(state.composer) &&
-      (!typing || state.composer.node.contains(event.target) || !state.composer.text.trim());
-    const action = escapeAction({
-      focusMode: inFocus(),
-      composer: composerHeld,
-      send: Boolean(state.send),
-      changes: changes.isOpen(),
-      changeMap: map.showsChangeMap(),
-      selection: Boolean(state.selection),
-      // Only a run on screen: one that goes on behind the notes is not stopped unseen.
-      live: runShown && runs.live(),
-      // A box of the changes view's own (its inline composer) is the view's: Escape there
-      // closes it, as anywhere in it.
-      typing: typing && !event.target.closest("#changes-view"),
-    });
-    if (action === "leave-focus") leaveFocus();
-    else if (action === "close-composer") code.closeComposer({ save: false });
-    else if (action === "close-send") tray.closeSend();
-    else if (action === "close-changes") changes.close();
-    else if (action === "leave-change-map") map.leaveChangeMap();
-    else if (action === "clear-selection") code.clearSelection();
-    // Stop asks once more: Escape held down presses it once, never twice (issue #364).
-    else if (action === "stop" && !event.repeat) runs.stop();
-  } else if (prompting || isMapAlone()) {
-    // The prompt, or the map, covers the code: no key acts on what is behind it.
-  } else if (
-    event.key === "c" &&
-    event.metaKey &&
-    !typing &&
-    state.file &&
-    state.selection &&
-    !changes.isOpen()
-  ) {
-    // With the changes view over the code, Cmd-C copies what is selected in the view, as
-    // the page would.
-    if (code.copyLines()) event.preventDefault();
-  } else if (
-    (event.key === "c" || event.key === "q") &&
-    !typing &&
-    !event.metaKey &&
-    !event.ctrlKey
-  ) {
-    const intent = event.key === "q" ? "ask" : "note";
-    // On a row of the file list, which the changes view leaves in sight, a note on (or a
-    // question about) that whole file or folder; else on the selected lines, unless the
-    // changes view covers them.
-    const row = files.focusedRow();
-    if (row) {
-      event.preventDefault();
-      pathNote.open(row.path, row.target, intent === "ask" ? { intent } : undefined);
-    } else if (!changes.isOpen()) {
-      event.preventDefault();
-      if (code.isRendered() && state.file) {
-        pathNote.open(state.file.path, "file", intent === "ask" ? { intent } : undefined);
-      } else if (intent === "ask") {
-        code.askOnSelection();
-      } else {
-        code.openComposer();
-      }
-    }
-  }
+pageKeys({
+  state,
+  codeEl,
+  views: {
+    code,
+    changes,
+    files,
+    tray,
+    runs,
+    runsMain,
+    map,
+    hub,
+    plan,
+    welcome,
+    finder,
+    mru,
+    pathNote,
+  },
+  go: {
+    goToTimeline,
+    goToCode,
+    goToMap,
+    hideViews,
+    showFiles,
+    showCode,
+    leaveFocus,
+    setTrayOpen,
+    inWorkspace,
+    inFocus,
+    isMapAlone,
+    isTrayOpen: () => trayOpen,
+  },
 });
 
 holdToTalk({
@@ -2137,7 +1901,7 @@ function setTrayOpen(open, { animate = true, persist = true } = {}) {
   if (animate && prev !== open) movePanes(apply);
   else apply();
 
-  if (persist) writeStorage(READER_TRAY_STORAGE_KEY, String(open));
+  if (persist) saveChoice(READER_TRAY_STORAGE_KEY, String(open));
   if (!open && $("tray").contains(document.activeElement)) codeEl.focus();
 }
 
@@ -2257,7 +2021,7 @@ $("toggle-map").addEventListener("click", () => {
 function setMapBeside(beside) {
   mapMode.beside = beside;
   mapMode.shows = "map";
-  writeStorage(MAP_BESIDE_KEY, String(beside));
+  saveChoice(MAP_BESIDE_KEY, String(beside));
   layout.setMapBeside(beside);
 }
 
@@ -2466,6 +2230,68 @@ $("open-usage").addEventListener("click", () => {
   usage.open();
 });
 
+// The view the Hub asked for, only in the repository it was asked for: a key left by an open
+// that never happened must not land in another project.
+function takePendingView(repo) {
+  try {
+    const pending = takePending(PENDING_VIEW);
+
+    return sameRepoPath(pending?.repoPath, repo.root) ? pending.view : null;
+  } catch {
+    // Not JSON: dropped, as the repository it was for is unknown.
+    return null;
+  }
+}
+
+// Shows `pendingView`, or the projects as Postil starts, or the view the page was left in.
+function showFirstView(settingsView, pendingView) {
+  if (pendingView) {
+    if (["hub", "runs", "reviews"].includes(pendingView)) {
+      showHub();
+
+      return;
+    }
+
+    syncModeNav("reader");
+    if (pendingView === "map") setMapOpen(true);
+  } else if (
+    !settingsView?.firstRun &&
+    !settingsView?.settings?.reopenLastProject &&
+    !navigator.webdriver &&
+    !sessionStorage.getItem("postil.greeted")
+  ) {
+    sessionStorage.setItem("postil.greeted", "1");
+    syncModeNav("reader");
+    welcome.show();
+  } else if (readChoice(MODE_STORAGE_KEY) === "hub") {
+    showHub({ persist: false });
+  } else {
+    syncModeNav("reader");
+  }
+}
+
+// Shows the pipeline or thread this project was opened for, if it was for one.
+async function goToPendingPipeline(repo) {
+  try {
+    const pending = takePending(PENDING_PIPELINE);
+    const target = pending?.pipelineId || pending?.threadId;
+    if (!target) return;
+
+    if (!sameRepoPath(pending.repoPath, repo.root)) {
+      showToast("Opened a different repository than the pending Hub run.");
+
+      return;
+    }
+
+    const { pipelineId, runId = null, threadId = null } = pending;
+    await focusPipelineInCurrentRepo(pipelineId, runId, threadId);
+    // The project was switched to show it: said, never silent (#364).
+    showToast(switchedToShowSays(repo.name, target));
+  } catch (error) {
+    showError(error.message ?? error);
+  }
+}
+
 async function start() {
   // The icons load beside the repository, not before it: the tree can draw without them.
   loadIcons();
@@ -2548,65 +2374,8 @@ async function start() {
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
 
-  // The view the Hub asked for, only in the repository it was asked for: a key left by an open
-  // that never happened must not land in another project.
-  const pendingViewRaw = sessionStorage.getItem(PENDING_VIEW_KEY);
-  let pendingView = null;
-  if (pendingViewRaw) {
-    sessionStorage.removeItem(PENDING_VIEW_KEY);
-    try {
-      const pending = JSON.parse(pendingViewRaw);
-      if (sameRepoPath(pending?.repoPath, repo.root)) pendingView = pending.view;
-    } catch {
-      // Not JSON: dropped, as the repository it was for is unknown.
-    }
-  }
-
-  if (pendingView) {
-    if (pendingView === "map") {
-      syncModeNav("reader");
-      setMapOpen(true);
-    } else if (pendingView === "hub" || pendingView === "runs" || pendingView === "reviews") {
-      showHub();
-    } else {
-      syncModeNav("reader");
-    }
-  } else if (
-    !settingsView?.firstRun &&
-    !settingsView?.settings?.reopenLastProject &&
-    !navigator.webdriver &&
-    !sessionStorage.getItem("postil.greeted")
-  ) {
-    sessionStorage.setItem("postil.greeted", "1");
-    syncModeNav("reader");
-    welcome.show();
-  } else if (readStorage(MODE_STORAGE_KEY) === "hub") {
-    showHub({ persist: false });
-  } else {
-    syncModeNav("reader");
-  }
-
-  const pendingPipelineRaw = sessionStorage.getItem(PENDING_PIPELINE_KEY);
-  if (pendingPipelineRaw) {
-    sessionStorage.removeItem(PENDING_PIPELINE_KEY);
-    try {
-      const pending = JSON.parse(pendingPipelineRaw);
-      const target = pending?.pipelineId || pending?.threadId;
-      if (sameRepoPath(pending?.repoPath, repo.root) && target) {
-        await focusPipelineInCurrentRepo(
-          pending.pipelineId,
-          pending.runId ?? null,
-          pending.threadId ?? null,
-        );
-        // The project was switched to show it: said, never silent (#364).
-        showToast(switchedToShowSays(repo.name, target));
-      } else if (target) {
-        showToast("Opened a different repository than the pending Hub run.");
-      }
-    } catch (error) {
-      showError(error.message ?? error);
-    }
-  }
+  showFirstView(settingsView, takePendingView(repo));
+  await goToPendingPipeline(repo);
 
   if (state.repo.bench) {
     await runBench(state.repo.bench, { code, codeEl });
