@@ -3,12 +3,8 @@
 
 import { laneLabel, prQuickFixAction, unpushedState } from "./hub.js";
 import { canRetryPipeline, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
-import {
-  buildItemTimeline,
-  isEmbeddablePipeline,
-  issueStageOfPipeline,
-  prMergeKey,
-} from "./timeline-model.js";
+import { buildItemTimeline } from "./timeline-model.js";
+import { isEmbeddablePipeline, issueStageOfPipeline, prMergeKey } from "./pipeline-rules.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -145,7 +141,7 @@ export function reviewStageOf(item) {
   return timeline?.stages?.find((stage) => stage.id === "review_ci") ?? null;
 }
 
-// Where the review of the pull request of `item` stands (timeline-model.js, `reviewStanding`).
+// Where the review of the pull request of `item` stands (review-standing.js, `reviewStanding`).
 export function reviewStandingOf(item) {
   return reviewStageOf(item)?.review ?? NO_REVIEW;
 }

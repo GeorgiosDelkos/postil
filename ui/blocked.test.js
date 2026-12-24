@@ -92,8 +92,8 @@ test("a blocked issue in Up next says what blocks it and stands after what is re
   assert.equal(blocked.blocked.url, api4.url);
   assert.equal(blocked.why, "Blocked by postil-playground-api#4");
   const triage = model.byId.get("issue:/web::6").timeline.stages.find((s) => s.id === "triage");
-  assert.equal(triage.actionHint, "Start anyway →");
-  assert.ok(triage.chips.some((chip) => chip.label === "Blocked"));
+  assert.equal(triage.state, "upcoming");
+  assert.equal(triage.headline, "Blocked by postil-playground-api#4");
 
   // Once work on it began, it no longer says so in Up next.
   const started = buildUnifiedHubModel({

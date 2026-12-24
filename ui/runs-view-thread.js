@@ -23,7 +23,7 @@ import {
   prNextStep,
   reviewStanding,
   summarizePostFixReview,
-} from "./timeline-model.js";
+} from "./review-standing.js";
 
 // `ui` is the view's own state: what is open, picked or busy for each thread is kept there.
 export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError }) {
@@ -208,7 +208,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     });
   }
 
-  // Where the review of the pull request of thread `record` stands (timeline-model.js,
+  // Where the review of the pull request of thread `record` stands (review-standing.js,
   // `reviewStanding`, which the Hub's Review stage reads too): its own `review` by the
   // settings' reviewers, a review stage of `pipeline`, a read-only review of the pull request
   // among the pipelines, a fix of it, or what GitHub decided. `workIds` are the runs that could

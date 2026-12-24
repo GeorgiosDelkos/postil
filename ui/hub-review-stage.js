@@ -14,7 +14,7 @@ import {
   summarizePrReadiness,
 } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { summarizePostFixReview } from "./timeline-model.js";
+import { summarizePostFixReview } from "./review-standing.js";
 import { effectiveStagePr, NO_REVIEW } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 

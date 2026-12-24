@@ -20,7 +20,7 @@ import {
 } from "./hub.js";
 import { effortSelect, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { stageWord } from "./effort.js";
-import { issueStageOfPipeline, prStageOfPipeline } from "./timeline-model.js";
+import { issueStageOfPipeline, prStageOfPipeline } from "./pipeline-rules.js";
 import { hasPlanJudge } from "./hub-lane.js";
 
 const LANE_SAYS = {

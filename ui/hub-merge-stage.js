@@ -6,7 +6,7 @@ import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { checkBucket, checksRanOn, isConflictingPr, openPrInfo } from "./hub.js";
 import { isFailingCheck, pullWorkText } from "./runs-overview.js";
-import { evaluatePostedPrReview } from "./timeline-model.js";
+import { evaluatePostedPrReview } from "./review-standing.js";
 import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 import { buildStageFallbackCard, switchPill } from "./hub-stage-cards.js";

@@ -5,7 +5,7 @@ import { el } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { laneLabel } from "./hub.js";
 import { canRetryPipeline } from "./runs-overview.js";
-import { isItemLaneDiscarded } from "./timeline-model.js";
+import { isItemLaneDiscarded } from "./pipeline-rules.js";
 import { planGateOf, runToStopOf, standsElsewhere, endedStageError } from "./hub-stages.js";
 
 // Every builder here, and those of the Review and the Merge stage, returns `{ nodes, acts }`:

@@ -8,7 +8,7 @@ import { el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { filesLabel, duplicateNote, formatAge, issueHasReadyPr, itemKey } from "./hub.js";
 import { canRetryPipeline } from "./runs-overview.js";
-import { prStageOfPipeline } from "./timeline-model.js";
+import { prStageOfPipeline } from "./pipeline-rules.js";
 
 const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
 
