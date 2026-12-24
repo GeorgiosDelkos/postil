@@ -250,10 +250,10 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 }
 
 // What a pull request's page says of a fix of it that is not pushed (`unpushedFixOf` in
-// hub-model.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is whether the
-// page shows the fix's thread in place of its own pipeline: as the engineer `chose` of this
-// fix (`{ pipelineId, shown }`; a choice of an earlier fix says nothing of a later one), and
-// until then when pushing is what the Review stage, the one open, waits for. A fix made on a
+// hub-model-pipelines.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is
+// whether the page shows the fix's thread in place of its own pipeline: as the engineer `chose`
+// of this fix (`{ pipelineId, shown }`; a choice of an earlier fix says nothing of a later one),
+// and until then when pushing is what the Review stage, the one open, waits for. A fix made on a
 // head the pull request moved on from (`outdated`) is said to be out of date, and never leads.
 export function fixNoticeOf(item, stage, chose = null) {
   const fix = item?.unpushedFix ?? null;

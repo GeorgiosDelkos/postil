@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  buildUnifiedHubModel,
-  openProjectOffHub,
-  shownOnHub,
-  staleText,
-  unifiedItemId,
-  unpushedFixOf,
-  waitingRunOf,
-} from "./hub-model.js";
+import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
+import { unpushedFixOf } from "./hub-model-pipelines.js";
+import { shownOnHub } from "./hub-model-plans.js";
+import { waitingRunOf } from "./hub-model-runs.js";
 import { laneOf } from "./line-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { approveBody, planLists, waitMark, waitingIn } from "./hub-answer.js";
+import { waitMark, waitingIn } from "./hub-answer.js";
+import { approveBody, planLists } from "./hub-answer-gate.js";
 
 const permission = {
   kind: "permission",

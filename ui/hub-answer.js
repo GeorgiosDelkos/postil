@@ -10,13 +10,12 @@
 // shows, and is discarded here as there (issue #308): deciding in place is never deciding on
 // less.
 
-import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
+import { confirmPill, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
-import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
-import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
+import { gateButtons, gateForm } from "./hub-answer-gate.js";
 import { keptQuestion } from "./question-form.js";
 import { foldRun } from "./run-fold.js";
 import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
@@ -57,29 +56,6 @@ export function waitMark(target, items) {
   };
 }
 
-// The body of a plan's approval at its gate, as the open project's gate sends it
-// (`ApproveGateRequest`, src/run/pipeline.rs): the judge's proposals ticked, and what the
-// engineer wrote for the implementer, or null.
-export function approveBody(pipelineId, checked, say) {
-  const text = String(say ?? "").trim();
-  return {
-    pipeline: pipelineId,
-    acceptedProposals: [...checked],
-    extraInstructions: text || null,
-  };
-}
-
-// The lists of plan `plan` the gate shows under its steps, each with its heading, as the open
-// project's gate names them: what must stay true, the risks and the tests. Empty ones are left
-// out.
-export function planLists(plan) {
-  return [
-    ["What must stay true", plan?.invariants],
-    ["Risks", plan?.risks],
-    ["Tests", plan?.tests],
-  ].filter(([, items]) => Array.isArray(items) && items.length > 0);
-}
-
 // `dialogEl` becomes the sheet. `onSwitch(repoPath, pipelineId, runId)` opens the repository,
 // `onAnswered(text)` follows an answer taken (the Hub reads itself again and says so),
 // `onError(text)` says what failed, and `focusBack()` finds where the focus goes when the
@@ -99,16 +75,21 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // What the Hub last said waits there (`waitMark`), to read it again once that changes.
   let seen = null;
 
+  // Turns to `what`, or to nothing, with nothing drawn or read of it yet.
+  function show(what) {
+    target = what;
+    permission = null;
+    asking = null;
+    seen = null;
+  }
+
   const panel = sheet({
     dialogEl,
     title: "Waits for you",
     onClose: () => {
       const back = opener;
-      target = null;
       opener = null;
-      permission = null;
-      asking = null;
-      seen = null;
+      show(null);
       if (back?.isConnected) back.focus();
       else focusBack();
     },
@@ -231,6 +212,13 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     if (asked || lost) (node ?? dialogEl.querySelector(".sheet-head button"))?.focus();
   }
 
+  // Says `text` in place of what waited, over `buttons`.
+  function sayOnly(text, { tone = null, buttons = [], focus }) {
+    say(text, tone);
+    foot(buttons);
+    focusOn(null, focus);
+  }
+
   function drawRun(run, focus) {
     const { permission: open } = waitingIn(run);
     const parts = [];
@@ -245,9 +233,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     asking = keptQuestion(asking, run, answerQuestion);
     if (asking) parts.push(asking.form);
     if (parts.length === 0) {
-      say("Nothing waits for an answer here any more.");
-      foot(stopButton(run));
-      focusOn(null, focus);
+      sayOnly("Nothing waits for an answer here any more.", { buttons: stopButton(run), focus });
 
       return;
     }
@@ -264,133 +250,14 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     permission = null;
     asking = null;
     if (pipe?.status !== "awaitingGate") {
-      say("The plan waits no more: it was approved, sent back or discarded.");
-      foot();
-      focusOn(null, focus);
+      sayOnly("The plan waits no more: it was approved, sent back or discarded.", { focus });
 
       return;
     }
 
-    const plan = pipe.plan;
-    const judge = pipe.planJudge;
-    const parts = [];
-
-    // The files a plan names are its repository's, not the open project's, which the code
-    // pane shows: none is made a link to open.
-    const md = (text, className) => markdownView(text, className, { files: false });
-    const inline = (node, text) => fillInlineMarkdown(node, text, { files: false });
-    if (plan?.summary) parts.push(md(plan.summary, "hub-prose"));
-    if (plan?.approach) parts.push(md(plan.approach, "hub-prose md-soft"));
-    if (!plan) parts.push(md(pipe.planReply || "No structured plan captured.", "hub-prose"));
-    if (plan?.steps?.length) {
-      const list = el("ol", "plan-steps hub-answer-steps");
-      for (const step of plan.steps) {
-        const row = el("li");
-        if (step.path) row.append(el("code", "plan-path", step.path), " — ");
-        row.append(inline(el("span"), step.change ?? ""));
-        list.append(row);
-      }
-      parts.push(list);
-    }
-
-    // What the open project's gate shows behind an icon each (runs-view-gate.js, `renderPlanGate`).
-    for (const [heading, items] of planLists(plan)) {
-      parts.push(el("h4", "hub-answer-head", heading));
-      const list = el("ul", "plan-steps");
-      for (const item of items) list.append(inline(el("li"), String(item)));
-      parts.push(list);
-    }
-
-    if (judge?.verdict || judge?.critique) {
-      parts.push(el("h4", "hub-answer-head", `Judge${judge.verdict ? `: ${judge.verdict}` : ""}`));
-      if (judge.critique) parts.push(md(judge.critique, "hub-prose md-soft"));
-    }
-
-    const checked = new Set(pipe.acceptedProposals ?? []);
-    const proposals = judge?.proposals ?? [];
-    if (proposals.length) {
-      const group = el("fieldset", "hub-answer-proposals");
-      group.append(el("legend", "hub-answer-head", "The judge's proposals to take"));
-      for (const prop of proposals) {
-        const label = el("label", "hub-answer-proposal");
-        const box = el("input");
-        box.type = "checkbox";
-        box.checked = checked.has(prop.id);
-        box.addEventListener("change", () => {
-          if (box.checked) checked.add(prop.id);
-          else checked.delete(prop.id);
-        });
-        const text = el("span", "hub-answer-proposal-text");
-        text.append(el("strong", "", prop.title ?? prop.id));
-        if (prop.detail) text.append(md(prop.detail, "md-small md-soft"));
-        label.append(box, text);
-        group.append(label);
-      }
-
-      parts.push(group);
-    }
-
-    const fieldId = `${dialogEl.id}-say`;
-    const sayLabel = el(
-      "label",
-      "hub-answer-head",
-      "Instructions for the planner or the implementer",
-    );
-    sayLabel.htmlFor = fieldId;
-    const field = el("textarea", "field hub-answer-say");
-    field.id = fieldId;
-    field.rows = 3;
-    field.placeholder = "Say what to change";
-    field.value = pipe.extraInstructions ?? "";
-    parts.push(sayLabel, field);
-    panel.body.replaceChildren(...parts);
-
-    // Taken as drawn: an answer goes to the plan this sheet shows.
-    const { pipelineId, repoName, repoPath } = target;
-    const revise = pill("Ask for another plan", () => {
-      const feedback = field.value.trim();
-      if (!feedback) {
-        showToast("Say what to change first.", "you");
-        field.focus();
-        return;
-      }
-      void send(
-        "api/lane/gate/revise",
-        { pipeline: pipelineId, feedback },
-        `Asked for another plan of ${pipelineId} in ${repoName}`,
-      );
-    });
-    const approve = pill(
-      "Approve",
-      () =>
-        void send(
-          "api/lane/gate/approve",
-          approveBody(pipelineId, checked, field.value),
-          `Approved the plan of ${pipelineId} in ${repoName}`,
-        ),
-      { main: true, icon: "check" },
-    );
-    approve.title = "Start the work. What you wrote goes with the plan.";
-
-    // As the open project's gate: held, or clicked twice, as nothing brings it back.
-    const discard = holdButton(
-      "trash",
-      "Discard the plan",
-      () =>
-        void send(
-          "api/lane/gate/discard",
-          { repo: repoPath, pipeline: pipelineId },
-          `Discarded the plan of ${pipelineId} in ${repoName}`,
-          { addressed: false },
-        ),
-      // A double click is not two, as at the open project's gate.
-      {
-        key: `hub-answer-discard:${pipelineId}`,
-        ...confirmOf.gateDiscard(repoPath, pipelineId, {
-          plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
-        }),
-      },
-    );
+    const form = gateForm(pipe, `${dialogEl.id}-say`);
+    panel.body.replaceChildren(...form.parts);
+    const { discard, revise, approve } = gateButtons(pipe, form, target, send);
     foot([discard, revise, approve]);
     focusOn(approve, focus);
   }
@@ -400,34 +267,27 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   async function reload({ focus = false } = {}) {
     const shown = target;
     if (!shown) return;
+
+    const atGate = shown.kind === "gate";
+    const route = atGate ? "api/pipelines" : `api/run?id=${encodeURIComponent(shown.runId)}`;
     try {
-      if (shown.kind === "gate") {
-        const response = await fetch(repoRoute("api/pipelines", shown.repoPath));
-        if (!response.ok) throw new Error(await response.text());
+      const response = await fetch(repoRoute(route, shown.repoPath));
+      if (!response.ok) throw new Error(await response.text());
 
-        const list = await response.json();
-        if (target !== shown) return;
+      const read = await response.json();
+      if (target !== shown) return;
 
+      if (atGate) {
+        const list = Array.isArray(read) ? read : [];
         drawGate(
-          (Array.isArray(list) ? list : []).find((p) => p.id === shown.pipelineId),
+          list.find((pipe) => pipe.id === shown.pipelineId),
           focus,
         );
       } else {
-        const route = `api/run?id=${encodeURIComponent(shown.runId)}`;
-        const response = await fetch(repoRoute(route, shown.repoPath));
-        if (!response.ok) throw new Error(await response.text());
-
-        const run = await response.json();
-        if (target !== shown) return;
-
-        drawRun(run, focus);
+        drawRun(read, focus);
       }
     } catch (error) {
-      if (target !== shown) return;
-
-      say(errorText(error), "fail");
-      foot();
-      focusOn(null, focus);
+      if (target === shown) sayOnly(errorText(error), { tone: "fail", focus });
     }
   }
 
@@ -458,10 +318,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   async function open(what, from = null) {
     const active = document.activeElement;
     opener = from ?? (active && active !== document.body ? active : null);
-    target = what;
-    permission = null;
-    asking = null;
-    seen = null;
+    show(what);
     panel.heading.textContent =
       what.kind === "gate"
         ? `The plan waits in ${what.repoName}`
