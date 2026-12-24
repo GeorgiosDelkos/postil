@@ -267,6 +267,13 @@ test("a labeled link keeps its label whatever blanks and signs are in it", () =>
   assert.equal(edgeOf("A -- -1 --> B"), "A|B|-1|solid|end");
   assert.equal(edgeOf("A -. maybe .-> B"), "A|B|maybe|dotted|end");
   assert.equal(edgeOf("A == surely ==> B"), "A|B|surely|thick|end");
+  // A label of one character ends at the first arrow too.
+  const chain = parseMermaid("graph TB\nA -- y --- B --> C");
+  assert.deepEqual([...chain.nodes.keys()], ["A", "B", "C"]);
+  assert.deepEqual(
+    chain.edges.map(({ label }) => label),
+    ["y", ""],
+  );
   // With no label between its halves, it is a link all the same.
   assert.equal(edgeOf("A -- --> B"), "A|B||solid|end");
   assert.equal(edgeOf("A -.   .-> B"), "A|B||dotted|end");
