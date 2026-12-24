@@ -3,17 +3,17 @@
 // judge and publish.
 
 import { hero, peekRow, pill } from "./cockpit-parts.js";
-import { el, keepFocus, webUrl } from "./dom.js";
+import { countText, el, errorText, keepFocus, webUrl } from "./dom.js";
 import { forgetArmed } from "./second-click.js";
 import { carriedEffort, effortAsk, effortView, effortWord } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { openNewSheet } from "./new-sheet.js";
-import { fetchJson, planActions } from "./plan-actions.js";
+import { planActions, sendJson } from "./plan-actions.js";
 import { planDock } from "./plan-dock.js";
 import {
   PLAN_QUICK_ACTIONS,
-  formatStepsForEditor,
+  editorDraft,
   hasActivePlanRun,
   isPlanReadyToPublish,
   planTag,
@@ -92,9 +92,50 @@ export function planView({
     onChange: () => {
       ui.modelsSeq += 1;
       settleEfforts();
-      if (isRendered()) render();
+      render();
     },
     onError: () => {},
+  });
+
+  const actions = planActions({
+    ui,
+    upsertPlan,
+    syncActiveBadge,
+    syncPoll,
+    turnState,
+    editDraftFor,
+    isEditDraftDirty,
+    isBusy,
+    render,
+    onLaunchLane,
+    onError,
+    onNotice,
+  });
+  const { queuePlanPatch, sendTurn, triggerJudge } = actions;
+  const { peeksOf } = planParts({
+    ui,
+    mdOptsFor,
+    showPart,
+    editDraftFor,
+    queuePlanPatch,
+    isBusy,
+    sendTurn,
+    onOpenHubIssue,
+    render,
+  });
+  const { drawDock } = planDock({
+    ui,
+    models,
+    getSettingsView,
+    dockLinks,
+    plannerOf,
+    pickModel,
+    pickEffort,
+    partOf,
+    showPart,
+    render,
+    isBusy,
+    actions,
   });
 
   // Asks for the models of the settings' agents, and for the effort of the planner's.
@@ -193,52 +234,42 @@ export function planView({
       return ui.loadPromise;
     }
 
+    ui.loadPromise = readPlans(background);
+
+    return ui.loadPromise;
+  }
+
+  async function readPlans(background) {
     ui.refreshing = true;
     const epochAtStart = ui.loadEpoch;
-    const promise = (async () => {
-      try {
-        const response = await fetch("api/plans");
-        const text = await response.text();
-        if (!response.ok) throw new Error(text || `Failed to load plans (${response.status})`);
+    try {
+      const response = await fetch("api/plans");
+      const text = await response.text();
+      if (!response.ok) throw new Error(text || `Failed to load plans (${response.status})`);
 
-        // Discard stale poll response if a local mutation happened while this GET was in flight.
-        if (ui.loadEpoch !== epochAtStart) {
-          syncPoll();
-          return;
-        }
+      // Discard stale poll response if a local mutation happened while this GET was in flight.
+      if (ui.loadEpoch !== epochAtStart) return;
+      if (background && text === ui.lastJson) return;
 
-        if (background && text === ui.lastJson) {
-          syncPoll();
-          return;
-        }
-
-        ui.lastJson = text;
-        const data = JSON.parse(text);
-        ui.plans = Array.isArray(data?.plans) ? data.plans : [];
-        ui.ghAvailable = data?.ghAvailable !== false;
-        ui.loaded = true;
-        syncActiveBadge();
-        if (isRendered()) {
-          render();
-        }
-
-        syncPoll();
-      } catch (error) {
-        if (!background) onError?.(String(error?.message ?? error));
-        // Always reschedule polling after a transient error so active plans keep syncing.
-        syncPoll();
-      } finally {
-        ui.refreshing = false;
-        ui.loadPromise = null;
-        if (ui.refreshAgain) {
-          ui.refreshAgain = false;
-          void load({ background: true });
-        }
+      ui.lastJson = text;
+      const data = JSON.parse(text);
+      ui.plans = Array.isArray(data?.plans) ? data.plans : [];
+      ui.ghAvailable = data?.ghAvailable !== false;
+      ui.loaded = true;
+      syncActiveBadge();
+      render();
+    } catch (error) {
+      if (!background) onError?.(errorText(error));
+    } finally {
+      // Also after a transient error, so active plans keep syncing.
+      syncPoll();
+      ui.refreshing = false;
+      ui.loadPromise = null;
+      if (ui.refreshAgain) {
+        ui.refreshAgain = false;
+        void load({ background: true });
       }
-    })();
-    ui.loadPromise = promise;
-
-    return promise;
+    }
   }
 
   // What is open of `plan`.
@@ -260,11 +291,18 @@ export function planView({
     return plan.document || !plan.turns?.length ? "plan" : "talk";
   }
 
-  const turnState = (plan) => ({
-    document: JSON.stringify(plan.document ?? null),
-    subIssues: JSON.stringify(plan.subIssues ?? []),
-    judge: JSON.stringify(plan.judge ?? null),
-  });
+  function turnState(plan) {
+    return {
+      document: JSON.stringify(plan.document ?? null),
+      subIssues: JSON.stringify(plan.subIssues ?? []),
+      judge: JSON.stringify(plan.judge ?? null),
+    };
+  }
+
+  // Whether a turn of `plan` runs, or was just asked for.
+  function isBusy(plan) {
+    return Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+  }
 
   // Whether the judge's word is still the last one: a plan written again since has no verdict.
   function isJudged(plan) {
@@ -277,30 +315,8 @@ export function planView({
     render();
   }
 
-  function initialEditDraft(plan) {
-    const doc = plan.document ?? {
-      summary: "",
-      approach: "",
-      steps: [],
-      invariants: [],
-      risks: [],
-      tests: [],
-    };
-    return {
-      title: plan.title,
-      goal: plan.goal ?? "",
-      labels: (plan.labels ?? []).join(", "),
-      summary: doc.summary ?? "",
-      approach: doc.approach ?? "",
-      steps: formatStepsForEditor(doc.steps),
-      invariants: (doc.invariants ?? []).join("\n"),
-      risks: (doc.risks ?? []).join("\n"),
-      tests: (doc.tests ?? []).join("\n"),
-    };
-  }
-
   function editDraftFor(plan) {
-    const now = initialEditDraft(plan);
+    const now = editorDraft(plan);
     const kept = ui.editDrafts.get(plan.id);
     // One nothing was typed in follows the plan, which the planner may have changed since.
     if (kept && (isEditDraftDirty(kept) || !differs(kept.base, now))) return kept;
@@ -327,27 +343,36 @@ export function planView({
     return { agent: plan.agent || fallback || enabled[0] || "", enabled };
   }
 
+  // What the card of `plan` says of it, and how it looks (`hero`).
+  function stateOf(plan) {
+    if (plan.activeRunId) {
+      return { tone: "work", title: liveTitle(plan), busy: true, agent: plannerOf(plan).agent };
+    }
+    if (plan.lastError) {
+      return { tone: "fail", icon: "alertCircle", title: "The planner stopped" };
+    }
+    if (plan.publishedIssues?.length) {
+      const number = primaryPublishedIssue(plan)?.number ?? "";
+
+      return { tone: "done", title: `Published as #${number}` };
+    }
+    if (isJudged(plan) && plan.judge.verdict !== "approve") {
+      return { tone: "you", icon: "scale", title: "The judge asks for changes" };
+    }
+    if (isPlanReadyToPublish(plan)) return { tone: "you", title: "The plan is ready" };
+
+    return { tone: "rest", title: "No plan yet" };
+  }
+
   function buildHead(plan) {
-    const { agent } = plannerOf(plan);
     const source = plan.sourceIssue;
     const steps = plan.document?.steps?.length ?? 0;
     const sub = [
       planTag(plan.id),
-      steps > 0 && `${steps} step${steps === 1 ? "" : "s"}`,
+      steps > 0 && countText(steps, "step"),
       source && sourceLink(source),
       ...(plan.labels ?? []).slice(0, 3),
     ];
-    const state = plan.activeRunId
-      ? { tone: "work", title: liveTitle(plan), busy: true, agent }
-      : plan.lastError
-        ? { tone: "fail", icon: "alertCircle", title: "The planner stopped" }
-        : plan.publishedIssues?.length
-          ? { tone: "done", title: `Published as #${primaryPublishedIssue(plan)?.number ?? ""}` }
-          : isJudged(plan) && plan.judge.verdict !== "approve"
-            ? { tone: "you", icon: "scale", title: "The judge asks for changes" }
-            : isPlanReadyToPublish(plan)
-              ? { tone: "you", title: "The plan is ready" }
-              : { tone: "rest", title: "No plan yet" };
     const end = [];
     if (plan.lastError && !plan.activeRunId) {
       const lastKind = ui.lastRunKind.get(plan.id) ?? "turn";
@@ -364,7 +389,7 @@ export function planView({
       }
     }
 
-    const head = hero({ icon: "plan", ...state, sub, end });
+    const head = hero({ icon: "plan", ...stateOf(plan), sub, end });
     head.classList.add("runs-detail-title-group");
     if (plan.goal) head.title = plan.goal;
 
@@ -387,46 +412,7 @@ export function planView({
     plan.live?.activity ||
     (plan.activeRole === "judge" ? "The judge reads it" : "Reading the code");
 
-  const actions = planActions({
-    ui,
-    upsertPlan,
-    syncActiveBadge,
-    syncPoll,
-    turnState,
-    editDraftFor,
-    isEditDraftDirty,
-    renderMain,
-    render,
-    onLaunchLane,
-    onError,
-    onNotice,
-  });
-  const { queuePlanPatch, sendTurn, triggerJudge } = actions;
-  const { peeksOf } = planParts({
-    ui,
-    mdOptsFor,
-    showPart,
-    editDraftFor,
-    queuePlanPatch,
-    sendTurn,
-    onOpenHubIssue,
-    render,
-  });
-  const { drawDock } = planDock({
-    ui,
-    models,
-    getSettingsView,
-    dockLinks,
-    plannerOf,
-    pickModel,
-    pickEffort,
-    partOf,
-    showPart,
-    render,
-    actions,
-  });
-
-  function renderMain() {
+  function render() {
     if (!isRendered() || !ui.dom) return;
 
     const { dom } = ui;
@@ -511,8 +497,12 @@ export function planView({
     ui.talkAt = talk;
   }
 
-  function render() {
-    renderMain();
+  // Makes the plan `asked` for on the server, and keeps it.
+  async function createPlan(asked) {
+    const created = await sendJson("api/plans", asked);
+    upsertPlan(created);
+
+    return created;
   }
 
   // `typed` is what the new issue's sheet held, when the engineer changed their mind there.
@@ -541,18 +531,13 @@ export function planView({
         switchKind: canCreateIssue() ? newIssue : null,
         async create({ repo, title, body, labels, start }) {
           const goal = body.trim();
-          const created = await fetchJson("api/plans", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              repoPath: repo,
-              repoName: repos.find((r) => r.path === repo)?.name ?? "",
-              title,
-              goal,
-              labels,
-            }),
+          const created = await createPlan({
+            repoPath: repo,
+            repoName: repos.find((r) => r.path === repo)?.name ?? "",
+            title,
+            goal,
+            labels,
           });
-          upsertPlan(created);
           onPlanCreated?.(created);
           render();
           const { prompt } = PLAN_QUICK_ACTIONS[0];
@@ -564,6 +549,12 @@ export function planView({
     }
   }
 
+  function findForIssue(repoPath, number) {
+    return (
+      ui.plans.find((p) => p.repoPath === repoPath && p.sourceIssue?.number === number) ?? null
+    );
+  }
+
   async function openForIssue(item) {
     if (!item?.repoPath) return;
 
@@ -573,7 +564,7 @@ export function planView({
     ui.openingIssues.add(issueKey);
     try {
       for (let attempt = 0; attempt < 2 && !ui.loaded; attempt += 1) {
-        await load({ background: false });
+        await load();
       }
 
       if (!ui.loaded) {
@@ -584,38 +575,27 @@ export function planView({
         return;
       }
 
-      const existing = ui.plans.find(
-        (p) => p.repoPath === item.repoPath && p.sourceIssue?.number === item.number,
-      );
+      const existing = findForIssue(item.repoPath, item.number);
       if (existing) {
         render();
 
         return existing;
       }
 
-      const created = await fetchJson("api/plans", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          repoPath: item.repoPath,
-          repoName: item.repoName ?? "",
-          title: item.title || `Issue #${item.number}`,
-          goal: item.body || "",
-          labels: item.labels ?? [],
-          sourceIssue: {
-            number: item.number,
-            title: item.title || `Issue #${item.number}`,
-            url: item.url || "",
-            role: "source",
-          },
-        }),
+      const title = item.title || `Issue #${item.number}`;
+      const created = await createPlan({
+        repoPath: item.repoPath,
+        repoName: item.repoName ?? "",
+        title,
+        goal: item.body || "",
+        labels: item.labels ?? [],
+        sourceIssue: { number: item.number, title, url: item.url || "", role: "source" },
       });
-      upsertPlan(created);
       render();
 
       return created;
     } catch (error) {
-      onError?.(String(error?.message ?? error));
+      onError?.(errorText(error));
 
       return null;
     } finally {
@@ -689,7 +669,7 @@ export function planView({
   return {
     mountEmbedded,
     unmountEmbedded,
-    isEmbedded: () => ui.embeddedHost !== null,
+    isEmbedded: isRendered,
     // Closes what is open over the dock, and whether anything was.
     closeDrawer() {
       if (!ui.dom || ui.dom.drawer.hidden) return false;
@@ -704,11 +684,7 @@ export function planView({
     openCreateDialog,
     openForIssue,
     sessions: () => ui.plans,
-    findForIssue(repoPath, number) {
-      return (
-        ui.plans.find((p) => p.repoPath === repoPath && p.sourceIssue?.number === number) ?? null
-      );
-    },
+    findForIssue,
     changed() {
       if (isRendered() || hasActivePlanRun(ui.plans)) {
         void load({ background: true });
@@ -722,7 +698,7 @@ export function planView({
     invalidateModels() {
       models.reset();
       ui.modelsSeq += 1;
-      if (isRendered()) render();
+      render();
     },
     hasDraft: () => draftTargetPlanId() !== null,
     // Brings what is written and not saved in view, the cursor in it. The Hub has its plan open.

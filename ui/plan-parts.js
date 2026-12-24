@@ -15,6 +15,7 @@ export function planParts({
   showPart,
   editDraftFor,
   queuePlanPatch,
+  isBusy,
   sendTurn,
   onOpenHubIssue,
   render,
@@ -30,7 +31,7 @@ export function planParts({
 
   function buildIssues(plan) {
     const box = el("div", "plan-issues");
-    const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    const busy = isBusy(plan);
     for (const issue of plan.publishedIssues ?? []) {
       const row = el("div", "row-line tone-done");
       const end = el("span", "row-end");
@@ -49,7 +50,7 @@ export function planParts({
     for (const sub of plan.subIssues ?? []) box.append(buildSubIssue(plan, sub));
 
     const tools = el("div", "plan-tools");
-    const add = pill("Add one", () => void addSubIssue(plan), {
+    const add = pill("Add one", () => addSubIssue(plan), {
       icon: "plus",
       disabled: Boolean(plan.activeRunId),
       key: "sub-add",
@@ -77,9 +78,19 @@ export function planParts({
     return link;
   }
 
+  // Changes the sub-issues of `plan`: `change(subs, latest)` makes the new list from those the
+  // plan has by then.
+  const patchSubs = (plan, change) =>
+    void queuePlanPatch(plan.id, (latest) => ({
+      subIssues: change(latest.subIssues ?? [], latest),
+    }));
+
+  // The same for sub-issue `id` alone.
+  const patchSub = (plan, id, patch) =>
+    patchSubs(plan, (subs) => subs.map((sub) => (sub.id === id ? { ...sub, ...patch } : sub)));
+
   function addSubIssue(plan) {
-    return queuePlanPatch(plan.id, (latest) => {
-      const latestSubs = latest.subIssues ?? [];
+    patchSubs(plan, (latestSubs, latest) => {
       const maxNum = latestSubs.reduce((max, s) => {
         const m = /^S(\d+)$/.exec(s.id ?? "");
         return m ? Math.max(max, Number(m[1])) : max;
@@ -94,7 +105,7 @@ export function planParts({
         included: true,
       };
 
-      return { subIssues: [...latestSubs, added] };
+      return [...latestSubs, added];
     });
   }
 
@@ -104,13 +115,7 @@ export function planParts({
       checked: sub.included !== false,
       disabled: Boolean(sub.issueNumber) || Boolean(plan.activeRunId),
       ariaLabel: `Include sub-issue ${sub.title}`,
-      onChange: (checked) => {
-        void queuePlanPatch(plan.id, (latest) => ({
-          subIssues: (latest.subIssues ?? []).map((s) =>
-            s.id === sub.id ? { ...s, included: checked } : s,
-          ),
-        }));
-      },
+      onChange: (included) => patchSub(plan, sub.id, { included }),
     });
     const draftKey = `${plan.id}:${sub.id}`;
     const title = el("input", "field plan-subissue-title-input");
@@ -125,13 +130,7 @@ export function planParts({
     title.addEventListener("change", () => {
       const trimmed = title.value.trim();
       ui.subTitleDrafts.delete(draftKey);
-      if (!trimmed || trimmed === sub.title) return;
-
-      void queuePlanPatch(plan.id, (latest) => ({
-        subIssues: (latest.subIssues ?? []).map((s) =>
-          s.id === sub.id ? { ...s, title: trimmed } : s,
-        ),
-      }));
+      if (trimmed && trimmed !== sub.title) patchSub(plan, sub.id, { title: trimmed });
     });
     const after = sub.dependsOn?.length ? `After ${sub.dependsOn.join(", ")}` : "";
     const text = el("div", "row-text");
@@ -145,9 +144,7 @@ export function planParts({
     } else {
       const remove = () => {
         ui.subTitleDrafts.delete(draftKey);
-        void queuePlanPatch(plan.id, (latest) => ({
-          subIssues: (latest.subIssues ?? []).filter((s) => s.id !== sub.id),
-        }));
+        patchSubs(plan, (subs) => subs.filter((s) => s.id !== sub.id));
       };
       end.append(iconButton("close", `Remove ${sub.title}`, remove));
     }
@@ -189,7 +186,7 @@ export function planParts({
     if (!judge.proposals?.length) return box;
 
     const selected = proposalSetFor(plan);
-    const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    const busy = isBusy(plan);
     const apply = pill(
       "Put the picked ones in the plan",
       () => {
@@ -266,7 +263,7 @@ export function planParts({
   // What there is of a plan before its first draft: the three ways to one.
   function buildStart(plan) {
     const cards = el("div", "lane-cards is-three");
-    const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    const busy = isBusy(plan);
     const card = (icon, name, says, run, disabled) => {
       const button = plainButton("lane-card");
       button.disabled = disabled;
@@ -319,7 +316,7 @@ export function planParts({
       ui.liveRefs.replyEl = replyEl;
     }
 
-    if (plan.document && !plan.activeRunId && !ui.startingTurn.has(plan.id)) {
+    if (plan.document && !isBusy(plan)) {
       const asks = el("div", "plan-tools");
       for (const [index, label, icon] of [
         [1, "Ask me first", "ask"],

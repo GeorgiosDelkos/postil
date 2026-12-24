@@ -1,16 +1,16 @@
 // What is asked of the server about a plan (src/plans.rs), for the plan's page (plan-view.js): a
 // turn of the planner or the judge, an edit, its issues, and a run that starts from it.
 
+import { errorText } from "./dom.js";
 import { parseIssueLabels } from "./hub.js";
 import {
-  parseLinesList,
-  parseStepsList,
+  draftDocument,
   planDocumentToMarkdown,
   planTag,
   primaryPublishedIssue,
 } from "./plan-helpers.js";
 
-export async function fetchJson(url, options) {
+async function fetchJson(url, options) {
   const response = await fetch(url, options);
   const text = await response.text();
   if (!response.ok) {
@@ -27,6 +27,14 @@ export async function fetchJson(url, options) {
   return text ? JSON.parse(text) : null;
 }
 
+// Sends `body` to `url` as JSON, and resolves to the JSON it answers with.
+export const sendJson = (url, body, method = "POST") =>
+  fetchJson(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
 export function planActions({
   ui,
   upsertPlan,
@@ -35,12 +43,32 @@ export function planActions({
   turnState,
   editDraftFor,
   isEditDraftDirty,
-  renderMain,
+  isBusy,
   render,
   onLaunchLane,
   onError,
   onNotice,
 }) {
+  // Runs `work` with `plan` among `under`, the plans the page shows as being at it.
+  async function during(under, plan, work) {
+    under.add(plan.id);
+    render();
+    try {
+      await work();
+    } catch (error) {
+      onError?.(errorText(error));
+    } finally {
+      under.delete(plan.id);
+      render();
+    }
+  }
+
+  // `updated` is a plan as the server has it now.
+  function show(updated) {
+    upsertPlan(updated);
+    render();
+  }
+
   async function saveEditDraft(plan) {
     const draft = editDraftFor(plan);
     const title = draft.title.trim();
@@ -50,64 +78,31 @@ export function planActions({
       return;
     }
 
-    ui.savingEdit.add(plan.id);
-    renderMain();
-    try {
-      const summary = draft.summary.trim();
-      const approach = draft.approach.trim();
-      const steps = parseStepsList(draft.steps);
-      const invariants = parseLinesList(draft.invariants);
-      const risks = parseLinesList(draft.risks);
-      const tests = parseLinesList(draft.tests);
-      const hasDoc = Boolean(
-        summary || approach || steps.length || invariants.length || risks.length || tests.length,
-      );
-      const updated = await fetchJson("api/plans/update", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: plan.id,
-          title,
-          goal: draft.goal.trim(),
-          labels: parseIssueLabels(draft.labels),
-          document: hasDoc
-            ? {
-                summary: summary || title,
-                approach,
-                steps,
-                invariants,
-                risks,
-                tests,
-              }
-            : null,
-        }),
-      });
+    await during(ui.savingEdit, plan, async () => {
+      const edited = {
+        id: plan.id,
+        title,
+        goal: draft.goal.trim(),
+        labels: parseIssueLabels(draft.labels),
+        document: draftDocument(draft, title),
+      };
+      const updated = await sendJson("api/plans/update", edited, "PUT");
       ui.editDrafts.delete(plan.id);
       upsertPlan(updated);
       ui.parts.set(plan.id, "plan");
       onNotice?.("Plan saved.");
       render();
-    } catch (error) {
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.savingEdit.delete(plan.id);
-      renderMain();
-    }
+    });
   }
 
   async function updatePlanPatch(planId, patch) {
     try {
-      const updated = await fetchJson("api/plans/update", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: planId, ...patch }),
-      });
-      upsertPlan(updated);
-      render();
+      const updated = await sendJson("api/plans/update", { id: planId, ...patch }, "PUT");
+      show(updated);
 
       return updated;
     } catch (error) {
-      onError?.(String(error?.message ?? error));
+      onError?.(errorText(error));
 
       // Reconcile native checkboxes/selects back to server state when a PUT fails.
       ui.mainDigest = null;
@@ -146,41 +141,46 @@ export function planActions({
     return true;
   }
 
-  async function sendTurn(plan, promptText, { split = false } = {}) {
-    const text = String(promptText ?? "").trim();
-    if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
-    if (editsHold(plan)) return;
-
-    ui.lastRunKind.set(plan.id, split ? "split" : "turn");
-    ui.startingTurn.add(plan.id);
+  // Has the planner or the judge (`kind`) take a turn on `plan`, which `ask()` asks for; `taken()`
+  // is called once the server took it.
+  function startTurn(plan, kind, ask, taken) {
+    ui.lastRunKind.set(plan.id, kind);
     ui.turnFrom.set(plan.id, turnState(plan));
     ui.parts.delete(plan.id);
-    renderMain();
-    try {
-      const updated = await fetchJson("api/plans/turn", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: plan.id,
-          prompt: text,
-          agent: plan.agent ?? null,
-          model: plan.model ?? null,
-          split,
-        }),
-      });
 
-      // A button beside the box sends its own words: what is written there stays.
-      if ((ui.promptDrafts.get(plan.id) ?? "").trim() === text) ui.promptDrafts.set(plan.id, "");
-      ui.editDrafts.delete(plan.id);
-      upsertPlan(updated);
-      render();
-    } catch (error) {
-      ui.turnFrom.delete(plan.id);
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.startingTurn.delete(plan.id);
-      renderMain();
-    }
+    return during(ui.startingTurn, plan, async () => {
+      try {
+        const updated = await ask();
+        taken();
+        show(updated);
+      } catch (error) {
+        ui.turnFrom.delete(plan.id);
+        throw error;
+      }
+    });
+  }
+
+  async function sendTurn(plan, promptText, { split = false } = {}) {
+    const text = String(promptText ?? "").trim();
+    if (!text || isBusy(plan) || editsHold(plan)) return;
+
+    const turn = {
+      id: plan.id,
+      prompt: text,
+      agent: plan.agent ?? null,
+      model: plan.model ?? null,
+      split,
+    };
+    await startTurn(
+      plan,
+      split ? "split" : "turn",
+      () => sendJson("api/plans/turn", turn),
+      () => {
+        // A button beside the box sends its own words: what is written there stays.
+        if ((ui.promptDrafts.get(plan.id) ?? "").trim() === text) ui.promptDrafts.set(plan.id, "");
+        ui.editDrafts.delete(plan.id);
+      },
+    );
   }
 
   async function triggerJudge(plan) {
@@ -190,42 +190,21 @@ export function planActions({
       return;
     }
 
-    if (plan.activeRunId || ui.startingTurn.has(plan.id) || editsHold(plan)) return;
+    if (isBusy(plan) || editsHold(plan)) return;
 
-    ui.lastRunKind.set(plan.id, "judge");
-    ui.startingTurn.add(plan.id);
-    ui.turnFrom.set(plan.id, turnState(plan));
-    ui.parts.delete(plan.id);
-    renderMain();
-    try {
-      const updated = await fetchJson("api/plans/judge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: plan.id }),
-      });
-      ui.selectedProposals.delete(plan.id);
-      upsertPlan(updated);
-      render();
-    } catch (error) {
-      ui.turnFrom.delete(plan.id);
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.startingTurn.delete(plan.id);
-      renderMain();
-    }
+    await startTurn(
+      plan,
+      "judge",
+      () => sendJson("api/plans/judge", { id: plan.id }),
+      () => ui.selectedProposals.delete(plan.id),
+    );
   }
 
   async function stopRun(plan) {
     try {
-      const updated = await fetchJson("api/plans/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: plan.id }),
-      });
-      upsertPlan(updated);
-      render();
+      show(await sendJson("api/plans/stop", { id: plan.id }));
     } catch (error) {
-      onError?.(String(error?.message ?? error));
+      onError?.(errorText(error));
     }
   }
 
@@ -243,19 +222,19 @@ export function planActions({
       render();
       onNotice?.(`Deleted ${planTag(plan.id)}.`);
     } catch (error) {
-      onError?.(String(error?.message ?? error));
+      onError?.(errorText(error));
     }
   }
 
+  // Whether something is under way that saving, publishing or starting `plan` waits for.
+  const handoffBusy = (plan) =>
+    ui.exporting.has(plan.id) ||
+    ui.publishing.has(plan.id) ||
+    ui.launching.has(plan.id) ||
+    Boolean(plan.activeRunId);
+
   async function exportPlanToDocs(plan) {
-    if (
-      ui.exporting.has(plan.id) ||
-      ui.publishing.has(plan.id) ||
-      ui.launching.has(plan.id) ||
-      plan.activeRunId
-    ) {
-      return;
-    }
+    if (handoffBusy(plan)) return;
 
     if (isEditDraftDirty(ui.editDrafts.get(plan.id))) {
       onError?.("Save your plan edits before exporting to docs/plans/.");
@@ -263,21 +242,10 @@ export function planActions({
       return;
     }
 
-    ui.exporting.add(plan.id);
-    renderMain();
-    try {
-      const reply = await fetchJson("api/plans/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: plan.id }),
-      });
+    await during(ui.exporting, plan, async () => {
+      const reply = await sendJson("api/plans/export", { id: plan.id });
       onNotice?.(`Saved plan to ${reply.path}`);
-    } catch (error) {
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.exporting.delete(plan.id);
-      renderMain();
-    }
+    });
   }
 
   async function publishPlan(
@@ -287,18 +255,9 @@ export function planActions({
     if (ui.publishing.has(plan.id) || ui.launching.has(plan.id) || plan.activeRunId) return;
     if (editsHold(plan)) return;
 
-    ui.publishing.add(plan.id);
-    renderMain();
-    try {
-      const reply = await fetchJson("api/plans/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: plan.id,
-          publishSubIssues,
-          createNew,
-        }),
-      });
+    await during(ui.publishing, plan, async () => {
+      const asked = { id: plan.id, publishSubIssues, createNew };
+      const reply = await sendJson("api/plans/publish", asked);
       const updated = reply?.plan ?? plan;
       upsertPlan(updated);
       const count = reply?.issues?.length ?? 0;
@@ -311,27 +270,16 @@ export function planActions({
       }
 
       render();
-      if (launch) {
-        const target = primaryPublishedIssue(updated);
-        if (target) {
-          await launchIssueLane(updated, target);
-        }
-      }
-    } catch (error) {
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.publishing.delete(plan.id);
-      renderMain();
-    }
+      const target = launch && primaryPublishedIssue(updated);
+      if (target) await launchIssueLane(updated, target);
+    });
   }
 
   async function launchIssueLane(plan, issue) {
     if (!onLaunchLane || ui.launching.has(plan.id) || editsHold(plan)) return;
 
-    ui.launching.add(plan.id);
-    renderMain();
-    try {
-      await onLaunchLane({
+    await during(ui.launching, plan, () =>
+      onLaunchLane({
         repoPath: plan.repoPath,
         lane: ui.launchLane,
         kind: "issue",
@@ -341,16 +289,12 @@ export function planActions({
         url: issue.url || "",
         labels: plan.labels ?? [],
         approvedPlan: plan.document ?? null,
-      });
-    } catch (error) {
-      onError?.(String(error?.message ?? error));
-    } finally {
-      ui.launching.delete(plan.id);
-      renderMain();
-    }
+      }),
+    );
   }
 
   return {
+    handoffBusy,
     saveEditDraft,
     queuePlanPatch,
     sendTurn,

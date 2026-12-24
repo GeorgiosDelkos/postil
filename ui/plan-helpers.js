@@ -157,3 +157,37 @@ export function primaryPublishedIssue(plan) {
 export function planTag(id) {
   return id ? `Plan ${id}` : "Plan";
 }
+
+// What the editor of `plan` starts from: each field as the text of its box.
+export function editorDraft(plan) {
+  const doc = plan.document ?? {};
+  const lines = (list) => (list ?? []).join("\n");
+
+  return {
+    title: plan.title,
+    goal: plan.goal ?? "",
+    labels: (plan.labels ?? []).join(", "),
+    summary: doc.summary ?? "",
+    approach: doc.approach ?? "",
+    steps: formatStepsForEditor(doc.steps),
+    invariants: lines(doc.invariants),
+    risks: lines(doc.risks),
+    tests: lines(doc.tests),
+  };
+}
+
+// The PlanDocument the editor's `draft` holds, null when nothing of one is written. One with no
+// summary goes by `title`.
+export function draftDocument(draft, title) {
+  const doc = {
+    summary: draft.summary.trim(),
+    approach: draft.approach.trim(),
+    steps: parseStepsList(draft.steps),
+    invariants: parseLinesList(draft.invariants),
+    risks: parseLinesList(draft.risks),
+    tests: parseLinesList(draft.tests),
+  };
+  if (Object.values(doc).every((part) => part.length === 0)) return null;
+
+  return { ...doc, summary: doc.summary || title };
+}

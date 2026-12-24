@@ -2,7 +2,7 @@
 // next with the plan, and the drawer with who plans, the lane and what is rarely wanted.
 
 import { confirmPill, iconButton, pill } from "./cockpit-parts.js";
-import { el } from "./dom.js";
+import { countText, el } from "./dom.js";
 import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { laneLabel } from "./hub.js";
@@ -28,9 +28,11 @@ export function planDock({
   partOf,
   showPart,
   render,
+  isBusy,
   actions,
 }) {
   const {
+    handoffBusy,
     saveEditDraft,
     queuePlanPatch,
     sendTurn,
@@ -109,12 +111,6 @@ export function planDock({
     return nodes;
   }
 
-  const handoffBusy = (plan) =>
-    ui.exporting.has(plan.id) ||
-    ui.publishing.has(plan.id) ||
-    ui.launching.has(plan.id) ||
-    Boolean(plan.activeRunId);
-
   function mainAct(label, icon, run, options = {}) {
     const button = pill(label, run, { main: true, icon, key: "dock-main", ...options });
     button.classList.add("dock-main");
@@ -165,7 +161,7 @@ export function planDock({
     const done = !split && (hasParent || hasSingle);
     const count = subs.length + (needsParent ? 1 : 0);
     const label = split
-      ? `Publish ${count} issue${count === 1 ? "" : "s"}`
+      ? `Publish ${countText(count, "issue")}`
       : plan.sourceIssue
         ? `Post to #${plan.sourceIssue.number}`
         : done
@@ -202,7 +198,7 @@ export function planDock({
 
   function drawDock(plan) {
     const { dom } = ui;
-    const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    const busy = isBusy(plan);
 
     // Who is at it: the run's role once it has one, and until then the one just asked.
     const asked = plan.activeRunId ? plan.activeRole : ui.lastRunKind.get(plan.id);
