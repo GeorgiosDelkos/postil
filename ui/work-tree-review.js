@@ -1,132 +1,106 @@
 // The peer review of a thread or a pipeline in the work tree.
 
+import { countText } from "./dom.js";
 import { isLive } from "./run.js";
 import { reviewOf, reviewOutcome } from "./run-review.js";
-import {
-  entryIconKind,
-  entryNeedsAttention,
-  entryStatusTone,
-  isLiveStatus,
-  runNumber,
-} from "./work-tree-runs.js";
+import { treeNode } from "./work-tree-node.js";
+import { runMark, waitsForYou } from "./work-tree-runs.js";
 
-// Summarizes the latest peer-review chain targeting `rootId` from pre-indexed review stages and
-// full `knownViews` when loaded.
-export function summarizePeerReview(rootId, reviewsByTarget, knownViews) {
-  const rawStages = reviewsByTarget.get(rootId);
-  if (!rawStages?.length) return null;
-
-  const stages = [...rawStages].sort((a, b) => runNumber(a.id) - runNumber(b.id));
-  const start = stages.findLastIndex((r) => r.review.reviewer === 1);
+// The latest peer review of `id`, a thread or a pipeline, or null: its `stages`, how many
+// `reviewers` it has, its findings, and how it stands. `runs` are the runs of the tree
+// (work-tree.js, `buildWorkTree`).
+export function peerReviewOf(id, runs) {
+  const reviews = runs.reviews.get(id) ?? [];
+  const start = reviews.findLastIndex((run) => run.review.reviewer === 1);
   if (start < 0) return null;
 
-  const chain = stages.slice(start);
-  const fullReview = knownViews.length ? reviewOf(rootId, knownViews) : null;
-  if (fullReview && fullReview.stages.length >= chain.length) {
-    const outcome = reviewOutcome(fullReview);
-    const live = fullReview.stages.some((s) => isLive(s));
-    const needsAttention = fullReview.stages.some((s) => entryNeedsAttention(s));
-
-    return {
-      stages: chain,
-      reviewers: fullReview.reviewers,
-      findingsCount: fullReview.findings?.length ?? 0,
-      live,
-      needsAttention,
-      outcome,
-    };
-  }
-
-  const live = chain.some((s) => isLiveStatus(s.status));
-  const needsAttention = chain.some((s) => s.needsAttention);
-  const failed = chain.some((s) => s.status === "failed");
-  const stopped = chain.some(
-    (s) =>
-      s.reviewStopped ||
-      (!isLiveStatus(s.status) && s.status !== "ended") ||
-      (s.endReason && s.endReason !== "end_turn"),
-  );
-  const findingsCount = chain.reduce((sum, s) => sum + (s.findingsCount ?? 0), 0);
-  const hasProblems = chain.some((s) => s.hasProblems);
-  let outcome;
-  if (live) {
-    outcome = { icon: "working", tone: "live", label: "Reviewing…" };
-  } else if (failed) {
-    outcome = {
-      icon: "failed",
-      tone: "failed",
-      label: findingsCount > 0 ? `${findingsCount} findings · Failed` : "Failed",
-    };
-  } else if (stopped) {
-    outcome = {
-      icon: "stopped",
-      tone: "attention",
-      label: findingsCount > 0 ? `${findingsCount} findings · Stopped` : "Stopped",
-    };
-  } else if (findingsCount > 0) {
-    outcome = {
-      icon: "needs",
-      tone: "attention",
-      label: findingsCount === 1 ? "1 finding" : `${findingsCount} findings`,
-    };
-  } else if (hasProblems) {
-    outcome = { icon: "needs", tone: "attention", label: "Unreadable" };
-  } else {
-    outcome = { icon: "resolved", tone: "done", label: "Clean" };
-  }
+  const stages = reviews.slice(start);
+  // The views read say it all, once every stage's is.
+  const read = reviewOf(id, runs.knownViews);
+  const whole = read !== null && read.stages.length >= stages.length;
+  const { reviewers } = whole ? read : stages[0].review;
+  const findingsCount = whole
+    ? read.findings.length
+    : stages.reduce((sum, stage) => sum + stage.findingsCount, 0);
 
   return {
-    stages: chain,
-    reviewers: chain[0].review.reviewers,
+    stages,
+    reviewers,
     findingsCount,
-    live,
-    needsAttention,
-    outcome,
+    live: (whole ? read.stages : stages).some(isLive),
+    needsAttention: whole
+      ? read.stages.some(waitsForYou)
+      : stages.some((stage) => stage.needsAttention),
+    outcome: whole ? reviewOutcome(read) : outcomeOf(stages, findingsCount),
   };
 }
 
-// Builds the expandable Peer Review sub-node shared by standalone threads and post-fix
-// pipeline reviews, using `thread:<threadId>:review` keys that `runs-view.js` renders directly.
-export function buildPeerReviewSubNode(parentKey, threadId, review, label) {
-  const revKey = `thread:${threadId}:review`;
-  const revTone = review.needsAttention
-    ? "attention"
-    : review.live
-      ? "live"
-      : review.outcome.tone === "busy"
-        ? "live"
-        : review.outcome.tone;
-  const stageLeaves = review.stages.map((stage) => {
-    const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
-    const role = judges ? "judges" : "proposes";
-    return {
-      key: `thread:${threadId}:review-stage:${stage.id}`,
-      parentKey: revKey,
-      kind: "review-stage",
-      depth: 2,
-      label: `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
-      sub: stage.id,
-      badge: stage.id,
-      tone: stage.needsAttention ? "attention" : entryStatusTone(stage),
-      icon: stage.needsAttention ? "needs" : entryIconKind(stage),
-      children: [],
-      defaultExpanded: false,
-      meta: { threadId, runId: stage.id },
-    };
-  });
+// How a review stands by the summaries of its stages alone; run-review.js, `reviewOutcome`,
+// says it from their logs.
+function outcomeOf(stages, findingsCount) {
+  const found = (word) => (findingsCount > 0 ? `${findingsCount} findings · ${word}` : word);
+  if (stages.some(isLive)) return { icon: "working", tone: "live", label: "Reviewing…" };
 
-  return {
-    key: revKey,
+  if (stages.some((stage) => stage.status === "failed")) {
+    return { icon: "failed", tone: "failed", label: found("Failed") };
+  }
+
+  const stopped = stages.some(
+    (stage) =>
+      stage.reviewStopped ||
+      stage.status !== "ended" ||
+      (stage.endReason && stage.endReason !== "end_turn"),
+  );
+  if (stopped) return { icon: "stopped", tone: "attention", label: found("Stopped") };
+
+  if (findingsCount > 0) {
+    return { icon: "needs", tone: "attention", label: countText(findingsCount, "finding") };
+  }
+
+  if (stages.some((stage) => stage.hasProblems)) {
+    return { icon: "needs", tone: "attention", label: "Unreadable" };
+  }
+
+  return { icon: "resolved", tone: "done", label: "Clean" };
+}
+
+// The node of `review` (`peerReviewOf`) under node `parentKey`, with a leaf for each reviewer.
+// Its keys name thread or pipeline `threadId`, as runs-view.js reads them.
+export function peerReviewNode(parentKey, threadId, review, label) {
+  const key = `thread:${threadId}:review`;
+  const { outcome } = review;
+  let { tone } = outcome;
+  if (review.needsAttention) tone = "attention";
+  else if (review.live || tone === "busy") tone = "live";
+
+  return treeNode({
+    key,
     parentKey,
     kind: "thread-review",
     depth: 1,
     label,
-    sub: "",
-    badge: review.outcome.label,
-    tone: revTone,
-    icon: review.needsAttention ? "needs" : review.outcome.icon,
-    children: stageLeaves,
+    badge: outcome.label,
+    tone,
+    icon: review.needsAttention ? "needs" : outcome.icon,
+    children: review.stages.map((stage) => reviewerLeaf(key, threadId, stage, review.reviewers)),
     defaultExpanded: review.needsAttention || review.live,
     meta: { threadId, review },
-  };
+  });
+}
+
+function reviewerLeaf(parentKey, threadId, stage, reviewers) {
+  const { reviewer } = stage.review;
+  const role = reviewers > 1 && reviewer === reviewers ? "judges" : "proposes";
+
+  return treeNode({
+    key: `thread:${threadId}:review-stage:${stage.id}`,
+    parentKey,
+    kind: "review-stage",
+    depth: 2,
+    label: `${reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
+    sub: stage.id,
+    badge: stage.id,
+    ...runMark(stage),
+    meta: { threadId, runId: stage.id },
+  });
 }

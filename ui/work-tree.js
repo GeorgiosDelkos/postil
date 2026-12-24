@@ -1,63 +1,23 @@
-// Pure hierarchical Work Tree model for the left rail and unified Work view.
-// Organizes every main work item (Issue pipelines, PR pipelines, Note/Ask threads, and optional
-// Open Notes) with nested sub-work nodes (Plan & Gate, Run / Turns / Audit, Peer Review +
-// reviewer stages, and PR Review & Submit). Kept free of DOM globals for direct Node testing.
+// The work tree of the left rail and the Work view: every piece of work (the pipelines of issues
+// and pull requests, the threads of notes and questions, the open notes) with what is under it.
+// Kept free of the DOM, so it is tested with `node --test`.
 
 import { waitsToSend } from "./run.js";
-import { buildPipelineNode, pipelineTailId } from "./work-tree-pipeline.js";
-import { entryNeedsAttention, normalizeRuns, runNumber } from "./work-tree-runs.js";
-import { buildThreadNode } from "./work-tree-thread.js";
+import { treeNode } from "./work-tree-node.js";
+import { onlyReviews, pipelineNode, pipelineTailId } from "./work-tree-pipeline.js";
+import { runNumber, runsBy, summarizeRuns, waitsForYou } from "./work-tree-runs.js";
+import { threadNode } from "./work-tree-thread.js";
 
 // How many finished items Done lists when the sidebar is shown outside the Work view.
 const DONE_SHOWN = 6;
 
-function matchesFilterAndQuery(node, filter, needle) {
-  if (filter === "pipelines" && node.kind !== "pipeline") return false;
-  if (filter === "live" && !node.meta.working) return false;
-  if (filter === "attention" && !node.meta.needsYou) return false;
-  if (filter === "reviews" && !node.meta.hasReview) return false;
-  if (filter === "failed" && node.tone !== "failed") return false;
-  if (filter === "openPrs" && !node.meta.isOpenPr) return false;
-
-  if (
-    filter === "completed" &&
-    (node.meta.working || node.meta.needsYou || node.tone === "failed")
-  ) {
-    return false;
-  }
-
-  if (!needle) return true;
-
-  const parts = [node.label, node.sub];
-  if (node.kind === "pipeline") {
-    const p = node.meta.pipeline;
-    parts.push(
-      p.id,
-      p.lane,
-      p.kind,
-      `#${p.number}`,
-      p.status,
-      ...(p.stages ?? []).map((s) => `${s.label} ${s.agent} ${s.model ?? ""} ${s.runId ?? ""}`),
-    );
-  } else if (node.kind === "thread") {
-    const { root, latest, review } = node.meta;
-    parts.push(
-      root.id,
-      latest?.id,
-      root.agent,
-      ...(root.notes ?? []),
-      ...(review?.stages ?? []).map((s) => `${s.id} ${s.agent}`),
-      node.meta.problem ?? "",
-    );
-  }
-
-  return parts.filter(Boolean).join(" ").toLowerCase().includes(needle);
-}
-
-/**
- * Builds the full hierarchical Work Tree for the left rail and Work view.
- * Returns `{ openNotes, needsYou, working, done, doneCount, counts, allRoots }`.
- */
+// Builds the work tree. `pipelines` are the pipelines, `runIndex` the runs as `GET /api/runs`
+// lists them, `knownViews` the views read and `liveRuns` those of the runs under way, and `notes`
+// the notes. `failure(id)` is why a run cannot be read, and `threadOf(id)` a thread as the server
+// gives it, or null. Done lists the newest `DONE_SHOWN`, or `everything`.
+//
+// Each root of `allRoots` is in one of `needsYou`, `working`, `openPrs` and `done`, newest first;
+// `openNotes` is the node of the notes not sent yet, or null.
 export function buildWorkTree({
   pipelines = [],
   runIndex = [],
@@ -66,199 +26,140 @@ export function buildWorkTree({
   notes = [],
   failure = () => null,
   threadOf = null,
-  filter = "all",
-  query = "",
   everything = false,
 }) {
-  const runMap = normalizeRuns({ runIndex, knownViews, liveRuns, failure });
-
-  // Index follow-ups and peer-review stages once in O(N).
-  const childrenByParent = new Map();
-  const reviewsByTarget = new Map();
-  for (const run of runMap.values()) {
-    if (run.followUpOf) {
-      const list = childrenByParent.get(run.followUpOf) ?? [];
-      list.push(run);
-      childrenByParent.set(run.followUpOf, list);
-    }
-    if (run.review?.of) {
-      const list = reviewsByTarget.get(run.review.of) ?? [];
-      list.push(run);
-      reviewsByTarget.set(run.review.of, list);
-    }
-  }
-
-  // Run ids owned by pipelines are nested under their pipeline root, never duplicated as
-  // standalone threads.
-  const pipelineOwnedIds = new Set();
-  const pipelineNodes = pipelines.map((p) => {
-    pipelineOwnedIds.add(p.id);
-    for (const st of p.stages ?? []) if (st.runId) pipelineOwnedIds.add(st.runId);
-    for (const hid of p.historyRunIds ?? []) pipelineOwnedIds.add(hid);
-    const node = buildPipelineNode(
-      p,
-      runMap,
-      childrenByParent,
-      reviewsByTarget,
-      knownViews,
-      threadOf,
-    );
-
-    return node;
-  });
-
-  // A pull request reviewed again has a review pipeline for each time: only the newest
-  // stands as the open pull request, the earlier ones are behind it, among what is done.
-  const newestReview = new Map();
-  const readOnlyReview = (p) => p.kind === "pullRequest" && !p.writablePr;
-  for (const p of pipelines.filter(readOnlyReview)) {
-    const newest = newestReview.get(p.number);
-    if (!newest || (p.createdAt ?? 0) > (newest.createdAt ?? 0)) newestReview.set(p.number, p);
-  }
-
-  for (const node of pipelineNodes) {
-    const p = node.meta.pipeline;
-    if (!readOnlyReview(p) || newestReview.get(p.number) === p) continue;
-    if (!node.meta.isOpenPr) continue;
-
-    node.meta.isOpenPr = false;
-    node.sub = `PR #${p.number} · Earlier review`;
-  }
-
-  // Collect standalone root threads (excluding review stages, follow-ups, analysis, remember,
-  // planning turns, and pipeline-owned roots).
-  const rootRuns = [...runMap.values()]
-    .filter(
-      (r) =>
-        !r.review &&
-        !r.followUpOf &&
-        !r.analysis &&
-        !r.remember &&
-        !r.plan &&
-        !pipelineOwnedIds.has(r.id),
-    )
-    .sort((a, b) => runNumber(b.id) - runNumber(a.id));
-
-  const threadNodes = rootRuns.map((root) =>
-    buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, threadOf),
-  );
-
-  const allRoots = [...pipelineNodes, ...threadNodes];
-
-  const counts = {
-    all: allRoots.length,
-    live: allRoots.filter((n) => n.meta.working).length,
-    attention: allRoots.filter((n) => n.meta.needsYou).length,
-    pipelines: pipelineNodes.length,
-    openPrs: allRoots.filter((n) => n.meta.isOpenPr).length,
-    reviews: allRoots.filter((n) => n.meta.hasReview).length,
-    failed: allRoots.filter((n) => n.tone === "failed").length,
-    completed: allRoots.filter((n) => !n.meta.working && !n.meta.needsYou && n.tone !== "failed")
-      .length,
+  const byId = summarizeRuns({ runIndex, knownViews, liveRuns, failure });
+  const runs = {
+    byId,
+    followUps: runsBy(byId.values(), (run) => run.followUpOf),
+    reviews: runsBy(byId.values(), (run) => run.review?.of),
+    knownViews,
+    threadOf,
   };
 
-  const needle = query.trim().toLowerCase();
-  const filteredRoots = allRoots.filter((n) => matchesFilterAndQuery(n, filter, needle));
+  const pipelineNodes = pipelines.map((pipeline) => pipelineNode(pipeline, runs));
+  markEarlierReviews(pipelineNodes);
 
-  const needsYou = [];
-  const working = [];
-  const openPrs = [];
-  const done = [];
-  for (const node of filteredRoots) {
-    if (node.meta.needsYou) needsYou.push(node);
-    else if (node.meta.working) working.push(node);
-    else if (node.meta.isOpenPr) openPrs.push(node);
-    else done.push(node);
-  }
+  // A pipeline's runs are under it, and never a thread of their own.
+  const ofPipelines = new Set(pipelines.flatMap(runIdsOf));
+  const threadNodes = [...byId.values()]
+    .filter((run) => startsThread(run) && !ofPipelines.has(run.id))
+    .sort((a, b) => runNumber(b.id) - runNumber(a.id))
+    .map((run) => threadNode(run, runs));
 
-  const byNewest = (a, b) =>
-    runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-    runNumber(a.meta.pipelineId ?? a.meta.threadId);
-  needsYou.sort(byNewest);
-  working.sort(byNewest);
-  openPrs.sort(byNewest);
-  done.sort(byNewest);
+  const allRoots = [...pipelineNodes, ...threadNodes];
+  const groups = { needsYou: [], working: [], openPrs: [], done: [] };
+  for (const node of allRoots) groups[groupOf(node)].push(node);
 
-  const shownDone = everything ? done : done.slice(0, DONE_SHOWN);
-
-  // Compact Open Notes entry at the top of the tree when unsent margin notes exist.
-  const openNotesList = notes.filter(waitsToSend);
-  const openNotes =
-    openNotesList.length > 0 && (filter === "all" || filter === "attention") && !needle
-      ? {
-          key: "open-notes",
-          parentKey: null,
-          kind: "open-notes",
-          depth: 0,
-          label: "Open Notes",
-          sub: `${openNotesList.length} ready to send`,
-          badge: String(openNotesList.length),
-          tone: "idle",
-          icon: "open",
-          mark: "¶",
-          children: [],
-          defaultExpanded: false,
-          meta: { count: openNotesList.length },
-        }
-      : null;
+  const numberOf = ({ meta }) => runNumber(meta.pipelineId ?? meta.threadId);
+  for (const group of Object.values(groups)) group.sort((a, b) => numberOf(b) - numberOf(a));
 
   return {
-    openNotes,
-    needsYou,
-    working,
-    openPrs,
-    openPrsCount: openPrs.length,
-    done: shownDone,
-    doneCount: done.length,
-    counts,
+    openNotes: openNotesNode(notes.filter(waitsToSend).length),
+    ...groups,
+    openPrsCount: groups.openPrs.length,
+    done: everything ? groups.done : groups.done.slice(0, DONE_SHOWN),
+    doneCount: groups.done.length,
     allRoots,
   };
 }
 
-// Unified rail badge state for the Hub activity dot (`⌘1`).
+function groupOf({ meta }) {
+  if (meta.needsYou) return "needsYou";
+  if (meta.working) return "working";
+
+  return meta.isOpenPr ? "openPrs" : "done";
+}
+
+// Whether `run` starts a thread of the engineer's: no reviewer, follow-up, analysis, memory or
+// planning run does.
+function startsThread(run) {
+  return !run.review && !run.followUpOf && !run.analysis && !run.remember && !run.plan;
+}
+
+function runIdsOf({ id, stages, historyRunIds }) {
+  return [id, ...(stages ?? []).map((stage) => stage.runId), ...(historyRunIds ?? [])];
+}
+
+// A pull request reviewed again has a review pipeline for each time: only the newest stands as
+// the open pull request, the earlier ones are behind it, among what is done.
+function markEarlierReviews(nodes) {
+  const newest = new Map();
+  const reviews = nodes.filter(({ meta }) => onlyReviews(meta.pipeline));
+  for (const { meta } of reviews) {
+    const { number, createdAt } = meta.pipeline;
+    const known = newest.get(number);
+    if (!known || (createdAt ?? 0) > (known.createdAt ?? 0)) newest.set(number, meta.pipeline);
+  }
+
+  for (const node of reviews) {
+    const { number } = node.meta.pipeline;
+    if (newest.get(number) === node.meta.pipeline || !node.meta.isOpenPr) continue;
+
+    node.meta.isOpenPr = false;
+    node.sub = `PR #${number} · Earlier review`;
+  }
+}
+
+function openNotesNode(count) {
+  if (count === 0) return null;
+
+  return treeNode({
+    key: "open-notes",
+    kind: "open-notes",
+    depth: 0,
+    label: "Open Notes",
+    sub: `${count} ready to send`,
+    badge: String(count),
+    tone: "idle",
+    icon: "open",
+    mark: "¶",
+    meta: {},
+  });
+}
+
+// What the Hub's activity dot says (`⌘1`): how much work is live, how much waits for the
+// engineer, and how many notes are not sent. `liveThread(id)` is the thread live run `id` is of.
 export function workBadgeState({
   pipelines = [],
   liveRuns = [],
   notes = [],
   liveThread = () => null,
 }) {
-  const workLiveRuns = liveRuns.filter((r) => !r.plan && !r.analysis && !r.remember);
-  const liveRunIds = new Set(workLiveRuns.map((r) => r.id));
-  const extraRunningPipelines = pipelines.filter(
-    (p) =>
-      p.status === "running" &&
-      !liveRunIds.has(p.id) &&
-      !(p.stages ?? []).some((s) => s.runId && liveRunIds.has(s.runId)),
-  ).length;
-  const awaitingGate = pipelines.filter(
-    (p) =>
-      p.status === "awaitingGate" ||
-      (p.status === "needsDecision" &&
-        !workLiveRuns.some(
-          (r) =>
-            liveThread(r.id) === p.id ||
-            r.thread === p.id ||
-            r.id === p.id ||
-            r.followUp?.of === p.id ||
-            r.followUp?.of === pipelineTailId(p) ||
-            (p.historyRunIds ?? []).includes(r.followUp?.of) ||
-            (p.stages ?? []).some((s) => s.runId && r.followUp?.of === s.runId),
-        )),
-  ).length;
-  const pendingPrs = pipelines.filter(
-    (p) =>
-      p.kind === "pullRequest" && !p.writablePr && p.status === "completed" && !p.prReviewSubmitted,
-  ).length;
-  let waitingRuns = 0;
-  for (const run of workLiveRuns) {
-    if (entryNeedsAttention(run)) waitingRuns += 1;
-  }
+  const live = liveRuns.filter((run) => !run.plan && !run.analysis && !run.remember);
+  const liveIds = new Set(live.map((run) => run.id));
 
-  const openNotesCount = notes.filter(waitsToSend).length;
+  // A pipeline between two stages is live without a run.
+  const betweenRuns = pipelines.filter(
+    ({ id, status, stages }) =>
+      status === "running" &&
+      !liveIds.has(id) &&
+      !(stages ?? []).some((stage) => liveIds.has(stage.runId)),
+  );
+  const worksOn = (run, pipeline) => {
+    const ids = [...runIdsOf(pipeline), pipelineTailId(pipeline)];
+
+    return (
+      [run.id, run.thread, liveThread(run.id)].includes(pipeline.id) ||
+      (Boolean(run.followUp?.of) && ids.includes(run.followUp.of))
+    );
+  };
+  const waits = (pipeline) => {
+    switch (pipeline.status) {
+      case "awaitingGate":
+        return true;
+      case "needsDecision":
+        return !live.some((run) => worksOn(run, pipeline));
+      case "completed":
+        return onlyReviews(pipeline) && !pipeline.prReviewSubmitted;
+      default:
+        return false;
+    }
+  };
 
   return {
-    liveCount: workLiveRuns.length + extraRunningPipelines,
-    attentionCount: awaitingGate + pendingPrs + waitingRuns,
-    openNotesCount,
+    liveCount: live.length + betweenRuns.length,
+    attentionCount: pipelines.filter(waits).length + live.filter(waitsForYou).length,
+    openNotesCount: notes.filter(waitsToSend).length,
   };
 }
