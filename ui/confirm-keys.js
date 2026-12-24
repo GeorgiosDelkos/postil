@@ -85,7 +85,7 @@ export const confirmOf = {
   runDialogStop: (run) => lasting(armKey("run-dialog-stop", run)),
   runTabStop: (run) => lasting(armKey("run-tab-stop", run)),
   mapRunStop: (run) => lasting(armKey("map-run-stop", run)),
-  // Stop of the run of a Hub plan, of the repository at `repo` (plan-view.js; issue #364).
+  // Stop of the run of a Hub plan, of the repository at `repo` (plan-dock.js; issue #364).
   planStop: (repo, plan) => lasting(armKey("plan-stop", plan, { repo: repo ?? openRepo })),
   // A work item's Delete in the Work view, with its logs (runs-view.js).
   workDelete: (id) => lasting(armKey("work-delete", id)),
@@ -102,7 +102,7 @@ export const confirmOf = {
   // (run.js, `workDeletedWith`): once that changes, it asks anew.
   noteDelete: (place, note, work = "") =>
     lasting(armKey(`note-delete-${place}`, note, { ask: work })),
-  // A plan's Delete (plan-view.js).
+  // A plan's Delete (plan-dock.js).
   planDelete: (repo, plan) => lasting(armKey("plan-delete", plan, { repo: repo ?? openRepo })),
   // A trace's delete on the map (diagram-view.js).
   traceDelete: (flow) => lasting(armKey("trace-delete", flow)),
