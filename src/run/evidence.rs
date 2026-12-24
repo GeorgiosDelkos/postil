@@ -1,6 +1,6 @@
 //! What the checks of a piece of work came to: the commands its agents say they ran
 //! (`report.rs`), against the execute calls their run logs hold. The log wins over the claim.
-//! The rule is the page's (`evidence` in ui/run.js; docs/review-assist.md, "Evidence on the
+//! The rule is the page's (`evidence` in ui/run-checks.js; docs/review-assist.md, "Evidence on the
 //! run"), over every turn that did the work rather than one: a later turn may fix what an
 //! earlier one's check found, or change files after it passed.
 

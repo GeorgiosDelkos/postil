@@ -21,7 +21,7 @@ use crate::review::last_json_block_and_span;
 /// on Claude and Grok, 10 runs each, on 2026-11-25: every reply held a report that reads
 /// (docs/review-assist.md, "Open questions", 11). The sentence on running each check as a call
 /// of its own came on 2026-12-17: Claude chained its checks (`test 2>&1 | tail; git diff`), so
-/// the page's `evidence` (ui/run.js), which takes only the same command, found none of them.
+/// the page's `evidence` (ui/run-checks.js), which takes only the same command, found none of them.
 /// The sentence on background work came on 2026-12-19 (issue #229): Claude ended its turn
 /// while review subagents it had started still ran, and its last words said only that.
 /// Reviewers are shown a run's prompt without
@@ -556,7 +556,7 @@ mod tests {
         }
     }
 
-    /// The page leaves out exactly the text the entry keeps (`ui/status.js`), however the
+    /// The page leaves out exactly the text the entry keeps (`ui/run-reply.js`), however the
     /// agent closed the block.
     #[test]
     fn the_report_keeps_its_block_as_the_reply_holds_it() {

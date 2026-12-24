@@ -2342,7 +2342,7 @@ fn a_log_without_an_end_reads_as_unfinished_and_torn_lines_spoil_only_themselves
 }
 
 /// Each tool call of the run, in order, with its command and exit code as the page folds them
-/// (`foldRun`, ui/run.js): a `tool` entry replaces the call whole, and an update's fields
+/// (`foldRun`, ui/run-fold.js): a `tool` entry replaces the call whole, and an update's fields
 /// replace the call's.
 fn executions(run: &serde_json::Value) -> Vec<(String, Option<String>, Option<i64>)> {
     let mut calls: Vec<(String, Option<String>, Option<i64>)> = Vec::new();

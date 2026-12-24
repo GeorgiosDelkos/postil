@@ -63,9 +63,9 @@ import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
+import { foldRun } from "./run-fold.js";
 import {
   escapeAction,
-  foldRun,
   hasBeforeSnapshot,
   isAsk,
   isOpen,
@@ -75,7 +75,9 @@ import {
 } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
-import { followTip, reportOf, reviewOf, threadTip } from "./status.js";
+import { followTip, threadTip } from "./run-threads.js";
+import { reportOf } from "./run-reply.js";
+import { reviewOf } from "./run-review.js";
 import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
 import { updateDialog } from "./update-dialog.js";
@@ -320,7 +322,7 @@ function showChangesAt(from, to, match) {
     changesThread = threadTip(from, to, runs.knownViews());
 }
 
-// The thread the changes view shows up to its latest turn (status.js, `threadTip`), or null:
+// The thread the changes view shows up to its latest turn (run-threads.js, `threadTip`), or null:
 // a follow-up of it brings the view to the new turn, retitled, and the turn's end reads it
 // again (docs/design.md, "The changes view").
 let changesThread = null;

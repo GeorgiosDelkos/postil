@@ -3,8 +3,8 @@
 // Open Notes) with nested sub-work nodes (Plan & Gate, Run / Turns / Audit, Peer Review +
 // reviewer stages, and PR Review & Submit). Kept free of DOM globals for direct Node testing.
 
+import { foldRun } from "./run-fold.js";
 import {
-  foldRun,
   isLive,
   openPermission,
   openQuestion,
@@ -13,7 +13,7 @@ import {
   waitsToSend,
 } from "./run.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
-import { reviewOf, reviewOutcome } from "./status.js";
+import { reviewOf, reviewOutcome } from "./run-review.js";
 
 // How many finished items Done lists when the sidebar is shown outside the Work view.
 const DONE_SHOWN = 6;

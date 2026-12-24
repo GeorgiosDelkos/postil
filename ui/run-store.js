@@ -7,7 +7,10 @@
 // during one is fetched right after it. Older runs are read once each, by id, and kept: a
 // finished run does not change.
 
-import { appendEntries, isLive } from "./run.js";
+import { errorText } from "./dom.js";
+import { appendEntries } from "./run-fold.js";
+import { isLive } from "./run.js";
+import { onlyHereStore } from "./run-only-here.js";
 
 // The most runs live at once in one repository (src/run/log.rs, `MAX_LIVE`): a send beyond
 // them is refused, so the page offers none.
@@ -19,6 +22,33 @@ const THREAD_RETRY_MS = 5000;
 // Whether a run's view can change no more: only an ended or failed run is final; a run another
 // window is running reads from its log as unfinished.
 const isFinal = (view) => view.status === "ended" || view.status === "failed";
+
+// Whether Postil works on the pull request of thread `record` now: opening it, or reading it.
+const pullUnderWay = (record) =>
+  Boolean(record?.pullRequestWork) && record.pullRequestWork.kind !== "failed";
+
+const byNumber = (a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1));
+
+// The JSON of a GET of `url`; what is thrown for a refused one carries its `status`.
+async function fetchJson(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    const error = new Error(await response.text());
+    error.status = response.status;
+    throw error;
+  }
+
+  return response.json();
+}
+
+// `reply`, a later part of the run `known`, as the whole run: a reply from a later entry leaves
+// out the notes and the prompt, which never change.
+const joined = (known, reply) => ({
+  ...reply,
+  notes: known.notes,
+  prompt: known.prompt,
+  entries: appendEntries(known.entries, reply.entries),
+});
 
 // `render()` is called after anything the store holds changed; `onChange(run, previous,
 // { liveEnded })` after every fetch that changed the latest run, `liveEnded` whether a live run
@@ -40,30 +70,24 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   const threadAsk = new Map();
   let threadAsks = 0;
 
-  // What only the worktree of each thread holds, as last read (`onlyHere`), and the threads it
-  // was asked for since they changed.
-  const onlyHeres = new Map();
-  const onlyHereAsk = new Map();
-
-  // What the engineer was told is only in the worktree of each thread, by the note drawn on its
-  // page or by a refusal: sent with an ending or a delete (`endingBody`), which the server
-  // refuses for anything else it finds, so an old answer deletes nothing that was not named.
-  const toldOnlyHere = new Map();
+  // What only the worktree of each thread holds.
+  const onlyHere = onlyHereStore({ render });
 
   // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
   // before the change that made it stale, so its answer is dropped, though none newer was asked.
   function forgetThread(id) {
     threads.delete(id);
     threadAsk.delete(id);
-    onlyHereAsk.delete(id);
+    onlyHere.forget(id);
   }
 
   // The same for every thread, after a change to which ones is not known.
   function forgetThreads() {
     threads.clear();
     threadAsk.clear();
-    onlyHereAsk.clear();
+    onlyHere.forgetAll();
   }
+
   let fetching = false;
   let again = false;
 
@@ -202,54 +226,35 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   async function fetchRun() {
     // Only the entries not seen yet, unless the run is another one: then all of them.
     const after = run?.total ?? 0;
-    const response = await fetch(`api/run?after=${after}`);
-    if (!response.ok) throw new Error(await response.text());
-
-    const reply = await response.json();
+    const reply = await fetchJson(`api/run?after=${after}`);
     if (reply === null) return null;
+    if (run && reply.id === run.id) return joined(run, reply);
 
-    if (run && reply.id === run.id) {
-      // A reply from a later entry leaves out the notes and the prompt, which never change.
-      const entries = appendEntries(run.entries, reply.entries);
-
-      return { ...reply, notes: run.notes, prompt: run.prompt, entries };
-    }
-
-    if (after === 0) return reply;
-
-    const whole = await fetch("api/run");
-    if (!whole.ok) throw new Error(await whole.text());
-
-    return whole.json();
+    return after === 0 ? reply : fetchJson("api/run");
   }
 
   async function fetchIds() {
     // Cleared before the request: a `reload` while it is in flight marks the list stale
     // again, and the next sync reads it again.
     listStale = false;
-    const response = await fetch("api/runs");
-    if (!response.ok) {
-      listStale = true;
-      throw new Error(await response.text());
+    let reply;
+    try {
+      reply = await fetchJson("api/runs");
+    } catch (error) {
+      if (error.status) listStale = true;
+      throw error;
     }
 
-    const reply = await response.json();
     const prevIds = new Set(ids);
     ids = reply.runs;
     index = Array.isArray(reply.index) ? reply.index : [];
     const valid = new Set(ids);
     for (const id of prevIds) if (!valid.has(id)) gone.add(id);
     for (const id of valid) gone.delete(id);
-    for (const id of others.keys()) {
-      if (!valid.has(id)) {
-        others.delete(id);
-        unask(id);
-      }
-    }
-
-    for (const id of failed.keys()) {
-      if (!valid.has(id)) {
-        failed.delete(id);
+    for (const kept of [others, failed]) {
+      for (const id of kept.keys()) {
+        if (valid.has(id)) continue;
+        kept.delete(id);
         unask(id);
       }
     }
@@ -258,13 +263,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       if (!valid.has(id)) liveViews.delete(id);
     }
 
-    for (const id of threads.keys()) {
-      if (prevIds.has(id) && !valid.has(id)) forgetThread(id);
-    }
-
-    for (const id of threadAsk.keys()) {
-      if (prevIds.has(id) && !valid.has(id)) threadAsk.delete(id);
-    }
+    const deleted = (id) => prevIds.has(id) && !valid.has(id);
+    for (const id of threads.keys()) if (deleted(id)) forgetThread(id);
+    for (const id of threadAsk.keys()) if (deleted(id)) threadAsk.delete(id);
 
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
   }
@@ -289,19 +290,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // Live run `id` again, with only the entries after those of `known`, its view so far.
   async function fetchLive(id, known) {
     const after = known?.total ?? 0;
-    const response = await fetch(`api/run?id=${encodeURIComponent(id)}&after=${after}`);
-    if (!response.ok) {
-      const error = new Error(await response.text());
-      error.status = response.status;
-      throw error;
-    }
+    const reply = await fetchJson(`api/run?id=${encodeURIComponent(id)}&after=${after}`);
 
-    const reply = await response.json();
-    if (!known) return reply;
-
-    const entries = appendEntries(known.entries, reply.entries);
-
-    return { ...reply, notes: known.notes, prompt: known.prompt, entries };
+    return known ? joined(known, reply) : reply;
   }
 
   // Follows the live runs other than the latest, and resolves to whether one of them ended. One
@@ -320,24 +311,22 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     const liveIds = [...new Set([...liveThreads.keys(), ...liveViews.keys()])].filter(
       (id) => id !== run?.id,
     );
-    const settled = await Promise.allSettled(
-      liveIds.map(async (id) => [id, await fetchLive(id, liveViews.get(id))]),
-    );
+    const settled = await Promise.allSettled(liveIds.map((id) => fetchLive(id, liveViews.get(id))));
     let firstError = null;
-    for (let i = 0; i < settled.length; i += 1) {
-      const outcome = settled[i];
+    for (const [i, outcome] of settled.entries()) {
+      const id = liveIds[i];
       if (outcome.status === "rejected") {
         if (outcome.reason?.status === 404) {
-          liveViews.delete(liveIds[i]);
+          liveViews.delete(id);
           listStale = true;
           ended = true;
-        } else if (!firstError) {
-          firstError = outcome.reason;
+        } else {
+          firstError ??= outcome.reason;
         }
         continue;
       }
 
-      const [id, view] = outcome.value;
+      const view = outcome.value;
       if (isLive(view)) {
         liveViews.set(id, view);
         continue;
@@ -410,21 +399,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
           asked.add(previous.id);
         }
 
-        let pullWorkPending = false;
-        for (const record of threads.values()) {
-          const work = record?.pullRequestWork;
-          if (work && work.kind !== "failed") {
-            pullWorkPending = true;
-            break;
-          }
-        }
-
-        if (
-          listStale ||
-          pullWorkPending ||
-          previous?.id !== run?.id ||
-          previous?.status !== run?.status
-        ) {
+        const moved = previous?.id !== run?.id || previous?.status !== run?.status;
+        if (listStale || moved || [...threads.values()].some(pullUnderWay)) {
           await fetchIds();
         }
 
@@ -433,12 +409,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
         // A run that started or ended changed its thread: the worktree was made (`skipped`),
         // its tip moved, or a run elsewhere ended it.
-        if (previous?.id !== run?.id || previous?.status !== run?.status) forgetThreads();
+        if (moved) forgetThreads();
         // A pull request being opened or read is done when the server nudges: read again.
-        for (const [id, record] of threads) {
-          const work = record?.pullRequestWork;
-          if (work && work.kind !== "failed") forgetThread(id);
-        }
+        for (const [id, record] of threads) if (pullUnderWay(record)) forgetThread(id);
 
         notifySync(previous, liveEnded);
       } while (again);
@@ -452,7 +425,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       // before the pass failed.
       if (previous) liveViews.delete(previous.id);
       // Told once until a read succeeds, not at each try; another reason takes its place.
-      const text = String(error.message ?? error);
+      const text = errorText(error);
       if (told?.text !== text) {
         told?.takeBack?.();
         const takeBack = onError(text);
@@ -490,12 +463,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     const ask = (runAsks += 1);
     runAsk.set(id, ask);
     const mine = () => runAsk.get(id) === ask;
-    fetch(`api/run?id=${encodeURIComponent(id)}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await response.text());
-
-        const view = await response.json();
-
+    fetchJson(`api/run?id=${encodeURIComponent(id)}`)
+      .then((view) => {
         // Dropped, it draws all the same: what shows the run asks for it again (`byId`).
         if (!mine()) return scheduleNotify(false);
 
@@ -505,7 +474,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       // The run's card says why, and its notes say "Sent in R2": the tray stays usable.
       .catch((error) => {
         if (!mine()) return scheduleNotify(false);
-        failed.set(id, String(error.message ?? error));
+        failed.set(id, errorText(error));
         scheduleNotify(false);
       });
 
@@ -565,12 +534,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     const ask = (threadAsks += 1);
     threadAsk.set(id, ask);
     const mine = () => threadAsk.get(id) === ask;
-    fetch(`api/thread?id=${encodeURIComponent(id)}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await response.text());
-
-        const record = await response.json();
-
+    fetchJson(`api/thread?id=${encodeURIComponent(id)}`)
+      .then((record) => {
         // Dropped, it draws all the same: what shows the thread asks for it again, as a
         // forget draws nothing itself.
         if (!mine()) return render();
@@ -580,7 +545,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       })
       .catch((error) => {
         if (!mine()) return render();
-        onError(String(error.message ?? error));
+        onError(errorText(error));
         // Asked again after a while, not at the next draw: draws come with every update,
         // and a server that keeps failing would be asked, and toast, on each.
         setTimeout(() => {
@@ -592,89 +557,40 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     return undefined;
   }
 
-  // What the worktree of thread `id` holds that is nowhere else (src/thread/only_here.rs), which
-  // ending or deleting the thread deletes: `{ found }`, its paths, or `{ failed }`, why it could
-  // not be read, as nothing found and nothing known are not the same. Undefined until read, and
-  // read again once the thread changes, the last answer standing meanwhile. Apart from the
-  // record, as it asks git about the whole worktree: only for the thread shown.
-  function onlyHere(id) {
-    if (onlyHereAsk.has(id)) return onlyHeres.get(id);
-
-    const ask = {};
-    onlyHereAsk.set(id, ask);
-    void readOnlyHere(id).then((answer) => {
-      if (onlyHereAsk.get(id) === ask) onlyHeres.set(id, answer);
-      render();
-    });
-
-    return onlyHeres.get(id);
+  // Posts `body` to `route`, and resolves to whether it was taken; `onError` says why not.
+  function postTold(route, body) {
+    return post(route, body).then(
+      () => true,
+      (error) => {
+        onError(error.message);
+        return false;
+      },
+    );
   }
 
-  async function readOnlyHere(id) {
-    try {
-      const response = await fetch(`api/thread/only-here?id=${encodeURIComponent(id)}`);
-      if (!response.ok) throw new Error(await response.text());
+  // The same for a request that changes thread `id`, whose record is then read again.
+  async function changeThread(id, route, body) {
+    const changed = await postTold(route, body);
+    if (changed) refreshThread(id);
 
-      return { found: (await response.json()) ?? [] };
-    } catch (error) {
-      return { failed: String(error.message ?? error) };
-    }
+    return changed;
   }
 
-  // Notes that the page drew what `onlyHere` last read of thread `id`.
-  function saidOnlyHere(id) {
-    toldOnlyHere.set(id, onlyHeres.get(id)?.found ?? []);
-  }
-
-  // `body`, of a request that ends or deletes thread `id`, with what the engineer was told is only
-  // in its worktree. Not told, the server refuses, naming it.
-  function endingBody(id, body) {
-    return toldOnlyHere.has(id) ? { ...body, seen: toldOnlyHere.get(id) } : body;
-  }
-
-  // Once `response` refused to end or delete thread `id` for what is only in its worktree
-  // (src/site/http.rs, `x-postil-refused`), which its words name: reads all of it, for the next
-  // ask to send, and for the note on its page, which would otherwise go on naming what was there
-  // before. None when it cannot be read, which the refusal says.
-  async function noteRefused(id, response) {
-    if (response.headers.get("x-postil-refused") !== "only-here") return;
-
-    onlyHeres.set(id, await readOnlyHere(id));
-    saidOnlyHere(id);
+  // Thread `id` changed, here or by a request made elsewhere (a pull request's merge, push or
+  // refresh): its record is read again when next drawn, and a read on its way is dropped.
+  function refreshThread(id) {
+    forgetThread(id);
     render();
   }
 
   // Ends thread `id`: `"apply"` writes its changes into the working tree, `"discard"` drops
   // them; either frees its worktree. Resolves to whether it ended.
-  function endThread(id, ending) {
-    return post(`api/thread/${ending}`, endingBody(id, { thread: id })).then(
-      () => {
-        forgetThread(id);
-        render();
-        return true;
-      },
-      (error) => {
-        onError(error.message);
-        return false;
-      },
-    );
-  }
+  const endThread = (id, ending) =>
+    changeThread(id, `api/thread/${ending}`, onlyHere.endingBody(id, { thread: id }));
 
   // Starts opening thread `id`'s pull request: the branch is pushed and a draft opened after
   // the reply, which the thread's record then shows. Resolves to whether it started.
-  function openPullRequest(id) {
-    return post("api/thread/pr", { thread: id }).then(
-      () => {
-        forgetThread(id);
-        render();
-        return true;
-      },
-      (error) => {
-        onError(error.message);
-        return false;
-      },
-    );
-  }
+  const openPullRequest = (id) => changeThread(id, "api/thread/pr", { thread: id });
 
   // Asks GitHub again for the state of every pull request not merged of a thread this window
   // has read: the window regained focus, after the engineer may have merged one, or reopened
@@ -684,10 +600,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       const state = record?.pullRequest?.state;
       if (!state || state === "merged") continue;
       post("api/thread/pr/state", { thread: id }).then(
-        () => {
-          forgetThread(id);
-          render();
-        },
+        () => refreshThread(id),
         // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
         () => {},
       );
@@ -741,7 +654,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     }
 
     if (!response.ok) {
-      await noteRefused(body?.thread, response);
+      await onlyHere.noteRefused(body?.thread, response);
       const error = new Error(await response.text());
 
       // Why, by the name the server gives what the page has an answer to (src/site/http.rs).
@@ -754,15 +667,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
   // Answers run `id`'s open question `request` with the form's values, or `null` to skip
   // it. Resolves to whether the answer was taken.
-  function answerQuestion(id, request, content) {
-    return post("api/run/question", { run: id, request, content }).then(
-      () => true,
-      (error) => {
-        onError(error.message);
-        return false;
-      },
-    );
-  }
+  const answerQuestion = (id, request, content) =>
+    postTold("api/run/question", { run: id, request, content });
 
   // Answers run `id`'s permission request `request` (its number) with the option `option`.
   function answer(id, request, option) {
@@ -790,7 +696,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   function liveRuns() {
     const live = [...liveViews.values()];
     if (isLive(run)) live.push(run);
-    return live.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    return live.sort(byNumber);
   }
 
   // Starts `reviewers` (`{ name, model }` slots, in order) on run `of`, or the settings'
@@ -838,10 +744,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     started,
     startReview,
     thread,
-    onlyHere,
-    saidOnlyHere,
-    endingBody,
-    noteRefused,
+    onlyHere: onlyHere.read,
+    saidOnlyHere: onlyHere.said,
+    endingBody: onlyHere.endingBody,
+    noteRefused: onlyHere.noteRefused,
     endThread,
     openPullRequest,
     markListStale() {
@@ -860,12 +766,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       }
       listStale = true;
     },
-    // Thread `id` changed by a request made elsewhere (a pull request's merge, push or
-    // refresh): its record is read again when next drawn, and a read on its way is dropped.
-    refreshThread(id) {
-      forgetThread(id);
-      render();
-    },
+    refreshThread,
     checkPullRequests,
     followPullRequests,
     knownViews,
@@ -878,13 +779,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
         const live = run?.id === entry.id ? run : liveViews.get(entry.id);
         if (!live) return entry;
 
-        const waiting = live.status === "waiting";
-
-        return {
-          ...entry,
-          status: live.status,
-          needsAttention: waiting,
-        };
+        return { ...entry, status: live.status, needsAttention: live.status === "waiting" };
       }),
     run: () => run,
     ids: () => ids,

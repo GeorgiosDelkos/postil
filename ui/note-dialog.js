@@ -17,17 +17,16 @@ import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines, onRepo } from "./note-place.js";
 import { keptQuestion } from "./question-form.js";
-import { foldRun, isAsk, isLive, isResolved, openQuestion, statusLine } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isAsk, isLive, isResolved, openQuestion, statusLine } from "./run.js";
+import { agentSaid, replyText, runFailure } from "./run-reply.js";
 import {
-  agentSaid,
   changedFiles,
   fileDiffs,
   fileStats,
   noteDialogKey,
   noteHistory,
   noteStatus,
-  replyText,
-  runFailure,
   runStatus,
 } from "./status.js";
 
@@ -38,7 +37,7 @@ import {
 // `resolve(note)`, `reopen(note)`, `editNote(note, body)` (resolves to whether the new text was
 // saved), `showRun()`, and `answerQuestion(runId, request, content)` for the run's
 // open question (`content` null to skip). `agent()` names the agent Send sends to, the default one,
-// or null when none is set. `reviewOf(runId)` gives a run's latest review (status.js),
+// or null when none is set. `reviewOf(runId)` gives a run's latest review (run-review.js),
 // `reviewers()` the settings' reviewers, `startReview(runId)` starts them, and `busy(runId)` says
 // why a review of run `runId` cannot start now, or "" when it can. An ask (run.js, `isAsk`) shows
 // its answer instead: `makeNote(note)` makes a change note of it and resolves to null, or the

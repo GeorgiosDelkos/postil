@@ -1798,7 +1798,7 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "evidence": {
-      // Two commands and a report that claims three checks (ui/run.js, `evidence`): one
+      // Two commands and a report that claims three checks (ui/run-checks.js, `evidence`): one
       // passed as claimed, one that exited non-zero as Grok ends it (completed) though the
       // report says passed, and one the log never shows.
       update({

@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { latestOfThreads, threadOf, threadTip, followTip } from "./run-threads.js";
 import {
   agentSaid,
-  changedFiles,
-  fileStats,
-  freshAgent,
   pullTextOf,
   replyShown,
   reportNotice,
   withoutReport,
+  replyText,
+} from "./run-reply.js";
+import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";
+import {
+  changedFiles,
+  fileStats,
+  freshAgent,
   groupNotes,
   liveRunActivity,
   noteDialogKey,
@@ -20,17 +25,8 @@ import {
   prLiveRunKey,
   runSummary,
   runStatus,
-  replyText,
-  reviewKey,
-  reviewOf,
-  reviewOutcome,
-  stageReason,
-  latestOfThreads,
   runOf,
   threadKey,
-  threadOf,
-  threadTip,
-  followTip,
   turnLabel,
 } from "./status.js";
 

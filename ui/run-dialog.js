@@ -12,20 +12,17 @@ import { shortPlace } from "./note-place.js";
 import { findingMemories, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
-import { elapsed, foldRun, iconKind, isLive, statusWord } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { elapsed, iconKind, isLive, statusWord } from "./run.js";
+import { threadOf } from "./run-threads.js";
+import { replyShown, reportNotice, reportOf, runFailure } from "./run-reply.js";
+import { reviewKey, reviewOf } from "./run-review.js";
 import {
   freshAgent,
   noteStatus,
   planProgress,
-  replyShown,
-  reportNotice,
-  reportOf,
-  reviewKey,
-  reviewOf,
-  runFailure,
   runSummary,
   threadKey,
-  threadOf,
   turnLabel,
 } from "./status.js";
 import { threadActions } from "./run-dialog-actions.js";
@@ -388,7 +385,7 @@ export function runDialog({
 
     const { item, index: itemIndex } = steps[index];
     // An answer as JSON, compared by its content: a question's is an object, and a fold
-    // made from the whole run again (run.js, `foldRun`) builds a new one.
+    // made from the whole run again (run-fold.js, `foldRun`) builds a new one.
     const answer = JSON.stringify(item.answer);
     const stamp = [
       `${view.id}:${detail.key}`,

@@ -4,8 +4,10 @@
 import { diffView } from "./dialog-parts.js";
 import { markdownStream, markdownView } from "./markdown-view.js";
 import { el, plainButton, statusIcon } from "./dom.js";
-import { CHECK_WORDS, evidence, foldRun, isLive, onFile, stepKey, toolRow } from "./run.js";
-import { reportOf } from "./status.js";
+import { foldRun } from "./run-fold.js";
+import { CHECK_WORDS, evidence } from "./run-checks.js";
+import { isLive, onFile, stepKey, toolRow } from "./run.js";
+import { reportOf } from "./run-reply.js";
 import { detailNav, notice, openingCard, section } from "./run-dialog-parts.js";
 
 const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);

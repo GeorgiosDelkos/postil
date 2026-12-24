@@ -6,7 +6,9 @@ import { el, plainButton } from "./dom.js";
 import { actOnSecondClick } from "./second-click.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { languageForPath, renderDiffText } from "./diff-parts.js";
-import { foldRun, onFile, partLines, stepKey, toolRow } from "./run.js";
+import { partLines } from "./line-diff.js";
+import { foldRun } from "./run-fold.js";
+import { onFile, stepKey, toolRow } from "./run.js";
 
 // A round button of one icon. `label` is its name and its hover text.
 export function iconButton(icon, label, run, { key = null, disabled = false, pressed } = {}) {

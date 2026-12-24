@@ -652,7 +652,7 @@
 }
 
 /* A check's state that the engineer should look at: claimed and not in the log, or passed
-   before an edit (`evidence` in ui/run.js). */
+   before an edit (`evidence` in ui/run-checks.js). */
 .tool-state.not-seen,
 .tool-state.stale {
   color: var(--attention);

@@ -18,7 +18,8 @@ import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { keptQuestion } from "./question-form.js";
-import { foldRun, isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
 import { sheet } from "./sheet.js";
 
 // What waits in run `run` (`GET api/run`, src/run/log.rs `RunView`) for the engineer: its open

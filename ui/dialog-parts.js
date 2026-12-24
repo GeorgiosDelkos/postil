@@ -4,7 +4,8 @@
 
 import { closeButton, countText, el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
-import { keyFor, partLines, permissionKeys } from "./run.js";
+import { partLines } from "./line-diff.js";
+import { keyFor, permissionKeys } from "./run.js";
 import { pickedReviewers, reviewCandidates } from "./settings.js";
 
 // A dialog's header: `lead` (an icon) before the title `title`, whose id `titleId` labels the
@@ -64,7 +65,7 @@ export function permissionCard(run, request, answer, label, focusPrefix = null) 
   return card;
 }
 
-// A diff as lines marked removed, added or unchanged (run.js, `partLines`).
+// A diff as lines marked removed, added or unchanged (line-diff.js, `partLines`).
 export function diffView(diff) {
   const view = el("pre", "tool-diff");
   const marks = { same: "  ", del: "- ", add: "+ " };

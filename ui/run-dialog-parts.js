@@ -2,7 +2,8 @@
 // the steps of a run, and a labelled section.
 
 import { el, plainButton } from "./dom.js";
-import { foldRun, isLive, stepKey } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isLive, stepKey } from "./run.js";
 import { isStep } from "./status.js";
 
 // Whether thread `record` (`store.thread`) was applied or discarded: it takes no more runs,

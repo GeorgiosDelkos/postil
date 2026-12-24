@@ -8,7 +8,8 @@
 import { runDialog } from "./run-dialog.js";
 import { MAX_LIVE, runStore } from "./run-store.js";
 import { runTab } from "./run-tab.js";
-import { foldRun, isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
 
 // `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `tabEl` and `dotEl`
 // the tab and its light, `detailEl` the `<dialog>` a card opens. `onChange(run, previous,
