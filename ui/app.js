@@ -45,7 +45,7 @@ import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
-import { fileIndex } from "./markdown.js";
+import { fileIndex } from "./markdown-targets.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";

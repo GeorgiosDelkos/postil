@@ -4,15 +4,10 @@
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
 import { appendTokens, copyText, el, plainButton, scrollSmoothly } from "./dom.js";
-import {
-  fileTarget,
-  headingSlug,
-  inline,
-  inlinePlainText,
-  markdownBlocks,
-  resolveRelativePath,
-  stableMarkdownBoundary,
-} from "./markdown.js";
+import { markdownBlocks } from "./markdown.js";
+import { inline, inlinePlainText } from "./markdown-inline.js";
+import { stableMarkdownBoundary } from "./markdown-stream.js";
+import { fileTarget, headingSlug, resolveRelativePath } from "./markdown-targets.js";
 import { renderMermaidBlock } from "./mermaid.js";
 
 // Titles for GitHub's five standard alerts (NOTE, TIP, IMPORTANT, WARNING, CAUTION) plus

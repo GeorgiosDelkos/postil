@@ -2,17 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { fillInlineMarkdown, fillMarkdown, setFileLinks } from "./markdown-view.js";
+import { markdownBlocks } from "./markdown.js";
+import { inline, inlinePlainText } from "./markdown-inline.js";
+import { stableMarkdownBoundary } from "./markdown-stream.js";
 import {
   fileIndex,
   fileTarget,
   headingSlug,
-  inline,
-  inlinePlainText,
   isMarkdownPath,
-  markdownBlocks,
   resolveRelativePath,
-  stableMarkdownBoundary,
-} from "./markdown.js";
+} from "./markdown-targets.js";
 
 const text = (value) => ({ type: "text", text: value });
 const paragraph = (...parts) => ({ type: "paragraph", inline: parts });
