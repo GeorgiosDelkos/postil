@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  ancestorsOf,
-  buildWorkTree,
-  findTreeNode,
-  flattenVisibleTree,
-  stepTreeKey,
-  workBadgeState,
-} from "./work-tree.js";
+import { ancestorsOf, findTreeNode, flattenVisibleTree, stepTreeKey } from "./work-tree-nav.js";
+import { buildWorkTree, workBadgeState } from "./work-tree.js";
 
 function issuePipeline(overrides = {}) {
   return {

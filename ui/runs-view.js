@@ -78,13 +78,9 @@ import {
   runSummary,
   threadKey,
 } from "./status.js";
-import {
-  ancestorsOf,
-  buildWorkTree,
-  findTreeNode,
-  pipelineTailId,
-  workBadgeState,
-} from "./work-tree.js";
+import { ancestorsOf, findTreeNode } from "./work-tree-nav.js";
+import { pipelineTailId } from "./work-tree-pipeline.js";
+import { buildWorkTree, workBadgeState } from "./work-tree.js";
 
 const STAGE_TO_STATUS_ICON = {
   completed: "resolved",

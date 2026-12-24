@@ -785,7 +785,7 @@ pub(crate) struct ContextFill {
 /// show every thread's follow-ups and peer-review status without fetching full run logs.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "flat JSON wire flags read directly by ui/work-tree.js"
+    reason = "flat JSON wire flags read directly by ui/work-tree-runs.js"
 )]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
