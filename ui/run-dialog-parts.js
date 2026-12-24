@@ -1,7 +1,7 @@
 // What the parts of the run dialog (run-dialog.js) share: whether a thread ended or only reads,
 // the steps of a run, and a labelled section.
 
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import { foldRun, isLive, stepKey } from "./run.js";
 import { isStep } from "./status.js";
 
@@ -30,4 +30,31 @@ export function section(label, ...content) {
   const part = el("section", "note-dialog-section");
   part.append(el("div", "note-dialog-label", label), ...content);
   return part;
+}
+
+// A line that says what went wrong, or what else there is to know.
+export const notice = (text) => el("div", "run-notice", text);
+
+// The runs from `first` to `last` of a thread, in words.
+export const runSpan = (first, last) =>
+  first.id === last.id ? first.id : `${first.id} to ${last.id}`;
+
+// A card of `parts` that runs `open` on a click.
+export function openingCard(className, parts, open) {
+  const card = plainButton(className);
+  card.append(...parts, el("span", "run-chevron", "›"));
+  card.addEventListener("click", open);
+
+  return card;
+}
+
+// The line over a part of run `id`: the way back to the run, which `back` opens, then `text` and
+// `more`.
+export function detailNav(id, back, text, ...more) {
+  const button = plainButton("button", `‹ ${id}`);
+  button.addEventListener("click", back);
+  const nav = el("div", "run-detail-nav");
+  nav.append(button, el("span", "", text), ...more);
+
+  return nav;
 }

@@ -28,8 +28,8 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
     target = next;
     const over = ended(store.thread(root.id));
     input.readOnly = over;
+    button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
     if (over) {
-      button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
       button.disabled = true;
       why.textContent =
         "This thread ended: it takes no follow-up. Copy what you wrote before closing.";
@@ -42,7 +42,6 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
     input.placeholder = readsOnly(root, store.thread(root.id))
       ? `Ask ${next.agent} a follow-up`
       : `Ask ${next.agent} for more, or to change what it did in ${next.id}`;
-    button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
     button.disabled = busy !== "" || sending;
 
     // The held message wins: it says why the page did not end, which the engineer asked for.

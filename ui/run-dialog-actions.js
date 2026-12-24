@@ -1,23 +1,24 @@
 // What can be done with a thread's work in the run dialog (run-dialog.js): see its changes, have
 // it reviewed, and end it.
 
-import { keepPick, reviewButton, reviewPicker } from "./dialog-parts.js";
+import { pickOptions, reviewControls } from "./dialog-parts.js";
 import { el, plainButton, webUrl } from "./dom.js";
 import { actOnSecondClick } from "./second-click.js";
 import { confirmOf } from "./confirm-keys.js";
-import { reviewCandidates } from "./settings.js";
 import { onlyHereText, prNumberOf, pullWorkText } from "./runs-overview.js";
 import { isLive } from "./run.js";
-import { ended, readsOnly } from "./run-dialog-parts.js";
+import { ended, readsOnly, runSpan } from "./run-dialog-parts.js";
+
+// Whether thread `record` left no commit where it started: there is nothing to apply.
+const leftNoCommit = (record) => Boolean(record.tip) && record.tip === record.fork;
 
 export function threadActions({
   store,
-  detailEl,
   pick,
   reviewerChoices,
   busyThread,
   onlyHereOf,
-  holdDraft,
+  leaveFor,
   drawDetail,
   showChanges,
   changeMapState,
@@ -36,15 +37,8 @@ export function threadActions({
     // A run with no snapshot (it only reads, or taking one failed) has no changes view.
     if (view.entries.some((entry) => entry.kind === "snapshot")) {
       const button = plainButton("button run-detail-changes", "Changes");
-      button.title =
-        latest.id === view.id
-          ? `What ${view.id} changed`
-          : `What ${view.id} to ${latest.id} changed`;
-      button.addEventListener("click", () => {
-        if (holdDraft("leaving it")) return;
-        detailEl.close();
-        showChanges(view.id, latest.id);
-      });
+      button.title = `What ${runSpan(view, latest)} changed`;
+      button.addEventListener("click", () => leaveFor(() => showChanges(view.id, latest.id)));
       start.append(button);
       const map = changeMapButton(view, latest);
       if (map) start.append(map);
@@ -54,20 +48,15 @@ export function threadActions({
     // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`), and
     // one applied or discarded takes no more runs.
     if (!view.review && !reads && !view.analysis && !ended(record)) {
-      const choices = reviewerChoices();
-      const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-      keepPick(pick, view.id, candidates, choices);
-      const options = { candidates, pick, redraw: () => drawDetail() };
-      end.append(
-        reviewButton({
-          ...options,
-          reviewed: Boolean(review),
-          busy: busyThread(view.id) !== "" || isLive(view),
-          // Drawn again once it is asked, failed or not: the button disabled itself on click.
-          start: (slots) => store.startReview(view.id, slots).finally(() => drawDetail()),
-        }),
-      );
-      if (pick.open) parts.push(reviewPicker(options));
+      const options = pickOptions(pick, view.id, reviewerChoices(), drawDetail);
+      const { button, picker } = reviewControls(options, {
+        reviewed: Boolean(review),
+        busy: busyThread(view.id) !== "" || isLive(view),
+        // Drawn again once it is asked, failed or not: the button disabled itself on click.
+        start: (slots) => store.startReview(view.id, slots).finally(drawDetail),
+      });
+      end.append(button);
+      parts.push(...picker);
     }
 
     const line = record ? threadLine(view, record, latest, end, rereading) : null;
@@ -84,19 +73,16 @@ export function threadActions({
   // evicted thread, whose worktree was freed for disk space, ends the same way from its branch.
   function threadLine(root, record, latest, end, rereading = false) {
     const line = el("div", "run-thread-line");
+    const working = () => isLive(store.byId(latest.id) ?? latest);
     const branch = () => el("code", "run-thread-branch", record.branch);
     if (readsOnly(root, record)) {
-      if (record.state !== "open" && record.state !== "evicted") {
+      if (ended(record)) {
         line.append("Ended.");
 
         return line;
       }
 
-      const discard = discardButton(
-        root,
-        record,
-        rereading || isLive(store.byId(latest.id) ?? latest),
-      );
+      const discard = discardButton(root, record, rereading || working());
       end.append(discard);
       line.append("It only read: no file changed.");
       if (rereading) saysRereading(line, [discard]);
@@ -105,7 +91,7 @@ export function threadActions({
     }
 
     // Where it started: no commit to apply, nor for a pull request, which the server refuses.
-    const noCommit = Boolean(record.tip) && record.tip === record.fork;
+    const noCommit = leftNoCommit(record);
     if (record.state === "applied") {
       // Ended as applied before Apply refused a thread with nothing to write.
       if (noCommit) line.append("Ended: it left no commit, so nothing was applied.");
@@ -122,10 +108,7 @@ export function threadActions({
 
     // Any in-progress pull request work holds the thread, as a run does.
     const work = record.pullRequestWork;
-    const busy =
-      rereading ||
-      isLive(store.byId(latest.id) ?? latest) ||
-      Boolean(work && work.kind !== "failed");
+    const busy = rereading || working() || Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
 
     // With nothing to write, Apply is not what to do next: Discard ends the thread. It stays
@@ -167,12 +150,10 @@ export function threadActions({
       store.saidOnlyHere(record.id);
     }
 
-    if (work && work.kind !== "failed") {
-      const label = pullWorkText(work);
-      if (label) notes.push(label);
-    }
-
+    const doing = pullWorkText(work);
     if (work?.kind === "failed") notes.push(work.error);
+    else if (doing) notes.push(doing);
+
     for (const note of notes) line.append(el("div", "muted", note));
 
     return line;
@@ -218,7 +199,7 @@ export function threadActions({
     }
 
     const open = plainButton("button", "Open pull request");
-    const noCommit = Boolean(record.tip) && record.tip === record.fork;
+    const noCommit = leftNoCommit(record);
     open.title = !record.base
       ? "The thread started from a detached HEAD: it has no branch to merge into"
       : noCommit
@@ -280,15 +261,8 @@ export function threadActions({
       return button;
     }
 
-    button.title =
-      latest.id === view.id
-        ? `What ${view.id} touched on the map`
-        : `What ${view.id} to ${latest.id} touched on the map`;
-    button.addEventListener("click", () => {
-      if (holdDraft("leaving it")) return;
-      detailEl.close();
-      showChangeMap(view.id, latest.id);
-    });
+    button.title = `What ${runSpan(view, latest)} touched on the map`;
+    button.addEventListener("click", () => leaveFor(() => showChangeMap(view.id, latest.id)));
 
     return button;
   }

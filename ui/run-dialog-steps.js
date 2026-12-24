@@ -6,18 +6,17 @@ import { markdownStream, markdownView } from "./markdown-view.js";
 import { el, plainButton, statusIcon } from "./dom.js";
 import { CHECK_WORDS, evidence, foldRun, isLive, onFile, stepKey, toolRow } from "./run.js";
 import { reportOf } from "./status.js";
-import { section } from "./run-dialog-parts.js";
+import { detailNav, notice, openingCard, section } from "./run-dialog-parts.js";
 
 const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 
 // `stream(write)` keeps `write` to run while what is drawn stays, to go on with streamed text.
 export function stepViews({
   store,
-  detailEl,
   openDetail,
   moveStep,
   detailHeader,
-  holdDraft,
+  leaveFor,
   openFile,
   stream,
 }) {
@@ -61,13 +60,9 @@ export function stepViews({
       return row;
     }
 
-    const button = plainButton("run-card step run-check");
-    button.append(...parts, el("span", "run-chevron", "›"));
-    button.addEventListener("click", () =>
+    return openingCard("run-card step run-check", parts, () =>
       openDetail({ kind: "step", id: turn.id, key: stepKey(item) }),
     );
-
-    return button;
   }
 
   // The cards of `steps`, some of `stepsOf(view)`, each opening its step. `labelled`: the
@@ -83,13 +78,7 @@ export function stepViews({
 
   // A step's card: what it did and how it went, in one line. `step` is one of `stepsOf(view)`.
   function stepCard(view, { item, index }, open) {
-    const card = (parts) => {
-      const button = plainButton("run-card step");
-      button.append(...parts, el("span", "run-chevron", "›"));
-      button.addEventListener("click", open);
-
-      return button;
-    };
+    const card = (...parts) => openingCard("run-card step", parts, open);
     switch (item.type) {
       case "tool": {
         const row = toolRow(item, isLive(view));
@@ -97,11 +86,11 @@ export function stepViews({
         const state = row.running
           ? statusIcon("working")
           : el("span", `tool-state${tone}`, row.state);
-        const node = card([
+        const node = card(
           el("span", "tool-verb", row.verb),
           el("span", "run-card-text tool-target", row.target),
           state,
-        ]);
+        );
         node.title = item.title;
 
         return node;
@@ -120,52 +109,56 @@ export function stepViews({
           }
         });
 
-        return card([el("span", "tool-verb", "think"), preview]);
+        return card(el("span", "tool-verb", "think"), preview);
       }
       case "permission": {
-        const chosen = item.options.find((option) => option.id === item.answer);
+        const chosen = chosenOption(item);
         // "allow" when it was allowed, by Postil or by hand; "ask" when rejected or closed.
         const verb = chosen?.kind?.startsWith("allow") ? "allow" : "ask";
-        return card([
+        return card(
           el("span", "tool-verb", verb),
           el("span", "run-card-text", item.title),
           el("span", "tool-state", chosen ? chosen.name : "cancelled"),
-        ]);
+        );
       }
       case "question":
-        return card([
+        return card(
           el("span", "tool-verb", "ask"),
           el("span", "run-card-text", item.message),
           el("span", "tool-state", questionState(item)),
-        ]);
+        );
       case "error":
         return el("div", "run-error", item.text);
       default:
-        return el("div", "run-notice", item.text);
+        return notice(item.text);
     }
+  }
+
+  // The line over step `index` of the `count` of run `view`, with the ways to the ones beside it.
+  function stepNav(view, index, count) {
+    const beside = (mark, label, by, off) => {
+      const button = plainButton("button", mark);
+      button.setAttribute("aria-label", label);
+      button.disabled = off;
+      button.addEventListener("click", () => moveStep(by));
+
+      return button;
+    };
+    const nav = detailNav(
+      view.id,
+      () => openDetail({ kind: "run", id: view.id }),
+      `Step ${index + 1} of ${count} · ← → to move`,
+      beside("‹", "The step before", -1, index === 0),
+      beside("›", "The step after", 1, index === count - 1),
+    );
+    nav.firstChild.setAttribute("aria-label", `Back to ${view.id}`);
+
+    return nav;
   }
 
   function stepDetail(view, item, index, count, itemIndex) {
     const body = el("div", "note-dialog-body");
-    const nav = el("div", "run-detail-nav");
-    const back = plainButton("button", `‹ ${view.id}`);
-    back.setAttribute("aria-label", `Back to ${view.id}`);
-    back.addEventListener("click", () => openDetail({ kind: "run", id: view.id }));
-    const previous = plainButton("button", "‹");
-    previous.setAttribute("aria-label", "The step before");
-    previous.disabled = index === 0;
-    previous.addEventListener("click", () => moveStep(-1));
-    const following = plainButton("button", "›");
-    following.setAttribute("aria-label", "The step after");
-    following.disabled = index === count - 1;
-    following.addEventListener("click", () => moveStep(1));
-    nav.append(
-      back,
-      el("span", "", `Step ${index + 1} of ${count} · ← → to move`),
-      previous,
-      following,
-    );
-    body.append(nav);
+    body.append(stepNav(view, index, count));
 
     if (item.type === "thought") {
       const text = markdownView(item.text, "md-soft");
@@ -181,7 +174,7 @@ export function stepViews({
     }
 
     if (item.type === "permission") {
-      const chosen = item.options.find((option) => option.id === item.answer);
+      const chosen = chosenOption(item);
       body.append(el("div", "run-detail-text", `Answered: ${chosen ? chosen.name : "cancelled"}`));
 
       return [detailHeader(null, item.title, view.id), body];
@@ -209,7 +202,7 @@ export function stepViews({
     // beside it though its card opens nothing: it is no tool call, and has only its text.
     if (item.type !== "tool") {
       const failed = item.type === "error";
-      body.append(el("div", failed ? "run-error" : "run-notice", item.text));
+      body.append(failed ? el("div", "run-error", item.text) : notice(item.text));
 
       return [detailHeader(null, failed ? "Failed" : "Notice", view.id), body];
     }
@@ -220,11 +213,7 @@ export function stepViews({
     const path = item.places[0]?.path ?? item.output.find((part) => part.type === "diff")?.path;
     if (path) {
       const show = plainButton("button", "Open file");
-      show.addEventListener("click", () => {
-        if (holdDraft("leaving it")) return;
-        detailEl.close();
-        openFile(path);
-      });
+      show.addEventListener("click", () => leaveFor(() => openFile(path)));
       actions.push(show);
     }
 
@@ -247,6 +236,9 @@ export function stepViews({
 
   return { checksSection, stepsSection, stepDetail };
 }
+
+// The option a permission request was answered with, if any.
+const chosenOption = (item) => item.options.find((option) => option.id === item.answer);
 
 // How a closed question ended: answered, skipped, or closed with no answer.
 function questionState(item) {

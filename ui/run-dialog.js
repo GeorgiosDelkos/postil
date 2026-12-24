@@ -3,7 +3,7 @@
 // its review's findings. ui/run.js has the rules. A run's follow-ups are part of its dialog,
 // which ends with the box that sends the next one.
 
-import { dialogHeader, summaryBox, tabBar } from "./dialog-parts.js";
+import { dialogHeader, pickKey, summaryBox, tabBar } from "./dialog-parts.js";
 import { fillInlineMarkdown, fillMarkdown, markdownStream, markdownView } from "./markdown-view.js";
 import { composingGate, el, keepFocus, plainButton, statusIcon } from "./dom.js";
 import { actOnSecondClick, forgetArmed } from "./second-click.js";
@@ -30,7 +30,7 @@ import {
 } from "./status.js";
 import { threadActions } from "./run-dialog-actions.js";
 import { followUpForm } from "./run-dialog-follow.js";
-import { ended, section, stepsOf } from "./run-dialog-parts.js";
+import { detailNav, ended, notice, runSpan, section, stepsOf } from "./run-dialog-parts.js";
 import { reviewViews } from "./run-dialog-review.js";
 import { stepViews } from "./run-dialog-steps.js";
 
@@ -152,11 +152,10 @@ export function runDialog({
 
   const { checksSection, stepsSection, stepDetail } = stepViews({
     store,
-    detailEl,
     openDetail,
     moveStep,
     detailHeader,
-    holdDraft,
+    leaveFor,
     openFile,
     stream: (write) => streamed.push(write),
   });
@@ -168,12 +167,11 @@ export function runDialog({
   });
   const { actionBar } = threadActions({
     store,
-    detailEl,
     pick,
     reviewerChoices,
     busyThread,
     onlyHereOf,
-    holdDraft,
+    leaveFor,
     drawDetail,
     showChanges,
     changeMapState,
@@ -243,6 +241,13 @@ export function runDialog({
     return record && !liveOf(record.id) ? store.onlyHere(record.id) : undefined;
   }
 
+  // The run under way of the thread that starts at run `root`: a reviewer's run is one of its own.
+  function liveIn(root) {
+    if (root.review) return isLive(root) ? root : undefined;
+
+    return liveOf(root.id);
+  }
+
   // Why a follow-up or a review of the thread that starts at run `root` cannot start now, or
   // "" when it can: one of its runs is under way, or as many runs as a repository may have.
   function busyThread(root) {
@@ -273,97 +278,10 @@ export function runDialog({
     // would act on it.
     if (!view) return drawPlaceholder(store.failure(detail.id) ?? "Loading…");
 
-    let stamp;
-    let draw;
-    if (detail.kind === "run") {
-      // A follow-up opens as its thread, from the run it started from.
-      const thread = view.review ? [view] : threadOf(view.id, store.knownViews());
-      const root = thread[0] ?? view;
-      const notes = root.notes.map((id) => noteLine(id, root));
-      const review = root.review ? null : reviewOf(root.id, store.knownViews());
-      // A reviewer's run belongs to the thread of the run it reviews, shown there. The store
-      // reads the record again when a run starts or ends (run-store.js, `forgetThreads`):
-      // meanwhile the one last read stays drawn, its buttons off (`rereading`), rather than
-      // its line and buttons going and coming back and moving what is under the pointer.
-      let record = root.review ? null : store.thread(root.id);
-      const rereading = record === undefined && lastRecord?.root === root.id;
-      if (rereading) record = lastRecord.record;
-      else if (record !== undefined) lastRecord = { root: root.id, record };
+    const { missing, stamp, draw } = drawings[detail.kind](view);
+    if (missing) return drawPlaceholder(missing);
 
-      // Another thread opens on its Conversation.
-      if (tab.root !== root.id) {
-        tab.root = root.id;
-        tab.key = "conversation";
-      }
-
-      const shown = [
-        notes,
-        reviewKey(review),
-        reviewers(),
-        reviewerChoices(),
-        record ?? null,
-        onlyHereOf(record),
-        rereading,
-        tab.key,
-        pick.root === root.id
-          ? [pick.open, Boolean(pick.starting && pick.startingRoot === root.id), [...pick.picked]]
-          : null,
-      ];
-      const live = root.review ? (isLive(root) ? root : undefined) : liveOf(root.id);
-      const waitingForce = syncForceState(live);
-      const liveKey = `${live?.id}:${live?.status}:${waitingForce}`;
-      const memoryKey = memory.key((thread.at(-1) ?? root).id);
-      const citedKey = cited.key(citedIds(review));
-      stamp = [
-        `run:${root.id}`,
-        threadKey(thread),
-        JSON.stringify(shown),
-        liveKey,
-        busyThread(root.id),
-        memoryKey,
-        citedKey,
-        // An analysis read since, or deleted, changes the Change map button.
-        changeMapState(),
-      ];
-      draw = () => runDetail(root, stepsOf(root), notes, review, thread, record, rereading);
-    } else if (detail.kind === "finding") {
-      const review = reviewOf(view.id, store.knownViews());
-      const finding = review?.findings.find((item) => item.id === detail.finding);
-      if (!finding) return drawPlaceholder(`${detail.finding} is not in ${view.id}'s review.`);
-
-      stamp = [
-        `finding:${view.id}:${finding.id}`,
-        JSON.stringify(finding),
-        cited.key(finding.memory ? [finding.memory] : []),
-      ];
-      draw = () => findingDetail(view, finding);
-    } else {
-      // Only a step's dialog needs the steps: the run's draws them from its root, when drawn.
-      const steps = stepsOf(view);
-      const index = steps.findIndex((step) => step.key === detail.key);
-      if (index < 0) return drawPlaceholder(`This step is not in ${view.id}.`);
-
-      const { item, index: itemIndex } = steps[index];
-      // An answer as JSON, compared by its content: a question's is an object, and a fold
-      // made from the whole run again (run.js, `foldRun`) builds a new one.
-      const answer = JSON.stringify(item.answer);
-      stamp = [
-        `${view.id}:${detail.key}`,
-        // The nav's "Step N of M" and its buttons: a live run adds steps after this one.
-        `${index}/${steps.length}`,
-        item.status,
-        // A non-zero exit fails a call its status calls completed (run.js, `toolRow`).
-        item.exit,
-        item.output,
-        // A thought streams in place via `streamed` below rather than rebuilding the dialog.
-        item.type === "thought" ? "" : item.text,
-        answer,
-        isLive(view),
-      ];
-      draw = () => stepDetail(view, item, index, steps.length, itemIndex);
-    }
-
-    if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) {
+    if (drawnFrom(stamp)) {
       for (const write of streamed) write();
 
       return;
@@ -386,10 +304,113 @@ export function runDialog({
     if (body && same) body.scrollTop = scroll;
   }
 
+  // Whether the dialog was last drawn from `stamp`, which holds all that shows.
+  const drawnFrom = (stamp) =>
+    detailDrawn !== null && stamp.every((part, i) => part === detailDrawn[i]);
+
+  // What the dialog draws of `view`, the run of `detail`, by its kind: `{ stamp, draw() }`, or
+  // `{ missing }`, why there is nothing to draw.
+  const drawings = { run: runDrawing, finding: findingDrawing, step: stepDrawing };
+
+  function runDrawing(view) {
+    // A follow-up opens as its thread, from the run it started from.
+    const thread = view.review ? [view] : threadOf(view.id, store.knownViews());
+    const root = thread[0] ?? view;
+    const notes = root.notes.map((id) => noteLine(id, root));
+    const review = root.review ? null : reviewOf(root.id, store.knownViews());
+    // A reviewer's run belongs to the thread of the run it reviews, shown there. The store
+    // reads the record again when a run starts or ends (run-store.js, `forgetThreads`):
+    // meanwhile the one last read stays drawn, its buttons off (`rereading`), rather than
+    // its line and buttons going and coming back and moving what is under the pointer.
+    let record = root.review ? null : store.thread(root.id);
+    const rereading = record === undefined && lastRecord?.root === root.id;
+    if (rereading) record = lastRecord.record;
+    else if (record !== undefined) lastRecord = { root: root.id, record };
+
+    // Another thread opens on its Conversation.
+    if (tab.root !== root.id) {
+      tab.root = root.id;
+      tab.key = "conversation";
+    }
+
+    const shown = [
+      notes,
+      reviewKey(review),
+      reviewers(),
+      reviewerChoices(),
+      record ?? null,
+      onlyHereOf(record),
+      rereading,
+      tab.key,
+      pickKey(pick, root.id),
+    ];
+    const live = liveIn(root);
+    const waitingForce = syncForceState(live);
+    const liveKey = `${live?.id}:${live?.status}:${waitingForce}`;
+    const memoryKey = memory.key((thread.at(-1) ?? root).id);
+    const citedKey = cited.key(citedIds(review));
+    const stamp = [
+      `run:${root.id}`,
+      threadKey(thread),
+      JSON.stringify(shown),
+      liveKey,
+      busyThread(root.id),
+      memoryKey,
+      citedKey,
+      // An analysis read since, or deleted, changes the Change map button.
+      changeMapState(),
+    ];
+
+    return {
+      stamp,
+      draw: () => runDetail(root, notes, review, thread, record, rereading),
+    };
+  }
+
+  function findingDrawing(view) {
+    const review = reviewOf(view.id, store.knownViews());
+    const finding = review?.findings.find((item) => item.id === detail.finding);
+    if (!finding) return { missing: `${detail.finding} is not in ${view.id}'s review.` };
+
+    const stamp = [
+      `finding:${view.id}:${finding.id}`,
+      JSON.stringify(finding),
+      cited.key(finding.memory ? [finding.memory] : []),
+    ];
+
+    return { stamp, draw: () => findingDetail(view, finding) };
+  }
+
+  function stepDrawing(view) {
+    const steps = stepsOf(view);
+    const index = steps.findIndex((step) => step.key === detail.key);
+    if (index < 0) return { missing: `This step is not in ${view.id}.` };
+
+    const { item, index: itemIndex } = steps[index];
+    // An answer as JSON, compared by its content: a question's is an object, and a fold
+    // made from the whole run again (run.js, `foldRun`) builds a new one.
+    const answer = JSON.stringify(item.answer);
+    const stamp = [
+      `${view.id}:${detail.key}`,
+      // The nav's "Step N of M" and its buttons: a live run adds steps after this one.
+      `${index}/${steps.length}`,
+      item.status,
+      // A non-zero exit fails a call its status calls completed (run.js, `toolRow`).
+      item.exit,
+      item.output,
+      // A thought streams in place (`streamed`) rather than rebuilding the dialog.
+      item.type === "thought" ? "" : item.text,
+      answer,
+      isLive(view),
+    ];
+
+    return { stamp, draw: () => stepDetail(view, item, index, steps.length, itemIndex) };
+  }
+
   // The dialog for `detail` with only `text` in it: why its run, finding or step is not shown.
   function drawPlaceholder(text) {
     const stamp = ["placeholder", detail.id, detail.kind, text];
-    if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) return;
+    if (drawnFrom(stamp)) return;
 
     detailDrawn = stamp;
     streamed = [];
@@ -432,7 +453,7 @@ export function runDialog({
   // thread stands (the summary), the box to ask for more, and one bar of what can be done
   // with its work; then tabs for what came of each turn, its review, its steps, its checks,
   // and what it was given. `record` is the thread's branch and state (`store.thread`).
-  function runDetail(view, steps, notes, review, thread, record, rereading = false) {
+  function runDetail(view, notes, review, thread, record, rereading = false) {
     const latest = thread.at(-1) ?? view;
     const body = el("div", "note-dialog-body run-detail-body");
     // A reviewer's run says which run it reviews, and leads back to it.
@@ -442,11 +463,8 @@ export function runDialog({
         count > 1 && reviewer === count
           ? "judges the findings and makes the changes"
           : "proposes findings, read-only";
-      const back = plainButton("button", `‹ ${of}`);
-      back.addEventListener("click", () => openDetail({ kind: "run", id: of }));
-      const nav = el("div", "run-detail-nav");
-      nav.append(back, el("span", "", `Reviewer ${reviewer} of ${count} of ${of}: ${role}`));
-      body.append(nav);
+      const back = () => openDetail({ kind: "run", id: of });
+      body.append(detailNav(of, back, `Reviewer ${reviewer} of ${count} of ${of}: ${role}`));
     }
 
     // The thread's question, from whichever of its runs is under way: the latest.
@@ -462,10 +480,10 @@ export function runDialog({
     const summary = summaryBox(stands);
     // Why a failed run failed, from its log's `failed` entry: `problem` does not carry it.
     if (stands.failure && stands.failure !== latest.problem) {
-      summary.append(el("div", "run-notice", stands.failure));
+      summary.append(notice(stands.failure));
     }
 
-    if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
+    if (latest.problem) summary.append(notice(latest.problem));
     body.append(summary);
     // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them), nor
     // does a thread applied or discarded: its draft, which could never be sent, goes with it.
@@ -505,54 +523,9 @@ export function runDialog({
       const when = isLive(now) ? elapsed(Date.now() / 1000 - now.startedAt) : `started ${started}`;
       return `${statusWord(now)} · ${when}`;
     };
-    const title =
-      latest.id === view.id
-        ? `${view.id} · ${view.agent}`
-        : `${view.id} to ${latest.id} · ${view.agent}`;
-    const actions = [];
-
-    // Stops the thread's run under way. A second Stop from 3 s after the first ends an agent
-    // that did not stop (src/run.rs, "Stopping"); sooner, it is the same request.
-    const live = view.review ? (isLive(view) ? view : undefined) : liveOf(view.id);
-    if (live) {
-      const stopping = live.status === "cancelling";
-      const waitingForce = syncForceState(live);
-      const waitSecs =
-        waitingForce && forceState
-          ? Math.max(1, Math.ceil((forceState.at - Date.now()) / 1000))
-          : 0;
-      const button = el(
-        "button",
-        "button stop",
-        waitingForce ? "Stopping…" : stopping ? "Force stop" : "Stop",
-      );
-      button.type = "button";
-      button.disabled = waitingForce;
-      button.title = waitingForce
-        ? `Waiting ${waitSecs}s before Force stop is available`
-        : stopping
-          ? `Force stop ${live.id}`
-          : `Stop ${live.id} (hold, or click twice)`;
-      // Stop asks once more, as every Stop does (issue #364); Force stop, offered only after
-      // a confirmed Stop, acts at once.
-      if (stopping) {
-        button.addEventListener("click", () => store.stop(live.id));
-      } else {
-        actOnSecondClick(button, {
-          ...confirmOf.runDialogStop(live.id),
-          arm: () => {
-            button.textContent = "Confirm stop";
-          },
-          disarm: () => {
-            button.textContent = "Stop";
-          },
-          act: () => store.stop(live.id),
-        });
-      }
-
-      actions.push(button);
-    }
-
+    const title = `${runSpan(view, latest)} · ${view.agent}`;
+    const live = liveIn(view);
+    const actions = live ? [stopButton(live)] : [];
     const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
     const where = head.querySelector(".note-dialog-where");
     streamed.push(() => {
@@ -560,6 +533,44 @@ export function runDialog({
     });
 
     return [head, body];
+  }
+
+  // Stops `live`, the thread's run under way. A second Stop from 3 s after the first ends an
+  // agent that did not stop (src/run.rs, "Stopping"); sooner, it is the same request.
+  function stopButton(live) {
+    const button = plainButton("button stop", "Stop");
+    const stop = () => store.stop(live.id);
+
+    // Stop asks once more, as every Stop does (issue #364); Force stop, offered only after
+    // a confirmed Stop, acts at once.
+    if (live.status !== "cancelling") {
+      button.title = `Stop ${live.id} (hold, or click twice)`;
+      actOnSecondClick(button, {
+        ...confirmOf.runDialogStop(live.id),
+        arm: () => {
+          button.textContent = "Confirm stop";
+        },
+        disarm: () => {
+          button.textContent = "Stop";
+        },
+        act: stop,
+      });
+
+      return button;
+    }
+
+    button.addEventListener("click", stop);
+    button.disabled = syncForceState(live);
+    if (button.disabled) {
+      const seconds = Math.max(1, Math.ceil((forceState.at - Date.now()) / 1000));
+      button.textContent = "Stopping…";
+      button.title = `Waiting ${seconds}s before Force stop is available`;
+    } else {
+      button.textContent = "Force stop";
+      button.title = `Force stop ${live.id}`;
+    }
+
+    return button;
   }
 
   // The dialog's tabs, each `{ key, label, count, draw() }`; a tab with nothing in it is left
@@ -667,7 +678,7 @@ export function runDialog({
         // `failed` entry (its problem says why) is a failure all the same.
         const why =
           turn === latest || !failure ? "No reply: the run failed." : `No reply: ${failure}`;
-        part.append(section(`${turn.agent} · ${turn.id}`, el("div", "run-notice", why)));
+        part.append(section(`${turn.agent} · ${turn.id}`, notice(why)));
       } else if (isLive(turn)) {
         part.append(
           section(
@@ -678,11 +689,11 @@ export function runDialog({
       }
 
       const report = reportNotice(turn);
-      if (report) part.append(el("div", "run-notice", report));
-      if (turn.effort?.notice) part.append(el("div", "run-notice", turn.effort.notice));
-      if (turn.memoryNotice) part.append(el("div", "run-notice", turn.memoryNotice));
+      if (report) part.append(notice(report));
+      if (turn.effort?.notice) part.append(notice(turn.effort.notice));
+      if (turn.memoryNotice) part.append(notice(turn.memoryNotice));
       // The latest turn's problem is in the summary above already.
-      if (turn.problem && turn !== latest) part.append(el("div", "run-notice", turn.problem));
+      if (turn.problem && turn !== latest) part.append(notice(turn.problem));
       if (part.childElementCount) parts.push(part);
     }
 
@@ -726,11 +737,7 @@ export function runDialog({
           el("span", "note-id", card.id),
         );
         button.disabled = card.label === "Deleted";
-        button.addEventListener("click", () => {
-          if (holdDraft("leaving it")) return;
-          detailEl.close();
-          openNote(card.id);
-        });
+        button.addEventListener("click", () => leaveFor(() => openNote(card.id)));
         noteCards.append(button);
       }
       parts.push(section(notes.length === 1 ? "Note" : `Notes · ${notes.length}`, noteCards));
@@ -799,6 +806,14 @@ export function runDialog({
     }
     following.update(latest);
     return following.form;
+  }
+
+  // Closes the dialog and runs `act`, unless a follow-up being written holds it.
+  function leaveFor(act) {
+    if (holdDraft("leaving it")) return;
+
+    detailEl.close();
+    act();
   }
 
   // When the run dialog holds a follow-up being written, says so beside it, focuses it, and

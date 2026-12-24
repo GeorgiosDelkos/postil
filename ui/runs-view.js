@@ -29,7 +29,7 @@ import {
   stepsCard,
   toneOf,
 } from "./cockpit-parts.js";
-import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
+import { permissionCard, pickKey, pickOptions, reviewControls, tabBar } from "./dialog-parts.js";
 import { el, errorText, focusUnlessTyping, keepFocus, plainButton, statusIcon } from "./dom.js";
 import { forgetArmed } from "./second-click.js";
 import { showToast } from "./toast.js";
@@ -66,7 +66,6 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
-import { reviewCandidates } from "./settings.js";
 import { laneReviewed } from "./timeline-model.js";
 import {
   liveRunActivity,
@@ -1099,7 +1098,7 @@ export function runsView({
       reviewKey(postFixReview),
       reviewers(),
       reviewerChoices(),
-      reviewPickSig(root.id),
+      pickKey(ui.reviewPick, root.id),
       extrasSig(pipeline.id),
       standingOf(record),
       checksRanOf(record),
@@ -1148,7 +1147,7 @@ export function runsView({
       let reviewControl = null;
       if (pipeline.status === "completed" && writes) {
         const reviewed = Boolean(postFixReview) || laneReviewed(pipeline);
-        const { button, picker } = reviewControls(root.id, { reviewed, busy });
+        const { button, picker } = controlsFor(root.id, { reviewed, busy });
         reviewControl = button;
         drawer.push(...picker);
       }
@@ -1589,7 +1588,7 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.fixingFindings.has(`thread:${root.id}:review:${review?.stages?.[0]?.id ?? ""}`),
-      reviewPickSig(root.id),
+      pickKey(ui.reviewPick, root.id),
     ]);
     if (stillDrawn(sig)) return;
 
@@ -1618,7 +1617,7 @@ export function runsView({
 
     const outcome = reviewOutcome(review);
     const tools = hasBeforeSnapshot(root) ? [changesTool(root.id, latest.id)] : [];
-    const again = reviewControls(root.id, { reviewed: true, busy });
+    const again = controlsFor(root.id, { reviewed: true, busy });
     drawView(
       hero({
         tone: toneOf(outcome.tone),
@@ -1672,35 +1671,16 @@ export function runsView({
 
   // ---- Picking the reviewers -----------------------------------------------------------------
 
-  // What of the reviewer picker is drawn for thread `rootId`, for a view's digest.
-  function reviewPickSig(rootId) {
-    const pick = ui.reviewPick;
-    if (pick.root !== rootId) return null;
-
-    return [pick.open, Boolean(pick.starting && pick.startingRoot === rootId), [...pick.picked]];
-  }
-
   // Keeps the picker on thread `rootId`, and what it offers.
-  function pickFor(rootId) {
-    const choices = reviewerChoices();
-    const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-    keepPick(ui.reviewPick, rootId, candidates, choices);
-
-    return { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-  }
+  const pickFor = (rootId) => pickOptions(ui.reviewPick, rootId, reviewerChoices(), redrawDetail);
 
   // The button that has the work of thread `rootId` reviewed, and what it has open in the drawer.
-  function reviewControls(rootId, { reviewed, busy }) {
-    const options = pickFor(rootId);
-    const button = reviewButton({
-      ...options,
+  const controlsFor = (rootId, { reviewed, busy }) =>
+    reviewControls(pickFor(rootId), {
       reviewed,
       busy,
       start: (slots) => runs.startReview(rootId, slots).finally(redrawDetail),
     });
-
-    return { button, picker: ui.reviewPick.open ? [reviewPicker(options)] : [] };
-  }
 
   // ---- Thread Overview Inspector -------------------------------------------------------------
 
@@ -1801,7 +1781,7 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
-      reviewPickSig(root.id),
+      pickKey(ui.reviewPick, root.id),
     ]);
     if (stillDrawn(sig)) return;
 
@@ -1826,7 +1806,7 @@ export function runsView({
     if (!turnsOnly) {
       let reviewControl = null;
       if (!root.review && !root.readOnly && !root.analysis && record?.mode !== "read") {
-        const controls = reviewControls(root.id, {
+        const controls = controlsFor(root.id, {
           reviewed: Boolean(review),
           busy: Boolean(busy),
         });
