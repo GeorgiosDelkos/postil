@@ -397,6 +397,11 @@ export function issueStageOfPipeline(pipeline) {
   return isPlanningPhase(pipeline) ? "plan" : "implement";
 }
 
+// The same for a pull request's timeline.
+export function prStageOfPipeline(pipeline) {
+  return pipeline.writablePr ? "fix" : "review_ci";
+}
+
 // Whether `pipeline`, which opened no pull request (`ownPr`), was discarded once it stopped,
 // failed or finished: at its Plan Gate, or after a Stop while it built. Its worktree is gone
 // and its Retry refused, so no stage of it can run again. The issue then reads as one this lane

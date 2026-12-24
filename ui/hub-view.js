@@ -8,9 +8,11 @@ import { openCloseIssueModal } from "./hub-dialogs.js";
 import { fetchJson, hubLoading, postJson, postText } from "./hub-load.js";
 import { hubBar } from "./hub-bar.js";
 import { ONLY_MINE_KEY, RANGE_KEY, hubHome, readChoice, saveChoice } from "./hub-home.js";
+import { laneChoices } from "./hub-lane.js";
+import { launchParts } from "./hub-launch.js";
+import { triageParts } from "./hub-triage.js";
 import { issueWriting } from "./hub-writing.js";
-import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
-import { blockerOf } from "./blocked.js";
+import { iconButton, peekRow } from "./cockpit-parts.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
 import {
   availableEmbeddedKeyForStage,
@@ -29,7 +31,6 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   itemHasPr,
-  lastRunSummary,
   planGateOf,
   prArrivals,
   resolveEmbeddedTarget,
@@ -39,43 +40,25 @@ import {
   reviewSubModeFor,
   stopElsewhereActs,
 } from "./hub-stages.js";
-import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { el, errorText, keepFocus, plainButton, webUrl } from "./dom.js";
 import { forgetArmed } from "./second-click.js";
-import { confirmOf } from "./confirm-keys.js";
-import { agentLogoIcon, uiIcon } from "./ui-icons.js";
+import { uiIcon } from "./ui-icons.js";
 import {
   filesLabel,
-  LANES,
   PRIORITY_META,
   checksRanOn,
-  conflictRequest,
   duplicateNote,
-  editCustomStage,
-  formatAge,
-  initialLaneState,
-  isConflictingPr,
   issueHasOpenPr,
-  issueHasReadyPr,
   issueLinkedPrNumbers,
   itemKey,
   keepMarkedReady,
-  laneLabel,
-  laneSummary,
   openPrInfo,
-  prQuickFixAction,
-  reEvaluatedLaneState,
   repoRoute,
-  resetCustomLane,
-  reviewAuthorNote,
-  selectLaneOption,
-  switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { effortSelect, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
+import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports } from "./settings-requests.js";
-import { effortAsk, settleEfforts, stageWord } from "./effort.js";
+import { effortAsk, settleEfforts } from "./effort.js";
 import { laneOf, laneTag, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { spineView } from "./spine-view.js";
@@ -90,22 +73,6 @@ import {
 // How long Review stays "Starting…" after its request returned, for the review to show as
 // running: after that it can be asked for again.
 const REVIEW_START_WAIT_MS = 8000;
-const LANE_SAYS = {
-  issue: {
-    easy: "One agent",
-    middle: "One builds, one reviews",
-    hard: "Plan first, two reviews",
-    custom: "Your own team",
-  },
-  pullRequest: {
-    easy: "One reviewer",
-    middle: "A second opinion",
-    hard: "Two audits and a judge",
-    custom: "Your own team",
-  },
-};
-const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
-
 // Runs `change`, which redraws the page, easing from what was on screen to what comes.
 function eased(change) {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -123,20 +90,6 @@ function eased(change) {
 function hubItemToUnifiedId(item) {
   if (!item) return null;
   return unifiedItemId(item.kind === "pullRequest" ? "pr" : "issue", item.repoPath, item.number);
-}
-
-// Whether `lane`, run with `stages` (falling back to `baseLane` while custom stages load), has a
-// Plan Judge stage, which the Plan Gate follows.
-function hasPlanJudge(lane, stages, baseLane = null) {
-  if (lane === "hard") return true;
-  if (lane !== "custom") return false;
-  if (stages) return stages.some((s) => s.kind === "planJudge");
-
-  return baseLane === "hard";
-}
-
-function sentenceCase(text) {
-  return text ? text[0].toUpperCase() + text.slice(1) : "";
 }
 
 export function hubView({
@@ -399,6 +352,43 @@ export function hubView({
     newPlan: onCreatePlan && newPlan,
     openLane,
     selectStageForItem,
+  });
+
+  const lanes = laneChoices({ ui, models, launchLane, syncPoll, render, onError });
+  const {
+    applyLaneState,
+    choose,
+    retryFailedPreview,
+    autoEvaluateIfStale,
+    fetchStagePreview,
+    activeStages,
+    startSelected,
+    resolveConflictsOf,
+    reEvaluate,
+  } = lanes;
+  const { triagePeeks, buildLastRun } = triageParts({
+    ui,
+    startInRepo,
+    goToPipeline,
+    retryElsewhere,
+    revealItem,
+    linkedOpenIssuesForPr,
+    openCloseIssueDialog,
+    reEvaluate,
+  });
+  const { buildLaunchWorkbenchSections, launchActs } = launchParts({
+    ui,
+    models,
+    openSettings,
+    onPlanIssue,
+    findPlanForIssue,
+    goToActive,
+    goToPipeline,
+    stopElsewhere,
+    revealItem,
+    discardGate,
+    render,
+    lanes,
   });
 
   // Opens active pipeline `pipe` of `item`: at its Plan Gate, or at the run under way.
@@ -728,41 +718,6 @@ export function hubView({
     return out;
   }
 
-  function applyLaneState(next, { userEdit = false } = {}) {
-    ui.chosenLane = next.chosenLane;
-    ui.baseLane = next.baseLane;
-    ui.laneCustomized = next.laneCustomized;
-    ui.baseLaneCustomized = next.baseLaneCustomized;
-    ui.customStages = next.customStages;
-    ui.prMode = next.prMode;
-    if (userEdit) ui.laneEditSeq += 1;
-  }
-
-  // Makes `item` the one inspected, with its recommended lane and the settings' gate, or with
-  // what was chosen for it when it is the one shown last: a look at the timeline undoes no
-  // choice. The stage preview is kept: it is read by lane and kind (`fetchStagePreview`), and by
-  // item only for a pull request's review, whose agents depend on who wrote it.
-  function choose(item, settingsView) {
-    const key = itemKey(item);
-    ui.selectedKey = key;
-    if (ui.choicesFor === key) {
-      applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
-
-      return;
-    }
-
-    ui.choicesFor = key;
-    const needsFix = Boolean(prQuickFixAction(item));
-    applyLaneState(initialLaneState(item.recommendedLane, { needsFix }), { userEdit: true });
-    ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
-  }
-
-  // A stage preview that failed is asked for again by the next draw: called when the engineer
-  // picks an item or a lane, not on every draw, which would ask without end.
-  function retryFailedPreview() {
-    if (ui.stagePreviewError) ui.stagePreviewKey = null;
-  }
-
   // Opens `item`, on its stage `stageId` when one is named, else where its timeline is.
   function selectItem(item, stageId = null) {
     const key = itemKey(item);
@@ -785,232 +740,6 @@ export function hubView({
     retryFailedPreview();
     render();
     void autoEvaluateIfStale(item);
-  }
-
-  /**
-   * Asks the backend to queue a read-only background AI evaluation when the opened issue's
-   * cached evaluation is missing or past the freshness timer (independent of Autopilot).
-   */
-  async function autoEvaluateIfStale(item) {
-    if (
-      !item ||
-      item.kind !== "issue" ||
-      item.synthetic ||
-      item.aiEvaluating ||
-      issueHasReadyPr(item)
-    ) {
-      return;
-    }
-
-    const key = itemKey(item);
-    if (ui.autoEvaluating.has(key)) return;
-
-    ui.autoEvaluating.add(key);
-    const seq = ui.loadSeq;
-    try {
-      const updated = await postJson("api/hub/evaluate", {
-        repo: item.repoPath,
-        kind: item.kind,
-        number: item.number,
-        force: false,
-      });
-      if (ui.data?.items) {
-        const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
-        if (idx >= 0) {
-          if (seq === ui.loadSeq) {
-            ui.data.items[idx] = updated;
-          } else if (updated.aiEvaluating) {
-            ui.data.items[idx] = { ...ui.data.items[idx], aiEvaluating: true };
-          }
-          // Invalidate cached raw Hub JSON so a subsequent background poll sees state changes
-          // (including when an evaluation fails without mutating the cached issue fields).
-          ui.lastHubText = null;
-        }
-      }
-
-      syncPoll();
-      render();
-    } catch {
-      // Background auto-evaluation is best-effort; never interrupt opening an issue.
-    } finally {
-      ui.autoEvaluating.delete(key);
-    }
-  }
-
-  async function fetchStagePreview(lane, kind, writablePr = false, item = null) {
-    const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
-    const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
-
-    // A review of a pull request Postil opened prefers agents other than those that wrote it:
-    // the server says which, by the pull request's number and address, in its repository.
-    const reviewOf = kind === "pullRequest" && !writablePr && item?.number != null ? item : null;
-    const reviewKey = reviewOf ? `${reviewOf.repoPath ?? ""}#${reviewOf.number}` : "";
-    const key = `${previewLane}:${kind}:${modeTag}:${reviewKey}`;
-    // Asked already, answered or not: a draw while the answer is on its way asks nothing more.
-    // Another lane, kind or mode is another key, which asks again; an item of the same three
-    // keeps the answer, and one that failed is asked for again once its key is cleared
-    // (`retryFailedPreview`, `invalidateStages`).
-    if (ui.stagePreviewKey === key) return;
-
-    const seq = ++ui.stagePreviewSeq;
-    ui.stagePreviewKey = key;
-    ui.stagePreview = null;
-    ui.stagePreviewError = null;
-    try {
-      const extra =
-        kind === "pullRequest" && writablePr
-          ? "&writablePr=true"
-          : reviewOf != null
-            ? `&number=${encodeURIComponent(reviewOf.number)}&url=${encodeURIComponent(reviewOf.url ?? "")}`
-            : "";
-      const reply = await fetchJson(
-        `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}${extra}`,
-      );
-      if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
-
-      ui.stagePreview = reply;
-      render();
-    } catch (error) {
-      if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
-      ui.stagePreviewError = errorText(error);
-      render();
-    }
-  }
-
-  function activeStages() {
-    if (ui.chosenLane === "custom" && ui.customStages) return ui.customStages;
-    return ui.stagePreview?.stages ?? null;
-  }
-
-  // Who runs a stage, in the words of a tooltip: its agent, model, and effort when one is named.
-  const stageWho = (stage, level) =>
-    [stage.agent, stage.model || "default model", level].filter(Boolean).join(", ");
-
-  function editStage(index, patch, recommendedLane = null) {
-    const current = activeStages();
-    if (!current || index < 0 || index >= current.length) return;
-
-    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane, models.models), {
-      userEdit: true,
-    });
-    render();
-  }
-
-  async function reEvaluate(item) {
-    const targetKey = itemKey(item);
-    if (ui.evaluatingKey === targetKey) return;
-
-    const editSeq = ui.laneEditSeq;
-    ui.evaluatingKey = targetKey;
-    render();
-    try {
-      const updated = await postJson("api/hub/evaluate", {
-        repo: item.repoPath,
-        kind: item.kind,
-        number: item.number,
-        force: true,
-      });
-      if (ui.data?.items) {
-        const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
-        if (idx >= 0) {
-          ui.data.items[idx] = updated;
-          ui.lastHubText = null;
-        }
-      }
-
-      // A load asked before this answer may hold the item as it was scored before: it draws
-      // nothing now, and the poll it would have scheduled is scheduled here.
-      ui.loadSeq += 1;
-      syncPoll();
-      if (ui.selectedKey === targetKey && ui.laneEditSeq === editSeq) {
-        applyLaneState(reEvaluatedLaneState(ui, updated.recommendedLane));
-        retryFailedPreview();
-      }
-    } catch (error) {
-      onError(errorText(error));
-    } finally {
-      if (ui.evaluatingKey === targetKey) ui.evaluatingKey = null;
-      render();
-    }
-  }
-
-  /**
-   * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
-   * read it, apart from `extraInstructions`, which are the engineer's.
-   */
-  async function startSelected(
-    item,
-    lane,
-    extraInstructions = null,
-    { writablePr = null, resolveConflicts = null } = {},
-  ) {
-    if (ui.launching) return;
-
-    ui.launching = true;
-    render();
-    try {
-      const stages = activeStages();
-      const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
-      const shouldResolveConflicts = isWritablePr && (resolveConflicts ?? isConflictingPr(item));
-      const payload = {
-        repoPath: item.repoPath,
-        lane,
-        kind: item.kind,
-        number: item.number,
-        title: item.title,
-        body: item.body,
-        url: item.url,
-        labels: item.labels,
-        baseBranch: item.baseRef,
-        headBranch: item.headRef,
-        headOid: item.headOid ?? null,
-        humanGate: hasPlanJudge(lane, stages, ui.baseLane) ? ui.humanGate : false,
-        memories: item.memories ?? [],
-        writablePr: isWritablePr,
-        resolveConflicts: shouldResolveConflicts,
-        isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
-      };
-      if (extraInstructions) {
-        payload.extraInstructions = extraInstructions;
-      }
-
-      if (lane === "custom") {
-        payload.baseLane = ui.baseLane ?? "middle";
-        if (ui.customStages?.length) {
-          payload.stageOverrides = ui.customStages.map((st) => ({
-            agent: st.agent,
-            model: st.model ?? null,
-            effort: st.effort ?? null,
-          }));
-        }
-      }
-
-      await launchLane(payload);
-    } catch (error) {
-      onError(errorText(error));
-    } finally {
-      ui.launching = false;
-      render();
-    }
-  }
-
-  /**
-   * Resolves the merge conflicts of the pull request `item`: the server asks the thread that
-   * holds it, or starts one run of one stage. `lane` is never started.
-   */
-  async function resolveConflictsOf(item, lane) {
-    if (ui.launching) return;
-
-    ui.launching = true;
-    render();
-    try {
-      await launchLane(conflictRequest(item, lane));
-    } catch (error) {
-      onError(errorText(error));
-    } finally {
-      ui.launching = false;
-      render();
-    }
   }
 
   async function markHubPrReady(item, button) {
@@ -2343,733 +2072,6 @@ export function hubView({
       onOpenWork: canWork ? () => showWork(null) : null,
       onMerge: stage?.next === "merge" ? jump("merge") : null,
     };
-  }
-
-  // What there is to know before the work starts.
-  function triagePeeks(item, pipe, activePipe, tone) {
-    const peeks = [
-      {
-        key: "about",
-        icon: item.kind === "pullRequest" ? "pr" : "issue",
-        label: item.kind === "pullRequest" ? "The pull request" : "The issue",
-        draw: () => buildAbout(item),
-      },
-      {
-        key: "why",
-        icon: "compass",
-        label: "Why this lane and priority",
-        draw: () => buildTriageEvalSection(item, pipe, activePipe, tone),
-      },
-    ];
-    if (item.memories?.length) {
-      const draw = () => {
-        const list = el("div", "hub-mem-list");
-        for (const hit of item.memories) {
-          const card = el("div", "hub-mem-hit");
-          card.append(
-            el("span", "hub-mem-id", hit.id),
-            fillInlineMarkdown(el("span"), hit.summary, { files: false }),
-          );
-          list.append(card);
-        }
-        return list;
-      };
-      peeks.push({ key: "memory", icon: "database", label: "What the team remembers", draw });
-    }
-
-    if (item.affectedComponents?.length) {
-      const draw = () => {
-        const chips = el("div", "hub-chip-row");
-        for (const comp of item.affectedComponents) chips.append(el("span", "hub-map-chip", comp));
-        return chips;
-      };
-      peeks.push({ key: "parts", icon: "layers", label: "Parts it touches", draw });
-    }
-
-    return peeks;
-  }
-
-  function buildAbout(item) {
-    const about = el("div", "about");
-    const facts = el("div", "about-facts");
-    facts.append(el("span", "hub-label-chip", item.priority));
-    for (const label of (item.labels ?? []).slice(0, 4)) {
-      facts.append(el("span", "hub-label-chip", label));
-    }
-
-    if (item.kind === "pullRequest") {
-      if (item.isFork) facts.append(el("span", "hub-label-chip", "Fork"));
-      for (const { issue, closes } of linkedOpenIssuesForPr(item)) {
-        const label = `${closes ? "Closes" : "Issue"} #${issue.number}`;
-        const open = pill(label, () => revealItem(issue), { icon: "issue" });
-        open.title = issue.title;
-        facts.append(open);
-      }
-
-      const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
-      const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
-      facts.append(el("span", "num", size), el("code", "", branches));
-    }
-
-    const by = [item.author ? `@${item.author}` : "", formatAge(item.updatedAt)];
-    facts.append(el("span", "about-by", by.filter(Boolean).join(" · ")));
-    const body = el("div", "hub-insp-desc hub-prose");
-    if (item.body?.trim()) {
-      fillMarkdown(body, item.body.trim().slice(0, 12000), { files: false });
-    } else {
-      body.append(el("p", "hub-doc-empty", "Nothing written."));
-    }
-
-    about.append(facts, body);
-
-    return about;
-  }
-
-  // The row over the lanes that says how the last try at it ended, or null.
-  function buildLastRun(item, pipe, activePipe, { selected, onJumpToStage, isActiveRepo }) {
-    const row = (tone, text, detail, act) => {
-      const line = el("div", `row-card row-line tone-${tone}`);
-      const end = el("span", "row-end");
-      end.append(el("span", "num", detail), ...[act ?? []].flat());
-      line.append(uiIcon("bolt"), el("span", "row-name", text), end);
-
-      return line;
-    };
-    if (pipe && !activePipe) {
-      const { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction } =
-        lastRunSummary(item, pipe, selected);
-      const needsDecisionCallout = pipe.status === "needsDecision";
-      const btnLabel = needsDecisionCallout
-        ? "Answer Decision"
-        : readyWritablePr
-          ? "Review & Push"
-          : readyForAction && item.kind === "issue"
-            ? "Review & Open PR"
-            : readyForAction && item.kind === "pullRequest"
-              ? "Review & Submit"
-              : "Open Pipeline";
-      const view = () => {
-        if (isActiveRepo && onJumpToStage) {
-          const targetStage =
-            item.kind === "pullRequest"
-              ? pipe.writablePr
-                ? "fix"
-                : "review_ci"
-              : pr || linkedOpenPr
-                ? "review_ci"
-                : pipe.status === "completed" && threadState === "open"
-                  ? "open_pr"
-                  : "implement";
-          onJumpToStage(targetStage);
-        } else {
-          goToPipeline(item.repoPath, pipe.id, null);
-        }
-      };
-
-      // A failed or stopped pipeline of another repository is retried in its runner, the
-      // open project left as it is (issue #301).
-      const retryHere =
-        !isActiveRepo &&
-        startInRepo &&
-        (pipe.status === "failed" || pipe.status === "stopped") &&
-        canRetryPipeline(pipe, threadState);
-      const acts = [pill(btnLabel, view, { key: "last-run" })];
-      if (retryHere) {
-        acts.unshift(
-          pill("Retry", () => void retryElsewhere(item, pipe), {
-            key: "last-run-retry",
-            icon: "refresh",
-          }),
-        );
-      }
-
-      return row(
-        needsDecisionCallout ? "you" : (PIPE_TONE[pipe.status] ?? "rest"),
-        summaryText,
-        pipe.id,
-        acts,
-      );
-    }
-
-    if (!pipe && item.kind === "issue" && item.linkedPr) {
-      const pr = item.linkedPr;
-      const linkedItem = (ui.data?.items ?? []).find(
-        (each) =>
-          each.kind === "pullRequest" &&
-          each.repoPath === item.repoPath &&
-          each.number === pr.number,
-      );
-
-      return row(
-        "done",
-        `PR #${pr.number} is open`,
-        pr.isDraft ? "draft" : "",
-        linkedItem ? pill("Open", () => revealItem(linkedItem), { key: "last-run" }) : null,
-      );
-    }
-
-    return null;
-  }
-
-  function buildTriageEvalSection(item, pipe, activePipe, tone) {
-    // Compact AI Assessment Brief (score bar + relevance + summary + icon-only re-evaluate)
-    const triageSec = el("section", "hub-wb-section hub-eval-brief");
-    const evalCard = el("div", `hub-eval-card tone-${tone}`);
-    const evalTop = el("div", "hub-eval-top");
-    const score = Math.max(0, Math.min(100, item.priorityScore ?? 0));
-    const scoreWrap = el("span", `hub-eval-score tone-${tone}`);
-    scoreWrap.title = `Priority score: ${score}/100`;
-    scoreWrap.setAttribute("aria-label", `Priority score ${score} out of 100`);
-    const scoreTrack = el("span", "hub-score-track");
-    const scoreFill = el("span", `hub-score-fill tone-${tone}`);
-    scoreFill.style.width = `${score}%`;
-    scoreTrack.append(scoreFill);
-    scoreWrap.append(scoreTrack, el("span", "", `${score}`));
-
-    const evalBtn = plainButton("icon-button hub-eval-icon-btn");
-    evalBtn.dataset.focusKey = "evaluate";
-    const evalBusy = ui.evaluatingKey === itemKey(item) || Boolean(item.aiEvaluating);
-    const hasReadyPr = issueHasReadyPr(item);
-    evalBtn.disabled = evalBusy || activePipe;
-    const evalLabel = evalBusy ? "Evaluating…" : "Re-evaluate";
-    evalBtn.setAttribute("aria-label", evalLabel);
-    evalBtn.title = activePipe
-      ? `Locked while ${pipe.id} is in progress`
-      : hasReadyPr
-        ? "Auto-evaluation paused while a PR is open — click to re-evaluate manually"
-        : "Re-evaluate relevance, priority & lane";
-    evalBtn.append(uiIcon("refresh", evalBusy ? "spinning" : ""));
-    evalBtn.addEventListener("click", () => void reEvaluate(item));
-
-    const evalRight = el("div", "hub-eval-top-right");
-    evalRight.append(scoreWrap, evalBtn);
-    evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), evalRight);
-    evalCard.append(evalTop);
-    if (item.laneReason) evalCard.append(el("p", "hub-insp-hint", item.laneReason));
-
-    const aiEval = item.aiEvaluation ?? null;
-    if (aiEval) {
-      const relMeta = {
-        relevant: ["Relevant", "tone-done"],
-        possiblyFixed: ["Possibly fixed", "tone-attention"],
-        irrelevant: ["Irrelevant", "tone-muted"],
-        needsRescoping: ["Needs rescoping", "tone-note"],
-      }[aiEval.relevance] ?? [aiEval.relevance, "tone-muted"];
-      const aiRow = el("div", "hub-ai-eval-head");
-      const metaParts = [
-        aiEval.agent ? `Evaluated by ${aiEval.agent}` : null,
-        formatAge(aiEval.evaluatedAt) || null,
-      ].filter(Boolean);
-      aiRow.append(
-        el("span", `hub-ai-rel ${relMeta[1]}`, relMeta[0]),
-        el("span", "hub-ai-eval-meta", metaParts.join(" · ")),
-      );
-      evalCard.append(aiRow);
-      if (aiEval.summary) {
-        evalCard.append(el("p", "hub-ai-eval-summary", aiEval.summary));
-      }
-
-      const repeats = duplicateNote(item, ui.data?.items);
-      if (repeats) evalCard.append(el("p", "hub-insp-hint hub-ai-duplicate", repeats));
-      if (aiEval.considerations?.length) {
-        const list = el("ul", "hub-ai-considerations");
-        for (const note of aiEval.considerations) {
-          list.append(el("li", "", note));
-        }
-        evalCard.append(list);
-      }
-
-      if (
-        item.kind === "issue" &&
-        (aiEval.relevance === "possiblyFixed" || aiEval.relevance === "irrelevant")
-      ) {
-        const closeBar = el("div", "hub-ai-close-bar");
-        const closePrompt =
-          aiEval.relevance === "possiblyFixed"
-            ? "Already fixed in the repository?"
-            : "No longer applicable?";
-        closeBar.append(el("span", "hub-ai-close-label", closePrompt));
-        const closeIssueBtn = plainButton("button hub-ai-close-btn", "Close Issue & Comment…");
-        closeIssueBtn.dataset.focusKey = "close-issue";
-        closeIssueBtn.disabled = activePipe || ui.launching || !ui.data?.ghAvailable;
-        closeIssueBtn.title = activePipe
-          ? `Locked while ${pipe.id} is in progress`
-          : ui.launching
-            ? "Locked while a lane launch is in progress"
-            : !ui.data?.ghAvailable
-              ? "Install and sign in to GitHub CLI (`gh`) to close issues"
-              : `Close #${item.number} on GitHub with an explanatory comment`;
-        closeIssueBtn.addEventListener("click", () => openCloseIssueDialog(item));
-        closeBar.append(closeIssueBtn);
-        evalCard.append(closeBar);
-      }
-    }
-
-    if (item.aiEvaluating) {
-      const progress = el("div", "hub-ai-eval-progress");
-      progress.append(
-        uiIcon("refresh", "hub-meta-icon spinning"),
-        el(
-          "span",
-          "",
-          aiEval
-            ? "Re-evaluating relevance & priority against the repository…"
-            : "Evaluating relevance & priority against the repository…",
-        ),
-      );
-      evalCard.append(progress);
-    } else if (item.aiEvalError) {
-      const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
-      evalCard.append(errRow);
-    }
-
-    triageSec.append(evalCard);
-
-    return triageSec;
-  }
-
-  // The steps of a lane as icons, for its card.
-  function lanePath(lane, kind) {
-    if (lane === "custom") return ["sliders"];
-
-    const check = "shieldCheck";
-    if (kind === "pullRequest") {
-      return { easy: [check], middle: [check, check], hard: [check, check, "scale"] }[lane];
-    }
-
-    const hard = ["plan", "scale", "bolt", check, check, "scale"];
-
-    return { easy: ["bolt"], middle: ["bolt", check, "scale"], hard }[lane];
-  }
-
-  function buildLaunchWorkbenchSections(
-    item,
-    pipe,
-    activePipe,
-    lane,
-    settingsView,
-    { onJumpToStage, isActiveRepo },
-  ) {
-    const sections = [];
-    const wbBody = {
-      append: (...nodes) => sections.push(...nodes),
-    };
-
-    const issuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
-
-    if (activePipe) {
-      const current = pipe.stages?.[pipe.currentStage];
-      const waits = pipe.status === "awaitingGate";
-      const end = [];
-      if (waits) {
-        const discardKey = `${item.repoPath}\n${pipe.id}`;
-        const discard = () => {
-          ui.discarding.add(discardKey);
-          render();
-          void discardGate(item, pipe).then((ok) => {
-            ui.discarding.delete(discardKey);
-            if (!ok) render();
-          });
-        };
-        end.push(
-          holdButton("trash", "Discard the plan", discard, {
-            key: `discard-gate:${pipe.id}`,
-            disabled: ui.discarding.has(discardKey),
-            // Armed by the repository and the plan, and a double click is not two, as at the
-            // open project's gate.
-            ...confirmOf.gateDiscard(item.repoPath, pipe.id, {
-              plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
-            }),
-          }),
-        );
-      }
-
-      const jump = (kind) => {
-        if (item.kind === "pullRequest") return pipe.writablePr ? "fix" : "review_ci";
-        return kind === "plan" || kind === "planJudge" ? "plan" : "implement";
-      };
-      const stages = el("div", "runs-stage-stepper");
-      for (const stage of pipe.stages ?? []) {
-        const toneName = { completed: "done", running: "work", failed: "fail" }[stage.status];
-        const button = pill(stage.label, () => {
-          if (isActiveRepo && onJumpToStage) onJumpToStage(jump(stage.kind));
-          else goToPipeline(item.repoPath, pipe.id, stage.runId);
-        });
-        button.classList.add(`tone-${toneName ?? "rest"}`);
-        button.disabled = !stage.runId;
-        button.title = `${stage.label}: ${stageWho(stage, stage.effortRan?.level)}, ${stage.status}`;
-        button.setAttribute("aria-label", `${stage.label}, ${stage.status}`);
-        const logo = agentLogoIcon(stage.agent);
-        if (logo) button.prepend(logo);
-        stages.append(button);
-      }
-
-      return [
-        hero({
-          tone: waits ? "you" : "work",
-          icon: waits ? "plan" : "bolt",
-          agent: current?.agent,
-          title: waits ? "The plan waits for you" : (current?.label ?? "Starting"),
-          sub: [`${laneLabel(pipe.lane)} lane`, pipe.id],
-          end,
-          busy: !waits,
-        }),
-        stages,
-      ];
-    }
-
-    if (issuePr) {
-      const name = issuePr.number ? `PR #${issuePr.number}` : "A pull request";
-
-      return [
-        hero({
-          tone: "done",
-          icon: issuePr.isDraft ? "prDraft" : "pr",
-          title: `${name} is ${issuePr.state === "merged" ? "merged" : "open"}`,
-          sub: issuePr.isDraft ? "Draft" : [],
-        }),
-      ];
-    }
-
-    {
-      // Compact Factory Execution Strip: PR Mode (if PR) + 1-row icon Lane Bar + inline Stages.
-      const factorySec = el("section", "lanes");
-      const controlsRowTop = el("div", "lane-controls");
-
-      if (item.kind === "pullRequest") {
-        const modeGroup = el("div", "mode-pills");
-        const prModes = [
-          { id: "review", label: "Review", icon: "shieldCheck" },
-          { id: "fix", label: "Fix", icon: "bolt", disabled: Boolean(item.isFork) },
-        ];
-        for (const m of prModes) {
-          const active = ui.prMode === m.id;
-          const opt = plainButton("pill");
-          opt.disabled = Boolean(m.disabled);
-          if (m.disabled) opt.title = "Fork PRs can only be reviewed read-only";
-          opt.dataset.focusKey = `pr-mode:${m.id}`;
-          opt.setAttribute("aria-pressed", String(active));
-          opt.append(uiIcon(m.icon), el("span", "", m.label));
-          opt.addEventListener("click", () => {
-            if (ui.prMode === m.id) return;
-
-            applyLaneState(switchPrMode(ui, m.id, item.recommendedLane), { userEdit: true });
-            retryFailedPreview();
-            render();
-          });
-          modeGroup.append(opt);
-        }
-
-        controlsRowTop.append(modeGroup);
-      }
-
-      const laneBar = el("div", "lane-cards");
-      laneBar.setAttribute("role", "group");
-      laneBar.setAttribute("aria-label", "Execution lane");
-      const summaryKind = item.kind === "pullRequest" && ui.prMode === "fix" ? "issue" : item.kind;
-      for (const candidate of LANES) {
-        const active = lane === candidate;
-        const rec = item.recommendedLane === candidate;
-        const opt = plainButton("lane-card");
-        opt.dataset.focusKey = `lane:${candidate}`;
-        opt.setAttribute("aria-pressed", String(active));
-        const desc = laneSummary(candidate, summaryKind);
-        opt.title = rec
-          ? `${laneLabel(candidate)} Lane (Recommended) — ${desc}`
-          : `${laneLabel(candidate)} Lane — ${desc}`;
-        const path = el("span", "lane-path");
-        path.setAttribute("aria-hidden", "true");
-        for (const icon of lanePath(candidate, summaryKind)) {
-          const step = el("span", "lane-step");
-          step.append(uiIcon(icon));
-          path.append(step);
-        }
-
-        const name = el("strong", "lane-name", laneLabel(candidate));
-        if (rec) name.append(uiIcon("sparkles", "lane-rec"));
-        opt.append(path, name, el("span", "lane-says", LANE_SAYS[summaryKind]?.[candidate] ?? ""));
-        opt.addEventListener("click", () => {
-          applyLaneState(
-            selectLaneOption(ui, candidate, item.recommendedLane, ui.stagePreview?.stages ?? null),
-            { userEdit: true },
-          );
-          if (candidate !== "custom") retryFailedPreview();
-          render();
-        });
-        laneBar.append(opt);
-      }
-
-      controlsRowTop.append(laneBar);
-      factorySec.append(controlsRowTop);
-
-      // Compact 1-line Stage Preview + inline Gate switch + Customize icon button.
-      const stages = activeStages();
-      const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
-      if (ui.stagePreviewError && !ui.customStages) {
-        const errWrap = el("div", "row-card team-row");
-        errWrap.append(el("span", "hub-roster-error", ui.stagePreviewError));
-        const cfg = plainButton("button", "Models…");
-        cfg.addEventListener("click", () => openSettings("models"));
-        errWrap.append(cfg);
-        factorySec.append(errWrap);
-      } else if (stages) {
-        const showCards = lane === "custom" || ui.rosterExpanded;
-        const inlineBar = el("div", "row-card team-row");
-        const customize = () => {
-          if (lane === "custom") return;
-          ui.rosterExpanded = !ui.rosterExpanded;
-          render();
-        };
-        const chain = el("div", "beads");
-        chain.setAttribute("role", "group");
-        chain.setAttribute("aria-label", "Who does what");
-        for (const [index, st] of stages.entries()) {
-          const bead = plainButton("bead");
-          bead.title = `${st.label}: ${stageWho(st, st.effort)}`;
-          bead.setAttribute("aria-label", bead.title);
-          bead.dataset.focusKey = `team:${index}`;
-          bead.append(agentLogoIcon(st.agent) ?? uiIcon("bolt"));
-          bead.addEventListener("click", customize);
-          chain.append(bead);
-        }
-
-        inlineBar.append(chain);
-        const author = reviewAuthorNote(item, lane, ui.prMode, ui.stagePreview, ui.customStages);
-        if (author) inlineBar.append(el("span", "team-author", author));
-
-        const inlineRight = el("div", "row-end");
-        if (
-          hasPlanJudge(lane, stages, ui.baseLane) &&
-          (item.kind === "issue" || ui.prMode === "fix")
-        ) {
-          const gateWrap = el("span", "team-gate");
-          gateWrap.title = "Pause for plan approval before implementing";
-          const gateSwitch = toggleSwitch(
-            "hub-hard-human-gate",
-            ui.humanGate,
-            () => {
-              ui.humanGate = !ui.humanGate;
-              render();
-            },
-            { label: "Pause for plan approval before implementing" },
-          );
-          gateWrap.append(el("span", "", "Plan Gate"), gateSwitch);
-          inlineRight.append(gateWrap);
-        }
-
-        if (lane === "custom") {
-          const resetBtn = plainButton("icon-button");
-          resetBtn.dataset.focusKey = "roster-reset";
-          resetBtn.setAttribute("aria-label", "Reset custom stages");
-          resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
-          resetBtn.append(uiIcon("refresh"));
-          resetBtn.addEventListener("click", () => {
-            applyLaneState(resetCustomLane(ui, item.recommendedLane), { userEdit: true });
-            render();
-          });
-          inlineRight.append(resetBtn);
-        } else {
-          const toggleRosterBtn = iconButton("sliders", "Agents and models", customize, {
-            key: "roster-toggle",
-          });
-          toggleRosterBtn.setAttribute("aria-expanded", String(showCards));
-          inlineRight.append(toggleRosterBtn);
-        }
-
-        inlineBar.append(inlineRight);
-        factorySec.append(inlineBar);
-
-        if (showCards) {
-          const stageList = el("div", "row-card team-roster");
-          for (const [idx, st] of stages.entries()) {
-            const card = el("div", "row-line team-member");
-            const name = el("span", "row-name", st.label);
-            name.title = st.label;
-            const controlsRow = el("div", "row-end hub-wb-stage-controls");
-            const agentChoices = enabledAgents.includes(st.agent)
-              ? enabledAgents
-              : [st.agent, ...enabledAgents];
-            const agentSelect = selectBox(
-              `hub-stage-${idx}-agent`,
-              `Agent for ${st.label}`,
-              agentChoices.map((name) => [name, name]),
-              st.agent,
-              (chosen) => editStage(idx, { agent: chosen, model: null }, item.recommendedLane),
-            );
-            const agentCell = el("span", "slot-agent hub-stage-agent");
-            const logo = agentLogoIcon(st.agent);
-            if (logo) agentCell.append(logo);
-            agentCell.append(picker(agentSelect));
-
-            const modelCell = modelSelect(
-              `hub-stage-${idx}-model`,
-              { name: st.agent, model: st.model ?? null },
-              models.models[st.agent],
-              (chosen) => editStage(idx, { model: chosen }, item.recommendedLane),
-              { of: `stage ${idx + 1}` },
-            );
-
-            const effortCell = effortSelect(
-              `hub-stage-${idx}-effort`,
-              { name: st.agent, model: st.model ?? null, effort: st.effort ?? null },
-              models.models[st.agent],
-              stageWord(settingsView?.settings, st),
-              (effort) => editStage(idx, { effort }, item.recommendedLane),
-              { of: `stage ${idx + 1}` },
-            );
-
-            controlsRow.append(agentCell, modelCell, effortCell);
-            card.append(el("span", "row-number num", `${idx + 1}`), name, controlsRow);
-            stageList.append(card);
-          }
-          factorySec.append(stageList);
-        }
-      } else {
-        factorySec.append(el("div", "hub-insp-hint", "Loading stages…"));
-      }
-
-      wbBody.append(factorySec);
-    }
-
-    return sections;
-  }
-
-  // The dock's actions for starting work on `item`, the main one last.
-  function launchActs(item, pipe, activePipe, lane, { onJumpToStage, isActiveRepo }) {
-    const issuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
-    const linkedPrHubItem =
-      issuePr?.number != null
-        ? (ui.data?.items ?? []).find(
-            (each) =>
-              each.kind === "pullRequest" &&
-              each.repoPath === item.repoPath &&
-              each.number === issuePr.number,
-          )
-        : null;
-    const acts = [];
-    if (activePipe) {
-      const goBtn = plainButton("pill dock-main is-main");
-      goBtn.append(
-        uiIcon(pipe.status === "awaitingGate" ? "plan" : "activity"),
-        el(
-          "span",
-          "",
-          pipe.status === "awaitingGate"
-            ? `Review Plan Gate (${pipe.id})`
-            : `Open Run (${pipe.id})`,
-        ),
-      );
-      goBtn.addEventListener("click", () => {
-        if (isActiveRepo && onJumpToStage) {
-          const targetStage =
-            item.kind === "pullRequest"
-              ? pipe.writablePr
-                ? "fix"
-                : "review_ci"
-              : issueStageOfPipeline(pipe);
-          onJumpToStage(targetStage);
-        } else {
-          goToActive(item, pipe);
-        }
-      });
-
-      // Another repository's run is stopped in place, as on its Implement stage (issue #340).
-      const there = { repoPath: item.repoPath, isActiveRepo, pipeline: pipe };
-      acts.push(...stopElsewhereActs(there, (runId) => void stopElsewhere(item, runId)), goBtn);
-    } else if (issuePr) {
-      const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
-      if (pipe) {
-        const pipeBtn = plainButton("pill");
-        pipeBtn.append(uiIcon("terminal"), el("span", "", pipe.id));
-        pipeBtn.title = `Open pipeline ${pipe.id}`;
-        pipeBtn.addEventListener("click", () => {
-          if (isActiveRepo && onJumpToStage) onJumpToStage("implement");
-          else goToPipeline(item.repoPath, pipe.id, null);
-        });
-        acts.push(pipeBtn);
-      }
-      if (linkedPrHubItem) {
-        const openPrBtn = plainButton("pill dock-main is-main tone-cyan");
-        openPrBtn.append(uiIcon("pr"), el("span", "", `Open ${prLabel}`));
-        openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
-        acts.push(openPrBtn);
-      } else if (webUrl(issuePr.url)) {
-        const ghPrLink = el("a", "pill dock-main is-main tone-cyan");
-        ghPrLink.href = webUrl(issuePr.url);
-        ghPrLink.rel = "noopener noreferrer";
-        ghPrLink.append(uiIcon("externalLink"), el("span", "", `View ${prLabel}`));
-        acts.push(ghPrLink);
-      }
-    } else {
-      if (item.kind === "issue" && onPlanIssue) {
-        const existingPlan = findPlanForIssue?.(item.repoPath, item.number);
-        const planBtn = plainButton("pill");
-        planBtn.title = existingPlan
-          ? `Open planning session ${existingPlan.id} for #${item.number}`
-          : `Collaborate on an architecture plan before implementing #${item.number}`;
-        planBtn.append(uiIcon("plan"), el("span", "", existingPlan ? "Open Plan" : "Plan"));
-        planBtn.addEventListener("click", () => onPlanIssue(item));
-        acts.push(planBtn);
-      }
-
-      // A blocked issue is not recommended to start: its button is no main one, and says it
-      // starts anyway, beside a link to what blocks it (#296).
-      const blocked = blockerOf(item);
-      if (blocked) acts.push(blockedLink(blocked));
-      const verb =
-        item.kind === "pullRequest"
-          ? ui.prMode === "fix"
-            ? "Fix PR"
-            : "Review PR"
-          : blocked
-            ? "Start anyway"
-            : "Implement";
-      const startBtn = el("button", blocked ? "pill" : "pill dock-main is-main");
-      if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
-      startBtn.type = "button";
-      startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
-
-      // What is red is named in the prompt, as the quick Fix of the review mode names it.
-      const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
-      // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
-      // and the button says so rather than naming a lane it does not start.
-      const conflictsOnly = fix?.kind === "conflicts";
-      const startLabel = conflictsOnly ? fix.labelBase : `${verb} · ${laneLabel(lane)}`;
-      startBtn.append(
-        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
-        el("span", "", ui.launching ? "Starting…" : startLabel),
-      );
-      if (fix) {
-        startBtn.title =
-          fix.kind === "conflicts_and_ci" ? "Resolve Conflicts & Fix CI" : fix.labelBase;
-      }
-
-      startBtn.addEventListener(
-        "click",
-        () =>
-          void (conflictsOnly
-            ? resolveConflictsOf(item, lane)
-            : startSelected(item, lane, fix?.extraInstructions ?? null)),
-      );
-      acts.push(startBtn);
-    }
-
-    return acts;
-  }
-
-  // "Blocked by api#4" in an item's dock, linked to the blocking issue's page when it has one.
-  function blockedLink(blocked) {
-    const href = webUrl(blocked.url);
-    const link = el(href ? "a" : "span", "pill hub-blocked tone-you");
-    if (href) {
-      link.href = href;
-      link.rel = "noopener noreferrer";
-    }
-
-    link.title = blocked.title;
-    link.append(uiIcon("alertCircle"), el("span", "", blocked.text));
-
-    return link;
   }
 
   // The dock under one item: where else it is, the way to anything, and `acts`, the stage's own
