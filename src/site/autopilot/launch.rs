@@ -35,7 +35,7 @@ impl LaunchRoom {
     /// Why a launch in the repository at `repo_root` waits for room, if it does: one already
     /// runs there, or as many as Autopilot runs at once run over every repository. Each is
     /// said as it is, so that the global limit is not taken for the per-repository one.
-    fn no_room_for(&self, repo_root: &Path) -> Option<String> {
+    pub(super) fn no_room_for(&self, repo_root: &Path) -> Option<String> {
         if self.running_repos.contains(repo_root) {
             return Some(
                 "Deferred: a pipeline already runs in this repository (one at a time in each)"
@@ -60,7 +60,64 @@ pub(super) enum IssueWaits {
     ForItsEvaluation,
 }
 
+/// How a plan came to be launched, which says what becomes of one that waits.
+#[derive(Clone, Copy)]
+pub(super) enum Launch<'a> {
+    /// An event's, or an evaluated issue's: queued while it waits.
+    Event,
+    /// This plan of the queue, retried: queued again while it waits. It is taken out of the
+    /// queue before its pipeline starts, and nothing launches when it was gone.
+    Queued(&'a PendingAutopilot),
+    /// A catch-up's: neither queued nor recorded while it waits.
+    CatchUp,
+}
+
+/// The real path of the repository at `path`, by which the room and a catch-up's holds know it:
+/// an item may name its repository by another path to it than the Hub's list does.
+pub(super) fn real_root(path: &str) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
 impl Site {
+    /// Records what came of `rule` on `item`, with no pipeline started; returns whether an
+    /// entry was recorded ([`autopilot::AutopilotManager::record`]).
+    pub(super) fn record_autopilot(
+        &self,
+        item: &HubItem,
+        rule: AutopilotRule,
+        outcome: AutopilotOutcome,
+        detail: String,
+    ) -> bool {
+        self.autopilot.record(
+            item,
+            AutopilotRecord {
+                rule,
+                outcome,
+                detail,
+                pipeline_id: None,
+            },
+        )
+    }
+
+    /// Queues `plan` on `item`, which waits, and records why; returns whether the page has
+    /// anything new to show: an entry recorded, or a plan the full queue dropped for this one.
+    fn defer_autopilot(
+        &self,
+        item: &HubItem,
+        plan: &AutopilotPlan,
+        outcome: AutopilotOutcome,
+        detail: String,
+    ) -> bool {
+        let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+
+        self.record_autopilot(item, plan.rule, outcome, detail) || dropped
+    }
+
+    /// The signed-in `gh` user on `item`'s host, as last read.
+    pub(super) fn known_gh_user_of(&self, item: &HubItem) -> Option<String> {
+        crate::github::url_host(&item.url).and_then(|host| self.autopilot.known_gh_user(host))
+    }
+
     /// Whether pull request `item` was reviewed at the commit it is at already, or is being
     /// reviewed, so that marking a reviewed draft ready reviews it again only once a new commit
     /// comes: as the repository's review pipelines at that commit, started here or in another
@@ -85,7 +142,7 @@ impl Site {
     pub(super) fn launch_room(&self, ap: &crate::settings::AutopilotSettings) -> LaunchRoom {
         let (running, running_repos) = self.running_pipeline_counts();
         LaunchRoom {
-            max: usize::from(ap.max_concurrent_pipelines.clamp(1, 4)),
+            max: ap.max_pipelines(),
             running,
             running_repos,
             gated_repos: self.repos_with_a_gate_waiting(),
@@ -160,8 +217,7 @@ impl Site {
             now: crate::usage::now_secs(),
         };
 
-        let me =
-            crate::github::url_host(&item.url).and_then(|host| self.autopilot.known_gh_user(host));
+        let me = self.known_gh_user_of(item);
 
         autopilot::review_waits(item, ap, me.as_deref(), context).filter(|waits| {
             *waits == ReviewWaits::ForTheFix
@@ -237,21 +293,7 @@ impl Site {
     /// issue that repeats an open one is left, and one not evaluated yet waits
     /// ([`Self::issue_behind_evaluation`]).
     fn gives_way(&self, item: &HubItem, plan: &AutopilotPlan, settings: &Settings) -> Option<bool> {
-        let record_outcome = |outcome: AutopilotOutcome, detail: String| {
-            self.autopilot.record(
-                item,
-                AutopilotRecord {
-                    rule: plan.rule,
-                    outcome,
-                    detail,
-                    pipeline_id: None,
-                },
-            )
-        };
-        let wait = |outcome: AutopilotOutcome, detail: String| {
-            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            record_outcome(outcome, detail) || dropped
-        };
+        let wait = |outcome, detail| self.defer_autopilot(item, plan, outcome, detail);
         if plan.rule == AutopilotRule::ReviewPr
             && let Some(waits) = self.review_waits(item, settings.autopilot(), None)
         {
@@ -276,7 +318,9 @@ impl Site {
         }
 
         Some(match self.issue_behind_evaluation(item, plan, None)? {
-            IssueWaits::AsADuplicateOf(older) => record_outcome(
+            IssueWaits::AsADuplicateOf(older) => self.record_autopilot(
+                item,
+                plan.rule,
                 AutopilotOutcome::SkippedDuplicate,
                 format!(
                     "Issue #{} reads as a duplicate of #{older} — left for you",
@@ -310,7 +354,7 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
     ) -> bool {
-        self.launch_autopilot(item, plan, settings, room, true, None)
+        self.launch_autopilot(item, plan, settings, room, Launch::Event)
             .unwrap_or(false)
     }
 
@@ -326,7 +370,7 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
     ) -> bool {
-        self.launch_autopilot(item, &entry.plan, settings, room, true, Some(entry))
+        self.launch_autopilot(item, &entry.plan, settings, room, Launch::Queued(entry))
             .unwrap_or(false)
     }
 
@@ -339,15 +383,53 @@ impl Site {
         self.try_launch_queued(entry, item, &settings, &mut room)
     }
 
-    /// [`Self::try_launch_autopilot`], which `queues` what waits. One that does not leaves
-    /// it, recording nothing, and returns `None` then; its caller has checked already what it
-    /// waits for ([`Self::gives_way`]). `claim`, the queued plan being retried, is taken out
-    /// of the queue before its pipeline starts, and nothing launches when it was gone.
+    /// What holds a launch of `plan` on `item` back now, and what is said of it: no room for it,
+    /// a plan of its repository that waits for the engineer, the daily limit, the disk or a
+    /// quota, each of which it waits for; or, [`AutopilotOutcome::Failed`], its stages have no
+    /// agent.
+    fn held_back(
+        &self,
+        item: &HubItem,
+        plan: &AutopilotPlan,
+        settings: &Settings,
+        room: &LaunchRoom,
+    ) -> Option<(AutopilotOutcome, String)> {
+        let repo_root = real_root(&item.repo_path);
+        if let Some(why) = room.no_room_for(&repo_root) {
+            return Some((AutopilotOutcome::DeferredConcurrency, why));
+        }
+
+        if plan.human_gate && room.gated_repos.contains(&repo_root) {
+            let why = "Deferred: a plan in this repository waits for your approval".to_owned();
+
+            return Some((AutopilotOutcome::DeferredConcurrency, why));
+        }
+
+        let daily = settings.autopilot().daily_launch_limit;
+        if let Some(hold) = daily.and_then(|limit| self.autopilot.daily_hold(limit)) {
+            let why = format!(
+                "Deferred: Autopilot is at your daily limit of {}",
+                hold.limit
+            );
+
+            return Some((AutopilotOutcome::DeferredDailyLimit, why));
+        }
+
+        if let Some(hold) = self.autopilot_disk_block(item) {
+            let why = format!("Deferred: {}", hold.detail);
+
+            return Some((AutopilotOutcome::DeferredDisk, why));
+        }
+
+        self.autopilot_quota_block(item, plan, settings)
+    }
+
+    /// [`Self::try_launch_autopilot`], for a plan that came as `launch` says. A catch-up's that
+    /// waits is left, with nothing recorded, and `None` returned; its caller has checked already
+    /// what it waits for ([`Self::gives_way`]).
     #[expect(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "one launch, its checks in the order they are recorded in; `queues` is how \
-                  the batch takes up what waits, which each of them asks"
+        reason = "the plan and its item, the batch's settings and room, and how the plan came"
     )]
     pub(super) fn launch_autopilot(
         &self,
@@ -355,8 +437,7 @@ impl Site {
         plan: &AutopilotPlan,
         settings: &Settings,
         room: &mut LaunchRoom,
-        queues: bool,
-        claim: Option<&PendingAutopilot>,
+        launch: Launch<'_>,
     ) -> Option<bool> {
         if self.autopilot.has_launched_revision(item, plan.rule)
             || self.autopilot.already_launched_for_item(item, plan.rule)
@@ -364,111 +445,54 @@ impl Site {
             return Some(false);
         }
 
-        let record_outcome = |outcome: AutopilotOutcome, detail: String, pipeline_id| {
-            self.autopilot.record(
-                item,
-                AutopilotRecord {
-                    rule: plan.rule,
-                    outcome,
-                    detail,
-                    pipeline_id,
-                },
-            )
-        };
+        let record = |outcome, detail| self.record_autopilot(item, plan.rule, outcome, detail);
         if let Some(why) = self.autopilot_skip_reason(item, plan) {
-            return Some(record_outcome(
-                AutopilotOutcome::SkippedDuplicate,
-                why,
-                None,
-            ));
+            return Some(record(AutopilotOutcome::SkippedDuplicate, why));
         }
 
+        let queues = !matches!(launch, Launch::CatchUp);
         if queues && let Some(recorded) = self.gives_way(item, plan, settings) {
             return Some(recorded);
         }
 
-        let repo_root = std::fs::canonicalize(&item.repo_path)
-            .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
-        let defer = |detail: String| {
-            if !queues {
-                return None;
+        let defer =
+            |outcome, detail| queues.then(|| self.defer_autopilot(item, plan, outcome, detail));
+        match self.held_back(item, plan, settings, room) {
+            Some((AutopilotOutcome::Failed, detail)) => {
+                return Some(record(AutopilotOutcome::Failed, detail));
             }
-            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            Some(record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped)
-        };
-        if let Some(why) = room.no_room_for(&repo_root) {
-            return defer(why);
-        }
-
-        if plan.human_gate && room.gated_repos.contains(&repo_root) {
-            return defer("Deferred: a plan in this repository waits for your approval".to_owned());
-        }
-
-        let daily = settings.autopilot().daily_launch_limit;
-        if let Some(hold) = daily.and_then(|limit| self.autopilot.daily_hold(limit)) {
-            if !queues {
-                return None;
-            }
-
-            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            let detail = format!(
-                "Deferred: Autopilot is at your daily limit of {}",
-                hold.limit
-            );
-
-            return Some(
-                record_outcome(AutopilotOutcome::DeferredDailyLimit, detail, None) || dropped,
-            );
-        }
-
-        if let Some(hold) = self.autopilot_disk_block(item) {
-            if !queues {
-                return None;
-            }
-
-            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            let detail = format!("Deferred: {}", hold.detail);
-
-            return Some(record_outcome(AutopilotOutcome::DeferredDisk, detail, None) || dropped);
-        }
-
-        if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
-            let waits = outcome == AutopilotOutcome::DeferredQuota;
-            if waits && !queues {
-                return None;
-            }
-
-            let dropped = waits && self.autopilot.enqueue_pending(item.clone(), plan.clone());
-
-            return Some(record_outcome(outcome, detail, None) || dropped);
+            Some((outcome, detail)) => return defer(outcome, detail),
+            None => {}
         }
 
         // A queued plan is taken out of the queue now, before anything starts: a window that
         // read it too, before this one took it, finds it gone and launches nothing.
-        if let Some(entry) = claim
+        if let Launch::Queued(entry) = launch
             && !self.autopilot.settle_pending(entry)
         {
             return Some(false);
         }
 
+        // Closing, the plan is kept for the next start, with nothing to tell of it.
+        let keep = || {
+            queues.then(|| {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                false
+            })
+        };
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
-            Err(Error::Closing(_)) => {
-                if queues {
-                    self.autopilot.enqueue_pending(item.clone(), plan.clone());
-                }
-
-                return queues.then_some(false);
-            }
+            Err(Error::Closing(_)) => return keep(),
             Err(err) => {
-                return Some(record_outcome(
+                return Some(record(
                     AutopilotOutcome::Failed,
                     format!("Could not open repo runner: {}", error_chain(&err)),
-                    None,
                 ));
             }
         };
 
+        // As the room knows it, read before the start.
+        let repo_root = real_root(&item.repo_path);
         // Fetched before the lock, when the event came (`process_autopilot_events`); a launch
         // from the queue goes with what is kept, else with the failing checks.
         let ci_excerpt = if plan.writable_pr {
@@ -487,38 +511,35 @@ impl Site {
             Ok(pipeline) => {
                 room.running += 1;
                 room.running_repos.insert(repo_root);
-                record_outcome(
-                    AutopilotOutcome::Launched,
-                    // The rule is the entry's own, and the page says it in its words.
-                    format!("{} ({} lane)", plan.reason, plan.lane.label()),
-                    Some(pipeline.id),
+                self.autopilot.record(
+                    item,
+                    AutopilotRecord {
+                        rule: plan.rule,
+                        outcome: AutopilotOutcome::Launched,
+                        // The rule is the entry's own, and the page says it in its words.
+                        detail: format!("{} ({} lane)", plan.reason, plan.lane.label()),
+                        pipeline_id: Some(pipeline.id),
+                    },
                 )
             }
             // A plan for the item waits at its gate, or a pipeline for it was started
             // meanwhile, here or in another window: made, so nothing to launch.
-            Err(Error::PipelineActive(why)) => record_outcome(
+            Err(Error::PipelineActive(why)) => record(
                 AutopilotOutcome::SkippedActivePipeline,
                 format!("A pipeline already has this item: {why}"),
-                None,
             ),
             // Another window was checking the pipelines: a moment's wait, not a failure.
             Err(Error::PipelineOwnerBusy) => {
                 return defer(
+                    AutopilotOutcome::DeferredConcurrency,
                     "Deferred: another Postil window was checking this repository's pipelines"
                         .to_owned(),
                 );
             }
-            Err(Error::Closing(_)) => {
-                if queues {
-                    self.autopilot.enqueue_pending(item.clone(), plan.clone());
-                }
-
-                return queues.then_some(false);
-            }
-            Err(err) => record_outcome(
+            Err(Error::Closing(_)) => return keep(),
+            Err(err) => record(
                 AutopilotOutcome::Failed,
                 format!("Pipeline start failed: {}", error_chain(&err)),
-                None,
             ),
         })
     }

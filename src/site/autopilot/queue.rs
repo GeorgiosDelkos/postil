@@ -2,18 +2,13 @@
 //! Hub scheduler's ticks.
 
 use std::path::Path;
-use std::sync::TryLockError;
 
-use crate::autopilot::{self, AutopilotOutcome, AutopilotRecord, AutopilotRule};
+use crate::autopilot::{self, AutopilotOutcome, AutopilotRecord, AutopilotRule, PendingAutopilot};
 use crate::hub::HubItem;
 use crate::site::Site;
+use crate::sync::try_lock;
 
 impl Site {
-    /// Retries the queued Autopilot plans: those deferred for a slot or the quota
-    /// (`DeferredConcurrency` / `DeferredQuota`), now that one may have freed up, and those a
-    /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.
-    /// Returns whether plans still wait and Autopilot is on to retry them; also when they
-    /// wait behind a launch under way, which this does not wait for.
     /// Pre-fetches signed-in GitHub users and missing CI failure excerpts for queued Autopilot
     /// plans before taking `autopilot_lock`. Returns `false` if the window is closing.
     fn prefetch_pending_autopilot_context(&self, fixes_ci: bool) -> bool {
@@ -37,6 +32,11 @@ impl Site {
         true
     }
 
+    /// Retries the queued Autopilot plans: those deferred for a slot or the quota
+    /// (`DeferredConcurrency` / `DeferredQuota`), now that one may have freed up, and those a
+    /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.
+    /// Returns whether plans still wait and Autopilot is on to retry them; also when they
+    /// wait behind a launch under way, which this does not wait for.
     pub(in crate::site) fn drain_pending_autopilot(&self) -> bool {
         self.drain_pending_each(|| {})
     }
@@ -65,10 +65,8 @@ impl Site {
         // Not waited for: a launch under way holds it while `gh` fetches a pull request, and
         // this runs on the Hub's scheduler thread, which would start no sync meanwhile. What
         // waits is retried on the scheduler's next tick.
-        let _guard = match self.autopilot_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return self.autopilot.has_pending(),
+        let Some(_guard) = try_lock(&self.autopilot_lock) else {
+            return self.autopilot.has_pending();
         };
 
         if self.is_closing() {
@@ -105,7 +103,7 @@ impl Site {
                 break;
             }
 
-            room.max = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
+            room.max = ap.max_pipelines();
 
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
             // now, and drop a plan whose repository is no longer monitored, or whose item is
@@ -115,18 +113,13 @@ impl Site {
             let item = match self.pending_item_now(&entry, ap) {
                 Ok(item) => item,
                 Err(detail) => {
-                    if self.autopilot.settle_pending(&entry) {
-                        self.autopilot.record(
-                            &entry.item,
-                            AutopilotRecord {
-                                rule: entry.plan.rule,
-                                outcome: AutopilotOutcome::DroppedPending,
-                                detail: detail.to_owned(),
-                                pipeline_id: None,
-                            },
-                        );
-                        changed = true;
-                    }
+                    let dropped = AutopilotRecord {
+                        rule: entry.plan.rule,
+                        outcome: AutopilotOutcome::DroppedPending,
+                        detail: detail.to_owned(),
+                        pipeline_id: None,
+                    };
+                    changed |= self.let_go(&entry, &entry.item, dropped);
                     continue;
                 }
             };
@@ -134,15 +127,11 @@ impl Site {
             // the lock (at most every few minutes, `cached_gh_user`), read here from what that
             // found, and left queued while it is still not.
             if let Some(skip) = autopilot::not_mine(entry.plan.rule, &item) {
-                let me = crate::github::url_host(&item.url)
-                    .and_then(|host| self.autopilot.known_gh_user(host));
+                let me = self.known_gh_user_of(&item);
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        if self.autopilot.settle_pending(&entry) {
-                            self.autopilot.record(&item, skip);
-                            changed = true;
-                        }
+                        changed |= self.let_go(&entry, &item, skip);
                         continue;
                     }
                     autopilot::Authorship::Unknown => continue,
@@ -163,13 +152,25 @@ impl Site {
         !stopped && self.autopilot.has_pending()
     }
 
+    /// Takes the queued plan `entry` out of the queue and records `why` of `item`; returns
+    /// whether it did, as nothing is recorded of a plan another window took out already, or
+    /// that was queued again since.
+    fn let_go(&self, entry: &PendingAutopilot, item: &HubItem, why: AutopilotRecord) -> bool {
+        let taken_out = self.autopilot.settle_pending(entry);
+        if taken_out {
+            self.autopilot.record(item, why);
+        }
+
+        taken_out
+    }
+
     /// The item a queued plan `entry` launches on: as the Hub holds it now, or as it was queued
     /// when the Hub cannot say (no snapshot yet, or a full list left it out); or why the plan is
     /// dropped: its repository is no longer monitored, or its item is gone or no longer calls
     /// for it ([`autopilot::pending_still_applies`]: its rule turned off, a label to ignore).
     fn pending_item_now(
         &self,
-        entry: &autopilot::PendingAutopilot,
+        entry: &PendingAutopilot,
         ap: &crate::settings::AutopilotSettings,
     ) -> std::result::Result<HubItem, &'static str> {
         let queued = &entry.item;

@@ -70,17 +70,15 @@ impl Site {
                 used_percent,
             } => {
                 let detail = format!("at {used_percent:.0}% (limit {threshold:.0}%)");
+                let said = format!("Deferred: {agent} quota {detail}");
                 let hold = autopilot::QuotaHold {
-                    agent: agent.clone(),
+                    agent,
                     unknown: false,
                     detail,
                     retry_at: None,
                     seen_at: 0,
                 };
 
-                let said = format!(
-                    "Deferred: {agent} quota at {used_percent:.0}% (limit {threshold:.0}%)"
-                );
                 (vec![hold], Some(said))
             }
             crate::usage::quota::QuotaGate::NeedsRefresh(stale) => {
@@ -212,21 +210,17 @@ impl Site {
         use crate::usage::quota::QuotaStatus;
 
         let report = self.quotas.cached(name);
-        let failed = report
+        let status = report.as_ref().map(|report| report.status);
+        let reason = report
             .as_ref()
-            .filter(|report| report.status == QuotaStatus::Error);
-        let detail = match (&report, failed) {
-            (_, Some(failed)) => format!(
-                "its last check failed: {}",
-                failed.message.as_deref().unwrap_or("no reason given")
-            ),
-            (Some(report), None) if report.status == QuotaStatus::Loading => {
-                "its quota is being checked".to_owned()
+            .and_then(|report| report.message.as_deref())
+            .unwrap_or("no reason given");
+        let detail = match status {
+            Some(QuotaStatus::Error) => format!("its last check failed: {reason}"),
+            Some(QuotaStatus::Loading) => "its quota is being checked".to_owned(),
+            Some(QuotaStatus::Unavailable) => {
+                format!("its quota could not be verified: {reason}")
             }
-            (Some(report), None) if report.status == QuotaStatus::Unavailable => format!(
-                "its quota could not be verified: {}",
-                report.message.as_deref().unwrap_or("no reason given")
-            ),
             _ => "no reading of it is recent enough to go by; it is being checked".to_owned(),
         };
 
@@ -234,7 +228,9 @@ impl Site {
             agent: name.to_owned(),
             unknown: true,
             detail,
-            retry_at: failed.and_then(|failed| failed.retry_at),
+            retry_at: report
+                .filter(|report| report.status == QuotaStatus::Error)
+                .and_then(|report| report.retry_at),
             seen_at: 0,
         }
     }

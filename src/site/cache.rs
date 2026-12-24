@@ -28,103 +28,41 @@ pub(super) struct SettingsCache {
     pub(super) loaded: settings::Loaded,
 }
 
-/// Bounded LRU cache of serialized `POST /api/highlight` JSON responses for Markdown code blocks.
-const HIGHLIGHT_CACHE_CAP: usize = 128;
-const HIGHLIGHT_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
-const HIGHLIGHT_CACHE_MAX_ENTRY_BYTES: usize = 512 * 1024;
-
-#[derive(Debug, Default)]
-pub(super) struct HighlightCache {
-    entries: Vec<CachedHighlight>,
-    total_bytes: usize,
-}
-
+/// A bounded cache of serialized JSON replies, the least recently used let go first.
 #[derive(Debug)]
-struct CachedHighlight {
-    language: String,
-    text: String,
-    pub(super) json: Arc<[u8]>,
-}
-
-impl HighlightCache {
-    pub(super) fn get(&mut self, language: &str, text: &str) -> Option<Arc<[u8]>> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.language == language && entry.text == text)?;
-        let entry = self.entries.remove(index);
-        let json = Arc::clone(&entry.json);
-        self.entries.push(entry);
-
-        Some(json)
-    }
-
-    pub(super) fn insert(&mut self, language: String, text: String, json: Arc<[u8]>) {
-        let weight = language
-            .len()
-            .saturating_add(text.len())
-            .saturating_add(json.len());
-        if weight > HIGHLIGHT_CACHE_MAX_ENTRY_BYTES {
-            return;
-        }
-
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.language == language && entry.text == text)
-        {
-            let old = self.entries.remove(index);
-            let old_w = old.language.len() + old.text.len() + old.json.len();
-            self.total_bytes = self.total_bytes.saturating_sub(old_w);
-        }
-
-        while !self.entries.is_empty()
-            && (self.entries.len() >= HIGHLIGHT_CACHE_CAP
-                || self.total_bytes.saturating_add(weight) > HIGHLIGHT_CACHE_MAX_BYTES)
-        {
-            let evicted = self.entries.remove(0);
-            let old_w = evicted.language.len() + evicted.text.len() + evicted.json.len();
-            self.total_bytes = self.total_bytes.saturating_sub(old_w);
-        }
-
-        self.total_bytes = self.total_bytes.saturating_add(weight);
-        self.entries.push(CachedHighlight {
-            language,
-            text,
-            json,
-        });
-    }
-}
-
-/// Bounded LRU cache of serialized `GET /api/file` JSON responses for the open project.
-#[cfg(test)]
-pub(super) const FILE_CACHE_CAP: usize = 24;
-#[cfg(not(test))]
-const FILE_CACHE_CAP: usize = 24;
-/// Maximum total bytes held by [`FileCache`] across all cached entries.
-const FILE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Largest single serialized `GET /api/file` response eligible for caching.
-pub(super) const FILE_CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
-
-#[derive(Debug, Default)]
-pub(super) struct FileCache {
-    pub(super) entries: Vec<CachedFile>,
+pub(super) struct ReplyCache<K> {
+    /// The least recently used first.
+    pub(super) entries: Vec<CachedReply<K>>,
     pub(super) total_bytes: usize,
 }
 
 #[derive(Debug)]
-pub(super) struct CachedFile {
-    path: String,
-    stamp: FileStamp,
+pub(super) struct CachedReply<K> {
+    key: K,
     json: Arc<[u8]>,
+    /// The bytes it counts for in the cache's total.
+    bytes: usize,
 }
 
-impl FileCache {
-    pub(super) fn get(&mut self, path: &str, stamp: FileStamp) -> Option<Arc<[u8]>> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.path == path && entry.stamp == stamp)?;
+/// The most a [`ReplyCache`] holds.
+struct Bounds {
+    entries: usize,
+    bytes: usize,
+}
+
+impl<K> Default for ReplyCache<K> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+}
+
+impl<K> ReplyCache<K> {
+    /// The reply whose key `is` finds, which becomes the most recently used.
+    fn find(&mut self, is: impl Fn(&K) -> bool) -> Option<Arc<[u8]>> {
+        let index = self.entries.iter().position(|entry| is(&entry.key))?;
         let entry = self.entries.remove(index);
         let json = Arc::clone(&entry.json);
         self.entries.push(entry);
@@ -132,26 +70,105 @@ impl FileCache {
         Some(json)
     }
 
-    pub(super) fn insert(&mut self, path: String, stamp: FileStamp, json: Arc<[u8]>) {
-        if json.len() > FILE_CACHE_MAX_ENTRY_BYTES {
-            return;
-        }
-
-        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
-            let old = self.entries.remove(index);
-            self.total_bytes = self.total_bytes.saturating_sub(old.json.len());
+    /// Keeps `reply` within `bounds`, in place of the one whose key `same` finds.
+    fn keep(&mut self, reply: CachedReply<K>, bounds: &Bounds, same: impl Fn(&K, &K) -> bool) {
+        let replaced = self
+            .entries
+            .iter()
+            .position(|entry| same(&entry.key, &reply.key));
+        if let Some(index) = replaced {
+            self.let_go(index);
         }
 
         while !self.entries.is_empty()
-            && (self.entries.len() >= FILE_CACHE_CAP
-                || self.total_bytes.saturating_add(json.len()) > FILE_CACHE_MAX_BYTES)
+            && (self.entries.len() >= bounds.entries
+                || self.total_bytes.saturating_add(reply.bytes) > bounds.bytes)
         {
-            let evicted = self.entries.remove(0);
-            self.total_bytes = self.total_bytes.saturating_sub(evicted.json.len());
+            self.let_go(0);
         }
 
-        self.total_bytes = self.total_bytes.saturating_add(json.len());
-        self.entries.push(CachedFile { path, stamp, json });
+        self.total_bytes = self.total_bytes.saturating_add(reply.bytes);
+        self.entries.push(reply);
+    }
+
+    fn let_go(&mut self, index: usize) {
+        let gone = self.entries.remove(index);
+        self.total_bytes = self.total_bytes.saturating_sub(gone.bytes);
+    }
+}
+
+const HIGHLIGHT_CACHE_BOUNDS: Bounds = Bounds {
+    entries: 128,
+    bytes: 4 * 1024 * 1024,
+};
+const HIGHLIGHT_CACHE_MAX_ENTRY_BYTES: usize = 512 * 1024;
+
+/// The `POST /api/highlight` replies for Markdown code blocks, by language and text.
+pub(super) type HighlightCache = ReplyCache<HighlightKey>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HighlightKey {
+    language: String,
+    text: String,
+}
+
+impl HighlightCache {
+    pub(super) fn get(&mut self, language: &str, text: &str) -> Option<Arc<[u8]>> {
+        self.find(|key| key.language == language && key.text == text)
+    }
+
+    pub(super) fn insert(&mut self, language: String, text: String, json: Arc<[u8]>) {
+        let bytes = language
+            .len()
+            .saturating_add(text.len())
+            .saturating_add(json.len());
+        if bytes > HIGHLIGHT_CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+
+        let key = HighlightKey { language, text };
+        self.keep(
+            CachedReply { key, json, bytes },
+            &HIGHLIGHT_CACHE_BOUNDS,
+            HighlightKey::eq,
+        );
+    }
+}
+
+pub(super) const FILE_CACHE_CAP: usize = 24;
+const FILE_CACHE_BOUNDS: Bounds = Bounds {
+    entries: FILE_CACHE_CAP,
+    bytes: 32 * 1024 * 1024,
+};
+/// Largest single serialized `GET /api/file` response eligible for caching.
+pub(super) const FILE_CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
+
+/// The `GET /api/file` replies for the open project, one for each path, by its file's stamp.
+pub(super) type FileCache = ReplyCache<FileKey>;
+
+#[derive(Debug)]
+pub(super) struct FileKey {
+    path: String,
+    stamp: FileStamp,
+}
+
+impl FileCache {
+    pub(super) fn get(&mut self, path: &str, stamp: FileStamp) -> Option<Arc<[u8]>> {
+        self.find(|key| key.path == path && key.stamp == stamp)
+    }
+
+    pub(super) fn insert(&mut self, path: String, stamp: FileStamp, json: Arc<[u8]>) {
+        let bytes = json.len();
+        if bytes > FILE_CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+
+        let key = FileKey { path, stamp };
+        self.keep(
+            CachedReply { key, json, bytes },
+            &FILE_CACHE_BOUNDS,
+            |a, b| a.path == b.path,
+        );
     }
 }
 

@@ -7,15 +7,14 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::TryLockError;
 
 use super::Site;
-use crate::autopilot::{self, AutopilotOutcome, AutopilotRecord, AutopilotRule, RuleMatch};
+use crate::autopilot::{self, AutopilotOutcome, AutopilotRule, RuleMatch};
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
 use crate::run::pipeline::{AutopilotEnd, AutopilotStep, PipelineRun};
 use crate::settings::Settings;
-use crate::sync::lock;
+use crate::sync::{lock, try_lock};
 
 mod catch_up;
 mod holds;
@@ -23,7 +22,7 @@ mod launch;
 mod queue;
 mod request;
 
-use self::launch::{IssueWaits, LaunchRoom};
+use self::launch::{IssueWaits, Launch, LaunchRoom, real_root};
 pub(super) use catch_up::CatchUp;
 pub(super) use request::ci_context_for;
 #[cfg(test)]
@@ -34,11 +33,11 @@ pub(super) use request::{build_autopilot_request, ci_log_for_prompt, failing_che
 enum Batch<'a> {
     /// Changes a sync saw, or Postil made: each is news.
     Changes,
-    /// An issue as it stands once the evaluation it waited for since `since` was applied:
+    /// An issue as it stands once the evaluation it waited for was applied:
     /// the lane and priority it gave may match a rule the issue's event did not
     /// (`catch_up.rs`). A launch is taken up as an event's: launched, or queued while
     /// Autopilot is paused or has no room.
-    Evaluated { since: u64 },
+    Evaluated,
     /// Items as they stand, considered for `rules` since `since`, when Autopilot, or each of
     /// them, was turned on (`catch_up.rs`). Only launched, never queued.
     CatchUp {
@@ -77,10 +76,7 @@ impl Site {
     ) -> std::collections::HashMap<String, String> {
         let needs_user = ap.auto_fix_my_failing_ci
             || ap.auto_plan_high_priority_issues
-            || ap
-                .auto_implement_label
-                .as_deref()
-                .is_some_and(|label| !label.trim().is_empty());
+            || ap.implement_label().is_some();
 
         let mut users = std::collections::HashMap::new();
         if !needs_user {
@@ -108,37 +104,38 @@ impl Site {
             }
         }
 
-        if ap.auto_fix_my_failing_ci {
-            for event in events {
-                if self.is_closing() {
-                    break;
-                }
+        if !ap.auto_fix_my_failing_ci {
+            return users;
+        }
 
-                let Some(item) = items
-                    .iter()
-                    .find(|i| i.kind == event.kind && i.number == event.number)
-                else {
-                    continue;
-                };
-                let user = crate::github::url_host(&item.url).and_then(|h| users.get(h));
-                // Only a CI fix is looked for, which a draft's opening does not decide.
-                let Some(matched @ RuleMatch::Launch(_)) =
-                    autopilot::evaluate_event(event, item, ap, user.map(String::as_str), false)
-                else {
-                    continue;
-                };
-                let fixes = matches!(&matched, RuleMatch::Launch(plan) if plan.writable_pr);
-                let wanted = match batch {
-                    Batch::Changes => true,
-                    Batch::Evaluated { .. } => false,
-                    Batch::CatchUp { rules, .. } => {
-                        rules.contains(&AutopilotRule::FixFailingCi)
-                            && !self.taken_up_already(item, &matched)
-                    }
-                };
-                if fixes && wanted {
-                    autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
+        for event in events {
+            if self.is_closing() {
+                break;
+            }
+
+            let Some(item) = item_of(event, items) else {
+                continue;
+            };
+            let user = crate::github::url_host(&item.url).and_then(|h| users.get(h));
+            // Only a CI fix is looked for, which a draft's opening does not decide.
+            let Some(matched @ RuleMatch::Launch(_)) =
+                autopilot::evaluate_event(event, item, ap, user.map(String::as_str), false)
+            else {
+                continue;
+            };
+            let fixes = matches!(&matched, RuleMatch::Launch(plan) if plan.writable_pr);
+            // Asked of every launch, not of the fixes alone: `taken_up_already` opens the
+            // repository's runner, and the room read next counts only the open ones.
+            let wanted = match batch {
+                Batch::Changes => true,
+                Batch::Evaluated => false,
+                Batch::CatchUp { rules, .. } => {
+                    rules.contains(&AutopilotRule::FixFailingCi)
+                        && !self.taken_up_already(item, &matched)
                 }
+            };
+            if fixes && wanted {
+                autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
             }
         }
 
@@ -177,10 +174,9 @@ impl Site {
         let _guard = if matches!(batch, Batch::Changes) {
             lock(&self.autopilot_lock)
         } else {
-            match self.autopilot_lock.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Considered::Busy,
+            match try_lock(&self.autopilot_lock) {
+                Some(guard) => guard,
+                None => return Considered::Busy,
             }
         };
 
@@ -206,19 +202,10 @@ impl Site {
 
         // A pull request's failing checks first: a review in the same batch waits for the
         // fix they plan, which it can see only once the fix is launched or queued.
-        let fixes_first = events
-            .iter()
-            .filter(|event| event.event_kind == crate::hub::HubEventKind::PrCiFailed)
-            .chain(
-                events
-                    .iter()
-                    .filter(|event| event.event_kind != crate::hub::HubEventKind::PrCiFailed),
-            );
+        let mut fixes_first: Vec<_> = events.iter().collect();
+        fixes_first.sort_by_key(|event| event.event_kind != crate::hub::HubEventKind::PrCiFailed);
         for event in fixes_first {
-            let Some(item) = items
-                .iter()
-                .find(|i| i.kind == event.kind && i.number == event.number)
-            else {
+            let Some(item) = item_of(event, items) else {
                 continue;
             };
             let gh_user = crate::github::url_host(&item.url)
@@ -233,37 +220,32 @@ impl Site {
             else {
                 continue;
             };
-            match batch {
-                Batch::Changes => changed |= self.take_up(item, matched, &settings, &mut room),
-                Batch::Evaluated { since } | Batch::CatchUp { since, .. } => {
-                    if let Batch::CatchUp { rules, .. } = batch
-                        && !rules.contains(&matched_rule(&matched))
-                    {
-                        continue;
-                    }
+            if let Batch::CatchUp { rules, .. } = batch
+                && !rules.contains(&matched_rule(&matched))
+            {
+                continue;
+            }
 
-                    if self.taken_up_already(item, &matched) {
-                        continue;
-                    }
+            if !matches!(batch, Batch::Changes) && self.taken_up_already(item, &matched) {
+                continue;
+            }
 
-                    // What the issue's evaluation makes of a rule is taken up as its event's
-                    // would be: passed over, it is said once; launched, it is no backlog, as an
-                    // event awaited it, and what waits, for Resume, a free slot or the user's
-                    // name, must show in the sheet and outlast a restart.
-                    if matches!(batch, Batch::Evaluated { .. }) {
-                        changed |= self.take_up(item, matched, &settings, &mut room);
-                        continue;
-                    }
+            // What an issue's evaluation makes of a rule is taken up as its event's would be:
+            // passed over, it is said once; launched, it is no backlog, as an event awaited it,
+            // and what waits, for Resume, a free slot or the user's name, must show in the sheet
+            // and outlast a restart.
+            let Batch::CatchUp { since, .. } = batch else {
+                changed |= self.take_up(item, matched, &settings, &mut room);
+                continue;
+            };
 
-                    match self.catch_up_with(item, matched, &settings, &mut room, since) {
-                        catch_up::Taken::Recorded(recorded) => changed |= recorded,
-                        catch_up::Taken::Waits if catch_up::gives_up(since) => {}
-                        catch_up::Taken::Waits => considered = Considered::Left,
-                        catch_up::Taken::NoRoom => {
-                            considered = Considered::Left;
-                            break;
-                        }
-                    }
+            match self.catch_up_with(item, matched, &settings, &mut room, since) {
+                catch_up::Taken::Recorded(recorded) => changed |= recorded,
+                catch_up::Taken::Waits if catch_up::gives_up(since) => {}
+                catch_up::Taken::Waits => considered = Considered::Left,
+                catch_up::Taken::NoRoom => {
+                    considered = Considered::Left;
+                    break;
                 }
             }
         }
@@ -297,15 +279,7 @@ impl Site {
                     return false;
                 }
 
-                self.autopilot.record(
-                    item,
-                    AutopilotRecord {
-                        rule,
-                        outcome,
-                        detail,
-                        pipeline_id: None,
-                    },
-                );
+                self.record_autopilot(item, rule, outcome, detail);
                 true
             }
             RuleMatch::Defer {
@@ -317,15 +291,7 @@ impl Site {
                     return false;
                 }
 
-                self.autopilot.record(
-                    item,
-                    AutopilotRecord {
-                        rule: plan.rule,
-                        outcome,
-                        detail,
-                        pipeline_id: None,
-                    },
-                );
+                self.record_autopilot(item, plan.rule, outcome, detail);
                 self.autopilot.enqueue_pending(item.clone(), plan);
                 true
             }
@@ -482,6 +448,13 @@ pub(super) fn step_outcome(pipeline: &PipelineRun) -> Option<(AutopilotOutcome, 
             format!("Could not {to_open}: {why}"),
         ),
     })
+}
+
+/// The item of `items` that `event` is of.
+fn item_of<'a>(event: &crate::hub::HubEvent, items: &'a [HubItem]) -> Option<&'a HubItem> {
+    items
+        .iter()
+        .find(|item| item.kind == event.kind && item.number == event.number)
 }
 
 /// The rule `matched` is of.

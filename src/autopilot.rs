@@ -1876,11 +1876,7 @@ pub(crate) fn has_implement_label<'a>(
     item: &HubItem,
     settings: &'a AutopilotSettings,
 ) -> Option<&'a str> {
-    let target_label = settings
-        .auto_implement_label
-        .as_deref()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())?;
+    let target_label = settings.implement_label()?;
     item.labels
         .iter()
         .any(|l| l.eq_ignore_ascii_case(target_label))

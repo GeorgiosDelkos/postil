@@ -367,8 +367,8 @@ impl Project {
     }
 
     /// Lets go of the replies cached for the window, as the project leaves it for the
-    /// background pool: up to [`FILE_CACHE_MAX_BYTES`] of highlighted files that only a window
-    /// asks for, and that are read again should the project be opened again.
+    /// background pool: megabytes of highlighted files ([`FileCache`]) that only a window asks
+    /// for, and that are read again should the project be opened again.
     fn forget_replies(&self) {
         *lock(&self.file_cache) = FileCache::default();
         *lock(&self.notes_cache) = None;
