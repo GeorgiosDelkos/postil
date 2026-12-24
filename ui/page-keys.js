@@ -13,7 +13,8 @@ const PRESSED_BY_SPACE = 'button, a, summary, [role]:not([role="list"], [role="l
 export function pageKeys({ state, codeEl, views, go }) {
   const { code, changes, files, tray, runs, runsMain, map, hub, plan, welcome } = views;
   const { finder, mru, pathNote } = views;
-  const { inWorkspace, inFocus, isMapAlone, isTrayOpen, leaveFocus, setTrayOpen, showCode } = go;
+  const { goToTimeline, goToCode, goToMap, hideViews, showFiles, showCode } = go;
+  const { inWorkspace, inFocus, isMapAlone, isTrayOpen, leaveFocus, setTrayOpen } = go;
 
   window.addEventListener("keydown", (event) => {
     // A key that picks or cancels an input method's candidate (Japanese, Chinese) is the input
@@ -49,9 +50,9 @@ export function pageKeys({ state, codeEl, views, go }) {
     if (!event.metaKey) return null;
 
     const key = event.key?.toLowerCase();
-    if (key === "1") return go.goToTimeline;
-    if (key === "2") return go.goToCode;
-    if (key === "3") return go.goToMap;
+    if (key === "1") return goToTimeline;
+    if (key === "2") return goToCode;
+    if (key === "3") return goToMap;
     if (key === "k" && !event.shiftKey) return () => finder.open();
     if (!state.projectOpen) return null;
     if (key === "e" && !event.shiftKey) return () => mru.open();
@@ -61,9 +62,9 @@ export function pageKeys({ state, codeEl, views, go }) {
   }
 
   function searchFiles() {
-    go.hideViews();
+    hideViews();
     welcome.hide();
-    go.showFiles();
+    showFiles();
     files.openSearch();
   }
 
@@ -146,7 +147,8 @@ export function pageKeys({ state, codeEl, views, go }) {
     }
   }
 
-  // Opens the find box with `find` in it over what is on screen; false when nothing there has one.
+  // Opens the find box of what is on screen with `find` in it. Returns whether the key is claimed:
+  // it is over the map alone, which has no lines to go to.
   function openFind(find, prompting) {
     if (isMapAlone()) {
       if (find === "") map.openFind();
