@@ -4975,6 +4975,15 @@ test("a long tree scrolled away from its Tab stop gives it to a row in view", as
   await page.locator('#files .file[data-path="f100.txt"]').waitFor();
   await page.waitForFunction(() => document.querySelector('#files [tabindex="0"]') !== null);
 
+  // The rows out of view are not drawn, and the list is still as long as all of them.
+  const { rows, scrolls, view } = await page.locator("#files").evaluate((list) => ({
+    rows: list.childElementCount,
+    scrolls: list.scrollHeight,
+    view: innerHeight,
+  }));
+  assert.ok(rows < 100, `${rows} of 301 rows are drawn`);
+  assert.ok(scrolls >= 301 * 32 && scrolls < 301 * 32 + view, `the list is ${scrolls} px long`);
+
   // The focused row scrolled away leaves the focus on a row, where the arrows still move it.
   await page.locator('#files .file[data-path="f100.txt"]').focus();
   await page.locator("#files").evaluate((list) => {
