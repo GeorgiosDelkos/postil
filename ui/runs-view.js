@@ -262,7 +262,6 @@ export function runsView({
   }
 
   const prReview = prReviewPanel({
-    state,
     openFileAtLine: openFile,
     onPrSubmitted,
     onPostAndFixPr,
