@@ -110,6 +110,11 @@ export function focusUnlessTyping(box) {
   if (!typing) box.focus();
 }
 
+// Whether the focus is nowhere: what had it was disabled, or drawn again.
+export function nothingFocused() {
+  return !document.activeElement || document.activeElement === document.body;
+}
+
 // What `error` says, whatever was thrown.
 export const errorText = (error) => String(error?.message ?? error);
 

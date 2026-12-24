@@ -126,6 +126,8 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/remember-draft.js", "text/javascript"),
     page_file!("/notes-tray.js", "text/javascript"),
     page_file!("/welcome.js", "text/javascript"),
+    page_file!("/welcome-message.js", "text/javascript"),
+    page_file!("/welcome-projects.js", "text/javascript"),
     page_file!("/welcome-quotes.js", "text/javascript"),
     page_file!("/hub.js", "text/javascript"),
     page_file!("/hub-model.js", "text/javascript"),
