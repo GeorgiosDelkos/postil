@@ -3,7 +3,7 @@
 
 import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus, plainButton } from "./dom.js";
-import { autopilotDockLabel, autopilotWaiting } from "./hub-sheets.js";
+import { autopilotDockLabel, autopilotWaiting } from "./autopilot-says.js";
 import { byRepository } from "./line-groups.js";
 import { laneOf, laneTag, lanesOf, nextLabel, nextLanes } from "./line-model.js";
 import { confirmOf } from "./confirm-keys.js";

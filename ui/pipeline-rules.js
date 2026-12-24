@@ -63,8 +63,8 @@ export function isEmbeddablePipeline(pipe, localPipelineIds = null) {
 
 // The work that merges and pushes pull request item `item`, as a runs key, or null: a writable
 // pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`, set only
-// while that thread is open or evicted, hub-model.js `opensHere`), else a thread of its own
-// that still works on it. A read-only review's thread, or one applied or discarded, has
+// while that thread is open or evicted, hub-model-pipelines.js `opensHere`), else a thread of
+// its own that still works on it. A read-only review's thread, or one applied or discarded, has
 // nothing to merge with.
 export function prMergeKey(item, localPipelineIds = null) {
   const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;

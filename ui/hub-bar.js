@@ -1,10 +1,11 @@
 // What stands around the Hub's timeline and its items: the bell, the sheets (Repositories,
-// Autopilot and Activity, hub-sheets.js), the sync button and the banners.
+// Autopilot and Activity, hub-sheets.js and autopilot-sheet.js), the sync button and the banners.
 
 import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus } from "./dom.js";
 import { openProjectOffHub, staleText } from "./hub-model.js";
-import { fillAutopilot, fillEvents, fillRepos } from "./hub-sheets.js";
+import { fillEvents, fillRepos } from "./hub-sheets.js";
+import { fillAutopilot } from "./autopilot-sheet.js";
 import { formatAge } from "./hub.js";
 import { sheet } from "./sheet.js";
 

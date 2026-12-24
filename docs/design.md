@@ -246,8 +246,8 @@ Rules for this app:
   in the sidebar's finder, opens the file at that line; too narrow for its words, it says only
   Find, issue #376), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
-  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`). A sheet that closes gives
-  the focus back to the button that opened it, and that button leaves Space to the Hub until the
+  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`, `ui/autopilot-sheet.js`).
+  A sheet that closes gives the focus back to the button that opened it, and that button leaves Space to the Hub until the
   focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
   sheet again; Enter still presses the button.
 - **An item's dock leads to the item's own work first.** Where the view on screen has no
@@ -451,8 +451,9 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/timeline-model.js`, `ui/timeline-review.js`, `ui/timeline-parts.js`, `ui/pipeline-rules.js`, `ui/review-standing.js` | An item's stages and where each stands: the stages of an issue and of a pull request, the last two of both (Review & CI, Merge), what a run says in them, what a pipeline is to its item, and where the review of a pull request stands (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
-| `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
-| `ui/hub-answer.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302). |
+| `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js`, `ui/autopilot-sheet.js`, `ui/autopilot-says.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, the repositories and activity sheets, and Autopilot's, with what it says of Autopilot's state as rules (tested with `node --test`). |
+| `ui/hub-model.js`, `ui/hub-model-filter.js`, `ui/hub-model-pipelines.js`, `ui/hub-model-plans.js`, `ui/hub-model-runs.js` | The Hub's items, joined from GitHub's list and the open project's work, and the rules of the join: what the filter leaves in sight, which pipeline an item stands for, where a plan goes, and which runs belong together (tested with `node --test`). |
+| `ui/hub-answer.js`, `ui/hub-answer-gate.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302), and the plan as it draws it. |
 | `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-dock.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
@@ -2411,7 +2412,7 @@ engineer turns on one by one.
   watch, or in one taken off it or unselected, was drawn under that clone's head. The page's
   model leaves out every plan of a repository that is neither the open project nor a selected
   one of `hub.json`, and every item a reply still carries for a repository it no longer lists
-  (`shownOnHub` in `ui/hub-model.js`). A plan still planning, or the one whose page is open,
+  (`shownOnHub` in `ui/hub-model-plans.js`). A plan still planning, or the one whose page is open,
   stays until its run ends or the page is left, so no agent is stranded out of sight. Nothing
   is deleted: once the clone is added to the Hub, or selected again, its plans are back.
 - **The Hub follows the projects, and nothing else** (owner decision, 2026-12-23): a repository
@@ -3235,7 +3236,7 @@ engineer turns on one by one.
   Markdown (a failure's as plain text, being an error's own words); then the outcome in
   plain words ("Started", "Waiting for a free slot", "Skipped: label") and its age. An
   outcome or rule of a newer server that the page has no words for is said by its name,
-  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`). The launches that wait in the queue
+  spaced out (`ui/autopilot-says.js`, `autopilotOutcome`). The launches that wait in the queue
   (`api/autopilot`'s `pending`, each with its item as it was queued, the rule, the plan's
   reason and when it was queued) are counted at the button's corner and in its label, paused
   or off too ("Autopilot: paused · 1 waiting", `autopilotDockLabel`), and listed over the

@@ -39,6 +39,9 @@ export function sheet({ dialogEl, title, small = false, onClose = null }) {
   };
 }
 
+// The dot a row begins with, in the colour `tone`.
+export const sheetDot = (tone) => el("span", `sheet-dot tone-${tone}`);
+
 // One row of a sheet's list: an icon or control in the first 32 px, the text, then what can be
 // done with it. `detail` is what the row says under the pointer.
 export function sheetRow({ lead, title, detail = "", end = [], className = "" }) {

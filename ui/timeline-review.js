@@ -24,7 +24,7 @@ export function buildReviewAndCiStage({
   lane = [],
   workAt = 0,
   // A fix of another pipeline of the pull request that is not pushed (`unpushedFixOf` in
-  // hub-model.js), which `thread` does not show.
+  // hub-model-pipelines.js), which `thread` does not show.
   unpushedFix = null,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
