@@ -120,6 +120,8 @@ export function attachDictation(input, { onError = showError } = {}) {
 
   let state = "idle";
   let range = null;
+  // What was selected where the words go, which the first of them replace.
+  let replaced = "";
   let hasPartial = false;
   let lastTranscript = "";
   let committedPrefix = "";
@@ -153,6 +155,13 @@ export function attachDictation(input, { onError = showError } = {}) {
   // Whether the caret is elsewhere than at the end of `range`, where writing leaves it.
   const caretMoved = () => input.selectionStart !== range.end || input.selectionEnd !== range.end;
 
+  // The next words go to the caret, over what is selected there.
+  function aimAtCaret() {
+    range = caret();
+    replaced = input.value.slice(range.start, range.end);
+    hasPartial = false;
+  }
+
   // Forgets the utterance: the next words begin a new one, at the caret.
   function forgetUtterance() {
     range = null;
@@ -165,8 +174,7 @@ export function attachDictation(input, { onError = showError } = {}) {
     if (!range || composing) return;
 
     committedPrefix = lastTranscript;
-    range = caret();
-    hasPartial = false;
+    aimAtCaret();
   }
 
   function writeInsertion(targetRange, insertText) {
@@ -180,9 +188,9 @@ export function attachDictation(input, { onError = showError } = {}) {
     return next.range;
   }
 
-  // Takes back the words written that are not final yet.
+  // Takes back the words written that are not final yet, and puts back what they replaced.
   function dropPartial() {
-    if (range && hasPartial && range.end > range.start) writeInsertion(range, "");
+    if (range && hasPartial && range.end > range.start) writeInsertion(range, replaced);
   }
 
   function applyTranscript(text, isFinal) {
@@ -212,10 +220,7 @@ export function attachDictation(input, { onError = showError } = {}) {
 
     lastTranscript = text;
     const delta = sliceDelta(text, committedPrefix);
-    if (!range) {
-      range = caret();
-      hasPartial = false;
-    }
+    if (!range) aimAtCaret();
 
     // Do not erase a fresh user selection when an update only revises the committed prefix.
     const keepsSelection = !hasPartial && delta === "" && range.end > range.start;
@@ -309,7 +314,7 @@ export function attachDictation(input, { onError = showError } = {}) {
     active = controller;
     input.focus();
     forgetUtterance();
-    range = caret();
+    aimAtCaret();
     pendingEvent = null;
     deferredFinal = null;
     finalInterceptor = typeof options.onFinal === "function" ? options.onFinal : null;
