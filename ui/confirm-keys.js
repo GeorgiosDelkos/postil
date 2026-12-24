@@ -43,7 +43,7 @@ const dropAsk = (tip, readOnly) => (readOnly ? "end, nothing changed" : `drop ${
 const mergeAsk = (head) => `merge ${head ?? ""}`;
 
 export const confirmOf = {
-  // The run dialog's Discard on the thread's branch line (run-dialog.js).
+  // The run dialog's Discard on the thread's branch line (run-dialog-actions.js).
   runDiscard: (thread, { tip = null, readOnly = false } = {}) =>
     lasting(armKey("run-discard", thread, { ask: dropAsk(tip, readOnly) })),
   // The Work view's Discard, or Clean up for a thread that only read (runs-view-thread.js).
