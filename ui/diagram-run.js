@@ -8,9 +8,9 @@ import { isLive } from "./run.js";
 import { actOnSecondClick } from "./second-click.js";
 
 // `view` is the map's state (diagram-view.js), of which this keeps `retry`, `check` and `forced`,
-// and sets `runId` to a run it starts; `strip` is the element under the tools, and `runs` the run panel (run-panel.js).
-// `diagrams()` gives the diagrams shown, `load()` reads the analysis again, and `render()` draws
-// the map.
+// and sets `runId` to a run it starts; `strip` is the element under the tools, and `runs` the run
+// panel (run-panel.js). `diagrams()` gives the diagrams shown, `load()` reads the analysis again,
+// and `render()` draws the map.
 export function diagramRun({ view, strip, runs, diagrams, load, render, onError }) {
   // Every check of HEAD is numbered too, and a reply older than one applied is dropped.
   let checkAsked = 0;
