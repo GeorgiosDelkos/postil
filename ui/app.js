@@ -18,7 +18,6 @@ import { fileMarks } from "./diagram-marks.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
 import { setDictationContext } from "./dictation.js";
 import { dictationBridge } from "./dictation-bridge.js";
-import { dividers } from "./dividers.js";
 import { $, backButton, el, keepClicksAcrossRedraws } from "./dom.js";
 import { showError, showToast, toastOverDialogs } from "./toast.js";
 import { loadIcons } from "./ui-icons.js";
@@ -79,6 +78,7 @@ import { normalize as normalizeVoice } from "./voice.js";
 import { voiceCommands } from "./voice-commands.js";
 import { welcomeScreen } from "./welcome.js";
 import { wizardDialog } from "./wizard-dialog.js";
+import { workspacePanes } from "./workspace.js";
 
 const filesEl = $("files");
 const filterEl = $("filter");
@@ -316,7 +316,7 @@ setFileLinks({
     if (guardDraft("opening the file", { views: false })) return;
 
     closeDialogs();
-    hideViews();
+    hideHub();
     await openAtLine(path, line, anchor);
   },
 });
@@ -393,7 +393,7 @@ const tray = notesTray({
   isCodeShown: () =>
     Boolean(state.file) &&
     !code.isRendered() &&
-    trayOpen &&
+    isTrayOpen() &&
     !inFocus() &&
     !changes.isOpen() &&
     !isMapAlone(),
@@ -618,21 +618,43 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
   },
 });
 
-// Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, whether beside
-// the code or alone, and which of the two shows while they do not share the window.
-const MAP_BESIDE_KEY = "postil.mapBeside";
-const mapMode = { open: false, shows: "map", beside: readChoice(MAP_BESIDE_KEY) === "true" };
-
-// Whether the file list drawer shows beside the activity bar (View > Files, Cmd-B).
 const MODE_STORAGE_KEY = "postil.appMode";
-const READER_TRAY_STORAGE_KEY = "postil.readerTrayOpen";
-
-let filesOpen = true;
-let trayOpen = readChoice(READER_TRAY_STORAGE_KEY) !== "false";
 let hubOpenCount = 0;
 let planActivity = { active: false, attention: false };
 
-const layout = dividers({ onNarrow: drawMapMode, mapBeside: mapMode.beside });
+const {
+  mapMode,
+  isNarrow,
+  loadLayout,
+  isTrayOpen,
+  isMapAlone,
+  inFocus,
+  leaveFocus,
+  toggleFocus,
+  setTrayOpen,
+  setFilesOpen,
+  toggleFiles,
+  showFiles,
+  toggleMap,
+  setMapOpen,
+  setMapBeside,
+  showMap,
+  showCode,
+} = workspacePanes({
+  state,
+  codeEl,
+  views: () => ({ tray, map }),
+  inWorkspace,
+  isProjectInView,
+  backToWorkspace,
+  onDraw(shown) {
+    pressViews();
+    map.setShown(shown);
+    syncCodeToMap();
+    tray.render();
+    dock.draw();
+  },
+});
 
 const map = diagramView({
   mapEl: $("map"),
@@ -675,7 +697,7 @@ const welcome = welcomeScreen({
   guardDraft,
   leaveFocus,
   beforeSwitch: () => files.flushPendingSave(),
-  onBeforeShow: () => hideViews({ persist: false }),
+  onBeforeShow: () => hideHub({ persist: false }),
   onRecentRemoved: (path) => hub.recentRemoved(path),
   onToggle: () => pressViews(),
   loadQuote: async ({ fresh = false } = {}) => {
@@ -941,7 +963,7 @@ const dock = codeDock({
     send: Boolean(state.send),
     preview: Boolean(state.send?.preview),
     map: isMapAlone(),
-    mapOpen: mapMode.open && !layout.isNarrow(),
+    mapOpen: mapMode.open && !isNarrow(),
     beside: mapMode.beside,
     trace: map.canTrace(),
     refresh: map.refreshState(),
@@ -989,7 +1011,7 @@ const finder = palette({
         label: "Switch project",
         key: "⇧⌘O",
         run() {
-          hideViews({ persist: false });
+          hideHub({ persist: false });
           welcome.show();
         },
       },
@@ -1004,13 +1026,13 @@ const finder = palette({
         label: path,
         quiet: true,
         async run() {
-          hideViews();
+          hideHub();
           welcome.hide();
           showCode();
           await code.openFile(path);
         },
         async atLine(line) {
-          hideViews();
+          hideHub();
           welcome.hide();
           await openAtLine(path, line);
         },
@@ -1031,23 +1053,23 @@ const runsMain = runsView({
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNoteInCode: (note) => {
-    hideViews();
+    hideHub();
     showNoteInCode(note);
   },
   openFile: (path, line = null) => {
-    hideViews();
+    hideHub();
     return openAtLine(path, line);
   },
   openMemory: (id) => memoryDetail.open(id),
   reviewers: reviewerNames,
   reviewerChoices,
   showChanges: (from, to) => {
-    hideViews();
+    hideHub();
     showChangesAt(from, to, null);
   },
   changeMapState: () => map.changeMapState(),
   showChangeMap: (from, to) => {
-    hideViews();
+    hideHub();
     showMap();
     map.showChangeMap(from, to);
   },
@@ -1061,11 +1083,11 @@ const runsMain = runsView({
   createNoteFromFinding,
   fixFindingsWithNewRun,
   sendNoteAlone: (note, { review }) => {
-    if (review || !state.settings?.agent?.name) hideViews();
+    if (review || !state.settings?.agent?.name) hideHub();
     return tray.sendAlone(note, { review });
   },
   openSendInWorkspace: () => {
-    hideViews();
+    hideHub();
     setTrayOpen(true, { animate: false });
     tray.openSend();
   },
@@ -1198,13 +1220,13 @@ function pressViews() {
   // With no project open there is no code and no map to go to from the projects.
   for (const id of ["toggle-files", "toggle-map"]) $(id).disabled = projects && !state.projectOpen;
   $("toggle-files").setAttribute("aria-pressed", String(there && !isMapAlone()));
-  const map = mapMode.open && (!layout.isNarrow() || mapMode.shows === "map");
+  const map = mapMode.open && (!isNarrow() || mapMode.shows === "map");
   $("toggle-map").setAttribute("aria-pressed", String(there && map));
 }
 
-// Whether the map has the window to itself.
-function isMapAlone() {
-  return mapMode.open && !inFocus() && layout.isNarrow() && mapMode.shows === "map";
+// Whether the open project's workspace is on screen, and not the Hub or the projects.
+function isProjectInView() {
+  return state.projectOpen && !welcome.isShown() && inWorkspace();
 }
 
 function showHub({ persist = true } = {}) {
@@ -1216,6 +1238,7 @@ function showHub({ persist = true } = {}) {
   if (persist) saveMode("hub");
 }
 
+// Hides the Hub, which covers the Code workspace.
 function hideHub({ persist = true } = {}) {
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
@@ -1231,11 +1254,6 @@ function composerHolds(action) {
   void code.closeComposer({ save: false });
 
   return false;
-}
-
-// Hides the full-canvas Hub covering the Code workspace.
-function hideViews({ persist = true } = {}) {
-  hideHub({ persist });
 }
 
 async function openWorkspaceFromHub({ openMap = false } = {}) {
@@ -1411,7 +1429,7 @@ const mru = createMruSwitcher({
   state,
   openFile: (path) => openAtLine(path),
   beforeOpen: () => {
-    hideViews();
+    hideHub();
     welcome.hide();
     showCode();
   },
@@ -1444,7 +1462,7 @@ pageKeys({
     goToTimeline,
     goToCode,
     goToMap,
-    hideViews,
+    hideHub,
     showFiles,
     showCode,
     leaveFocus,
@@ -1452,7 +1470,7 @@ pageKeys({
     inWorkspace,
     inFocus,
     isMapAlone,
-    isTrayOpen: () => trayOpen,
+    isTrayOpen,
   },
 });
 
@@ -1474,7 +1492,7 @@ holdToTalk({
   },
   runCommand: voiceCommands({
     state,
-    isProjectInView: () => state.projectOpen && !welcome.isShown() && inWorkspace(),
+    isProjectInView,
     code,
     changes,
     files,
@@ -1570,7 +1588,7 @@ function closeDialogs() {
 // The welcome screen's question stands: the draft is why it waits.
 function uncoverWorkspace() {
   closeDialogs();
-  hideViews();
+  hideHub();
   welcome.hide({ keepQuestion: true });
 }
 
@@ -1787,7 +1805,7 @@ window.postil = {
     menu.close();
     if (welcome.refuseWhileOpening()) return;
 
-    hideViews();
+    hideHub();
     welcome.requestProject("api/open", path);
   },
   addHubFolder: (path) => {
@@ -1801,7 +1819,7 @@ window.postil = {
     if (command === "open-folder") {
       welcome.chooseFolder();
     } else if (command === "switch-project") {
-      hideViews({ persist: false });
+      hideHub({ persist: false });
       welcome.show();
     } else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
@@ -1834,102 +1852,7 @@ window.postil = {
   dictation: dictationBridge(),
 };
 
-// Focus mode (docs/design.md, "Look and feel"): Cmd-\ hides the file list and the tray, and
-// the code column centers at a readable width. A pill in the corner keeps the open notes'
-// count and Send, which leaves focus mode for the send step. Nothing to focus on the welcome
-// screen.
-// The pill shows only in focus mode, by CSS: no code path can leave it behind. Every way out
-// goes through `leaveFocus`.
-function toggleFocus() {
-  if (welcome.isShown() || !inWorkspace() || !state.projectOpen) return;
-
-  if (inFocus()) {
-    leaveFocus();
-
-    return;
-  }
-
-  // The send step's ticks live in the tray, which focus mode hides: it closes first.
-  tray.closeSend();
-  movePanes(() => document.body.classList.add("focus-mode"));
-  drawMapMode();
-
-  // A control in a hidden pane would keep the keys.
-  codeEl.focus();
-}
-
-function leaveFocus() {
-  if (!inFocus()) return;
-  movePanes(() => document.body.classList.remove("focus-mode"));
-  drawMapMode();
-}
-
-// Eases the side panes while `change` opens or closes them, and only then (app.css,
-// `panes-moving`): a divider dragged by hand follows the pointer at once. The class goes 20 ms
-// after the 160 ms easing, which starts at the next style update: a busier main thread only
-// makes the panes snap to where they were going. The code pane redraws through its
-// ResizeObserver as its width changes.
-let panesSettle = null;
-function movePanes(change) {
-  document.body.classList.add("panes-moving");
-  change();
-  clearTimeout(panesSettle);
-  panesSettle = setTimeout(() => document.body.classList.remove("panes-moving"), 180);
-}
-
-function inFocus() {
-  return document.body.classList.contains("focus-mode");
-}
-
-// ---- Files drawer -------------------------------------------------------------------------
-
-function setTrayOpen(open, { animate = true, persist = true } = {}) {
-  const prev = trayOpen;
-  trayOpen = open;
-  if (!open) tray.closeSend();
-  const apply = () => {
-    document.body.classList.toggle("tray-collapsed", !open);
-    const btn = $("toggle-tray");
-    if (btn) {
-      btn.setAttribute("aria-pressed", String(open));
-      btn.setAttribute("aria-label", open ? "Hide review sidebar" : "Show review sidebar");
-    }
-
-    layout.setTrayOpen(open);
-    tray.render();
-  };
-  if (animate && prev !== open) movePanes(apply);
-  else apply();
-
-  if (persist) saveChoice(READER_TRAY_STORAGE_KEY, String(open));
-  if (!open && $("tray").contains(document.activeElement)) codeEl.focus();
-}
-
-$("toggle-tray")?.addEventListener("click", () => {
-  if (!state.projectOpen || !inWorkspace()) return;
-  leaveFocus();
-  setTrayOpen(!trayOpen);
-});
-
-function setFilesOpen(open, { animate = true } = {}) {
-  if (filesOpen === open) return;
-
-  filesOpen = open;
-
-  // The rail keeps its width: it shows the inbox in place of the file list.
-  const apply = () => document.body.classList.toggle("files-collapsed", !open);
-  if (animate) movePanes(apply);
-  else apply();
-
-  if (!open && $("sidebar").contains(document.activeElement)) codeEl.focus();
-}
-
-function showFiles() {
-  leaveFocus();
-  // The files are beside the code, not beside the map alone.
-  if (isMapAlone()) showCode();
-  setFilesOpen(true, { animate: false });
-}
+// ---- The way back to the workspace --------------------------------------------------------
 
 // What the rail's Code and Map buttons do while the workspace is not in view: nothing on the
 // welcome screen, else they bring the workspace back, with the map (`openMap`) or the file
@@ -1959,76 +1882,10 @@ function backToWorkspace(openMap) {
   return false;
 }
 
-function toggleFiles() {
-  if (backToWorkspace(false)) return;
-
-  const hidden = inFocus();
-  leaveFocus();
-
-  // From the map alone, Code is where the code is.
-  if (isMapAlone()) {
-    showCode();
-    codeEl.focus();
-
-    return;
-  }
-
-  if (hidden) setFilesOpen(true);
-  else setFilesOpen(!filesOpen);
-}
-
-$("toggle-files").addEventListener("click", toggleFiles);
-
-// ---- The map ------------------------------------------------------------------------------
-
-// Cmd-Shift-M: opens the map, or closes it; in a window too narrow for the map beside the code,
-// switches between the two, and the sidebar's Map button closes it. Focus mode hides the map,
-// so it gives way, and an open map shows again rather than closing unseen.
-function toggleMap() {
-  if (backToWorkspace(true)) return;
-
-  const hidden = inFocus();
-  // Out of focus mode onto the map, which is what was asked for, in a narrow window too.
-  if (hidden) mapMode.shows = "map";
-  leaveFocus();
-  if (!mapMode.open) setMapOpen(true);
-  else if (hidden) map.focus();
-  else if (layout.isNarrow()) {
-    mapMode.shows = mapMode.shows === "map" ? "code" : "map";
-    drawMapMode();
-    if (mapMode.shows === "map") map.focus();
-    else codeEl.focus();
-  } else setMapOpen(false);
-}
-
-function setMapOpen(open) {
-  mapMode.open = open;
-  mapMode.shows = "map";
-
-  // The panes are fitted again for the map, and draw the mode through `drawMapMode`.
-  layout.setMapOpen(open);
-  if (open) map.focus();
-}
-
-$("toggle-map").addEventListener("click", () => {
-  if (backToWorkspace(true)) return;
-  leaveFocus();
-  if (mapMode.open && layout.isNarrow() && mapMode.shows !== "map") showMap();
-  else setMapOpen(!mapMode.open);
-});
-
-// Beside the code, with its own divider, or in a view of its own.
-function setMapBeside(beside) {
-  mapMode.beside = beside;
-  mapMode.shows = "map";
-  saveChoice(MAP_BESIDE_KEY, String(beside));
-  layout.setMapBeside(beside);
-}
-
 // Cmd-2: the Code workspace, over whatever covers it.
 function goToCode() {
   if (state.projectOpen) {
-    hideViews();
+    hideHub();
     welcome.hide();
     if (isMapAlone()) showCode();
   } else {
@@ -2039,7 +1896,7 @@ function goToCode() {
 // Cmd-3: the map, over whatever covers it.
 function goToMap() {
   if (state.projectOpen) {
-    hideViews();
+    hideHub();
     welcome.hide();
     showMap();
     map.focus();
@@ -2048,32 +1905,16 @@ function goToMap() {
   }
 }
 
-// Shows the map beside the code, or, in a narrow window, the one of them `mapMode.shows`.
-// Focus mode shows the code alone, whatever the window: the map waits, open, for its end.
-function drawMapMode(narrow = layout.isNarrow()) {
-  // The notes to send go out of sight with the code.
-  if (state.send && isMapAlone()) tray.closeSend();
-  const open = mapMode.open && !inFocus();
-  const shown = open && (!narrow || mapMode.shows === "map");
-  $("map").hidden = !shown;
-  $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
-  document.body.classList.toggle("map-alone", isMapAlone());
-  pressViews();
-  map.setShown(shown);
-  syncCodeToMap();
-  tray.render();
-  dock.draw();
+// Focuses the file filter, as Cmd-P does. Nothing to find on the welcome screen.
+function goToFile() {
+  if (welcome.isShown() || !state.projectOpen) return;
+  if (hub.isShown()) hideHub();
+  // The filter is in the file list, which focus mode or a collapsed drawer hides.
+  showFiles();
+  files.openFilter();
 }
 
-// Shows the map: out of focus mode, opened, and in a narrow window in place of the code.
-function showMap() {
-  leaveFocus();
-  if (!mapMode.open) setMapOpen(true);
-  else if (layout.isNarrow() && mapMode.shows !== "map") {
-    mapMode.shows = "map";
-    drawMapMode();
-  }
-}
+// ---- The map and the code ----------------------------------------------------------------
 
 // Opens the map at node `nodeId` of diagram `diagramId`, a click on its stripe or chip in the
 // code.
@@ -2095,13 +1936,6 @@ function toggleMapMarkers() {
   code.redecorate();
 }
 
-// A narrow window showing the map alone gives the pane to the code, where a node's code shows.
-function showCode() {
-  if (!mapMode.open || !layout.isNarrow() || mapMode.shows === "code") return;
-  mapMode.shows = "code";
-  drawMapMode();
-}
-
 // Writes a note on the code a map node's reference `anchor` points at, or asks about it
 // (`intent` "ask"): on its lines in the composer, or on its whole file or folder.
 async function writeOnAnchor(anchor, intent) {
@@ -2116,15 +1950,6 @@ async function writeOnAnchor(anchor, intent) {
 
   const range = { start: anchor.lines.start - 1, end: anchor.lines.end - 1 };
   code.openComposer(range, { intent });
-}
-
-// Focuses the file filter, as Cmd-P does. Nothing to find on the welcome screen.
-function goToFile() {
-  if (welcome.isShown() || !state.projectOpen) return;
-  if (hub.isShown()) hideHub();
-  // The filter is in the file list, which focus mode or a collapsed drawer hides.
-  showFiles();
-  files.openFilter();
 }
 
 // ---- Settings -----------------------------------------------------------------------------
@@ -2299,7 +2124,7 @@ async function start() {
   // Fetch settings, layout, and repo info in parallel to eliminate the startup waterfall.
   const [settingsView, , response] = await Promise.all([
     settings.load().catch(() => null),
-    layout.load().catch(() => {}),
+    loadLayout().catch(() => {}),
     fetch("api/repo"),
   ]);
   showMemoryState(settingsView?.memory);
@@ -2339,7 +2164,7 @@ async function start() {
   }
 
   state.projectOpen = true;
-  setTrayOpen(trayOpen, { animate: false, persist: false });
+  setTrayOpen(isTrayOpen(), { animate: false, persist: false });
   showRepo(repo);
 
   // Load open folders, notes, analysis, latest run, and pipeline gate in parallel, then render
