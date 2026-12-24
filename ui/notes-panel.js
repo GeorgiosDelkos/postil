@@ -1,29 +1,21 @@
-// Inline Open Notes queue & Margin Note inspector for the unified Work view.
-// Supports filtering notes, inline editing (`⌘↵` save), code navigation, sending a note alone,
-// resolving/reopening, remembering to team memory, and inspecting a linked run's response.
+// The notes in the Work view: the list of all of them (notes-panel-list.js) and the page of one,
+// with its text to edit (notes-panel-edit.js), what its run did (notes-panel-run.js), and
+// sending, resolving and remembering it.
 
 import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
-import { el, focusUnlessTyping, isComposing, plainButton, statusIcon } from "./dom.js";
-import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
-import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { el } from "./dom.js";
+import { fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
+import { noteEdit } from "./notes-panel-edit.js";
+import { notesList } from "./notes-panel-list.js";
+import { runSection, runShownFor } from "./notes-panel-run.js";
 import { noteDetailDigest } from "./reviews-overview.js";
-import {
-  hasBeforeSnapshot,
-  isAsk,
-  isLive,
-  isResolved,
-  sentIn,
-  statusLine,
-  statusWord,
-  toolMark,
-  waitsToSend,
-} from "./run.js";
-import { agentSaid, replyShown } from "./run-reply.js";
-import { changedFiles, fileStats, groupNotes, noteHistory } from "./status.js";
+import { isAsk, isLive, isResolved, sentIn } from "./run.js";
 
+// `runs` is the run panel (run-panel.js) and `tray` the notes tray, for a note's card and its
+// run (notes-tray.js). The others are the Work view's (runs-view.js).
 export function notesPanel({
   state,
   runs,
@@ -46,480 +38,244 @@ export function notesPanel({
   onError,
   onRedraw,
 }) {
-  // Inline note edit state: `{ noteId, text, original, saving } | null`
-  let editing = null;
-  let lastRunShown = null;
+  const edit = noteEdit({ state, editNote, selectNote, onError, onRedraw });
+
+  // What the page showed of a run last (`runShown`).
+  let lastShown = null;
+
+  // Draws the answer of the page shown as it grows, or null (`runSection`).
   let streamReply = null;
 
-  function dropEditOfGoneNote() {
-    if (editing && !state.notes.some((note) => note.id === editing.noteId)) {
-      editing = null;
-    }
-  }
-
-  function clearUnchangedEdit(exceptNoteId = null) {
-    if (editing && editing.text === editing.original && editing.noteId !== exceptNoteId) {
-      editing = null;
-    }
-  }
-
-  function draftHolder() {
-    dropEditOfGoneNote();
-    if (editing?.text?.trim() && editing.text !== editing.original) {
-      return { noteId: editing.noteId };
-    }
-    return null;
-  }
-
-  function guardEditDraft(action) {
-    const holder = draftHolder();
-    if (!holder) return false;
-
-    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`, "you");
-    selectNote(holder.noteId);
-
-    return true;
-  }
-
+  // `runShownFor`, read again only once the note or its run changed.
   function runShown(note, run) {
     if (!run) return null;
 
-    const last = lastRunShown;
-    if (last?.note === note && last.entries === run.entries && last.status === run.status) {
-      return last.shown;
+    const { entries, status } = run;
+    const last = lastShown;
+    if (last?.note !== note || last.entries !== entries || last.status !== status) {
+      lastShown = { note, entries, status, shown: runShownFor(note, run) };
     }
 
-    const said = agentSaid(run, note.id);
-    const shown = {
-      said,
-      reply: !said && isAsk(note) ? replyShown(run).trim() : "",
-      stats: fileStats(note, run),
-      filesChanged: changedFiles(note, run),
-      history: noteHistory(note, run).slice(-10),
-      snapshot: hasBeforeSnapshot(run),
-    };
-    lastRunShown = { note, entries: run.entries, status: run.status, shown };
+    return lastShown.shown;
+  }
 
-    return shown;
+  // ---- The list -----------------------------------------------------------------------------
+
+  function cardsNow() {
+    const live = runs.liveRuns();
+
+    return state.notes.map((note) => tray.cardOf(note, live));
   }
 
   function listSignature() {
-    const notes = state.notes;
-    const liveRuns = runs.liveRuns();
-    const cards = notes.map((n) => tray.cardOf(n, liveRuns));
-
-    return JSON.stringify(["open-notes", runs.full(), state.projectOpen, notes, cards]);
+    return JSON.stringify(["open-notes", runs.full(), state.projectOpen, state.notes, cardsNow()]);
   }
 
   function buildList() {
-    const notes = state.notes;
-    const liveRuns = runs.liveRuns();
-    const cards = new Map(notes.map((n) => [n.id, tray.cardOf(n, liveRuns)]));
-    const statusOf = (note) => cards.get(note.id).status;
-    const groups = groupNotes(notes, statusOf);
-    const sendableOpen = notes.filter(waitsToSend).length;
+    const cards = new Map(cardsNow().map((card) => [card.id, card]));
 
-    const head = hero({
-      tone: sendableOpen > 0 ? "you" : "rest",
-      icon: "note",
-      title: sendableOpen === 1 ? "1 note to send" : `${sendableOpen} notes to send`,
-      sub: `${notes.length} in all`,
+    return notesList(state.notes, cards, {
+      canSend: state.projectOpen && !runs.full(),
+      openSend: openSendInWorkspace,
+      selectNote,
+      sendAlone,
     });
-    const acts = [];
-    if (state.projectOpen && sendableOpen > 0 && !runs.full()) {
-      const send = pill("Send", () => openSendInWorkspace(), {
-        main: true,
-        icon: "arrowUp",
-        key: "notes-send",
-      });
-      send.classList.add("dock-main");
-      acts.push(send);
-    }
-
-    const sections = [];
-    const appendGroup = (heading, items) => {
-      if (!items.length) return;
-
-      const sec = el("section", "runs-detail-section");
-      sec.append(el("div", "hub-subhead", `${heading} (${items.length})`));
-      const list = el("div", "runs-findings-list");
-      for (const note of items) {
-        const card = cards.get(note.id);
-        const row = el("div", "reviews-note-row");
-        const btn = plainButton("runs-card reviews-note-card");
-        btn.dataset.focusKey = `open-note:${note.id}`;
-        const top = el("div", "runs-card-top");
-        const left = el("span", "runs-card-id-group");
-        const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
-        const statusEl = el("span", `note-status tone-${card.status.tone}`);
-        statusEl.append(statusIcon(card.status.kind), said);
-        left.append(statusEl);
-        const right = el("span", "runs-card-right");
-        right.append(el("span", "note-place", card.place), el("span", "note-id", note.id));
-        top.append(left, right);
-        btn.append(
-          top,
-          fillInlineMarkdown(el("div", "runs-card-title reviews-note-preview"), note.body, {
-            files: false,
-            links: false,
-          }),
-        );
-        btn.addEventListener("click", () => selectNote(note.id));
-        row.append(btn);
-
-        if (card.sendable) {
-          const quickBtn = plainButton("note-send reviews-quick-send", "↗");
-          quickBtn.title = `Send ${note.id} alone · Shift-click to preview prompt`;
-          quickBtn.setAttribute("aria-label", `Send note ${note.id} alone`);
-          quickBtn.addEventListener("click", (event) => {
-            event.stopPropagation();
-            if (guardEditDraft("sending it")) return;
-            void sendNoteAlone(note, { review: event.shiftKey });
-          });
-          row.append(quickBtn);
-        }
-
-        list.append(row);
-      }
-
-      sec.append(list);
-      sections.push(sec);
-    };
-
-    appendGroup("Open Notes", groups.open);
-    appendGroup("In Run", groups.inRun);
-    appendGroup("Done", groups.done);
-    appendGroup("Resolved", groups.resolved);
-
-    if (sections.length === 0) {
-      sections.push(
-        el(
-          "div",
-          "runs-detail-empty",
-          "No margin notes yet. Select lines in Code and press c to write a note.",
-        ),
-      );
-    }
-
-    return { head, acts, sections };
   }
 
+  function sendAlone(note, options) {
+    unlessEdited("sending it", () => void sendNoteAlone(note, options));
+  }
+
+  // Goes on with `go()`, unless an edit holds back `action`.
+  function unlessEdited(action, go) {
+    if (!edit.holds(action)) go();
+  }
+
+  // ---- The page of a note -------------------------------------------------------------------
+
+  // What the page of `note` is drawn from: `sig` as text, to tell whether it changed, and the
+  // rest for `buildNote`.
   function noteSignature(note) {
-    dropEditOfGoneNote();
-    const liveRuns = runs.liveRuns();
-    const card = tray.cardOf(note, liveRuns);
+    edit.dropOfGoneNote();
+    const card = tray.cardOf(note, runs.liveRuns());
     const run = tray.runFor(note);
-    const isEditing = editing?.noteId === note.id;
+    const isEditing = edit.isOf(note);
     const shown = isEditing ? null : runShown(note, run);
     const rootId = sentIn(note);
     const threadBusy = !isMemoryId(note.memory) && Boolean(rootId && runs.threadLive(rootId));
-
-    return {
-      sig: noteDetailDigest({
-        note,
-        card,
-        run,
-        shown: shown && { ...shown, reply: shown.reply !== "" },
-        isEditing,
-        saving: isEditing ? editing.saving : false,
-        threadBusy,
-      }),
+    const sig = noteDetailDigest({
+      note,
       card,
       run,
-      shown,
+      // Not the reply itself, which `updateStream` draws as it grows.
+      shown: shown && { ...shown, reply: shown.reply !== "" },
       isEditing,
+      saving: isEditing && edit.isSaving(),
       threadBusy,
-    };
+    });
+
+    return { sig, card, run, shown, isEditing, threadBusy };
   }
 
   function updateStream(note) {
-    const run = tray.runFor(note);
-    const shown = editing?.noteId === note.id ? null : runShown(note, run);
+    const shown = edit.isOf(note) ? null : runShown(note, tray.runFor(note));
     if (shown) streamReply?.(shown.reply);
   }
 
   function buildNote(note, { card, run, shown, isEditing, threadBusy }) {
-    streamReply = null;
-    const ask = isAsk(note);
     const head = hero({
       tone: toneOf(card.status.tone),
-      icon: ask ? "ask" : "note",
+      icon: isAsk(note) ? "ask" : "note",
       agent: run?.agent,
       title: card.status.label,
       sub: [note.id, fullPlace(note)],
       busy: isLive(run),
     });
-    const tools = [
-      iconButton(
-        "code",
-        "Open in Code",
-        () => {
-          if (guardEditDraft("opening in Code")) return;
-          openNoteInCode(note);
-        },
-        { key: `note-code:${note.id}` },
-      ),
-    ];
-    const acts = [];
-    const more = [];
+    const openInCode = iconButton(
+      "code",
+      "Open in Code",
+      () => unlessEdited("opening in Code", () => openNoteInCode(note)),
+      { key: `note-code:${note.id}` },
+    );
 
-    if (isResolved(note)) {
-      acts.push(
-        pill(
-          "Reopen",
-          () => {
-            if (guardEditDraft("reopening it")) return;
-            void reopenNote(note);
-          },
-          { key: `note-reopen:${note.id}` },
-        ),
-      );
-    } else {
-      const askLive = ask && isLive(run);
-      const resolve = pill(
-        "Resolve",
-        () => {
-          if (guardEditDraft("resolving it")) return;
-          void resolveNote(note);
-        },
-        { key: `note-resolve:${note.id}`, disabled: askLive, main: !card.sendable, icon: "check" },
-      );
-      if (askLive) resolve.title = "Wait for the answer to finish";
-      acts.push(resolve);
+    streamReply = null;
+    const sections = [...placeSections(note), textSection(note, isEditing)];
+    if (run) {
+      const { section, stream } = runSection(note, run, shown ?? runShown(note, run), {
+        statusKind: card.status.kind,
+        selectRunNode,
+        showChanges,
+        openFileAtLine,
+      });
+      sections.push(section);
+      streamReply = stream;
     }
 
+    return {
+      head,
+      tools: isEditing ? [openInCode] : [openInCode, ...noteTools(note, threadBusy)],
+      acts: noteActs(note, card, run),
+      more: isAsk(note) && !isEditing ? [makeNotePill(note)] : [],
+      sections,
+      links: false,
+    };
+  }
+
+  // The page's main buttons: Resolve or Reopen, and Send.
+  function noteActs(note, card, run) {
+    const acts = [isResolved(note) ? reopenPill(note) : resolvePill(note, card, run)];
     if (card.sendable) {
-      const send = pill(
-        "Send",
-        (event) => {
-          if (guardEditDraft("sending it")) return;
-          void sendNoteAlone(note, { review: event.shiftKey });
-        },
-        { key: `note-send:${note.id}`, main: true, icon: "arrowUp" },
-      );
+      const send = pill("Send", (event) => sendAlone(note, { review: event.shiftKey }), {
+        key: `note-send:${note.id}`,
+        main: true,
+        icon: "arrowUp",
+      });
       send.title = "Send this note alone. Shift-click shows the prompt first.";
       acts.push(send);
     }
 
     acts.at(-1).classList.add("dock-main");
 
+    return acts;
+  }
+
+  function reopenPill(note) {
+    return pill("Reopen", () => unlessEdited("reopening it", () => void reopenNote(note)), {
+      key: `note-reopen:${note.id}`,
+    });
+  }
+
+  function resolvePill(note, card, run) {
+    const isAnswering = isAsk(note) && isLive(run);
+    const resolve = pill(
+      "Resolve",
+      () => unlessEdited("resolving it", () => void resolveNote(note)),
+      {
+        key: `note-resolve:${note.id}`,
+        disabled: isAnswering,
+        main: !card.sendable,
+        icon: "check",
+      },
+    );
+    if (isAnswering) resolve.title = "Wait for the answer to finish";
+
+    return resolve;
+  }
+
+  // The icons of a note not being edited: Edit, its memory and Delete.
+  function noteTools(note, threadBusy) {
+    const isKept = isMemoryId(note.memory);
+    const memoryWords = isKept ? "View Memory" : "Remember";
+
+    return [
+      iconButton("note", "Edit", () => edit.start(note), { key: `note-edit-open:${note.id}` }),
+      iconButton(
+        "database",
+        threadBusy ? "Wait for the run" : memoryWords,
+        () => (isKept ? openMemory(note.memory) : rememberNote(note)),
+        { key: `note-memory:${note.id}`, disabled: threadBusy },
+      ),
+      deleteButton(note),
+    ];
+  }
+
+  function deleteButton(note) {
+    const work = workDeletedWith(note);
+    const act = () => void deleteNote(note, Boolean(work));
+    const options = {
+      key: `note-delete:${note.id}`,
+      ...confirmOf.noteDelete("work", note.id, work),
+    };
+
+    // An icon says nothing of the work that goes too: then it is a button of words.
+    return work
+      ? confirmPill(`Delete with ${work}`, act, options)
+      : holdButton("trash", "Delete", act, options);
+  }
+
+  function makeNotePill(note) {
+    const button = pill("Make a change note", async () => {
+      button.disabled = true;
+      try {
+        const problem = await makeNoteFromAsk(note);
+        if (problem) onError(problem);
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    return button;
+  }
+
+  // Where the note is: that its lines are gone, when they are, and the lines as they were.
+  function placeSections(note) {
     const sections = [];
     if (note.anchor === "lost") {
-      sections.push(
-        el(
-          "div",
-          "send-warning",
-          "This note's original lines moved or changed since it was written. You can still send it or jump to its file.",
-        ),
-      );
+      const lost =
+        "This note's original lines moved or changed since it was written. You can still send it or jump to its file.";
+      sections.push(el("div", "send-warning", lost));
     }
 
     if (note.snippet) {
-      const snipSec = el("section", "runs-detail-section");
-      snipSec.append(el("pre", "run-code reviews-snippet", note.snippet));
-      sections.push(snipSec);
+      const section = el("section", "runs-detail-section");
+      section.append(el("pre", "run-code reviews-snippet", note.snippet));
+      sections.push(section);
     }
 
-    const bodySec = el("section", "runs-detail-section");
-    if (!isEditing) {
-      const edit = () => {
-        dropEditOfGoneNote();
-        if (editing && editing.noteId !== note.id && editing.text !== editing.original) {
-          showToast(`Save or cancel your edit of ${editing.noteId} first.`, "you");
-          selectNote(editing.noteId);
+    return sections;
+  }
 
-          return;
-        }
-
-        editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
-        onRedraw();
-      };
-      tools.push(iconButton("note", "Edit", edit, { key: `note-edit-open:${note.id}` }));
-      const kept = isMemoryId(note.memory);
-      const work = workDeletedWith(note);
-      tools.push(
-        iconButton(
-          "database",
-          threadBusy ? "Wait for the run" : kept ? "View Memory" : "Remember",
-          () => (kept ? openMemory(note.memory) : rememberNote(note)),
-          { key: `note-memory:${note.id}`, disabled: Boolean(threadBusy) },
-        ),
-        // An icon says nothing of the work that goes too: then it is a button of words.
-        work
-          ? confirmPill(`Delete with ${work}`, () => void deleteNote(note, true), {
-              key: `note-delete:${note.id}`,
-              ...confirmOf.noteDelete("work", note.id, work),
-            })
-          : holdButton("trash", "Delete", () => void deleteNote(note, false), {
-              key: `note-delete:${note.id}`,
-              ...confirmOf.noteDelete("work", note.id, work),
-            }),
-      );
-      if (ask) {
-        const make = pill("Make a change note", async () => {
-          make.disabled = true;
-          try {
-            const problem = await makeNoteFromAsk(note);
-            if (problem) onError(problem);
-          } finally {
-            make.disabled = false;
-          }
-        });
-        more.push(make);
-      }
-    }
-
+  function textSection(note, isEditing) {
+    const section = el("section", "runs-detail-section");
     if (isEditing) {
-      const editor = el("div", "reviews-note-editor");
-      const textarea = el("textarea", "field");
-      textarea.dataset.focusKey = `note-edit:${note.id}`;
-      textarea.rows = 4;
-      textarea.value = editing.text;
-      textarea.disabled = editing.saving;
-      textarea.addEventListener("input", () => {
-        if (editing) editing.text = textarea.value;
-      });
-      const saveEdit = async () => {
-        if (!editing) return;
-
-        const nextBody = editing.text.trim();
-        if (!nextBody || editing.saving) return;
-
-        editing.saving = true;
-        onRedraw();
-        try {
-          const saved = await editNote(note, nextBody);
-          if (editing?.noteId === note.id) {
-            if (saved) editing = null;
-            else editing.saving = false;
-          }
-        } catch (error) {
-          if (editing?.noteId === note.id) editing.saving = false;
-          onError?.(String(error?.message ?? error));
-        } finally {
-          onRedraw();
-        }
-      };
-      textarea.addEventListener("keydown", (event) => {
-        if (isComposing(event) || !editing) return;
-        if (event.key === "Enter" && event.metaKey) {
-          event.preventDefault();
-          void saveEdit();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          if (editing.text.trim() && editing.text !== editing.original) {
-            showToast("Save or cancel your edit of this note.", "you");
-            return;
-          }
-
-          editing = null;
-          onRedraw();
-        }
-      });
-      const editActions = el("div", "plan-gate-actions");
-      const { saving } = editing;
-      const cancelBtn = pill(
-        "Cancel",
-        () => {
-          editing = null;
-          onRedraw();
-        },
-        { disabled: saving },
-      );
-      const saveBtn = pill(saving ? "Saving…" : "Save", () => void saveEdit(), {
-        main: true,
-        disabled: saving,
-      });
-      editActions.append(cancelBtn, saveBtn);
-      editor.append(textarea, editActions);
-      bodySec.append(editor);
-      queueMicrotask(() => focusUnlessTyping(textarea));
+      section.append(edit.view(note));
     } else {
-      const bodyCard = el("div", "work-prose-card hub-prose reviews-note-body-card");
-      fillMarkdown(bodyCard, note.body);
-      bodySec.append(bodyCard);
+      const text = el("div", "work-prose-card hub-prose reviews-note-body-card");
+      fillMarkdown(text, note.body);
+      section.append(text);
     }
 
-    sections.push(bodySec);
-
-    if (run) {
-      const runSec = el("section", "runs-detail-section runs-turn-section");
-      const runHead = el("div", "reviews-section-bar");
-      const runInfo = el("div", "runs-detail-title-group");
-      runInfo.append(
-        statusIcon(card.status.kind),
-        el("span", "runs-card-agent", run.agent),
-        el("span", `run-entry-status tone-${statusLine(run).tone}`, statusWord(run)),
-      );
-      const runBtns = el("div", "runs-detail-actions");
-      runBtns.append(
-        iconButton("terminal", `Open run ${run.id}`, () => selectRunNode(run.id), {
-          key: `note-run:${note.id}`,
-        }),
-      );
-      if (hasBeforeSnapshot(run)) {
-        const walk = () => showChanges(run.id, run.id);
-        runBtns.append(iconButton("diff", "Changes", walk, { key: `note-diff:${note.id}` }));
-      }
-
-      runHead.append(runInfo, runBtns);
-      runSec.append(runHead);
-
-      const { said, reply, stats, filesChanged, history } = shown ?? runShown(note, run);
-      if (said) {
-        const saidCard = el("div", "work-prose-card hub-prose runs-followup-prompt");
-        fillMarkdown(saidCard, said);
-        runSec.append(saidCard);
-      } else if (reply) {
-        const prose = el("div", "work-prose-card hub-prose run-message");
-        fillMarkdown(prose, reply);
-        runSec.append(prose);
-        streamReply = (now) => {
-          if (prose.isConnected) fillMarkdown(prose, now);
-        };
-      }
-
-      if (stats) {
-        runSec.append(el("div", "meta", `Changes on target: +${stats.added} −${stats.removed}`));
-      }
-
-      if (filesChanged.length > 0) {
-        const list = el("div", "runs-notes-row");
-        for (const f of filesChanged) {
-          const chip = plainButton("runs-note-chip");
-          chip.append(el("span", "", f.path), el("span", "meta", `+${f.added} −${f.removed}`));
-          chip.addEventListener("click", () => openFileAtLine(f.path, null));
-          list.append(chip);
-        }
-        runSec.append(list);
-      }
-
-      if (history.length > 0) {
-        const list = el("div", "runs-tool-list");
-        for (const step of history) {
-          const row = el("div", "runs-check-row");
-          if (step.kind === "tool") {
-            row.append(
-              el("span", `tool-state ${step.state}`, toolMark(step)),
-              el("span", "runs-tool-verb", step.verb),
-              el("span", "runs-tool-target", step.target),
-            );
-          } else {
-            row.append(
-              statusIcon(step.status === "completed" ? "resolved" : "pending"),
-              el("span", "", step.text),
-            );
-          }
-          list.append(row);
-        }
-        runSec.append(list);
-      }
-
-      sections.push(runSec);
-    }
-
-    return { head, tools, acts, more, sections, links: false };
+    return section;
   }
 
   return {
@@ -528,7 +284,7 @@ export function notesPanel({
     noteSignature,
     updateStream,
     buildNote,
-    draftHolder,
-    clearUnchangedEdit,
+    draftHolder: edit.draftHolder,
+    clearUnchangedEdit: edit.dropUnchanged,
   };
 }
