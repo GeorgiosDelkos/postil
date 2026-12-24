@@ -20,7 +20,7 @@ import {
 } from "./dom.js";
 import { showError } from "./toast.js";
 import { fillMarkdown, scrollToMarkdownAnchor } from "./markdown-view.js";
-import { isMarkdownPath } from "./markdown.js";
+import { isMarkdownPath } from "./markdown-targets.js";
 import { lineText, onLines } from "./note-place.js";
 import { segmented } from "./settings-controls.js";
 import { shouldReveal, whyNotShown } from "./tree.js";

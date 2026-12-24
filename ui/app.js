@@ -45,7 +45,7 @@ import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
-import { fileIndex } from "./markdown.js";
+import { fileIndex } from "./markdown-targets.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
@@ -286,7 +286,7 @@ async function openAtLine(path, line, anchor = null) {
   return opened;
 }
 
-// The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
+// The file of the open repository a path in an agent's text names, or null (markdown-targets.js,
 // `fileIndex`): read again whenever the repository's files change (`showRepo`).
 let fileNamed = null;
 
