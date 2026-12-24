@@ -34,9 +34,19 @@ function parseNodeToken(token) {
 // The connectors of a chain, tried where one may start (sticky, `/y`): with its label between
 // its two halves, as ` -- yes --> `, or as one arrow with its label after it, `-->|yes|`.
 // A label between halves is at most about 500 characters: unbounded, a line of many ` -- ` with
-// no closing arrow had each read to its end, which grows as the square of the line.
-const LABELED =
-  /(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/y;
+// no closing arrow had each read to its end, which grows as the square of the line. It starts
+// and ends with no blank: could it take some of the blanks around it, a long run of them was
+// parted in every way there is, which froze the page.
+const LABELED = new RegExp(
+  [
+    /\s+--\s+(?:((?!--)\S(?:[^>]{0,500}?[^>\s])?)\s+)?(-->|---)\s+/,
+    /\s+-\.\s+(?:((?!\.-)\S(?:[^.]{0,500}?[^.\s])?)\s+)?(\.->|\.-)\s+/,
+    /\s+==\s+(?:((?!==)\S(?:[^=]{0,500}?[^=\s])?)\s+)?(==>|===)\s+/,
+  ]
+    .map((pattern) => pattern.source)
+    .join("|"),
+  "y",
+);
 const PLAIN = /\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/y;
 
 // The connector of `line` at `start`, as `{ length, label, style, arrow }`, or null.
@@ -47,10 +57,10 @@ function connectorAt(line, start) {
   const found = labeled ?? PLAIN.exec(line);
   if (!found) return null;
 
-  const label = labeled ? (found[1] ?? found[3] ?? found[5]) : (found[2] ?? "");
+  const label = labeled ? (found[1] ?? found[3] ?? found[5]) : found[2];
   const arrow = labeled ? (found[2] ?? found[4] ?? found[6]) : found[1];
 
-  return { length: found[0].length, label: cleanLabel(label), ...lineOf(arrow) };
+  return { length: found[0].length, label: cleanLabel(label ?? ""), ...lineOf(arrow) };
 }
 
 // How the line of `arrow`, a connector or its second half, is drawn.

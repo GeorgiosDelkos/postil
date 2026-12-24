@@ -240,6 +240,39 @@ test("a line of many unclosed labeled links is read in linear time", () => {
   assert.equal(parsed.edges[0].label, label);
 });
 
+test("a long run of blanks inside a labeled link is read in time", () => {
+  // Each took seconds: the blanks were shared out between the label and those around it in
+  // every way there is.
+  const blanks = " ".repeat(20_000);
+  const started = Date.now();
+  for (const half of ["--", "-.", "=="]) {
+    parseMermaid(`graph TB\nA ${half}${blanks}x`);
+    parseMermaid(`graph TB\nA ${half} x${blanks}y`);
+  }
+
+  const [edge] = parseMermaid(`graph TB\nA --${blanks}yes${blanks}--> B`).edges;
+  assert.ok(Date.now() - started < 2_000, "the time grows as the line does");
+  assert.deepEqual([edge.from, edge.to, edge.label], ["A", "B", "yes"]);
+});
+
+test("a labeled link keeps its label whatever blanks and signs are in it", () => {
+  const edgeOf = (line) => {
+    const [{ from, to, label, style, arrow }] = parseMermaid(`graph TB\n${line}`).edges;
+
+    return [from, to, label, style, arrow].join("|");
+  };
+
+  assert.equal(edgeOf("A -- y --> B"), "A|B|y|solid|end");
+  assert.equal(edgeOf("A --  two  words  --- B"), "A|B|two  words|solid|none");
+  assert.equal(edgeOf("A -- -1 --> B"), "A|B|-1|solid|end");
+  assert.equal(edgeOf("A -. maybe .-> B"), "A|B|maybe|dotted|end");
+  assert.equal(edgeOf("A == surely ==> B"), "A|B|surely|thick|end");
+  // With no label between its halves, it is a link all the same.
+  assert.equal(edgeOf("A -- --> B"), "A|B||solid|end");
+  assert.equal(edgeOf("A -.   .-> B"), "A|B||dotted|end");
+  assert.equal(edgeOf("A ==   ==> B"), "A|B||thick|end");
+});
+
 test("a note's long run of blanks and a label of many lines are read and drawn", () => {
   // The note's line took seconds: its blanks were read again from each of them.
   const started = performance.now();
