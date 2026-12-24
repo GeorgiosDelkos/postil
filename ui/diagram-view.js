@@ -126,7 +126,7 @@ export function diagramView({
   };
 
   // Every read of the analysis is numbered as it is asked for, and one older than a reply
-  // already applied is dropped, as the notes are (app.js, `fetchNotes`).
+  // already applied is dropped, as the notes are (page-notes.js, `fetchNotes`).
   let analysisAsked = 0;
   let analysisShown = 0;
   let lastAnalysisRaw = null;

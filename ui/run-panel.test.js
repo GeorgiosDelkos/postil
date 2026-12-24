@@ -46,12 +46,15 @@ const callers = [
   "diagram-highlight.js",
   "diagram-run.js",
   "diagram-view.js",
+  "finding-notes.js",
   "notes-panel.js",
   "notes-tray.js",
+  "page-notes.js",
   "runs-view-gate.js",
   "runs-view-thread.js",
   "runs-view-turns.js",
   "runs-view.js",
+  "voice-commands.js",
 ];
 
 test("the run panel gives every method its callers use on runs (#358)", () => {
@@ -59,7 +62,7 @@ test("the run panel gives every method its callers use on runs (#358)", () => {
   const missing = [];
   for (const file of callers) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
-    for (const [, name] of source.matchAll(/\bruns\??\.([A-Za-z_]\w*)/g)) {
+    for (const [, name] of source.matchAll(/\bruns(?:\(\))?\s*\??\.([A-Za-z_]\w*)/g)) {
       if (!(name in runs)) missing.push(`${file}: runs.${name}`);
     }
   }

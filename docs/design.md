@@ -465,7 +465,8 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
 | `ui/mermaid.js`, `ui/mermaid-flowchart.js`, `ui/mermaid-sequence.js`, `ui/mermaid-text.js`, `ui/mermaid-layout.js`, `ui/mermaid-flowchart-view.js`, `ui/mermaid-sequence-view.js`, `ui/mermaid-svg.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
-| `ui/dictation.js`, `ui/voice.js` | Dictation on the page, and the voice commands' grammar (tested with `node --test`). |
+| `ui/dictation.js`, `ui/dictation-bridge.js`, `ui/voice.js`, `ui/voice-commands.js`, `ui/hold-to-talk.js` | Dictation on the page and its way to the native side, the voice commands' grammar (tested with `node --test`), what each command does, and the key held down to talk. |
+| `ui/page-notes.js`, `ui/finding-notes.js` | The page's copy of the notes with the changes asked of them, and the notes made of what a review found. |
 | `ui/usage-bar.js` | The quota rings in the top bar, and the quota badges in agent menus. |
 | `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
 

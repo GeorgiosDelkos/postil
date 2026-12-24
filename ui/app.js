@@ -16,13 +16,8 @@ import { palette } from "./palette.js";
 import { diagramView } from "./diagram-view.js";
 import { fileMarks } from "./diagram-marks.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
-import {
-  getDictationContext,
-  isBoxDictating,
-  setDictationContext,
-  startDictationFor,
-  stopActiveDictation,
-} from "./dictation.js";
+import { setDictationContext } from "./dictation.js";
+import { dictationBridge } from "./dictation-bridge.js";
 import { dividers } from "./dividers.js";
 import { $, backButton, el, isComposing, keepClicksAcrossRedraws } from "./dom.js";
 import { showError, showToast, toastOverDialogs } from "./toast.js";
@@ -30,7 +25,8 @@ import { loadIcons } from "./ui-icons.js";
 import { armIn } from "./confirm-keys.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
-import { rank as rankFiles } from "./fuzzy.js";
+import { findingNotes } from "./finding-notes.js";
+import { holdToTalk } from "./hold-to-talk.js";
 import {
   backgroundStartSays,
   laneRoute,
@@ -50,15 +46,8 @@ import { fileIndex } from "./markdown-targets.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import {
-  asksStill,
-  findingDrafts,
-  fullPlace,
-  lineText,
-  noteMarks,
-  onRepo,
-  openNoteLike,
-} from "./note-place.js";
+import { fullPlace, onRepo } from "./note-place.js";
+import { pageNotes } from "./page-notes.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -66,15 +55,7 @@ import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import { foldRun } from "./run-fold.js";
-import {
-  escapeAction,
-  hasBeforeSnapshot,
-  isAsk,
-  isOpen,
-  isResolved,
-  sentIn,
-  workDeletedWith,
-} from "./run.js";
+import { escapeAction, isAsk, isOpen, isResolved, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { followTip, threadTip } from "./run-threads.js";
@@ -84,7 +65,8 @@ import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
 import { updateDialog } from "./update-dialog.js";
 import { usageDialog } from "./usage-dialog.js";
-import { command as voiceCommand, normalize as normalizeVoice } from "./voice.js";
+import { normalize as normalizeVoice } from "./voice.js";
+import { voiceCommands } from "./voice-commands.js";
 import { welcomeScreen } from "./welcome.js";
 import { wizardDialog } from "./wizard-dialog.js";
 
@@ -153,6 +135,27 @@ const state = {
 //
 // Each view is built once, here, from the state and the callbacks it needs. A callback that
 // names a view built further down runs only after start, when every view exists.
+
+const {
+  fetchNotes,
+  applyNotes,
+  loadNotes,
+  indexNotes,
+  noteChange,
+  saveNote,
+  askAboutPath,
+  noteFromAsk,
+  workGoingWith,
+  deleteNote,
+  editNote,
+  changeNote,
+} = pageNotes({
+  state,
+  lineCount: () => code.lineCount(),
+  runs: () => runs,
+  redraw: redrawNotes,
+  drawFailure: () => tray.render(),
+});
 
 const menu = contextMenu({ menuEl: $("context-menu"), codeEl });
 
@@ -449,17 +452,10 @@ const changes = changesView({
     }
   },
   saveInlineNote: async ({ path, line, snippet, body }) => {
-    const outcome = await noteChange(() =>
-      fetch("api/notes", {
-        method: "POST",
-        body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
-      }),
-    );
-    if (!outcome.ok) return outcome.text;
-    if (outcome.taken) redrawNotes();
-    showToast(`Saved note on ${path}:${line}`);
+    const refusal = await saveNote({ path, lines: { start: line, end: line }, snippet, body });
+    if (refusal === null) showToast(`Saved note on ${path}:${line}`);
 
-    return null;
+    return refusal;
   },
   onError: showError,
   onDraftLetGo: followChangesThread,
@@ -564,7 +560,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   reviewers: reviewerNames,
   startReview: (id) => runs.startReview(id),
   busy: (id) => runs.busyThread(id),
-  makeNote,
+  makeNote: noteFromAsk,
   openRun: (id) => runs.openRun(id),
   remember: rememberNote,
   // The thread a note was sent in starts with that run (src/run.rs, `Runner::thread_tip`).
@@ -598,7 +594,7 @@ const noteDetail = noteDialog($("note-dialog"), {
 
 // A note on a whole file or folder, or a question about one, from the file list.
 const pathNote = pathNoteDialog($("path-note-dialog"), {
-  add: addPathNote,
+  add: (path, target, body) => saveNote({ path, target, body }),
   ask: askAboutPath,
   uncommitted: async (path, target) => {
     const query = target === "file" ? `?file=${encodeURIComponent(path)}` : "";
@@ -1047,101 +1043,7 @@ const finder = palette({
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
 let inbox = null;
 
-// The note each finding was saved as in this window, by the finding's place and text.
-const findingNotes = new Map();
-
-// Saves `finding` as a note: on its line as the file reads now, else on its file, and on the
-// whole repository when it names no file. One saved before is used again while it still asks for
-// the same on code that is there: a fix run that failed to start is asked for once more with the
-// same findings.
-async function saveNoteForFinding(finding) {
-  const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
-  const body = `${finding.text}${fix}`;
-  let snippet = null;
-  if (finding.path && finding.line && finding.line >= 1) {
-    try {
-      const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
-      if (res.ok) {
-        const tokens = (await res.json()).lines?.[finding.line - 1];
-        if (tokens !== undefined) snippet = lineText(tokens);
-      }
-    } catch {
-      // A note on the file below.
-    }
-  }
-
-  const { onLine, onFile } = findingDrafts(finding, body);
-  let draft;
-  if (snippet !== null) {
-    const lines = { start: finding.line, end: finding.line };
-    draft = { ...onLine, lines, snippet };
-  } else if (finding.path) {
-    draft = onFile;
-  } else {
-    draft = { path: "", target: "folder", body };
-  }
-
-  // The file may have changed since, and moved the note with its lines, or have lost the finding's
-  // line: known by its id then, on a line or on the file.
-  const key = JSON.stringify([finding.path ?? null, finding.line ?? null, body]);
-  const known = state.notes.filter((note) => note.id === findingNotes.get(key));
-  const forms = finding.path ? [onLine, onFile] : [draft];
-  const saved =
-    known.find((note) => forms.some((form) => asksStill(note, form))) ??
-    openNoteLike(state.notes, draft);
-  if (saved) return { err: null, id: saved.id, place: fullPlace(saved), had: true };
-
-  const before = new Set(state.notes.map((note) => note.id));
-  try {
-    const save = await noteChange(() =>
-      fetch("api/notes", { method: "POST", body: JSON.stringify(draft) }),
-    );
-    if (!save.ok) return { err: save.text || "The note was not saved.", id: null };
-    if (save.taken) redrawNotes();
-  } catch (error) {
-    return { err: `The note may not have been saved: ${error?.message ?? error}`, id: null };
-  }
-
-  const made = state.notes.findLast((note) => !before.has(note.id));
-  if (made) findingNotes.set(key, made.id);
-
-  return { err: null, id: made?.id ?? null, place: fullPlace({ target: "lines", ...draft }) };
-}
-
-async function createNoteFromFinding(finding) {
-  const { err, place, had } = await saveNoteForFinding(finding);
-  if (!err) showToast(had ? `Already a note on ${place}` : `Created note on ${place}`);
-  return err;
-}
-
-async function fixFindingsWithNewRun(findings) {
-  if (!findings?.length) return "No findings selected.";
-  if (!state.projectOpen) return "Open the project to send findings for a fix.";
-  if (runs.full()) return "All run slots are busy right now. Wait for a run to finish.";
-
-  const createdIds = [];
-  for (const finding of findings) {
-    const { err, id } = await saveNoteForFinding(finding);
-    if (err) return err;
-    if (id && !createdIds.includes(id)) createdIds.push(id);
-  }
-
-  if (createdIds.length === 0) return "Could not create notes for the selected findings.";
-
-  try {
-    await runs.post("api/run", { notes: createdIds });
-  } catch (error) {
-    return String(error?.message ?? error);
-  }
-
-  showToast(
-    createdIds.length === 1
-      ? "Started fix run for 1 finding."
-      : `Started fix run for ${createdIds.length} findings.`,
-  );
-
-  return null;
-}
+const { createNoteFromFinding, fixFindingsWithNewRun } = findingNotes({ state, saveNote, runs });
 
 const runsMain = runsView({
   state,
@@ -1176,7 +1078,7 @@ const runsMain = runsView({
   deleteNote,
   workDeletedWith: workGoingWith,
   rememberNote,
-  makeNoteFromAsk: makeNote,
+  makeNoteFromAsk: noteFromAsk,
   createNoteFromFinding,
   fixFindingsWithNewRun,
   sendNoteAlone: (note, { review }) => {
@@ -1408,55 +1310,6 @@ $("toggle-hub").addEventListener("click", goToTimeline);
 
 // ---- Notes --------------------------------------------------------------------------------
 
-// The reply to `api/notes`: { ok, body }, the body the notes or the reason they failed.
-// Every read of the notes is numbered as it is asked for, and a change's reply as it arrives
-// (`noteChange`); one older than a reply already shown is dropped: a run's updates read the
-// notes again and again, and an older file must not be painted over a newer one.
-let notesAsked = 0;
-let notesShown = 0;
-
-async function fetchNotes() {
-  const number = ++notesAsked;
-  const response = await fetch("api/notes");
-  const body = response.ok ? (await response.json()).notes : await response.text();
-
-  return { ok: response.ok, body, number };
-}
-
-// Takes a reply of `fetchNotes`. A failure (an unreadable review file) is kept in
-// `state.notesError`, which the tray shows until a read succeeds; `state.notes` stays.
-function applyNotes(reply) {
-  if (reply.number < notesShown) return false;
-
-  notesShown = reply.number;
-  if (reply.ok) state.notes = reply.body;
-  state.notesError = reply.ok ? null : reply.body;
-
-  return reply.ok;
-}
-
-async function loadNotes() {
-  if (applyNotes(await fetchNotes())) redrawNotes();
-  else tray.render();
-}
-
-// Sends a change whose reply holds every note (`send` makes the request), and draws them.
-// Numbered as its reply arrives, not as it is sent: a read asked meanwhile may be answered
-// first, by another of the page's workers, from before the change was written, and numbered
-// later it would drop the change's own reply, the note shown as it was. A read answered after
-// this reply that held something newer is dropped instead; the next read shows it. Resolves
-// to `{ ok: true, taken }`, `taken` whether its notes were drawn, or to `{ ok: false, text }`
-// with the refusal.
-async function noteChange(send) {
-  const response = await send();
-  if (!response.ok) return { ok: false, text: await response.text() };
-
-  const { notes } = await response.json();
-  const number = ++notesAsked;
-
-  return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
-}
-
 // Draws again everything that shows the notes, after `state.notes` changed. The file list
 // shows their counts alone, and is drawn again only when one changed: a run's updates read the
 // notes again and again (`followRun`), each of which would rank the filter's matches anew, and
@@ -1471,145 +1324,12 @@ function redrawNotes() {
   drawViews();
 }
 
-// Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
-// code: their lines no longer hold their text.
-function indexNotes() {
-  state.noteCountByPath = new Map();
-  for (const note of state.notes) {
-    state.noteCountByPath.set(note.path, (state.noteCountByPath.get(note.path) ?? 0) + 1);
-  }
-
-  state.noteMarkByLine = noteMarks(state.notes, state.file?.path, code.lineCount());
-  state.noteByLine = new Map();
-  for (const [line, mark] of state.noteMarkByLine) {
-    state.noteByLine.set(line, mark.note);
-  }
-}
-
 // Rebuilds `markByLine` for the open file from the map's analysis, with the step numbers of
 // the flow the map shows.
 function indexMarks() {
   const lineCount = code.lineCount();
   const openDiagramId = map.openDiagramId();
   state.markByLine = fileMarks(map.analysis(), state.file?.path, lineCount, { openDiagramId });
-}
-
-// Stores a note on the whole file or folder at `path` (`target` "file" or "folder") and draws
-// the notes the reply holds. Resolves to null when stored, or the reason it was refused.
-async function addPathNote(path, target, body) {
-  const outcome = await noteChange(() =>
-    fetch("api/notes", { method: "POST", body: JSON.stringify({ path, target, body }) }),
-  );
-  if (!outcome.ok) return outcome.text;
-  if (outcome.taken) redrawNotes();
-
-  return null;
-}
-
-// Asks `body` about the whole file or folder at `path` (`target` "file" or "folder") of the
-// default agent (src/run.rs, `Runner::ask`), and draws the notes the reply holds, the ask
-// among them. Resolves to null when asked, or the reason it was refused: nothing is saved then.
-async function askAboutPath(path, target, body) {
-  const outcome = await noteChange(() =>
-    fetch("api/run/ask", {
-      method: "POST",
-      body: JSON.stringify({ note: { path, target, body } }),
-    }),
-  );
-  if (!outcome.ok) return outcome.text;
-  if (outcome.taken) redrawNotes();
-  await runs.sync();
-
-  return null;
-}
-
-// Makes a change note of the ask `ask`, on what it asks about, with its text, from its
-// answer's dialog: the ask stays as it is (docs/review-assist.md, "Ask without changing").
-// Lines no longer in the file make a note on the whole file. Resolves to null when made, or the
-// reason it was refused.
-async function makeNote(ask) {
-  const onLines = ask.target === "lines" && ask.anchor === "found";
-  const note = onLines
-    ? { path: ask.path, lines: ask.lines, snippet: ask.snippet, body: ask.body }
-    : { path: ask.path, target: ask.target === "folder" ? "folder" : "file", body: ask.body };
-  const outcome = await noteChange(() =>
-    fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
-  );
-  if (!outcome.ok) return outcome.text;
-  if (outcome.taken) redrawNotes();
-
-  return null;
-}
-
-// The work that goes with `note` when it is deleted (run.js, `workDeletedWith`), by the threads
-// read so far: asking for each here would read one per card drawn.
-function workGoingWith(note) {
-  const run = sentIn(note);
-
-  return workDeletedWith(note, state.notes, {
-    thread: runs.knownThreads()[run],
-    sent: runs.knownViews().find((view) => view.id === run)?.notes,
-    live: runs.threadLive(run),
-  });
-}
-
-// Deletes the note, and with it every run none of whose notes is left (src/run.rs,
-// `delete_runs_without_notes`): the runs read before are dropped and the latest is fetched again.
-async function deleteNote(note, withWork) {
-  const work = withWork ? "&work=1" : "";
-  const outcome = await noteChange(() =>
-    fetch(`api/notes?id=${encodeURIComponent(note.id)}${work}`, { method: "DELETE" }),
-  );
-  if (!outcome.ok) {
-    // A run log that could not be removed: the note may be gone all the same.
-    showError(outcome.text);
-    await loadNotes();
-  } else if (outcome.taken) {
-    redrawNotes();
-  }
-  await runs.reload();
-}
-
-// Saves a note's new text, and draws the notes the reply holds. Resolves to whether it was
-// saved; a refusal is shown, and the editor stays open with the text.
-async function editNote(note, body) {
-  const outcome = await noteChange(() =>
-    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ body }),
-    }),
-  );
-  if (!outcome.ok) {
-    showError(outcome.text);
-
-    return false;
-  }
-
-  if (outcome.taken) redrawNotes();
-
-  return true;
-}
-
-// Resolves or reopens a note (`action` is the route's last part, src/site.rs), and draws
-// the notes the reply holds.
-async function changeNote(action, note) {
-  const outcome = await noteChange(() =>
-    fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, { method: "POST" }),
-  );
-  if (!outcome.ok) {
-    showError(outcome.text);
-    await loadNotes();
-
-    return;
-  }
-
-  if (outcome.taken) redrawNotes();
-  // Resolving an ask ended its thread (src/run.rs, `Runner::end_ask`): the thread the run
-  // dialog holds is read again, or it would offer Discard on a thread already ended.
-  if (action === "resolve" && isAsk(note)) {
-    runs.forget();
-    await runs.sync();
-  }
 }
 
 // ---- Send and run -------------------------------------------------------------------------
@@ -1972,277 +1692,37 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-// ---- Hold-to-talk voice commands (docs/review-assist.md, "Voice commands") ----------------
-//
-// Right Option (`AltRight`), confirmed by the owner on 2026-11-27: starts after held 200 ms
-// with no other key, so typing an accented character with Option is never mistaken for a
-// command. Inside a text box it dictates there (10.2); anywhere else what is said is matched
-// against the fixed grammar in `ui/voice.js`.
+holdToTalk({
+  // In the composer, "save" said alone saves the note.
+  boxOptions(box) {
+    if (!state.composer?.node?.contains(box)) return undefined;
 
-const HOLD_TO_TALK_CODE = "AltRight";
-const HOLD_DELAY_MS = 200;
+    return {
+      onFinal(text) {
+        if (normalizeVoice(text) !== "save") return false;
 
-let holdTimer = null;
-let holdMode = null; // "box" | "command" | null
-let voiceUnsub = null;
-let voiceSessionId = 0;
-let voiceTranscript = "";
-let voiceHandled = false;
+        showToast("Save");
+        code.closeComposer({ save: true });
 
-function currentVoiceContext() {
-  const projectOpen = state.projectOpen && !welcome.isShown() && inWorkspace();
-  const dialogOpen = Boolean(document.querySelector("dialog[open]"));
-  const latestRun = projectOpen ? runs.run() : null;
-  const canSend = projectOpen && state.notes.some((note) => isOpen(note) && !isAsk(note));
-  const changesOpen = projectOpen && changes.isOpen();
-  const hasTarget = projectOpen
-    ? changesOpen
-      ? Boolean(changes.currentTarget())
-      : Boolean(state.selection && !state.composer)
-    : false;
-
-  return {
-    projectOpen,
-    dialogOpen,
-    changesOpen,
-    hasChanges: hasBeforeSnapshot(latestRun),
-    hasTarget,
-    composerOpen: projectOpen && Boolean(state.composer),
-    noteDialogOpen: noteDetail.canResolve(),
-    sendOpen: projectOpen && Boolean(state.send),
-    canSend,
-    liveRun: projectOpen && runs.live(),
-  };
-}
-
-async function runVoiceCommand(transcript) {
-  const trimmed = transcript.trim();
-  if (!trimmed) return;
-
-  const cmd = voiceCommand(trimmed, currentVoiceContext());
-  if (!cmd) {
-    showToast(`Not a command: "${trimmed}"`);
-
-    return;
-  }
-
-  if (cmd.type === "noop") {
-    showToast(cmd.reason);
-
-    return;
-  }
-
-  showToast(cmd.label);
-  switch (cmd.type) {
-    case "next":
-      if (!changes.step(1)) showToast("Already at the last step.");
-      break;
-    case "previous":
-      if (!changes.step(-1)) showToast("Already at the first step.");
-      break;
-    case "note":
-    case "ask": {
-      const intent = cmd.type === "ask" ? "ask" : "change";
-      if (changes.isOpen()) {
-        const target = changes.currentTarget();
-        if (!target) {
-          showToast("Nothing selected.");
-
-          return;
-        }
-
-        if (!changes.close()) return;
-        if (state.file?.path !== target.path && !(await code.openFile(target.path))) return;
-
-        const line = Math.max(0, target.line - 1);
-        code.openComposer({ start: line, end: line }, { intent, text: cmd.text });
-      } else {
-        code.openComposer(undefined, { intent, text: cmd.text });
-      }
-      break;
-    }
-    case "save":
-      code.closeComposer({ save: true });
-      break;
-    case "open": {
-      const matches = rankFiles(cmd.query, state.repo.files, 20);
-      if (matches.length === 0) {
-        showToast(`No file matching "${cmd.query}".`);
-      } else if (matches.length === 1) {
-        showCode();
-        await code.openFile(matches[0].path);
-      } else {
-        leaveFocus();
-        showFiles();
-        files.findFiles(cmd.query);
-      }
-      break;
-    }
-    case "goto":
-      if (!changes.close()) break;
-
-      tray.closeSend();
-      showCode();
-      await code.jumpToName(cmd.name);
-      break;
-    case "show-map":
-      showMap();
-      break;
-    case "show-code":
-      if (!changes.close()) break;
-
-      tray.closeSend();
-      showCode();
-      break;
-    case "show-changes": {
-      const run = runs.run();
-      if (run) showChangesAt(run.id, run.id, null);
-      break;
-    }
-    case "resolve":
-      if (!noteDetail.resolveOpen()) showToast("Nothing to resolve.");
-      break;
-    case "send":
-      if (cmd.confirm) tray.sendNotes();
-      else tray.openSend();
-      break;
-    case "stop": {
-      // Its button asks once more, in the Run tab, which may not be on screen.
-      const asked = runs.stop();
-      if (asked) showToast(`Say stop again to stop ${asked}.`);
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-function finishVoiceCommandSession({ execute = true } = {}) {
-  if (voiceUnsub) {
-    voiceUnsub();
-    voiceUnsub = null;
-  }
-
-  if (holdMode === "command") holdMode = null;
-  if (execute && !voiceHandled && voiceTranscript.trim()) {
-    voiceHandled = true;
-    void runVoiceCommand(voiceTranscript);
-  }
-
-  voiceTranscript = "";
-}
-
-function startVoiceCommandSession() {
-  const bridge = window.postil?.dictation;
-  if (!bridge) return;
-
-  if (voiceUnsub) {
-    // Cleanly cancel any previous stopping session before starting a new one so listeners never
-    // leak.
-    voiceUnsub();
-    voiceUnsub = null;
-    bridge.cancel();
-  }
-
-  voiceSessionId += 1;
-  const session = voiceSessionId;
-  voiceTranscript = "";
-  voiceHandled = false;
-  voiceUnsub = bridge.subscribe((event) => {
-    if (session !== voiceSessionId) return;
-    if (event.type === "transcript") {
-      voiceTranscript = event.text ?? "";
-      if (event.isFinal && !voiceHandled) {
-        voiceHandled = true;
-        const final = voiceTranscript;
-        finishVoiceCommandSession();
-        void runVoiceCommand(final);
-      }
-    } else if (event.type === "state") {
-      if (event.state === "listening") {
-        showToast("Listening…");
-      } else if (event.state === "denied" || event.state === "restricted") {
-        if (event.message) showError(event.message);
-        finishVoiceCommandSession({ execute: false });
-      } else if (event.state === "idle") {
-        finishVoiceCommandSession();
-      }
-    } else if (event.type === "error") {
-      if (event.message) showError(event.message);
-      finishVoiceCommandSession({ execute: false });
-    }
-  });
-  const context = getDictationContext();
-  bridge.start(context.length > 0 ? { context } : undefined);
-}
-
-function endHoldToTalk() {
-  if (holdTimer !== null) {
-    clearTimeout(holdTimer);
-    holdTimer = null;
-  }
-
-  if (!holdMode) return;
-
-  const mode = holdMode;
-  holdMode = null;
-  if (mode === "box") {
-    stopActiveDictation();
-  } else if (mode === "command") {
-    window.postil?.dictation?.stop();
-  }
-}
-
-window.addEventListener("keydown", (event) => {
-  if (event.code === HOLD_TO_TALK_CODE) {
-    if (event.repeat || holdTimer !== null || holdMode !== null) return;
-    holdTimer = setTimeout(() => {
-      holdTimer = null;
-      const focused = document.activeElement;
-      const inTextInput = Boolean(
-        focused?.matches("textarea, input[type='text'], input:not([type]), [contenteditable]"),
-      );
-      if (inTextInput) {
-        const inComposer = Boolean(state.composer?.node?.contains(focused));
-        const options = inComposer
-          ? {
-              onFinal: (text) => {
-                if (normalizeVoice(text) !== "save") return false;
-
-                showToast("Save");
-                code.closeComposer({ save: true });
-
-                return true;
-              },
-            }
-          : undefined;
-        if (startDictationFor(focused, options)) {
-          holdMode = "box";
-        }
-
-        return;
-      }
-
-      if (!isBoxDictating()) {
-        holdMode = "command";
-        startVoiceCommandSession();
-      }
-    }, HOLD_DELAY_MS);
-    return;
-  }
-  // Any other key while waiting for the 200 ms hold cancels it (e.g. Option + letter for accents).
-  if (holdTimer !== null) {
-    clearTimeout(holdTimer);
-    holdTimer = null;
-  }
-});
-
-window.addEventListener("keyup", (event) => {
-  if (event.code === HOLD_TO_TALK_CODE) endHoldToTalk();
-});
-
-window.addEventListener("blur", () => {
-  endHoldToTalk();
+        return true;
+      },
+    };
+  },
+  runCommand: voiceCommands({
+    state,
+    isProjectInView: () => state.projectOpen && !welcome.isShown() && inWorkspace(),
+    code,
+    changes,
+    files,
+    tray,
+    runs,
+    noteDetail,
+    showCode,
+    showMap,
+    showFiles,
+    showChangesAt,
+    leaveFocus,
+  }),
 });
 
 // A draft note lives only in the page, so anything that would end the page (quitting,
@@ -2538,7 +2018,6 @@ setDictationContext(() => {
 
   return [...words];
 });
-const dictationListeners = new Set();
 window.postil = {
   openFolder: (path) => {
     menu.close();
@@ -2588,31 +2067,7 @@ window.postil = {
     plan.changed();
     if (runsMain.isEmbedded()) runsMain.render();
   },
-  dictation: {
-    start(options) {
-      const payload = options ? JSON.stringify(options) : "";
-      window.ipc?.postMessage(payload ? `dictation:start:${payload}` : "dictation:start");
-    },
-    stop() {
-      window.ipc?.postMessage("dictation:stop");
-    },
-    cancel() {
-      window.ipc?.postMessage("dictation:cancel");
-    },
-    subscribe(listener) {
-      dictationListeners.add(listener);
-      return () => dictationListeners.delete(listener);
-    },
-    emit(event) {
-      for (const listener of Array.from(dictationListeners)) {
-        try {
-          listener(event);
-        } catch (error) {
-          console.error(error);
-        }
-      }
-    },
-  },
+  dictation: dictationBridge(),
 };
 
 // Focus mode (docs/design.md, "Look and feel"): Cmd-\ hides the file list and the tray, and

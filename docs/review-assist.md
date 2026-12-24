@@ -806,7 +806,7 @@ The owner chose a reviewer stage that judges over listing raw recall hits beside
 ### Dictation
 
 Built (native layer, step 10.1): `src/dictation.rs`, `AppEvent` variants and
-`window.postil.dictation` in `src/shell.rs` and `ui/app.js`, usage descriptions in
+`window.postil.dictation` in `src/shell.rs` and `ui/dictation-bridge.js`, usage descriptions in
 `scripts/bundle.sh`, and `com.apple.security.device.audio-input` in `assets/Postil.entitlements`.
 Designed in another session; this section records its decisions. Apple's Speech and AVFAudio
 frameworks (`SFSpeechRecognizer`, `AVAudioEngine`), called from Rust through objc2, with
@@ -838,7 +838,7 @@ on-device recognition required: no model in the binary, no daemon, no network ca
 ### Voice commands
 
 Built (step 10.3): `ui/voice.js` (`command(transcript, context)`) and Right Option (`AltRight`)
-hold-to-talk in `ui/app.js` (confirmed by the owner on 2026-11-27). The owner chose hold-to-talk
+hold-to-talk in `ui/hold-to-talk.js` (confirmed by the owner on 2026-11-27). The owner chose hold-to-talk
 over a listening mode: nothing is heard by accident and the microphone is off otherwise.
 
 - **One key, held.** In a text box it dictates into the box. Anywhere else what is said is a
