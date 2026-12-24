@@ -108,9 +108,13 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
       fragment.append(row);
     }
 
+    // The room of the rows not drawn is the margin of the first and the last drawn. As the
+    // list's own padding it would make the list as tall, and all its rows would be in view.
+    fragment.firstChild.style.marginTop = `${first * ROW_HEIGHT}px`;
+    fragment.lastChild.style.marginBottom = `${(count - last) * ROW_HEIGHT}px`;
     filesEl.replaceChildren(fragment);
-    filesEl.style.paddingTop = `${first * ROW_HEIGHT}px`;
-    filesEl.style.paddingBottom = `${(count - last) * ROW_HEIGHT + PADDING_BOTTOM}px`;
+    filesEl.style.paddingTop = "0px";
+    filesEl.style.paddingBottom = `${PADDING_BOTTOM}px`;
     if (wasScrolledTo > maxScroll) filesEl.scrollTop = maxScroll;
     if (focused) filesEl.querySelector(rowSelector(focused))?.focus({ preventScroll: true });
   }
