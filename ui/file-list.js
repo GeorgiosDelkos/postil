@@ -213,7 +213,7 @@ export function fileList({
     const closed = ancestors(path).filter((folder) => !state.expanded.has(folder));
     if (closed.length > 0) {
       for (const folder of closed) state.expanded.add(folder);
-      // The new rows have the mark and Tab's stop.
+      // The file's new row has the mark, and Tab's stop unless another row has the focus.
       render();
       folders.save();
       if (tree.has(path)) tree.scrollTo(path);
