@@ -739,7 +739,7 @@ fn opening_a_project_lists_it_on_the_hub_until_it_is_removed() {
 /// no longer own its item in this process.
 #[test]
 fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiting() {
-    use crate::site::{BACKGROUND_POOL, evict_idle_when_full};
+    use crate::site::projects::{BACKGROUND_POOL, evict_idle_when_full};
 
     let open = TempRepo::new("pool-open");
     open.write("a.txt", "a\n");
@@ -878,7 +878,7 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
 /// ones, the one used longest ago goes.
 #[test]
 fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
-    use crate::site::{BACKGROUND_POOL, evict_when_full};
+    use crate::site::projects::{BACKGROUND_POOL, evict_when_full};
     use std::collections::HashMap;
 
     // Each entry is when that project was used, and whether it is busy.
@@ -930,7 +930,7 @@ fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
 /// room, not one it has just used.
 #[test]
 fn a_full_background_pool_closes_the_project_used_longest_ago() {
-    use crate::site::BACKGROUND_POOL;
+    use crate::site::projects::BACKGROUND_POOL;
 
     let open = TempRepo::new("lru-open");
     open.write("a.txt", "a\n");
