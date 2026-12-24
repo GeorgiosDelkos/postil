@@ -2,7 +2,7 @@
 // Builds SVG nodes via `createElementNS` (never `innerHTML`) and reuses Postil's vendored
 // `dagre` (ui/vendor/dagre.min.js) for flowchart and state diagram layout.
 
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DAGRE_SRC = "vendor/dagre.min.js";
@@ -1174,8 +1174,7 @@ export function renderMermaidBlock(source) {
   const wrap = el("div", "md-mermaid");
   const bar = el("div", "md-mermaid-bar");
   bar.append(el("span", "md-mermaid-badge", "mermaid"));
-  const toggle = el("button", "md-mermaid-toggle", "Source");
-  toggle.type = "button";
+  const toggle = plainButton("md-mermaid-toggle", "Source");
   bar.append(toggle);
 
   const stage = el("div", "md-mermaid-stage");

@@ -41,7 +41,6 @@ export function actOnSecondClick(
   button,
   { area = null, armKey = null, confirmAfter = 0, hold = true, clock = Date.now, arm, disarm, act },
 ) {
-  const key = armKey;
   let armed = false;
 
   // When it was armed, by `clock()`.
@@ -55,7 +54,7 @@ export function actOnSecondClick(
     armed = false;
     clearTimeout(timer);
     timer = null;
-    if (key !== null && button.isConnected !== false) armedUntil.delete(key);
+    if (armKey !== null && button.isConnected !== false) armedUntil.delete(armKey);
   };
   const letGo = () => {
     clearTimeout(holding);
@@ -114,19 +113,19 @@ export function actOnSecondClick(
     armed = true;
     armedAt = clock();
     timer = setTimeout(reset, ARMED_FOR_MS);
-    if (key !== null) armedUntil.set(key, { at: armedAt, until: armedAt + ARMED_FOR_MS });
+    if (armKey !== null) armedUntil.set(armKey, { at: armedAt, until: armedAt + ARMED_FOR_MS });
     arm();
   });
   button.addEventListener("blur", reset);
   area?.addEventListener("mouseleave", reset);
-  const before = key === null ? null : armedUntil.get(key);
+  const before = armKey === null ? null : armedUntil.get(armKey);
   const left = before ? before.until - clock() : 0;
   if (left > 0) {
     armed = true;
     armedAt = before.at;
     timer = setTimeout(reset, left);
     arm();
-  } else if (key !== null) {
-    armedUntil.delete(key);
+  } else if (armKey !== null) {
+    armedUntil.delete(armKey);
   }
 }

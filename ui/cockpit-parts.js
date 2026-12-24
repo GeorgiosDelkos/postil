@@ -2,7 +2,7 @@
 // says the state first, and a run's steps as a row of beads.
 
 import { diffView } from "./dialog-parts.js";
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import { actOnSecondClick } from "./second-click.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { languageForPath, renderDiffText } from "./diff-parts.js";
@@ -10,8 +10,7 @@ import { foldRun, onFile, partLines, stepKey, toolRow } from "./run.js";
 
 // A round button of one icon. `label` is its name and its hover text.
 export function iconButton(icon, label, run, { key = null, disabled = false, pressed } = {}) {
-  const button = el("button", "icon-button");
-  button.type = "button";
+  const button = plainButton("icon-button");
   button.title = label;
   button.setAttribute("aria-label", label);
   button.disabled = disabled;
@@ -37,18 +36,23 @@ export function holdButton(
 ) {
   const button = iconButton(icon, `${label} (hold, or click twice)`, null, { key, disabled });
   button.setAttribute("aria-label", label);
-  const say = (text) => button.setAttribute("aria-label", text);
+
+  return askFirst(button, act, { armKey, confirmAfter }, (armed) =>
+    button.setAttribute("aria-label", armed ? `Confirm ${label}` : label),
+  );
+}
+
+// Has `button` ask once more before it runs `act`, with `say(armed)` putting in its words
+// whether the next click acts. `options` are what `actOnSecondClick` takes besides.
+function askFirst(button, act, options, say) {
+  const show = (armed) => {
+    button.classList.toggle("is-armed", armed);
+    say(armed);
+  };
   actOnSecondClick(button, {
-    armKey,
-    confirmAfter,
-    arm: () => {
-      button.classList.add("is-armed");
-      say(`Confirm ${label}`);
-    },
-    disarm: () => {
-      button.classList.remove("is-armed");
-      say(label);
-    },
+    ...options,
+    arm: () => show(true),
+    disarm: () => show(false),
     act,
   });
 
@@ -61,8 +65,7 @@ export function pill(
   run,
   { main = false, tone = null, key = null, disabled = false, icon = null } = {},
 ) {
-  const button = el("button", `pill${main ? " is-main" : ""}${tone ? ` tone-${tone}` : ""}`);
-  button.type = "button";
+  const button = plainButton(`pill${main ? " is-main" : ""}${tone ? ` tone-${tone}` : ""}`);
   button.disabled = disabled;
   if (key) button.dataset.focusKey = key;
   if (icon) button.append(uiIcon(icon));
@@ -79,21 +82,10 @@ export function confirmPill(label, act, { armKey = null, confirmAfter = 0, ...op
   const button = pill(label, null, options);
   const text = button.lastChild;
   button.title = `${label} (hold, or click twice)`;
-  actOnSecondClick(button, {
-    armKey,
-    confirmAfter,
-    arm: () => {
-      button.classList.add("is-armed");
-      text.textContent = `Confirm ${label.toLowerCase()}`;
-    },
-    disarm: () => {
-      button.classList.remove("is-armed");
-      text.textContent = label;
-    },
-    act,
-  });
 
-  return button;
+  return askFirst(button, act, { armKey, confirmAfter }, (armed) => {
+    text.textContent = armed ? `Confirm ${label.toLowerCase()}` : label;
+  });
 }
 
 const TONE = {
@@ -255,8 +247,7 @@ export function stepsCard({ view, live, picked, pick, open }) {
 
   const card = el("section", "steps-card");
   const head = el("div", "steps-head");
-  const what = el("button", "steps-what");
-  what.type = "button";
+  const what = plainButton("steps-what");
   what.title = `Show all of this step: ${item.title}`;
   what.dataset.focusKey = `step-open:${view.id}`;
   what.append(
@@ -284,8 +275,7 @@ export function stepsCard({ view, live, picked, pick, open }) {
     const index = from + offset;
     const each = toolRow(step, live);
     const state = each.state === "failed" ? " tone-fail" : each.running ? " is-running" : "";
-    const bead = el("button", `bead${state}`);
-    bead.type = "button";
+    const bead = plainButton(`bead${state}`);
     bead.title = `${each.verb} ${each.target}`;
     bead.setAttribute("aria-label", `Step ${index + 1}: ${each.verb} ${each.target}`);
     bead.setAttribute("aria-pressed", String(index === at));

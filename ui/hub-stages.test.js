@@ -68,6 +68,7 @@ function withPage(run) {
       return {
         add: (...more) => more.forEach((name) => names.add(name)),
         remove: (...gone) => gone.forEach((name) => names.delete(name)),
+        toggle: (name, on) => (on ? names.add(name) : names.delete(name)),
         contains: (name) => names.has(name),
       };
     }

@@ -10,7 +10,7 @@
 import { dialogHeader, dialogSection as section } from "./dialog-parts.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing } from "./dom.js";
+import { el, isComposing, plainButton } from "./dom.js";
 import { showError, showToast } from "./toast.js";
 import {
   MEMORY_BODY_LIMIT,
@@ -331,8 +331,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       form.bodyEl,
       el("div", "note-dialog-said muted", "Sent as shown above."),
     );
-    const cancel = el("button", "button", "Cancel");
-    cancel.type = "button";
+    const cancel = plainButton("button", "Cancel");
     cancel.addEventListener("click", () => dialogEl.close());
     const foot = el("footer", "note-dialog-footer");
     foot.append(el("span", "spacer"), form.whyEl, cancel, form.anywayEl, form.saveEl);

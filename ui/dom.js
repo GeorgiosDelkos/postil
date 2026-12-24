@@ -69,9 +69,11 @@ export function keepFocus(container, rebuild, { byLook = false, otherwise = null
   };
   if (!held || doc.activeElement === held) return;
 
+  const nowhere = doc.activeElement === null || doc.activeElement === doc.body;
+
   if (held.isConnected) {
     // Taken out and put back, it lost the focus, unless the rebuild gave it to another box.
-    if (doc.activeElement === null || doc.activeElement === doc.body) restore(held);
+    if (nowhere) restore(held);
 
     return;
   }
@@ -84,7 +86,7 @@ export function keepFocus(container, rebuild, { byLook = false, otherwise = null
     return;
   }
 
-  if (!byLook || (doc.activeElement !== null && doc.activeElement !== doc.body)) return;
+  if (!byLook || !nowhere) return;
 
   // `getAttribute`: an SVG element's `className` is not a string.
   const look = held.getAttribute("class");
@@ -144,6 +146,14 @@ export function el(tag, className, text) {
   return node;
 }
 
+// A button that does nothing by itself, where one of no type would send the form it is in.
+export function plainButton(className, text) {
+  const button = el("button", className, text);
+  button.type = "button";
+
+  return button;
+}
+
 // Appends a line of colored code to `node`: `tokens` are its `[class, text]` pairs
 // (src/highlight.rs), a token with no class being plain text.
 export function appendTokens(node, tokens) {
@@ -187,8 +197,7 @@ export function asCloseButton(button, label = "Close") {
 }
 
 export function closeButton(onClick, label) {
-  const button = el("button");
-  button.type = "button";
+  const button = plainButton();
   button.addEventListener("click", onClick);
 
   return asCloseButton(button, label);
@@ -198,8 +207,7 @@ export function closeButton(onClick, label) {
 // with a left chevron (`.back-button`) before the pane's title. `className` keeps the
 // caller's own class for its rules and tests.
 export function backButton(onClick, label, className = "") {
-  const button = el("button", `icon-button back-button ${className}`.trim());
-  button.type = "button";
+  const button = plainButton(`icon-button back-button ${className}`.trim());
   button.setAttribute("aria-label", label);
   button.title = `${label} (Esc)`;
   button.addEventListener("click", onClick);

@@ -2,7 +2,7 @@
 // shows that stage below. The nodes stay in place while the item changes, so a light that
 // breathes does not start over with every update of a run.
 
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { STAGE_ICON } from "./line-model.js";
 
@@ -56,8 +56,7 @@ export function spineView({ host, onSelect }) {
 
   function build(stages) {
     const nodes = stages.map((stage) => {
-      const button = el("button", "spine-stage");
-      button.type = "button";
+      const button = plainButton("spine-stage");
       button.dataset.focusKey = `stage:${stage.id}`;
       button.dataset.stageId = stage.id;
       button.addEventListener("click", () => onSelect(stage.id));

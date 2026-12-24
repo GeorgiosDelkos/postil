@@ -1,6 +1,6 @@
 // The signal over the dock: what happened, or went wrong, with no better place to show.
 
-import { $, closeButton, el } from "./dom.js";
+import { $, closeButton, el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 
 const SIGNAL_ICON = { work: "bell", you: "alertCircle", fail: "alertCircle" };
@@ -60,6 +60,10 @@ function withdraw(failure) {
   failures.splice(at, 1);
 }
 
+// Whether `toast` is in the top layer now; false where the page has no popovers, as in a test.
+const isRaised = (toast) =>
+  Boolean(toast.hidePopover && toast.isConnected && toast.matches(":popover-open"));
+
 // `rising` puts the signal over every open dialog; without it, it stays under those opened since
 // it was last raised.
 function drawToast(text, tone, action, rising = true) {
@@ -98,9 +102,7 @@ function drawToast(text, tone, action, rising = true) {
 
     toast.hidden = true;
     showToast.failure = null;
-    if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
-      toast.hidePopover();
-    }
+    if (isRaised(toast)) toast.hidePopover();
 
     if (hadFocus && toastOpener?.isConnected) toastOpener.focus();
     toastOpener = null;
@@ -113,8 +115,7 @@ function drawToast(text, tone, action, rising = true) {
   toast.className = `toast tone-${tone}`;
   const parts = [uiIcon(SIGNAL_ICON[tone]), said];
   if (action) {
-    const act = el("button", "button toast-action", action.label);
-    act.type = "button";
+    const act = plainButton("button toast-action", action.label);
     act.addEventListener("click", () => {
       close();
       action.run();
@@ -125,7 +126,7 @@ function drawToast(text, tone, action, rising = true) {
   toast.replaceChildren(...parts, dismiss);
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
-  const shown = toast.hidePopover && toast.isConnected && toast.matches(":popover-open");
+  const shown = isRaised(toast);
   if (toast.hidePopover && toast.isConnected && (rising || !shown)) {
     if (shown) toast.hidePopover();
     toast.showPopover();

@@ -5,7 +5,7 @@
 // off cleanly after the previous box reaches `idle`), and `startDictationFor(input)` lets
 // hold-to-talk (step 10.3) dictate into whichever box is focused.
 
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import { showError } from "./toast.js";
 
 const EDGE_PUNCT = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
@@ -107,8 +107,7 @@ export function isBoxDictating() {
 // Attaches a dictation button + level meter to `input` (a `<textarea>` or text `<input>`).
 // Returns `{ button, start, stop, cancel }` so the caller can place `button` in its action bar.
 export function attachDictation(input, { onError = showError } = {}) {
-  const button = el("button", "button dictation-btn");
-  button.type = "button";
+  const button = plainButton("button dictation-btn");
   button.setAttribute("aria-label", "Dictate");
   button.setAttribute("aria-pressed", "false");
   button.title = "Dictate (on-device)";

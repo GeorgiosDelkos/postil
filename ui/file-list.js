@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, isComposing, latestOnly } from "./dom.js";
+import { el, isComposing, latestOnly, plainButton } from "./dom.js";
 import { showError } from "./toast.js";
 import { icon } from "./ui-icons.js";
 import { preparePaths, rank, splitLine } from "./fuzzy.js";
@@ -428,8 +428,7 @@ export function fileList({
   }
 
   function folderRow(row, totals) {
-    const button = el("button", "dir");
-    button.type = "button";
+    const button = plainButton("dir");
     button.dataset.path = row.path;
     button.title = row.path;
     button.setAttribute("aria-expanded", String(row.open));
@@ -483,8 +482,7 @@ export function fileList({
       const group = el("div", "search-group");
       group.append(el("div", "search-group-path", `${path} (${hits.length})`));
       for (const hit of hits) {
-        const btn = el("button", "search-hit");
-        btn.type = "button";
+        const btn = plainButton("search-hit");
         btn.append(
           el("span", "search-hit-line", String(hit.line)),
           el("span", "search-hit-text", hit.text.trim()),
@@ -504,8 +502,7 @@ export function fileList({
 
   // `label` is the text to show, or an element (the filter marks matched characters).
   function fileRow(path, label) {
-    const row = el("button", "file");
-    row.type = "button";
+    const row = plainButton("file");
     row.dataset.path = path;
     // A name too long for the rail ends in an ellipsis: the hover text has it whole.
     row.title = path;

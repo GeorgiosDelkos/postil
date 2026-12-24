@@ -10,7 +10,7 @@ import {
   markdownView,
 } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing, statusIcon } from "./dom.js";
+import { el, isComposing, plainButton, statusIcon } from "./dom.js";
 import { actOnSecondClick, forgetArmed } from "./second-click.js";
 import { confirmOf } from "./confirm-keys.js";
 import { isMemoryId } from "./memory.js";
@@ -222,8 +222,7 @@ export function noteDialog(
   function header(note, run) {
     const status = noteStatus(note, run);
     const shows = note.target === "folder" ? "Show in files" : "Show in code";
-    const show = el("button", "button note-dialog-show", shows);
-    show.type = "button";
+    const show = plainButton("button note-dialog-show", shows);
     show.addEventListener("click", () => {
       if (holdDraft("leaving it")) return;
       dialogEl.close();
@@ -295,16 +294,14 @@ export function noteDialog(
     const title = isLive(run) ? `${run.agent} is answering` : `${run.agent}'s answer`;
     const part = section(title, answer);
     const label = part.firstChild;
-    const open = el("button", "button note-dialog-run", `Open ${run.id}`);
-    open.type = "button";
+    const open = plainButton("button note-dialog-run", `Open ${run.id}`);
     open.title = "Its steps, and a follow-up question";
     open.addEventListener("click", () => {
       if (holdDraft("leaving it")) return;
       dialogEl.close();
       openRun(run.id);
     });
-    const make = el("button", "button note-dialog-make", "Make it a note");
-    make.type = "button";
+    const make = plainButton("button note-dialog-make", "Make it a note");
     make.title = "A note asking for a change, on what this asks about, with your text";
     const made = el("span", "note-dialog-why");
     const mine = making?.id === note.id ? making : null;
@@ -365,14 +362,12 @@ export function noteDialog(
     const bodyEl = el("div", "work-prose-card hub-prose note-dialog-note");
     fillMarkdown(bodyEl, note.body);
     const part = section(label, bodyEl);
-    const button = el("button", "button note-dialog-edit", "Edit");
-    button.type = "button";
+    const button = plainButton("button note-dialog-edit", "Edit");
     button.addEventListener("click", () => startEditing(note));
 
     // The team memory remembered from it (src/notes.rs).
     if (isMemoryId(note.memory)) {
-      const chip = el("button", "button remembered-chip", "Remembered");
-      chip.type = "button";
+      const chip = plainButton("button remembered-chip", "Remembered");
       chip.title = "Open the team memory saved from this note";
       chip.addEventListener("click", () => openMemory(note.memory));
       part.firstChild.append(chip);
@@ -389,8 +384,7 @@ export function noteDialog(
     input.value = note.body;
     input.rows = 3;
     input.setAttribute("aria-label", `The text of ${note.id}`);
-    const cancel = el("button", "button", "Cancel");
-    cancel.type = "button";
+    const cancel = plainButton("button", "Cancel");
     const save = el("button", "button primary");
     save.type = "submit";
     save.append("Save", el("kbd", "", "⌘↵"));
@@ -482,8 +476,7 @@ export function noteDialog(
     const text = el("div", "note-dialog-said muted", words ?? "");
     // A permission request with no allow option waits in the run, not here.
     if (run.status === "waiting" && !openQuestion(foldRun(run.entries).items)) {
-      const go = el("button", "button note-dialog-run", "Open the run");
-      go.type = "button";
+      const go = plainButton("button note-dialog-run", "Open the run");
       go.addEventListener("click", () => {
         if (holdDraft("leaving it")) return;
         dialogEl.close();
@@ -584,8 +577,7 @@ export function noteDialog(
 
     // The default agent, which Send uses, whichever agent ran the note before.
     const to = agent();
-    const button = el("button", "button primary note-dialog-send");
-    button.type = "button";
+    const button = plainButton("button primary note-dialog-send");
     button.disabled = !sendable;
     const again = run && !isLive(run) ? "Send again" : "Send";
     button.append(to ? `${again} to ${to}` : again, el("kbd", "", "⌘↵"));
@@ -620,8 +612,7 @@ export function noteDialog(
 
   function createIssueButton(note) {
     const busyNow = creatingIssue === note.id;
-    const button = el("button", "button note-dialog-issue", busyNow ? "Creating…" : "Create Issue");
-    button.type = "button";
+    const button = plainButton("button note-dialog-issue", busyNow ? "Creating…" : "Create Issue");
     button.disabled = busyNow;
     button.title = "Have an agent write a GitHub issue from this note";
     button.addEventListener("click", async () => {
@@ -651,8 +642,7 @@ export function noteDialog(
   // is under way, whose agent the draft would go to (docs/review-assist-plan.md, step 9.4).
   // `why` says so beside the buttons.
   function rememberButton(note) {
-    const button = el("button", "button note-dialog-remember", "Remember");
-    button.type = "button";
+    const button = plainButton("button note-dialog-remember", "Remember");
     const live = threadLive(note);
     button.disabled = live;
     button.title = live
@@ -670,8 +660,7 @@ export function noteDialog(
   // Resolve ends the note's loop, kept with the run it was sent in; Reopen undoes it.
   function resolveButton(note) {
     const done = isResolved(note);
-    const button = el("button", "button note-dialog-resolve", done ? "Reopen" : "Resolve");
-    button.type = "button";
+    const button = plainButton("button note-dialog-resolve", done ? "Reopen" : "Resolve");
     button.title = done ? "Back to where it was before you resolved it." : "Mark the note done.";
     button.addEventListener("click", () => (done ? reopen(note) : resolve(note)));
 
@@ -680,8 +669,7 @@ export function noteDialog(
 
   // A note is the engineer's writing, so deleting takes two clicks, as on the card.
   function deleteButton(note) {
-    const button = el("button", "button note-dialog-delete");
-    button.type = "button";
+    const button = plainButton("button note-dialog-delete");
 
     const work = workDeletedWith(note);
     const name = work ? `Delete note and ${work}` : "Delete note";

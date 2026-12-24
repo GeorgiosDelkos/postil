@@ -2,7 +2,7 @@
 // the left and now at the right, and at its end what is not committed yet. A bead says who and
 // when as its hover text, and shows what it changed.
 
-import { el } from "./dom.js";
+import { plainButton } from "./dom.js";
 import { formatAge } from "./hub.js";
 
 // The room between two beads' centres, in px: a bead's 8 and as much around it.
@@ -73,8 +73,7 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
   }
 
   function bead(tone, title, x, run) {
-    const button = el("button", `file-bead tone-${tone}`);
-    button.type = "button";
+    const button = plainButton(`file-bead tone-${tone}`);
     button.title = title;
     button.setAttribute("aria-label", title.replace("\n", ", "));
     button.style.left = `${x}px`;

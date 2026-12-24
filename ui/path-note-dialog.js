@@ -7,7 +7,7 @@
 
 import { askWarning, dialogHeader, dialogSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing } from "./dom.js";
+import { el, isComposing, plainButton } from "./dom.js";
 import { showError } from "./toast.js";
 import { icon } from "./ui-icons.js";
 import { fileIcon, folderIcon } from "./icons.js";
@@ -96,12 +96,10 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   function footer(input, asks) {
     const foot = el("footer", "note-dialog-footer");
     const why = el("span", "note-dialog-why");
-    const discard = el("button", "button path-note-discard", "Discard");
-    discard.type = "button";
+    const discard = plainButton("button path-note-discard", "Discard");
     discard.addEventListener("click", () => dialogEl.close());
 
-    const save = el("button", "button primary path-note-save");
-    save.type = "button";
+    const save = plainButton("button primary path-note-save");
     save.append(asks ? "Ask" : "Save note", el("kbd", "", "⌘↵"));
     save.title = asks
       ? "Asks the default agent, which only reads, in a thread of its own."

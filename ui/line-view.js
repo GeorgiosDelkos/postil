@@ -5,7 +5,7 @@
 // from the other's where it began. The lanes are drawn again only when what they show changed;
 // a running clock alone is written in place.
 
-import { el, keepFocus, webUrl } from "./dom.js";
+import { el, keepFocus, plainButton, webUrl } from "./dom.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
@@ -201,8 +201,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   ranges.setAttribute("role", "group");
   ranges.setAttribute("aria-label", "Time range");
   const rangeButtons = LINE_RANGES.map((range) => {
-    const button = el("button", "segment", range.id);
-    button.type = "button";
+    const button = plainButton("segment", range.id);
     button.title = range.label;
     button.addEventListener("click", () => onRange(range.id));
     ranges.append(button);
@@ -282,8 +281,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       act.title = lane.agent ? `${lane.agent} is on it` : "Under way";
       // An issue an agent is writing is no item to open and stop from: its lane stops it.
       if (lane.writing && onStop) {
-        const stop = el("button", "icon-button line-clear line-stop");
-        stop.type = "button";
+        const stop = plainButton("icon-button line-clear line-stop");
         stop.title = "Stop writing it: no issue is opened";
         stop.setAttribute("aria-label", `Stop writing the issue: ${lane.title}`);
         stop.append(uiIcon("close"));
@@ -304,8 +302,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       }
       // Where another lane's work came from is not a thing of its own to delete.
       if (onClear && !lane.source) {
-        const clear = el("button", "icon-button line-clear");
-        clear.type = "button";
+        const clear = plainButton("icon-button line-clear");
         clear.append(uiIcon("trash"));
         onClear(clear, lane);
         act.append(clear);
@@ -314,8 +311,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       return act;
     }
 
-    const button = el("button", `pill line-ask${lane.group === "you" ? ` tone-${lane.tone}` : ""}`);
-    button.type = "button";
+    const button = plainButton(`pill line-ask${lane.group === "you" ? ` tone-${lane.tone}` : ""}`);
     button.textContent = lane.ask;
     button.title = lane.why;
     button.dataset.focusKey = `ask:${lane.id}`;
@@ -355,8 +351,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     icon.title = kind.label;
     const draft = lane.kind === "pr" && lane.item?.hubItem?.isDraft;
     icon.append(uiIcon(draft ? "prDraft" : kind.icon));
-    const title = el("button", "line-title", lane.title);
-    title.type = "button";
+    const title = plainButton("line-title", lane.title);
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
     const came = parent ? `, from ${named(parent)}` : "";

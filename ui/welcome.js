@@ -6,7 +6,7 @@
 // window opens too. Opening another project replaces the current one in the Rust process; the
 // page then reloads, which resets everything it drew.
 
-import { $, el } from "./dom.js";
+import { $, el, plainButton } from "./dom.js";
 import { showToast } from "./toast.js";
 import { uiIcon } from "./ui-icons.js";
 import { dailyFallbackQuote, dayLine, nextFallbackQuote, partOfDay } from "./welcome-quotes.js";
@@ -186,8 +186,7 @@ export function welcomeScreen({
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
     const buttons = actions.map(({ label, run }, index) => {
-      const button = el("button", index === 0 ? "button primary" : "button", label);
-      button.type = "button";
+      const button = plainButton(index === 0 ? "button primary" : "button", label);
       button.onclick = async () => {
         for (const each of buttons) each.disabled = true;
         let outcome = false;
@@ -351,8 +350,7 @@ export function welcomeScreen({
   // in it, `name`, and after the dots `where` it is or how it stands; `title` is its hover
   // text.
   function tile({ icon, tone = "rest", number = "", name, where = "", title, run }) {
-    const node = el("button", `project-tile tone-${tone}`);
-    node.type = "button";
+    const node = plainButton(`project-tile tone-${tone}`);
     node.title = title;
     const light = el("span", "orb");
     light.append(uiIcon(icon));
@@ -491,8 +489,7 @@ export function welcomeScreen({
         run: () => requestProject("api/open", project.path),
       });
       node.disabled = !project.exists;
-      const remove = el("button", "project-remove");
-      remove.type = "button";
+      const remove = plainButton("project-remove");
       remove.disabled = removing.has(project.path);
       const label = `Remove ${project.name} from Projects and the Hub`;
       remove.title = label;

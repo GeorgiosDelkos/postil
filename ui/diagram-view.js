@@ -36,7 +36,7 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { backButton, el, isComposing, keepFocus } from "./dom.js";
+import { backButton, el, isComposing, keepFocus, plainButton } from "./dom.js";
 import { actOnSecondClick } from "./second-click.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -186,8 +186,7 @@ export function diagramView({
   kindsGroup.setAttribute("role", "group");
   kindsGroup.setAttribute("aria-label", "Diagram");
   const kindButtons = KINDS.map(([kind, name]) => {
-    const button = el("button", "map-kind", name);
-    button.type = "button";
+    const button = plainButton("map-kind", name);
     button.addEventListener("click", () => showKind(kind));
     kindsGroup.append(button);
 
@@ -219,8 +218,7 @@ export function diagramView({
       syncRings();
     }
   });
-  const updateButton = el("button", "button map-update", "Update");
-  updateButton.type = "button";
+  const updateButton = plainButton("button map-update", "Update");
   updateButton.title =
     "Asks the Analyzer again for the outdated nodes of this diagram, and to place the files not on it";
   updateButton.addEventListener("click", () => {
@@ -238,8 +236,7 @@ export function diagramView({
   const flowForm = el("form", "map-flow-form");
   const flowFrom = el("span", "map-flow-chip");
   const flowFromLabel = el("span", "map-flow-chip-label");
-  const flowFromClear = el("button", "map-flow-chip-clear", "×");
-  flowFromClear.type = "button";
+  const flowFromClear = plainButton("map-flow-chip-clear", "×");
   flowFromClear.setAttribute("aria-label", "Trace from anywhere");
   flowFrom.append(flowFromLabel, flowFromClear);
   const flowInput = el("input", "field map-flow-question");
@@ -508,8 +505,7 @@ export function diagramView({
         if (index > 0) crumbs.append(el("span", "map-crumb-sep", "›"));
         if (index === trail.length - 1) crumbs.append(el("b", "", step.title));
         else {
-          const up = el("button", "map-crumb", step.title);
-          up.type = "button";
+          const up = plainButton("map-crumb", step.title);
           up.addEventListener("click", () => openDiagram(step.id));
           crumbs.append(up);
         }
@@ -543,8 +539,7 @@ export function diagramView({
     return view.analysis.status === "none" || view.analysis.status === "ready";
   }
 
-  const reanalyzeButton = el("button", "button map-tool-btn", "Re-analyze");
-  reanalyzeButton.type = "button";
+  const reanalyzeButton = plainButton("button map-tool-btn", "Re-analyze");
   reanalyzeButton.title = "Regenerate the repository map from scratch";
   reanalyzeButton.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
 
@@ -673,12 +668,10 @@ export function diagramView({
 
   function flowRow(flow) {
     const row = el("div", "map-flow-item");
-    const open = el("button", "map-flow-open", flow.title);
-    open.type = "button";
+    const open = plainButton("map-flow-open", flow.title);
     if (flow.id === view.diagramId) open.setAttribute("aria-current", "true");
     open.addEventListener("click", () => openDiagram(flow.id));
-    const remove = el("button", "map-flow-delete", "×");
-    remove.type = "button";
+    const remove = plainButton("map-flow-delete", "×");
     remove.setAttribute("aria-label", `Delete the trace ${flow.title}`);
     actOnSecondClick(remove, {
       ...confirmOf.traceDelete(flow.id),
@@ -824,8 +817,7 @@ export function diagramView({
       : "Files added since this diagram's analysis that no node covers";
     const list = el("div", "map-unmapped-list");
     for (const path of off.files) {
-      const file = el("button", "map-unmapped-file", path);
-      file.type = "button";
+      const file = plainButton("map-unmapped-file", path);
 
       // A changed file shows in the run's changes: one the run added may not be in the
       // checkout until the thread is applied.
@@ -860,8 +852,7 @@ export function diagramView({
   function errorCard() {
     const card = el("div", "map-card map-error");
     card.append(el("p", "", view.analysis.error));
-    const over = el("button", "button map-start-over", "Start over");
-    over.type = "button";
+    const over = plainButton("button map-start-over", "Start over");
     over.title = "Moves the analysis file to the Trash, where you can get it back";
     over.disabled = Boolean(liveRun());
     over.addEventListener("click", () => startOver().catch((error) => onError(String(error))));
@@ -927,8 +918,7 @@ export function diagramView({
       card.append(el("p", "map-empty-note", `It does not see your ${changes}.`));
     }
 
-    const analyze = el("button", "button primary map-analyze", "Analyze");
-    analyze.type = "button";
+    const analyze = plainButton("button primary map-analyze", "Analyze");
     analyze.disabled = Boolean(liveRun());
     analyze.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
     card.append(analyze);
@@ -954,8 +944,7 @@ export function diagramView({
   function dagreCard() {
     const card = el("div", "map-card map-error");
     card.append(el("p", "", "The map's layout library did not load."));
-    const retry = el("button", "button map-retry", "Retry");
-    retry.type = "button";
+    const retry = plainButton("button map-retry", "Retry");
     retry.addEventListener("click", () => ensureDagre());
     card.append(retry);
 
@@ -1092,8 +1081,7 @@ export function diagramView({
   }
 
   function stripButton(text, act) {
-    const button = el("button", "button", text);
-    button.type = "button";
+    const button = plainButton("button", text);
     button.addEventListener("click", act);
 
     return button;
@@ -1102,8 +1090,7 @@ export function diagramView({
   // The strip's Stop of the analysis run `id`: it asks once more, as every Stop does, and
   // stays armed across a redraw of the strip (issue #364).
   function stopButton(id) {
-    const button = el("button", "button", "Stop");
-    button.type = "button";
+    const button = plainButton("button", "Stop");
     button.title = "Stop the analysis (hold, or click twice)";
     actOnSecondClick(button, {
       ...confirmOf.mapRunStop(id),
@@ -1469,21 +1456,18 @@ export function diagramView({
       const { width, height } = viewport();
       setTransform(zoomAt(transform(), factor, { x: width / 2, y: height / 2 }));
     };
-    const out = el("button", "map-zoom-btn", "−");
-    out.type = "button";
+    const out = plainButton("map-zoom-btn", "−");
     out.title = "Zoom out";
     out.setAttribute("aria-label", "Zoom out");
     out.addEventListener("click", () => zoomBy(1 / 1.25));
-    const readout = el("button", "map-zoom-btn map-zoom-fit", "100%");
-    readout.type = "button";
+    const readout = plainButton("map-zoom-btn map-zoom-fit", "100%");
     readout.title = "Fit diagram (0)";
     readout.setAttribute("aria-label", "Fit diagram");
     readout.addEventListener("click", () => {
       if (!drawn) return;
       glideTo(fitTransform(drawn.positioned, viewport()));
     });
-    const zoomIn = el("button", "map-zoom-btn", "+");
-    zoomIn.type = "button";
+    const zoomIn = plainButton("map-zoom-btn", "+");
     zoomIn.title = "Zoom in";
     zoomIn.setAttribute("aria-label", "Zoom in");
     zoomIn.addEventListener("click", () => zoomBy(1.25));
@@ -2224,8 +2208,7 @@ export function diagramView({
     const main = el("div", "note-dialog-body");
     if (node.summary) main.append(el("div", "note-dialog-note", node.summary));
     const found = firstFound(node);
-    const show = el("button", "button node-show", "Show in code");
-    show.type = "button";
+    const show = plainButton("button node-show", "Show in code");
     show.disabled = !found;
     show.title = found ? anchorPlace(found) : notFound(node);
     show.addEventListener("click", () => {
@@ -2251,8 +2234,7 @@ export function diagramView({
 
     const child = childDiagram(shownAnalysis(), node.id);
     if (child) {
-      const deeper = el("button", "button node-deeper", `Open ${child.title}`);
-      deeper.type = "button";
+      const deeper = plainButton("button node-deeper", `Open ${child.title}`);
       deeper.addEventListener("click", () => {
         dialogEl.close();
         openDiagram(child.id);
@@ -2270,8 +2252,7 @@ export function diagramView({
   function nodeActions(node) {
     const actions = el("div", "node-actions");
     const action = (text, className, act) => {
-      const button = el("button", `button ${className}`, text);
-      button.type = "button";
+      const button = plainButton(`button ${className}`, text);
       button.addEventListener("click", () => {
         dialogEl.close();
         act();
@@ -2296,8 +2277,7 @@ export function diagramView({
     const list = el("div", "node-anchors");
     if (!anchors.length) list.append(el("div", "note-dialog-why", "The agent cited no code."));
     for (const anchor of anchors) {
-      const row = el("button", `node-anchor ${anchor.state}`);
-      row.type = "button";
+      const row = plainButton(`node-anchor ${anchor.state}`);
       row.append(el("span", "node-anchor-place", anchorPlace(anchor)));
       if (anchor.state !== "found") {
         const why = anchor.state === "outdated" ? "outdated" : "not found in code";
@@ -2335,13 +2315,11 @@ export function diagramView({
       if (!other) continue;
 
       const row = el("div", "node-edge");
-      const go = el("button", "node-edge-node", `${out ? "→" : "←"} ${other.label}`);
-      go.type = "button";
+      const go = plainButton("node-edge-node", `${out ? "→" : "←"} ${other.label}`);
       go.addEventListener("click", () => openNode(other));
       row.append(go, el("span", "node-edge-label", edge.label));
       if (edge.anchor && edge.anchor.state !== "unverified") {
-        const code = el("button", "node-edge-code", anchorPlace(edge.anchor));
-        code.type = "button";
+        const code = plainButton("node-edge-code", anchorPlace(edge.anchor));
         code.addEventListener("click", () => {
           dialogEl.close();
           showAnchor(edge.anchor);
@@ -2368,8 +2346,7 @@ export function diagramView({
     const found = firstFound(node);
     const why = el("span", "note-dialog-why", found ? anchorPlace(found) : notFound(node));
     const button = (text, intent) => {
-      const act = el("button", `button node-${intent}`, text);
-      act.type = "button";
+      const act = plainButton(`button node-${intent}`, text);
       act.disabled = !found;
       act.addEventListener("click", () => {
         dialogEl.close();

@@ -13,7 +13,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
-import { countText, el, isComposing, scrollSmoothly } from "./dom.js";
+import { countText, el, isComposing, plainButton, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import { onLines } from "./note-place.js";
 import {
@@ -800,8 +800,7 @@ export function changesView({
       : count > LINES_SHOWN
         ? `Show ${LINES_SHOWN} more of ${count} lines`
         : `Show the other ${countText(count, "line")}`;
-    const button = el("button", "button changes-more", label);
-    button.type = "button";
+    const button = plainButton("button changes-more", label);
     button.addEventListener("click", more);
 
     return button;
@@ -824,8 +823,7 @@ export function changesView({
     if (shownRisk === "mechanical" && !marked && !opened.has(hunk)) {
       const added = hunk.lines.filter((line) => line.kind === "add").length;
       const removed = hunk.lines.filter((line) => line.kind === "del").length;
-      const fold = el("button", "changes-hunk changes-fold");
-      fold.type = "button";
+      const fold = plainButton("changes-hunk changes-fold");
       fold.title = "Show the hunk";
       fold.append(
         el("span", "changes-hunk-header", hunk.header),
@@ -999,8 +997,7 @@ export function changesView({
   // The new side's number of `line`, a button that writes a note on it (the view's one click
   // listener, below, reads where from the button).
   function noteNumber(file, line) {
-    const button = el("button", "changes-number new", String(line.new));
-    button.type = "button";
+    const button = plainButton("changes-number new", String(line.new));
     button.title = `Write a note on ${file.path}:${line.new}`;
     button.dataset.path = file.path;
     button.dataset.line = String(line.new);
@@ -1066,14 +1063,11 @@ export function changesView({
     diffFindInput.autocomplete = "off";
     diffFindInput.spellcheck = false;
     diffFindCount = el("span", "meta code-find-count");
-    const prevBtn = el("button", "button", "↑");
-    prevBtn.type = "button";
+    const prevBtn = plainButton("button", "↑");
     prevBtn.title = "Previous match (⇧↵)";
-    const nextBtn = el("button", "button", "↓");
-    nextBtn.type = "button";
+    const nextBtn = plainButton("button", "↓");
     nextBtn.title = "Next match (↵)";
-    const closeBtn = el("button", "button", "×");
-    closeBtn.type = "button";
+    const closeBtn = plainButton("button", "×");
     closeBtn.title = "Close (Esc)";
     diffFindInput.addEventListener("input", () => applyDiffFind({ jump: true }));
     diffFindInput.addEventListener("keydown", (event) => {
@@ -1244,8 +1238,7 @@ export function changesView({
     area.rows = 3;
     area.placeholder = "Write a note on this line… (⌘↵ to save)";
     const acts = el("div", "plan-gate-actions");
-    const jumpBtn = el("button", "button", "Open in file");
-    jumpBtn.type = "button";
+    const jumpBtn = plainButton("button", "Open in file");
     // The text written so far goes with the note to the file.
     jumpBtn.addEventListener("click", () => {
       if (saving) return;
@@ -1255,13 +1248,11 @@ export function changesView({
       close();
       addNote(path, line, text);
     });
-    const cancelBtn = el("button", "button", "Cancel");
-    cancelBtn.type = "button";
+    const cancelBtn = plainButton("button", "Cancel");
     cancelBtn.addEventListener("click", () => {
       if (!saving) discardInlineComposer();
     });
-    const saveBtn = el("button", "button primary", "Save note");
-    saveBtn.type = "button";
+    const saveBtn = plainButton("button primary", "Save note");
 
     // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
     // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.

@@ -3,7 +3,7 @@
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { el, isComposing, radioArrowKeys } from "./dom.js";
+import { el, isComposing, plainButton, radioArrowKeys } from "./dom.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { effortOptions, effortView } from "./effort.js";
 import { agentState, sameJson } from "./settings.js";
@@ -27,8 +27,7 @@ export async function fetchSettingsJson(route = "api/settings", init = undefined
 }
 
 export function controlButton(text, key, onClick, className = "button") {
-  const node = el("button", className, text);
-  node.type = "button";
+  const node = plainButton(className, text);
   // Its key is its focus key too: a view drawn again gives a focused control's focus back to
   // the one drawn in its place (`keepFocus`).
   node.dataset.key = key;

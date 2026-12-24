@@ -15,7 +15,15 @@ import {
 } from "./cockpit-parts.js";
 import { decisionChoices } from "./decision-options.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
-import { el, focusUnlessTyping, keepFocus, postilCheckbox, statusIcon, webUrl } from "./dom.js";
+import {
+  el,
+  focusUnlessTyping,
+  keepFocus,
+  plainButton,
+  postilCheckbox,
+  statusIcon,
+  webUrl,
+} from "./dom.js";
 import { forgetArmed } from "./second-click.js";
 import { showToast } from "./toast.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
@@ -639,8 +647,7 @@ export function runsView({
     trail.forEach((crumb, idx) => {
       if (idx > 0) items.push(el("span", "work-crumb-sep", "›"));
       if (idx < trail.length - 1) {
-        const btn = el("button", "work-crumb-btn", crumb.label);
-        btn.type = "button";
+        const btn = plainButton("work-crumb-btn", crumb.label);
         btn.addEventListener("click", () => selectKey(crumb.key));
         items.push(btn);
       } else {
@@ -847,8 +854,7 @@ export function runsView({
   function buildStageCards(pipeline, stages, failed) {
     const grid = el("div", "runs-stage-grid");
     for (const stage of stages) {
-      const row = el("button", `runs-stage-card stage-${stage.status}`);
-      row.type = "button";
+      const row = plainButton(`runs-stage-card stage-${stage.status}`);
       row.disabled = !stage.runId;
       const top = el("div", "runs-stage-card-top");
       top.append(
@@ -939,8 +945,7 @@ export function runsView({
     const strip = el("div", "runs-stage-stepper");
     for (const stage of stages) {
       const tone = STAGE_TONE[stage.status] ?? "rest";
-      const button = el("button", `runs-stage-pill pill tone-${tone} stage-${stage.status}`);
-      button.type = "button";
+      const button = plainButton(`runs-stage-pill pill tone-${tone} stage-${stage.status}`);
       button.disabled = !stage.runId;
       button.title = `${stage.label}: ${whoRuns(stage.agent, stage.model, stage.effortRan)}, ${stage.status}`;
       button.append(
@@ -1436,8 +1441,7 @@ export function runsView({
   // The row that opens the review of thread `threadId`.
   function reviewLink(threadId, review, label) {
     const outcome = reviewOutcome(review);
-    const button = el("button", `sheet-row is-link work-subwork-link tone-${toneOf(outcome.tone)}`);
-    button.type = "button";
+    const button = plainButton(`sheet-row is-link work-subwork-link tone-${toneOf(outcome.tone)}`);
     button.append(
       uiIcon("shieldCheck"),
       el("span", "sheet-row-text", label),
@@ -2150,8 +2154,7 @@ export function runsView({
       const grid = el("div", "runs-stage-grid");
       for (const stage of review.stages) {
         const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
-        const card = el("button", "runs-stage-card");
-        card.type = "button";
+        const card = plainButton("runs-stage-card");
         card.title = `Inspect ${stage.id} (${stage.agent || "Reviewer"}) log`;
         const top = el("div", "runs-stage-card-top");
         top.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
@@ -3282,8 +3285,7 @@ export function runsView({
     const row = el("div", "runs-notes-row");
     for (const id of root.notes) {
       const note = noteOf(id);
-      const btn = el("button", "runs-note-chip");
-      btn.type = "button";
+      const btn = plainButton("runs-note-chip");
       if (note) {
         const st = noteStatus(note, latest);
         btn.append(
