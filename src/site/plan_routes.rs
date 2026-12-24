@@ -11,7 +11,7 @@ use crate::effort::{EffortChoice, EffortJob};
 use crate::error::{Error, Result};
 use crate::github::{self, NewIssue};
 use crate::lane::{self, Lane, StageKind, WorkKind};
-use crate::memory::HubRecallRequest;
+use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::plans::{
     BeginPlanRun, CreatePlanInput, FinishPlanRun, LinkedIssue, PlanLiveState, PlanSession,
     PlanSubIssue, PlanTurnRole, UpdatePlanPatch, export_plan_to_docs, format_plan_as_issue_body,
@@ -23,7 +23,7 @@ use crate::run::{PlanRunEnd, PlanRunRequest};
 use crate::settings::Settings;
 use crate::site::Site;
 use crate::site::http::{
-    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, reply, to_json,
+    Reply, filled, json_or_error, not_allowed, not_found, on, parse_body, reply, to_json,
 };
 
 #[derive(Deserialize)]
@@ -128,10 +128,16 @@ impl Site {
         }
     }
 
+    /// The planning session `id`.
+    fn plan(&self, id: &str) -> Result<PlanSession> {
+        self.plans
+            .get(id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {id}")))
+    }
+
     fn hydrate_live(&self, mut plan: PlanSession) -> PlanSession {
         if let (Some(run_id), Some(role)) = (plan.active_run_id.as_deref(), plan.active_role)
-            && !run_id.starts_with("pending:")
-            && run_id != "pending"
+            && has_run(run_id)
             && let Some(runner) = self.live_runner_at(Path::new(&plan.repo_path))
             && let Some((reply, activity)) = runner.plan_run_live(run_id)
         {
@@ -165,20 +171,12 @@ impl Site {
     fn refuse_if_source_issue_has_pr(
         &self,
         repo_path: &str,
-        source_issue: Option<&crate::plans::LinkedIssue>,
+        source_issue: Option<&LinkedIssue>,
         action: &str,
     ) -> Result<()> {
-        if let Some(src) = source_issue
-            && let Some(pr) = self.open_pr_for_issue(repo_path, src.number)
-        {
-            return Err(Error::BadRequest(format!(
-                "issue #{} already has {} {}; review or update that PR instead of {action}",
-                src.number,
-                pr.label,
-                pr.verb()
-            )));
-        }
-        Ok(())
+        source_issue.map_or(Ok(()), |issue| {
+            self.refuse_if_issue_has_pr(repo_path, issue.number, action)
+        })
     }
 
     fn create_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -214,16 +212,28 @@ impl Site {
     }
 
     fn delete_plan(&self, query: &str) -> Result<Vec<u8>> {
-        let id = query_value(query, "id")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?id=<plan id>".to_owned()))?;
+        let id = filled(query, "id", "<plan id>")?;
         self.plans.delete(&id)?;
         (self.signals.hub)();
 
         Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
     }
 
-    pub(super) fn resolve_plan_agent(
+    /// [`Site::resolve_plan_agent`] among the agents installed here; waits for the agent scan.
+    pub(super) fn plan_agent(
+        &self,
+        settings: &Settings,
+        agent: Option<&str>,
+        model: Option<&str>,
+        judge_avoid_agent: Option<&str>,
+    ) -> Result<AgentChoice> {
+        let search_path = self.agents.wait();
+        let installed = |choice: &AgentChoice| crate::agents::is_installed(choice, &search_path);
+
+        Self::resolve_plan_agent(settings, agent, model, judge_avoid_agent, &installed)
+    }
+
+    fn resolve_plan_agent(
         settings: &Settings,
         requested_agent: Option<&str>,
         requested_model: Option<&str>,
@@ -361,6 +371,45 @@ impl Site {
         }
     }
 
+    /// The team memories for `plan` and what is asked of it, `words`; none with memory off.
+    fn plan_memories(
+        &self,
+        settings: &Settings,
+        plan: &PlanSession,
+        words: &str,
+    ) -> Vec<HubMemoryHit> {
+        if !self.uses_memory(settings) {
+            return Vec::new();
+        }
+
+        self.memory
+            .recall_for_hub_repo(&HubRecallRequest {
+                repo_dir: Path::new(&plan.repo_path),
+                repo_name: Some(&plan.repo_name),
+                query: &format!("{} {words}", plan.title),
+                limit: 6,
+                wait_for_check: false,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Refuses the Plan Judge for `plan` while it has no document to judge, or when its issue
+    /// has a pull request already.
+    fn check_judgeable(&self, plan: &PlanSession) -> Result<()> {
+        self.refuse_if_source_issue_has_pr(
+            &plan.repo_path,
+            plan.source_issue.as_ref(),
+            "running Plan Judge",
+        )?;
+        if plan.document.is_none() {
+            return Err(Error::BadRequest(
+                "draft a plan document before requesting a Plan Judge critique".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
     fn start_plan_turn(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanTurnRequest = parse_body(body, Error::BadRequest)?;
         let prompt_text = req.prompt.trim();
@@ -368,10 +417,7 @@ impl Site {
             return Err(Error::BadRequest("prompt cannot be empty".to_owned()));
         }
 
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let plan = self.plan(&req.id)?;
         self.refuse_if_source_issue_has_pr(
             &plan.repo_path,
             plan.source_issue.as_ref(),
@@ -390,15 +436,11 @@ impl Site {
             .as_deref()
             .or_else(|| same_agent.then_some(plan.model.as_deref()).flatten());
 
-        let search_path = self.agents.wait();
-        let installed =
-            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
-        let choice = Self::resolve_plan_agent(
+        let choice = self.plan_agent(
             &settings,
             req_agent.or(plan.agent.as_deref()),
             model_hint,
             None,
-            &installed,
         )?;
         let choice = AgentChoice {
             effort: EffortChoice::picked_or(
@@ -410,30 +452,12 @@ impl Site {
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
 
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let memories = if use_memory {
-            let query = format!("{} {}", plan.title, prompt_text);
-            self.memory
-                .recall_for_hub_repo(&HubRecallRequest {
-                    repo_dir: Path::new(&plan.repo_path),
-                    repo_name: Some(&plan.repo_name),
-                    query: &query,
-                    limit: 6,
-                    wait_for_check: false,
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
+        let memories = self.plan_memories(&settings, &plan, prompt_text);
         let (fork, repo_files) = plan_base(&runner);
 
         // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
         // in the prompt rather than overwritten with a stale pre-I/O snapshot.
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let plan = self.plan(&req.id)?;
         // From the Hub's own item, read now: an evaluation the issue has outgrown since the
         // session began is left out, and the page has no say in it.
         let evaluation = plan
@@ -457,12 +481,7 @@ impl Site {
             PromptProfile::of(&choice.name),
         );
 
-        let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
-        let full_prompt = crate::standards::attach_to_prompt(
-            &base_prompt,
-            crate::standards::Role::Plan,
-            &guidance,
-        );
+        let full_prompt = with_guidance(&runner, &base_prompt, crate::standards::Role::Plan);
 
         self.launch_plan_run(LaunchPlanRun {
             plan,
@@ -477,66 +496,23 @@ impl Site {
 
     fn start_plan_judge(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanJudgeRequest = parse_body(body, Error::BadRequest)?;
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
-        self.refuse_if_source_issue_has_pr(
-            &plan.repo_path,
-            plan.source_issue.as_ref(),
-            "running Plan Judge",
-        )?;
-        if plan.document.is_none() {
-            return Err(Error::BadRequest(
-                "draft a plan document before requesting a Plan Judge critique".to_owned(),
-            ));
-        }
+        let plan = self.plan(&req.id)?;
+        self.check_judgeable(&plan)?;
 
         let settings = self.current_settings();
-        let search_path = self.agents.wait();
-        let installed =
-            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
-        let choice = Self::resolve_plan_agent(
+        let choice = self.plan_agent(
             &settings,
             req.agent.as_deref(),
             req.model.as_deref(),
             plan.agent.as_deref(),
-            &installed,
         )?;
         let choice = settings.for_job(choice, EffortJob::Judge);
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let memories = if use_memory {
-            let query = format!("{} {}", plan.title, plan.goal);
-            self.memory
-                .recall_for_hub_repo(&HubRecallRequest {
-                    repo_dir: Path::new(&plan.repo_path),
-                    repo_name: Some(&plan.repo_name),
-                    query: &query,
-                    limit: 6,
-                    wait_for_check: false,
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
+        let memories = self.plan_memories(&settings, &plan, &plan.goal);
         let (fork, repo_files) = plan_base(&runner);
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
-        self.refuse_if_source_issue_has_pr(
-            &plan.repo_path,
-            plan.source_issue.as_ref(),
-            "running Plan Judge",
-        )?;
-        if plan.document.is_none() {
-            return Err(Error::BadRequest(
-                "draft a plan document before requesting a Plan Judge critique".to_owned(),
-            ));
-        }
+        let plan = self.plan(&req.id)?;
+        self.check_judgeable(&plan)?;
 
         let base_judge_prompt = planning_judge_prompt(
             &plan,
@@ -544,11 +520,10 @@ impl Site {
             &repo_files,
             PromptProfile::of(&choice.name),
         )?;
-        let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
-        let judge_prompt = crate::standards::attach_to_prompt(
+        let full_prompt = with_guidance(
+            &runner,
             &base_judge_prompt,
             crate::standards::Role::PlanJudge,
-            &guidance,
         );
 
         self.launch_plan_run(LaunchPlanRun {
@@ -557,7 +532,7 @@ impl Site {
             choice,
             role: PlanTurnRole::Judge,
             user_prompt: "",
-            full_prompt: judge_prompt,
+            full_prompt,
             fork,
         })
     }
@@ -566,8 +541,7 @@ impl Site {
         let req: PlanStopRequest = parse_body(body, Error::BadRequest)?;
         let (updated, prev_run_id) = self.plans.take_active_run(&req.id)?;
         if let Some(run_id) = prev_run_id.as_deref()
-            && !run_id.starts_with("pending:")
-            && run_id != "pending"
+            && has_run(run_id)
             && let Some(runner) = self.live_runner_at(Path::new(&updated.repo_path))
         {
             drop(runner.cancel(run_id));
@@ -580,10 +554,7 @@ impl Site {
 
     fn export_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanExportRequest = parse_body(body, Error::BadRequest)?;
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let plan = self.plan(&req.id)?;
         let repo = Repo::open(Path::new(&plan.repo_path))?;
         let repo_root_str = repo.root().to_string_lossy();
         let allowed = self.hub.is_monitored(&plan.repo_path)
@@ -606,10 +577,7 @@ impl Site {
     fn publish_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanPublishRequest = parse_body(body, Error::BadRequest)?;
         let _publish_guard = self.plans.reserve_publish(&req.id)?;
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let plan = self.plan(&req.id)?;
         if plan.active_run_id.is_some() {
             return Err(Error::BadRequest(
                 "wait for the active planning run to finish before publishing".to_owned(),
@@ -624,7 +592,7 @@ impl Site {
         }
 
         let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let use_memory = self.uses_memory(&settings);
 
         if let Some(src) = &plan.source_issue
             && !req.create_new
@@ -641,10 +609,7 @@ impl Site {
 
         if req.publish_sub_issues {
             let has_included = plan.sub_issues.iter().any(|s| s.included);
-            let has_parent = plan
-                .published_issues
-                .iter()
-                .any(|i| matches!(i.role.as_deref(), Some("issue" | "parent")));
+            let has_parent = published_parent(&plan).is_some();
 
             let selected_subs: Vec<PlanSubIssue> = plan
                 .sub_issues
@@ -706,13 +671,9 @@ impl Site {
         all_children: &[(String, u64, String)],
         use_memory: bool,
         published: &mut Vec<LinkedIssue>,
-    ) -> Result<Option<u64>> {
-        if let Some(existing) = plan
-            .published_issues
-            .iter()
-            .find(|i| matches!(i.role.as_deref(), Some("issue" | "parent")))
-        {
-            return Ok(Some(existing.number));
+    ) -> Result<u64> {
+        if let Some(existing) = published_parent(plan) {
+            return Ok(existing.number);
         }
 
         let initial_parent_body = format_plan_as_issue_body(plan, all_children);
@@ -739,18 +700,18 @@ impl Site {
                 .record_published(&plan.id, vec![parent_link], &[]),
         );
 
-        Ok(Some(parent.number))
+        Ok(parent.number)
     }
 
     fn sync_split_parent_body(
         &self,
         plan: &PlanSession,
-        parent_number: Option<u64>,
+        parent_number: u64,
         all_children: &[(String, u64, String)],
     ) -> Result<()> {
-        let Some(parent_num) = parent_number.filter(|_| !all_children.is_empty()) else {
+        if all_children.is_empty() {
             return Ok(());
-        };
+        }
 
         let (gh, search_path) = self.gh()?;
         let body = format_plan_as_issue_body(plan, all_children);
@@ -759,7 +720,7 @@ impl Site {
             &gh,
             Path::new(&plan.repo_path),
             &search_path,
-            parent_num,
+            parent_number,
             &body,
         )
     }
@@ -798,7 +759,8 @@ impl Site {
             self.ensure_split_parent(plan, &all_children, use_memory, &mut published)?;
 
         for sub in &order_sub_issues_by_deps(selected_subs) {
-            let child_body = format_sub_issue_body(parent_number, &plan.title, sub, &resolved_deps);
+            let child_body =
+                format_sub_issue_body(Some(parent_number), &plan.title, sub, &resolved_deps);
             let child_labels = if sub.labels.is_empty() {
                 &plan.labels
             } else {
@@ -826,23 +788,22 @@ impl Site {
             resolved_deps.insert(sub.id.clone(), created.number);
             all_children.push((sub.title.clone(), created.number, created.url.clone()));
 
+            let made = (sub.id.clone(), created.number, created.url.clone());
             let child_link = LinkedIssue {
                 number: created.number,
                 title: created.title,
-                url: created.url.clone(),
+                url: created.url,
                 role: Some("sub-issue".to_owned()),
             };
-            let child_url = created.url.clone();
-            sub_links.push((sub.id.clone(), created.number, created.url));
+            sub_links.push(made.clone());
             published.push(child_link.clone());
 
             // Persist each created child link immediately so a partial failure mid-loop never
             // recreates duplicate GitHub issues on retry.
-            drop(self.plans.record_published(
-                &plan.id,
-                vec![child_link],
-                &[(sub.id.clone(), created.number, child_url)],
-            ));
+            drop(
+                self.plans
+                    .record_published(&plan.id, vec![child_link], &[made]),
+            );
         }
 
         let parent_edit_err = self
@@ -866,11 +827,7 @@ impl Site {
     }
 
     fn publish_plan_single(&self, plan: &PlanSession, use_memory: bool) -> Result<Vec<u8>> {
-        if plan
-            .published_issues
-            .iter()
-            .any(|i| matches!(i.role.as_deref(), Some("issue" | "parent")))
-        {
+        if published_parent(plan).is_some() {
             return Err(Error::BadRequest(
                 "this planning session has already been published as a GitHub issue".to_owned(),
             ));
@@ -904,6 +861,29 @@ impl Site {
             "mode": "issue",
         })))
     }
+}
+
+/// Whether `run_id` names a run: not the token a launch holds the session by until its run has a
+/// number ([`crate::plans::PlanManager::next_launch_token`]).
+fn has_run(run_id: &str) -> bool {
+    run_id != "pending" && !run_id.starts_with("pending:")
+}
+
+/// The issue `plan` was published as: the one that holds it whole, or its sub-issues' parent.
+fn published_parent(plan: &PlanSession) -> Option<&LinkedIssue> {
+    plan.published_issues
+        .iter()
+        .find(|issue| matches!(issue.role.as_deref(), Some("issue" | "parent")))
+}
+
+/// `prompt` with the guidance the repository of `runner` gives `role`.
+fn with_guidance(
+    runner: &crate::run::Runner,
+    prompt: &str,
+    role: crate::standards::Role,
+) -> String {
+    let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
+    crate::standards::attach_to_prompt(prompt, role, &guidance)
 }
 
 /// The commit a plan's run starts from and the files its prompt lists

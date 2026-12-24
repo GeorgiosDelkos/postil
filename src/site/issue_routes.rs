@@ -11,13 +11,14 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::Site;
-use super::http::{parse_body, query_value, to_json};
+use super::http::{given, parse_body, to_json};
 use crate::error::{Error, Result};
 use crate::github::NewIssue;
 use crate::hub::HubItem;
 use crate::panics;
 use crate::run::{PlanRunEnd, PlanRunRequest};
 use crate::sync::lock;
+use crate::usage::now_secs;
 use crate::written;
 
 /// What the header of an issue-writing run names as its plan: the run is a read-only side run
@@ -96,10 +97,7 @@ impl Site {
         }
 
         let settings = self.current_settings();
-        let search_path = self.agents.wait();
-        let installed =
-            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
-        let choice = Self::resolve_plan_agent(&settings, None, None, None, &installed)?;
+        let choice = self.plan_agent(&settings, None, None, None)?;
         // The planner's agent, for a job that is no planning: it asks for no effort.
         let choice = crate::agents::AgentChoice {
             effort: crate::effort::EffortChoice::default(),
@@ -114,15 +112,12 @@ impl Site {
                 + 1
         );
 
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
         lock(&self.issue_drafts).insert(
             id.clone(),
             IssueDraft {
                 repo: request.repo.clone(),
                 said: context.to_owned(),
-                since,
+                since: now_secs(),
                 state: DraftState::Writing { run: None },
             },
         );
@@ -189,25 +184,22 @@ impl Site {
             let Some(draft) = drafts.get_mut(id) else {
                 return;
             };
-            if !matches!(draft.state, DraftState::Written { .. }) {
-                return;
-            }
 
-            let DraftState::Written {
-                labels,
-                title,
-                body,
-            } = std::mem::replace(&mut draft.state, DraftState::Opening)
-            else {
-                return;
-            };
-            (draft.repo.clone(), labels, title, body)
+            match std::mem::replace(&mut draft.state, DraftState::Opening) {
+                DraftState::Written {
+                    labels,
+                    title,
+                    body,
+                } => (draft.repo.clone(), labels, title, body),
+                other => {
+                    draft.state = other;
+
+                    return;
+                }
+            }
         };
 
-        let use_memory = super::hub_routes::triages_with_memory(
-            &self.current_settings(),
-            self.memory.is_ready(),
-        );
+        let use_memory = self.triages_with_memory();
         let open = |labels: &[String]| {
             let new = NewIssue {
                 title: &title,
@@ -276,16 +268,17 @@ impl Site {
     /// `GET /api/hub/issues/draft?id=`: how far the issue has come. Its end, done or failed, is
     /// told for as long as the page has not forgotten it (`hub_stop_issue_draft`).
     pub(super) fn hub_issue_draft(&self, query: &str) -> Result<Vec<u8>> {
-        let id = query_value(query, "id")
-            .ok_or_else(|| Error::BadRequest("expected ?id=<issue draft>".to_owned()))?;
+        let id = given(query, "id", "<issue draft>")?;
         self.open_written_issue(&id);
 
-        let unknown = || Error::BadRequest(format!("no issue is being written as {id}"));
         // What the run is doing is asked with the drafts' lock let go: the run's end takes it.
-        let writing = {
+        let (repo, run) = {
             let drafts = lock(&self.issue_drafts);
-            match &drafts.get(&id).ok_or_else(unknown)?.state {
-                DraftState::Writing { run } => Some((drafts[&id].repo.clone(), run.clone())),
+            let draft = drafts
+                .get(&id)
+                .ok_or_else(|| Error::BadRequest(format!("no issue is being written as {id}")))?;
+            match &draft.state {
+                DraftState::Writing { run } => (draft.repo.clone(), run.clone()),
                 DraftState::Written { .. } | DraftState::Opening => {
                     return Ok(to_json(&serde_json::json!({
                         "state": "writing",
@@ -293,14 +286,13 @@ impl Site {
                     })));
                 }
                 DraftState::Done { item, unlabelled } => {
-                    let reply = serde_json::json!({
+                    let mut reply = serde_json::json!({
                         "state": "done",
                         "item": item,
                         "unlabelled": unlabelled,
                     });
                     drop(drafts);
 
-                    let mut reply = reply;
                     reply["hub"] =
                         serde_json::to_value(self.hub_view()).unwrap_or(serde_json::Value::Null);
 
@@ -314,7 +306,6 @@ impl Site {
                 }
             }
         };
-        let (repo, run) = writing.ok_or_else(unknown)?;
         let live = run
             .as_deref()
             .and_then(|run| self.live_runner_at(Path::new(&repo))?.plan_run_live(run));

@@ -416,6 +416,18 @@ pub(super) fn required(query: &str, key: &str) -> Result<String> {
         .ok_or_else(|| Error::BadRequest(format!("expected ?{key}=<percent-encoded>")))
 }
 
+/// The value of `key` in `query`; without one, an error that asks for `?key=what`.
+pub(super) fn given(query: &str, key: &str, what: &str) -> Result<String> {
+    query_value(query, key).ok_or_else(|| Error::BadRequest(format!("expected ?{key}={what}")))
+}
+
+/// [`given`], with a blank value as good as none.
+pub(super) fn filled(query: &str, key: &str, what: &str) -> Result<String> {
+    query_value(query, key)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| Error::BadRequest(format!("expected ?{key}={what}")))
+}
+
 /// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
 /// it were not given.
 pub(super) fn query_param(query: &str, key: &str) -> Result<Option<String>> {

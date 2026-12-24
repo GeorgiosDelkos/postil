@@ -4,7 +4,7 @@ use wry::http::{Method, Request};
 
 use super::Site;
 use super::http::{
-    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_param, query_value, to_json,
+    Reply, given, json_or_error, not_allowed, not_found, on, parse_body, query_param, to_json,
 };
 use super::views::CheckView;
 use crate::agents::AgentChoice;
@@ -172,8 +172,7 @@ impl Site {
     /// below its nodes, and returns the analysis left as `GET /api/analysis` does: placed, with
     /// the files not on the map.
     fn delete_diagram(&self, query: &str) -> Result<Vec<u8>> {
-        let id = query_value(query, "diagram")
-            .ok_or_else(|| Error::BadRequest("expected ?diagram=<diagram id>".to_owned()))?;
+        let id = given(query, "diagram", "<diagram id>")?;
         let repo = self.repo()?;
         let left = analysis::delete(&repo, &id)?;
 

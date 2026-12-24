@@ -1,22 +1,20 @@
 //! The part of [`Site`] that answers the routes of the Hub, Autopilot's view and pause, the
-//! lanes' pipelines and a pull request's review: `/api/hub`, `/api/autopilot`, `/api/lane`,
-//! `/api/lanes`, `/api/pipelines` and `/api/pr`, with the bodies they read.
+//! lanes' pipelines and the work they leave: `/api/hub`, `/api/autopilot`, `/api/lane`,
+//! `/api/lanes`, `/api/pipelines` and `/api/work`, with the bodies they read.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wry::http::Method;
 
 use super::Site;
-use super::http::{
-    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
-};
+use super::http::{Reply, not_found, on, parse_body, query_value, to_json};
 use crate::error::{Error, Result};
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::run::pipeline::{
-    ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
+    ApproveGateRequest, PipelineRun, ReviseGateRequest, StartPipelineRequest,
 };
 use crate::settings::Settings;
 
@@ -37,21 +35,6 @@ struct DeleteWorkBody {
     seen: Option<Vec<String>>,
 }
 
-/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PrDraftCommentsFile {
-    version: u32,
-    comments: Vec<crate::github::PrReviewComment>,
-}
-
-/// The body of `POST /api/pr/draft-comments`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SavePrDraftCommentsBody {
-    number: u64,
-    comments: Vec<crate::github::PrReviewComment>,
-}
 /// The body of `POST /api/hub/repos`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -106,8 +89,8 @@ struct HubCloseIssueReply {
 }
 
 impl Site {
-    /// The replies to this file's routes, and 404 for any other path: [`Site::respond`] sends
-    /// here every path that is none of its own.
+    /// The replies to this file's routes and `pr_routes.rs`'s, and 404 for any other path:
+    /// [`Site::respond`] sends here every path that is none of its own.
     pub(super) fn respond_hub_or_lane(
         &self,
         path: &str,
@@ -119,6 +102,8 @@ impl Site {
             self.respond_hub(path, method, query, body)
         } else if path == "/api/autopilot" || path.starts_with("/api/autopilot/") {
             self.respond_autopilot(path, method, body)
+        } else if path.starts_with("/api/pr/") {
+            self.respond_pr(path, method, query, body)
         } else {
             self.respond_lane(path, method, query, body)
         }
@@ -173,6 +158,22 @@ impl Site {
         (self.signals.hub)();
 
         Ok(to_json(&self.autopilot_view()))
+    }
+
+    /// Whether a run or a plan with `settings` reads team memory: it is on, or on by itself
+    /// while `hippius-mem` is ready.
+    pub(super) fn uses_memory(&self, settings: &Settings) -> bool {
+        settings.team_memory().resolve(self.memory.is_ready())
+    }
+
+    /// Whether the Hub's triage reads team memory: the settings triage on their own, and
+    /// [`Site::uses_memory`].
+    pub(super) fn triages_with_memory(&self) -> bool {
+        let settings = self.current_settings();
+        // Asked even with triage off: the first question starts the check of `hippius-mem`.
+        let uses_memory = self.uses_memory(&settings);
+
+        settings.lanes().auto_triage && uses_memory
     }
 
     pub(super) fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
@@ -238,6 +239,25 @@ impl Site {
         })
     }
 
+    /// Refuses work on issue `number` of `repo_path` that has a pull request already
+    /// ([`Site::open_pr_for_issue`]); `instead_of` is what was asked for.
+    pub(super) fn refuse_if_issue_has_pr(
+        &self,
+        repo_path: &str,
+        number: u64,
+        instead_of: &str,
+    ) -> Result<()> {
+        let Some(pr) = self.open_pr_for_issue(repo_path, number) else {
+            return Ok(());
+        };
+
+        Err(Error::BadRequest(format!(
+            "issue #{number} already has {} {}; review or update that PR instead of {instead_of}",
+            pr.label,
+            pr.verb()
+        )))
+    }
+
     pub(super) fn hub_view(&self) -> crate::hub::HubView {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
@@ -264,10 +284,8 @@ impl Site {
                 || self.hub_repos(body),
             ),
             "/api/hub/sync" => on(method, &Method::POST, "POST with no body", || {
-                self.hub.sync_all(triages_with_memory(
-                    &self.current_settings(),
-                    self.memory.is_ready(),
-                ));
+                self.hub.sync_all(self.triages_with_memory());
+
                 Ok(to_json(&self.hub_view()))
             }),
             "/api/hub/evaluate" => on(
@@ -348,8 +366,7 @@ impl Site {
                     return Err(Error::BadRequest("expected path to monitor".to_owned()));
                 }
 
-                let use_memory =
-                    triages_with_memory(&self.current_settings(), self.memory.is_ready());
+                let use_memory = self.triages_with_memory();
                 let repo = Repo::open(Path::new(path))?;
                 self.add_project(repo.root())?;
                 self.hub.add_repo(repo.root(), use_memory)?;
@@ -375,7 +392,7 @@ impl Site {
             // Fail fast before mutating cache or recalling memory when closing or unconfigured.
             let settings = self.current_settings();
             let agent = self.require_forced_eval_agent(&settings)?;
-            let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+            let use_memory = self.uses_memory(&settings);
             let item =
                 self.hub
                     .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
@@ -410,27 +427,20 @@ impl Site {
             .hub
             .cached_repo(&request.repo)
             .or_else(|| Repo::open(Path::new(&request.repo)).ok().map(Arc::new));
+        let active = |p: &PipelineRun| {
+            p.kind == WorkKind::Issue && p.number == request.number && p.status.is_active()
+        };
         let active_pipe = repo.as_deref().and_then(|repo| {
             self.live_runner_at(repo.root())
                 .and_then(|runner| {
                     runner.with_pipelines(|list| {
-                        list.iter()
-                            .find(|p| {
-                                p.kind == WorkKind::Issue
-                                    && p.number == request.number
-                                    && p.status.is_active()
-                            })
-                            .map(|p| p.id.clone())
+                        list.iter().find(|p| active(p)).map(|p| p.id.clone())
                     })
                 })
                 .or_else(|| {
                     crate::run::pipeline::read_pipelines_summary(&repo.pipelines_file())
                         .into_iter()
-                        .find(|p| {
-                            p.kind == WorkKind::Issue
-                                && p.number == request.number
-                                && p.status.is_active()
-                        })
+                        .find(active)
                         .map(|p| p.id)
                 })
         });
@@ -458,13 +468,7 @@ impl Site {
             runner.retire_for_closed_pr_or_issues(None, &[request.number]);
         }
 
-        let still_open = self.hub.open_issue_numbers(repo_root);
-        if self.plans.retire_for_closed_issues(
-            &request.repo,
-            &[request.number],
-            still_open.as_ref(),
-        ) > 0
-        {
+        if self.retire_plans(repo_root, &[request.number]) > 0 {
             (self.signals.hub)();
         }
 
@@ -476,8 +480,7 @@ impl Site {
         }))
     }
 
-    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and
-    /// `/api/pr/submit-review`.
+    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*` and `/api/work/*`.
     fn respond_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
         match path {
             "/api/lanes/preview" => on(
@@ -532,36 +535,6 @@ impl Site {
             "/api/work/clear-done" => on(method, &Method::POST, "POST with no body", || {
                 self.clear_done_work()
             }),
-            "/api/pr/submit-review" => on(
-                method,
-                &Method::POST,
-                "POST {\"number\": ..., \"verdict\": ..., ...}",
-                || self.submit_pr_review(body),
-            ),
-            "/api/pr/ready" => on(
-                method,
-                &Method::POST,
-                "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
-                || self.pr_mark_ready(body),
-            ),
-            "/api/pr/diff" => on(method, &Method::GET, "GET ?number=<n>", || {
-                self.pr_diff_detail(query)
-            }),
-            "/api/pr/checks" => on(method, &Method::GET, "GET ?target=<url-or-number>", || {
-                self.pr_checks(query)
-            }),
-            "/api/pr/check-log" => on(method, &Method::GET, "GET ?run_id=<id>", || {
-                self.pr_check_log(query)
-            }),
-            "/api/pr/comments" => on(method, &Method::GET, "GET ?number=<n>", || {
-                self.pr_comments(query)
-            }),
-            "/api/pr/draft-comments" => match *method {
-                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
-                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
-                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
-                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
-            },
             _ => not_found(),
         }
     }
@@ -630,27 +603,20 @@ impl Site {
     fn start_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let use_memory = self.uses_memory(&settings);
 
         // The runner's own repository, so the item is looked up where it starts.
         let runner = self.runner_in(query, true)?;
         let repo_root = runner.repo().root().to_string_lossy().into_owned();
-        if request.kind == WorkKind::Issue
-            && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
-        {
-            return Err(Error::BadRequest(format!(
-                "issue #{} already has {} {}; review or update that PR instead of starting \
-                 a new implementation",
+        if request.kind == WorkKind::Issue {
+            self.refuse_if_issue_has_pr(
+                &repo_root,
                 request.number,
-                pr.label,
-                pr.verb()
-            )));
+                "starting a new implementation",
+            )?;
         }
 
         self.fill_start_request(&mut request, &repo_root, use_memory);
-        if !use_memory {
-            request.memories.clear();
-        }
 
         let pipeline = runner.start_pipeline(request, &settings)?;
 
@@ -665,13 +631,10 @@ impl Site {
     fn resolve_conflicts(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let use_memory = self.uses_memory(&settings);
         let runner = self.runner_in(query, true)?;
         let repo_root = runner.repo().root().to_string_lossy().into_owned();
         self.fill_start_request(&mut request, &repo_root, use_memory);
-        if !use_memory {
-            request.memories.clear();
-        }
 
         let started = runner.resolve_conflicts(request, &settings)?;
 
@@ -679,7 +642,8 @@ impl Site {
     }
 
     /// Fills in from the Hub's cached item what a start request left out (the page sends only
-    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`).
+    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`). Leaves
+    /// it no memories unless `use_memory`.
     pub(super) fn fill_start_request(
         &self,
         request: &mut StartPipelineRequest,
@@ -737,6 +701,10 @@ impl Site {
             if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
                 request.is_draft = Some(cached.is_draft);
             }
+        }
+
+        if !use_memory {
+            request.memories.clear();
         }
     }
 
@@ -800,12 +768,6 @@ impl Site {
         Ok(to_json(&self.hub_view()))
     }
 
-    fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
-        let outcome = self.runner()?.submit_pr_review(&request)?;
-        Ok(to_json(&outcome))
-    }
-
     fn delete_work_item(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: DeleteWorkBody = parse_body(body, Error::BadRequest)?;
         let runner = self.runner()?;
@@ -820,200 +782,6 @@ impl Site {
         Ok(to_json(&report))
     }
 
-    /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
-    /// has it now, and, for review `pipeline` of it, the diff that review read in place of
-    /// the current one, with `reviewedOid`, the commit it was at. A review is posted against
-    /// that commit and folds its comments by that diff (`Runner::submit_pr_review`): the
-    /// engineer's comments are placed on the same lines as the review's, though the pull
-    /// request moved on since. Without the review's diff and commit (its file is gone), the
-    /// current diff, and no `reviewedOid`.
-    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct PrDiffDetail {
-            #[serde(flatten)]
-            detail: crate::github::GhPrDetail,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            reviewed_oid: Option<String>,
-        }
-
-        let number = parse_pr_number_query(query)?;
-        let (repo, runner) = self.repo_and_runner()?;
-        let reviewed = super::http::query_param(query, "pipeline")?
-            .and_then(|id| runner.pipeline(&id))
-            .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
-            .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
-
-        let (gh, search_path) = self.gh()?;
-        let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
-            (Some(oid), Some(diff.to_string()))
-        });
-        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
-
-        Ok(to_json(&PrDiffDetail {
-            detail,
-            reviewed_oid,
-        }))
-    }
-
-    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
-        let target = query_value(query, "target")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
-
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
-
-        Ok(to_json(&checks))
-    }
-
-    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
-        let run_id = query_value(query, "run_id")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
-
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
-
-        Ok(to_json(&serde_json::json!({ "log": log })))
-    }
-
-    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
-
-        Ok(to_json(&comments))
-    }
-
-    fn pr_mark_ready(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct PrReadyBody {
-            target: String,
-            #[serde(default)]
-            repo: Option<String>,
-        }
-
-        let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
-        let target = request.target.trim();
-        if target.is_empty() {
-            return Err(Error::BadRequest("target must not be empty".to_owned()));
-        }
-
-        let repo = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => Arc::new(Repo::open(Path::new(path))?),
-            _ => self.repo()?,
-        };
-        let repo_root = repo.root().to_string_lossy().into_owned();
-        let (gh, search_path) = self.gh()?;
-        crate::github::pr_ready(&gh, repo.root(), &search_path, target)?;
-        self.hub.mark_ready(&repo_root, target);
-
-        // Its thread, Autopilot's or one that pushes to it, offers Merge from now on: its record
-        // said a draft. A number is the Hub's item's; with none held, the next fetch tells it.
-        let url = if target.contains("/pull/") {
-            Some(target.to_owned())
-        } else {
-            target
-                .parse()
-                .ok()
-                .and_then(|number| {
-                    self.hub
-                        .find_item(&repo_root, WorkKind::PullRequest, number)
-                })
-                .map(|item| item.url)
-        };
-        // A record that cannot be written now is put right by that fetch.
-        if let Some(url) = url {
-            drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
-        }
-
-        Ok(to_json(&serde_json::json!({ "ok": true })))
-    }
-
-    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, number);
-        let comments = match load_pr_drafts(&path) {
-            crate::files::Stored::Current(comments) => comments,
-            crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
-            crate::files::Stored::Nothing => Vec::new(),
-        };
-
-        Ok(to_json(&comments))
-    }
-
-    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
-        if request.number == 0 {
-            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
-        }
-
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, request.number);
-        let _held =
-            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
-                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
-                    record: crate::error::Record::PrDrafts,
-                    path: path.clone(),
-                    seconds: crate::files::LOCK_WAIT.as_secs(),
-                },
-                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
-                    path: path.clone(),
-                    source,
-                },
-            })?;
-
-        // Not written over: what a newer Postil saved, this one could not read back.
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts {
-                number: request.number,
-            });
-        }
-
-        let stored = PrDraftCommentsFile {
-            version: PR_DRAFTS_VERSION,
-            comments: request.comments,
-        };
-        crate::files::save_json(&path, &stored)
-            .map_err(|source| Error::WritePrDrafts { path, source })?;
-
-        Ok(to_json(&stored.comments))
-    }
-
-    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, number);
-        let _held =
-            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
-                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
-                    record: crate::error::Record::PrDrafts,
-                    path: path.clone(),
-                    seconds: crate::files::LOCK_WAIT.as_secs(),
-                },
-                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
-                    path: path.clone(),
-                    source,
-                },
-            })?;
-
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts { number });
-        }
-
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(b"[]".to_vec()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
-            Err(source) => Err(Error::WritePrDrafts { path, source }),
-        }
-    }
-
     /// The reply to `POST /api/lane/retry`: starts the failed or stopped pipeline in the body
     /// again from the stage it ended at, and answers the pipeline.
     fn retry_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
@@ -1021,16 +789,12 @@ impl Site {
         let runner = self.runner_in(query, true)?;
         if let Some(existing) = runner.pipeline(&request.pipeline)
             && existing.kind == WorkKind::Issue
-            && let Some(pr) =
-                self.open_pr_for_issue(&runner.repo().root().to_string_lossy(), existing.number)
         {
-            return Err(Error::BadRequest(format!(
-                "issue #{} already has {} {}; review or update that PR instead of retrying \
-                 implementation",
+            self.refuse_if_issue_has_pr(
+                &runner.repo().root().to_string_lossy(),
                 existing.number,
-                pr.label,
-                pr.verb()
-            )));
+                "retrying implementation",
+            )?;
         }
 
         let pipeline = runner.retry_pipeline(&request.pipeline)?;
@@ -1049,40 +813,4 @@ impl IssuePrBlock {
     pub(super) const fn verb(&self) -> &'static str {
         if self.merged { "merged" } else { "open" }
     }
-}
-
-/// The version [`PrDraftCommentsFile`] is saved at.
-const PR_DRAFTS_VERSION: u32 = 2;
-
-/// The draft comments saved at `path`, when the file is at [`PR_DRAFTS_VERSION`].
-fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
-    use crate::files::{Stored, load_versioned};
-    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
-        Stored::Current(stored) => Stored::Current(stored.comments),
-        Stored::Newer => Stored::Newer,
-        Stored::Nothing => Stored::Nothing,
-    }
-}
-
-/// Where the draft comments on pull request `number` are saved.
-fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
-    repo.postil_dir()
-        .join("pr-reviews")
-        .join(format!("PR{number}.json"))
-}
-
-/// Whether the Hub's triage reads team memory: when the settings triage on their own and team
-/// memory is on (or auto while `hippius-mem` is ready).
-pub(super) fn triages_with_memory(settings: &Settings, memory_ready: bool) -> bool {
-    settings.lanes().auto_triage && settings.team_memory().resolve(memory_ready)
-}
-
-fn parse_pr_number_query(query: &str) -> Result<u64> {
-    let raw = query_value(query, "number")
-        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
-    raw.trim()
-        .parse::<u64>()
-        .ok()
-        .filter(|&n| n >= 1)
-        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
 }
