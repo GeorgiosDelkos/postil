@@ -61,6 +61,9 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     if (ui.stagePreviewError) ui.stagePreviewKey = null;
   }
 
+  const evaluate = ({ repoPath, kind, number }, force) =>
+    postJson("api/hub/evaluate", { repo: repoPath, kind, number, force });
+
   /**
    * Asks the backend to queue a read-only background AI evaluation when the opened issue's
    * cached evaluation is missing or past the freshness timer (independent of Autopilot).
@@ -82,12 +85,7 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     ui.autoEvaluating.add(key);
     const seq = ui.loadSeq;
     try {
-      const updated = await postJson("api/hub/evaluate", {
-        repo: item.repoPath,
-        kind: item.kind,
-        number: item.number,
-        force: false,
-      });
+      const updated = await evaluate(item, false);
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
         if (idx >= 0) {
@@ -174,12 +172,7 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     ui.evaluatingKey = targetKey;
     render();
     try {
-      const updated = await postJson("api/hub/evaluate", {
-        repo: item.repoPath,
-        kind: item.kind,
-        number: item.number,
-        force: true,
-      });
+      const updated = await evaluate(item, true);
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
         if (idx >= 0) {
@@ -204,21 +197,33 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     }
   }
 
-  /**
-   * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
-   * read it, apart from `extraInstructions`, which are the engineer's.
-   */
-  async function startSelected(
-    item,
-    lane,
-    extraInstructions = null,
-    { writablePr = null, resolveConflicts = null } = {},
-  ) {
+  // Starts what `request()` describes, one at a time.
+  async function launch(request) {
     if (ui.launching) return;
 
     ui.launching = true;
     render();
     try {
+      await launchLane(request());
+    } catch (error) {
+      onError(errorText(error));
+    } finally {
+      ui.launching = false;
+      render();
+    }
+  }
+
+  /**
+   * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
+   * read it, apart from `extraInstructions`, which are the engineer's.
+   */
+  function startSelected(
+    item,
+    lane,
+    extraInstructions = null,
+    { writablePr = null, resolveConflicts = null } = {},
+  ) {
+    return launch(() => {
       const stages = activeStages();
       const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
       const shouldResolveConflicts = isWritablePr && (resolveConflicts ?? isConflictingPr(item));
@@ -255,33 +260,15 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
         }
       }
 
-      await launchLane(payload);
-    } catch (error) {
-      onError(errorText(error));
-    } finally {
-      ui.launching = false;
-      render();
-    }
+      return payload;
+    });
   }
 
   /**
    * Resolves the merge conflicts of the pull request `item`: the server asks the thread that
    * holds it, or starts one run of one stage. `lane` is never started.
    */
-  async function resolveConflictsOf(item, lane) {
-    if (ui.launching) return;
-
-    ui.launching = true;
-    render();
-    try {
-      await launchLane(conflictRequest(item, lane));
-    } catch (error) {
-      onError(errorText(error));
-    } finally {
-      ui.launching = false;
-      render();
-    }
-  }
+  const resolveConflictsOf = (item, lane) => launch(() => conflictRequest(item, lane));
 
   return {
     applyLaneState,

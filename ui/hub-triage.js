@@ -8,6 +8,7 @@ import { el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { filesLabel, duplicateNote, formatAge, issueHasReadyPr, itemKey } from "./hub.js";
 import { canRetryPipeline } from "./runs-overview.js";
+import { prStageOfPipeline } from "./timeline-model.js";
 
 const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
 
@@ -132,9 +133,7 @@ export function triageParts({
         if (isActiveRepo && onJumpToStage) {
           const targetStage =
             item.kind === "pullRequest"
-              ? pipe.writablePr
-                ? "fix"
-                : "review_ci"
+              ? prStageOfPipeline(pipe)
               : pr || linkedOpenPr
                 ? "review_ci"
                 : pipe.status === "completed" && threadState === "open"
