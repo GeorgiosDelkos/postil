@@ -1,0 +1,309 @@
+//! The routes of a pull request on GitHub, by its number: `/api/pr` and those under it: its diff,
+//! checks and comments, marking it ready, submitting its review, and the engineer's own draft
+//! comments on it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use wry::http::Method;
+
+use super::Site;
+use super::http::{
+    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
+};
+use crate::error::{Error, Result};
+use crate::lane::WorkKind;
+use crate::repo::Repo;
+use crate::run::pipeline::SubmitPrReviewRequest;
+
+/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrDraftCommentsFile {
+    version: u32,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+
+/// The body of `POST /api/pr/draft-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePrDraftCommentsBody {
+    number: u64,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+
+impl Site {
+    /// The replies to the routes under `/api/pr/`.
+    pub(super) fn respond_pr(
+        &self,
+        path: &str,
+        method: &Method,
+        query: &str,
+        body: &[u8],
+    ) -> Reply {
+        match path {
+            "/api/pr/submit-review" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"verdict\": ..., ...}",
+                || self.submit_pr_review(body),
+            ),
+            "/api/pr/ready" => on(
+                method,
+                &Method::POST,
+                "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
+                || self.pr_mark_ready(body),
+            ),
+            "/api/pr/diff" => on(method, &Method::GET, "GET ?number=<n>", || {
+                self.pr_diff_detail(query)
+            }),
+            "/api/pr/checks" => on(method, &Method::GET, "GET ?target=<url-or-number>", || {
+                self.pr_checks(query)
+            }),
+            "/api/pr/check-log" => on(method, &Method::GET, "GET ?run_id=<id>", || {
+                self.pr_check_log(query)
+            }),
+            "/api/pr/comments" => on(method, &Method::GET, "GET ?number=<n>", || {
+                self.pr_comments(query)
+            }),
+            "/api/pr/draft-comments" => match *method {
+                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
+                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
+                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
+                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
+            },
+            _ => not_found(),
+        }
+    }
+
+    fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
+        let outcome = self.runner()?.submit_pr_review(&request)?;
+        Ok(to_json(&outcome))
+    }
+
+    /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
+    /// has it now, and, for review `pipeline` of it, the diff that review read in place of
+    /// the current one, with `reviewedOid`, the commit it was at. A review is posted against
+    /// that commit and folds its comments by that diff (`Runner::submit_pr_review`): the
+    /// engineer's comments are placed on the same lines as the review's, though the pull
+    /// request moved on since. Without the review's diff and commit (its file is gone), the
+    /// current diff, and no `reviewedOid`.
+    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrDiffDetail {
+            #[serde(flatten)]
+            detail: crate::github::GhPrDetail,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reviewed_oid: Option<String>,
+        }
+
+        let number = parse_pr_number_query(query)?;
+        let (repo, runner) = self.repo_and_runner()?;
+        let reviewed = super::http::query_param(query, "pipeline")?
+            .and_then(|id| runner.pipeline(&id))
+            .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
+            .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
+
+        let (gh, search_path) = self.gh()?;
+        let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
+            (Some(oid), Some(diff.to_string()))
+        });
+        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
+
+        Ok(to_json(&PrDiffDetail {
+            detail,
+            reviewed_oid,
+        }))
+    }
+
+    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
+        let target = query_value(query, "target")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
+
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
+
+        Ok(to_json(&checks))
+    }
+
+    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
+        let run_id = query_value(query, "run_id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
+
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
+
+        Ok(to_json(&serde_json::json!({ "log": log })))
+    }
+
+    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
+
+        Ok(to_json(&comments))
+    }
+
+    fn pr_mark_ready(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PrReadyBody {
+            target: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+
+        let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
+        let target = request.target.trim();
+        if target.is_empty() {
+            return Err(Error::BadRequest("target must not be empty".to_owned()));
+        }
+
+        let repo = match request.repo.as_deref() {
+            Some(path) if !path.trim().is_empty() => Arc::new(Repo::open(Path::new(path))?),
+            _ => self.repo()?,
+        };
+        let repo_root = repo.root().to_string_lossy().into_owned();
+        let (gh, search_path) = self.gh()?;
+        crate::github::pr_ready(&gh, repo.root(), &search_path, target)?;
+        self.hub.mark_ready(&repo_root, target);
+
+        // Its thread, Autopilot's or one that pushes to it, offers Merge from now on: its record
+        // said a draft. A number is the Hub's item's; with none held, the next fetch tells it.
+        let url = if target.contains("/pull/") {
+            Some(target.to_owned())
+        } else {
+            target
+                .parse()
+                .ok()
+                .and_then(|number| {
+                    self.hub
+                        .find_item(&repo_root, WorkKind::PullRequest, number)
+                })
+                .map(|item| item.url)
+        };
+        // A record that cannot be written now is put right by that fetch.
+        if let Some(url) = url {
+            drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
+        }
+
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, number);
+        let comments = match load_pr_drafts(&path) {
+            crate::files::Stored::Current(comments) => comments,
+            crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
+            crate::files::Stored::Nothing => Vec::new(),
+        };
+
+        Ok(to_json(&comments))
+    }
+
+    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
+        if request.number == 0 {
+            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
+        }
+
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, request.number);
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
+
+        // Not written over: what a newer Postil saved, this one could not read back.
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
+            return Err(Error::NewerPrDrafts {
+                number: request.number,
+            });
+        }
+
+        let stored = PrDraftCommentsFile {
+            version: PR_DRAFTS_VERSION,
+            comments: request.comments,
+        };
+        crate::files::save_json(&path, &stored)
+            .map_err(|source| Error::WritePrDrafts { path, source })?;
+
+        Ok(to_json(&stored.comments))
+    }
+
+    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, number);
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
+
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
+            return Err(Error::NewerPrDrafts { number });
+        }
+
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(b"[]".to_vec()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
+            Err(source) => Err(Error::WritePrDrafts { path, source }),
+        }
+    }
+}
+
+/// The version [`PrDraftCommentsFile`] is saved at.
+const PR_DRAFTS_VERSION: u32 = 2;
+
+/// The draft comments saved at `path`, when the file is at [`PR_DRAFTS_VERSION`].
+fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
+    use crate::files::{Stored, load_versioned};
+    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
+        Stored::Current(stored) => Stored::Current(stored.comments),
+        Stored::Newer => Stored::Newer,
+        Stored::Nothing => Stored::Nothing,
+    }
+}
+
+/// Where the draft comments on pull request `number` are saved.
+fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
+    repo.postil_dir()
+        .join("pr-reviews")
+        .join(format!("PR{number}.json"))
+}
+
+fn parse_pr_number_query(query: &str) -> Result<u64> {
+    let raw = query_value(query, "number")
+        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
+}

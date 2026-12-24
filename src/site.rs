@@ -19,6 +19,7 @@ mod image_routes;
 mod issue_routes;
 mod memory_routes;
 mod plan_routes;
+mod pr_routes;
 mod projects;
 mod run_routes;
 mod settings_routes;
