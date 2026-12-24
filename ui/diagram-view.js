@@ -4,7 +4,7 @@
 // the other diagram-*.js files the parts around the diagram.
 //
 // The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
-// time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
+// time the map opens or a Markdown flowchart is drawn (dagre.js, `loadDagre`), so a window that
 // does neither never loads it. Every label, summary and detail is an agent's text: it is set
 // as text, and the detail through the Markdown subset (markdown-view.js, `fillMarkdown`), never
 // as HTML.
@@ -30,8 +30,8 @@ import {
   firstFound,
   searchNodes,
 } from "./diagram.js";
+import { loadDagre } from "./dagre.js";
 import { backButton, el, isComposing, keepFocus, plainButton } from "./dom.js";
-import { loadDagre } from "./mermaid.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";

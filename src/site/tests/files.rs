@@ -435,7 +435,7 @@ fn every_vendor_file_is_served() {
 
     assert_eq!(served, ["dagre.min.js"]);
     assert!(
-        include_str!("../../../ui/mermaid.js").contains("\"vendor/dagre.min.js\""),
+        include_str!("../../../ui/dagre.js").contains("\"vendor/dagre.min.js\""),
         "the map and Markdown diagrams load the served path"
     );
 
