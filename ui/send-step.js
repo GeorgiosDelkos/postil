@@ -351,8 +351,13 @@ export function sendStep({
     if (sendingAlone.has(note.id)) return;
 
     sendingAlone.add(note.id);
-    if (await startRun([note.id], agent)) showTab("notes");
-    sendingAlone.delete(note.id);
+    try {
+      if (await startRun([note.id], agent)) showTab("notes");
+    } catch (error) {
+      showError(errorText(error));
+    } finally {
+      sendingAlone.delete(note.id);
+    }
   }
 
   // Starts a run of `ids` with `agent`. Returns whether it started; why it did not is shown.
