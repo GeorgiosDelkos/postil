@@ -5,7 +5,7 @@
 
 import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
-import { fetchJson, fetchText, hubLoading } from "./hub-load.js";
+import { fetchJson, hubLoading, postJson, postText } from "./hub-load.js";
 import { issueWriting } from "./hub-writing.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { blockerOf } from "./blocked.js";
@@ -45,7 +45,7 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import { el, keepFocus, plainButton, webUrl } from "./dom.js";
+import { el, errorText, keepFocus, plainButton, webUrl } from "./dom.js";
 import { actOnSecondClick, forgetArmed } from "./second-click.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -339,6 +339,7 @@ export function hubView({
 
   const {
     load,
+    takeHub,
     setHub,
     syncPoll,
     refreshInBackground,
@@ -368,8 +369,7 @@ export function hubView({
       selectedItem: () => activeUnifiedItem(buildModel()),
       newPlan: onCreatePlan && newPlan,
       render,
-      setHub,
-      syncPoll,
+      takeHub,
       onNotice,
       onError,
     },
@@ -384,7 +384,7 @@ export function hubView({
   function goToPipeline(repoPath, pipelineId, runId) {
     if (!openPipeline) return;
     void Promise.resolve(openPipeline({ repoPath, pipelineId, runId })).catch((error) =>
-      onError(String(error?.message ?? error)),
+      onError(errorText(error)),
     );
   }
 
@@ -411,7 +411,7 @@ export function hubView({
     try {
       await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     }
   }
 
@@ -419,14 +419,11 @@ export function hubView({
   // as it is (issue #340); the Hub reads itself again once it has.
   async function stopElsewhere(item, runId) {
     try {
-      await fetchText(repoRoute("api/run/cancel", item.repoPath), {
-        method: "POST",
-        body: JSON.stringify({ run: runId }),
-      });
+      await postText(repoRoute("api/run/cancel", item.repoPath), { run: runId });
       onNotice?.(`Stopping ${runId} in ${item.repoName}`);
       refreshInBackground();
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     }
   }
 
@@ -785,14 +782,11 @@ export function hubView({
     ui.autoEvaluating.add(key);
     const seq = ui.loadSeq;
     try {
-      const updated = await fetchJson("api/hub/evaluate", {
-        method: "POST",
-        body: JSON.stringify({
-          repo: item.repoPath,
-          kind: item.kind,
-          number: item.number,
-          force: false,
-        }),
+      const updated = await postJson("api/hub/evaluate", {
+        repo: item.repoPath,
+        kind: item.kind,
+        number: item.number,
+        force: false,
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
@@ -852,7 +846,7 @@ export function hubView({
       render();
     } catch (error) {
       if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
-      ui.stagePreviewError = String(error.message ?? error);
+      ui.stagePreviewError = errorText(error);
       render();
     }
   }
@@ -884,14 +878,11 @@ export function hubView({
     ui.evaluatingKey = targetKey;
     render();
     try {
-      const updated = await fetchJson("api/hub/evaluate", {
-        method: "POST",
-        body: JSON.stringify({
-          repo: item.repoPath,
-          kind: item.kind,
-          number: item.number,
-          force: true,
-        }),
+      const updated = await postJson("api/hub/evaluate", {
+        repo: item.repoPath,
+        kind: item.kind,
+        number: item.number,
+        force: true,
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
@@ -910,7 +901,7 @@ export function hubView({
         retryFailedPreview();
       }
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       if (ui.evaluatingKey === targetKey) ui.evaluatingKey = null;
       render();
@@ -970,7 +961,7 @@ export function hubView({
 
       await launchLane(payload);
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.launching = false;
       render();
@@ -989,7 +980,7 @@ export function hubView({
     try {
       await launchLane(conflictRequest(item, lane));
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.launching = false;
       render();
@@ -1002,12 +993,9 @@ export function hubView({
     const prev = labelEl.textContent;
     labelEl.textContent = "Marking ready…";
     try {
-      await fetchJson("api/pr/ready", {
-        method: "POST",
-        body: JSON.stringify({
-          target: item.url || String(item.number),
-          repo: item.repoPath,
-        }),
+      await postJson("api/pr/ready", {
+        target: item.url || String(item.number),
+        repo: item.repoPath,
       });
 
       // Ready now, though the sync that reads it back is still to come: drawn so at once, so
@@ -1022,7 +1010,7 @@ export function hubView({
 
       void load({ sync: true });
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       button.disabled = false;
       labelEl.textContent = prev;
     }
@@ -2695,14 +2683,15 @@ export function hubView({
         ui.elsewhereThreads.set(at, { id, pullRequestWork: { kind: "updating" } });
         render();
         try {
-          await fetchText(repoRoute("api/thread/pr/merge", repoPath), {
-            method: "POST",
-            body: JSON.stringify({ thread: id, method: "merge", cleanup: true }),
+          await postText(repoRoute("api/thread/pr/merge", repoPath), {
+            thread: id,
+            method: "merge",
+            cleanup: true,
           });
         } catch (error) {
           ui.elsewhereThreads.delete(at);
           ui.mergeRefusedByItem.set(selected.id, {
-            message: String(error?.message ?? error),
+            message: errorText(error),
             at: stand(),
           });
           render();

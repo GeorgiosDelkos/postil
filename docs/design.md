@@ -443,7 +443,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, and the item opened from the timeline with its lane picker. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, and the item opened from the timeline with its lane picker. |
 | `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |

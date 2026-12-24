@@ -1,7 +1,12 @@
 // The issues the Hub has agents write (src/site/issue_routes.rs): the sheet one is asked for in,
 // following each until GitHub has it, and its lane on the timeline.
+//
+// What the engineer said goes to an agent that reads the code and writes the title and the
+// text; Postil opens the issue from its reply. Meanwhile it has a lane among what is worked
+// on, and what was said is kept: a failure opens the sheet again with it.
 
-import { fetchJson } from "./hub-load.js";
+import { errorText } from "./dom.js";
+import { fetchJson, postJson } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { openNewSheet } from "./new-sheet.js";
 
@@ -11,8 +16,7 @@ export function issueWriting({
   selectedItem,
   newPlan,
   render,
-  setHub,
-  syncPoll,
+  takeHub,
   onNotice,
   onError,
 }) {
@@ -46,22 +50,12 @@ export function issueWriting({
     });
   }
 
-  // ---- A new issue, written by an agent (src/site/issue_routes.rs) --------------------------
-  //
-  // What the engineer said goes to an agent that reads the code and writes the title and the
-  // text; Postil opens the issue from its reply. Meanwhile it has a lane among what is worked
-  // on, and what was said is kept: a failure opens the sheet again with it.
-
   // Starts one, and resolves once its run is started: the rest goes on behind.
   async function writeIssue({ repo, context, labels = [] }) {
     const said = context.trim();
-    const { id } = await fetchJson("api/hub/issues", {
-      method: "POST",
-      body: JSON.stringify({ repo, context: said, labels }),
-    });
-    ui.writing.set(id, { id, repo, context: said, labels, activity: "", since: Date.now() / 1000 });
+    const { id } = await postJson("api/hub/issues", { repo, context: said, labels });
+    follow({ id, repo, context: said, labels, since: Date.now() / 1000 });
     render();
-    void followIssue(id);
   }
 
   // The issues on their way that this page does not follow: those asked for before it was
@@ -76,23 +70,31 @@ export function issueWriting({
 
     for (const draft of drafts ?? []) {
       if (ui.writing.has(draft.id)) continue;
-      ui.writing.set(draft.id, {
+      follow({
         id: draft.id,
         repo: draft.repo,
         context: draft.said,
         labels: [],
-        activity: "",
         since: draft.since,
       });
-      void followIssue(draft.id);
     }
 
     if (ui.shown && !ui.selectedId) render();
   }
 
+  // Gives the issue `asked` for a lane, and follows it to its end.
+  function follow(asked) {
+    ui.writing.set(asked.id, { ...asked, activity: "" });
+    void followIssue(asked.id);
+  }
+
+  // Keeps what `writing` was asked with, for the sheet to open with it.
+  function keepWords(writing) {
+    ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+  }
+
   // Stops or forgets an issue on the server; the reply says whether `gh` is opening it already.
-  const forgetIssue = (id) =>
-    fetchJson("api/hub/issues/draft/stop", { method: "POST", body: JSON.stringify({ id }) });
+  const forgetIssue = (id) => postJson("api/hub/issues/draft/stop", { id });
 
   // The lane's button: the run is stopped and nothing is opened, unless GitHub already has it.
   async function stopIssue(id) {
@@ -107,13 +109,13 @@ export function issueWriting({
         return;
       }
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
 
       return;
     }
 
     ui.writing.delete(id);
-    ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+    keepWords(writing);
     render();
     onNotice?.("Stopped. No issue was opened; what you wrote is kept for the next one.");
   }
@@ -133,7 +135,7 @@ export function issueWriting({
         // One answer lost is not the end; the server no longer knowing it is.
         misses += 1;
         if (misses < 3) continue;
-        reply = { state: "failed", error: String(error?.message ?? error) };
+        reply = { state: "failed", error: errorText(error) };
       }
 
       // Stopped from its lane while this was asked.
@@ -152,17 +154,14 @@ export function issueWriting({
       // The end was seen: the server may forget it. Until then it tells it again.
       forgetIssue(id).catch(() => {});
       if (reply.state === "done") {
-        ++ui.loadSeq;
-        setHub(reply.hub);
         ui.lastAutoSyncMs = Date.now();
-        syncPoll();
-        render();
+        takeHub(reply.hub);
         const opened = `Opened issue #${reply.item.number}: ${reply.item.title}`;
         onNotice?.(reply.unlabelled ? `${opened} (GitHub refused its labels)` : opened);
       } else {
         render();
         // What was said is not lost: the sheet opens with it, to be sent again.
-        ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+        keepWords(writing);
         onError(`The issue was not opened: ${reply.error}`);
       }
 

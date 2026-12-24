@@ -1,13 +1,14 @@
 // What the Hub reads from the server and when it reads it again, and the changes asked of it whose
 // answer is the Hub anew: its repositories, its events, a Plan Gate and Autopilot's pause.
 
+import { errorText } from "./dom.js";
 import { keepMarkedReady } from "./hub.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
 
-export async function fetchText(route, init) {
+async function fetchText(route, init) {
   const response = await fetch(route, init);
   const text = await response.text();
   if (!response.ok) throw new Error(text);
@@ -18,6 +19,11 @@ export async function fetchText(route, init) {
 export async function fetchJson(route, init) {
   return JSON.parse(await fetchText(route, init));
 }
+
+// Posts `body` as JSON, and resolves to the reply: `postText` as it came, `postJson` parsed.
+export const postText = (route, body) =>
+  fetchText(route, { method: "POST", body: JSON.stringify(body) });
+export const postJson = async (route, body) => JSON.parse(await postText(route, body));
 
 export function hubLoading({
   ui,
@@ -48,7 +54,7 @@ export function hubLoading({
 
         return answer;
       } catch (error) {
-        failed.set(what, String(error?.message ?? error));
+        failed.set(what, errorText(error));
 
         return null;
       }
@@ -82,12 +88,12 @@ export function hubLoading({
         ui.autopilot !== null &&
         (autopilotText === null || autopilotText === ui.lastAutopilotText);
       if (hubUnchanged && autopilotUnchanged) {
-        const drawn = JSON.stringify([...ui.failedReads]);
+        const drawn = failuresText();
         setFailedReads(failed, autopilotSeq);
         ui.recent = recent ?? ui.recent;
         onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
-        if (JSON.stringify([...ui.failedReads]) !== drawn) render();
+        if (failuresText() !== drawn) render();
 
         return;
       }
@@ -127,19 +133,21 @@ export function hubLoading({
       render();
     } catch (error) {
       // A sync the engineer asked for says why it failed, even once newer state is drawn.
-      if (!background) onError(String(error.message ?? error));
+      if (!background) onError(errorText(error));
       // A newer load replaced this one: its own end schedules the next poll.
       if (seq !== ui.loadSeq) return;
 
       // Polling goes on while the last state read says there is something to wait for, less
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
-      failed.set("hub", String(error?.message ?? error));
+      failed.set("hub", errorText(error));
       setFailedReads(failed, autopilotSeq);
       syncPoll();
       render();
     }
   }
+
+  const failuresText = () => JSON.stringify([...ui.failedReads]);
 
   // Takes over what a load could not read, `failed`. After a pause or resume made since
   // `autopilotSeq`, what the load found of Autopilot is old, and what is known of it stands.
@@ -223,21 +231,21 @@ export function hubLoading({
     syncAnswers();
   }
 
+  // Draws `hub`, what a change made here was answered with. Newer than any load under way: one
+  // landing after would put the old state back. That load's end would have polled again, so
+  // this does.
+  function takeHub(hub) {
+    ++ui.loadSeq;
+    setHub(hub);
+    syncPoll();
+    render();
+  }
+
   async function markEventsRead(id = null) {
     try {
-      const updated = await fetchJson("api/hub/events/read", {
-        method: "POST",
-        body: JSON.stringify({ id }),
-      });
-
-      // Newer than any load under way: one landing after would put the old state back. That
-      // load's end would have polled again, so this does.
-      ++ui.loadSeq;
-      setHub(updated);
-      syncPoll();
-      render();
+      takeHub(await postJson("api/hub/events/read", { id }));
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     }
   }
 
@@ -290,30 +298,20 @@ export function hubLoading({
     if (ui.failedReads.size > 0) delays.push(later(POLL_SYNC_MS, ui.failedLoads - 1));
 
     if (delays.length > 0) {
-      ui.pollTimer = setTimeout(
-        () => {
-          void load({ background: true });
-        },
-        Math.min(...delays),
-      );
+      const wait = Math.min(...delays);
+      ui.pollTimer = setTimeout(() => void load({ background: true }), wait);
     }
   }
 
   /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
   async function discardGate(item, pipe) {
     try {
-      const updatedHub = await fetchJson("api/lane/gate/discard", {
-        method: "POST",
-        body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
-      });
-      ++ui.loadSeq;
-      setHub(updatedHub);
-      syncPoll();
-      render();
+      const asked = { repo: item.repoPath, pipeline: pipe.id };
+      takeHub(await postJson("api/lane/gate/discard", asked));
 
       return true;
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       return false;
     }
   }
@@ -327,10 +325,7 @@ export function hubLoading({
   async function mutateRepo(payload) {
     const seq = ++ui.loadSeq;
     try {
-      const next = await fetchJson("api/hub/repos", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const next = await postJson("api/hub/repos", payload);
       // Off the Hub, it is no project either: the sheet must not offer it as one.
       if (payload.action === "remove") {
         ui.recent = ui.recent.filter((project) => project.path !== payload.path);
@@ -343,7 +338,7 @@ export function hubLoading({
       }
       return next;
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
       if (seq === ui.loadSeq) syncPoll();
       return null;
     }
@@ -373,10 +368,7 @@ export function hubLoading({
         }
       }
 
-      const next = await fetchJson("api/autopilot/pause", {
-        method: "POST",
-        body: JSON.stringify({ paused: Boolean(paused) }),
-      });
+      const next = await postJson("api/autopilot/pause", { paused: Boolean(paused) });
       ui.autopilotSeq += 1;
       ui.lastAutopilotText = null;
       ui.autopilot = next;
@@ -384,7 +376,7 @@ export function hubLoading({
       syncPoll();
       render();
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       void load({ background: true });
     } finally {
       ui.autopilotBusy = false;
@@ -394,6 +386,7 @@ export function hubLoading({
 
   return {
     load,
+    takeHub,
     setHub,
     syncPoll,
     refreshInBackground,
