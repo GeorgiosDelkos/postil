@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::Site;
 use super::cache::LedgerCache;
 use super::http::{query_param, to_json};
-use super::settings_routes::find_cached_program;
+use super::settings_routes::program_path;
 use super::views::{UsageAgentView, UsageView};
 use crate::agents::{self, BUILT_IN};
 use crate::error::{Error, Result};
@@ -111,75 +111,52 @@ impl Site {
         &self,
         file: &Path,
     ) -> std::io::Result<Arc<[ledger::LedgerRecord]>> {
-        use std::os::unix::fs::MetadataExt;
-
-        let meta = match std::fs::metadata(file) {
-            Ok(meta) => meta,
+        match self.read_ledger(file) {
+            // Never written, or gone as it was read: no use is recorded.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 *lock(&self.ledger_cache) = None;
 
-                return Ok(Arc::from([]));
+                Ok(Arc::from([]))
             }
-            Err(error) => return Err(error),
-        };
-        let modified = meta.modified().ok();
-        let len = meta.len();
-        let dev = meta.dev();
-        let ino = meta.ino();
-        let tail_base = {
-            let guard = lock(&self.ledger_cache);
-            if let Some(cached) = guard.as_ref()
-                && cached.dev == dev
-                && cached.ino == ino
-            {
-                if cached.seen_len == len && cached.modified == modified {
+            read => read,
+        }
+    }
+
+    /// [`Site::read_ledger_cached`], with a missing file an error like any other.
+    fn read_ledger(&self, file: &Path) -> std::io::Result<Arc<[ledger::LedgerRecord]>> {
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = std::fs::metadata(file)?;
+        let (dev, ino, len) = (meta.dev(), meta.ino(), meta.len());
+        let grown_from = match lock(&self.ledger_cache).as_ref() {
+            Some(cached) if cached.dev == dev && cached.ino == ino => {
+                if cached.seen_len == len && cached.modified == meta.modified().ok() {
                     return Ok(Arc::clone(&cached.records));
                 }
+
                 // Only tail incrementally when the file grew: a same-length in-place edit
                 // with a new `mtime` (or truncation) falls through to a full re-read from 0.
-                if len > cached.seen_len {
-                    Some((cached.parsed_offset, Arc::clone(&cached.records)))
-                } else {
-                    None
-                }
-            } else {
-                None
+                (len > cached.seen_len).then(|| (cached.parsed_offset, Arc::clone(&cached.records)))
             }
+            _ => None,
         };
-        let tailed = match tail_base {
-            Some((offset, prev)) => match ledger::read_tail(file, offset, (dev, ino)) {
-                Ok(chunk) => chunk.map(|c| (prev, c)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    *lock(&self.ledger_cache) = None;
 
-                    return Ok(Arc::from([]));
-                }
-                Err(error) => return Err(error),
-            },
+        let tailed = match grown_from {
+            Some((offset, prev)) => {
+                ledger::read_tail(file, offset, (dev, ino))?.map(|chunk| (prev, chunk))
+            }
             None => None,
         };
         // Replaced or truncated since it was last read, or never read: read whole.
         let (prev, chunk) = match tailed {
             Some(tailed) => tailed,
-            None => match ledger::read_all(file) {
-                Ok(chunk) => (Arc::from([]), chunk),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    *lock(&self.ledger_cache) = None;
-
-                    return Ok(Arc::from([]));
-                }
-                Err(error) => return Err(error),
-            },
+            None => (Arc::from([]), ledger::read_all(file)?),
         };
+
         let records = if chunk.records.is_empty() {
             prev
-        } else if prev.is_empty() {
-            Arc::from(chunk.records)
         } else {
-            let mut combined = Vec::with_capacity(prev.len() + chunk.records.len());
-            combined.extend_from_slice(&prev);
-            combined.extend(chunk.records);
-            Arc::from(combined)
+            prev.iter().cloned().chain(chunk.records).collect()
         };
         *lock(&self.ledger_cache) = Some(LedgerCache {
             modified: chunk.modified,
@@ -200,10 +177,7 @@ impl Site {
         activities: &mut BTreeMap<String, AgentActivity>,
         fetch: QuotaFetch,
     ) -> Vec<UsageAgentView> {
-        let find = |program: &str| {
-            find_cached_program(&self.agents, program, search_path)
-                .map(|path| path.to_string_lossy().into_owned())
-        };
+        let find = |program: &str| program_path(&self.agents, program, search_path);
 
         let mut entries: Vec<(String, bool, Option<String>)> = Vec::new();
         for agent in BUILT_IN {

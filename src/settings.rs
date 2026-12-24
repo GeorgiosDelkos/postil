@@ -236,6 +236,11 @@ pub(crate) struct AutopilotSettings {
 }
 
 impl AutopilotSettings {
+    /// The percentage of an agent's quota from which nothing more is started with it by itself.
+    pub(crate) fn quota_limit(&self) -> f64 {
+        f64::from(self.quota_pause_threshold_percent.clamp(10, 100))
+    }
+
     /// The command that checks the repository at `root`, if one is set.
     pub(crate) fn check_command(&self, root: &Path) -> Option<&str> {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

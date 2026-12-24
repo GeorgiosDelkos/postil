@@ -1,9 +1,10 @@
 //! The API the page calls: [`Site`], which answers each request on the `postil://` scheme
 //! with the page's own files or JSON, and the request and reply types of its routes.
 //!
-//! Three parts are files of their own: `http.rs` holds the page's files, the replies and the
-//! reading of a request, which know no route; `hub_routes.rs` the routes of the Hub, the lanes
-//! and a pull request's review; `autopilot.rs` what Autopilot launches.
+//! The rest is in files of their own under `site/`: `http.rs` holds the page's files, the
+//! replies and the reading of a request, which know no route; `projects.rs` the open project
+//! and those in the background; `autopilot.rs` what Autopilot launches; `evaluation.rs` the
+//! Hub's evaluations; and each `*_routes.rs` one family of routes.
 //!
 //! `shell.rs` owns the window and hands every request to one of the page workers that share
 //! the `Site` (`spawn_site_worker`); this module never touches the window.
@@ -25,10 +26,11 @@ mod update_routes;
 mod usage_routes;
 mod views;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use serde::Serialize;
 use wry::http::{Method, Request, StatusCode};
@@ -55,7 +57,7 @@ use crate::error::{Error, Result};
 use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
 use crate::highlight::{self, Highlighter};
-use crate::hub::HubManager;
+use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager, SyncPace};
 use crate::memory::Memory;
 use crate::models::ModelProber;
 use crate::notes::{self, NewNote, Review};
@@ -66,7 +68,7 @@ use crate::run::{Runner, Signals};
 #[cfg(test)]
 use crate::settings::RawSettings;
 use crate::settings::{self, Settings};
-use crate::sync::lock;
+use crate::sync::{lock, read, write};
 use crate::update::Updater;
 use crate::usage::{
     quota::{QuotaFetch, QuotaPoller},
@@ -215,9 +217,7 @@ fn resolve_user_first_name() -> Option<String> {
         && output.status.success()
     {
         let full = String::from_utf8_lossy(&output.stdout);
-        if let Some(first) = full.split_whitespace().next()
-            && !first.is_empty()
-        {
+        if let Some(first) = full.split_whitespace().next() {
             return Some(first.to_owned());
         }
     }
@@ -250,7 +250,7 @@ pub(crate) struct Site {
     /// true` so their live runs and pipelines continue, or with a pipeline waiting at its Plan
     /// Gate, and ones Autopilot runs in without opening them. Bounded by [`BACKGROUND_POOL`],
     /// save for busy projects.
-    background_projects: Mutex<std::collections::HashMap<PathBuf, Project>>,
+    background_projects: Mutex<HashMap<PathBuf, Project>>,
     /// Serializes every change to `project` and `background_projects` (`open_with_settings`
     /// and `runner_for_repo`), so slow project setup runs outside `project.write()` and a
     /// repository never gets two runners.
@@ -284,7 +284,7 @@ pub(crate) struct Site {
     /// polls do not re-read and re-parse `usage.jsonl`.
     ledger_cache: Mutex<Option<LedgerCache>>,
     /// Cached user first name for the personal Welcome greeting.
-    user_name: std::sync::OnceLock<Option<String>>,
+    user_name: OnceLock<Option<String>>,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live (`thread.rs`);
     /// `None` when the home folder is unknown, which refuses every send.
     home: Option<PathBuf>,
@@ -323,7 +323,7 @@ pub(crate) struct Site {
     making_disk_room: Arc<AtomicBool>,
     /// The new issues agents are writing, by the id the page follows each with
     /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
-    issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
+    issue_drafts: Arc<Mutex<HashMap<String, issue_routes::IssueDraft>>>,
     /// Numbers the issue drafts.
     issue_draft_seq: AtomicU64,
     /// The app's own updates from GitHub's releases (`update.rs`).
@@ -332,7 +332,7 @@ pub(crate) struct Site {
     closing: AtomicBool,
     /// Weak self-handle set by [`Site::start_background_services`] so runners can ask the Site
     /// to reclaim disk space from sibling pooled repositories on the same volume.
-    self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
+    self_weak: OnceLock<Weak<Self>>,
     /// Tells the page a run changed, or the Hub did. The Hub's manager holds the Hub's, and
     /// each project's runner both.
     signals: Signals,
@@ -346,7 +346,7 @@ struct Project {
     runner: Arc<Runner>,
     /// Where each name is defined, indexed lazily on a thread of its own (left uninitialized for
     /// headless Autopilot background runners until the repo is actually opened in the UI).
-    definitions: std::sync::OnceLock<Definitions>,
+    definitions: OnceLock<Definitions>,
     /// Why the recent projects could not be updated when this project opened, shown under
     /// the branch name. Kept with the project, so every page load of it shows the line.
     warning: Option<String>,
@@ -420,7 +420,7 @@ impl Site {
         Self {
             updater: Updater::new(tools, config.map(|dir| dir.join("update.json"))),
             project: RwLock::new(None),
-            background_projects: Mutex::new(std::collections::HashMap::new()),
+            background_projects: Mutex::new(HashMap::new()),
             open_lock: Mutex::new(()),
             pool_uses: AtomicU64::new(0),
             settings_lock: Mutex::new(()),
@@ -434,7 +434,7 @@ impl Site {
             layout_file: config.map(|dir| dir.join("layout.json")),
             usage_file: config.map(|dir| dir.join("usage.jsonl")),
             ledger_cache: Mutex::new(None),
-            user_name: std::sync::OnceLock::new(),
+            user_name: OnceLock::new(),
             home: home.map(Path::to_owned),
             models: ModelProber::live(agents.clone()),
             memory,
@@ -445,13 +445,13 @@ impl Site {
             autopilot_lock: Mutex::new(()),
             autopilot_catch_up: Mutex::new(autopilot::CatchUp::default()),
             making_disk_room: Arc::new(AtomicBool::new(false)),
-            issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            issue_drafts: Arc::new(Mutex::new(HashMap::new())),
             issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
-            self_weak: std::sync::OnceLock::new(),
+            self_weak: OnceLock::new(),
             signals,
         }
     }
@@ -467,9 +467,8 @@ impl Site {
     pub(crate) fn start_background_services(self: &Arc<Self>) {
         drop(self.self_weak.set(Arc::downgrade(self)));
 
-        // Wire cross-repo space reclamation onto any project already opened before
-        // `start_background_services` ran (such as the initial startup repository).
-        self.attach_space_reclaimer_to_existing();
+        // The project opened at start was made before this ran.
+        self.wire_existing_runners();
         if self.bench.is_some() {
             return;
         }
@@ -503,11 +502,11 @@ impl Site {
         self.hub.start_scheduler(
             Arc::new(move || {
                 weak_pace.upgrade().map_or(
-                    crate::hub::SyncPace {
+                    SyncPace {
                         interval_secs: 600,
                         autopilot: false,
                     },
-                    |site| crate::hub::SyncPace::of(site.current_settings().autopilot()),
+                    |site| SyncPace::of(site.current_settings().autopilot()),
                 )
             }),
             Arc::new(move || {
@@ -529,7 +528,7 @@ impl Site {
         );
     }
 
-    fn handle_hub_events(&self, events: &[crate::hub::HubEvent], items: &[crate::hub::HubItem]) {
+    fn handle_hub_events(&self, events: &[HubEvent], items: &[HubItem]) {
         // A sync that ends as the window closes neither fetches CI logs nor notifies.
         if self.is_closing() {
             return;
@@ -564,12 +563,7 @@ impl Site {
     /// ([`crate::thread::follow_drafts`]): marked ready, or back to draft, elsewhere than in the
     /// thread, its Work view offers what GitHub allows. A record that cannot be read or written
     /// keeps what it held, until the next fetch.
-    pub(super) fn follow_pull_drafts(
-        &self,
-        repo_path: &str,
-        items: &[crate::hub::HubItem],
-        read_at: u64,
-    ) {
+    pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[HubItem], read_at: u64) {
         let drafts: Vec<(&str, bool)> = items
             .iter()
             .filter(|item| item.kind == crate::lane::WorkKind::PullRequest)
@@ -595,39 +589,22 @@ impl Site {
 
     /// Retires idle work items and linked planning sessions for PRs merged/closed or issues
     /// closed externally on GitHub (reported by non-truncated Hub sync events).
-    fn retire_closed_work(&self, events: &[crate::hub::HubEvent]) {
-        use crate::hub::HubEventKind;
-        use std::collections::HashMap;
-
+    fn retire_closed_work(&self, events: &[HubEvent]) {
         let mut by_repo: HashMap<&str, (Vec<u64>, Vec<u64>)> = HashMap::new();
         for ev in events {
-            match ev.event_kind {
-                HubEventKind::PrClosedOrMerged => {
-                    by_repo
-                        .entry(ev.repo_path.as_str())
-                        .or_default()
-                        .0
-                        .push(ev.number);
-                }
-                HubEventKind::IssueClosed => {
-                    by_repo
-                        .entry(ev.repo_path.as_str())
-                        .or_default()
-                        .1
-                        .push(ev.number);
-                }
-                _ => {}
-            }
+            let is_pr = match ev.event_kind {
+                HubEventKind::PrClosedOrMerged => true,
+                HubEventKind::IssueClosed => false,
+                _ => continue,
+            };
+            let (prs, issues) = by_repo.entry(ev.repo_path.as_str()).or_default();
+            let closed = if is_pr { prs } else { issues };
+            closed.push(ev.number);
         }
 
         let mut retired_plans = 0;
         for (repo_path, (prs, issues)) in by_repo {
-            if !issues.is_empty() {
-                let still_open = self.hub.open_issue_numbers(Path::new(repo_path));
-                retired_plans +=
-                    self.plans
-                        .retire_for_closed_issues(repo_path, &issues, still_open.as_ref());
-            }
+            retired_plans += self.retire_plans(Path::new(repo_path), &issues);
 
             if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
                 for pr_num in &prs {
@@ -662,18 +639,23 @@ impl Site {
         if let Some(runner) = self.live_runner_at(repo_root) {
             runner.retire_for_closed_pr_or_issues_except(pr_number, &all_closed_issues, skip_id);
         }
-        if !all_closed_issues.is_empty() {
-            let still_open = self.hub.open_issue_numbers(repo_root);
-            let repo_str = repo_root.to_string_lossy();
-            let retired_plans = self.plans.retire_for_closed_issues(
-                &repo_str,
-                &all_closed_issues,
-                still_open.as_ref(),
-            );
-            if retired_plans > 0 {
-                (self.signals.hub)();
-            }
+
+        if self.retire_plans(repo_root, &all_closed_issues) > 0 {
+            (self.signals.hub)();
         }
+    }
+
+    /// Retires the plans of the repository at `root` whose issues `closed` ends, and says how
+    /// many.
+    fn retire_plans(&self, root: &Path, closed: &[u64]) -> usize {
+        if closed.is_empty() {
+            return 0;
+        }
+
+        let still_open = self.hub.open_issue_numbers(root);
+
+        self.plans
+            .retire_for_closed_issues(&root.to_string_lossy(), closed, still_open.as_ref())
     }
 
     /// Called immediately after `Runner::open_pull_request` creates a draft pull request on
@@ -751,11 +733,7 @@ impl Site {
     pub(crate) fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = memory;
 
-        let open = self
-            .project
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let open = write(&self.project).take();
         if let Some(open) = open {
             let repo = Repo::open(open.repo.root()).expect("the open project opens again");
             open.close();
@@ -776,9 +754,7 @@ impl Site {
     /// are used after the lock is released, so no disk or git work holds up a project switch.
     /// Two parts taken in one call are of the same project, which two calls could straddle.
     fn open_project<T>(&self, part: impl FnOnce(&Project) -> T) -> Result<T> {
-        self.project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        read(&self.project)
             .as_ref()
             .map(part)
             .ok_or(Error::NoProject)
@@ -855,36 +831,42 @@ impl Site {
             "/api/init" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::init)
             }),
-            "/api/file" => match *method {
-                Method::GET => match query_value(query, "path") {
-                    Some(path) => json_or_error(self.file_view(&path)),
-                    None => bad_request("expected ?path=<percent-encoded path>"),
-                },
-                _ => not_allowed("GET"),
-            },
+            "/api/file" => on(method, &Method::GET, "GET", || self.file_view(query)),
             "/api/image" => self.respond_image(method, query),
             "/api/file/commits" => on(method, &Method::GET, "GET ?path=<path>", || {
                 self.file_commits(query)
             }),
-            "/api/file/commit" => self.respond_file_commit(method, query),
+            "/api/file/commit" => on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
+                self.file_commit(query)
+            }),
             path if path == "/api/definitions" || path.starts_with("/api/definitions/") => {
                 self.respond_definitions(path, method, query)
             }
             "/api/notes" => self.respond_notes(method, query, body),
-            "/api/notes/resolve" => match *method {
-                Method::POST => self.change_note(query, |repo, runner, id| {
-                    // An ask's thread ends first, freeing its worktree; refused while it runs.
-                    if notes::is_ask(repo, id)? {
-                        runner.end_ask(id)?;
-                    }
-                    notes::resolve(repo, id)
-                }),
-                _ => not_allowed("POST ?id=<note id> with no body"),
-            },
-            "/api/notes/reopen" => match *method {
-                Method::POST => self.change_note(query, |repo, _, id| notes::reopen(repo, id)),
-                _ => not_allowed("POST ?id=<note id> with no body"),
-            },
+            "/api/notes/resolve" => {
+                on(
+                    method,
+                    &Method::POST,
+                    "POST ?id=<note id> with no body",
+                    || {
+                        self.change_note(query, |repo, runner, id| {
+                            // An ask's thread ends first, freeing its worktree; refused while
+                            // it runs.
+                            if notes::is_ask(repo, id)? {
+                                runner.end_ask(id)?;
+                            }
+
+                            notes::resolve(repo, id)
+                        })
+                    },
+                )
+            }
+            "/api/notes/reopen" => on(
+                method,
+                &Method::POST,
+                "POST ?id=<note id> with no body",
+                || self.change_note(query, |repo, _, id| notes::reopen(repo, id)),
+            ),
             "/api/folders" => match *method {
                 Method::GET => json_or_error(
                     self.repo()
@@ -1169,14 +1151,10 @@ impl Site {
         })
     }
 
-    /// The reply to `/api/file/commit`, as [`Site::respond`] gives it.
-    fn respond_file_commit(&self, method: &Method, query: &str) -> Reply {
-        on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
-            self.file_commit(query)
-        })
-    }
-
-    fn file_view(&self, path: &str) -> Result<Vec<u8>> {
+    /// The reply to `GET /api/file?path=<path>`: its lines, highlighted. Cached by its stamp.
+    fn file_view(&self, query: &str) -> Result<Vec<u8>> {
+        let path = &query_value(query, "path")
+            .ok_or_else(|| Error::BadRequest("expected ?path=<percent-encoded path>".to_owned()))?;
         let (repo, file_cache) = self
             .open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.file_cache)))?;
         let full = repo.inside(path)?;
@@ -1325,15 +1303,12 @@ impl Site {
         &self,
         query: &str,
         change: fn(&Repo, &Runner, &str) -> Result<Review>,
-    ) -> Reply {
-        let Some(id) = query_value(query, "id") else {
-            return bad_request("expected ?id=<note id>");
-        };
-        json_or_error(
-            self.repo_and_runner()
-                .and_then(|(repo, runner)| change(&repo, &runner, &id))
-                .map(|review| to_json(&review)),
-        )
+    ) -> Result<Vec<u8>> {
+        let id = query_value(query, "id")
+            .ok_or_else(|| Error::BadRequest("expected ?id=<note id>".to_owned()))?;
+        let (repo, runner) = self.repo_and_runner()?;
+
+        Ok(to_json(&change(&repo, &runner, &id)?))
     }
 
     /// The replies to `/api/notes`: GET the notes, POST a new one, PATCH `?id=N1` its text, or
@@ -1419,17 +1394,9 @@ impl Site {
         self.hub.stop_scheduler();
 
         // Taken first, so the write lock is not held while the runner stops its agents.
-        let open = self
-            .project
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let open = write(&self.project).take();
 
-        let mut projects: Vec<Project> = Vec::new();
-        if let Some(project) = open {
-            projects.push(project);
-        }
-
+        let mut projects: Vec<Project> = open.into_iter().collect();
         projects.extend(lock(&self.background_projects).drain().map(|(_, p)| p));
 
         // Close projects, model probes, and the memory server in parallel so slow git snapshots

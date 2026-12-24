@@ -2,10 +2,10 @@
 //! runner of its repository, how a request reaches them, and the list of recent projects with
 //! the Hub that follows it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use wry::http::{Method, StatusCode};
@@ -24,7 +24,7 @@ use crate::recent;
 use crate::repo::Repo;
 use crate::run::{PrChange, Runner};
 use crate::settings::{self, Settings, TeamMemory};
-use crate::sync::lock;
+use crate::sync::{lock, read, write};
 
 /// The git directory the repository at `path` shares with every working tree of its clone.
 fn clone_of(path: &str) -> Option<PathBuf> {
@@ -43,9 +43,7 @@ const QUOTA_WAIT: Duration = Duration::from_secs(20);
 /// Takes the least recently used idle project out of a full background pool, sealed against new
 /// runs ([`Runner::seal_if_idle`]), for the caller to close once the pool's lock is released.
 /// `None` when there is room, or when every project in it is busy.
-pub(super) fn evict_idle_when_full(
-    bg: &mut std::collections::HashMap<PathBuf, Project>,
-) -> Option<Project> {
+pub(super) fn evict_idle_when_full(bg: &mut HashMap<PathBuf, Project>) -> Option<Project> {
     // A pipeline waiting at its gate is no run, but it keeps its project: closed, the gate
     // could not be answered here, and would no longer own its item in this process, so a
     // second pipeline could start for it.
@@ -60,7 +58,7 @@ pub(super) fn evict_idle_when_full(
 /// takes out the entry `used` says was used longest ago of those `idle` accepts. `idle` is
 /// asked in that order and no further than its first yes, as it may seal what it accepts.
 pub(super) fn evict_when_full<T>(
-    pool: &mut std::collections::HashMap<PathBuf, T>,
+    pool: &mut HashMap<PathBuf, T>,
     used: impl Fn(&T) -> u64,
     mut idle: impl FnMut(&T) -> bool,
 ) -> Option<T> {
@@ -91,14 +89,10 @@ impl Site {
         // two runners would drive the same repository.
         let _opening = lock(&self.open_lock);
 
-        if let Some(open) = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            && open.repo.root() == root
-        {
-            return Ok(Arc::clone(&open.runner));
+        let open =
+            self.open_project(|open| (open.repo.root() == root).then(|| Arc::clone(&open.runner)));
+        if let Ok(Some(runner)) = open {
+            return Ok(runner);
         }
 
         if let Some(existing) = lock(&self.background_projects).get_mut(&root) {
@@ -210,7 +204,7 @@ impl Site {
     /// ([`Site::commit_open_project`]): read one after the other, a project switched meanwhile
     /// would be listed twice or not at all. The runners are used once both locks are released.
     pub(super) fn live_runners(&self) -> Vec<(PathBuf, Arc<Runner>)> {
-        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+        let project = read(&self.project);
         let bg = lock(&self.background_projects);
         let open = project
             .iter()
@@ -229,9 +223,9 @@ impl Site {
     /// background, and the repositories they run in: what Autopilot's limits count. A
     /// pipeline that waits at its Plan Gate is in neither: it may wait there for days, and
     /// would hold its repository and a slot the whole time with nothing running.
-    pub(super) fn running_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
+    pub(super) fn running_pipeline_counts(&self) -> (usize, HashSet<PathBuf>) {
         let mut total = 0usize;
-        let mut running_repos = std::collections::HashSet::new();
+        let mut running_repos = HashSet::new();
         for (root, runner) in self.live_runners() {
             let count = runner.running_pipeline_count();
             if count > 0 {
@@ -245,7 +239,7 @@ impl Site {
 
     /// The repositories, open or kept in the background, with a pipeline that waits at its
     /// Plan Gate.
-    pub(super) fn repos_with_a_gate_waiting(&self) -> std::collections::HashSet<PathBuf> {
+    pub(super) fn repos_with_a_gate_waiting(&self) -> HashSet<PathBuf> {
         self.live_runners()
             .into_iter()
             .filter(|(_, runner)| runner.has_pipeline_at_gate())
@@ -257,7 +251,7 @@ impl Site {
     /// `project.read()` then `background_projects` (matching `Site::live_runners`) without
     /// taking `open_lock`, so fast-pool plan routes never stall behind slow project switches.
     pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
-        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+        let project = read(&self.project);
         let bg = lock(&self.background_projects);
         if let Some(p) = project.as_ref().filter(|p| p.repo.root() == root) {
             return Some(Arc::clone(&p.runner));
@@ -316,7 +310,7 @@ impl Site {
         // I/O, settings parsing, and runner/definitions construction.
         let _opening = lock(&self.open_lock);
         let same = {
-            let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+            let project = read(&self.project);
             let open = project.as_ref();
             let same = open.is_some_and(|open| open.repo.root() == repo.root());
             if !same
@@ -330,7 +324,7 @@ impl Site {
         };
         if same {
             let warning = self.record_recent(repo.root());
-            let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+            let mut project = write(&self.project);
             if let Some(open) = project.as_mut() {
                 open.warning = warning;
 
@@ -345,7 +339,7 @@ impl Site {
         let committed_repo = self.commit_open_project(repo, live, team_memory)?;
         let warning = self.record_recent(committed_repo.root());
         if warning.is_some() {
-            let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+            let mut project = write(&self.project);
             if let Some(open) = project.as_mut()
                 && open.repo.root() == committed_repo.root()
             {
@@ -419,40 +413,14 @@ impl Site {
             settings.autopilot().check_command(&root).map(str::to_owned)
         }));
 
-        let hub_for_open = self.hub.clone();
-        if let Some(weak_site) = self.self_weak.get().cloned() {
-            let weak_space = std::sync::Weak::clone(&weak_site);
-            let weak_open = std::sync::Weak::clone(&weak_site);
-            let weak_request = std::sync::Weak::clone(&weak_site);
-            let weak_quota = std::sync::Weak::clone(&weak_site);
-            runner.set_quota_check(Arc::new(move |agent| {
-                weak_quota.upgrade()?.stage_over_quota(agent, QUOTA_WAIT)
-            }));
-            runner.set_request_callback(Arc::new(move |repo_root, request| {
-                if let Some(site) = weak_request.upgrade() {
-                    site.on_run_request(repo_root, request);
-                }
-            }));
-            runner.set_space_reclaimer(Arc::new(move |requesting_root, stop| {
-                if let Some(site) = weak_space.upgrade() {
-                    site.reclaim_space_from_other_repos(requesting_root, stop);
-                }
-            }));
-            runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
-                if let Some(site) = weak_site.upgrade() {
-                    site.on_pr_merged(repo_root, pr_num, issues, skip_id);
-                }
-            }));
-            runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
-                if let Some(site) = weak_open.upgrade() {
-                    site.on_pr_opened(repo_root, &opened);
-                }
-            }));
+        if let Some(site) = self.self_weak.get() {
+            Self::wire_runner(site, &runner);
         } else {
             // Even before `start_background_services` runs (or in tests without background
             // daemons), immediately add newly opened PRs to the Hub PR list.
+            let hub = self.hub.clone();
             runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
-                let _ = hub_for_open.record_opened_pr(repo_root, &opened);
+                let _ = hub.record_opened_pr(repo_root, &opened);
             }));
         }
 
@@ -467,76 +435,53 @@ impl Site {
         }
     }
 
-    /// Attaches the Site-level cross-repo worktree eviction callback to any runners created
-    /// before `self_weak` was initialized.
-    pub(super) fn attach_space_reclaimer_to_existing(self: &Arc<Self>) {
-        let make_cb = || {
-            let weak_site = Arc::downgrade(self);
-            Arc::new(move |requesting_root: &Path, stop: &dyn Fn() -> bool| {
-                if let Some(site) = weak_site.upgrade() {
-                    site.reclaim_space_from_other_repos(requesting_root, stop);
-                }
-            }) as crate::run::SpaceReclaimer
-        };
+    /// Gives `runner` what it asks of the whole `site`: an agent's quota, who to tell of a
+    /// request, room on the disk from the other projects, and what follows a pull request
+    /// opened or merged. Held weakly, so a runner never keeps the site alive.
+    fn wire_runner(site: &Weak<Self>, runner: &Runner) {
+        let weak = Weak::clone(site);
+        runner.set_quota_check(Arc::new(move |agent| {
+            weak.upgrade()?.stage_over_quota(agent, QUOTA_WAIT)
+        }));
 
-        let make_merge_cb = || {
-            let weak_site = Arc::downgrade(self);
-            Arc::new(
-                move |repo_root: &Path,
-                      pr_num: Option<u64>,
-                      issues: &[u64],
-                      skip_id: Option<&str>| {
-                    if let Some(site) = weak_site.upgrade() {
-                        site.on_pr_merged(repo_root, pr_num, issues, skip_id);
-                    }
-                },
-            ) as crate::run::PrMergedCallback
-        };
+        let weak = Weak::clone(site);
+        runner.set_request_callback(Arc::new(move |repo_root, request| {
+            if let Some(site) = weak.upgrade() {
+                site.on_run_request(repo_root, request);
+            }
+        }));
 
-        let make_open_cb = || {
-            let weak_site = Arc::downgrade(self);
-            Arc::new(
-                move |repo_root: &Path, opened: crate::run::OpenedPullRequest| {
-                    if let Some(site) = weak_site.upgrade() {
-                        site.on_pr_opened(repo_root, &opened);
-                    }
-                },
-            ) as crate::run::PrOpenedCallback
-        };
+        let weak = Weak::clone(site);
+        runner.set_space_reclaimer(Arc::new(move |requesting_root, stop| {
+            if let Some(site) = weak.upgrade() {
+                site.reclaim_space_from_other_repos(requesting_root, stop);
+            }
+        }));
 
-        let make_request_cb = || {
-            let weak_site = Arc::downgrade(self);
-            Arc::new(move |repo_root: &Path, request: &crate::run::RunRequest| {
-                if let Some(site) = weak_site.upgrade() {
-                    site.on_run_request(repo_root, request);
-                }
-            }) as crate::run::RunRequestCallback
-        };
+        let weak = Weak::clone(site);
+        runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
+            if let Some(site) = weak.upgrade() {
+                site.on_pr_merged(repo_root, pr_num, issues, skip_id);
+            }
+        }));
 
-        let make_quota_check = || {
-            let weak_site = Arc::downgrade(self);
-            Arc::new(move |agent: &str| weak_site.upgrade()?.stage_over_quota(agent, QUOTA_WAIT))
-                as crate::run::QuotaCheck
-        };
-        if let Some(project) = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            project.runner.set_space_reclaimer(make_cb());
-            project.runner.set_pr_merged_callback(make_merge_cb());
-            project.runner.set_pr_opened_callback(make_open_cb());
-            project.runner.set_request_callback(make_request_cb());
-            project.runner.set_quota_check(make_quota_check());
+        let weak = Weak::clone(site);
+        runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
+            if let Some(site) = weak.upgrade() {
+                site.on_pr_opened(repo_root, &opened);
+            }
+        }));
+    }
+
+    /// Wires the runners made before `self_weak` was set ([`Site::wire_runner`]).
+    pub(super) fn wire_existing_runners(self: &Arc<Self>) {
+        let site = Arc::downgrade(self);
+        if let Some(project) = read(&self.project).as_ref() {
+            Self::wire_runner(&site, &project.runner);
         }
 
         for project in lock(&self.background_projects).values() {
-            project.runner.set_space_reclaimer(make_cb());
-            project.runner.set_pr_merged_callback(make_merge_cb());
-            project.runner.set_pr_opened_callback(make_open_cb());
-            project.runner.set_request_callback(make_request_cb());
-            project.runner.set_quota_check(make_quota_check());
+            Self::wire_runner(&site, &project.runner);
         }
     }
 
@@ -619,7 +564,7 @@ impl Site {
         // (`project.write()` -> `background_projects.lock()`) so a live project is never absent
         // from both collections during a switch, and check `self.is_closing()` under those locks
         // so a concurrent `Site::shutdown()` can neither race `bg` nor leave an orphaned runner.
-        let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+        let mut project = write(&self.project);
 
         if self.is_closing() {
             return Err(Error::Closing("the window"));
@@ -669,7 +614,7 @@ impl Site {
         &self,
         mut old: Project,
         live: LiveRun,
-        bg: &mut std::collections::HashMap<PathBuf, Project>,
+        bg: &mut HashMap<PathBuf, Project>,
     ) -> Vec<Project> {
         let close = match live {
             LiveRun::Stop => old.runner.busy() || !old.runner.has_active_pipeline(),
@@ -769,19 +714,14 @@ impl Site {
         // run in a different open project would reject the switch anyway. Snapshot the open
         // root and drop `self.project`'s read lock before running `Repo::open` (`git rev-parse`).
         if matches!(live, LiveRun::Refuse) {
-            let busy_root = {
-                let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
-                project
-                    .as_ref()
-                    .filter(|open| open.runner.busy())
-                    .map(|open| open.repo.root().to_path_buf())
-            };
-            if let Some(open_root) = busy_root {
-                let same_repo =
-                    Repo::open(&request.path).is_ok_and(|r| r.root() == open_root.as_path());
-                if !same_repo {
-                    return Err(Error::RunInOpenProject);
-                }
+            let busy_root = read(&self.project)
+                .as_ref()
+                .filter(|open| open.runner.busy())
+                .map(|open| open.repo.root().to_path_buf());
+            if let Some(open_root) = busy_root
+                && !Repo::open(&request.path).is_ok_and(|repo| repo.root() == open_root)
+            {
+                return Err(Error::RunInOpenProject);
             }
         }
 

@@ -743,12 +743,7 @@ impl Site {
             }
         };
         let agents: Vec<&str> = stages.iter().map(|s| s.agent.as_str()).collect();
-        let threshold = f64::from(
-            settings
-                .autopilot()
-                .quota_pause_threshold_percent
-                .clamp(10, 100),
-        );
+        let threshold = settings.autopilot().quota_limit();
         let gate = self.quotas.check_gate(&agents, threshold);
         // Over the limit, the gate looks no further: what the other agents' quotas are is not
         // known from it.
@@ -811,13 +806,7 @@ impl Site {
     pub(in crate::site) fn stage_over_quota(&self, agent: &str, wait: Duration) -> Option<String> {
         use crate::usage::quota::{QuotaFetch, QuotaGate, QuotaStatus};
 
-        let limit = self.current_settings();
-        let limit = f64::from(
-            limit
-                .autopilot()
-                .quota_pause_threshold_percent
-                .clamp(10, 100),
-        );
+        let limit = self.current_settings().autopilot().quota_limit();
 
         if let QuotaGate::NeedsRefresh(stale) = self.quotas.check_gate(&[agent], limit) {
             let names: Vec<&str> = stale.iter().map(String::as_str).collect();

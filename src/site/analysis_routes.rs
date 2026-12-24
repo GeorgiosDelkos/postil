@@ -7,10 +7,13 @@ use super::http::{
     Reply, json_or_error, not_allowed, not_found, on, parse_body, query_param, query_value, to_json,
 };
 use super::views::CheckView;
+use crate::agents::AgentChoice;
 use crate::analysis::{self, AnalysisJob, AnalyzeRequest, UpdateRequest, Verdict};
 use crate::effort::EffortJob;
 use crate::error::{Error, Result, error_chain};
 use crate::run::StartedUpdate;
+use crate::settings::Settings;
+use crate::usage::quota::QuotaGate;
 
 impl Site {
     /// The replies to `/api/analysis` and the routes under it. [`Site::respond`] sends every
@@ -108,47 +111,44 @@ impl Site {
                 planned,
             } => {
                 let settings = self.current_settings();
-                match settings.analyzer() {
-                    Err(error) => CheckView::Blocked {
-                        reason: error_chain(&error),
-                    },
-                    Ok(agent) => {
-                        let threshold = f64::from(
-                            settings
-                                .autopilot()
-                                .quota_pause_threshold_percent
-                                .clamp(10, 100),
-                        );
-                        if let crate::usage::quota::QuotaGate::OverLimit {
-                            agent: limited,
-                            used_percent,
-                        } = self.quotas.check_gate(&[agent.name.as_str()], threshold)
-                        {
-                            CheckView::Blocked {
-                                reason: format!(
-                                    "{limited} quota at {used_percent:.0}% (limit {threshold:.0}%)"
-                                ),
-                            }
-                        } else {
-                            match runner.analyze_checked(
-                                settings.for_job(agent, EffortJob::Map),
-                                settings.team_memory(),
-                                expected.as_ref(),
-                                &head,
-                                planned,
-                            )? {
-                                StartedUpdate::Started { run, commit } => {
-                                    CheckView::Updated { run, commit }
-                                }
-                                StartedUpdate::AlreadyChecked => CheckView::Same,
-                                StartedUpdate::Blocked(reason) => CheckView::Blocked { reason },
-                            }
+                match self.map_updater(&settings) {
+                    Err(reason) => CheckView::Blocked { reason },
+                    Ok(agent) => match runner.analyze_checked(
+                        agent,
+                        settings.team_memory(),
+                        expected.as_ref(),
+                        &head,
+                        planned,
+                    )? {
+                        StartedUpdate::Started { run, commit } => {
+                            CheckView::Updated { run, commit }
                         }
-                    }
+                        StartedUpdate::AlreadyChecked => CheckView::Same,
+                        StartedUpdate::Blocked(reason) => CheckView::Blocked { reason },
+                    },
                 }
             }
         };
+
         Ok(to_json(&view))
+    }
+
+    /// The settings' Analyzer, for an update the page did not ask for; else why none starts: no
+    /// agent to run it, or one whose quota is past the limit.
+    fn map_updater(&self, settings: &Settings) -> std::result::Result<AgentChoice, String> {
+        let agent = settings.analyzer().map_err(|error| error_chain(&error))?;
+        let limit = settings.autopilot().quota_limit();
+        if let QuotaGate::OverLimit {
+            agent: limited,
+            used_percent,
+        } = self.quotas.check_gate(&[agent.name.as_str()], limit)
+        {
+            return Err(format!(
+                "{limited} quota at {used_percent:.0}% (limit {limit:.0}%)"
+            ));
+        }
+
+        Ok(settings.for_job(agent, EffortJob::Map))
     }
 
     /// The reply to `POST /api/analysis/start-over`: moves the analysis file to the Trash, one

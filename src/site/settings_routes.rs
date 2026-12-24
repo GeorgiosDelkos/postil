@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use wry::http::{Method, StatusCode};
 
@@ -56,41 +56,28 @@ impl Site {
     /// Loads `settings.json` with a [`FileStamp`] cache so repeated polls skip re-parsing; a
     /// file that cannot be used is not cached.
     fn load_settings_cached(&self, file: &Path) -> settings::Loaded {
-        let stamp = match std::fs::metadata(file) {
-            Ok(meta) => match FileStamp::of(&meta) {
-                Some(stamp) => Some(stamp),
-                None => return settings::load(file),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return settings::load(file),
+        let Ok(stamp) = settings_stamp(file) else {
+            return settings::load(file);
         };
+        if let Some(cached) = lock(&self.settings_cache).as_ref()
+            && cached.stamp == stamp
         {
-            let guard = lock(&self.settings_cache);
-            if let Some(cached) = guard.as_ref()
-                && cached.stamp == stamp
-            {
-                return cached.loaded.clone();
-            }
+            return cached.loaded.clone();
         }
 
         let loaded = settings::load(file);
 
-        // Re-check the FileStamp after reading so a concurrent save or creation between metadata
-        // and load never poisons `settings_cache` with a mismatched stamp.
-        let post_stamp = match std::fs::metadata(file) {
-            Ok(meta) => FileStamp::of(&meta).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
-            Err(_) => None,
-        };
         // A file that could not be used is read again each time: a fix to its mode or owner
         // changes neither its time nor its length, and a cached problem would outlast it.
-        if loaded.problem.is_none() && post_stamp == Some(stamp) {
+        if loaded.problem.is_some() {
+            self.invalidate_settings_cache();
+        } else if settings_stamp(file).is_ok_and(|after| after == stamp) {
+            // Only with the stamp unchanged after reading, so that a save or a creation
+            // meanwhile never leaves the cache with another file's stamp.
             *lock(&self.settings_cache) = Some(SettingsCache {
                 stamp,
                 loaded: loaded.clone(),
             });
-        } else if loaded.problem.is_some() {
-            *lock(&self.settings_cache) = None;
         }
 
         loaded
@@ -177,9 +164,7 @@ impl Site {
         // Only turning it on is refused, so a hippius-mem removed later does not block every
         // other change. The state is the latest check's, never waited for: a check can take
         // seconds, and the dialog offers the switch only once it is ready.
-        if settings.team_memory() == TeamMemory::On
-            && self.current_settings().team_memory() != TeamMemory::On
-        {
+        if settings.team_memory() == TeamMemory::On && before.team_memory() != TeamMemory::On {
             let state = self.memory.state();
             if let Some(problem) = memory::not_ready(state.as_ref()) {
                 return Err(Error::MemoryNotReady(problem));
@@ -282,18 +267,35 @@ impl Site {
     }
 }
 
-/// Looks up `program` in `agents`'s per-scan cache, falling back to the snapshotted
-/// `search_path` if a concurrent `rescan()` started mid-request.
-pub(super) fn find_cached_program(
+/// The stamp of the settings `file`, `None` when there is none.
+///
+/// # Errors
+///
+/// Whatever keeps it from being told: the file's folder cannot be read, or it is no file.
+fn settings_stamp(file: &Path) -> std::io::Result<Option<FileStamp>> {
+    match std::fs::metadata(file) {
+        Ok(meta) => FileStamp::of(&meta)
+            .map(Some)
+            .ok_or_else(|| std::io::ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Where `program` is, as the page shows it: from `agents`'s per-scan cache, or on the
+/// snapshotted `search_path` if a concurrent `rescan()` started mid-request.
+pub(super) fn program_path(
     agents: &agents::Scanner,
     program: &str,
     search_path: &OsStr,
-) -> Option<PathBuf> {
-    match agents.find_program(program) {
+) -> Option<String> {
+    let found = match agents.find_program(program) {
         agents::ProgramLookup::Found(path) => Some(path),
         agents::ProgramLookup::Missing => None,
         agents::ProgramLookup::Scanning => agents::find_program(program, search_path),
-    }
+    };
+
+    found.map(|path| path.to_string_lossy().into_owned())
 }
 
 /// The built-in agents, then the custom ones, each with where its program was found on
@@ -303,22 +305,18 @@ fn agent_views<'a>(
     agents: &agents::Scanner,
     search_path: &OsStr,
 ) -> Vec<AgentView<'a>> {
-    let found = |program: Option<&str>| {
-        program
-            .and_then(|program| find_cached_program(agents, program, search_path))
-            .map(|path| path.to_string_lossy().into_owned())
-    };
     let built_in = BUILT_IN.iter().map(|agent| AgentView {
         name: agent.name,
         command: agent.command,
         built_in: true,
-        found: found(Some(agent.program)),
+        found: program_path(agents, agent.program, search_path),
     });
     let custom = settings.custom_agents().iter().map(|agent| AgentView {
         name: &agent.name,
         command: &agent.command,
         built_in: false,
-        found: found(agents::program_of(&agent.command)),
+        found: agents::program_of(&agent.command)
+            .and_then(|program| program_path(agents, program, search_path)),
     });
 
     built_in.chain(custom).collect()
@@ -328,10 +326,7 @@ fn agent_views<'a>(
 /// repositories, `npx` for the Claude and Codex adapters, and `gh` for optional draft pull
 /// requests.
 fn tools_view(agents: &agents::Scanner, search_path: &OsStr) -> ToolsView {
-    let find = |program| {
-        find_cached_program(agents, program, search_path)
-            .map(|path| path.to_string_lossy().into_owned())
-    };
+    let find = |program| program_path(agents, program, search_path);
     ToolsView {
         git: find("git"),
         npx: find("npx"),
