@@ -2,7 +2,7 @@
 // through it one step per frame, lays out the largest diagram the map draws, and posts the
 // timings to the Rust process, which prints them and exits.
 
-import { layoutDiagram } from "./diagram.js";
+import { layoutDiagram } from "./diagram-layout.js";
 
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 

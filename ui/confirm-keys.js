@@ -80,7 +80,7 @@ export const confirmOf = {
   runStop: (repo, run) => lasting(armKey("run-stop", run, { repo: repo ?? openRepo })),
   // Stop of the open project's run `run` in its dialog, the Run tab's header (and Escape,
   // which presses it) and the map's strip: every Stop asks once more (run-dialog.js,
-  // run-tab.js, diagram-view.js; issue #364). Force stop, offered only after a confirmed
+  // run-tab.js, diagram-run.js; issue #364). Force stop, offered only after a confirmed
   // Stop, does not.
   runDialogStop: (run) => lasting(armKey("run-dialog-stop", run)),
   runTabStop: (run) => lasting(armKey("run-tab-stop", run)),
@@ -104,7 +104,7 @@ export const confirmOf = {
     lasting(armKey(`note-delete-${place}`, note, { ask: work })),
   // A plan's Delete (plan-dock.js).
   planDelete: (repo, plan) => lasting(armKey("plan-delete", plan, { repo: repo ?? openRepo })),
-  // A trace's delete on the map (diagram-view.js).
+  // A trace's delete on the map (diagram-flows.js).
   traceDelete: (flow) => lasting(armKey("trace-delete", flow)),
   // Stop following a repository (hub-sheets.js): following it again does not bring back
   // its activity, which the Hub drops with it.

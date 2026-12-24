@@ -83,7 +83,7 @@ export function openNoteLike(notes, draft) {
 }
 
 // How the open file's notes are drawn on its lines, as a Map from each covered 0-based line
-// to `{ note, noteId, label, resolved, chip, key }` (mirroring `fileMarks` in ui/diagram.js):
+// to `{ note, noteId, label, resolved, chip, key }` (mirroring `fileMarks` in ui/diagram-marks.js):
 // - `note` is the innermost (narrowest span, newest on ties) found line note covering the line;
 // - `chip`, on the first line a note wins only, is `{ noteId, label, resolved, others }`,
 //   `others` the other notes covering that line;

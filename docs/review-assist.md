@@ -610,8 +610,9 @@ which moves `checked` there with no run; an analysis with no Architecture is not
 
 - **Postil draws the SVG**: cards as rounded rectangles in the palette's variables, edges as
   paths with their labels, groups as outlined regions. Hover, focus, the ring and the touched
-  fill are CSS classes. `ui/diagram-view.js` draws, `ui/diagram.js` holds the rules that need
-  no document (which node covers a line, which nodes a diff touches) with tests beside it.
+  fill are CSS classes. `ui/diagram-view.js` draws; `ui/diagram.js`, `ui/diagram-marks.js` (which node
+  covers a line) and `ui/diagram-touched.js` (which nodes a diff touches) hold the rules that
+  need no document, with tests beside them.
 - **Layout comes from one vendored file**, the page's first third-party JavaScript:
   `@dagrejs/dagre` (MIT), kept as `ui/vendor/dagre.min.js` with its license, the way
   `ui/icons.svg` is kept at a pinned commit. As built (8.3): version 3.1.3, the newest at
@@ -1045,8 +1046,8 @@ End to end first, as `docs/design.md` sets out.
 - **Memory** runs against the real `hippius-mem` binary with a trial vault in a temporary
   home directory when it is installed, and is skipped with a message when it is not. A test
   that only replays a fake MCP server would test our reading of the protocol, not the server.
-- **The page's rules** (`ui/diagram.js`, `ui/voice.js`, the walkthrough's ordering, the
-  evidence states) get tests beside them under `node --test`.
+- **The page's rules** (`ui/diagram.js` and the files beside it, `ui/voice.js`, the
+  walkthrough's ordering, the evidence states) get tests beside them under `node --test`.
 - **The diagram's clicks** (node to code, chip to node, a click during a streaming analysis)
   run in Playwright's WebKit with the others.
 - **Dictation** cannot run in CI: it needs a microphone, a permission prompt and the bundle.

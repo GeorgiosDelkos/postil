@@ -14,7 +14,7 @@ import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
 import { palette } from "./palette.js";
 import { diagramView } from "./diagram-view.js";
-import { fileMarks } from "./diagram.js";
+import { fileMarks } from "./diagram-marks.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
 import {
   getDictationContext,
@@ -122,7 +122,7 @@ const state = {
   noteCountByPath: new Map(),
   // Derived from the map's analysis (diagram-view.js, read from `api/analysis` at start, so
   // they show before the map is first opened) by `indexMarks`: the stripe and chip on each
-  // 0-based line of the open file (diagram.js, `fileMarks`).
+  // 0-based line of the open file (diagram-marks.js, `fileMarks`).
   markByLine: new Map(),
   // Whether the stripes and chips show (View > Map Markers), for this window's session.
   mapMarkers: true,
