@@ -8,16 +8,16 @@ import { attachDictation } from "./dictation.js";
 import {
   $,
   appendTokens,
-  countText,
   copyText as copyToClipboard,
+  countText,
   el,
   isComposing,
   keepFocus,
+  plainButton,
   scrollSmoothly,
-  showError,
-  showToast,
-  uiIcon,
 } from "./dom.js";
+import { showError, showToast } from "./toast.js";
+import { uiIcon } from "./ui-icons.js";
 import { fillMarkdown, scrollToMarkdownAnchor } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown.js";
 import { lineText, onLines } from "./note-place.js";
@@ -586,8 +586,7 @@ export function codeView({
 
     // The + that hovering a line number shows, as in GitHub's and GitLab's diff views. It is
     // out of the Tab order: the keyboard way is a selection and `c`.
-    const add = el("button", "add-note", "+");
-    add.type = "button";
+    const add = plainButton("add-note", "+");
     add.tabIndex = -1;
     add.setAttribute("aria-label", `Add a note on line ${index + 1}`);
     row.append(add, el("span", "n", String(index + 1)));
@@ -706,8 +705,7 @@ export function codeView({
 
     row.dataset.markKey = mark.key;
     const number = row.querySelector(".n");
-    const stripe = el("button", "map-stripe");
-    stripe.type = "button";
+    const stripe = plainButton("map-stripe");
     stripe.tabIndex = -1;
     stripe.classList.toggle("outdated", mark.outdated);
     stripe.title = mark.outdated ? `${mark.label} (outdated)` : mark.label;
@@ -717,16 +715,14 @@ export function codeView({
     if (!mark.chip) return;
 
     const noteChip = row.querySelector(".note-chip, .note-chip-more");
-    const chip = el("button", "map-chip", mark.chip.label);
-    chip.type = "button";
+    const chip = plainButton("map-chip", mark.chip.label);
     chip.tabIndex = -1;
     chip.title = mark.chip.label;
     row.insertBefore(chip, noteChip);
     const { others } = mark.chip;
     if (others.length === 0) return;
 
-    const more = el("button", "map-chip-more", `+${others.length}`);
-    more.type = "button";
+    const more = plainButton("map-chip-more", `+${others.length}`);
     more.tabIndex = -1;
     const diagrams = others.length === 1 ? "diagram" : "diagrams";
     more.setAttribute("aria-label", `${others.length} more ${diagrams} on this line`);
@@ -749,8 +745,7 @@ export function codeView({
 
     row.dataset.noteKey = mark.key;
     const number = row.querySelector(".n");
-    const stripe = el("button", "note-stripe");
-    stripe.type = "button";
+    const stripe = plainButton("note-stripe");
     stripe.tabIndex = -1;
     stripe.classList.toggle("resolved", mark.resolved);
     stripe.title = mark.resolved ? `${mark.label} (resolved)` : mark.label;
@@ -758,8 +753,7 @@ export function codeView({
     number.after(stripe);
     if (!mark.chip) return;
 
-    const chip = el("button", "note-chip", mark.chip.label);
-    chip.type = "button";
+    const chip = plainButton("note-chip", mark.chip.label);
     chip.tabIndex = -1;
     chip.classList.toggle("resolved", mark.chip.resolved);
     chip.title = mark.chip.label;
@@ -767,8 +761,7 @@ export function codeView({
     const { others } = mark.chip;
     if (others.length === 0) return;
 
-    const more = el("button", "note-chip-more", `+${others.length}`);
-    more.type = "button";
+    const more = plainButton("note-chip-more", `+${others.length}`);
     more.tabIndex = -1;
     const noun = others.length === 1 ? "note" : "notes";
     more.setAttribute("aria-label", `${others.length} more ${noun} on this line`);

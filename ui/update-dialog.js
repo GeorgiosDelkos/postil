@@ -3,7 +3,8 @@
 // a download may be installed is the app's decision, never the page's (docs/updates.md).
 
 import { pill } from "./cockpit-parts.js";
-import { el, showToast, webUrl } from "./dom.js";
+import { el, webUrl } from "./dom.js";
+import { showToast } from "./toast.js";
 import { markdownView } from "./markdown-view.js";
 import { sheet } from "./sheet.js";
 import { updateNotice, updateScreen } from "./update.js";

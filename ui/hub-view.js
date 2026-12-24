@@ -44,15 +44,9 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import {
-  actOnSecondClick,
-  agentLogoIcon,
-  el,
-  forgetArmed,
-  keepFocus,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
+import { el, keepFocus, plainButton, webUrl } from "./dom.js";
+import { actOnSecondClick, forgetArmed } from "./second-click.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import {
   filesLabel,
@@ -2184,8 +2178,7 @@ export function hubView({
     orb.append(uiIcon(state.icon));
     node.append(orb, el("strong", "", state.title), el("span", "", state.text));
     if (state.act) {
-      const button = el("button", "pill is-main");
-      button.type = "button";
+      const button = plainButton("pill is-main");
       button.append(uiIcon(state.act.icon), el("span", "", state.act.label));
       button.addEventListener("click", state.act.run);
       node.append(button);
@@ -2231,8 +2224,7 @@ export function hubView({
   }
 
   function paletteButton() {
-    const button = el("button", "dock-find");
-    button.type = "button";
+    const button = plainButton("dock-find");
     button.title = "Find or do anything (⌘K)";
     button.dataset.focusKey = "dock-find";
     // Too narrow for its words, it says only Find, never a cut "Find …" (#376).
@@ -2308,8 +2300,7 @@ export function hubView({
   // The dock's main action where nothing on screen has one of its own: the next thing that
   // waits for the engineer.
   function nextButton({ away = false } = {}) {
-    const go = el("button", "pill dock-main");
-    go.type = "button";
+    const go = plainButton("pill dock-main");
     go.dataset.focusKey = "dock-main";
     const own = ownLane(away);
     if (own) {
@@ -2697,8 +2688,7 @@ export function hubView({
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", "Show");
       for (const mode of modes) {
-        const button = el("button", "segment", mode.label);
-        button.type = "button";
+        const button = plainButton("segment", mode.label);
         button.dataset.focusKey = `mode:${mode.label}`;
         button.setAttribute("aria-pressed", String(mode.on));
         button.addEventListener("click", mode.pick);
@@ -2725,8 +2715,7 @@ export function hubView({
       return;
     }
 
-    const row = el("button", `sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
-    row.type = "button";
+    const row = plainButton(`sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
     row.dataset.focusKey = "fix-notice";
     row.dataset.shown = String(fix.shown);
     row.dataset.outdated = String(fix.outdated);
@@ -3578,8 +3567,7 @@ export function hubView({
     scoreTrack.append(scoreFill);
     scoreWrap.append(scoreTrack, el("span", "", `${score}`));
 
-    const evalBtn = el("button", "icon-button hub-eval-icon-btn");
-    evalBtn.type = "button";
+    const evalBtn = plainButton("icon-button hub-eval-icon-btn");
     evalBtn.dataset.focusKey = "evaluate";
     const evalBusy = ui.evaluatingKey === itemKey(item) || Boolean(item.aiEvaluating);
     const hasReadyPr = issueHasReadyPr(item);
@@ -3642,8 +3630,7 @@ export function hubView({
             ? "Already fixed in the repository?"
             : "No longer applicable?";
         closeBar.append(el("span", "hub-ai-close-label", closePrompt));
-        const closeIssueBtn = el("button", "button hub-ai-close-btn", "Close Issue & Comment…");
-        closeIssueBtn.type = "button";
+        const closeIssueBtn = plainButton("button hub-ai-close-btn", "Close Issue & Comment…");
         closeIssueBtn.dataset.focusKey = "close-issue";
         closeIssueBtn.disabled = activePipe || ui.launching || !ui.data?.ghAvailable;
         closeIssueBtn.title = activePipe
@@ -3798,8 +3785,7 @@ export function hubView({
         ];
         for (const m of prModes) {
           const active = ui.prMode === m.id;
-          const opt = el("button", "pill");
-          opt.type = "button";
+          const opt = plainButton("pill");
           opt.disabled = Boolean(m.disabled);
           if (m.disabled) opt.title = "Fork PRs can only be reviewed read-only";
           opt.dataset.focusKey = `pr-mode:${m.id}`;
@@ -3825,8 +3811,7 @@ export function hubView({
       for (const candidate of LANES) {
         const active = lane === candidate;
         const rec = item.recommendedLane === candidate;
-        const opt = el("button", "lane-card");
-        opt.type = "button";
+        const opt = plainButton("lane-card");
         opt.dataset.focusKey = `lane:${candidate}`;
         opt.setAttribute("aria-pressed", String(active));
         const desc = laneSummary(candidate, summaryKind);
@@ -3864,8 +3849,7 @@ export function hubView({
       if (ui.stagePreviewError && !ui.customStages) {
         const errWrap = el("div", "row-card team-row");
         errWrap.append(el("span", "hub-roster-error", ui.stagePreviewError));
-        const cfg = el("button", "button", "Models…");
-        cfg.type = "button";
+        const cfg = plainButton("button", "Models…");
         cfg.addEventListener("click", () => openSettings("models"));
         errWrap.append(cfg);
         factorySec.append(errWrap);
@@ -3881,8 +3865,7 @@ export function hubView({
         chain.setAttribute("role", "group");
         chain.setAttribute("aria-label", "Who does what");
         for (const [index, st] of stages.entries()) {
-          const bead = el("button", "bead");
-          bead.type = "button";
+          const bead = plainButton("bead");
           bead.title = `${st.label}: ${stageWho(st, st.effort)}`;
           bead.setAttribute("aria-label", bead.title);
           bead.dataset.focusKey = `team:${index}`;
@@ -3916,8 +3899,7 @@ export function hubView({
         }
 
         if (lane === "custom") {
-          const resetBtn = el("button", "icon-button");
-          resetBtn.type = "button";
+          const resetBtn = plainButton("icon-button");
           resetBtn.dataset.focusKey = "roster-reset";
           resetBtn.setAttribute("aria-label", "Reset custom stages");
           resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
@@ -4007,8 +3989,7 @@ export function hubView({
         : null;
     const acts = [];
     if (activePipe) {
-      const goBtn = el("button", "pill dock-main is-main");
-      goBtn.type = "button";
+      const goBtn = plainButton("pill dock-main is-main");
       goBtn.append(
         uiIcon(pipe.status === "awaitingGate" ? "plan" : "activity"),
         el(
@@ -4039,8 +4020,7 @@ export function hubView({
     } else if (issuePr) {
       const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
       if (pipe) {
-        const pipeBtn = el("button", "pill");
-        pipeBtn.type = "button";
+        const pipeBtn = plainButton("pill");
         pipeBtn.append(uiIcon("terminal"), el("span", "", pipe.id));
         pipeBtn.title = `Open pipeline ${pipe.id}`;
         pipeBtn.addEventListener("click", () => {
@@ -4050,8 +4030,7 @@ export function hubView({
         acts.push(pipeBtn);
       }
       if (linkedPrHubItem) {
-        const openPrBtn = el("button", "pill dock-main is-main tone-cyan");
-        openPrBtn.type = "button";
+        const openPrBtn = plainButton("pill dock-main is-main tone-cyan");
         openPrBtn.append(uiIcon("pr"), el("span", "", `Open ${prLabel}`));
         openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
         acts.push(openPrBtn);
@@ -4065,8 +4044,7 @@ export function hubView({
     } else {
       if (item.kind === "issue" && onPlanIssue) {
         const existingPlan = findPlanForIssue?.(item.repoPath, item.number);
-        const planBtn = el("button", "pill");
-        planBtn.type = "button";
+        const planBtn = plainButton("pill");
         planBtn.title = existingPlan
           ? `Open planning session ${existingPlan.id} for #${item.number}`
           : `Collaborate on an architecture plan before implementing #${item.number}`;

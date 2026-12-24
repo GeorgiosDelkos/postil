@@ -1,6 +1,6 @@
 // The files opened last, and the box that goes back to one of them (`⌘E`).
 
-import { showError, showToast } from "./dom.js";
+import { showError, showToast } from "./toast.js";
 import { palette } from "./palette.js";
 
 const MAX_RECENT_FILES = 30;

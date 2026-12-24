@@ -3,7 +3,7 @@
 
 import { markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing } from "./dom.js";
+import { el, isComposing, plainButton } from "./dom.js";
 import { questionContent, questionFields } from "./question.js";
 import { foldRun, isLive, openQuestion } from "./run.js";
 
@@ -38,8 +38,7 @@ function questionForm(question, agent, answer) {
   );
   fields.forEach((field, index) => form.append(fieldView(field, index, values)));
   const actions = el("div", "question-actions");
-  const skip = el("button", "button", `Skip, let ${agent} decide`);
-  skip.type = "button";
+  const skip = plainButton("button", `Skip, let ${agent} decide`);
   const send = el("button", "button primary");
   send.type = "submit";
   send.append("Send answer", el("kbd", "", "⌘↵"));

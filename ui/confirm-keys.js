@@ -1,5 +1,5 @@
 // What each button that acts on its second click is armed by, and how soon that click may
-// come (`actOnSecondClick`, dom.js): one entry for every such button of the page, so each
+// come (`actOnSecondClick`, second-click.js): one entry for every such button of the page, so each
 // names wholly what it acts on, and none is left to lose its arm to a redraw (issue #328).
 //
 // An `armKey` names the repository, the thing acted on and the question asked, or the state
@@ -9,7 +9,7 @@
 // `CONFIRM_AFTER_MS` for what nothing brings back, so a double click only asks; Enter held
 // down never answers (`actOnSecondClick`).
 
-import { CONFIRM_AFTER_MS, forgetArmed } from "./dom.js";
+import { CONFIRM_AFTER_MS, forgetArmed } from "./second-click.js";
 
 // The repository the page has open: the one an `armKey` names unless it names another.
 let openRepo = "";

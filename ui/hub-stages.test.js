@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ARMED_FOR_MS, forgetArmed } from "./dom.js";
+import { ARMED_FOR_MS, forgetArmed } from "./second-click.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
@@ -68,6 +68,7 @@ function withPage(run) {
       return {
         add: (...more) => more.forEach((name) => names.add(name)),
         remove: (...gone) => gone.forEach((name) => names.delete(name)),
+        toggle: (name, on) => (on ? names.add(name) : names.delete(name)),
         contains: (name) => names.has(name),
       };
     }

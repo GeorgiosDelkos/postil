@@ -8,7 +8,10 @@
 // Cmd-Shift-Enter again, or Send, sends; Escape closes the step. The run then shows in the Run tab
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
-import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
+import { $, el, keepFocus, plainButton, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { showError } from "./toast.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { fullPlace, onLines, shortPlace } from "./note-place.js";
@@ -94,8 +97,7 @@ export function notesTray({
     drawnNotes = key;
     let foot = null;
     if (elsewhere > 0) {
-      foot = el("button", "pill margin-foot", `${elsewhere} in other files`);
-      foot.type = "button";
+      foot = plainButton("pill margin-foot", `${elsewhere} in other files`);
       foot.addEventListener("click", () => allButton.click());
     } else if (here.length === 0) {
       foot = emptyWords();
@@ -309,8 +311,7 @@ export function notesTray({
 
   // A note's card: its status, its place and id, and the note in two lines at most.
   function noteCard(card, onClick) {
-    const button = el("button", `note ${card.status.kind}${card.outdated ? " outdated" : ""}`);
-    button.type = "button";
+    const button = plainButton(`note ${card.status.kind}${card.outdated ? " outdated" : ""}`);
     const head = el("div", "note-where");
     const label = el("span", `note-status tone-${card.status.tone}`);
     const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
@@ -344,8 +345,7 @@ export function notesTray({
   // The arrow on a card: sends the note alone to the default agent, or with Shift opens the
   // send step with only it ticked (decided with the owner on 2026-11-23).
   function sendButton(note) {
-    const button = el("button", "note-send", "↗");
-    button.type = "button";
+    const button = plainButton("note-send", "↗");
     button.setAttribute("aria-label", `Send note ${note.id} alone`);
     const agent = state.settings?.agent ? formatSlot(state.settings.agent) : "the agent";
     button.title = `Send ${note.id} to ${agent} now · Shift-click to see the prompt first`;
@@ -395,8 +395,7 @@ export function notesTray({
   // The ×  on a note card. A note is the engineer's writing, so deleting takes two clicks: the
   // first turns the button into "Delete", the second deletes. Leaving the card undoes the first.
   function deleteButton(item, note) {
-    const button = el("button", "note-delete", "×");
-    button.type = "button";
+    const button = plainButton("note-delete", "×");
 
     // What the button says goes too, and all the delete is told of: one drawn anew says anew.
     const work = workDeletedWith(note);

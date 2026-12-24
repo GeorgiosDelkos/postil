@@ -4,7 +4,9 @@
 // entry at the top when unsent margin notes exist. Clicking any root or sub-node opens it
 // inline in the unified Work view.
 
-import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
+import { el, keepFocus, plainButton, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { plainTitle } from "./line-model.js";
 import { ancestorsOf, flattenVisibleTree, isNodeExpanded, stepTreeKey } from "./work-tree.js";
@@ -102,8 +104,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       return el("span", "inbox-disclosure-spacer");
     }
 
-    const btn = el("button", `inbox-disclosure${expanded ? " expanded" : ""}`, "▸");
-    btn.type = "button";
+    const btn = plainButton(`inbox-disclosure${expanded ? " expanded" : ""}`, "▸");
     btn.tabIndex = -1;
     btn.setAttribute("aria-label", expanded ? `Collapse ${node.label}` : `Expand ${node.label}`);
     btn.setAttribute("aria-expanded", String(expanded));
@@ -158,8 +159,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       (node.kind === "pipeline" || node.kind === "thread") &&
       itemId
     ) {
-      const del = el("button", "inbox-row-delete");
-      del.type = "button";
+      const del = plainButton("inbox-row-delete");
       del.title = `Delete ${node.label}`;
       del.setAttribute("aria-label", `Delete ${node.label}`);
       del.dataset.deleteId = itemId;
@@ -253,8 +253,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     const head = el("div", `inbox-group${tone ? ` tone-${tone}` : ""}`);
     const rail = el("span", "inbox-group-rail");
     if (clearDone && onClearDone && count > 0) {
-      const clearBtn = el("button", "inbox-group-clear", "Clear");
-      clearBtn.type = "button";
+      const clearBtn = plainButton("inbox-group-clear", "Clear");
       // An ask stays until it is deleted: Clear leaves it, and says so (issue #364).
       clearBtn.title = "Clear finished work and reclaim disk space; asks stay until deleted";
       clearBtn.setAttribute("aria-label", "Clear finished work");

@@ -1,6 +1,6 @@
 // Review findings list & fix-selection helper shared by Work view (ui/runs-view.js).
 
-import { el, postilCheckbox } from "./dom.js";
+import { el, plainButton, postilCheckbox } from "./dom.js";
 import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
 import { findingPlace } from "./runs-overview.js";
 
@@ -150,8 +150,7 @@ export function buildFindingsSectionView(
 
     if (fixTarget && selected) {
       if (findings.length > 1) {
-        toggleAllBtn = el("button", "button work-finding-btn");
-        toggleAllBtn.type = "button";
+        toggleAllBtn = plainButton("button work-finding-btn");
         toggleAllBtn.disabled = fixDisabled;
         toggleAllBtn.addEventListener("click", () => {
           const selectAll = chosenFindings().length < findings.length;
@@ -167,8 +166,7 @@ export function buildFindingsSectionView(
         stats.append(toggleAllBtn);
       }
 
-      fixAllBtn = el("button", "button primary work-finding-btn");
-      fixAllBtn.type = "button";
+      fixAllBtn = plainButton("button primary work-finding-btn");
       fixAllBtn.title = fixTarget.canFollowUp
         ? "Send selected findings to the agent on this branch to fix"
         : "Create notes for selected findings and start a fix run";
@@ -223,8 +221,7 @@ export function buildFindingsSectionView(
 
     const placeText = findingPlace(f);
     if (f.path) {
-      const placeBtn = el("button", "runs-finding-where is-link", placeText);
-      placeBtn.type = "button";
+      const placeBtn = plainButton("runs-finding-where is-link", placeText);
       placeBtn.title = `Open ${placeText} in Code`;
       placeBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
       meta.append(placeBtn);
@@ -238,15 +235,13 @@ export function buildFindingsSectionView(
 
     const actions = el("div", "runs-finding-actions");
     if (f.memory) {
-      const memBtn = el("button", "button work-finding-btn", `Memory ${f.memory}`);
-      memBtn.type = "button";
+      const memBtn = plainButton("button work-finding-btn", `Memory ${f.memory}`);
       memBtn.addEventListener("click", () => openMemory(f.memory));
       actions.append(memBtn);
     }
 
     if (f.path && allowCreateNote) {
-      const noteBtn = el("button", "button work-finding-btn", "Create Note");
-      noteBtn.type = "button";
+      const noteBtn = plainButton("button work-finding-btn", "Create Note");
       noteBtn.addEventListener("click", async () => {
         noteBtn.disabled = true;
         noteBtn.textContent = "Creating…";

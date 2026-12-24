@@ -5,7 +5,8 @@
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { markReadyPill } from "./hub-stages.js";
-import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
+import { el, focusUnlessTyping, isComposing, plainButton, postilCheckbox } from "./dom.js";
+import { showError, showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
@@ -634,11 +635,9 @@ export function prReviewPanel({
       area.placeholder = `Comment on ${path}:${lineNum} (${sideLabel(side)})…`;
       area.value = diffState.composer?.text ?? "";
       const compActs = el("div", "plan-gate-actions");
-      const cancelBtn = el("button", "button", "Cancel");
-      cancelBtn.type = "button";
+      const cancelBtn = plainButton("button", "Cancel");
       cancelBtn.addEventListener("click", closeComposerInPlace);
-      const addBtn = el("button", "button primary", "Add Comment");
-      addBtn.type = "button";
+      const addBtn = plainButton("button primary", "Add Comment");
       addBtn.disabled = !area.value.trim();
       const submitComment = () => {
         if (!diffState.draftsLoaded) {
@@ -694,8 +693,7 @@ export function prReviewPanel({
       const row = el("div", `changes-line ${line.kind}`);
       let oldCell;
       if (isDel && line.old !== null) {
-        oldCell = el("button", "changes-number new", String(line.old));
-        oldCell.type = "button";
+        oldCell = plainButton("changes-number new", String(line.old));
         oldCell.title = `Add PR comment on ${filePath}:${line.old} (LEFT)`;
         oldCell.dataset.commentPath = filePath;
         oldCell.dataset.commentLine = String(line.old);
@@ -706,8 +704,7 @@ export function prReviewPanel({
 
       let newCell;
       if (!isDel && line.new !== null) {
-        newCell = el("button", "changes-number new", String(line.new));
-        newCell.type = "button";
+        newCell = plainButton("changes-number new", String(line.new));
         newCell.title = `Add PR comment on ${filePath}:${line.new} (RIGHT)`;
         newCell.dataset.commentPath = filePath;
         newCell.dataset.commentLine = String(line.new);
@@ -890,8 +887,7 @@ export function prReviewPanel({
             : diffState.draftsError,
         ),
       );
-      const retryBtn = el("button", "button", "Retry");
-      retryBtn.type = "button";
+      const retryBtn = plainButton("button", "Retry");
       retryBtn.addEventListener("click", () => {
         diffState.draftsError = null;
         prErrors.delete(pr.id);
@@ -914,8 +910,7 @@ export function prReviewPanel({
       );
       const actions = el("div", "runs-finding-actions");
       if (!isEditing) {
-        const editBtn = el("button", "button work-finding-btn", "Edit");
-        editBtn.type = "button";
+        const editBtn = plainButton("button work-finding-btn", "Edit");
         editBtn.disabled = submitting;
         editBtn.addEventListener("click", () => {
           diffState.editingCommentIdx = idx;
@@ -925,8 +920,7 @@ export function prReviewPanel({
         actions.append(editBtn);
       }
 
-      const delBtn = el("button", "button work-finding-btn", "Remove");
-      delBtn.type = "button";
+      const delBtn = plainButton("button work-finding-btn", "Remove");
       delBtn.disabled = submitting;
       delBtn.addEventListener("click", () => {
         if (diffState.editingCommentIdx === idx) {
@@ -960,15 +954,13 @@ export function prReviewPanel({
           void persistPrDraftComments(pr.number, next);
         };
         const editActs = el("div", "plan-gate-actions");
-        const cancelBtn = el("button", "button", "Cancel");
-        cancelBtn.type = "button";
+        const cancelBtn = plainButton("button", "Cancel");
         cancelBtn.addEventListener("click", () => {
           diffState.editingCommentIdx = null;
           diffState.editingCommentText = null;
           onRedraw();
         });
-        const saveBtn = el("button", "button primary", "Save");
-        saveBtn.type = "button";
+        const saveBtn = plainButton("button primary", "Save");
         saveBtn.disabled = !area.value.trim();
         saveBtn.addEventListener("click", saveEdit);
         area.addEventListener("input", () => {
@@ -1304,8 +1296,7 @@ export function prReviewPanel({
 
         if (f.path) {
           const whereLabel = hasLine ? `${f.path}:${f.line}` : f.path;
-          const placeBtn = el("button", "runs-finding-where is-link", whereLabel);
-          placeBtn.type = "button";
+          const placeBtn = plainButton("runs-finding-where is-link", whereLabel);
           placeBtn.title = `Jump to ${whereLabel}`;
           placeBtn.addEventListener("click", () =>
             jumpToFindingLocation(f.path, f.line ?? null, diffSectionEl),
@@ -1327,8 +1318,7 @@ export function prReviewPanel({
         const originalText = f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text;
         const currentText = draft.edits.get(f.id) ?? originalText;
         if (!isEditing) {
-          const editBtn = el("button", "button work-finding-btn", "Edit");
-          editBtn.type = "button";
+          const editBtn = plainButton("button work-finding-btn", "Edit");
           editBtn.disabled = submitting;
           editBtn.addEventListener("click", () => {
             draft.editingFinding = f.id;
@@ -1361,8 +1351,7 @@ export function prReviewPanel({
           };
           const editActs = el("div", "plan-gate-actions");
           if (isEdited) {
-            const resetBtn = el("button", "button", "Reset");
-            resetBtn.type = "button";
+            const resetBtn = plainButton("button", "Reset");
             resetBtn.addEventListener("click", () => {
               draft.edits.delete(f.id);
               draft.editingFinding = null;
@@ -1372,15 +1361,13 @@ export function prReviewPanel({
             editActs.append(resetBtn);
           }
 
-          const cancelBtn = el("button", "button", "Cancel");
-          cancelBtn.type = "button";
+          const cancelBtn = plainButton("button", "Cancel");
           cancelBtn.addEventListener("click", () => {
             draft.editingFinding = null;
             draft.editingFindingText = null;
             onRedraw();
           });
-          const saveBtn = el("button", "button primary", "Save");
-          saveBtn.type = "button";
+          const saveBtn = plainButton("button primary", "Save");
           saveBtn.disabled = !area.value.trim();
           saveBtn.addEventListener("click", commitEdit);
           area.addEventListener("input", () => {

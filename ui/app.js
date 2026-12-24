@@ -24,17 +24,9 @@ import {
   stopActiveDictation,
 } from "./dictation.js";
 import { dividers } from "./dividers.js";
-import {
-  $,
-  backButton,
-  el,
-  isComposing,
-  keepClicksAcrossRedraws,
-  loadIcons,
-  showError,
-  showToast,
-  toastOverDialogs,
-} from "./dom.js";
+import { $, backButton, el, isComposing, keepClicksAcrossRedraws } from "./dom.js";
+import { showError, showToast, toastOverDialogs } from "./toast.js";
+import { loadIcons } from "./ui-icons.js";
 import { armIn } from "./confirm-keys.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";

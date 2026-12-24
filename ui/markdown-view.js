@@ -3,7 +3,7 @@
 // their elements node by node: the text is never parsed as HTML. app.css styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
-import { appendTokens, copyText, el, scrollSmoothly } from "./dom.js";
+import { appendTokens, copyText, el, plainButton, scrollSmoothly } from "./dom.js";
 import {
   fileTarget,
   headingSlug,
@@ -307,8 +307,7 @@ function pathNamed(written, basePath) {
 
 // A button that reads as part of the text and opens `file` in the code pane.
 function fileButton(file) {
-  const button = el("button", "md-file");
-  button.type = "button";
+  const button = plainButton("md-file");
   button.title = file.line
     ? `Open ${file.path} at line ${file.line}`
     : file.anchor
@@ -326,8 +325,7 @@ function fileButton(file) {
 // A button that jumps to an in-document heading anchor (`#section`).
 function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
   const anchor = rawHref.slice(1);
-  const button = el("button", "md-file md-anchor");
-  button.type = "button";
+  const button = plainButton("md-file md-anchor");
   button.title = title;
   button.setAttribute("data-md-href", rawHref);
   button.addEventListener("click", (event) => {
@@ -617,8 +615,7 @@ function codeBlock(block) {
 
   const bar = el("div", "md-code-bar");
   if (block.lang) bar.append(el("span", "md-code-lang", block.lang));
-  const copy = el("button", "button small md-code-copy", "Copy");
-  copy.type = "button";
+  const copy = plainButton("button small md-code-copy", "Copy");
   copy.setAttribute("aria-label", "Copy code");
   copy.addEventListener("click", async () => {
     copy.textContent = (await copyText(block.text)) ? "Copied" : "Not copied";

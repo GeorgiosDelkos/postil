@@ -5,7 +5,8 @@
 // when the reply changes so focus and scroll position stay put.
 
 import { iconButton } from "./cockpit-parts.js";
-import { agentLogoIcon, asCloseButton, el } from "./dom.js";
+import { asCloseButton, el } from "./dom.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import {
   controlButton,
   fetchSettingsJson as request,

@@ -1,7 +1,8 @@
 // Find or do anything (Cmd-K): one box over the page that finds work, files and commands, and
 // runs the one picked.
 
-import { el, isComposing, uiIcon } from "./dom.js";
+import { el, isComposing } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 import { rank, splitLine } from "./fuzzy.js";
 
 const SHOWN = 9;

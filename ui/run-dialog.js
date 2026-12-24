@@ -15,16 +15,16 @@ import {
 import { fillInlineMarkdown, fillMarkdown, markdownStream, markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import {
-  actOnSecondClick,
-  agentLogoIcon,
   composingGate,
   el,
-  forgetArmed,
   isComposing,
   keepFocus,
+  plainButton,
   statusIcon,
   webUrl,
 } from "./dom.js";
+import { actOnSecondClick, forgetArmed } from "./second-click.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
@@ -449,8 +449,7 @@ export function runDialog({
         count > 1 && reviewer === count
           ? "judges the findings and makes the changes"
           : "proposes findings, read-only";
-      const back = el("button", "button", `‹ ${of}`);
-      back.type = "button";
+      const back = plainButton("button", `‹ ${of}`);
       back.addEventListener("click", () => openDetail({ kind: "run", id: of }));
       const nav = el("div", "run-detail-nav");
       nav.append(back, el("span", "", `Reviewer ${reviewer} of ${count} of ${of}: ${role}`));
@@ -726,8 +725,7 @@ export function runDialog({
     if (notes.length && !view.analysis) {
       const noteCards = el("div", "run-cards");
       for (const card of notes) {
-        const button = el("button", `run-card ${card.kind}`);
-        button.type = "button";
+        const button = plainButton(`run-card ${card.kind}`);
         button.append(
           statusIcon(card.kind),
           el("span", `run-card-text run-note-status tone-${card.tone}`, card.label),
@@ -775,8 +773,7 @@ export function runDialog({
 
     // A run with no snapshot (it only reads, or taking one failed) has no changes view.
     if (view.entries.some((entry) => entry.kind === "snapshot")) {
-      const button = el("button", "button run-detail-changes", "Changes");
-      button.type = "button";
+      const button = plainButton("button run-detail-changes", "Changes");
       button.title =
         latest.id === view.id
           ? `What ${view.id} changed`
@@ -873,8 +870,7 @@ export function runDialog({
     // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
     // record does not know of and the server applies; with none, the server refuses it.
     // Once there is a pull request, the work goes on there, as in the Hub: Apply stays at hand.
-    const apply = el("button", noCommit || pull ? "button" : "button primary", "Apply");
-    apply.type = "button";
+    const apply = plainButton(noCommit || pull ? "button" : "button primary", "Apply");
     apply.title = noCommit
       ? "The thread left no commit: Apply writes only a commit you made in its worktree"
       : "Write the thread's changes into your working tree, uncommitted";
@@ -959,8 +955,7 @@ export function runDialog({
       return link;
     }
 
-    const open = el("button", "button", "Open pull request");
-    open.type = "button";
+    const open = plainButton("button", "Open pull request");
     const noCommit = Boolean(record.tip) && record.tip === record.fork;
     open.title = !record.base
       ? "The thread started from a detached HEAD: it has no branch to merge into"
@@ -991,8 +986,7 @@ export function runDialog({
   // it while the ending is asked. Armed by the thread and what it drops (`confirmOf`): the
   // thread read again between the clicks draws it armed, and a double click only asks.
   function discardButton(root, record, busy, others = []) {
-    const discard = el("button", "button", "Discard");
-    discard.type = "button";
+    const discard = plainButton("button", "Discard");
     discard.title = "Drop the thread's changes and free its worktree";
     discard.disabled = busy;
     actOnSecondClick(discard, {
@@ -1016,8 +1010,7 @@ export function runDialog({
     const state = changeMapState();
     if (state === "none") return null;
 
-    const button = el("button", "button run-detail-change-map", "Change map");
-    button.type = "button";
+    const button = plainButton("button run-detail-change-map", "Change map");
     if (state === "no-architecture") {
       button.disabled = true;
       button.title = "The map has no Architecture diagram";
@@ -1116,8 +1109,7 @@ export function runDialog({
       return row;
     }
 
-    const button = el("button", "run-card step run-check");
-    button.type = "button";
+    const button = plainButton("run-card step run-check");
     button.append(...parts, el("span", "run-chevron", "›"));
     button.addEventListener("click", () =>
       openDetail({ kind: "step", id: turn.id, key: stepKey(item) }),
@@ -1257,8 +1249,7 @@ export function runDialog({
     const findingCards = el("div", "run-cards");
     for (const stage of review.stages) {
       const judges = review.reviewers > 1 && stage.review.reviewer === review.reviewers;
-      const button = el("button", "run-card");
-      button.type = "button";
+      const button = plainButton("run-card");
       button.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
       const logo = agentLogoIcon(stage.agent);
       if (logo) button.append(logo);
@@ -1278,8 +1269,7 @@ export function runDialog({
       const icon =
         { accepted: "addressed", rejected: "stopped", judging: "working" }[finding.verdict.word] ??
         "open";
-      const button = el("button", `run-card finding ${finding.verdict.word.replace(" ", "-")}`);
-      button.type = "button";
+      const button = plainButton(`run-card finding ${finding.verdict.word.replace(" ", "-")}`);
       button.title = finding.text;
       button.append(
         statusIcon(icon),
@@ -1334,8 +1324,7 @@ export function runDialog({
   // A finding whole: what the reviewer found and proposed, where, and the judge's verdict.
   function findingDetail(view, finding) {
     const body = el("div", "note-dialog-body");
-    const back = el("button", "button", `‹ ${view.id}`);
-    back.type = "button";
+    const back = plainButton("button", `‹ ${view.id}`);
     back.addEventListener("click", () => openDetail({ kind: "run", id: view.id }));
     const nav = el("div", "run-detail-nav");
     const where = [
@@ -1373,8 +1362,7 @@ export function runDialog({
   // A step's card: what it did and how it went, in one line. `step` is one of `stepsOf(view)`.
   function stepCard(view, { item, index }, open) {
     const card = (parts) => {
-      const button = el("button", "run-card step");
-      button.type = "button";
+      const button = plainButton("run-card step");
       button.append(...parts, el("span", "run-chevron", "›"));
       button.addEventListener("click", open);
 
@@ -1438,17 +1426,14 @@ export function runDialog({
   function stepDetail(view, item, index, count, itemIndex) {
     const body = el("div", "note-dialog-body");
     const nav = el("div", "run-detail-nav");
-    const back = el("button", "button", `‹ ${view.id}`);
-    back.type = "button";
+    const back = plainButton("button", `‹ ${view.id}`);
     back.setAttribute("aria-label", `Back to ${view.id}`);
     back.addEventListener("click", () => openDetail({ kind: "run", id: view.id }));
-    const previous = el("button", "button", "‹");
-    previous.type = "button";
+    const previous = plainButton("button", "‹");
     previous.setAttribute("aria-label", "The step before");
     previous.disabled = index === 0;
     previous.addEventListener("click", () => moveStep(-1));
-    const following = el("button", "button", "›");
-    following.type = "button";
+    const following = plainButton("button", "›");
     following.setAttribute("aria-label", "The step after");
     following.disabled = index === count - 1;
     following.addEventListener("click", () => moveStep(1));
@@ -1512,8 +1497,7 @@ export function runDialog({
     const actions = [];
     const path = item.places[0]?.path ?? item.output.find((part) => part.type === "diff")?.path;
     if (path) {
-      const show = el("button", "button", "Open file");
-      show.type = "button";
+      const show = plainButton("button", "Open file");
       show.addEventListener("click", () => {
         if (holdDraft("leaving it")) return;
         detailEl.close();

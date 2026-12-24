@@ -4,7 +4,8 @@
 // Shares the `api/usage` payload with `usage-dialog.js` and caches finished replies for 5 min so
 // window focus events and menu opens never spam provider probes.
 
-import { agentLogoIcon, el } from "./dom.js";
+import { el } from "./dom.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import { fetchSettingsJson as request } from "./settings-controls.js";
 import {
   highestQuotaTone,

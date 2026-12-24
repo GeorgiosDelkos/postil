@@ -269,8 +269,8 @@ fn page_only_links_to_assets_that_are_served() {
 
     for sprite in ["icons.svg", "agent-logos.svg"] {
         assert!(
-            DOM_JS.contains(&format!("\"{sprite}\"")),
-            "dom.js loads {sprite}"
+            UI_ICONS_JS.contains(&format!("\"{sprite}\"")),
+            "ui-icons.js loads {sprite}"
         );
     }
 

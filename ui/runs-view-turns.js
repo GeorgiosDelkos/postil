@@ -1,6 +1,6 @@
 // Pure formatting and turn/plan/check section renderers extracted from `ui/runs-view.js`.
 
-import { el, statusIcon } from "./dom.js";
+import { el, plainButton, statusIcon } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
   CHECK_MARKS,
@@ -201,8 +201,7 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
 
     for (const item of visibleTools) {
       const rowData = toolRow(item, live);
-      const btn = el("button", "runs-tool-row");
-      btn.type = "button";
+      const btn = plainButton("runs-tool-row");
       btn.append(
         el("span", `tool-state ${rowData.state}`, toolMark(rowData)),
         el("span", "runs-tool-verb", rowData.verb),

@@ -3,15 +3,9 @@
 // judge and publish.
 
 import { confirmPill, hero, iconButton, peekRow, pill } from "./cockpit-parts.js";
-import {
-  agentLogoIcon,
-  el,
-  forgetArmed,
-  keepFocus,
-  postilCheckbox,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
+import { el, keepFocus, plainButton, postilCheckbox, webUrl } from "./dom.js";
+import { forgetArmed } from "./second-click.js";
+import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
 import { carriedEffort, effortAsk, effortView, effortWord, whoRuns } from "./effort.js";
@@ -904,8 +898,7 @@ export function planView({
     const cards = el("div", "lane-cards is-three");
     const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
     const card = (icon, name, says, run, disabled) => {
-      const button = el("button", "lane-card");
-      button.type = "button";
+      const button = plainButton("lane-card");
       button.disabled = disabled;
       const path = el("span", "lane-path");
       const step = el("span", "lane-step");

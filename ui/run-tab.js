@@ -4,7 +4,9 @@
 
 import { permissionCard } from "./dialog-parts.js";
 import { confirmOf } from "./confirm-keys.js";
-import { actOnSecondClick, agentLogoIcon, el, statusIcon } from "./dom.js";
+import { el, plainButton, statusIcon } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { agentLogoIcon } from "./ui-icons.js";
 import {
   CHECK_MARKS,
   CHECK_TITLES,
@@ -165,8 +167,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
   // The card of a question waiting for the engineer: it opens the run's dialog.
   function needsYouCard(view, question) {
-    const button = el("button", "run-card needs");
-    button.type = "button";
+    const button = plainButton("run-card needs");
     button.append(statusIcon("needs"));
     const logo = agentLogoIcon(view.agent);
     if (logo) button.append(logo);
@@ -185,8 +186,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   // (`line`, `runCardLine`). `checks` is `latest`'s worst claimed check (`checksOf`), or null,
   // and `work` what it is of (`runWork`).
   function runCard(id, view, latest, checks, work, line) {
-    const button = el("button", "run-card run-entry");
-    button.type = "button";
+    const button = plainButton("run-card run-entry");
     if (!view) {
       button.disabled = true;
       const problem = store.failure(id);
@@ -308,8 +308,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   // asks once more (issue #364); the one drawn once the run is stopping offers Force stop at
   // one click.
   function stopButton(run) {
-    const button = el("button", "button stop");
-    button.type = "button";
+    const button = plainButton("button stop");
     const word = document.createTextNode("Stop");
     button.append(word, el("kbd", "", "esc"));
     if (run.status !== "cancelling") {

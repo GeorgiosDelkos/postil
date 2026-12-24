@@ -2,7 +2,8 @@
 // picker of reviewers, the summary a run leads with, the tabs below it, the warning an ask
 // shows, a list's filter pill and search box, and a permission request's card.
 
-import { closeButton, el, uiIcon } from "./dom.js";
+import { closeButton, countText, el, plainButton } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
 import { pickedReviewers } from "./settings.js";
 
@@ -49,8 +50,7 @@ export function permissionCard(run, request, answer, label, focusPrefix = null) 
   const buttons = el("div", "permission-actions");
   for (const option of request.options) {
     const primary = option.kind === "allow_once";
-    const button = el("button", primary ? "button primary" : "button");
-    button.type = "button";
+    const button = plainButton(primary ? "button primary" : "button");
     if (focusPrefix) button.dataset.focusKey = `${focusPrefix}:${option.id}`;
     button.append(option.name);
     const key = keyFor(keys, option.id);
@@ -83,8 +83,7 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
   const part = el("section", "note-dialog-section");
   const label = el("div", "note-dialog-label");
   label.append(el("span", "", title));
-  const button = el("button", "button", reviewed ? "Review again" : "Review");
-  button.type = "button";
+  const button = plainButton("button", reviewed ? "Review again" : "Review");
   button.disabled = busy || names.length === 0;
   button.title = names.length
     ? `Reviewers in order: ${names.join(", ")}`
@@ -118,8 +117,7 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
   const starting = Boolean(pick.starting && pick.startingRoot === pick.root);
   const group = el("span", "split-button");
   const word = reviewed ? "Review again" : "Review";
-  const button = el("button", "button", chosen.length > 1 ? `${word} · ${chosen.length}` : word);
-  button.type = "button";
+  const button = plainButton("button", chosen.length > 1 ? `${word} · ${chosen.length}` : word);
   button.disabled = busy || starting || chosen.length === 0;
   button.title = chosen.length
     ? `Reviewers in order: ${chosen.map((each) => `${each.label} (${each.role})`).join(", ")}`
@@ -141,8 +139,7 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
       redraw?.();
     });
   });
-  const more = el("button", "button split-button-more", "▾");
-  more.type = "button";
+  const more = plainButton("button split-button-more", "▾");
   more.title = "Pick the reviewers";
   more.setAttribute("aria-label", "Pick the reviewers");
   more.setAttribute("aria-expanded", String(pick.open));
@@ -221,8 +218,7 @@ export function tabBar(tabs, current, choose) {
   const bar = el("div", "detail-tabs");
   bar.setAttribute("role", "tablist");
   const buttons = tabs.map((tab) => {
-    const button = el("button", "detail-tab");
-    button.type = "button";
+    const button = plainButton("detail-tab");
     button.setAttribute("role", "tab");
     button.dataset.tab = tab.key;
     button.dataset.focusKey = `detail-tab:${tab.key}`;
@@ -274,16 +270,16 @@ export function summaryBox({ tone, text, progress, facts }, meta = null) {
   bar.setAttribute("aria-label", text);
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
+  const fill = el("span", "run-progress-fill");
+  bar.append(fill);
   if (progress === null) {
     bar.classList.add("indeterminate");
-    bar.append(el("span", "run-progress-fill"));
   } else {
-    const fill = el("span", "run-progress-fill");
-    fill.style.width = `${Math.round(progress * 100)}%`;
-    bar.append(fill);
+    const percent = Math.round(progress * 100);
+    fill.style.width = `${percent}%`;
+    bar.setAttribute("aria-valuenow", String(percent));
   }
 
-  if (progress !== null) bar.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
   box.append(head, bar);
   if (facts.length) {
     const chips = el("div", "run-summary-facts");
@@ -310,7 +306,7 @@ export function askWarning(reply) {
     return warning;
   }
 
-  const changes = reply.uncommitted === 1 ? "1 change" : `${reply.uncommitted} changes`;
+  const changes = countText(reply.uncommitted, "change");
   warning.append(
     el(
       "div",

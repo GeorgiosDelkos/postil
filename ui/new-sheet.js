@@ -4,7 +4,8 @@
 // what is typed.
 
 import { iconButton } from "./cockpit-parts.js";
-import { el, uiIcon } from "./dom.js";
+import { el } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 import { formField, openFormSheet } from "./form-sheet.js";
 import { parseIssueLabels } from "./hub.js";
 

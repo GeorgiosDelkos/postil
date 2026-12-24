@@ -4,7 +4,7 @@
 // memory's dialog (memory-dialog.js). Also the memory a review's finding names, on its card.
 // memory.js has the rules.
 
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import {
   isMemoryId,
   memoryAge,
@@ -23,8 +23,7 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
   if (reply.state !== "ready") {
     const line = el("div", "empty", replyProblem(reply));
     if (reply.state === "unavailable" && openSettings) {
-      const button = el("button", "button memory-settings", "Settings");
-      button.type = "button";
+      const button = plainButton("button memory-settings", "Settings");
       button.addEventListener("click", () => openSettings());
       line.append(" ", button);
     }
@@ -49,8 +48,7 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
 }
 
 function memoryCard(pointer, openMemory, now) {
-  const button = el("button", "note memory-card");
-  button.type = "button";
+  const button = plainButton("note memory-card");
   const head = el("div", "note-where");
   const author = el("span", "note-place", shortAuthor(pointer.author));
   author.title = pointer.author;
@@ -82,8 +80,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
   let refreshing = false;
 
   const status = el("span", "meta memory-status");
-  const refresh = el("button", "button memory-refresh", "Refresh");
-  refresh.type = "button";
+  const refresh = plainButton("button memory-refresh", "Refresh");
   refresh.title = "Pull the team's latest notes, then ask again";
   refresh.addEventListener("click", startRefresh);
   headerEl.replaceChildren(status, refresh);
@@ -290,8 +287,7 @@ export function findingMemories({ onSettled }) {
 // summary, or the id alone while the summary is not known. A sibling of the finding's own card,
 // never inside it: a button in a button gets both clicks.
 export function findingMemoryLink(id, summary, openMemory) {
-  const button = el("button", "finding-memory", summary ? `${id} · ${summary}` : id);
-  button.type = "button";
+  const button = plainButton("finding-memory", summary ? `${id} · ${summary}` : id);
   button.title = "Open the team memory this finding names";
   button.setAttribute("data-memory", id);
   button.addEventListener("click", () => openMemory(id));

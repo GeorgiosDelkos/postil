@@ -3,7 +3,8 @@
 // resolving/reopening, remembering to team memory, and inspecting a linked run's response.
 
 import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
-import { el, focusUnlessTyping, isComposing, showToast, statusIcon } from "./dom.js";
+import { el, focusUnlessTyping, isComposing, plainButton, statusIcon } from "./dom.js";
+import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
@@ -151,8 +152,7 @@ export function notesPanel({
       for (const note of items) {
         const card = cards.get(note.id);
         const row = el("div", "reviews-note-row");
-        const btn = el("button", "runs-card reviews-note-card");
-        btn.type = "button";
+        const btn = plainButton("runs-card reviews-note-card");
         btn.dataset.focusKey = `open-note:${note.id}`;
         const top = el("div", "runs-card-top");
         const left = el("span", "runs-card-id-group");
@@ -174,8 +174,7 @@ export function notesPanel({
         row.append(btn);
 
         if (card.sendable) {
-          const quickBtn = el("button", "note-send reviews-quick-send", "↗");
-          quickBtn.type = "button";
+          const quickBtn = plainButton("note-send reviews-quick-send", "↗");
           quickBtn.title = `Send ${note.id} alone · Shift-click to preview prompt`;
           quickBtn.setAttribute("aria-label", `Send note ${note.id} alone`);
           quickBtn.addEventListener("click", (event) => {
@@ -494,8 +493,7 @@ export function notesPanel({
       if (filesChanged.length > 0) {
         const list = el("div", "runs-notes-row");
         for (const f of filesChanged) {
-          const chip = el("button", "runs-note-chip");
-          chip.type = "button";
+          const chip = plainButton("runs-note-chip");
           chip.append(el("span", "", f.path), el("span", "meta", `+${f.added} −${f.removed}`));
           chip.addEventListener("click", () => openFileAtLine(f.path, null));
           list.append(chip);

@@ -4,7 +4,8 @@
 // matches?(event), disabled?, separated? }`; `icon` is an element drawn before the label, and
 // `badge` an optional element (such as inline quota meters) drawn after it.
 
-import { el, showError } from "./dom.js";
+import { el, plainButton } from "./dom.js";
+import { showError } from "./toast.js";
 
 // `menuEl` is the menu's element. `codeEl` takes the focus back when the menu closes with the
 // focus inside it, or nowhere.
@@ -30,8 +31,7 @@ export function contextMenu({ menuEl, codeEl }) {
     // label starts at the same place.
     const iconed = actions.some((action) => action.icon);
     const items = actions.flatMap((action) => {
-      const item = el("button", "menu-item");
-      item.type = "button";
+      const item = plainButton("menu-item");
       item.setAttribute("role", "menuitem");
       item.disabled = Boolean(action.disabled);
       if (action.icon) item.append(action.icon);

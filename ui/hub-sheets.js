@@ -2,7 +2,9 @@
 // happened on GitHub. Each is drawn from the state given and calls back for every change.
 
 import { iconButton, pill } from "./cockpit-parts.js";
-import { actOnSecondClick, el, uiIcon } from "./dom.js";
+import { el, plainButton } from "./dom.js";
+import { actOnSecondClick } from "./second-click.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
@@ -208,8 +210,7 @@ function autopilotRow(sheet, entry, openItem) {
   const item = [entry.repoName, entry.number ? `#${entry.number}` : ""].filter(Boolean).join(" ");
   const rule = autopilotRule(entry.rule);
   const title = [item, entry.title].filter(Boolean).join(" · ") || rule || words;
-  const row = el("button", "sheet-row hub-ap-entry");
-  row.type = "button";
+  const row = plainButton("sheet-row hub-ap-entry");
   row.dataset.focusKey = `ap-entry:${entry.id ?? ""}`;
   const text = el("span", "hub-ap-text");
   const name = el("span", "hub-ap-title", title);
@@ -390,8 +391,7 @@ function queuedRow(sheet, ap, queued, openItem) {
     .join(" ");
   const rule = autopilotRule(queued.rule);
   const title = [item, queued.title].filter(Boolean).join(" · ") || rule;
-  const row = el("button", "sheet-row hub-ap-entry hub-ap-queued");
-  row.type = "button";
+  const row = plainButton("sheet-row hub-ap-entry hub-ap-queued");
   row.dataset.focusKey = `ap-queued:${queued.repoPath ?? ""}:${queued.number ?? ""}:${queued.rule ?? ""}`;
   const text = el("span", "hub-ap-text");
   const name = el("span", "hub-ap-title", title);
@@ -528,8 +528,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const unread = events.filter((event) => !event.read);
   const shown = (unread.length > 0 ? unread : events).slice(0, 20);
   const rows = shown.map((event) => {
-    const row = el("button", `sheet-row hub-event-row${event.read ? " is-read" : ""}`);
-    row.type = "button";
+    const row = plainButton(`sheet-row hub-event-row${event.read ? " is-read" : ""}`);
     const alert = eventIsAlert(event);
     const title = `${event.repoName} #${event.number} · ${event.title}`;
 
