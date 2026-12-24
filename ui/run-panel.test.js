@@ -47,6 +47,7 @@ const callers = [
   "diagram-run.js",
   "diagram-view.js",
   "finding-notes.js",
+  "note-cards.js",
   "notes-panel.js",
   "notes-tray.js",
   "page-keys.js",
@@ -55,6 +56,7 @@ const callers = [
   "runs-view-thread.js",
   "runs-view-turns.js",
   "runs-view.js",
+  "send-step.js",
   "voice-commands.js",
 ];
 

@@ -64,7 +64,7 @@ import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import { foldRun } from "./run-fold.js";
-import { isAsk, isOpen, isResolved, sentIn } from "./run.js";
+import { isOpen, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { followTip, threadTip } from "./run-threads.js";
@@ -550,8 +550,7 @@ const noteDetail = noteDialog($("note-dialog"), {
     const note = state.notes.find((candidate) => candidate.id === id);
     return note ? { note, run: tray.runFor(note) } : null;
   },
-  canSend: (note) =>
-    tray.canSendAlone() && !isResolved(note) && !isAsk(note) && !tray.inLiveRun(note),
+  canSend: (note) => tray.canSendAlone(note),
   agent: () => state.settings?.agent?.name ?? null,
   showInCode: showNoteInCode,
   send: (note, options) => tray.sendAlone(note, options),
@@ -1323,7 +1322,7 @@ function indexMarks() {
 
 // ---- Send and run -------------------------------------------------------------------------
 
-// Clears the way for the send step (notes-tray.js, `openSend`). Returns false when it cannot
+// Clears the way for the send step (send-step.js, `open`). Returns false when it cannot
 // open: as many runs as a repository may have are under way, or a draft note must be saved
 // first.
 function beforeSend() {
