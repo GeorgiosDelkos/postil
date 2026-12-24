@@ -2,7 +2,7 @@
 // it, or in place in a repository that is not open.
 
 import { fetchJson, postText } from "./hub-load.js";
-import { elsewhereMergeId } from "./hub-stages.js";
+import { elsewhereMergeId } from "./timeline-model.js";
 import { errorText } from "./dom.js";
 import { repoRoute } from "./hub.js";
 

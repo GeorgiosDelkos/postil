@@ -4,7 +4,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
-import { markReadyPill } from "./hub-stages.js";
+import { markReadyPill } from "./mark-ready.js";
 import { el, focusUnlessTyping, isComposing, plainButton, postilCheckbox } from "./dom.js";
 import { showError, showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -1427,7 +1427,7 @@ export function prReviewPanel({
       key: `pr-post:${pr.id}`,
     });
     if (postLeads) postBtnEl.classList.add("dock-main");
-    // Mark ready, as the pull request's Checks side offers it (hub-stages.js, `markReadyPill`).
+    // Mark ready, as the pull request's Checks side offers it (mark-ready.js, `markReadyPill`).
     let readyBtnEl = null;
     if (dock.ready) {
       readyBtnEl = markReadyPill({

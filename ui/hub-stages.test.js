@@ -4,44 +4,45 @@ import test from "node:test";
 import { ARMED_FOR_MS, forgetArmed } from "./second-click.js";
 import {
   availableEmbeddedKeyForStage,
-  buildMergeChecklistStage,
-  buildPlanBridgeStage,
-  buildEndedBeforeCard,
-  buildEndedElsewhereCard,
   endedStageError,
-  buildRunsElsewhereCard,
-  buildWaitsElsewhereCard,
   endedBeforeElsewhere,
   endedElsewhere,
   endedStageElsewhere,
-  buildPrReadiness,
-  elsewhereMergeId,
-  buildReviewStage,
-  CONFIRM_AFTER_MS,
   fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
   stageCommitsState,
   itemHasPr,
   lastRunSummary,
+  planGateOf,
+  prArrivals,
+  resolveEmbeddedTarget,
+  runToStopOf,
+  reviewEmbedsBuild,
+  reviewStageOf,
+  reviewStandingOf,
+  reviewSubModeFor,
+} from "./hub-stages.js";
+import { elsewhereMergeId } from "./timeline-model.js";
+import { buildMergeChecklistStage, summarizeMergeCodeReview } from "./hub-merge-stage.js";
+import {
+  buildPlanBridgeStage,
+  buildEndedBeforeCard,
+  buildEndedElsewhereCard,
+  buildRunsElsewhereCard,
+  buildWaitsElsewhereCard,
+  stopElsewhereActs,
+} from "./hub-stage-cards.js";
+import { buildPrReadiness, buildReviewStage, reviewStageActs } from "./hub-review-stage.js";
+import {
+  CONFIRM_AFTER_MS,
   markReadyArmKey,
   markReadyAsk,
   markReadyPill,
   markReadyTitle,
   MARK_READY_LABEL,
   MARK_READY_RAN_LABEL,
-  planGateOf,
-  prArrivals,
-  resolveEmbeddedTarget,
-  runToStopOf,
-  stopElsewhereActs,
-  reviewEmbedsBuild,
-  reviewStageActs,
-  reviewStageOf,
-  reviewStandingOf,
-  reviewSubModeFor,
-  summarizeMergeCodeReview,
-} from "./hub-stages.js";
+} from "./mark-ready.js";
 
 // Enough of a page for the builders to draw into: elements that keep their classes, their
 // children and their listeners, and say their text. Put in place for `run`, then taken away.
@@ -145,7 +146,6 @@ test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cl
     kind: "runs",
     key: "open-notes",
     prViewTab: null,
-    canToggleNative: false,
   });
 
   const planItem = { id: "plan:P1", kind: "plan", plan: { id: "P1" }, isActiveRepo: false };
@@ -153,7 +153,6 @@ test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cl
     kind: "plan",
     key: "P1",
     prViewTab: null,
-    canToggleNative: false,
   });
 
   const issueWithPlan = {
@@ -166,7 +165,6 @@ test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cl
     kind: "plan",
     key: "P2",
     prViewTab: null,
-    canToggleNative: false,
   });
 
   const threadItem = {
@@ -209,7 +207,6 @@ test("resolveEmbeddedTarget mounts active-repo Issue stages and falls back for o
   const rev = resolveEmbeddedTarget(issue, { id: "review_ci" });
   assert.equal(rev?.key, "pipeline:R20");
   assert.equal(rev?.prViewTab, "review");
-  assert.equal(rev?.canToggleNative, true);
   assert.equal(resolveEmbeddedTarget(issue, { id: "review_ci" }, { reviewSubMode: "ci" }), null);
 
   // One that does not run here cannot be shown: Review then opens on its own page, not on the
@@ -399,7 +396,7 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     // Commits to push, or conflicts: the work's dock deals with them, as before.
     const conflicting = build(pr({ ...hubItem, mergeable: "CONFLICTING" }));
     assert.equal(mergeOf(conflicting), undefined);
-    assert.deepEqual(dockOf(conflicting.acts), ["Merge or push!"]);
+    assert.deepEqual(dockOf(conflicting.acts), ["Fix conflicts", "Merge or push!"]);
 
     // A refusal from here, and a merge GitHub refused, are said in the stage itself.
     const refused = build(
@@ -526,7 +523,7 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
       { id: "plan" },
       { planSubMode: "plan", localPipelineIds: dualIds },
     ),
-    { kind: "plan", key: "P77", prViewTab: null, canToggleNative: false },
+    { kind: "plan", key: "P77", prViewTab: null },
   );
 
   // Issue whose linked PR was opened by a standalone thread (no pipeline) still embeds thread.
@@ -633,7 +630,6 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
   assert.deepEqual(postedFindings, {
     value: "Review posted · 2 findings",
     tone: "attention",
-    icon: "alertCircle",
   });
 
   // Locally requested changes without a pushed fix stays attention.
@@ -646,7 +642,6 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
   assert.deepEqual(localRequestChanges, {
     value: "Changes requested",
     tone: "attention",
-    icon: "alertCircle",
   });
 
   // Clean zero-finding comment review or approve marks done.
@@ -655,7 +650,7 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
       { submittedPrReview: { verdict: "comment", commentsCount: 0, submittedAt: 100 } },
       { prHub, prThread, unpushed: false },
     ),
-    { value: "Review posted", tone: "done", icon: "check" },
+    { value: "Review posted", tone: "done" },
   );
 
   // Completed & pushed Fix PR after posted review clears findings to done.
@@ -670,7 +665,6 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
   assert.deepEqual(fixedAndPushed, {
     value: "Review posted & fixes pushed",
     tone: "done",
-    icon: "check",
   });
 
   // Running Fix PR still holds attention until completed and pushed.
@@ -685,7 +679,6 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
   assert.deepEqual(stillFixing, {
     value: "Review posted · 2 findings",
     tone: "attention",
-    icon: "alertCircle",
   });
 });
 
@@ -1433,19 +1426,13 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
 
   withPage(() => {
     let switched = 0;
-    const card = buildPlanBridgeStage(issue, plan, {
-      gateElsewhere: true,
-      onOpenPlanSession: () => assert.fail("the attached plan is not offered"),
+    const card = buildPlanBridgeStage(issue, {
       onSwitchRepo: () => (switched += 1),
     });
     assert.match(card.nodes[0].textContent, /The plan waits in other/);
     assert.deepEqual(dockOf(card.acts), ["Switch to other!"]);
     click(card.acts[0]);
     assert.equal(switched, 1);
-
-    // Without the gate, the attached plan is the card, as before.
-    const attached = buildPlanBridgeStage(issue, plan, { onOpenPlanSession: () => {} });
-    assert.deepEqual(dockOf(attached.acts), ["Open the plan!"]);
   });
 
   // A pipeline of another repository past its plan (or never planned) does not take the stage.
@@ -1458,7 +1445,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(hasDualPlanModes(building, plan), false);
   // With no plan attached, its Plan stage does not say a plan waits there.
   withPage(() => {
-    const card = buildPlanBridgeStage({ ...building, plan: null }, plan, { onSwitchRepo() {} });
+    const card = buildPlanBridgeStage({ ...building, plan: null }, { onSwitchRepo() {} });
     assert.match(card.nodes[0].textContent, /It runs in other/);
     assert.doesNotMatch(card.nodes[0].textContent, /plan waits/);
     const easy = {
@@ -1466,7 +1453,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
       plan: null,
       pipeline: { id: "R41", status: "completed", stages: [{ kind: "implement" }] },
     };
-    const [done] = buildPlanBridgeStage(easy, plan, {}).nodes;
+    const [done] = buildPlanBridgeStage(easy, {}).nodes;
     assert.match(done.textContent, /Built in other/);
     assert.match(done.title, /R41 is done there, .*Switch to it to see its work/);
     // Its Plan stage is not where an Easy lane ended, but it is not said to run either.
@@ -1475,7 +1462,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
       ["failed", /Failed in other/, /R41 failed there/],
     ]) {
       const ended = { ...easy, pipeline: { ...easy.pipeline, status } };
-      const [head] = buildPlanBridgeStage(ended, plan, {}).nodes;
+      const [head] = buildPlanBridgeStage(ended, {}).nodes;
       assert.match(head.textContent, title);
       assert.match(head.title, then);
       assert.doesNotMatch(`${head.textContent} ${head.title}`, /runs/);
@@ -1486,10 +1473,10 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
       hubItem: { number: 41 },
       pipeline: { ...easy.pipeline, threadState: "discarded" },
     };
-    const none = buildPlanBridgeStage(discarded, plan, { onPlanIssue() {}, onSwitchRepo() {} });
+    const none = buildPlanBridgeStage(discarded, { onPlanIssue() {}, onSwitchRepo() {} });
     assert.match(none.nodes[0].textContent, /No plan/);
     assert.deepEqual(dockOf(none.acts), ["Make a plan!"]);
-    const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
+    const waiting = buildPlanBridgeStage({ ...issue, plan: null }, {});
     assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
   });
 
@@ -1570,11 +1557,11 @@ test("a run of another repository is stopped from its item, after a second click
     // A run that waits there is stopped as well as answered.
     const asks = buildWaitsElsewhereCard(
       { ...item, pipeline: { ...running, waiting } },
-      null,
+      () => {},
       () => {},
       (runId) => stopped.push(runId),
     );
-    assert.deepEqual(dockOf(asks.acts), ["Stop", "Answer!"]);
+    assert.deepEqual(dockOf(asks.acts), ["Stop", "Switch to other", "Answer!"]);
 
     // A pull request's fix, or a review, that runs there is stopped as well (its Fix stage,
     // its Triage and Review and CI stages' docks).
@@ -1646,7 +1633,7 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
       onRetry: () => pressed.push("retry"),
       onTriage: () => pressed.push("triage"),
     });
-    assert.deepEqual(dockOf(ended.acts), ["Pick a lane!"]);
+    assert.deepEqual(dockOf(ended.acts), ["Switch to other", "Pick a lane!"]);
   });
 });
 
@@ -1712,7 +1699,6 @@ test("a run that waits in another repository is said, with the way there", () =>
     const permission = { ...item.pipeline.waiting, kind: "permission", title: "Edit a.rs" };
     const asked = buildWaitsElsewhereCard({ ...item, pipeline: { id: "R1", waiting: permission } });
     assert.match(asked.nodes[0].textContent, /Permission needed: Edit a.rs/);
-    assert.deepEqual(asked.acts, []);
   });
 });
 
@@ -1756,15 +1742,10 @@ test("a run that waits in another repository is answered in place, switching opt
   };
   withPage(() => {
     const pressed = [];
-    const card = buildPlanBridgeStage(
-      gated,
-      { id: "plan" },
-      {
-        gateElsewhere: true,
-        onSwitchRepo: () => pressed.push("switch"),
-        onReviewGate: () => pressed.push("read"),
-      },
-    );
+    const card = buildPlanBridgeStage(gated, {
+      onSwitchRepo: () => pressed.push("switch"),
+      onReviewGate: () => pressed.push("read"),
+    });
     assert.match(card.nodes[0].textContent, /The plan waits in other/);
     assert.deepEqual(dockOf(card.acts), ["Switch to other", "Read the plan!"]);
     click(card.acts[1]);
@@ -1772,15 +1753,10 @@ test("a run that waits in another repository is answered in place, switching opt
 
     // One still drafting its plan has nothing to approve yet: the way there alone.
     const drafting = { ...gated, pipeline: { ...gated.pipeline, status: "running" } };
-    const draft = buildPlanBridgeStage(
-      drafting,
-      { id: "plan" },
-      {
-        gateElsewhere: true,
-        onSwitchRepo: () => {},
-        onReviewGate: () => assert.fail("nothing to approve yet"),
-      },
-    );
+    const draft = buildPlanBridgeStage(drafting, {
+      onSwitchRepo: () => {},
+      onReviewGate: () => assert.fail("nothing to approve yet"),
+    });
     assert.deepEqual(dockOf(draft.acts), ["Switch to other!"]);
   });
 });
@@ -2036,16 +2012,13 @@ test("stages after another repository's ended lane say nothing reached them", ()
     click(build.acts[0]);
     assert.deepEqual(jumps, ["implement", "plan"]);
 
-    // A thread ended since leads to a new lane, not to a Retry.
+    // A thread ended since leads to a new lane in Triage, as its hint says, not to a stage
+    // without a Retry.
     const applied = { ...item, pipeline: { ...pipeline, threadState: "applied" } };
-    const gone = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement");
-    assert.doesNotMatch(gone.nodes[0].title, /Retry/);
-    assert.deepEqual(gone.acts, []);
-
-    // Its way back is then to Triage, as its hint says, not to the stage without a Retry.
     const goneBack = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement", {
       onJump: (id) => jumps.push(id),
     });
+    assert.doesNotMatch(goneBack.nodes[0].title, /Retry/);
     assert.deepEqual(dockOf(goneBack.acts), ["Pick a lane!"]);
     click(goneBack.acts[0]);
     assert.deepEqual(jumps, ["implement", "plan", "triage"]);
@@ -2145,12 +2118,12 @@ test("a plan still drafted in another repository says it is being drafted", () =
     },
   };
   withPage(() => {
-    const card = buildPlanBridgeStage(issue, { id: "plan" }, { onSwitchRepo() {}, onStop() {} });
+    const card = buildPlanBridgeStage(issue, { onSwitchRepo() {}, onStop() {} });
     assert.match(card.nodes[0].textContent, /The plan is being drafted in api/);
     assert.doesNotMatch(card.nodes[0].textContent, /waits/);
     assert.deepEqual(dockOf(card.acts), ["Stop", "Switch to api!"]);
     const gated = { ...issue, pipeline: { ...issue.pipeline, status: "awaitingGate" } };
-    const waits = buildPlanBridgeStage(gated, { id: "plan" }, {});
+    const waits = buildPlanBridgeStage(gated, {});
     assert.match(waits.nodes[0].textContent, /The plan waits in api/);
   });
 });
