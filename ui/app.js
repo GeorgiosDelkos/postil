@@ -37,6 +37,7 @@ import {
   memoryBackendSummary,
   repoNameOf,
   repoRoute,
+  sameRepoPath,
   startedLaneSays,
   startedWorkOf,
   switchedToShowSays,
@@ -723,14 +724,6 @@ const welcome = welcomeScreen({
 
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
-
-// Compares repository paths tolerating macOS `/private` canonicalization differences (e.g. `/var`
-// vs `/private/var`) so pending Hub view/lane keys still match after `Repo::open`.
-function sameRepoPath(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  return a.replace(/^\/private(?=\/)/, "") === b.replace(/^\/private(?=\/)/, "");
-}
 
 const pipelineGate = planGateView();
 

@@ -1,4 +1,4 @@
-// The sheet that closes a GitHub issue from the Hub (`ui/hub-view.js`).
+// The sheet that closes a GitHub issue from the Hub (`ui/hub-item-actions.js`).
 
 import { iconButton } from "./cockpit-parts.js";
 import { el } from "./dom.js";

@@ -1,74 +1,31 @@
 // The Hub, the app's first view: the timeline of everything open (line-view.js), and, once one
-// item is picked, that item alone: its stages in a row (spine-view.js) and under them what the
-// stage shown needs, drawn here or by the Work and Plan views mounted in it. The dock at the
-// bottom holds the actions of what is on screen, the main one at its right end.
+// item is picked, that item alone (hub-item-page.js): its stages in a row (spine-view.js) and under
+// them what the stage shown needs. The dock at the bottom holds the actions of what is on screen,
+// the main one at its right end. This file joins the Hub's parts and draws them.
 
+import { errorText, nothingFocused } from "./dom.js";
+import { effortAsk, settleEfforts } from "./effort.js";
+import { itemKey, syncRecommendedLane } from "./hub.js";
 import { answerSheet } from "./hub-answer.js";
-import { openCloseIssueModal } from "./hub-dialogs.js";
-import { fetchJson, hubLoading, postJson, postText } from "./hub-load.js";
 import { hubBar } from "./hub-bar.js";
-import { ONLY_MINE_KEY, RANGE_KEY, hubHome, readChoice, saveChoice } from "./hub-home.js";
+import { RANGE_KEY, hubHome, saveChoice } from "./hub-home.js";
+import { itemActions } from "./hub-item-actions.js";
+import { itemPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
 import { launchParts } from "./hub-launch.js";
+import { hubLoading } from "./hub-load.js";
 import { stageMerges } from "./hub-merge.js";
+import { hubSelection } from "./hub-selection.js";
+import { hubShell } from "./hub-shell.js";
 import { stagePages } from "./hub-stage-page.js";
+import { hubState } from "./hub-state.js";
 import { triageParts } from "./hub-triage.js";
+import { hubWork } from "./hub-work.js";
 import { issueWriting } from "./hub-writing.js";
-import { iconButton } from "./cockpit-parts.js";
-import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
-import {
-  availableEmbeddedKeyForStage,
-  fixNoticeOf,
-  hasDualPlanModes,
-  itemHasPr,
-  planGateOf,
-  prArrivals,
-  resolveEmbeddedTarget,
-  reviewEmbedsBuild,
-  reviewStageOf,
-  reviewStandingOf,
-  reviewSubModeFor,
-} from "./hub-stages.js";
-import { el, errorText, keepFocus, plainButton } from "./dom.js";
-import { forgetArmed } from "./second-click.js";
-import { uiIcon } from "./ui-icons.js";
-import {
-  checksRanOn,
-  duplicateNote,
-  issueLinkedPrNumbers,
-  itemKey,
-  keepMarkedReady,
-  repoRoute,
-  syncRecommendedLane,
-} from "./hub.js";
 import { isPipelineActive } from "./runs-overview.js";
+import { forgetArmed } from "./second-click.js";
 import { modelReports } from "./settings-requests.js";
-import { effortAsk, settleEfforts } from "./effort.js";
-import { laneOf, laneTag, plainTitle } from "./line-model.js";
-import { lineView } from "./line-view.js";
-import { spineView } from "./spine-view.js";
-import { buildItemTimeline, inspectedStage } from "./timeline-model.js";
-import { issueStageOfPipeline } from "./pipeline-rules.js";
-import { summarizePostFixReview } from "./review-standing.js";
-
-// Runs `change`, which redraws the page, easing from what was on screen to what comes.
-function eased(change) {
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (still || !document.startViewTransition) {
-    change();
-
-    return;
-  }
-
-  // A newer one takes over from one under way, whose promises then reject.
-  const transition = document.startViewTransition(change);
-  for (const step of [transition.ready, transition.finished]) step.catch(() => {});
-}
-
-function hubItemToUnifiedId(item) {
-  if (!item) return null;
-  return unifiedItemId(item.kind === "pullRequest" ? "pr" : "issue", item.repoPath, item.number);
-}
+import { buildItemTimeline } from "./timeline-model.js";
 
 export function hubView({
   hubEl,
@@ -123,116 +80,22 @@ export function hubView({
   onNotice,
   onError,
 }) {
-  const ui = {
-    shown: false,
-    // The issues agents are writing, by the id the server follows each with, and what was
-    // said of the last one that failed, for the sheet to open with.
-    writing: new Map(),
-    unwritten: null,
-    // A quiet reload after the Hub changed is under way, and another is owed after it.
-    refreshing: false,
-    refreshAgain: false,
-    refreshTimer: null,
-    lastBgRefreshMs: 0,
-    lastHubText: null,
-    lastAutopilotText: null,
-    data: null,
-    autopilot: null,
-    autopilotBusy: false,
-    rosterExpanded: false,
-    recent: [],
-    rangeId: readChoice(RANGE_KEY) ?? "1d",
-    onlyMine: readChoice(ONLY_MINE_KEY) === "true",
-    // What is on the timeline, in its order, kept up while the Hub is hidden too.
-    lanes: [],
-    // Canonical unified item ID (`issue:...`, `pr:...`, `plan:...`, `thread:...`, `open-notes`).
-    selectedId: null,
-    // GitHub item key (`repoPath::kind::number`) when a GitHub item is selected.
-    selectedKey: null,
-    // The item the lane, mode and gate below were chosen for.
-    choicesFor: null,
-    // Manual timeline stage override per unified item ID (`unifiedId -> stageId`).
-    manualStageByItem: new Map(),
-    // Sub-view overrides for `plan` ("gate"|"plan"), `review_ci` ("embedded"|"ci"), and `merge`.
-    planSubModeByItem: new Map(),
-    reviewSubModeByItem: new Map(),
-    mergeSubModeByItem: new Map(),
-    // Why the last merge asked from an item's Merge stage was refused, by item ID.
-    mergeRefusedByItem: new Map(),
-    // The records of threads of repositories not open that a Merge stage merges from, read
-    // there while the merge is under way or once it failed (issue #311), by `elsewhereAt`.
-    elsewhereThreads: new Map(),
-    // Whether each issue had a pull request when last drawn (`prArrivals`).
-    hadPrByItem: new Map(),
-    // The item whose review was asked for and has not started yet.
-    reviewStarting: null,
-    pendingSelectIssue: null,
-    pendingSelectPlan: null,
-    pendingSelectWork: null,
-    pinnedWorkKey: null,
-    selectedSynthesizedPipeId: null,
-    chosenLane: null,
-    baseLane: null,
-    laneCustomized: false,
-    baseLaneCustomized: false,
-    laneEditSeq: 0,
-    prMode: "review",
-    customStages: null,
-    humanGate: true,
-    stagePreview: null,
-    stagePreviewKey: null,
-    stagePreviewSeq: 0,
-    stagePreviewError: null,
-    evaluatingKey: null,
-    // Item keys with an automatic `force: false` staleness check currently in flight.
-    autoEvaluating: new Set(),
-    launching: false,
-    pollTimer: null,
-    // Background loads failed in a row: the poll waits longer after each.
-    pollFailures: 0,
-    lastAutoSyncMs: 0,
-    loadSeq: 0,
-    // Bumped by a pause or resume: a load that started before it does not put the old state back.
-    autopilotSeq: 0,
-    // Pull requests marked ready here, by item key, until a snapshot reads them back ready.
-    markedReady: new Map(),
-    // Pipelines whose Plan Gate is being discarded ("repo\npipeline"): their button stays off
-    // through a redraw.
-    discarding: new Set(),
-    dom: null,
-    modelsSeq: 0,
-    topBarDigest: null,
-    headDigest: null,
-    wbDigest: null,
-    // What the last load could not read, by what it is ("hub", "autopilot", "projects"), each
-    // with the reason: what is drawn of it is from an earlier read, and it is read again.
-    failedReads: new Map(),
-    // The loads in a row that could not read something: `pollFailures` counts the Hub's alone.
-    failedLoads: 0,
-    // What triage has open under its icons; the item's own words, until the engineer closes it.
-    triagePeek: "about",
-    doneCount: 0,
-    embeddedSelectionKey: null,
-    // The item whose stage was just picked: its embedded work opens at the stage's own view, not
-    // at a run opened under it before.
-    stagePickedFor: null,
-    // The item on screen, its lane and the stage it shows, for the dock's main action
-    // (`ownLane`, hub-home.js).
-    shownStage: null,
-    // Whether a pull request's page shows the fix that is not pushed in place of the
-    // pipeline it stands for, where the engineer chose, by item: `{ pipelineId, shown }` of
-    // the fix chosen of (`fixNoticeOf`).
-    fixShownByItem: new Map(),
-    noticeDigest: null,
-    lastStageKey: null,
-    // The minute the inspector's ages were drawn in: see `render`.
-    inspMinute: null,
-    liveRaf: null,
-    timelineClock: null,
-    // The item the clock runs for, as last drawn, and the minute it was drawn in.
-    clockItem: null,
-    drawnMinute: null,
-  };
+  const ui = hubState();
+  const work = hubWork({
+    ui,
+    getActiveRepoPath,
+    getPipelines,
+    getThreads,
+    getRuns,
+    getRunIndex,
+    getPlans,
+    getDraftPlanIds,
+    getNotes,
+    getRunsMain,
+    requestThread,
+    requestRun,
+  });
+  const { shownItem } = work;
 
   const models = modelReports({
     onChange: () => {
@@ -243,21 +106,11 @@ export function hubView({
     onError: () => {},
   });
 
-  const {
-    load,
-    takeHub,
-    setHub,
-    syncPoll,
-    refreshInBackground,
-    markEventsRead,
-    discardGate,
-    mutateRepo,
-    mutateAutopilot,
-  } = hubLoading({
+  const loading = hubLoading({
     ui,
     render,
     renderTopBar: (dom) => renderTopBar(dom),
-    flushPendingSelections,
+    flushPendingSelections: () => selection.flushPendingSelections(),
     drawBell: (unread) => drawBell(unread),
     syncAnswers: () => answers?.sync(ui.data?.items ?? []),
     setAutopilotEnabled,
@@ -266,16 +119,44 @@ export function hubView({
     onBadgeChange,
     onError,
   });
+  const { load, syncPoll, refreshInBackground, mutateRepo } = loading;
+
+  const lanes = laneChoices({ ui, models, launchLane, syncPoll, render, onError });
+  const selection = hubSelection({
+    ui,
+    hubEl,
+    work,
+    lanes,
+    getPipelines,
+    getSettingsView,
+    getRunsMain,
+    requestThread,
+    render,
+  });
+  const { openLane, backToLine, revealItem, selectStageForItem } = selection;
+  const actions = itemActions({
+    ui,
+    work,
+    loading,
+    issueDialogEl,
+    startInRepo,
+    revealItem,
+    render,
+    onItems,
+    onNotice,
+    onError,
+  });
+  const { retryElsewhere, stopElsewhere, openItemOf } = actions;
 
   const newPlan = (typed) => onCreatePlan(typed);
   const { openCreateIssueDialog, writeIssue, resumeIssues, stopIssue, writingLanes } = issueWriting(
     {
       ui,
       issueDialogEl,
-      selectedItem: () => activeUnifiedItem(buildModel()),
+      selectedItem: shownItem,
       newPlan: onCreatePlan && newPlan,
       render,
-      takeHub,
+      takeHub: loading.takeHub,
       onNotice,
       onError,
     },
@@ -295,10 +176,10 @@ export function hubView({
     openSettings,
     chooseFolderForHub,
     mutateRepo,
-    mutateAutopilot,
+    mutateAutopilot: loading.mutateAutopilot,
     openItemOf,
-    openEvent,
-    markEventsRead,
+    openEvent: actions.openEvent,
+    markEventsRead: loading.markEventsRead,
   });
   const {
     focusHome,
@@ -315,8 +196,8 @@ export function hubView({
     clearDone,
     getActiveRepoPath,
     getRunsMain,
-    gatherRunsForModel,
-    buildModel,
+    gatherRunsForModel: work.gatherRunsForModel,
+    buildModel: work.buildModel,
     writingLanes,
     render,
     load,
@@ -331,25 +212,15 @@ export function hubView({
     selectStageForItem,
   });
 
-  const lanes = laneChoices({ ui, models, launchLane, syncPoll, render, onError });
-  const {
-    applyLaneState,
-    choose,
-    retryFailedPreview,
-    autoEvaluateIfStale,
-    fetchStagePreview,
-    activeStages,
-    reEvaluate,
-  } = lanes;
   const triage = triageParts({
     ui,
     startInRepo,
     goToPipeline,
     retryElsewhere,
     revealItem,
-    linkedOpenIssuesForPr,
-    openCloseIssueDialog,
-    reEvaluate,
+    linkedOpenIssuesForPr: work.linkedOpenIssuesForPr,
+    openCloseIssueDialog: actions.openCloseIssueDialog,
+    reEvaluate: lanes.reEvaluate,
   });
   const launch = launchParts({
     ui,
@@ -361,7 +232,7 @@ export function hubView({
     goToPipeline,
     stopElsewhere,
     revealItem,
-    discardGate,
+    discardGate: loading.discardGate,
     render,
     lanes,
   });
@@ -416,7 +287,7 @@ export function hubView({
     stopElsewhere,
     selectStageForItem,
     revealItem,
-    markHubPrReady,
+    markHubPrReady: actions.markHubPrReady,
     stageMerge,
     paletteButton,
     nextButton,
@@ -426,422 +297,21 @@ export function hubView({
     launch,
   });
 
-  // Retries a failed or stopped pipeline of another repository in its runner (issue #301).
-  async function retryElsewhere(item, pipe) {
-    try {
-      await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
-    } catch (error) {
-      onError(errorText(error));
-    }
-  }
-
-  // Stops run `runId` of another repository's pipeline in its runner, the open project left
-  // as it is (issue #340); the Hub reads itself again once it has.
-  async function stopElsewhere(item, runId) {
-    try {
-      await postText(repoRoute("api/run/cancel", item.repoPath), { run: runId });
-      onNotice?.(`Stopping ${runId} in ${item.repoName}`);
-      refreshInBackground();
-    } catch (error) {
-      onError(errorText(error));
-    }
-  }
-
-  // An item's text for the draw's digest, kept per item object: a keystroke in the search
-  // box draws the same objects again, and would otherwise serialize every body and check.
-  const itemDigests = new WeakMap();
-  function itemDigest(item) {
-    let digest = itemDigests.get(item);
-    if (digest === undefined) {
-      digest = JSON.stringify(item);
-      itemDigests.set(item, digest);
-    }
-    return digest;
-  }
-
-  function findPrItem(repoPath, number) {
-    if (!repoPath || !number) return null;
-
-    const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
-    const target = norm(repoPath);
-
-    return (
-      (ui.data?.items ?? []).find(
-        (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
-      ) ?? null
-    );
-  }
-
-  // What the Review stage says of the open draft pull request `number` of `repoPath`, and the
-  // way to mark it ready, for the dock of its read-only review (runs-view.js): `{ standing,
-  // next, checksRan, markReady(button) }`, or null when it is no open draft. The stage is read
-  // from the item on screen when that is the pull request or links it, as its Checks side reads
-  // it; else from the pull request's own item. The model is built only for an open draft: the
-  // Runs view asks on each of its redraws.
-  function draftReviewStep(repoPath, number) {
-    const prHub = findPrItem(repoPath, number);
-    if (!prHub?.isDraft) return null;
-
-    const model = buildModel();
-    const selected = activeUnifiedItem(model);
-    const ownId = hubItemToUnifiedId(prHub);
-    const linkedPr = selected?.kind === "issue" ? selected.linkedPrItem : null;
-    const linked = linkedPr?.number === number && linkedPr.repoPath === prHub.repoPath;
-    const item = selected?.id === ownId || linked ? selected : model.byId.get(ownId);
-    const stage = reviewStageOf(item);
-    if (stage?.prState && stage.prState !== "open") return null;
-
-    return {
-      standing: stage?.review ?? reviewStandingOf(null),
-      next: stage?.next ?? null,
-      checksRan: checksRanOn(prHub),
-      markReady: (button) => markHubPrReady(prHub, button),
-    };
-  }
-
-  /**
-   * Opens the item `ev` is about, selecting its repository first when it is not (the Hub sends
-   * only selected repositories' items), and marks the event read. An item gone since (closed,
-   * merged) is said so, and its event is read all the same: nothing more is to come of it.
-   */
-  async function openEvent(ev) {
-    if (await openItemOf(ev)) void markEventsRead(ev.id);
-  }
-
-  /**
-   * Opens the issue or pull request `about` names by its repository, kind and number (an
-   * event, or an entry of what Autopilot did), as `openEvent` says. Returns whether there is
-   * nothing more to try: false only when its repository could not be selected.
-   */
-  async function openItemOf(about) {
-    const find = (hub) =>
-      (hub?.items ?? []).find(
-        (it) =>
-          it.repoPath === about.repoPath && it.kind === about.kind && it.number === about.number,
-      );
-    let match = find(ui.data);
-    const repo = (ui.data?.repos ?? []).find((r) => r.path === about.repoPath);
-    if (!match && repo && !repo.selected) {
-      // The reply, not `ui.data`: a load started meanwhile may hold the data, from before.
-      const next = await mutateRepo({ action: "select", path: repo.path, selected: true });
-      if (!next) return false;
-      match = find(next);
-    }
-
-    if (!match) {
-      onError(`#${about.number} is no longer in ${about.repoName}'s list.`);
-
-      return true;
-    }
-
-    revealItem(match);
-
-    return true;
-  }
-
-  function gatherRunsForModel() {
-    const known = getRuns?.() ?? [];
-    const idx = getRunIndex?.() ?? [];
-    if (idx.length === 0) return known;
-
-    const seen = new Set(known.map((r) => r?.id).filter(Boolean));
-    const merged = [...known];
-    for (const entry of idx) {
-      if (entry?.id && !seen.has(entry.id)) merged.push(entry);
-    }
-
-    return merged;
-  }
-
-  function collectPinnedWorkKeys(threads) {
-    // A finished plan with unsaved text stays: the text holds Quit, and is cleared on its page.
-    const pinned = new Set(getDraftPlanIds().map((id) => `plan:${id}`));
-    const runsMain = getRunsMain?.();
-    if (runsMain?.hasDraft?.()) {
-      const holder = runsMain.draftHolderInfo?.();
-      if (holder?.key) pinned.add(holder.key);
-    }
-
-    if (ui.pinnedWorkKey) pinned.add(ui.pinnedWorkKey);
-    // Keep the currently selected synthesized pipeline across transient `forgetThreads()`
-    // re-fetches so background thread reloads never unmount an active follow-up box mid-edit.
-    if (ui.selectedSynthesizedPipeId && threads?.[ui.selectedSynthesizedPipeId] === undefined) {
-      pinned.add(`pipeline:${ui.selectedSynthesizedPipeId}`);
-    }
-
-    return pinned;
-  }
-
-  // `opened` are work keys whose items are in the model though they are finished.
-  function buildModel(nowMs = Date.now(), opened = []) {
-    const threads = getThreads?.() ?? {};
-    return buildUnifiedHubModel({
-      hubView: ui.data,
-      activeRepoPath: getActiveRepoPath?.() ?? null,
-      pipelines: getPipelines?.() ?? [],
-      threads,
-      runs: gatherRunsForModel(),
-      plans: getPlans?.() ?? [],
-      notes: getNotes?.() ?? [],
-      pinnedWorkKeys: [...collectPinnedWorkKeys(threads), ...opened],
-      nowMs,
-    });
-  }
-
-  function activeUnifiedItem(model) {
-    if (!model || model.flatItems.length === 0) return null;
-    if (!ui.selectedId) return null;
-
-    if (model.flatItems.some((it) => it.id === ui.selectedId)) {
-      return model.byId.get(ui.selectedId) ?? null;
-    }
-
-    // A local thread whose pull request the Hub has read since is that pull request's item now,
-    // and a plan just published its issue's (`buildUnifiedHubModel`): its page stays open.
-    return (
-      model.flatItems.find(
-        (it) =>
-          (it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId) ||
-          (it.plan?.id && unifiedItemId("plan", it.plan.id) === ui.selectedId),
-      ) ?? null
-    );
-  }
-
-  function getLocalPipelineIds() {
-    return new Set((getPipelines?.() ?? []).map((p) => p?.id).filter(Boolean));
-  }
-
-  function requestThreadsForItem(item, localPipelineIds = null) {
-    if (!item || !item.isActiveRepo || !requestThread) return;
-
-    const ids = localPipelineIds ?? getLocalPipelineIds();
-    if (item.pipeline?.id && !item.pipeline.runsElsewhere && ids.has(item.pipeline.id)) {
-      requestThread(item.pipeline.id);
-    }
-
-    if (
-      item.prReviewPipeline?.id &&
-      !item.prReviewPipeline.runsElsewhere &&
-      ids.has(item.prReviewPipeline.id)
-    ) {
-      requestThread(item.prReviewPipeline.id);
-    }
-
-    if (item.threadId) requestThread(item.threadId);
-    // A review known only by its runs' summaries says nothing of what it found: its runs are
-    // read, and until then it does not count as done (review-standing.js, `reviewStanding`).
-    for (const review of [item.postFixReview, item.prPostFixReview]) {
-      for (const stage of review?.stages ?? []) {
-        if (stage?.id && !Array.isArray(stage.entries)) requestRun?.(stage.id);
-      }
-    }
-  }
-
-  function pruneItemMaps(model) {
-    if (!ui.data || !model?.byId) return;
-    for (const map of [
-      ui.manualStageByItem,
-      ui.planSubModeByItem,
-      ui.reviewSubModeByItem,
-      ui.mergeSubModeByItem,
-      ui.mergeRefusedByItem,
-    ]) {
-      for (const id of map.keys()) {
-        if (!model.byId.has(id)) map.delete(id);
-      }
-    }
-  }
-
-  // A pull request that opens for an issue takes it to its Review stage: a stage the engineer
-  // held it at, and the side of Review they chose, are of before there was one.
-  function followNewPrs(model, localPipelineIds) {
-    if (!ui.data || !model?.byId) return;
-
-    const threads = getThreads?.() ?? {};
-    // A thread forgotten to be read again says nothing of its pull request meanwhile.
-    const reading = ({ pipeline }) =>
-      Boolean(
-        pipeline?.id && localPipelineIds?.has(pipeline.id) && threads[pipeline.id] === undefined,
-      );
-    for (const id of prArrivals(ui.hadPrByItem, model.byId.values(), reading)) {
-      ui.manualStageByItem.delete(id);
-      ui.reviewSubModeByItem.delete(id);
-    }
-  }
-
-  function selectUnifiedItem(unified, { resetStage = true, fromUser = false } = {}) {
-    if (!unified) return;
-
-    if (fromUser) {
-      ui.pendingSelectIssue = null;
-      ui.pendingSelectPlan = null;
-      ui.pendingSelectWork = null;
-      ui.pinnedWorkKey = null;
-    }
-
-    const prevId = ui.selectedId;
-    ui.selectedId = unified.id;
-    if (resetStage && prevId !== unified.id) {
-      ui.manualStageByItem.delete(unified.id);
-    }
-
-    if (unified.hubItem) {
-      const key = itemKey(unified.hubItem);
-      if (ui.selectedKey !== key) {
-        choose(unified.hubItem, getSettingsView?.() ?? null);
-      }
-
-      retryFailedPreview();
-      void autoEvaluateIfStale(unified.hubItem);
-    } else {
-      ui.selectedKey = null;
-    }
-
-    requestThreadsForItem(unified);
-    render();
-  }
-
-  function linkedOpenIssuesForPr(prItem) {
-    if (!prItem || prItem.kind !== "pullRequest") return [];
-
-    const closingNums = new Set(prItem.linkedIssues ?? []);
-    const out = [];
-    for (const each of ui.data?.items ?? []) {
-      if (each.kind !== "issue" || each.repoPath !== prItem.repoPath) continue;
-      const closes = closingNums.has(each.number);
-      if (closes || issueLinkedPrNumbers(each).includes(prItem.number)) {
-        out.push({ issue: each, closes });
-      }
-    }
-
-    return out;
-  }
-
-  // Opens `item`, on its stage `stageId` when one is named, else where its timeline is.
-  function selectItem(item, stageId = null) {
-    const key = itemKey(item);
-    const nextId = hubItemToUnifiedId(item);
-    if (ui.selectedId !== nextId) {
-      ui.manualStageByItem.delete(nextId);
-    }
-
-    if (stageId) {
-      ui.manualStageByItem.set(nextId, stageId);
-      ui.headDigest = null;
-      ui.wbDigest = null;
-    }
-
-    ui.selectedId = nextId;
-    if (ui.selectedKey !== key) {
-      choose(item, getSettingsView?.() ?? null);
-    }
-
-    retryFailedPreview();
-    render();
-    void autoEvaluateIfStale(item);
-  }
-
-  async function markHubPrReady(item, button) {
-    button.disabled = true;
-    const labelEl = button.querySelector("span") ?? button;
-    const prev = labelEl.textContent;
-    labelEl.textContent = "Marking ready…";
-    try {
-      await postJson("api/pr/ready", {
-        target: item.url || String(item.number),
-        repo: item.repoPath,
-      });
-
-      // Ready now, though the sync that reads it back is still to come: drawn so at once, so
-      // the button does not come back to mark it ready again. A new object, as each item's
-      // redraw check is kept by object.
-      ui.markedReady.set(itemKey(item), Math.floor(Date.now() / 1000));
-      if (ui.data) {
-        ui.data = keepMarkedReady(ui.data, ui.markedReady);
-        onItems?.(ui.data);
-        render();
-      }
-
-      void load({ sync: true });
-    } catch (error) {
-      onError(errorText(error));
-      button.disabled = false;
-      labelEl.textContent = prev;
-    }
-  }
-
-  function openCloseIssueDialog(item) {
-    const dialog = issueDialogEl;
-    if (!dialog || !item || item.kind !== "issue") return;
-
-    const closedKey = itemKey(item);
-    const closedId = hubItemToUnifiedId(item);
-    openCloseIssueModal({
-      dialog,
-      item,
-      fetchJson,
-      onClosed(reply, { postedComment }) {
-        ++ui.loadSeq;
-        if (reply?.hub) setHub(reply.hub);
-        ui.manualStageByItem.delete(closedId);
-        ui.reviewSubModeByItem.delete(closedId);
-        ui.mergeSubModeByItem.delete(closedId);
-        if (ui.selectedKey === closedKey) ui.selectedKey = null;
-        if (ui.choicesFor === closedKey) ui.choicesFor = null;
-        if (ui.selectedId === closedId) ui.selectedId = null;
-        ui.lastAutoSyncMs = Date.now();
-        syncPoll();
-        render();
-        if (reply?.commentError) {
-          onError(
-            `Closed #${item.number} on GitHub, but posting the closing comment failed: ${reply.commentError}`,
-          );
-        } else if (postedComment) {
-          onNotice?.(`Closed #${item.number} and posted closing comment.`);
-        } else {
-          onNotice?.(`Closed #${item.number} on GitHub.`);
-        }
-      },
-    });
-  }
-
-  function clearEmbeddedWork({ keepKind = null } = {}) {
-    const runsMain = getRunsMain?.();
-    if (keepKind !== "runs" && runsMain?.isEmbedded?.()) {
-      runsMain.unmountEmbedded();
-    }
-
-    const planMain = getPlanView?.();
-    if (keepKind !== "plan" && planMain?.isEmbedded?.()) {
-      planMain.unmountEmbedded();
-    }
-
-    if (!keepKind) {
-      ui.embeddedSelectionKey = null;
-      if (ui.dom) {
-        ui.dom.wbEmbedded.hidden = true;
-        ui.dom.wbScroll.hidden = false;
-      }
-    }
-  }
+  const { renderItem, clearEmbeddedWork } = itemPage({
+    ui,
+    work,
+    getRunsMain,
+    getPlanView,
+    findPlanForIssue,
+    renderStagePage,
+    mergeSays,
+    nextKey,
+    backToLine,
+    render,
+  });
 
   function ensureShell() {
-    if (ui.dom) return ui.dom;
-
-    const shell = el("div", "hub-shell");
-    shell.id = "hub-inspector";
-    const ghBanner = el("div", "hub-banner hub-main-banner");
-    ghBanner.hidden = true;
-    // Its place is always there: a screen reader tells only of what changes within one.
-    const stalePlace = el("div");
-    stalePlace.setAttribute("role", "status");
-    const staleBanner = el("div", "hub-banner hub-main-banner hub-stale");
-    staleBanner.hidden = true;
-    stalePlace.append(staleBanner);
-
-    const home = el("div", "hub-home");
-    const line = lineView({
-      host: home,
+    ui.dom ??= hubShell(hubEl, {
       onOpen: openLane,
       onClear: clearDone ? wireClear : null,
       onStop: (lane) => stopIssue(lane.writing),
@@ -850,61 +320,10 @@ export function hubView({
         saveChoice(RANGE_KEY, rangeId);
         render();
       },
+      onSync: () => void load({ sync: true }),
+      onRepos: () => openSheet("repos"),
+      onStage: (stageId) => selectStageForItem(ui.selectedId, stageId),
     });
-    const syncBtn = iconButton("refresh", "Sync", () => void load({ sync: true }));
-    syncBtn.classList.add("hub-sync-btn");
-    const reposBtn = iconButton("layers", "Repositories", () => openSheet("repos"));
-    reposBtn.classList.add("hub-repos-btn");
-    const reposDot = el("span", "top-dot is-critical");
-    reposDot.hidden = true;
-    reposBtn.append(reposDot);
-    line.toolsEl.append(syncBtn, reposBtn);
-    const homeDock = el("footer", "dock");
-    home.append(homeDock);
-
-    const itemView = el("div", "hub-item");
-    itemView.hidden = true;
-    const head = el("header", "item-head");
-    const spineHost = el("div", "item-stages");
-    const spine = spineView({
-      host: spineHost,
-      onSelect: (stageId) => selectStageForItem(ui.selectedId, stageId),
-    });
-    const workbenchCol = el("section", "hub-stage-workbench");
-    workbenchCol.setAttribute("aria-label", "Stage");
-    const wbScroll = el("div", "hub-stage-wb-body");
-    const wbEmbedded = el("div", "hub-stage-wb-embedded");
-    wbEmbedded.hidden = true;
-    const wbFooter = el("footer", "dock");
-    wbFooter.hidden = true;
-    workbenchCol.append(wbScroll, wbEmbedded, wbFooter);
-
-    // Always there, and empty unless a fix waits to be pushed: the item's rows count on it.
-    const notice = el("div", "item-notice");
-    itemView.append(head, spineHost, notice, workbenchCol);
-
-    shell.append(stalePlace, ghBanner, home, itemView);
-    hubEl.replaceChildren(shell);
-
-    ui.dom = {
-      shell,
-      ghBanner,
-      staleBanner,
-      home,
-      line,
-      homeDock,
-      syncBtn,
-      reposBtn,
-      reposDot,
-      itemView,
-      notice,
-      head,
-      spine,
-      workbenchCol,
-      wbScroll,
-      wbEmbedded,
-      wbFooter,
-    };
 
     return ui.dom;
   }
@@ -946,14 +365,14 @@ export function hubView({
   }
 
   function render() {
-    const localPipelineIds = getLocalPipelineIds();
+    const localPipelineIds = work.getLocalPipelineIds();
     if (requestThread) {
-      for (const pid of localPipelineIds) requestThread(pid);
+      for (const id of localPipelineIds) requestThread(id);
     }
 
     const nowMs = Date.now();
-    const model = buildModel(nowMs);
-    followNewPrs(model, localPipelineIds);
+    const model = work.buildModel(nowMs);
+    work.followNewPrs(model, localPipelineIds);
     if (!ui.shown) {
       ui.lanes = currentLanes(model, nowMs);
       onHiddenChange?.();
@@ -966,61 +385,16 @@ export function hubView({
     if (settingsView?.settings) {
       // The effort of the roster's models, while it is open to be changed.
       const open = ui.chosenLane === "custom" || ui.rosterExpanded;
-      const roster = open ? (activeStages() ?? []) : [];
+      const roster = open ? (lanes.activeStages() ?? []) : [];
       const slots = roster.map((stage) => ({ name: stage.agent, model: stage.model ?? null }));
       models.request(settingsView.settings, effortAsk(slots));
     }
 
-    pruneItemMaps(model);
-    const selected = activeUnifiedItem(model);
-    if (selected) {
-      const prevId = ui.selectedId;
-      if (prevId !== selected.id) {
-        ui.selectedId = selected.id;
-        ui.manualStageByItem.delete(selected.id);
-      }
-    }
-
-    // Another item, or none: what was armed in the one left is not armed here.
-    const shownItem = selected?.id ?? null;
-    if (shownItem !== ui.armedFor) {
-      ui.armedFor = shownItem;
-      forgetArmed();
-    }
-
-    if (selected) {
-      ui.selectedSynthesizedPipeId =
-        selected.hubItem?.synthetic && selected.pipeline?.id ? selected.pipeline.id : null;
-      requestThreadsForItem(selected, localPipelineIds);
-      if (selected.hubItem) {
-        const key = itemKey(selected.hubItem);
-        if (ui.selectedKey !== key) {
-          choose(selected.hubItem, settingsView);
-          void autoEvaluateIfStale(selected.hubItem);
-        } else {
-          // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
-          // only when the engineer has not manually overridden the lane.
-          applyLaneState(syncRecommendedLane(ui, selected.hubItem.recommendedLane));
-        }
-
-        const lane = ui.chosenLane ?? selected.hubItem.recommendedLane;
-        if (!isPipelineActive(selected.hubItem.pipeline)) {
-          void fetchStagePreview(
-            lane,
-            selected.hubItem.kind,
-            selected.hubItem.kind === "pullRequest" && ui.prMode === "fix",
-            selected.hubItem,
-          );
-        }
-      } else {
-        ui.selectedKey = null;
-      }
-    } else {
-      ui.selectedId = null;
-      ui.selectedKey = null;
-      ui.selectedSynthesizedPipeId = null;
-    }
-
+    work.pruneItemMaps(model);
+    const selected = work.activeUnifiedItem(model);
+    keepSelection(selected);
+    if (selected) work.requestThreadsForItem(selected, localPipelineIds);
+    if (selected?.hubItem) settleLane(selected.hubItem, settingsView);
     syncTimelineClock(selected);
 
     const minuteBucket = Math.floor(nowMs / 60_000);
@@ -1030,11 +404,10 @@ export function hubView({
 
     // The item on screen went away under the focus, as one merged from its Merge stage leaves
     // the Hub: the focus is not left on the page's body.
-    const focused = document.activeElement;
     const orphaned =
       !selected &&
       !dom.itemView.hidden &&
-      (!focused || focused === document.body || dom.itemView.contains(focused));
+      (nothingFocused() || dom.itemView.contains(document.activeElement));
     dom.home.hidden = Boolean(selected);
     dom.itemView.hidden = !selected;
     if (selected) {
@@ -1047,583 +420,39 @@ export function hubView({
     }
   }
 
-  // ---- The timeline --------------------------------------------------------------------------
+  // What is kept of the item open, as `selected` has it now, or null once none is.
+  function keepSelection(selected) {
+    const id = selected?.id ?? null;
+    if (selected && ui.selectedId !== id) ui.manualStageByItem.delete(id);
+    ui.selectedId = id;
 
-  // Focus goes to the item's name and not to a button, so Space still opens the next one.
-  function openLane(lane) {
-    // An issue still being written is no item yet.
-    if (lane.writing) return;
-    // The lane to come back to: two may open one item (the notes, and their pull request).
-    ui.openedLane = lane.id;
-    eased(() => {
-      if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
-      else selectWorkKeyInternal(lane.node.key, { pin: true });
-      ui.dom.head.querySelector(".item-title")?.focus({ preventScroll: true });
-    });
+    // Another item, or none: what was armed in the one left is not armed here.
+    if (ui.armedFor !== id) {
+      ui.armedFor = id;
+      forgetArmed();
+    }
+
+    const synthesized = selected?.hubItem?.synthetic && selected.pipeline?.id;
+    ui.selectedSynthesizedPipeId = synthesized || null;
+    if (!selected?.hubItem) ui.selectedKey = null;
   }
 
-  function backToLine() {
-    const opened = ui.lanes.find((lane) => lane.id === ui.openedLane);
-    const shown = ui.selectedId;
-    const left = opened?.item?.id === shown ? opened.id : shown;
-    eased(() => {
-      ui.selectedId = null;
-      ui.selectedKey = null;
-      ui.pinnedWorkKey = null;
-      ui.pendingSelectIssue = null;
-      ui.pendingSelectPlan = null;
-      ui.pendingSelectWork = null;
-      render();
-
-      // The lane it was opened from, or the item's own once that one is gone.
-      const lanes = [...hubEl.querySelectorAll("[data-unified-id]")];
-      const lane =
-        lanes.find((node) => node.dataset.unifiedId === left) ??
-        lanes.find((node) => node.dataset.unifiedId === shown);
-      lane?.focus({ preventScroll: true });
-    });
-  }
-
-  function selectStageForItem(unifiedId, stageId) {
-    if (!unifiedId) return;
-
-    if (stageId) ui.manualStageByItem.set(unifiedId, stageId);
-    else ui.manualStageByItem.delete(unifiedId);
-
-    ui.stagePickedFor = unifiedId;
-    ui.headDigest = null;
-    ui.wbDigest = null;
-    render();
-  }
-
-  // ---- One item ------------------------------------------------------------------------------
-
-  // Draws the stages of `selected` and, under them, the one shown.
-  function renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds = null) {
-    const timeline = selected.timeline;
-    const manualStageId = ui.manualStageByItem.get(selected.id) ?? null;
-    const activeStage = inspectedStage(timeline, manualStageId);
-    dom.spine.render(selected.id, timeline, activeStage);
-    ui.shownStage = { id: selected.id, lane: laneOf(selected), stageId: activeStage?.id ?? null };
-    const picked = ui.stagePickedFor === selected.id;
-    ui.stagePickedFor = null;
-
-    const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
-    const reviewSubMode =
-      ui.reviewSubModeByItem.get(selected.id) ??
-      reviewSubModeFor(selected, activeStage, { localPipelineIds });
-    const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
-    const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
-    // Gone, pushed or let go of: a later fix starts from where its push leads again.
-    if (!fix) ui.fixShownByItem.delete(selected.id);
-    renderFixNotice(dom, selected, fix);
-    const embeddedTarget = fix?.shown
-      ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
-      : resolveEmbeddedTarget(selected, activeStage, {
-          planSubMode,
-          reviewSubMode,
-          mergeSubMode,
-          localPipelineIds,
-        });
-    const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
-      localPipelineIds,
-    });
-    const showPlanToggle = hasDualPlanModes(selected, activeStage, { localPipelineIds });
-
-    // An issue's own page shows the pull request its thread opened before the Hub has read it.
-    const hasPrForSubToggle =
-      selected.kind === "pr" ? Boolean(selected.hubItem) : itemHasPr(selected);
-    const showReviewToggle =
-      activeStage?.id === "review_ci" && Boolean(availEmbedKey) && hasPrForSubToggle;
-    const showMergeToggle = activeStage?.id === "merge" && Boolean(availEmbedKey);
-
-    const modes = stageModes(selected, {
-      plan: showPlanToggle ? planSubMode : null,
-      // The other side of an attached plan: a gate, or a lane that ended while it planned.
-      planLane: planGateOf(selected, localPipelineIds) ? "Gate" : "Lane",
-      review: showReviewToggle ? reviewSubMode : null,
-      reviewOfBuild: reviewEmbedsBuild(selected, { localPipelineIds }),
-      merge: showMergeToggle ? mergeSubMode : null,
-    });
-    renderItemHead(dom, selected, modes);
-    dom.itemView.classList.toggle("is-embedded", Boolean(embeddedTarget));
-
-    // The work's own card names the pull request, not what marking it ready does and does not.
-    const saysMore = activeStage?.id === "review_ci" && Boolean(activeStage.subline);
-    dom.itemView.classList.toggle("keeps-say", saysMore);
-
-    if (embeddedTarget) {
-      mountWork(dom, embeddedTarget, picked);
-
-      return;
+  // The lane offered for `item`, the one open, and the stages it would run.
+  function settleLane(item, settingsView) {
+    if (ui.selectedKey !== itemKey(item)) {
+      lanes.choose(item, settingsView);
+      void lanes.autoEvaluateIfStale(item);
+    } else {
+      // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
+      // only when the engineer has not manually overridden the lane.
+      lanes.applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
     }
 
-    clearEmbeddedWork();
-    const stageKey = `${selected.id}::${activeStage?.id ?? ""}`;
-    const wbDigest = stageDigest(selected, activeStage, settingsView, [
-      stageKey,
-      nextKey(),
-      reviewSubMode,
-      mergeSubMode,
-      Boolean(availEmbedKey),
-      activeStage?.id === "merge" ? mergeSays(selected, availEmbedKey) : null,
-    ]);
+    if (isPipelineActive(item.pipeline)) return;
 
-    const wbFocused = dom.workbenchCol.contains(document.activeElement);
-    const ageMoved = minuteBucket !== ui.inspMinute && !wbFocused;
-    if (wbDigest === ui.wbDigest && !ageMoved) return;
-
-    ui.wbDigest = wbDigest;
-    ui.inspMinute = minuteBucket;
-    const prevScroll = stageKey === ui.lastStageKey ? dom.wbScroll.scrollTop : 0;
-    ui.lastStageKey = stageKey;
-    keepFocus(dom.workbenchCol, () =>
-      renderStagePage(dom, selected, activeStage, settingsView, localPipelineIds),
-    );
-    dom.wbScroll.scrollTop = prevScroll;
-  }
-
-  // Shows the Plan or the Work view in the item's page, in place of what the Hub draws itself,
-  // at what `resolveEmbeddedTarget` found. With `atRoot`, the Work view opens at the stage's
-  // own view, not at a run opened under it before.
-  function mountWork(dom, { kind, key, prViewTab }, atRoot) {
-    clearEmbeddedWork({ keepKind: kind });
-    dom.wbScroll.hidden = true;
-    dom.wbFooter.hidden = true;
-    dom.wbEmbedded.hidden = false;
-    ui.wbDigest = null;
-    if (kind === "plan") {
-      ui.embeddedSelectionKey = `plan:${key}`;
-      getPlanView().mountEmbedded(dom.wbEmbedded, key);
-
-      return;
-    }
-
-    ui.embeddedSelectionKey = key;
-    getRunsMain().mountEmbedded(dom.wbEmbedded, key, { prViewTab, atRoot });
-  }
-
-  // Everything the page of `stage` of `selected` draws, and `more`, as one text: it is drawn
-  // again only when this changes, so what a stage newly reads goes here too.
-  function stageDigest(selected, stage, settingsView, more) {
-    const { hubItem: item, plan, thread, linkedPrItem } = selected;
-    const settings = settingsView?.settings;
-    const planOfIssue =
-      item?.kind === "issue" ? findPlanForIssue(item.repoPath, item.number)?.id : null;
-    const issuesOfPr = item?.kind === "pullRequest" ? linkedOpenIssuesForPr(item) : [];
-    const says = [
-      ...more,
-      ui.chosenLane,
-      ui.baseLane,
-      ui.prMode,
-      ui.rosterExpanded,
-      [...ui.discarding],
-      ui.customStages,
-      ui.humanGate,
-      ui.stagePreview,
-      ui.stagePreviewError,
-      ui.evaluatingKey,
-      ui.launching,
-      ui.modelsSeq,
-      ui.reviewStarting,
-      Boolean(ui.data?.ghAvailable),
-      settings?.effort,
-      settings?.enabledAgents,
-      settings?.reviewers?.length,
-      selected.isActiveRepo,
-      planOfIssue,
-      issuesOfPr.map(({ issue, closes }) => [issue.number, issue.title, closes]),
-      plan && [
-        plan.id,
-        plan.updatedAt,
-        plan.status,
-        plan.title,
-        plan.document?.goal,
-        plan.document?.steps?.length,
-        plan.judge?.verdict,
-        plan.judge?.summary,
-        plan.lastError,
-      ],
-      pipelineSays(selected.pipeline),
-      selected.pipeline?.waiting,
-      pipelineSays(selected.prReviewPipeline),
-      thread && [thread.state, thread.tip, thread.pullRequest],
-      stage && [stage.headline, stage.state, stage.review, stage.next, stage.prState],
-      reviewStandingOf(selected),
-      reviewSayOf(selected),
-      // Why the Merge stage's merge was refused, said in place.
-      ui.mergeRefusedByItem.get(selected.id),
-      // Hangs on another item: the issue it repeats, which may close.
-      item ? duplicateNote(item, ui.data?.items) : null,
-    ];
-
-    return [
-      JSON.stringify(says),
-      item ? itemDigest(item) : "",
-      linkedPrItem ? itemDigest(linkedPrItem) : "",
-    ].join("\n");
-  }
-
-  // What a stage page draws of pipeline `pipe`, for the redraw check.
-  function pipelineSays(pipe) {
-    if (!pipe) return null;
-
-    const stages = (pipe.stages ?? []).map((stage) => [stage.status, stage.runId, stage.effortRan]);
-
-    return [pipe.id, pipe.status, pipe.currentStage, stages];
-  }
-
-  // What the review of `selected` by the settings' reviewers came to, for the redraw check.
-  function reviewSayOf(selected) {
-    const review = selected.prPostFixReview ?? selected.postFixReview;
-    const { label, findings, failed, stopped } = summarizePostFixReview(review);
-
-    return [
-      label,
-      findings,
-      failed,
-      stopped,
-      (review?.findings ?? []).map((each) => [each.id, each.verdict?.word ?? null]),
-    ];
-  }
-
-  // The two ways to look at a stage that has two, `[{ label, on, pick }]`, or an empty list.
-  // Each argument is the mode its map holds, or null for a stage without the choice.
-  // `reviewOfBuild` is whether Review's embedded side is the work that built the issue: its own
-  // page is then the review, and comes first.
-  function stageModes(selected, { plan, planLane = "Gate", review, reviewOfBuild = false, merge }) {
-    const choice = (map, id, label, on) => ({
-      label,
-      on,
-      pick() {
-        map.set(selected.id, id);
-        render();
-      },
-    });
-    if (plan) {
-      return [
-        choice(ui.planSubModeByItem, "gate", planLane, plan !== "plan"),
-        choice(ui.planSubModeByItem, "plan", "Plan", plan === "plan"),
-      ];
-    }
-
-    if (review && reviewOfBuild) {
-      return [
-        choice(ui.reviewSubModeByItem, "ci", "Review", review === "ci"),
-        choice(ui.reviewSubModeByItem, "embedded", "Work", review !== "ci"),
-      ];
-    }
-
-    if (review) {
-      return [
-        choice(ui.reviewSubModeByItem, "embedded", "Review", review !== "ci"),
-        choice(ui.reviewSubModeByItem, "ci", "Checks", review === "ci"),
-      ];
-    }
-
-    if (merge) {
-      return [
-        choice(ui.mergeSubModeByItem, "checklist", "Merge", merge !== "embedded"),
-        choice(ui.mergeSubModeByItem, "embedded", "Work", merge === "embedded"),
-      ];
-    }
-
-    return [];
-  }
-
-  // The item's name between the way back and, for a stage with two ways to look at it, the two.
-  function renderItemHead(dom, selected, modes) {
-    const tag = laneTag({
-      number: selected.number ?? null,
-      kind: selected.kind,
-      item: selected,
-    });
-    const where = [selected.repoName, tag].filter(Boolean).join(" ");
-    const digest = JSON.stringify([selected.id, selected.title, where, modes]);
-    if (digest === ui.headDigest) return;
-
-    ui.headDigest = digest;
-    const back = iconButton("chevronLeft", "Timeline (esc)", backToLine);
-    back.classList.add("item-back");
-    back.dataset.focusKey = "item-back";
-    const title = el("h1", "item-title", plainTitle(selected.title));
-    title.title = title.textContent;
-    title.tabIndex = -1;
-    title.dataset.focusKey = "item-title";
-    const end = el("div", "item-end");
-    if (modes.length > 0) {
-      const group = el("div", "segmented");
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", "Show");
-      for (const mode of modes) {
-        const button = plainButton("segment", mode.label);
-        button.dataset.focusKey = `mode:${mode.label}`;
-        button.setAttribute("aria-pressed", String(mode.on));
-        button.addEventListener("click", mode.pick);
-        group.append(button);
-      }
-
-      end.append(group);
-    }
-
-    end.append(el("span", "item-tag num", where));
-    keepFocus(dom.head, () => dom.head.replaceChildren(back, title, end));
-  }
-
-  // The row over a pull request's page that says a fix of it is not pushed, and leads to the
-  // fix's own thread, where Push is, or back to what the page showed.
-  function renderFixNotice(dom, selected, fix) {
-    const digest = JSON.stringify([selected.id, fix]);
-    if (digest === ui.noticeDigest) return;
-
-    ui.noticeDigest = digest;
-    if (!fix) {
-      dom.notice.replaceChildren();
-
-      return;
-    }
-
-    const row = plainButton(`sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
-    row.dataset.focusKey = "fix-notice";
-    row.dataset.shown = String(fix.shown);
-    row.dataset.outdated = String(fix.outdated);
-    row.append(
-      uiIcon(fix.outdated ? "alertCircle" : "cloud"),
-      el("span", "sheet-row-text", fix.text),
-    );
-    row.append(el("span", "sheet-row-say", fix.shown ? "Back" : "Open"));
-    row.title = fix.shown
-      ? "Back to what this pull request's page showed"
-      : fix.outdated
-        ? "Open the fix's thread, to read it or drop it"
-        : "Open the fix's thread, where its commits are pushed from";
-    row.addEventListener("click", () => {
-      ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
-      render();
-    });
-    keepFocus(dom.notice, () => dom.notice.replaceChildren(row));
-  }
-
-  function revealItem(target, stageId = null) {
-    selectItem(target, stageId);
-  }
-
-  function resolveRunIdToWorkKey(rawKey) {
-    if (!rawKey?.startsWith("thread:")) return { key: rawKey, runId: null };
-
-    const parts = rawKey.split(":");
-    const id = parts[1];
-    if (!id) return { key: rawKey, runId: null };
-
-    const pipelines = getPipelines?.() ?? [];
-    for (const pipe of pipelines) {
-      if (!pipe?.id) continue;
-      if (pipe.id === id) return { key: `pipeline:${pipe.id}`, runId: null };
-      if ((pipe.stages ?? []).some((s) => s.runId === id)) {
-        return { key: `pipeline:${pipe.id}`, runId: id };
-      }
-    }
-
-    const allRuns = gatherRunsForModel();
-    const byId = new Map(allRuns.filter((r) => r?.id).map((r) => [r.id, r]));
-    let cur = byId.get(id);
-    const seen = new Set([id]);
-    let rootId = id;
-    while (cur) {
-      const parentId =
-        cur.followUpOf ??
-        cur.parent ??
-        cur.entries?.find((e) => e.kind === "prompt")?.followUpOf ??
-        null;
-      if (!parentId || seen.has(parentId)) break;
-
-      seen.add(parentId);
-      rootId = parentId;
-      cur = byId.get(parentId);
-    }
-
-    if (rootId !== id) {
-      for (const pipe of pipelines) {
-        if (!pipe?.id) continue;
-        if (pipe.id === rootId || (pipe.stages ?? []).some((s) => s.runId === rootId)) {
-          return { key: `pipeline:${pipe.id}`, runId: id };
-        }
-      }
-
-      return { key: `thread:${rootId}`, runId: id };
-    }
-
-    return { key: rawKey, runId: null };
-  }
-
-  function selectPlanInternal(planId, { fromPending = false } = {}) {
-    if (!planId) return false;
-
-    const model = buildModel();
-    // Prefer an attached GitHub Issue item if Hub data has already linked this plan.
-    for (const item of model.byId.values()) {
-      if (item.kind !== "plan" && item.plan?.id === planId) {
-        ui.pendingSelectPlan = null;
-        ui.planSubModeByItem.set(item.id, "plan");
-        selectUnifiedItem(item, { resetStage: false });
-        selectStageForItem(item.id, "plan");
-
-        return true;
-      }
-    }
-
-    const draftId = unifiedItemId("plan", planId);
-    const draft = model.byId.get(draftId);
-    if (draft) {
-      // If `ui.data` hasn't loaded yet, keep pending so an issue-linked plan re-resolves on load.
-      ui.pendingSelectPlan = ui.data ? null : planId;
-      selectUnifiedItem(draft);
-
-      return true;
-    }
-
-    if (!fromPending) {
-      ui.pendingSelectPlan = planId;
-      ui.selectedId = draftId;
-      render();
-    }
-
-    return false;
-  }
-
-  function selectWorkKeyInternal(
-    key,
-    { prViewTab = null, runId = null, pin = false, fromPending = false } = {},
-  ) {
-    if (!key) return false;
-
-    const resolved = resolveRunIdToWorkKey(key);
-    const effectiveKey = resolved.key;
-    const effectiveRunId = runId ?? resolved.runId;
-    if (pin) ui.pinnedWorkKey = effectiveKey;
-
-    // Ensure thread data is requested for local pipelines/threads so they synthesize cleanly.
-    if (
-      requestThread &&
-      (effectiveKey.startsWith("pipeline:") || effectiveKey.startsWith("thread:"))
-    ) {
-      const id = effectiveKey.split(":")[1];
-      if (id) requestThread(id);
-    }
-
-    const model = buildModel();
-    let targetItem = null;
-    let targetStageId = null;
-
-    if (effectiveKey === "open-notes" || effectiveKey.startsWith("note:")) {
-      targetItem = model.byId.get("open-notes") ?? null;
-      targetStageId = "notes";
-    } else if (effectiveKey.startsWith("pipeline:")) {
-      const parts = effectiveKey.split(":");
-      const pipeId = parts[1];
-      for (const item of model.byId.values()) {
-        if (item.pipeline?.id === pipeId) {
-          targetItem = item;
-          if (item.kind === "pr") {
-            targetStageId =
-              item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
-          } else {
-            targetStageId = issueStageOfPipeline(item.pipeline);
-          }
-          break;
-        }
-        if (item.prReviewPipeline?.id === pipeId) {
-          targetItem = item;
-          targetStageId = "review_ci";
-          break;
-        }
-      }
-    } else if (effectiveKey.startsWith("thread:")) {
-      const parts = effectiveKey.split(":");
-      const threadId = parts[1];
-      targetItem = model.byId.get(unifiedItemId("thread", threadId)) ?? null;
-      if (targetItem) {
-        targetStageId = parts[2] === "review" ? "peer_review" : "run";
-      } else {
-        // Prefer the actual PR item over a parent Issue that inherited `primaryPr.thread`.
-        for (const item of model.byId.values()) {
-          if (item.kind === "pr" && item.thread?.id === threadId) {
-            targetItem = item;
-            targetStageId = "review_ci";
-            break;
-          }
-        }
-        if (!targetItem) {
-          for (const item of model.byId.values()) {
-            if (item.thread?.id === threadId) {
-              targetItem = item;
-              targetStageId = "review_ci";
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    if (targetItem) {
-      ui.pendingSelectWork = null;
-      if (targetStageId === "review_ci") ui.reviewSubModeByItem.set(targetItem.id, "embedded");
-      if (targetStageId === "plan" && effectiveKey.startsWith("pipeline:")) {
-        ui.planSubModeByItem.set(targetItem.id, "gate");
-      }
-
-      selectUnifiedItem(targetItem, { resetStage: false });
-      if (targetStageId) selectStageForItem(targetItem.id, targetStageId);
-      // Forward deep sub-node selection (`note:N1`, `pipeline:R10:stage:0`, or `runId`).
-      const runsMain = getRunsMain?.();
-      if (runsMain?.isEmbedded?.()) {
-        if (effectiveRunId) {
-          runsMain.selectRun(effectiveRunId);
-        } else if (prViewTab && effectiveKey.startsWith("pipeline:")) {
-          runsMain.selectPrReview(effectiveKey.split(":")[1]);
-        } else {
-          runsMain.selectKey(effectiveKey);
-        }
-      }
-
-      return true;
-    }
-
-    if (!fromPending) {
-      ui.pendingSelectWork = { key: effectiveKey, prViewTab, runId: effectiveRunId, pin };
-      render();
-    }
-
-    return false;
-  }
-
-  function flushPendingSelections() {
-    if (ui.pendingSelectIssue && ui.data) {
-      const target = ui.pendingSelectIssue;
-      const found = (ui.data.items ?? []).find(
-        (it) =>
-          it.kind === "issue" && it.repoPath === target.repoPath && it.number === target.number,
-      );
-      if (found) {
-        ui.pendingSelectIssue = null;
-        revealItem(found);
-        if (target.stageId) {
-          selectStageForItem(hubItemToUnifiedId(found), target.stageId);
-        }
-      }
-    }
-    if (ui.pendingSelectPlan) {
-      selectPlanInternal(ui.pendingSelectPlan, { fromPending: true });
-    }
-    if (ui.pendingSelectWork) {
-      const pending = ui.pendingSelectWork;
-      selectWorkKeyInternal(pending.key, {
-        prViewTab: pending.prViewTab,
-        runId: pending.runId,
-        pin: pending.pin,
-        fromPending: true,
-      });
-    }
+    const lane = ui.chosenLane ?? item.recommendedLane;
+    const isFix = item.kind === "pullRequest" && ui.prMode === "fix";
+    void lanes.fetchStagePreview(lane, item.kind, isFix, item);
   }
 
   return {
@@ -1654,7 +483,7 @@ export function hubView({
     leavesSpace,
     onLiveWorkChange() {
       if (ui.pendingSelectPlan || ui.pendingSelectWork) {
-        flushPendingSelections();
+        selection.flushPendingSelections();
       }
       scheduleLiveRefresh();
     },
@@ -1674,11 +503,11 @@ export function hubView({
     nextButton,
     nextKey,
     dockLinks() {
-      const selected = activeUnifiedItem(buildModel());
+      const selected = shownItem();
       return selected ? itemLinks(selected) : [];
     },
     preferredRepoPath() {
-      const selected = activeUnifiedItem(buildModel());
+      const selected = shownItem();
       const repos = ui.data?.repos ?? [];
       if (selected?.repoPath) {
         const match = repos.find((r) => r.path === selected.repoPath && r.exists);
@@ -1697,73 +526,19 @@ export function hubView({
       if (!ui.data) await load({ background: true });
     },
     selectIssue(repoPath, number, stageId = null) {
-      if (!ui.data) {
-        ui.pendingSelectIssue = { repoPath, number, stageId };
-
-        return;
-      }
-
-      const items = ui.data.items ?? [];
-      const found = items.find(
-        (it) => it.kind === "issue" && it.repoPath === repoPath && it.number === number,
-      );
-      if (found) {
-        ui.pendingSelectIssue = null;
-        revealItem(found);
-        if (stageId) {
-          selectStageForItem(hubItemToUnifiedId(found), stageId);
-        }
-      } else {
-        // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
-        ui.pendingSelectIssue = { repoPath, number, stageId };
-      }
+      selection.selectIssue({ repoPath, number, stageId });
     },
-    selectPlan(planId) {
-      selectPlanInternal(planId);
-    },
-    selectWorkKey(key, opts) {
-      selectWorkKeyInternal(key, opts);
-    },
+    selectPlan: (planId) => selection.selectPlan(planId),
+    selectWorkKey: selection.selectWorkKey,
     // Shows stage `id` of the item on screen.
     pickStage(id) {
       if (ui.selectedId) selectStageForItem(ui.selectedId, id);
     },
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
-    // A recent project was removed on the welcome screen: drop it from the cached list and
-    // current Hub view immediately, then force a fresh load so any pre-DELETE in-flight
-    // `GET /api/hub` is superseded instead of re-introducing the removed repository.
-    recentRemoved(path) {
-      const same = (a, b) =>
-        Boolean(a && b) &&
-        (a === b ||
-          a.replace(/^\/private(?=\/)/, "").replace(/\/+$/, "") ===
-            b.replace(/^\/private(?=\/)/, "").replace(/\/+$/, ""));
-      ui.recent = ui.recent.filter((project) => !same(project.path, path));
-      if (ui.data) {
-        const events = (ui.data.events ?? []).filter((ev) => !same(ev.repoPath, path));
-        setHub(
-          {
-            ...ui.data,
-            repos: (ui.data.repos ?? []).filter((repo) => !same(repo.path, path)),
-            items: (ui.data.items ?? []).filter((item) => !same(item.repoPath, path)),
-            events,
-            unreadEvents: events.filter((ev) => !ev.read).length,
-          },
-          null,
-          { read: false },
-        );
-        render();
-      }
-
-      clearTimeout(ui.refreshTimer);
-      ui.refreshTimer = null;
-      ui.refreshAgain = false;
-      ui.lastBgRefreshMs = Date.now();
-      void load({ background: true });
-    },
-    findPrItem,
-    draftReviewStep,
+    recentRemoved: loading.recentRemoved,
+    findPrItem: work.findPrItem,
+    draftReviewStep: actions.draftReviewStep,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

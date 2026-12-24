@@ -224,7 +224,8 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   ruler.append(ranges, ticks, tools);
   const lanesEl = el("div", "line-lanes");
   // Up and Down step through the lanes, from one's name to the next one's, or from lane to lane
-  // where the lane itself has the focus (`backToLine`, hub-view.js); Home and End go to the ends.
+  // where the lane itself has the focus (`backToLine`, hub-selection.js); Home and End go to the
+  // ends.
   lanesEl.addEventListener("keydown", (event) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
 

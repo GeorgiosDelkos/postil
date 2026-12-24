@@ -21,6 +21,11 @@ const PUBLISHED_GRACE_SECS = 60;
 // The most issues one read of a repository gives (src/github.rs, `LIST_LIMIT`).
 const ISSUES_READ = 100;
 
+// The id of the Hub's item that is GitHub's `item`, an issue or a pull request.
+export function hubItemId({ kind, repoPath, number }) {
+  return unifiedItemId(kind === "pullRequest" ? "pr" : "issue", repoPath, number);
+}
+
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.
 export function unifiedItemId(kind, ...parts) {
   switch (kind) {
