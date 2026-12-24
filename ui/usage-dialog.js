@@ -5,12 +5,13 @@
 // when the reply changes so focus and scroll position stay put.
 
 import { iconButton } from "./cockpit-parts.js";
-import { asCloseButton, el } from "./dom.js";
-import { agentLogoIcon } from "./ui-icons.js";
+import { asCloseButton, countText, el, errorText } from "./dom.js";
 import { controlButton, rowCard, segmented, settingRow } from "./settings-controls.js";
 import { fetchSettingsJson as request } from "./settings-requests.js";
 import { sameJson } from "./settings.js";
-import { noQuotaNote, noteParagraph, quotaTrack, ringSvg, ringTone } from "./usage-bar.js";
+import { agentLogoIcon } from "./ui-icons.js";
+import { isReading, usagePoll } from "./usage-poll.js";
+import { ringSvg, ringTone } from "./usage-ring.js";
 import {
   formatCost,
   formatCredits,
@@ -19,8 +20,8 @@ import {
   formatReset,
   formatTokens,
   hasQuotaData,
-  highestQuotaTone,
   mergeUsageView,
+  quotaTone,
   summaryItems,
   tightestQuotaText,
   tightestQuotaWindow,
@@ -28,9 +29,52 @@ import {
   usageUrl,
 } from "./usage.js";
 
-const POLL_MS = 1000;
+const RANGES = [
+  ["24h", "24h"],
+  ["7d", "7d"],
+  ["30d", "30d"],
+  ["all", "All"],
+];
 
-export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
+const SUMMARY_ICONS = {
+  tokens: ["layers", "Tokens"],
+  reported: ["scale", "Cost"],
+  active: ["clock", "Time"],
+};
+
+// A quota's message as a paragraph, its `code` spans drawn as code.
+function noteParagraph(text, isError = false) {
+  const node = el("p", `usage-note${isError ? " is-error" : ""}`);
+  const parts = String(text).split(/(`[^`]+`)/g);
+  for (const part of parts) {
+    if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+      node.append(el("code", "", part.slice(1, -1)));
+    } else if (part) {
+      node.append(document.createTextNode(part));
+    }
+  }
+
+  return node;
+}
+
+// What stands in for a quota with nothing to show: that it is being read, or why it is not.
+function noQuotaNote(quota) {
+  if (!quota || quota.status === "loading") return el("p", "usage-note", "Checking live quota…");
+
+  return noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error");
+}
+
+// A quota window's bar, filled to its used share and coloured by its tone.
+function quotaTrack(usedPercent) {
+  const track = el("div", "quota-track");
+  const fill = el("div", `quota-fill tone-${quotaTone(usedPercent)}`);
+  fill.style.width = `${Math.max(0, Math.min(100, usedPercent))}%`;
+  track.append(fill);
+
+  return track;
+}
+
+export function usageDialog(dialogEl, { openSettings, onView }) {
   const ui = {
     scope: "project",
     range: "7d",
@@ -39,13 +83,14 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     refreshing: false,
     // The agent whose windows and models show under the rings, or null.
     open: null,
-    pollTimer: null,
     // Monotonic request number so replies to an older filter never overwrite a newer one.
     asked: 0,
   };
-
-  const MAX_POLLS = 45;
-  let polls = 0;
+  const poll = usagePoll({
+    read: () => void read(),
+    isWanted: () => dialogEl.open,
+    lastView: () => ui.view,
+  });
 
   function show(view) {
     const merged = mergeUsageView(ui.view, view);
@@ -55,42 +100,13 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     ui.range = merged.range;
     ui.error = null;
     ui.refreshing = false;
-    onTone?.(highestQuotaTone(merged.agents));
-    onView?.(merged);
-    clearTimeout(ui.pollTimer);
-    ui.pollTimer = null;
-    if (
-      dialogEl.open &&
-      (merged.scanning || merged.polling) &&
-      polls < MAX_POLLS &&
-      !document.hidden
-    ) {
-      polls += 1;
-      ui.pollTimer = setTimeout(() => {
-        ui.pollTimer = null;
-        fetchView().catch(fail);
-      }, POLL_MS);
-    } else if (!merged.scanning && !merged.polling) {
-      polls = 0;
-    }
-
+    onView(merged);
+    poll.follow(merged, dialogEl.open);
     if (!unchanged) render();
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (
-      !document.hidden &&
-      dialogEl.open &&
-      ui.pollTimer === null &&
-      polls < MAX_POLLS &&
-      (ui.view?.scanning || ui.view?.polling)
-    ) {
-      fetchView().catch(fail);
-    }
-  });
-
   function fail(error) {
-    ui.error = String(error.message ?? error);
+    ui.error = errorText(error);
     ui.refreshing = false;
     // The scope and range chosen were not read: the toggles go back to those of the numbers
     // shown.
@@ -105,47 +121,36 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   // Reads the view for the scope and range chosen. A reply, or a failure, to a request a newer
   // one replaced is dropped: the range switched from 7d to 30d shows 30d, whichever answers
   // last.
-  async function fetchView(forceRefresh = false) {
-    const token = ++ui.asked;
-    const base = forceRefresh ? "api/usage/refresh" : "api/usage";
-    const init = forceRefresh ? { method: "POST" } : undefined;
-    let view;
+  async function read(route = "api/usage", init = undefined) {
+    ui.asked += 1;
+    const token = ui.asked;
     try {
-      view = await request(usageUrl(base, ui.scope, ui.range), init);
+      const view = await request(usageUrl(route, ui.scope, ui.range), init);
+      if (token === ui.asked) show(view);
     } catch (error) {
-      if (token === ui.asked) throw error;
-
-      return;
+      if (token === ui.asked) fail(error);
     }
-
-    if (token !== ui.asked) return;
-
-    show(view);
   }
 
-  function setScope(scope) {
-    if (scope === ui.scope) return;
+  // Chooses `value` for `filter`, "scope" or "range".
+  function choose(filter, value) {
+    if (value === ui[filter]) return;
 
-    ui.scope = scope;
+    ui[filter] = value;
     render();
-    fetchView().catch(fail);
+    void read();
   }
 
-  function setRange(range) {
-    if (range === ui.range) return;
+  const isBusy = () => ui.refreshing || isReading(ui.view);
 
-    ui.range = range;
-    render();
-    fetchView().catch(fail);
-  }
-
-  function triggerRefresh() {
-    if (ui.refreshing || ui.view?.scanning || ui.view?.polling) return;
+  // Has the server ask the providers again.
+  function refresh() {
+    if (isBusy()) return;
 
     ui.refreshing = true;
     ui.error = null;
     render();
-    fetchView(true).catch(fail);
+    void read("api/usage/refresh", { method: "POST" });
   }
 
   // ---- Drawing --------------------------------------------------------------------------
@@ -167,6 +172,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   function panel() {
     const node = el("div", "settings-panel");
     node.append(header(), body(), footer());
+
     return node;
   }
 
@@ -182,7 +188,9 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const close = asCloseButton(
       controlButton("", "usage-close", () => dialogEl.close(), "icon-button"),
     );
-    const scope = segmented("scope", scopes, ui.scope, setScope, { label: "Project scope" });
+    const scope = segmented("scope", scopes, ui.scope, (chosen) => choose("scope", chosen), {
+      label: "Project scope",
+    });
     node.append(title, scope, close);
 
     return node;
@@ -199,7 +207,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     if (ui.view.agents.length === 0) {
       node.append(
         el("p", "sheet-none", "No agent yet."),
-        controlButton("Open Settings", "usage-open-settings", () => openSettings?.()),
+        controlButton("Open Settings", "usage-open-settings", openSettings),
       );
 
       return node;
@@ -215,12 +223,6 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
     return node;
   }
-
-  const SUMMARY_ICONS = {
-    tokens: ["layers", "Tokens"],
-    reported: ["scale", "Cost"],
-    active: ["clock", "Time"],
-  };
 
   function summaryRows(summary) {
     const rows = summaryItems(summary).map(({ label, value }) => {
@@ -293,9 +295,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function modelRows(activity) {
     if (!activity || activity.runs === 0) return el("p", "sheet-note", "No runs in this time.");
+
     const rows = (activity.models ?? []).map((model) => {
       const value = [
-        `${model.runs} ${model.runs === 1 ? "run" : "runs"}`,
+        countText(model.runs, "run"),
         formatTokens(model.totalTokens),
         formatCost(model.cost?.amount, model.cost?.currency),
       ].join(" · ");
@@ -304,43 +307,32 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
       return settingRow(model.model, detail.filter(Boolean).join("\n"), end, { icon: "layers" });
     });
+
     return rowCard(...rows);
   }
 
   function footer() {
     const node = el("footer", "settings-footer");
-    const ranges = [
-      ["24h", "24h"],
-      ["7d", "7d"],
-      ["30d", "30d"],
-      ["all", "All"],
-    ];
-    const range = segmented("range", ranges, ui.range, setRange, { label: "Time range" });
+    const range = segmented("range", RANGES, ui.range, (chosen) => choose("range", chosen), {
+      label: "Time range",
+    });
     const statusText = ui.error ?? updatedLabel(ui.view?.agents);
     const status = el("span", `settings-status${ui.error ? " failed" : ""}`, statusText);
     status.setAttribute("role", "status");
-    const busy = ui.refreshing || Boolean(ui.view?.scanning || ui.view?.polling);
-    const refresh = iconButton("refresh", busy ? "Refreshing…" : "Refresh", triggerRefresh, {
+    const busy = isBusy();
+    const button = iconButton("refresh", busy ? "Refreshing…" : "Refresh", refresh, {
       disabled: busy,
     });
-    refresh.dataset.key = "usage-refresh";
-    refresh.classList.toggle("is-busy", busy);
-    node.append(range, status, refresh);
+    button.dataset.key = "usage-refresh";
+    button.classList.toggle("is-busy", busy);
+    node.append(range, status, button);
 
     return node;
   }
 
   function updatedLabel(agents) {
     if (ui.refreshing || ui.view?.polling) return "Checking quotas…";
-    if (!Array.isArray(agents)) return "";
-
-    let latest = 0;
-    for (const agent of agents) {
-      if (agent.quota?.fetchedAt && agent.quota.fetchedAt > latest) {
-        latest = agent.quota.fetchedAt;
-      }
-    }
-
+    const latest = Math.max(0, ...(agents ?? []).map((agent) => agent.quota?.fetchedAt ?? 0));
     if (!latest) return "";
 
     const date = new Date(latest * 1000);
@@ -350,10 +342,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     return `Updated ${hh}:${mm}`;
   }
 
-  dialogEl.addEventListener("close", () => {
-    clearTimeout(ui.pollTimer);
-    ui.pollTimer = null;
-  });
+  dialogEl.addEventListener("close", poll.stop);
   dialogEl.addEventListener("mousedown", (event) => {
     if (event.target === dialogEl) dialogEl.close();
   });
@@ -367,11 +356,11 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
       // Each opening polls afresh: a probe that ran past the cap before does not keep this
       // one from following it.
-      polls = 0;
+      poll.restart();
       render();
       dialogEl.showModal();
       dialogEl.focus();
-      await fetchView().catch(fail);
+      await read();
     },
   };
 }

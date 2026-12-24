@@ -100,8 +100,8 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
     // Reviewers' runs show inside the run they review, and follow-ups inside the run they follow,
     // not here. An analysis run is not a run of notes: the map shows it (8.3); nor is a memory
-    // draft, whose dialog is the Remember dialog (memory-dialog.js). A run not read yet is left out
-    // until it is, since it may be one; a run that could not be read shows its card, which says
+    // draft, whose dialog is the Remember dialog (remember-dialog.js). A run not read yet is left
+    // out until it is, since it may be one; a run that could not be read shows its card, which says
     // why. The newest runs are listed, and any older thread roots that have a live run or a recent
     // follow-up, so active threads never disappear behind newer analysis or review runs: the same
     // threads the Runs view lists (runs-overview.js, `collectRunThreads`).

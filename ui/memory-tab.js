@@ -68,16 +68,16 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
   // The answers kept, by file and node, bounded so long sessions stay light.
   const MAX_KEPT = 100;
   const kept = new Map();
-  function rememberKept(key, reply) {
-    kept.delete(key);
+  function keep(key, reply) {
     kept.set(key, reply);
-    while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
+    if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
   }
 
   // The recall being asked: `{ key, stop }`.
   let asking = null;
+  // Stops following the Refresh under way; null when none is.
+  let stopRefresh = null;
   let shown = false;
-  let refreshing = false;
 
   const status = el("span", "meta memory-status");
   const refresh = plainButton("button memory-refresh", "Refresh");
@@ -129,36 +129,41 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
       onReply: (reply) => {
         if (reply.state !== "pending") {
           asking = null;
-          if (reply.state === "ready") rememberKept(key, reply);
+          if (reply.state === "ready") keep(key, reply);
         }
+
         draw(reply);
       },
     });
     asking = { key, stop };
   }
 
-  // Refresh: pulls the team's latest notes, then drops what was kept and asks again.
-  let stopRefresh = null;
-  function startRefresh() {
-    if (refreshing) return;
+  // Drops what was kept, and asks again when the tab shows.
+  function recallAnew() {
+    kept.clear();
+    stopAsking();
+    recall();
+  }
 
-    refreshing = true;
+  // Refresh: pulls the team's latest notes, then asks again.
+  function startRefresh() {
+    if (stopRefresh) return;
+
     refresh.disabled = true;
     status.textContent = "Refreshing…";
     stopRefresh = pollMemory("api/memory/refresh", {
       method: "POST",
-      onReply: (reply) => {
-        if (reply.state === "pending") return;
-
-        stopRefresh = null;
-        refreshing = false;
-        refresh.disabled = false;
-        status.textContent = replyProblem(reply) ?? "";
-        kept.clear();
-        stopAsking();
-        recall();
+      onReply(reply) {
+        if (reply.state !== "pending") endRefresh(replyProblem(reply) ?? "");
       },
     });
+  }
+
+  function endRefresh(says) {
+    stopRefresh = null;
+    refresh.disabled = false;
+    status.textContent = says;
+    recallAnew();
   }
 
   return {
@@ -169,56 +174,60 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
     hide() {
       shown = false;
       stopAsking();
-      if (stopRefresh) {
-        stopRefresh();
-        stopRefresh = null;
-        refreshing = false;
-        refresh.disabled = false;
+      if (!stopRefresh) return;
 
-        // Nothing follows the pull any more, though the process ends it all the same: the
-        // header stops saying it runs, and what was kept, which may be older than it, goes.
-        status.textContent = "";
-        kept.clear();
-      }
+      // Nothing follows the pull any more, though the process ends it all the same: the
+      // header stops saying it runs, and what was kept, which may be older than it, goes.
+      stopRefresh();
+      endRefresh("");
     },
     fileOpened: recall,
     // A memory was saved: what was kept may lack it, as the server's recalls did (src/memory.rs,
-    // `run_remember`). Asks again when the tab shows.
-    remembered() {
-      kept.clear();
-      stopAsking();
-      recall();
+    // `run_remember`).
+    remembered: recallAnew,
+  };
+}
+
+// The answers of `urlOf(id)`, each asked for once, when it is first wanted, and again while it
+// is pending. `onSettled()` is called when one comes in. `replyOf(id)` is the answer, pending
+// until then; `stop()` ends every ask and forgets the answers.
+function repliesById(urlOf, onSettled) {
+  const replies = new Map();
+  const asking = new Map();
+
+  return {
+    replyOf(id) {
+      if (!replies.has(id) && !asking.has(id)) {
+        const stop = pollMemory(urlOf(id), {
+          onReply(reply) {
+            if (reply.state === "pending") return;
+
+            asking.delete(id);
+            replies.set(id, reply);
+            onSettled();
+          },
+        });
+        asking.set(id, stop);
+      }
+
+      return replies.get(id) ?? { state: "pending" };
+    },
+    stop() {
+      for (const stop of asking.values()) stop();
+      asking.clear();
+      replies.clear();
     },
   };
 }
 
-// The run dialog's Memory section: the recall for the thread that ends with a run, asked once
-// while the dialog is open, again every MEMORY_POLL_MS while pending. `onSettled()` is called
-// when an answer comes in, for the dialog to draw again; `key(id)` changes then. `stop()` ends
-// every ask and forgets the answers: the dialog closed.
+// The run dialog's Memory section: the recall for the thread that ends with a run, asked while
+// the dialog is open (`repliesById`). `onSettled()` is called when an answer comes in, for the
+// dialog to draw again; `key(id)` changes then. `stop()` is for when the dialog closes.
 export function runMemory({ openMemory, onSettled }) {
-  const replies = new Map();
-  const asking = new Map();
-
-  function replyOf(id) {
-    const known = replies.get(id);
-    if (known && known.state !== "pending") return known;
-
-    if (!asking.has(id)) {
-      const stop = pollMemory(`api/memory/recall?run=${encodeURIComponent(id)}`, {
-        onReply: (reply) => {
-          replies.set(id, reply);
-          if (reply.state === "pending") return;
-
-          asking.delete(id);
-          onSettled();
-        },
-      });
-      asking.set(id, stop);
-    }
-
-    return known ?? { state: "pending" };
-  }
+  const { replyOf, stop } = repliesById(
+    (id) => `api/memory/recall?run=${encodeURIComponent(id)}`,
+    onSettled,
+  );
 
   return {
     key: (id) => replyOf(id).state,
@@ -227,59 +236,30 @@ export function runMemory({ openMemory, onSettled }) {
     view(id) {
       const reply = replyOf(id);
       if (reply.state === "unavailable") return null;
+
       return recallView(reply, { nothing: "Nothing recorded for this run.", openMemory });
     },
-    stop() {
-      for (const stop of asking.values()) stop();
-      asking.clear();
-      replies.clear();
-    },
+    stop,
   };
 }
 
-// The memories review findings name (src/review.rs, `Finding.memory`), each read once with
-// `GET api/memory` while a view shows it, again every MEMORY_POLL_MS while pending. The run
-// log keeps only the id: the summary is read here, as the vault holds it now.
-// `summary(id)` is the summary once read, else null (pending, or it cannot be read);
-// `key(ids)` changes when one of `ids` settles, and `onSettled()` is called then, for the view
-// to draw again. `stop()` ends every ask and forgets the answers: the view closed.
+// The memories review findings name (src/review.rs, `Finding.memory`), each read while a view
+// shows it (`repliesById`). The run log keeps only the id: the summary is read here, as the
+// vault holds it now. `summary(id)` is the summary once read, else null (pending, or it cannot
+// be read); `key(ids)` changes when one of `ids` settles, and `onSettled()` is called then, for
+// the view to draw again. `stop()` is for when the view closes.
 export function findingMemories({ onSettled }) {
-  const replies = new Map();
-  const asking = new Map();
-
-  function replyOf(id) {
-    const known = replies.get(id);
-    if (known) return known;
-    // Only an id as hippius-mem writes them is sent (src/memory.rs, `MemoryId`).
-    if (!isMemoryId(id)) return { state: "failed" };
-
-    if (!asking.has(id)) {
-      const stop = pollMemory(`api/memory?id=${encodeURIComponent(id)}`, {
-        onReply: (reply) => {
-          if (reply.state === "pending") return;
-
-          asking.delete(id);
-          replies.set(id, reply);
-          onSettled();
-        },
-      });
-      asking.set(id, stop);
-    }
-
-    return { state: "pending" };
-  }
+  const { replyOf, stop } = repliesById(
+    (id) => `api/memory?id=${encodeURIComponent(id)}`,
+    onSettled,
+  );
+  // Only an id as hippius-mem writes them is sent (src/memory.rs, `MemoryId`).
+  const checked = (id) => (isMemoryId(id) ? replyOf(id) : { state: "failed" });
 
   return {
-    summary(id) {
-      const reply = replyOf(id);
-      return reply.state === "ready" ? reply.summary : null;
-    },
-    key: (ids) => ids.map((id) => `${id}:${replyOf(id).state}`).join(" "),
-    stop() {
-      for (const stop of asking.values()) stop();
-      asking.clear();
-      replies.clear();
-    },
+    summary: (id) => checked(id).summary ?? null,
+    key: (ids) => ids.map((id) => `${id}:${checked(id).state}`).join(" "),
+    stop,
   };
 }
 

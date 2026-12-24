@@ -513,7 +513,7 @@ body.focus-mode .code {
   color: var(--text-soft);
 }
 
-/* The Remember dialog (memory-dialog.js, `rememberDialog`): a team memory drafted from a
+/* The Remember dialog (remember-dialog.js, `rememberDialog`): a team memory drafted from a
    note, edited and saved by the engineer. */
 .remember-check {
   display: flex;

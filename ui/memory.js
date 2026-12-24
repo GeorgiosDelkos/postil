@@ -1,8 +1,9 @@
-// Team memory on the page (docs/review-assist.md, "Postil shows memory"): the rules the
-// Memory tab (memory-tab.js), the run dialog's Memory section and a memory's dialog
-// (memory-dialog.js) share, and how they ask src/memory.rs. A route answers `{state:
-// "pending"}` until the answer is in, and the page asks again while it is, each wait
-// doubling up to MEMORY_POLL_MAX_MS: the owner chose asking over a new nudge on 2026-11-26.
+// Team memory on the page (docs/review-assist.md, "Postil shows memory"): the rules that the
+// Memory tab (memory-tab.js), the run dialog's Memory section, a memory's dialog
+// (memory-dialog.js) and the Remember dialog (remember-dialog.js) share, and how they ask
+// src/memory.rs. A route answers `{state: "pending"}` until the answer is in, and the page asks
+// again while it is, each wait doubling up to MEMORY_POLL_MAX_MS: the owner chose asking over a
+// new nudge on 2026-11-26.
 
 // How often a pending answer is asked for again, in ms: the settings dialog's rescan poll's.
 export const MEMORY_POLL_MS = 250;
@@ -66,6 +67,7 @@ export function isMemoryId(id) {
 export function partitionPointers(pointers) {
   const strong = pointers.filter((pointer) => !pointer.weak);
   const weak = pointers.filter((pointer) => pointer.weak);
+
   return { strong, weak, empty: strong.length === 0 };
 }
 
@@ -142,81 +144,73 @@ export const MEMORY_POLL_TIMEOUT_MS = 10 * 60_000;
 // ended, and never runs it again (src/memory.rs, `Memory::remember`). Returns a function that
 // stops asking; no `onReply` comes after it.
 export function pollMemory(url, { method = "GET", body, onReply }) {
+  // None where the tests run without a page.
+  const page = globalThis.document?.addEventListener ? document : null;
   let stopped = false;
   let inFlight = false;
+  let asked = false;
   let timer = null;
   let delay = MEMORY_POLL_MS;
   let startedAt = Date.now();
-  let asked = false;
-  const hasVisibility =
-    typeof document !== "undefined" && typeof document.addEventListener === "function";
-  const detachVisibility = () => {
-    if (hasVisibility) document.removeEventListener("visibilitychange", onVisible);
-  };
-  const schedule = () => {
-    if (stopped) return;
 
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    page?.removeEventListener("visibilitychange", onVisible);
+  }
+
+  function onVisible() {
+    if (page.hidden || inFlight || timer !== null) return;
+
+    delay = MEMORY_POLL_MS;
+    startedAt = Date.now();
+    void ask();
+  }
+
+  function askLater() {
     if (Date.now() - startedAt >= MEMORY_POLL_TIMEOUT_MS) {
-      stopped = true;
-      detachVisibility();
+      stop();
       const minutes = MEMORY_POLL_TIMEOUT_MS / 60_000;
       onReply({ state: "failed", error: `hippius-mem did not answer in ${minutes} minutes.` });
-
-      return;
+    } else if (!page?.hidden) {
+      timer = setTimeout(ask, delay);
+      delay = Math.min(delay * 2, MEMORY_POLL_MAX_MS);
     }
-
-    if (hasVisibility && document.hidden) return;
-
-    timer = setTimeout(ask, delay);
-    delay = Math.min(delay * 2, MEMORY_POLL_MAX_MS);
-  };
-  const onVisible = () => {
-    if (stopped) return;
-    if (hasVisibility && !document.hidden && !inFlight && timer === null) {
-      delay = MEMORY_POLL_MS;
-      startedAt = Date.now();
-      void ask();
-    }
-  };
-  if (hasVisibility) {
-    document.addEventListener("visibilitychange", onVisible);
   }
 
   async function ask() {
     timer = null;
     inFlight = true;
-    let reply;
-    try {
-      const init = { method };
-      if (body !== undefined) init.body = body;
-      if (asked) init.headers = { "X-Postil-Again": "1" };
-      asked = true;
-      const response = await fetch(url, init);
-      reply = response.ok
-        ? await response.json()
-        : { state: "failed", error: await response.text() };
-    } catch (error) {
-      reply = { state: "failed", error: String(error) };
-    }
-
+    const reply = await read();
     inFlight = false;
     if (stopped) return;
 
-    const pending = reply?.state === "pending";
-    if (!pending) detachVisibility();
+    if (reply.state !== "pending") stop();
     try {
       onReply(reply);
     } finally {
-      if (pending && !stopped) schedule();
-      else detachVisibility();
+      if (!stopped) askLater();
     }
   }
+
+  async function read() {
+    const init = { method };
+    if (body !== undefined) init.body = body;
+    if (asked) init.headers = { "X-Postil-Again": "1" };
+    asked = true;
+    try {
+      const response = await fetch(url, init);
+
+      return response.ok
+        ? await response.json()
+        : { state: "failed", error: await response.text() };
+    } catch (error) {
+      return { state: "failed", error: String(error) };
+    }
+  }
+
+  page?.addEventListener("visibilitychange", onVisible);
   void ask();
 
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    timer = null;
-    detachVisibility();
-  };
+  return stop;
 }

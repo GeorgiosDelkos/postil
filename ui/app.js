@@ -46,7 +46,7 @@ import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown-targets.js";
-import { memoryDialog, rememberDialog } from "./memory-dialog.js";
+import { memoryDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
 import {
@@ -61,6 +61,7 @@ import {
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
+import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import { foldRun } from "./run-fold.js";
