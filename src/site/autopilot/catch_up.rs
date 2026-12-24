@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::{Batch, Considered, IssueWaits, LaunchRoom};
+use super::{Batch, Considered, IssueWaits, Launch, LaunchRoom, real_root};
 use crate::autopilot::{Authorship, AutopilotOutcome, AutopilotRule, CatchUpHeld, RuleMatch};
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
@@ -66,7 +66,7 @@ pub(in crate::site) struct CatchUp {
     /// Counts the passes of the catch-up over the repositories, so that one finds what the
     /// pass before it held and this one did not.
     pass: u64,
-    /// The launch the catch-up holds for the disk in each repository, by its [`held_key`], and
+    /// The launch the catch-up holds for the disk in each repository, by its [`real_root`], and
     /// the pass that last held it.
     held_for_disk: HashMap<PathBuf, (CatchUpHeld, u64)>,
 }
@@ -88,6 +88,15 @@ impl CatchUp {
         self.held_for_disk.clear();
 
         any
+    }
+
+    /// Ends the catch-up of `rules`; returns whether a launch was held for the disk.
+    fn end(&mut self) -> bool {
+        self.rules.clear();
+        self.done.clear();
+        self.asked.clear();
+
+        self.forget_held()
     }
 
     /// Awaits, from `now`, the evaluation of `revision` of the issue `key`, letting go of what
@@ -137,12 +146,6 @@ impl CatchUp {
     }
 }
 
-/// The key of the repository at `path` in [`CatchUp::held_for_disk`]: its real path, as an
-/// item may name its repository by another path to it than the Hub's list does.
-fn held_key(path: &str) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
-}
-
 /// What a catch-up made of one item's match.
 pub(super) enum Taken {
     /// Passed over, given up, or launched; `true` when the page has anything new to show.
@@ -165,15 +168,14 @@ fn rules_on(ap: &AutopilotSettings) -> HashSet<AutopilotRule> {
     if !ap.enabled {
         return HashSet::new();
     }
-    let label = ap
-        .auto_implement_label
-        .as_deref()
-        .is_some_and(|label| !label.trim().is_empty());
     [
         (ap.auto_review_prs, AutopilotRule::ReviewPr),
         (ap.auto_plan_high_priority_issues, AutopilotRule::PlanIssue),
         (ap.auto_fix_my_failing_ci, AutopilotRule::FixFailingCi),
-        (label, AutopilotRule::ImplementEasyIssue),
+        (
+            ap.implement_label().is_some(),
+            AutopilotRule::ImplementEasyIssue,
+        ),
     ]
     .into_iter()
     .filter_map(|(on, rule)| on.then_some(rule))
@@ -232,9 +234,7 @@ impl Site {
             let mut catch_up = lock(&self.autopilot_catch_up);
             catch_up.rules.retain(|rule| on.contains(rule));
             if catch_up.rules.is_empty() {
-                catch_up.done.clear();
-                catch_up.asked.clear();
-                let forgot = catch_up.forget_held();
+                let forgot = catch_up.end();
                 drop(catch_up);
                 if forgot {
                     (self.signals.hub)();
@@ -266,7 +266,7 @@ impl Site {
         }
 
         let watched = self.hub.watched_repos();
-        let paths: HashSet<PathBuf> = watched.iter().map(|(path, _)| held_key(path)).collect();
+        let paths: HashSet<PathBuf> = watched.iter().map(|(path, _)| real_root(path)).collect();
         self.forget_held_unless(|held| paths.contains(held));
 
         let mut left = false;
@@ -279,7 +279,7 @@ impl Site {
                 return false;
             }
 
-            let root = held_key(&path);
+            let root = real_root(&path);
             if !ready || room.running_repos.contains(&root) {
                 // Not considered: a launch held here before waits for the pipeline first.
                 self.forget_held_before(&root);
@@ -311,68 +311,61 @@ impl Site {
         }
 
         if !left {
-            let mut catch_up = lock(&self.autopilot_catch_up);
-            if catch_up.round == round {
-                catch_up.rules.clear();
-                catch_up.done.clear();
-                catch_up.asked.clear();
-                let forgot = catch_up.forget_held();
-                drop(catch_up);
-                if forgot {
-                    (self.signals.hub)();
-                }
-            }
+            self.change_held(|catch_up| catch_up.round == round && catch_up.end());
         }
 
         left || rechecks_left
     }
 
-    /// Forgets the launches held for the disk in the repositories whose key `keep` refuses,
-    /// nudging the page when any was.
-    fn forget_held_unless(&self, keep: impl Fn(&Path) -> bool) {
-        let mut catch_up = lock(&self.autopilot_catch_up);
-        let before = catch_up.held_for_disk.len();
-        catch_up.held_for_disk.retain(|path, _| keep(path));
-        let forgot = catch_up.held_for_disk.len() < before;
-        drop(catch_up);
-        if forgot {
-            (self.signals.hub)();
-        }
-    }
-
-    /// Forgets the launch held for the disk in the repository of key `root` unless this pass of
-    /// the catch-up held it, nudging the page when one was.
-    fn forget_held_before(&self, root: &Path) {
-        let mut catch_up = lock(&self.autopilot_catch_up);
-        let pass = catch_up.pass;
-        let stale = catch_up
-            .held_for_disk
-            .get(root)
-            .is_some_and(|(_, held_in)| *held_in != pass);
-        if stale {
-            catch_up.held_for_disk.remove(root);
-            drop(catch_up);
-            (self.signals.hub)();
-        }
-    }
-
-    /// Notes that the catch-up holds the launch of `rule` on `item` for the disk, nudging the
-    /// page when it holds another than before in the repository.
-    fn note_held_for_disk(&self, item: &HubItem, rule: AutopilotRule) {
-        let held = CatchUpHeld::of(item, rule);
-        let key = held_key(&item.repo_path);
-        let mut catch_up = lock(&self.autopilot_catch_up);
-        let pass = catch_up.pass;
-        let changed = catch_up
-            .held_for_disk
-            .get(&key)
-            .is_none_or(|(was, _)| *was != held);
-
-        catch_up.held_for_disk.insert(key, (held, pass));
-        drop(catch_up);
+    /// Has `change` change the catch-up, nudging the page when it says that what is held for the
+    /// disk changed.
+    fn change_held(&self, change: impl FnOnce(&mut CatchUp) -> bool) {
+        // The lock is let go before the page is nudged.
+        let changed = change(&mut lock(&self.autopilot_catch_up));
         if changed {
             (self.signals.hub)();
         }
+    }
+
+    /// Forgets the launches held for the disk in the repositories whose key `keep` refuses.
+    fn forget_held_unless(&self, keep: impl Fn(&Path) -> bool) {
+        self.change_held(|catch_up| {
+            let before = catch_up.held_for_disk.len();
+            catch_up.held_for_disk.retain(|path, _| keep(path));
+
+            catch_up.held_for_disk.len() < before
+        });
+    }
+
+    /// Forgets the launch held for the disk in the repository of key `root` unless this pass of
+    /// the catch-up held it.
+    fn forget_held_before(&self, root: &Path) {
+        self.change_held(|catch_up| {
+            let pass = catch_up.pass;
+            let stale = catch_up
+                .held_for_disk
+                .get(root)
+                .is_some_and(|(_, held_in)| *held_in != pass);
+            if stale {
+                catch_up.held_for_disk.remove(root);
+            }
+
+            stale
+        });
+    }
+
+    /// Notes that the catch-up holds the launch of `rule` on `item` for the disk: news when it
+    /// holds another than before in the repository.
+    fn note_held_for_disk(&self, item: &HubItem, rule: AutopilotRule) {
+        let held = CatchUpHeld::of(item, rule);
+        let key = real_root(&item.repo_path);
+        self.change_held(|catch_up| {
+            let was = catch_up
+                .held_for_disk
+                .insert(key, (held.clone(), catch_up.pass));
+
+            was.is_none_or(|(was, _)| was != held)
+        });
     }
 
     /// The launches the catch-up holds for the disk, by repository name.
@@ -454,7 +447,7 @@ impl Site {
         let Some(since) = awaited else {
             return;
         };
-        if self.consider_evaluated(item, since) != Considered::All {
+        if self.consider_evaluated(item) != Considered::All {
             lock(&self.autopilot_catch_up).evaluated.push((
                 item.repo_path.clone(),
                 item.number,
@@ -464,7 +457,7 @@ impl Site {
         }
     }
 
-    fn consider_evaluated(&self, item: &HubItem, since: u64) -> Considered {
+    fn consider_evaluated(&self, item: &HubItem) -> Considered {
         let event = crate::hub::standing_event(
             item,
             crate::hub::HubEventKind::IssueUpdated,
@@ -473,7 +466,7 @@ impl Site {
         self.consider_autopilot(
             std::slice::from_ref(&event),
             std::slice::from_ref(item),
-            Batch::Evaluated { since },
+            Batch::Evaluated,
         )
     }
 
@@ -490,7 +483,7 @@ impl Site {
             let Some(item) = self.hub.find_item(&repo_path, WorkKind::Issue, number) else {
                 continue;
             };
-            if self.consider_evaluated(&item, since) != Considered::All {
+            if self.consider_evaluated(&item) != Considered::All {
                 left.push((repo_path, number, since));
             }
         }
@@ -547,9 +540,8 @@ impl Site {
         }
 
         // Room first: what has none asks for nothing (an evaluation, say) it would not use.
-        let repo_root = std::fs::canonicalize(&item.repo_path)
-            .unwrap_or_else(|_| std::path::PathBuf::from(&item.repo_path));
-        if room.running_repos.contains(&repo_root) || room.running >= room.max {
+        let repo_root = real_root(&item.repo_path);
+        if room.no_room_for(&repo_root).is_some() {
             return Taken::NoRoom;
         }
 
@@ -592,7 +584,7 @@ impl Site {
             return Taken::NoRoom;
         }
 
-        match self.launch_autopilot(item, &plan, settings, room, false, None) {
+        match self.launch_autopilot(item, &plan, settings, room, Launch::CatchUp) {
             Some(recorded) => Taken::Recorded(recorded),
             None => Taken::Waits,
         }

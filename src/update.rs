@@ -35,13 +35,13 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::sync::lock;
+use crate::sync::{lock, try_lock};
 use crate::usage::hex_nibble;
 
 /// Where the latest published release is asked for. GitHub leaves drafts and prereleases out
@@ -1384,12 +1384,7 @@ impl Updater {
                     !tried && background_due(enabled, self.checked_at(&known), now)
                 };
 
-                let free = match self.working.try_lock() {
-                    Ok(one) => Some(one),
-                    Err(TryLockError::Poisoned(one)) => Some(one.into_inner()),
-                    Err(TryLockError::WouldBlock) => None,
-                };
-                let Some(one) = free.filter(|_| due) else {
+                let Some(one) = try_lock(&self.working).filter(|_| due) else {
                     return Ok(self.view_of(false));
                 };
                 lock(&self.known).tried = Some(Instant::now());

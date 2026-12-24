@@ -241,6 +241,19 @@ impl AutopilotSettings {
         f64::from(self.quota_pause_threshold_percent.clamp(10, 100))
     }
 
+    /// The most pipelines Autopilot runs at once, over every repository.
+    pub(crate) fn max_pipelines(&self) -> usize {
+        usize::from(self.max_concurrent_pipelines.clamp(1, 4))
+    }
+
+    /// The label that has Autopilot build an issue, trimmed, if one is set.
+    pub(crate) fn implement_label(&self) -> Option<&str> {
+        self.auto_implement_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+    }
+
     /// The command that checks the repository at `root`, if one is set.
     pub(crate) fn check_command(&self, root: &Path) -> Option<&str> {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
