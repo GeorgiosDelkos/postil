@@ -55,7 +55,8 @@ export function changesWalkthrough({
 
     // A step that names no changed line is listed last, so a wrong report is visible.
     for (const group of groups) {
-      if (!namesChanges(group)) parts.push(stepView(group, total, marks, [], LINES_SHOWN));
+      if (namesChanges(group)) continue;
+      parts.push(stepView(group, total, marks, byGroup.get(group) ?? [], LINES_SHOWN));
     }
 
     return parts;
