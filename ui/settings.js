@@ -351,7 +351,8 @@ export function canSetUp(state) {
 
 // Turns team memory on or off. It turns on only once hippius-mem is ready (`state`, the state in
 // api/settings' `memory`); it turns off whatever the state, so a removed hippius-mem can be let
-// go. The Rust process checks the same rule against its own latest check (src/site.rs).
+// go. The Rust process checks the same rule against its own latest check
+// (src/site/settings_routes.rs).
 export function setAgentMemory(settings, enabled, state) {
   if (enabled && state?.kind !== "ready") {
     return { error: "Set up hippius-mem before giving agents team memory." };

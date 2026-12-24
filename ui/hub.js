@@ -918,7 +918,8 @@ export function laneRoute(payload) {
   return { path, body };
 }
 
-// `route` addressed to the repository at `repoPath` (`?repo=`, src/site.rs `watched_runner`):
+// `route` addressed to the repository at `repoPath` (`?repo=`, `watched_runner` in
+// src/site/projects.rs):
 // the server acts in that repository's runner, open or in the background, so the open project
 // stays as it is (issues #301, #302). A run is addressed by its repository and its id
 // together: ids are each runner's own, and the same one names other runs elsewhere. Without

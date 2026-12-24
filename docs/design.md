@@ -376,7 +376,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 |---|---|
 | `src/main.rs` | Argument parsing; calls the library. |
 | `src/shell.rs`, `src/shell/workers.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
-| `src/site.rs`, `src/site/{http,cache,views,run_routes,hub_routes,plan_routes,autopilot}.rs` | The API the page calls over the URL scheme (`Site`), shared HTTP helpers and embedded page assets, file/highlight caches, run/Hub/plan route groups, and Autopilot orchestration. |
+| `src/site.rs`, `src/site/{http,cache,views,projects,evaluation,autopilot}.rs`, `src/site/*_routes.rs` | The API the page calls over the URL scheme (`Site`), shared HTTP helpers and embedded page assets, file/highlight caches, the open and background projects, issue evaluation, Autopilot orchestration, and one file for each family of routes. |
 | `src/repo.rs`, `src/repo/{git,diff,kept}.rs` | File listing, snapshots, and diffs by running the `git` binary with bounded output and timeouts (`crate::child::run`). |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
 | `src/anchor.rs` | `LineRange`, `Target` and `locate`: placing lines that move, for notes and the analysis. |

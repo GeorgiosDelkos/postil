@@ -3,7 +3,7 @@
 //! `/api/lanes`, `/api/pipelines` and `/api/pr`, with the bodies they read.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wry::http::Method;
@@ -19,7 +19,6 @@ use crate::run::pipeline::{
     ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
 };
 use crate::settings::Settings;
-use crate::sync::lock;
 
 /// The body of `POST /api/lane/retry`.
 #[derive(Debug, Deserialize)]
@@ -799,37 +798,6 @@ impl Site {
         }
 
         Ok(to_json(&self.hub_view()))
-    }
-
-    /// The runner of the window's project at `root`, open or in the background pool. Acquires
-    /// `project.read()` then `background_projects` (matching `Site::live_runners`) without
-    /// taking `open_lock`, so fast-pool plan routes never stall behind slow project switches.
-    pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
-        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
-        let bg = lock(&self.background_projects);
-        if let Some(p) = project.as_ref().filter(|p| p.repo.root() == root) {
-            return Some(Arc::clone(&p.runner));
-        }
-
-        if let Some(p) = bg.get(root) {
-            return Some(Arc::clone(&p.runner));
-        }
-
-        // Fallback for symlinked repository paths.
-        let canonical = root.canonicalize().ok()?;
-        if let Some(p) = project
-            .as_ref()
-            .filter(|p| p.repo.root().canonicalize().ok().as_ref() == Some(&canonical))
-        {
-            return Some(Arc::clone(&p.runner));
-        }
-
-        bg.iter().find_map(|(k, p)| {
-            k.canonicalize()
-                .ok()
-                .filter(|c| c == &canonical)
-                .map(|_| Arc::clone(&p.runner))
-        })
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {

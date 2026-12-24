@@ -3504,7 +3504,7 @@ fn the_project_open_at_start_asks_for_the_quota_too() {
     let runner = site.runner().unwrap();
     assert_eq!(runner.quota_says("Fake"), None);
 
-    site.attach_space_reclaimer_to_existing();
+    site.wire_existing_runners();
     assert!(runner.quota_says("Fake").is_some());
 }
 

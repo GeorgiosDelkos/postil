@@ -1,6 +1,6 @@
 //! The plumbing of the page's API: the page's own files, the replies and the status an error
 //! is answered with, and reading a request's query and body. Nothing here knows a route:
-//! `site.rs` has them.
+//! `site.rs` and the `*_routes.rs` files have them.
 
 use std::borrow::Cow;
 

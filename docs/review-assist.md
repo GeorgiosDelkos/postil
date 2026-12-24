@@ -723,7 +723,7 @@ server's own limits (`ui/memory.js`, `pollMemory`).
 ### Postil writes memory
 
 Built (step 9.4) for a note and an answered ask, from the note's dialog: `Runner::draft` in
-`src/run.rs`, `POST /api/memory/draft` and `POST /api/memory/remember` in `src/site.rs`,
+`src/run.rs`, `POST /api/memory/draft` and `POST /api/memory/remember` in `src/site/memory_routes.rs`,
 `Memory::remember` in `src/memory.rs`, `Note.memory` in `src/notes.rs` (`review.json` version
 6), the `remember` header of run log version 9, and the Remember dialog (`rememberDialog` in
 `ui/memory-dialog.js`). Remember from a finding or a run is not built: the owner left those
