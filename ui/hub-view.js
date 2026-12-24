@@ -5,7 +5,8 @@
 
 import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
-import { openNewSheet } from "./new-sheet.js";
+import { fetchJson, hubLoading, postJson, postText } from "./hub-load.js";
+import { issueWriting } from "./hub-writing.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { blockerOf } from "./blocked.js";
 import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
@@ -44,7 +45,7 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import { el, keepFocus, plainButton, webUrl } from "./dom.js";
+import { el, errorText, keepFocus, plainButton, webUrl } from "./dom.js";
 import { actOnSecondClick, forgetArmed } from "./second-click.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -93,9 +94,6 @@ import {
   isItemLaneDiscarded,
 } from "./timeline-model.js";
 
-const POLL_SYNC_MS = 1000;
-// How often the Hub looks again while only Autopilot launches wait to start.
-const POLL_DEFERRED_MS = 10_000;
 // How long Review stays "Starting…" after its request returned, for the review to show as
 // running: after that it can be asked for again.
 const REVIEW_START_WAIT_MS = 8000;
@@ -339,6 +337,44 @@ export function hubView({
     onError: () => {},
   });
 
+  const {
+    load,
+    takeHub,
+    setHub,
+    syncPoll,
+    refreshInBackground,
+    markEventsRead,
+    discardGate,
+    mutateRepo,
+    mutateAutopilot,
+  } = hubLoading({
+    ui,
+    render,
+    renderTopBar,
+    flushPendingSelections,
+    drawBell,
+    syncAnswers: () => answers?.sync(ui.data?.items ?? []),
+    setAutopilotEnabled,
+    openSettings,
+    onItems,
+    onBadgeChange,
+    onError,
+  });
+
+  const newPlan = (typed) => onCreatePlan(typed);
+  const { openCreateIssueDialog, writeIssue, resumeIssues, stopIssue, writingLanes } = issueWriting(
+    {
+      ui,
+      issueDialogEl,
+      selectedItem: () => activeUnifiedItem(buildModel()),
+      newPlan: onCreatePlan && newPlan,
+      render,
+      takeHub,
+      onNotice,
+      onError,
+    },
+  );
+
   // Opens active pipeline `pipe` of `item`: at its Plan Gate, or at the run under way.
   function goToActive(item, pipe) {
     const runId = pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id);
@@ -348,7 +384,7 @@ export function hubView({
   function goToPipeline(repoPath, pipelineId, runId) {
     if (!openPipeline) return;
     void Promise.resolve(openPipeline({ repoPath, pipelineId, runId })).catch((error) =>
-      onError(String(error?.message ?? error)),
+      onError(errorText(error)),
     );
   }
 
@@ -375,7 +411,7 @@ export function hubView({
     try {
       await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     }
   }
 
@@ -383,14 +419,11 @@ export function hubView({
   // as it is (issue #340); the Hub reads itself again once it has.
   async function stopElsewhere(item, runId) {
     try {
-      await fetchText(repoRoute("api/run/cancel", item.repoPath), {
-        method: "POST",
-        body: JSON.stringify({ run: runId }),
-      });
+      await postText(repoRoute("api/run/cancel", item.repoPath), { run: runId });
       onNotice?.(`Stopping ${runId} in ${item.repoName}`);
       refreshInBackground();
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     }
   }
 
@@ -406,289 +439,10 @@ export function hubView({
     return digest;
   }
 
-  async function fetchText(route, init) {
-    const response = await fetch(route, init);
-    const text = await response.text();
-    if (!response.ok) throw new Error(text);
-
-    return text;
-  }
-
-  async function fetchJson(route, init) {
-    return JSON.parse(await fetchText(route, init));
-  }
-
-  const BG_REFRESH_COOLDOWN_MS = 750;
-
   // How often, and for how long at most, the record of a thread of a repository not open is
   // read while the merge asked from its Merge stage is under way.
   const ELSEWHERE_POLL_MS = 400;
   const ELSEWHERE_FOLLOW_MS = 120_000;
-
-  async function load({ sync = false, background = false } = {}) {
-    const seq = ++ui.loadSeq;
-    const autopilotSeq = ui.autopilotSeq;
-
-    // Kept only if this load ends as the latest: one a newer load or a change replaced says
-    // nothing of what is drawn. A read that failed answers null.
-    const failed = new Map(ui.failedReads);
-    const tryRead = async (what, reading) => {
-      try {
-        const answer = await reading;
-        failed.delete(what);
-
-        return answer;
-      } catch (error) {
-        failed.set(what, String(error?.message ?? error));
-
-        return null;
-      }
-    };
-    if (sync) ui.lastAutoSyncMs = Date.now();
-    try {
-      const hubPromise = tryRead(
-        "hub",
-        fetchText(sync ? "api/hub/sync" : "api/hub", sync ? { method: "POST" } : undefined),
-      );
-      // Null for the projects read before, taken once this load ends: a change made meanwhile
-      // may have dropped one, which a copy taken now would bring back.
-      const recentPromise =
-        background && ui.recent.length > 0 && !failed.has("projects")
-          ? null
-          : tryRead("projects", fetchJson("api/recent"));
-      const autopilotPromise = tryRead("autopilot", fetchText("api/autopilot"));
-      const [hubText, recent, autopilotText] = await Promise.all([
-        hubPromise,
-        recentPromise,
-        autopilotPromise,
-      ]);
-      if (hubText === null) throw new Error(failed.get("hub"));
-      if (seq !== ui.loadSeq) return;
-
-      ui.pollFailures = 0;
-      const hubUnchanged =
-        background && ui.data !== null && hubText === ui.lastHubText && ui.markedReady.size === 0;
-      const autopilotUnchanged =
-        background &&
-        ui.autopilot !== null &&
-        (autopilotText === null || autopilotText === ui.lastAutopilotText);
-      if (hubUnchanged && autopilotUnchanged) {
-        const drawn = JSON.stringify([...ui.failedReads]);
-        setFailedReads(failed, autopilotSeq);
-        ui.recent = recent ?? ui.recent;
-        onBadgeChange?.(ui.data?.items?.length ?? 0);
-        syncPoll();
-        if (JSON.stringify([...ui.failedReads]) !== drawn) render();
-
-        return;
-      }
-
-      const hub = JSON.parse(hubText);
-      // The Hub follows the projects: with other repositories on it, the projects kept from an
-      // earlier read are old, and would offer one just removed.
-      const paths = (repos) => JSON.stringify((repos ?? []).map((repo) => repo.path));
-      let projects = recent ?? ui.recent;
-      if (!recent && ui.data && paths(hub.repos) !== paths(ui.data.repos)) {
-        projects = (await tryRead("projects", fetchJson("api/recent"))) ?? ui.recent;
-        if (seq !== ui.loadSeq) return;
-      }
-
-      setHub(hub, hubText);
-      setFailedReads(failed, autopilotSeq);
-      flushPendingSelections();
-      ui.recent = projects;
-      // The text is kept only with the state it was parsed into: kept for a state a pause or
-      // resume made older, the same text read again would pass for what is drawn.
-      if (autopilotText !== null && autopilotSeq === ui.autopilotSeq) {
-        ui.lastAutopilotText = autopilotText;
-        ui.autopilot = JSON.parse(autopilotText);
-      }
-
-      const latestRepoSync = (hub.repos ?? []).reduce(
-        (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
-        0,
-      );
-      if (latestRepoSync > ui.lastAutoSyncMs) {
-        ui.lastAutoSyncMs = latestRepoSync;
-      } else if (ui.lastAutoSyncMs === 0) {
-        ui.lastAutoSyncMs = Date.now();
-      }
-
-      syncPoll();
-      render();
-    } catch (error) {
-      // A sync the engineer asked for says why it failed, even once newer state is drawn.
-      if (!background) onError(String(error.message ?? error));
-      // A newer load replaced this one: its own end schedules the next poll.
-      if (seq !== ui.loadSeq) return;
-
-      // Polling goes on while the last state read says there is something to wait for, less
-      // often each time it fails, or one failure would leave "Syncing…" up for good.
-      ui.pollFailures += 1;
-      failed.set("hub", String(error?.message ?? error));
-      setFailedReads(failed, autopilotSeq);
-      syncPoll();
-      render();
-    }
-  }
-
-  // Takes over what a load could not read, `failed`. After a pause or resume made since
-  // `autopilotSeq`, what the load found of Autopilot is old, and what is known of it stands.
-  function setFailedReads(failed, autopilotSeq) {
-    if (autopilotSeq !== ui.autopilotSeq) {
-      const known = ui.failedReads.get("autopilot");
-      if (known === undefined) failed.delete("autopilot");
-      else failed.set("autopilot", known);
-    }
-
-    ui.failedReads = failed;
-    ui.failedLoads = failed.size > 0 ? ui.failedLoads + 1 : 0;
-  }
-
-  /**
-   * Reloads the Hub quietly after it changed (`changed`): throttled to at most once per
-   * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload, so the repositories of one Sync
-   * all, each ending with a change of its own, do not reload the Hub one after another. While
-   * it is hidden too: the dock of Code and Map says what waits, and the bell what happened.
-   */
-  function refreshInBackground() {
-    if (ui.refreshing) {
-      ui.refreshAgain = true;
-
-      return;
-    }
-
-    const elapsedMs = Date.now() - ui.lastBgRefreshMs;
-    if (elapsedMs < BG_REFRESH_COOLDOWN_MS) {
-      if (!ui.refreshTimer) {
-        ui.refreshTimer = setTimeout(() => {
-          ui.refreshTimer = null;
-          void runBackgroundRefresh();
-        }, BG_REFRESH_COOLDOWN_MS - elapsedMs);
-      }
-
-      return;
-    }
-
-    void runBackgroundRefresh();
-  }
-
-  async function runBackgroundRefresh() {
-    if (ui.refreshing) return;
-
-    ui.refreshing = true;
-    ui.refreshAgain = false;
-    ui.lastBgRefreshMs = Date.now();
-    try {
-      await load({ background: true });
-    } finally {
-      ui.refreshing = false;
-      if (ui.refreshAgain) {
-        ui.refreshAgain = false;
-        refreshInBackground();
-      }
-    }
-  }
-
-  // Puts `hub`, a reply of the server's, on screen, with each pull request marked ready here
-  // still drawn ready until a snapshot reads it back (`keepMarkedReady`). `text` is the reply
-  // it was parsed from, when a load read it: a background load that reads the same text again
-  // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
-  // `read` is false for the Hub on screen changed here, which is as old as it was.
-  function setHub(hub, text = null, { read = true } = {}) {
-    ui.lastHubText = text;
-    if (read) ui.failedReads.delete("hub");
-
-    // Pipelines that begin not to be saved are said once in whichever view is open; the Hub's
-    // banner says so until they are.
-    const told = ui.data?.pipelinesNotSaved ?? [];
-    const unsaved = (hub?.pipelinesNotSaved ?? []).filter((why) => !told.includes(why));
-    if (unsaved.length) onError(unsaved.join(" "));
-
-    ui.data = keepMarkedReady(hub, ui.markedReady);
-    onItems?.(ui.data);
-    onBadgeChange?.(ui.data?.items?.length ?? 0);
-    drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
-
-    // What waits under an open answer sheet may have been answered elsewhere meanwhile.
-    answers?.sync(ui.data?.items ?? []);
-  }
-
-  async function markEventsRead(id = null) {
-    try {
-      const updated = await fetchJson("api/hub/events/read", {
-        method: "POST",
-        body: JSON.stringify({ id }),
-      });
-
-      // Newer than any load under way: one landing after would put the old state back. That
-      // load's end would have polled again, so this does.
-      ++ui.loadSeq;
-      setHub(updated);
-      syncPoll();
-      render();
-    } catch (error) {
-      onError(String(error?.message ?? error));
-    }
-  }
-
-  // Background sync is owned by the Rust Hub scheduler; keep a throttled focus refresh so
-  // returning to the window shows updates without spamming requests on quick app switches.
-  const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
-  function maybeRefreshOnFocus() {
-    if (!ui.shown || document.hidden || ui.refreshing) return;
-    if (Date.now() - ui.lastBgRefreshMs < FOCUS_REFRESH_COOLDOWN_MS) return;
-    refreshInBackground();
-  }
-
-  document.addEventListener("visibilitychange", maybeRefreshOnFocus);
-  window.addEventListener("focus", maybeRefreshOnFocus);
-
-  function syncPoll() {
-    clearTimeout(ui.pollTimer);
-
-    // A pipeline this app runs tells of its every change (`hubChanged`); one another Postil
-    // runs tells this one nothing, so the Hub is read again for it.
-    const runsElsewhere = Boolean(ui.data?.items?.some((item) => item.pipeline?.runsElsewhere));
-    const aiEvaluating = Boolean(ui.data?.items?.some((item) => item.aiEvaluating));
-    const scanning = Boolean(ui.data?.ghScanning);
-
-    // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
-    // clock: a slow poll shows them start.
-    // Not while the window is hidden: coming back to it loads anyway.
-    const deferred =
-      !document.hidden &&
-      ui.autopilot?.enabled &&
-      !ui.autopilot.paused &&
-      ui.autopilot.pendingCount > 0;
-    // Hidden, only the search for `gh` is waited for: nothing tells of its end, and a sync's end
-    // is told (`changed`).
-    const waits = ui.data?.syncing || runsElsewhere || aiEvaluating || deferred;
-    const delays = [];
-    const later = (base, failures) => Math.min(base * 2 ** Math.min(failures, 5), 15000);
-    if (scanning || (ui.shown && waits)) {
-      const base = scanning
-        ? 400
-        : ui.data?.syncing
-          ? POLL_SYNC_MS
-          : runsElsewhere || aiEvaluating
-            ? 1500
-            : POLL_DEFERRED_MS;
-      delays.push(later(base, ui.pollFailures));
-    }
-
-    // What could not be read is read again, hidden too: the bell and the dock say what it holds.
-    if (ui.failedReads.size > 0) delays.push(later(POLL_SYNC_MS, ui.failedLoads - 1));
-
-    if (delays.length > 0) {
-      ui.pollTimer = setTimeout(
-        () => {
-          void load({ background: true });
-        },
-        Math.min(...delays),
-      );
-    }
-  }
 
   function findPrItem(repoPath, number) {
     if (!repoPath || !number) return null;
@@ -728,56 +482,6 @@ export function hubView({
       checksRan: checksRanOn(prHub),
       markReady: (button) => markHubPrReady(prHub, button),
     };
-  }
-
-  /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
-  async function discardGate(item, pipe) {
-    try {
-      const updatedHub = await fetchJson("api/lane/gate/discard", {
-        method: "POST",
-        body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
-      });
-      ++ui.loadSeq;
-      setHub(updatedHub);
-      syncPoll();
-      render();
-
-      return true;
-    } catch (error) {
-      onError(String(error?.message ?? error));
-      return false;
-    }
-  }
-
-  /**
-   * Adds, removes or selects repositories. A load started meanwhile wins the data, as it is
-   * newer; an error is reported all the same, as nothing else will. A load this change made
-   * older draws nothing and schedules no poll, so this change does, failed or not. Resolves to
-   * the Hub the server replied with, or null when the change failed.
-   */
-  async function mutateRepo(payload) {
-    const seq = ++ui.loadSeq;
-    try {
-      const next = await fetchJson("api/hub/repos", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      // Off the Hub, it is no project either: the sheet must not offer it as one.
-      if (payload.action === "remove") {
-        ui.recent = ui.recent.filter((project) => project.path !== payload.path);
-      }
-
-      if (seq === ui.loadSeq) {
-        setHub(next);
-        syncPoll();
-        render();
-      }
-      return next;
-    } catch (error) {
-      onError(String(error.message ?? error));
-      if (seq === ui.loadSeq) syncPoll();
-      return null;
-    }
   }
 
   /**
@@ -1078,14 +782,11 @@ export function hubView({
     ui.autoEvaluating.add(key);
     const seq = ui.loadSeq;
     try {
-      const updated = await fetchJson("api/hub/evaluate", {
-        method: "POST",
-        body: JSON.stringify({
-          repo: item.repoPath,
-          kind: item.kind,
-          number: item.number,
-          force: false,
-        }),
+      const updated = await postJson("api/hub/evaluate", {
+        repo: item.repoPath,
+        kind: item.kind,
+        number: item.number,
+        force: false,
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
@@ -1145,7 +846,7 @@ export function hubView({
       render();
     } catch (error) {
       if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
-      ui.stagePreviewError = String(error.message ?? error);
+      ui.stagePreviewError = errorText(error);
       render();
     }
   }
@@ -1177,14 +878,11 @@ export function hubView({
     ui.evaluatingKey = targetKey;
     render();
     try {
-      const updated = await fetchJson("api/hub/evaluate", {
-        method: "POST",
-        body: JSON.stringify({
-          repo: item.repoPath,
-          kind: item.kind,
-          number: item.number,
-          force: true,
-        }),
+      const updated = await postJson("api/hub/evaluate", {
+        repo: item.repoPath,
+        kind: item.kind,
+        number: item.number,
+        force: true,
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
@@ -1203,7 +901,7 @@ export function hubView({
         retryFailedPreview();
       }
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       if (ui.evaluatingKey === targetKey) ui.evaluatingKey = null;
       render();
@@ -1263,7 +961,7 @@ export function hubView({
 
       await launchLane(payload);
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.launching = false;
       render();
@@ -1282,7 +980,7 @@ export function hubView({
     try {
       await launchLane(conflictRequest(item, lane));
     } catch (error) {
-      onError(String(error.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.launching = false;
       render();
@@ -1295,12 +993,9 @@ export function hubView({
     const prev = labelEl.textContent;
     labelEl.textContent = "Marking ready…";
     try {
-      await fetchJson("api/pr/ready", {
-        method: "POST",
-        body: JSON.stringify({
-          target: item.url || String(item.number),
-          repo: item.repoPath,
-        }),
+      await postJson("api/pr/ready", {
+        target: item.url || String(item.number),
+        repo: item.repoPath,
       });
 
       // Ready now, though the sync that reads it back is still to come: drawn so at once, so
@@ -1315,196 +1010,10 @@ export function hubView({
 
       void load({ sync: true });
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       button.disabled = false;
       labelEl.textContent = prev;
     }
-  }
-
-  const newPlan = (typed) => onCreatePlan(typed);
-
-  // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
-  // Without it the sheet holds what an issue that was not opened was written from, once.
-  function openCreateIssueDialog(given = null) {
-    const dialog = issueDialogEl;
-    if (!dialog) return;
-
-    const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
-    if (repos.length === 0) return;
-
-    const typed = given ?? ui.unwritten ?? {};
-    if (!given) ui.unwritten = null;
-
-    const currentSelected = activeUnifiedItem(buildModel());
-    const defaultRepo =
-      repos.find((r) => r.path === typed.repo)?.path ||
-      (currentSelected?.repoPath && repos.find((r) => r.path === currentSelected.repoPath)?.path) ||
-      repos.find((r) => r.selected)?.path ||
-      repos[0].path;
-
-    openNewSheet({
-      dialog,
-      kind: "issue",
-      repos,
-      ...typed,
-      repo: defaultRepo,
-      switchKind: onCreatePlan && newPlan,
-      create: ({ repo, body, labels }) => writeIssue({ repo, context: body, labels }),
-    });
-  }
-
-  // ---- A new issue, written by an agent (src/site/issue_routes.rs) --------------------------
-  //
-  // What the engineer said goes to an agent that reads the code and writes the title and the
-  // text; Postil opens the issue from its reply. Meanwhile it has a lane among what is worked
-  // on, and what was said is kept: a failure opens the sheet again with it.
-
-  // Starts one, and resolves once its run is started: the rest goes on behind.
-  async function writeIssue({ repo, context, labels = [] }) {
-    const said = context.trim();
-    const { id } = await fetchJson("api/hub/issues", {
-      method: "POST",
-      body: JSON.stringify({ repo, context: said, labels }),
-    });
-    ui.writing.set(id, { id, repo, context: said, labels, activity: "", since: Date.now() / 1000 });
-    render();
-    void followIssue(id);
-  }
-
-  // The issues on their way that this page does not follow: those asked for before it was
-  // loaded, which would otherwise open with nothing saying so.
-  async function resumeIssues() {
-    let drafts;
-    try {
-      ({ drafts } = await fetchJson("api/hub/issues/drafts"));
-    } catch {
-      return;
-    }
-
-    for (const draft of drafts ?? []) {
-      if (ui.writing.has(draft.id)) continue;
-      ui.writing.set(draft.id, {
-        id: draft.id,
-        repo: draft.repo,
-        context: draft.said,
-        labels: [],
-        activity: "",
-        since: draft.since,
-      });
-      void followIssue(draft.id);
-    }
-
-    if (ui.shown && !ui.selectedId) render();
-  }
-
-  // Stops or forgets an issue on the server; the reply says whether `gh` is opening it already.
-  const forgetIssue = (id) =>
-    fetchJson("api/hub/issues/draft/stop", { method: "POST", body: JSON.stringify({ id }) });
-
-  // The lane's button: the run is stopped and nothing is opened, unless GitHub already has it.
-  async function stopIssue(id) {
-    const writing = ui.writing.get(id);
-    if (!writing) return;
-
-    try {
-      const { opening } = await forgetIssue(id);
-      if (opening) {
-        onNotice?.("The issue is written and is being opened on GitHub.");
-
-        return;
-      }
-    } catch (error) {
-      onError(String(error?.message ?? error));
-
-      return;
-    }
-
-    ui.writing.delete(id);
-    ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
-    render();
-    onNotice?.("Stopped. No issue was opened; what you wrote is kept for the next one.");
-  }
-
-  const ISSUE_POLL_MS = 1200;
-
-  async function followIssue(id) {
-    const writing = ui.writing.get(id);
-    let misses = 0;
-    while (ui.writing.has(id)) {
-      await new Promise((resolve) => setTimeout(resolve, ISSUE_POLL_MS));
-      let reply;
-      try {
-        reply = await fetchJson(`api/hub/issues/draft?id=${encodeURIComponent(id)}`);
-        misses = 0;
-      } catch (error) {
-        // One answer lost is not the end; the server no longer knowing it is.
-        misses += 1;
-        if (misses < 3) continue;
-        reply = { state: "failed", error: String(error?.message ?? error) };
-      }
-
-      // Stopped from its lane while this was asked.
-      if (!ui.writing.has(id)) return;
-
-      if (reply.state === "writing") {
-        if (writing.activity !== reply.activity) {
-          writing.activity = reply.activity ?? "";
-          if (ui.shown && !ui.selectedId) render();
-        }
-        continue;
-      }
-
-      ui.writing.delete(id);
-
-      // The end was seen: the server may forget it. Until then it tells it again.
-      forgetIssue(id).catch(() => {});
-      if (reply.state === "done") {
-        ++ui.loadSeq;
-        setHub(reply.hub);
-        ui.lastAutoSyncMs = Date.now();
-        syncPoll();
-        render();
-        const opened = `Opened issue #${reply.item.number}: ${reply.item.title}`;
-        onNotice?.(reply.unlabelled ? `${opened} (GitHub refused its labels)` : opened);
-      } else {
-        render();
-        // What was said is not lost: the sheet opens with it, to be sent again.
-        ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
-        onError(`The issue was not opened: ${reply.error}`);
-      }
-
-      return;
-    }
-  }
-
-  // A lane for each issue being written, among what is worked on.
-  function writingLanes() {
-    return [...ui.writing.values()].map((writing) => ({
-      id: `writing:${writing.id}`,
-      item: null,
-      writing: writing.id,
-      // Not an item: it has nothing to open, to pick in the palette or to clear.
-      source: true,
-      kind: "issue",
-      tag: "New",
-      number: null,
-      title: plainTitle(writing.context.split("\n")[0]),
-      repoName: ui.data?.repos?.find((repo) => repo.path === writing.repo)?.name ?? "",
-      group: "work",
-      tone: "work",
-      stage: "triage",
-      stageTitle: "Writing the issue",
-      why: writing.activity || "An agent is writing the issue",
-      ask: "Open",
-      agent: "",
-      past: [],
-      born: writing.since,
-      since: writing.since,
-      liveFrom: writing.since,
-      next: [],
-      score: 0,
-      ended: null,
-    }));
   }
 
   function openCloseIssueDialog(item) {
@@ -1791,49 +1300,6 @@ export function hubView({
       dom.home.querySelector("[data-unified-id]") ??
       dom.homeDock.querySelector('[data-focus-key="dock-new"]');
     target?.focus({ preventScroll: true });
-  }
-
-  async function mutateAutopilot({ enabled = null, paused = null } = {}) {
-    if (ui.autopilotBusy) return;
-    if (enabled === null && !ui.autopilot) return;
-
-    ui.autopilotBusy = true;
-    ui.autopilotSeq += 1;
-    ui.lastAutopilotText = null;
-    if (ui.dom) renderTopBar(ui.dom);
-    try {
-      if (enabled !== null) {
-        if (!setAutopilotEnabled) {
-          openSettings?.("autopilot");
-
-          return;
-        }
-        const saved = await setAutopilotEnabled(enabled);
-        if (!saved) {
-          onError("Could not update Autopilot in Settings.");
-          openSettings?.("autopilot");
-
-          return;
-        }
-      }
-
-      const next = await fetchJson("api/autopilot/pause", {
-        method: "POST",
-        body: JSON.stringify({ paused: Boolean(paused) }),
-      });
-      ui.autopilotSeq += 1;
-      ui.lastAutopilotText = null;
-      ui.autopilot = next;
-      ui.failedReads.delete("autopilot");
-      syncPoll();
-      render();
-    } catch (error) {
-      onError(String(error?.message ?? error));
-      void load({ background: true });
-    } finally {
-      ui.autopilotBusy = false;
-      if (ui.dom) renderTopBar(ui.dom);
-    }
   }
 
   // ---- The sheets and the bell ---------------------------------------------------------------
@@ -3217,14 +2683,15 @@ export function hubView({
         ui.elsewhereThreads.set(at, { id, pullRequestWork: { kind: "updating" } });
         render();
         try {
-          await fetchText(repoRoute("api/thread/pr/merge", repoPath), {
-            method: "POST",
-            body: JSON.stringify({ thread: id, method: "merge", cleanup: true }),
+          await postText(repoRoute("api/thread/pr/merge", repoPath), {
+            thread: id,
+            method: "merge",
+            cleanup: true,
           });
         } catch (error) {
           ui.elsewhereThreads.delete(at);
           ui.mergeRefusedByItem.set(selected.id, {
-            message: String(error?.message ?? error),
+            message: errorText(error),
             at: stand(),
           });
           render();

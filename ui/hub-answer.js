@@ -12,7 +12,7 @@
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
-import { el, isComposing } from "./dom.js";
+import { el, errorText, isComposing } from "./dom.js";
 import { showToast } from "./toast.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
@@ -184,7 +184,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
 
       return true;
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
       if (target === shown) void reload({ focus: true });
 
       return false;
@@ -425,7 +425,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     } catch (error) {
       if (target !== shown) return;
 
-      say(String(error?.message ?? error), "fail");
+      say(errorText(error), "fail");
       foot();
       focusOn(null, focus);
     }
