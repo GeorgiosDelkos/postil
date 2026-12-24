@@ -1,5 +1,6 @@
-// A note's card, as the tray (notes-tray.js), its send step (send-step.js) and the dialogs of a
-// file's or a run's notes show it: its status, its place and the note in two lines at most.
+// A note's card, as the tray (notes-tray.js), its send step (send-step.js), the changes
+// (changes-hunks.js) and a map node's dialog (diagram-node-dialog.js) show it: its status, its
+// place and the note in two lines at most.
 
 import { confirmOf } from "./confirm-keys.js";
 import { el, plainButton, statusIcon } from "./dom.js";

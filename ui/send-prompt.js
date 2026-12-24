@@ -11,6 +11,7 @@ export function promptParts({ prompt, files }) {
   for (const line of promptLines(prompt)) {
     text.append(el("span", `prompt-${line.kind}`, `${line.text}\n`));
   }
+
   if (files.length === 0) return [text];
 
   const links = el("div", "prompt-links");
