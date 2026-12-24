@@ -71,7 +71,7 @@ export function prReviewPanel({
   }
 
   // `ready` is what the Review stage says of the pull request while it is an open draft, and
-  // the way to mark it ready (hub-view.js, `draftReviewStep`); null otherwise.
+  // the way to mark it ready (hub-item-actions.js, `draftReviewStep`); null otherwise.
   function build(pr, { activeTab, onTabChange, auditSections, ready }) {
     // Read at once, so that no count leaves out the comments saved in an earlier session.
     if (drafts.isMissing(pr)) queueMicrotask(() => void drafts.load(pr));

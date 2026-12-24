@@ -64,7 +64,7 @@ export const confirmOf = {
   threadMarkReady: (thread) => armKey("mark-ready", `thread:${thread}`),
   reviewMarkReady: (pipeline) => armKey("mark-ready", `review:${pipeline}`),
   // A plan's Discard at its gate, in the Work view, on the Hub's item or in the sheet that
-  // answers another repository's (runs-view-gate.js, hub-view.js, hub-answer.js). The plan is the
+  // answers another repository's (runs-view-gate.js, hub-launch.js, hub-answer.js). The plan is the
   // one the planner's run `plan` wrote: another plan at the gate, asked for meanwhile, asks
   // anew.
   gateDiscard: (repo, pipeline, { plan = null } = {}) =>
@@ -89,7 +89,7 @@ export const confirmOf = {
   planStop: (repo, plan) => lasting(armKey("plan-stop", plan, { repo: repo ?? openRepo })),
   // A work item's Delete in the Work view, with its logs (runs-view.js).
   workDelete: (id) => lasting(armKey("work-delete", id)),
-  // A finished lane's delete on the Hub, with its logs (hub-view.js).
+  // A finished lane's delete on the Hub, with its logs (hub-home.js).
   laneClear: (id) => lasting(armKey("lane-clear", id)),
   // A row's delete in the rail (inbox.js).
   inboxDelete: (id) => lasting(armKey("inbox-delete", id)),

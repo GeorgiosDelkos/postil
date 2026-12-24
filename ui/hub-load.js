@@ -2,7 +2,7 @@
 // answer is the Hub anew: its repositories, its events, a Plan Gate and Autopilot's pause.
 
 import { errorText } from "./dom.js";
-import { keepMarkedReady } from "./hub.js";
+import { keepMarkedReady, sameRepoPath } from "./hub.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
@@ -384,6 +384,34 @@ export function hubLoading({
     }
   }
 
+  // A recent project was removed on the welcome screen: drop it from the cached list and
+  // current Hub view immediately, then force a fresh load so any pre-DELETE in-flight
+  // `GET /api/hub` is superseded instead of re-introducing the removed repository.
+  function recentRemoved(path) {
+    ui.recent = ui.recent.filter((project) => !sameRepoPath(project.path, path));
+    if (ui.data) {
+      const events = (ui.data.events ?? []).filter((ev) => !sameRepoPath(ev.repoPath, path));
+      setHub(
+        {
+          ...ui.data,
+          repos: (ui.data.repos ?? []).filter((repo) => !sameRepoPath(repo.path, path)),
+          items: (ui.data.items ?? []).filter((item) => !sameRepoPath(item.repoPath, path)),
+          events,
+          unreadEvents: events.filter((ev) => !ev.read).length,
+        },
+        null,
+        { read: false },
+      );
+      render();
+    }
+
+    clearTimeout(ui.refreshTimer);
+    ui.refreshTimer = null;
+    ui.refreshAgain = false;
+    ui.lastBgRefreshMs = Date.now();
+    void load({ background: true });
+  }
+
   return {
     load,
     takeHub,
@@ -394,5 +422,6 @@ export function hubLoading({
     discardGate,
     mutateRepo,
     mutateAutopilot,
+    recentRemoved,
   };
 }

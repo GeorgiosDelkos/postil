@@ -930,6 +930,16 @@ export function repoRoute(route, repoPath) {
   return `${route}${joiner}repo=${encodeURIComponent(repoPath)}`;
 }
 
+// Whether `a` and `b` are the path of one repository: macOS names a folder with `/private` before
+// it or without (`/var`, `/private/var`), as `Repo::open` may.
+export function sameRepoPath(a, b) {
+  if (!a || !b) return false;
+
+  const plain = (path) => path.replace(/^\/private(?=\/)/, "").replace(/\/+$/, "");
+
+  return a === b || plain(a) === plain(b);
+}
+
 // The name of the repository at `path`: its last part.
 export function repoNameOf(path) {
   return (

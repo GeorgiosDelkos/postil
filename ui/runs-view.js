@@ -145,7 +145,7 @@ export function runsView({
   nextKey,
   hubPrOf,
   // Where the review of an open draft pull request stands and the way to mark it ready
-  // (hub-view.js, `draftReviewStep`), or null.
+  // (hub-item-actions.js, `draftReviewStep`), or null.
   draftReviewStepOf = () => null,
   onError,
   onListChange = () => {},
