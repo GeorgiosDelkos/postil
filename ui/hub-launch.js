@@ -3,7 +3,7 @@
 
 import { hero, holdButton, iconButton, pill } from "./cockpit-parts.js";
 import { blockerOf } from "./blocked.js";
-import { stopElsewhereActs } from "./hub-stages.js";
+import { stopElsewhereActs } from "./hub-stage-cards.js";
 import { el, plainButton, webUrl } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";

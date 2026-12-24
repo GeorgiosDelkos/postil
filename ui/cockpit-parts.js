@@ -77,6 +77,13 @@ export function pill(
   return button;
 }
 
+// The dock's main action, at its right end.
+export function mainPill(label, icon, run, tone = null) {
+  const button = pill(label, run, { main: true, tone, icon, key: "dock-main" });
+  button.classList.add("dock-main");
+  return button;
+}
+
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
 // `options` are `pill`'s, and `armKey`, as `holdButton` takes it, and `confirmAfter`, how long
 // a second click does not yet confirm (second-click.js, `actOnSecondClick`).

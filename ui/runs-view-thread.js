@@ -17,7 +17,7 @@ import {
   pullWorkText,
 } from "./runs-overview.js";
 import { checksRanOn, prStanding, unpushedState } from "./hub.js";
-import { markReadyPill } from "./hub-stages.js";
+import { markReadyPill } from "./mark-ready.js";
 import {
   evaluatePostedPrReview,
   prNextStep,
