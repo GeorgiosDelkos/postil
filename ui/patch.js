@@ -162,6 +162,13 @@ export function unquote(text) {
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
+// Adds `value` to the list `map` has at `key`.
+function addTo(map, key, value) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
 // Where each of `notes` shows in `file`'s hunks: a map from the new-side line a note's lines
 // end on to the notes there. A note's lines are the working tree's, which is the diff's old
 // side for a run's changes not yet applied and its new side for an applied thread's or for
@@ -179,13 +186,7 @@ export function notesByLine(file, notes, side = "old") {
     const line = noteLine(file, note, side);
     if (line === null) continue;
 
-    let list = placed.get(line);
-    if (!list) {
-      list = [];
-      placed.set(line, list);
-    }
-
-    list.push(note);
+    addTo(placed, line, note);
   }
   return placed;
 }
@@ -242,22 +243,13 @@ export function walkthrough(files, steps) {
     shownIn: [],
   }));
   const byPath = new Map();
-  for (const group of groups) {
-    let list = byPath.get(group.step.path);
-    if (!list) {
-      list = [];
-      byPath.set(group.step.path, list);
-    }
-    list.push(group);
-  }
+  for (const group of groups) addTo(byPath, group.step.path, group);
 
   const rest = [];
   for (const file of files) {
-    const candidates = byPath.get(file.path);
+    const candidates = byPath.get(file.path) ?? [];
     for (const hunk of file.hunks.length > 0 ? file.hunks : [null]) {
-      const matched = candidates
-        ? candidates.filter((group) => covers(group.step, file, hunk))
-        : [];
+      const matched = candidates.filter((group) => covers(group.step, hunk));
       if (matched.length === 0) {
         rest.push({ file, hunk });
         continue;
@@ -275,11 +267,10 @@ export function walkthrough(files, steps) {
   return { groups, rest };
 }
 
-// Whether `step` covers `hunk` of `file`. By path alone when either side has no lines to
-// compare: a step with no `lines` (its file is gone, src/report.rs), a hunk with no new side
+// Whether `step` covers `hunk`, both of one file. By the file alone when either side has no lines
+// to compare: a step with no `lines` (its file is gone, src/report.rs), a hunk with no new side
 // (a deleted or emptied file), or a file with no hunks.
-function covers(step, file, hunk) {
-  if (step.path !== file.path) return false;
+function covers(step, hunk) {
   if (!step.lines || !hunk || hunk.newCount === 0) return true;
 
   const last = hunk.newStart + hunk.newCount - 1;
@@ -312,13 +303,7 @@ export function findingsByLine(file, findings) {
       continue;
     }
 
-    let list = placed.get(finding.line);
-    if (!list) {
-      list = [];
-      placed.set(finding.line, list);
-    }
-
-    list.push(finding);
+    addTo(placed, finding.line, finding);
   }
 
   return { placed, unplaced };

@@ -2,7 +2,7 @@
 // foot's left, and one button that sends it. What is typed is asked about before it is lost.
 
 import { pill } from "./cockpit-parts.js";
-import { closeButton, el, isComposing } from "./dom.js";
+import { closeButton, el, errorText, isComposing } from "./dom.js";
 
 // `dialog` takes the form, also while it shows another one. `middle` stands in the header and
 // `tools` at the foot's left. `submit()` returns why it cannot go, or sends it and resolves once
@@ -90,7 +90,7 @@ export function openFormSheet({
       if (dialog.open && form.isConnected) dialog.close();
     } catch (failure) {
       setBusy(false);
-      say(String(failure?.message ?? failure));
+      say(errorText(failure));
     }
   };
 

@@ -1,7 +1,7 @@
 // Find or do anything (Cmd-K): one box over the page that finds work, files and commands, and
 // runs the one picked.
 
-import { el, isComposing } from "./dom.js";
+import { el, errorText, isComposing } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { rank, splitLine } from "./fuzzy.js";
 
@@ -129,7 +129,7 @@ export function palette({
     dialogEl.close();
     Promise.resolve()
       .then(() => entry.run?.())
-      .catch((error) => onError?.(String(error?.message ?? error)));
+      .catch((error) => onError?.(errorText(error)));
   }
 
   input.addEventListener("input", () => draw());

@@ -71,22 +71,13 @@ export function rank(query, paths, limit) {
     const scored = scorePath(needle, path, lower, nameStart);
     if (scored === null) continue;
 
-    const { score, from } = scored;
-    if (top.length < limit) {
-      const entry = { path, lower, from, score };
-      let at = top.length;
-      while (at > 0 && beats(entry, top[at - 1])) at -= 1;
-      top.splice(at, 0, entry);
-    } else {
-      const worst = top[limit - 1];
-      if (score > worst.score || (score === worst.score && path < worst.path)) {
-        const entry = { path, lower, from, score };
-        let at = limit - 1;
-        while (at > 0 && beats(entry, top[at - 1])) at -= 1;
-        top.splice(at, 0, entry);
-        top.length = limit;
-      }
-    }
+    const entry = { path, lower, from: scored.from, score: scored.score };
+    if (top.length === limit && !beats(entry, top[limit - 1])) continue;
+
+    let at = top.length;
+    while (at > 0 && beats(entry, top[at - 1])) at -= 1;
+    top.splice(at, 0, entry);
+    if (top.length > limit) top.pop();
   }
 
   return top.map(({ path, lower, from }) => ({

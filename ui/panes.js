@@ -28,12 +28,16 @@ export const BIG_STEP = 64;
 
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 
+// What the tray takes at its least, and the gaps between the panes: put away, it takes neither
+// its width nor a gap.
+const trayRoom = (limits, trayOpen) =>
+  trayOpen ? { trayMin: limits.tray[0], gaps: GAPS } : { trayMin: 0, gaps: GAPS - GAP };
+
 // Whether a window `width` px wide is too narrow to show the map and the code side by side,
 // each at its least, beside the activity bar, the file list and the tray at theirs: the map
 // then takes the whole code pane, and Cmd-Shift-M switches between it and the code.
-function tooNarrow(limits, width, { trayOpen = true } = {}) {
-  const trayMin = trayOpen ? limits.tray[0] : 0;
-  const gaps = trayOpen ? GAPS : 3 * GAP;
+function tooNarrow(limits, width, trayOpen) {
+  const { trayMin, gaps } = trayRoom(limits, trayOpen);
   return width < RAIL_WIDTH + limits.sidebar[0] + trayMin + MAP_MIN + CODE_MIN + gaps;
 }
 
@@ -50,13 +54,13 @@ export function fit(
   width,
   { mapOpen = false, mapBeside = true, trayOpen = true } = {},
 ) {
-  const narrow = mapOpen && (!mapBeside || tooNarrow(limits, width, { trayOpen }));
+  const narrow = mapOpen && (!mapBeside || tooNarrow(limits, width, trayOpen));
   const sideBySide = mapOpen && !narrow;
   let sidebar = clamp(layout.sidebar, limits.sidebar);
   let tray = clamp(layout.tray, limits.tray);
   let map = clamp(layout.map, limits.map);
   const trayDrawn = trayOpen ? tray : 0;
-  const gaps = trayOpen ? GAPS : 3 * GAP;
+  const { gaps } = trayRoom(limits, trayOpen);
   let excess = RAIL_WIDTH + sidebar + trayDrawn + (sideBySide ? map : 0) + CODE_MIN + gaps - width;
   const give = (current, min) => {
     const given = Math.max(0, Math.min(excess, current - min));
@@ -76,11 +80,9 @@ export function fit(
 // the tray only what the drawn file list and map leave. A moved pane is kept at what is
 // drawn, so the saved width is the one the owner saw, and every key press moves the divider.
 function widest(layout, limits, width, options) {
-  const trayOpen = options.trayOpen ?? true;
   const drawn = fit(layout, limits, width, options);
   const map = options.mapOpen && !drawn.narrow;
-  const trayMin = trayOpen ? limits.tray[0] : 0;
-  const gaps = trayOpen ? GAPS : 3 * GAP;
+  const { trayMin, gaps } = trayRoom(limits, options.trayOpen ?? true);
   const room = width - RAIL_WIDTH - CODE_MIN - gaps;
 
   return {
