@@ -1,5 +1,6 @@
 // The labels of a Mermaid diagram.
 
+// A label as it is drawn: without its quotes, and with its line breaks as such.
 export function cleanLabel(raw) {
   let text = raw.trim();
   if (

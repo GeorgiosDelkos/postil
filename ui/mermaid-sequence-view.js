@@ -1,223 +1,200 @@
 // Draws a sequence diagram as SVG.
 
-import { appendCenteredText, svgEl } from "./mermaid-svg.js";
+import { appendCenteredText, arrowhead, drawing, svgEl } from "./mermaid-svg.js";
 import { longest } from "./mermaid-text.js";
 
-let svgIdCounter = 0;
+const PAD_X = 24;
+const HEAD_TOP = 16;
+const HEAD_HEIGHT = 34;
+// The free room between two participants.
+const GAP = 46;
+// Where the frames start and end, a little outside the participants.
+const FRAME_X = PAD_X - 10;
 
 export function renderSequenceSvg(parsed) {
-  const markerId = `md-seq-arrow-${(svgIdCounter += 1)}`;
-  const { participants, events } = parsed;
-  const padX = 24;
-  const headerH = 34;
-  const topY = 16;
+  const { columns, width } = columnsOf(parsed.participants);
+  const { placed, frames, bottom } = rowsOf(parsed.events);
+  const footY = bottom + 10;
 
-  // Measure participant boxes and spacing
-  const widths = participants.map((p) => {
-    const maxLine = Math.max(4, longest(p.label.split("\n")));
-    return Math.max(88, Math.min(180, Math.ceil(maxLine * 7.4 + 24)));
+  const svg = drawing("Mermaid sequence diagram", {
+    x: 0,
+    y: 0,
+    width,
+    height: footY + HEAD_HEIGHT + 16,
   });
-  const gap = 46;
-  const centers = new Map();
-  let curX = padX;
-  participants.forEach((p, i) => {
-    centers.set(p.id, curX + widths[i] / 2);
-    curX += widths[i] + gap;
-  });
-  const totalW = Math.max(200, curX - gap + padX);
-
-  // Assign vertical positions to events and track frames
-  let curY = topY + headerH + 28;
-  const laidEvents = [];
-  const openFrames = [];
-  const closedFrames = [];
-
-  for (const ev of events) {
-    if (ev.type === "frameStart") {
-      const frame = { kind: ev.kind, label: ev.label, y0: curY - 10, dividers: [] };
-      openFrames.push(frame);
-      curY += 26;
-    } else if (ev.type === "frameElse") {
-      const top = openFrames.at(-1);
-      if (top) top.dividers.push({ y: curY, label: ev.label });
-      curY += 24;
-    } else if (ev.type === "frameEnd") {
-      const done = openFrames.pop();
-      if (done) {
-        done.y1 = curY + 4;
-        closedFrames.push(done);
-        curY += 16;
-      }
-    } else if (ev.type === "note") {
-      const lines = ev.text.split("\n");
-      const h = Math.max(28, lines.length * 15 + 12);
-      laidEvents.push({ ...ev, y: curY, height: h });
-      curY += h + 18;
-    } else if (ev.type === "message") {
-      const selfLoop = ev.from === ev.to;
-      const lines = ev.text.split("\n");
-      const textH = lines.length * 14;
-      laidEvents.push({ ...ev, y: curY + textH, selfLoop });
-      curY += textH + (selfLoop ? 42 : 28);
-    }
-  }
-
-  while (openFrames.length > 0) {
-    const done = openFrames.pop();
-    done.y1 = curY;
-    closedFrames.push(done);
-  }
-
-  const footerY = curY + 10;
-  const totalH = footerY + headerH + 16;
-
-  const svg = svgEl("svg", {
-    class: "md-mermaid-svg",
-    viewBox: `0 0 ${totalW} ${totalH}`,
-    width: totalW,
-    height: totalH,
-    role: "img",
-    "aria-label": "Mermaid sequence diagram",
-  });
-
+  const arrow = arrowhead();
   const defs = svgEl("defs");
-  const marker = svgEl("marker", {
-    id: markerId,
-    viewBox: "0 0 10 10",
-    refX: 8.5,
-    refY: 5,
-    markerWidth: 7,
-    markerHeight: 7,
-    orient: "auto",
-  });
-  marker.append(svgEl("path", { d: "M 0 1.5 L 9 5 L 0 8.5 z", class: "md-mermaid-arrow" }));
-  defs.append(marker);
+  defs.append(arrow.marker);
   svg.append(defs);
 
-  // 1. Frames (loop / alt / opt)
-  for (const frame of closedFrames) {
-    const fg = svgEl("g", { class: "md-mermaid-subgraph" });
-    fg.append(
-      svgEl("rect", {
-        x: padX - 10,
-        y: frame.y0,
-        width: totalW - (padX - 10) * 2,
-        height: Math.max(30, frame.y1 - frame.y0),
-        rx: 6,
-      }),
-      svgEl(
-        "text",
-        { x: padX, y: frame.y0 + 15, class: "md-mermaid-sg-title" },
-        frame.label ? `${frame.kind} [${frame.label}]` : frame.kind,
-      ),
-    );
-    for (const div of frame.dividers) {
-      fg.append(
-        svgEl("line", {
-          x1: padX - 10,
-          y1: div.y,
-          x2: totalW - (padX - 10),
-          y2: div.y,
-          class: "md-mermaid-edge dotted",
-        }),
-      );
-      if (div.label) {
-        fg.append(
-          svgEl("text", { x: padX, y: div.y + 14, class: "md-mermaid-sg-title" }, `[${div.label}]`),
-        );
-      }
-    }
+  for (const frame of frames) svg.append(frameNode(frame, width));
+  for (const column of columns.values()) svg.append(...participantNodes(column, footY));
 
-    svg.append(fg);
-  }
-
-  // 2. Lifelines & participant header/footer boxes
-  participants.forEach((p, i) => {
-    const cx = centers.get(p.id);
-    const w = widths[i];
-    svg.append(
-      svgEl("line", {
-        x1: cx,
-        y1: topY + headerH,
-        x2: cx,
-        y2: footerY,
-        class: "md-mermaid-lifeline",
-      }),
-    );
-    for (const y of [topY, footerY]) {
-      const g = svgEl("g", { class: "md-mermaid-node shape-rect" });
-      g.append(svgEl("rect", { x: cx - w / 2, y, width: w, height: headerH, rx: 6 }));
-      appendCenteredText(g, p.label.split("\n"), cx, y + headerH / 2, "md-mermaid-label", 14);
-      svg.append(g);
-    }
-  });
-
-  // 3. Messages & Notes
-  for (const ev of laidEvents) {
-    if (ev.type === "note") {
-      const xs = ev.targets.map((t) => centers.get(t)).filter((v) => v !== undefined);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const lines = ev.text.split("\n");
-      const nw = Math.max(maxX - minX + 40, longest(lines) * 6.8 + 20);
-      let nx = (minX + maxX) / 2 - nw / 2;
-      if (ev.place === "left of") nx = minX - nw - 12;
-      else if (ev.place === "right of") nx = maxX + 12;
-      nx = Math.max(8, Math.min(totalW - nw - 8, nx));
-      const ng = svgEl("g", { class: "md-mermaid-note" });
-      ng.append(svgEl("rect", { x: nx, y: ev.y, width: nw, height: ev.height, rx: 4 }));
-      appendCenteredText(ng, lines, nx + nw / 2, ev.y + ev.height / 2, "md-mermaid-edge-text", 14);
-      svg.append(ng);
-      continue;
-    }
-
-    const x1 = centers.get(ev.from);
-    const x2 = centers.get(ev.to);
-    const cls = ev.dashed ? "md-mermaid-edge dotted" : "md-mermaid-edge";
-    if (ev.selfLoop) {
-      const loopW = 34;
-      const loopH = 22;
-      svg.append(
-        svgEl("path", {
-          d: `M ${x1} ${ev.y} L ${x1 + loopW} ${ev.y} L ${x1 + loopW} ${ev.y + loopH} L ${x1} ${ev.y + loopH}`,
-          class: cls,
-          "marker-end": `url(#${markerId})`,
-        }),
-      );
-      if (ev.text) {
-        svg.append(
-          svgEl(
-            "text",
-            { x: x1 + loopW + 6, y: ev.y + loopH / 2 + 4, class: "md-mermaid-edge-text" },
-            ev.text,
-          ),
-        );
-      }
-    } else {
-      const attrs = {
-        x1,
-        y1: ev.y,
-        x2,
-        y2: ev.y,
-        class: cls,
-      };
-      if (!ev.cross) attrs["marker-end"] = `url(#${markerId})`;
-      svg.append(svgEl("line", attrs));
-      if (ev.cross) {
-        svg.append(
-          svgEl("path", {
-            d: `M ${x2 - 4} ${ev.y - 4} L ${x2 + 4} ${ev.y + 4} M ${x2 + 4} ${ev.y - 4} L ${x2 - 4} ${ev.y + 4}`,
-            class: "md-mermaid-edge",
-          }),
-        );
-      }
-
-      if (ev.text) {
-        const midX = (x1 + x2) / 2;
-        appendCenteredText(svg, ev.text.split("\n"), midX, ev.y - 10, "md-mermaid-edge-text", 13);
-      }
-    }
+  const centerOf = (id) => columns.get(id).cx;
+  for (const event of placed) {
+    if (event.type === "note") svg.append(noteNode(event, event.targets.map(centerOf), width));
+    else if (event.from === event.to) appendSelfMessage(svg, event, centerOf(event.to), arrow.url);
+    else appendMessage(svg, event, centerOf(event.from), centerOf(event.to), arrow.url);
   }
 
   return svg;
+}
+
+// The column of each participant by its id, `{ lines, width, cx }`, and the width of them all.
+function columnsOf(participants) {
+  const columns = new Map();
+  let x = PAD_X;
+  for (const { id, label } of participants) {
+    const lines = label.split("\n");
+    const chars = Math.max(4, longest(lines));
+    const width = Math.max(88, Math.min(180, Math.ceil(chars * 7.4 + 24)));
+    columns.set(id, { lines, width, cx: x + width / 2 });
+    x += width + GAP;
+  }
+
+  return { columns, width: Math.max(200, x - GAP + PAD_X) };
+}
+
+// The events from top to bottom: the messages and notes with their `y` (`placed`), the frames
+// with where they start and end, and where the last event ends.
+function rowsOf(events) {
+  const placed = [];
+  const frames = [];
+  const open = [];
+  let y = HEAD_TOP + HEAD_HEIGHT + 28;
+
+  for (const event of events) {
+    switch (event.type) {
+      case "frameStart":
+        open.push({ kind: event.kind, label: event.label, top: y - 10, dividers: [] });
+        y += 26;
+        break;
+      case "frameElse":
+        open.at(-1)?.dividers.push({ y, label: event.label });
+        y += 24;
+        break;
+      case "frameEnd":
+        if (open.length > 0) {
+          frames.push({ ...open.pop(), bottom: y + 4 });
+          y += 16;
+        }
+        break;
+      case "note": {
+        const lines = event.text.split("\n");
+        const height = Math.max(28, lines.length * 15 + 12);
+        placed.push({ ...event, lines, y, height });
+        y += height + 18;
+        break;
+      }
+      default: {
+        // A message, its text above its line.
+        const lines = event.text.split("\n");
+        y += lines.length * 14;
+        placed.push({ ...event, lines, y });
+        y += event.from === event.to ? 42 : 28;
+      }
+    }
+  }
+
+  // A frame never closed ends with the diagram.
+  while (open.length > 0) frames.push({ ...open.pop(), bottom: y });
+
+  return { placed, frames, bottom: y };
+}
+
+// A frame (loop, alt, opt) with a line where each of its other cases starts.
+function frameNode({ kind, label, top, bottom, dividers }, width) {
+  const right = width - FRAME_X;
+  const title = (y, text) => svgEl("text", { x: PAD_X, y, class: "md-mermaid-sg-title" }, text);
+  const group = svgEl("g", { class: "md-mermaid-subgraph" });
+  group.append(
+    svgEl("rect", {
+      x: FRAME_X,
+      y: top,
+      width: right - FRAME_X,
+      height: Math.max(30, bottom - top),
+      rx: 6,
+    }),
+    title(top + 15, label ? `${kind} [${label}]` : kind),
+  );
+  for (const { y, label: other } of dividers) {
+    group.append(
+      svgEl("line", { x1: FRAME_X, y1: y, x2: right, y2: y, class: "md-mermaid-edge dotted" }),
+    );
+    if (other) group.append(title(y + 14, `[${other}]`));
+  }
+
+  return group;
+}
+
+// A participant: its line, and its box above and below it.
+function participantNodes({ lines, width, cx }, footY) {
+  const lifeline = svgEl("line", {
+    x1: cx,
+    y1: HEAD_TOP + HEAD_HEIGHT,
+    x2: cx,
+    y2: footY,
+    class: "md-mermaid-lifeline",
+  });
+  const boxes = [HEAD_TOP, footY].map((y) => {
+    const box = svgEl("g", { class: "md-mermaid-node shape-rect" });
+    box.append(svgEl("rect", { x: cx - width / 2, y, width, height: HEAD_HEIGHT, rx: 6 }));
+    appendCenteredText(box, lines, cx, y + HEAD_HEIGHT / 2, "md-mermaid-label", 14);
+
+    return box;
+  });
+
+  return [lifeline, ...boxes];
+}
+
+// A note over the participants at `centers`, or beside them, kept inside the drawing.
+function noteNode({ lines, place, y, height }, centers, drawingWidth) {
+  const left = Math.min(...centers);
+  const right = Math.max(...centers);
+  const width = Math.max(right - left + 40, longest(lines) * 6.8 + 20);
+  let x = (left + right) / 2 - width / 2;
+  if (place === "left of") x = left - width - 12;
+  else if (place === "right of") x = right + 12;
+  x = Math.max(8, Math.min(drawingWidth - width - 8, x));
+
+  const note = svgEl("g", { class: "md-mermaid-note" });
+  note.append(svgEl("rect", { x, y, width, height, rx: 4 }));
+  appendCenteredText(note, lines, x + width / 2, y + height / 2, "md-mermaid-edge-text", 14);
+
+  return note;
+}
+
+const messageClass = (message) => `md-mermaid-edge${message.dashed ? " dotted" : ""}`;
+
+// A message of the participant at `x` to itself: a loop beside its line.
+function appendSelfMessage(svg, message, x, arrow) {
+  const { y, text } = message;
+  const right = x + 34;
+  const bottom = y + 22;
+  svg.append(
+    svgEl("path", {
+      d: `M ${x} ${y} L ${right} ${y} L ${right} ${bottom} L ${x} ${bottom}`,
+      class: messageClass(message),
+      "marker-end": arrow,
+    }),
+  );
+  if (text) {
+    svg.append(svgEl("text", { x: right + 6, y: y + 15, class: "md-mermaid-edge-text" }, text));
+  }
+}
+
+// A message from the participant at `from` to the one at `to`, which ends in an arrow or a cross.
+function appendMessage(svg, message, from, to, arrow) {
+  const { y } = message;
+  const attrs = { x1: from, y1: y, x2: to, y2: y, class: messageClass(message) };
+  if (!message.cross) attrs["marker-end"] = arrow;
+  svg.append(svgEl("line", attrs));
+  if (message.cross) {
+    const d = `M ${to - 4} ${y - 4} L ${to + 4} ${y + 4} M ${to + 4} ${y - 4} L ${to - 4} ${y + 4}`;
+    svg.append(svgEl("path", { d, class: "md-mermaid-edge" }));
+  }
+
+  if (message.text) {
+    appendCenteredText(svg, message.lines, (from + to) / 2, y - 10, "md-mermaid-edge-text", 13);
+  }
 }

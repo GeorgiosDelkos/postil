@@ -3,24 +3,17 @@
 import { cleanLabel } from "./mermaid-text.js";
 
 export function parseSequence(lines) {
-  const participantMap = new Map();
-  const participants = [];
+  const participants = new Map();
   const events = [];
 
-  const ensureParticipant = (id, label = null, actor = false) => {
-    const existing = participantMap.get(id);
-    if (existing) {
-      if (label) existing.label = label;
-      if (actor) existing.actor = true;
-
-      return existing;
-    }
-
-    const p = { id, label: label || id, actor };
-    participantMap.set(id, p);
-    participants.push(p);
-
-    return p;
+  // Notes the participant `id`, with the label and the kind a declaration gives it.
+  const ensureParticipant = (id, label = "", actor = false) => {
+    const known = participants.get(id);
+    participants.set(id, {
+      id,
+      label: label || known?.label || id,
+      actor: actor || (known?.actor ?? false),
+    });
   };
 
   for (const line of lines) {
@@ -98,7 +91,7 @@ export function parseSequence(lines) {
     }
   }
 
-  if (participants.length === 0 || events.length === 0) return null;
+  if (participants.size === 0 || events.length === 0) return null;
 
-  return { kind: "sequence", participants, events };
+  return { kind: "sequence", participants: [...participants.values()], events };
 }

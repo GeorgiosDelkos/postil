@@ -2,251 +2,212 @@
 
 import { cleanLabel } from "./mermaid-text.js";
 
+// The shapes of a node, by the brackets its label is in, the longer brackets first.
+const SHAPES = [
+  [/^\(\[([\s\S]*)\]\)$/, "stadium"],
+  [/^\(\(([\s\S]*)\)\)$/, "circle"],
+  [/^\[\(([\s\S]*)\)\]$/, "cylinder"],
+  [/^\[\[([\s\S]*)\]\]$/, "subroutine"],
+  [/^\[\/([\s\S]*)\/\]$/, "rect"],
+  [/^\[\\([\s\S]*)\\\]$/, "rect"],
+  [/^>([\s\S]*)\]$/, "rect"],
+  [/^\[([\s\S]*)\]$/, "rect"],
+  [/^\(([\s\S]*)\)$/, "round"],
+  [/^\{\{([\s\S]*)\}\}$/, "diamond"],
+  [/^\{([\s\S]*)\}$/, "diamond"],
+];
+
 // Parses a node token like `A["My Label"]`, `B(Round)`, `C{Decide}`, `D[(DB)]`, or bare `E`.
 function parseNodeToken(token) {
-  const trimmed = token.trim();
-  if (!trimmed) return null;
+  const named = token.trim().match(/^([A-Za-z0-9_.-]+)\s*(.*)$/);
+  if (!named) return null;
 
-  const idMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\s*(.*)$/);
-  if (!idMatch) return null;
-
-  const id = idMatch[1];
-  const rest = idMatch[2].trim();
-  if (!rest) return { id, label: null, shape: null };
-
-  const patterns = [
-    [/^\(\[([\s\S]*)\]\)$/, "stadium"],
-    [/^\(\(([\s\S]*)\)\)$/, "circle"],
-    [/^\[\(([\s\S]*)\)\]$/, "cylinder"],
-    [/^\[\[([\s\S]*)\]\]$/, "subroutine"],
-    [/^\[\/([\s\S]*)\/\]$/, "rect"],
-    [/^\[\\([\s\S]*)\\\]$/, "rect"],
-    [/^>([\s\S]*)\]$/, "rect"],
-    [/^\[([\s\S]*)\]$/, "rect"],
-    [/^\(([\s\S]*)\)$/, "round"],
-    [/^\{\{([\s\S]*)\}\}$/, "diamond"],
-    [/^\{([\s\S]*)\}$/, "diamond"],
-  ];
-  for (const [regex, shape] of patterns) {
-    const m = rest.match(regex);
-    if (m) return { id, label: cleanLabel(m[1]), shape };
+  const id = named[1];
+  for (const [pattern, shape] of SHAPES) {
+    const inside = named[2].match(pattern);
+    if (inside) return { id, label: cleanLabel(inside[1]), shape };
   }
 
   return { id, label: null, shape: null };
 }
 
-// Splits a statement containing chained edges into `{ segments, connectors }`, scanning outside
-// quotes and node brackets (`[...]`, `(...)`, `{...}`) so arrows inside node labels are kept
-// intact and spaceless edges like `A-->B` or `A-->|ok|B` are parsed cleanly.
+// The connectors of a chain, tried where one may start (sticky, `/y`): with its label between
+// its two halves, as ` -- yes --> `, or as one arrow with its label after it, `-->|yes|`.
+// A label between halves is at most about 500 characters: unbounded, a line of many ` -- ` with
+// no closing arrow had each read to its end, which grows as the square of the line.
+const LABELED =
+  /(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/y;
+const PLAIN = /\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/y;
+
+// The connector of `line` at `start`, as `{ length, label, style, arrow }`, or null.
+function connectorAt(line, start) {
+  LABELED.lastIndex = start;
+  PLAIN.lastIndex = start;
+  const labeled = LABELED.exec(line);
+  const found = labeled ?? PLAIN.exec(line);
+  if (!found) return null;
+
+  const label = labeled ? (found[1] ?? found[3] ?? found[5]) : (found[2] ?? "");
+  const arrow = labeled ? (found[2] ?? found[4] ?? found[6]) : found[1];
+
+  return { length: found[0].length, label: cleanLabel(label), ...lineOf(arrow) };
+}
+
+// How the line of `arrow`, a connector or its second half, is drawn.
+function lineOf(arrow) {
+  const style = arrow.includes(".") ? "dotted" : arrow.includes("=") ? "thick" : "solid";
+  if (arrow.startsWith("<")) return { style, arrow: "both" };
+
+  return { style, arrow: arrow.endsWith(">") ? "end" : "none" };
+}
+
+// Splits a statement of chained edges into its `segments` and the `connectors` between them.
+// Quotes and brackets are passed over, so an arrow inside a label is kept, and an edge
+// without spaces, `A-->B` or `A-->|ok|B`, is split too.
 function splitFlowChain(line) {
   const segments = [];
   const connectors = [];
+  // How many of each bracket are open.
+  const open = { "(": 0, "[": 0, "{": 0 };
+  const opening = { ")": "(", "]": "[", "}": "{" };
   let segStart = 0;
   let inQuote = false;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-
-  // A label is at most about 500 characters: unbounded, a line of many ` -- ` with no closing
-  // arrow had each read to its end, which grows as the square of the line. Sticky `/y` avoids
-  // copying `line.slice(i)` on every character.
-  const labeledRe =
-    /(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/y;
-  const plainRe = /\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/y;
 
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
-    if (ch === '"') {
-      inQuote = !inQuote;
+    if (ch === '"') inQuote = !inQuote;
+    if (ch === '"' || inQuote) continue;
+
+    if (Object.hasOwn(open, ch)) {
+      open[ch] += 1;
       continue;
     }
 
-    if (inQuote) continue;
-
-    if (ch === "(") {
-      parenDepth += 1;
+    if (open[opening[ch]] > 0) {
+      open[opening[ch]] -= 1;
       continue;
     }
 
-    if (ch === ")" && parenDepth > 0) {
-      parenDepth -= 1;
-      continue;
-    }
-
-    if (ch === "[") {
-      bracketDepth += 1;
-      continue;
-    }
-
-    if (ch === "]" && bracketDepth > 0) {
-      bracketDepth -= 1;
-      continue;
-    }
-
-    if (ch === "{") {
-      braceDepth += 1;
-      continue;
-    }
-
-    if (ch === "}" && braceDepth > 0) {
-      braceDepth -= 1;
-      continue;
-    }
-
-    if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
+    if (i === segStart || open["("] > 0 || open["["] > 0 || open["{"] > 0) continue;
     // Within a run of blanks only its first can start a connector, every pattern taking the
     // run whole: tried at each, a long run is read again from each, which grows as its square.
     if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
 
-    labeledRe.lastIndex = i;
-    const labeled = labeledRe.exec(line);
-    if (labeled && i > segStart) {
-      segments.push(line.slice(segStart, i).trim());
-      if (labeled[1] !== undefined) {
-        connectors.push({
-          label: cleanLabel(labeled[1]),
-          style: "solid",
-          arrow: labeled[2].endsWith(">") ? "end" : "none",
-        });
-      } else if (labeled[3] !== undefined) {
-        connectors.push({
-          label: cleanLabel(labeled[3]),
-          style: "dotted",
-          arrow: labeled[4].endsWith(">") ? "end" : "none",
-        });
-      } else {
-        connectors.push({
-          label: cleanLabel(labeled[5]),
-          style: "thick",
-          arrow: labeled[6].endsWith(">") ? "end" : "none",
-        });
-      }
+    const found = connectorAt(line, i);
+    if (!found) continue;
 
-      i += labeled[0].length - 1;
-      segStart = i + 1;
-      continue;
-    }
-
-    plainRe.lastIndex = i;
-    const plain = plainRe.exec(line);
-    if (plain && i > segStart) {
-      const op = plain[1];
-      const label = plain[2] !== undefined ? cleanLabel(plain[2]) : "";
-      const style = op.startsWith("-.") ? "dotted" : op.startsWith("==") ? "thick" : "solid";
-      const arrow =
-        op.startsWith("<") && op.includes(">") ? "both" : op.includes(">") ? "end" : "none";
-      segments.push(line.slice(segStart, i).trim());
-      connectors.push({ label, style, arrow });
-      i += plain[0].length - 1;
-      segStart = i + 1;
-    }
+    const { length, ...connector } = found;
+    segments.push(line.slice(segStart, i));
+    connectors.push(connector);
+    segStart = i + length;
+    i = segStart - 1;
   }
 
-  segments.push(line.slice(segStart).trim());
+  segments.push(line.slice(segStart));
 
   return { segments, connectors };
 }
 
-export function parseFlowchart(lines, direction) {
+// The statements of `line`, which `;` outside quotes parts.
+function statementsOf(line) {
+  const statements = [];
+  let start = 0;
+  let inQuote = false;
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === '"') inQuote = !inQuote;
+    if (line[i] !== ";" || inQuote) continue;
+
+    statements.push(line.slice(start, i));
+    start = i + 1;
+  }
+
+  statements.push(line.slice(start));
+
+  return statements.map((statement) => statement.trim()).filter(Boolean);
+}
+
+// The direction a `direction` statement sets, or null when `statement` is none.
+function directionSet(statement) {
+  const found = statement.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
+
+  return found ? directionNamed(found[1]) : null;
+}
+
+// The direction `name` names, in any case: `TD` is another name of `TB`.
+export function directionNamed(name) {
+  const direction = name.toUpperCase();
+
+  return direction === "TD" ? "TB" : direction;
+}
+
+export function parseFlowchart(lines, headDirection) {
   const nodes = new Map();
   const edges = [];
   const subgraphs = [];
-  const sgStack = [];
+  // The subgraphs open at the statement read, the innermost last.
+  const open = [];
+  let direction = headDirection;
 
-  const ensureNode = (spec) => {
+  // Notes the node `token` names, and gives its id, or null when it names none.
+  const nodeOf = (token) => {
+    const spec = parseNodeToken(token);
     if (!spec) return null;
 
-    const existing = nodes.get(spec.id);
-    if (existing) {
-      if (spec.label !== null) existing.label = spec.label;
-      if (spec.shape !== null) existing.shape = spec.shape;
-    } else {
-      nodes.set(spec.id, {
-        id: spec.id,
-        label: spec.label ?? spec.id,
-        shape: spec.shape ?? "rect",
-      });
-    }
+    const { id, label, shape } = spec;
+    const known = nodes.get(id);
+    nodes.set(id, {
+      id,
+      label: label ?? known?.label ?? id,
+      shape: shape ?? known?.shape ?? "rect",
+    });
+    open.at(-1)?.nodes.add(id);
 
-    if (sgStack.length > 0) {
-      sgStack[sgStack.length - 1].nodes.add(spec.id);
-    }
-
-    return spec.id;
+    return id;
   };
 
-  // Expand `;`-separated statements on a single line (outside quotes)
-  const statements = [];
-  for (const line of lines) {
-    let cur = "";
-    let inQuote = false;
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i];
-      if (ch === '"') inQuote = !inQuote;
-      if (ch === ";" && !inQuote) {
-        if (cur.trim()) statements.push(cur.trim());
-        cur = "";
-      } else {
-        cur += ch;
-      }
-    }
-
-    if (cur.trim()) statements.push(cur.trim());
-  }
-
-  for (const stmt of statements) {
+  for (const statement of lines.flatMap(statementsOf)) {
     // A keyword is a whole word: `click-handler --> x` is an edge from a node so named.
-    if (/^(?:classDef|class|style|linkStyle|click)\b(?!-)/i.test(stmt)) continue;
+    if (/^(?:classDef|class|style|linkStyle|click)\b(?!-)/i.test(statement)) continue;
 
-    const dirMatch = stmt.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
-    if (dirMatch) {
-      if (sgStack.length === 0) {
-        direction = dirMatch[1].toUpperCase() === "TD" ? "TB" : dirMatch[1].toUpperCase();
-      }
+    const set = directionSet(statement);
+    if (set) {
+      // One inside a subgraph is that subgraph's own, which is not drawn.
+      if (open.length === 0) direction = set;
       continue;
     }
 
-    const sgMatch = stmt.match(/^subgraph\s+(.*)$/i);
-    if (sgMatch) {
-      const rest = sgMatch[1].trim();
-      const idTitle = rest.match(/^([A-Za-z0-9_.-]+)\s*\[([\s\S]*)\]$/);
-      const sg = {
-        id: idTitle ? idTitle[1] : `sg_${subgraphs.length}`,
-        title: cleanLabel(idTitle ? idTitle[2] : rest || "Group"),
-        nodes: new Set(),
-      };
-      subgraphs.push(sg);
-      sgStack.push(sg);
+    const subgraph = statement.match(/^subgraph\s+(.*)$/i);
+    if (subgraph) {
+      const titled = subgraph[1].match(/^[A-Za-z0-9_.-]+\s*\[([\s\S]*)\]$/);
+      const group = { title: cleanLabel(titled ? titled[1] : subgraph[1]), nodes: new Set() };
+      subgraphs.push(group);
+      open.push(group);
       continue;
     }
 
-    if (/^end$/i.test(stmt)) {
-      sgStack.pop();
+    if (/^end$/i.test(statement)) {
+      open.pop();
       continue;
     }
 
-    const { segments, connectors } = splitFlowChain(stmt);
+    const { segments, connectors } = splitFlowChain(statement);
     if (connectors.length === 0) {
-      const spec = parseNodeToken(stmt);
-      if (spec) ensureNode(spec);
+      nodeOf(statement);
       continue;
     }
 
-    const groups = segments.map((seg) =>
-      seg
+    const groups = segments.map((segment) =>
+      segment
+        .trim()
         .split(/\s+&\s+/)
-        .map((part) => ensureNode(parseNodeToken(part)))
+        .map(nodeOf)
         .filter(Boolean),
     );
-    for (let i = 0; i < connectors.length; i += 1) {
-      const froms = groups[i] ?? [];
-      const tos = groups[i + 1] ?? [];
-      for (const from of froms) {
-        for (const to of tos) {
-          edges.push({ from, to, ...connectors[i] });
-        }
+    connectors.forEach((connector, i) => {
+      for (const from of groups[i]) {
+        for (const to of groups[i + 1]) edges.push({ from, to, ...connector });
       }
-    }
+    });
   }
 
   if (nodes.size === 0) return null;
@@ -258,26 +219,23 @@ export function parseStateDiagram(lines) {
   const nodes = new Map();
   const edges = [];
   let direction = "TB";
-  let startCount = 0;
-  let endCount = 0;
+  let starts = 0;
+  let ends = 0;
 
-  const ensureState = (rawId, isStart) => {
-    if (rawId === "[*]") {
-      if (isStart) {
-        const id = `__start_${(startCount += 1)}`;
-        nodes.set(id, { id, label: "", shape: "dot" });
-        return id;
-      }
+  const addState = (id, label, shape = "round") => {
+    nodes.set(id, { id, label, shape });
+    return id;
+  };
+  // The state `name` on one side of a transition. `[*]` is the start on its left and the end on
+  // its right, each time a dot of its own.
+  const stateOf = (name, isStart) => {
+    if (name === "[*]") {
+      if (isStart) return addState(`__start_${(starts += 1)}`, "", "dot");
 
-      const id = `__end_${(endCount += 1)}`;
-      nodes.set(id, { id, label: "", shape: "endDot" });
-
-      return id;
+      return addState(`__end_${(ends += 1)}`, "", "endDot");
     }
-    if (!nodes.has(rawId)) {
-      nodes.set(rawId, { id: rawId, label: rawId, shape: "round" });
-    }
-    return rawId;
+
+    return nodes.has(name) ? name : addState(name, name);
   };
 
   // A note without a colon runs over lines until `end note`; its text is no state.
@@ -290,49 +248,44 @@ export function parseStateDiagram(lines) {
 
     // Keywords are whole words: `Notify --> Sent` and `StyleCheck --> Done` are states.
     if (/^note\b(?!-)/i.test(line)) {
-      if (!line.includes(":")) inNote = true;
+      inNote = !line.includes(":");
       continue;
     }
 
     if (/^(?:classDef|class|style)\b(?!-)|^[{}]/i.test(line)) continue;
 
-    const dir = line.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
-    if (dir) {
-      direction = dir[1].toUpperCase() === "TD" ? "TB" : dir[1].toUpperCase();
+    const set = directionSet(line);
+    if (set) {
+      direction = set;
       continue;
     }
 
-    const stateAlias = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.-]+)$/i);
-    if (stateAlias) {
-      nodes.set(stateAlias[2], {
-        id: stateAlias[2],
-        label: cleanLabel(stateAlias[1]),
-        shape: "round",
-      });
+    const alias = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.-]+)$/i);
+    if (alias) {
+      addState(alias[2], cleanLabel(alias[1]));
       continue;
     }
 
-    const trans = line.match(
+    const transition = line.match(
       /^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/,
     );
-    if (trans) {
-      const from = ensureState(trans[1], true);
-      const to = ensureState(trans[2], false);
+    if (transition) {
       edges.push({
-        from,
-        to,
-        label: trans[3] ? cleanLabel(trans[3]) : "",
+        from: stateOf(transition[1], true),
+        to: stateOf(transition[2], false),
+        label: cleanLabel(transition[3] ?? ""),
         style: "solid",
         arrow: "end",
       });
       continue;
     }
 
-    const desc = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
-    if (desc) {
-      const existing = nodes.get(desc[1]);
-      if (existing) existing.label = `${existing.label}\n${cleanLabel(desc[2])}`;
-      else nodes.set(desc[1], { id: desc[1], label: cleanLabel(desc[2]), shape: "round" });
+    const described = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
+    if (described) {
+      const known = nodes.get(described[1]);
+      const text = cleanLabel(described[2]);
+      if (known) known.label = `${known.label}\n${text}`;
+      else addState(described[1], text);
     }
   }
 

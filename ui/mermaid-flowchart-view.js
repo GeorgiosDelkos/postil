@@ -1,237 +1,176 @@
 // Draws a flowchart or state diagram as SVG.
 
 import { layoutFlowchart } from "./mermaid-layout.js";
-import { appendCenteredText, svgEl } from "./mermaid-svg.js";
+import { appendCenteredText, arrowhead, drawing, svgEl } from "./mermaid-svg.js";
 import { longest } from "./mermaid-text.js";
 
-let svgIdCounter = 0;
-
-function smoothPath(points) {
-  if (points.length === 0) return "";
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-
-  if (points.length === 2) {
-    return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
-  }
-
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 1; i < points.length - 1; i += 1) {
-    const mx = (points[i].x + points[i + 1].x) / 2;
-    const my = (points[i].y + points[i + 1].y) / 2;
-    d += ` Q ${points[i].x} ${points[i].y} ${mx} ${my}`;
-  }
-
-  const last = points[points.length - 1];
-  d += ` L ${last.x} ${last.y}`;
-
-  return d;
-}
+// The free room around the diagram.
+const PAD = 16;
 
 export function renderFlowchartSvg(parsed, dagre) {
   const { boxes, routes } = layoutFlowchart(parsed, dagre);
-  const markerId = `md-arrow-${(svgIdCounter += 1)}`;
-  const startMarkerId = `md-arrow-start-${svgIdCounter}`;
+  const groups = parsed.subgraphs
+    .filter((subgraph) => subgraph.nodes.size > 0)
+    .map((subgraph) => groupBox(subgraph, boxes));
 
-  // Compute bounding box including subgraphs and edge points
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  const expand = (x, y) => {
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-  };
-  for (const b of boxes.values()) {
-    expand(b.x, b.y);
-    expand(b.x + b.width, b.y + b.height);
-  }
+  const points = routes.flatMap((route) => route.points);
+  const area = boundsOf([...boxes.values(), ...groups], points);
+  if (!Number.isFinite(area.x)) return null;
 
-  for (const r of routes) {
-    for (const pt of r.points) expand(pt.x, pt.y);
-  }
-
-  if (!Number.isFinite(minX)) return null;
-
-  const sgRects = [];
-  for (const sg of parsed.subgraphs) {
-    let sx0 = Infinity;
-    let sy0 = Infinity;
-    let sx1 = -Infinity;
-    let sy1 = -Infinity;
-    for (const id of sg.nodes) {
-      const b = boxes.get(id);
-      if (!b) continue;
-
-      sx0 = Math.min(sx0, b.x);
-      sy0 = Math.min(sy0, b.y);
-      sx1 = Math.max(sx1, b.x + b.width);
-      sy1 = Math.max(sy1, b.y + b.height);
-    }
-
-    if (sx0 < Infinity) {
-      const rect = {
-        title: sg.title,
-        x: sx0 - 14,
-        y: sy0 - 28,
-        width: sx1 - sx0 + 28,
-        height: sy1 - sy0 + 42,
-      };
-      sgRects.push(rect);
-      expand(rect.x, rect.y);
-      expand(rect.x + rect.width, rect.y + rect.height);
-    }
-  }
-
-  const pad = 16;
-  const vbX = Math.floor(minX - pad);
-  const vbY = Math.floor(minY - pad);
-  const vbW = Math.max(120, Math.ceil(maxX - minX + pad * 2));
-  const vbH = Math.max(80, Math.ceil(maxY - minY + pad * 2));
-
-  const svg = svgEl("svg", {
-    class: "md-mermaid-svg",
-    viewBox: `${vbX} ${vbY} ${vbW} ${vbH}`,
-    width: vbW,
-    height: vbH,
-    role: "img",
-    "aria-label": "Mermaid flowchart diagram",
+  const svg = drawing("Mermaid flowchart diagram", {
+    x: Math.floor(area.x - PAD),
+    y: Math.floor(area.y - PAD),
+    width: Math.max(120, Math.ceil(area.width + PAD * 2)),
+    height: Math.max(80, Math.ceil(area.height + PAD * 2)),
   });
-
+  const end = arrowhead();
+  const start = arrowhead(true);
   const defs = svgEl("defs");
-  const marker = svgEl("marker", {
-    id: markerId,
-    viewBox: "0 0 10 10",
-    refX: 8.5,
-    refY: 5,
-    markerWidth: 7,
-    markerHeight: 7,
-    orient: "auto",
-  });
-  marker.append(svgEl("path", { d: "M 0 1.5 L 9 5 L 0 8.5 z", class: "md-mermaid-arrow" }));
-  const startMarker = svgEl("marker", {
-    id: startMarkerId,
-    viewBox: "0 0 10 10",
-    refX: 1.5,
-    refY: 5,
-    markerWidth: 7,
-    markerHeight: 7,
-    orient: "auto",
-  });
-  startMarker.append(svgEl("path", { d: "M 9 1.5 L 0 5 L 9 8.5 z", class: "md-mermaid-arrow" }));
-  defs.append(marker, startMarker);
+  defs.append(end.marker, start.marker);
   svg.append(defs);
 
-  // 1. Subgraphs
-  for (const sg of sgRects) {
-    const g = svgEl("g", { class: "md-mermaid-subgraph" });
-    g.append(
-      svgEl("rect", {
-        x: sg.x,
-        y: sg.y,
-        width: sg.width,
-        height: sg.height,
-        rx: 8,
-      }),
-      svgEl("text", { x: sg.x + 10, y: sg.y + 17, class: "md-mermaid-sg-title" }, sg.title),
-    );
-    svg.append(g);
+  for (const group of groups) svg.append(groupNode(group));
+  for (const route of routes) {
+    if (route.points.length < 2) continue;
+
+    svg.append(edgeLine(route, start.url, end.url));
+    if (route.edge.label) svg.append(edgeLabel(route));
   }
 
-  // 2. Edges
-  for (const r of routes) {
-    if (r.points.length < 2) continue;
-
-    const cls =
-      r.edge.style === "dotted"
-        ? "md-mermaid-edge dotted"
-        : r.edge.style === "thick"
-          ? "md-mermaid-edge thick"
-          : "md-mermaid-edge";
-    const attrs = { d: smoothPath(r.points), class: cls };
-    if (r.edge.arrow === "end" || r.edge.arrow === "both") {
-      attrs["marker-end"] = `url(#${markerId})`;
-    }
-
-    if (r.edge.arrow === "both") {
-      attrs["marker-start"] = `url(#${startMarkerId})`;
-    }
-
-    svg.append(svgEl("path", attrs));
-
-    if (r.edge.label) {
-      const mid = r.points[Math.floor(r.points.length / 2)];
-      const lx = r.labelX ?? mid.x;
-      const ly = r.labelY ?? mid.y;
-      const lines = r.edge.label.split("\n");
-      const tw = longest(lines) * 6.6 + 12;
-      const th = lines.length * 14 + 6;
-      const lg = svgEl("g", { class: "md-mermaid-edge-label" });
-      lg.append(
-        svgEl("rect", {
-          x: lx - tw / 2,
-          y: ly - th / 2,
-          width: tw,
-          height: th,
-          rx: 4,
-        }),
-      );
-      appendCenteredText(lg, lines, lx, ly, "md-mermaid-edge-text", 14);
-      svg.append(lg);
-    }
-  }
-
-  // 3. Nodes
-  for (const node of parsed.nodes.values()) {
-    const b = boxes.get(node.id);
-    if (!b) continue;
-
-    const g = svgEl("g", { class: `md-mermaid-node shape-${node.shape}` });
-    if (node.shape === "dot") {
-      g.append(svgEl("circle", { cx: b.cx, cy: b.cy, r: 7, class: "md-mermaid-dot" }));
-    } else if (node.shape === "endDot") {
-      g.append(
-        svgEl("circle", { cx: b.cx, cy: b.cy, r: 9, class: "md-mermaid-end-outer" }),
-        svgEl("circle", { cx: b.cx, cy: b.cy, r: 5, class: "md-mermaid-dot" }),
-      );
-    } else if (node.shape === "diamond") {
-      const pts = `${b.cx},${b.y} ${b.x + b.width},${b.cy} ${b.cx},${b.y + b.height} ${b.x},${b.cy}`;
-      g.append(svgEl("polygon", { points: pts }));
-    } else if (node.shape === "circle") {
-      g.append(svgEl("circle", { cx: b.cx, cy: b.cy, r: Math.min(b.width, b.height) / 2 }));
-    } else if (node.shape === "cylinder") {
-      const rx = b.width / 2;
-      const ry = 7;
-      const topY = b.y + ry;
-      const botY = b.y + b.height - ry;
-      const d = `M ${b.x} ${topY} A ${rx} ${ry} 0 0 1 ${b.x + b.width} ${topY} L ${b.x + b.width} ${botY} A ${rx} ${ry} 0 0 1 ${b.x} ${botY} Z`;
-      g.append(
-        svgEl("path", { d }),
-        svgEl("ellipse", { cx: b.cx, cy: topY, rx, ry, class: "md-mermaid-cyl-top" }),
-      );
-    } else {
-      const rx = node.shape === "stadium" ? b.height / 2 : node.shape === "round" ? 10 : 5;
-      g.append(svgEl("rect", { x: b.x, y: b.y, width: b.width, height: b.height, rx }));
-      if (node.shape === "subroutine") {
-        g.append(
-          svgEl("line", { x1: b.x + 8, y1: b.y, x2: b.x + 8, y2: b.y + b.height }),
-          svgEl("line", {
-            x1: b.x + b.width - 8,
-            y1: b.y,
-            x2: b.x + b.width - 8,
-            y2: b.y + b.height,
-          }),
-        );
-      }
-    }
-
-    if (node.label) {
-      appendCenteredText(g, node.label.split("\n"), b.cx, b.cy, "md-mermaid-label", 15);
-    }
-
-    svg.append(g);
-  }
+  for (const node of parsed.nodes.values()) svg.append(nodeShape(node, boxes.get(node.id)));
 
   return svg;
+}
+
+// The smallest box around `boxes` and `points`.
+function boundsOf(boxes, points = []) {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  const include = (x, y) => {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  };
+  for (const box of boxes) {
+    include(box.x, box.y);
+    include(box.x + box.width, box.y + box.height);
+  }
+
+  for (const point of points) include(point.x, point.y);
+
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+// The frame of `subgraph`: around its nodes, with room for its title above them.
+function groupBox(subgraph, boxes) {
+  const inside = boundsOf([...subgraph.nodes].map((id) => boxes.get(id)));
+
+  return {
+    title: subgraph.title,
+    x: inside.x - 14,
+    y: inside.y - 28,
+    width: inside.width + 28,
+    height: inside.height + 42,
+  };
+}
+
+function groupNode({ title, x, y, width, height }) {
+  const group = svgEl("g", { class: "md-mermaid-subgraph" });
+  group.append(
+    svgEl("rect", { x, y, width, height, rx: 8 }),
+    svgEl("text", { x: x + 10, y: y + 17, class: "md-mermaid-sg-title" }, title),
+  );
+
+  return group;
+}
+
+// The line of an edge, with the arrowheads it has; `start` and `end` are their addresses.
+function edgeLine({ edge, points }, start, end) {
+  const style = edge.style === "solid" ? "" : ` ${edge.style}`;
+  const attrs = { d: smoothPath(points), class: `md-mermaid-edge${style}` };
+  if (edge.arrow !== "none") attrs["marker-end"] = end;
+  if (edge.arrow === "both") attrs["marker-start"] = start;
+
+  return svgEl("path", attrs);
+}
+
+// A path through two or more `points`, its corners rounded.
+function smoothPath(points) {
+  const parts = [`M ${points[0].x} ${points[0].y}`];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const middleX = (points[i].x + points[i + 1].x) / 2;
+    const middleY = (points[i].y + points[i + 1].y) / 2;
+    parts.push(`Q ${points[i].x} ${points[i].y} ${middleX} ${middleY}`);
+  }
+
+  const last = points.at(-1);
+  parts.push(`L ${last.x} ${last.y}`);
+
+  return parts.join(" ");
+}
+
+function edgeLabel({ edge, labelX, labelY }) {
+  const lines = edge.label.split("\n");
+  const width = longest(lines) * 6.6 + 12;
+  const height = lines.length * 14 + 6;
+  const group = svgEl("g", { class: "md-mermaid-edge-label" });
+  group.append(
+    svgEl("rect", { x: labelX - width / 2, y: labelY - height / 2, width, height, rx: 4 }),
+  );
+  appendCenteredText(group, lines, labelX, labelY, "md-mermaid-edge-text", 14);
+
+  return group;
+}
+
+function nodeShape(node, box) {
+  const group = svgEl("g", { class: `md-mermaid-node shape-${node.shape}` });
+  group.append(...outline(node.shape, box));
+  if (node.label) {
+    appendCenteredText(group, node.label.split("\n"), box.cx, box.cy, "md-mermaid-label", 15);
+  }
+
+  return group;
+}
+
+// The elements that draw a node of `shape` in its box.
+function outline(shape, { x, y, width, height, cx, cy }) {
+  const right = x + width;
+  const bottom = y + height;
+  switch (shape) {
+    case "dot":
+      return [svgEl("circle", { cx, cy, r: 7, class: "md-mermaid-dot" })];
+    case "endDot":
+      return [
+        svgEl("circle", { cx, cy, r: 9, class: "md-mermaid-end-outer" }),
+        svgEl("circle", { cx, cy, r: 5, class: "md-mermaid-dot" }),
+      ];
+    case "diamond":
+      return [svgEl("polygon", { points: `${cx},${y} ${right},${cy} ${cx},${bottom} ${x},${cy}` })];
+    case "circle":
+      return [svgEl("circle", { cx, cy, r: Math.min(width, height) / 2 })];
+    case "cylinder": {
+      const rx = width / 2;
+      const ry = 7;
+      const arc = `A ${rx} ${ry} 0 0 1`;
+      const d = `M ${x} ${y + ry} ${arc} ${right} ${y + ry} L ${right} ${bottom - ry} ${arc} ${x} ${bottom - ry} Z`;
+
+      return [
+        svgEl("path", { d }),
+        svgEl("ellipse", { cx, cy: y + ry, rx, ry, class: "md-mermaid-cyl-top" }),
+      ];
+    }
+    case "subroutine":
+      return [
+        svgEl("rect", { x, y, width, height, rx: 5 }),
+        svgEl("line", { x1: x + 8, y1: y, x2: x + 8, y2: bottom }),
+        svgEl("line", { x1: right - 8, y1: y, x2: right - 8, y2: bottom }),
+      ];
+    case "stadium":
+      return [svgEl("rect", { x, y, width, height, rx: height / 2 })];
+    default:
+      return [svgEl("rect", { x, y, width, height, rx: shape === "round" ? 10 : 5 })];
+  }
 }

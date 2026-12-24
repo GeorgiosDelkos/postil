@@ -4,45 +4,25 @@
 const DAGRE_SRC = "vendor/dagre.min.js";
 let dagrePromise = null;
 
+// The library, or null when it did not load; the next call then tries again.
 export function loadDagre() {
   if (typeof window === "undefined") return Promise.resolve(null);
   if (window.dagre) return Promise.resolve(window.dagre);
   if (dagrePromise) return dagrePromise;
 
   dagrePromise = new Promise((resolve) => {
-    const onLoad = (scriptEl) => () => {
-      if (window.dagre) {
-        resolve(window.dagre);
-      } else {
-        scriptEl.remove();
-        dagrePromise = null;
-        resolve(null);
-      }
-    };
-    const existing = document.querySelector(`script[src="${DAGRE_SRC}"]`);
-    if (existing) {
-      existing.addEventListener("load", onLoad(existing), { once: true });
-      existing.addEventListener(
-        "error",
-        () => {
-          existing.remove();
-          dagrePromise = null;
-          resolve(null);
-        },
-        { once: true },
-      );
-
-      return;
-    }
-
     const script = document.createElement("script");
+    const settle = () => {
+      if (!window.dagre) {
+        script.remove();
+        dagrePromise = null;
+      }
+
+      resolve(window.dagre ?? null);
+    };
     script.src = DAGRE_SRC;
-    script.addEventListener("load", onLoad(script), { once: true });
-    script.addEventListener("error", () => {
-      script.remove();
-      dagrePromise = null;
-      resolve(null);
-    });
+    script.addEventListener("load", settle);
+    script.addEventListener("error", settle);
     document.head.append(script);
   });
 

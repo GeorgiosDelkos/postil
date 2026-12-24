@@ -1,10 +1,10 @@
-// Pure-JS Mermaid diagram parser and DOM-safe SVG renderer for Markdown code blocks.
-// Builds SVG nodes via `createElementNS` (never `innerHTML`) and reuses Postil's vendored
-// `dagre` (ui/vendor/dagre.min.js) for flowchart and state diagram layout.
+// The Mermaid diagrams of a Markdown text: mermaid-flowchart.js and mermaid-sequence.js read
+// them, and the two *-view.js files draw them as SVG, node by node and never from text read as
+// markup. dagre (dagre.js) lays out the flowcharts and state diagrams.
 
 import { loadDagre } from "./dagre.js";
 import { el, plainButton } from "./dom.js";
-import { parseFlowchart, parseStateDiagram } from "./mermaid-flowchart.js";
+import { directionNamed, parseFlowchart, parseStateDiagram } from "./mermaid-flowchart.js";
 import { renderFlowchartSvg } from "./mermaid-flowchart-view.js";
 import { parseSequence } from "./mermaid-sequence.js";
 import { renderSequenceSvg } from "./mermaid-sequence-view.js";
@@ -18,22 +18,11 @@ export function parseMermaid(source) {
     .filter((l) => l !== "" && !l.startsWith("%%"));
   if (lines.length === 0) return null;
 
-  const first = lines[0];
-  const flowHeader = first.match(/^(?:flowchart|graph)(?:\s+(TB|TD|BT|RL|LR))?\b/i);
-  if (flowHeader) {
-    const rawDir = (flowHeader[1] || "TB").toUpperCase();
-    const direction = rawDir === "TD" ? "TB" : rawDir;
-
-    return parseFlowchart(lines.slice(1), direction);
-  }
-
-  if (/^sequenceDiagram\b/i.test(first)) {
-    return parseSequence(lines.slice(1));
-  }
-
-  if (/^stateDiagram(?:-v2)?\b/i.test(first)) {
-    return parseStateDiagram(lines.slice(1));
-  }
+  const [first, ...rest] = lines;
+  const flowchart = first.match(/^(?:flowchart|graph)(?:\s+(TB|TD|BT|RL|LR))?\b/i);
+  if (flowchart) return parseFlowchart(rest, directionNamed(flowchart[1] ?? "TB"));
+  if (/^sequenceDiagram\b/i.test(first)) return parseSequence(rest);
+  if (/^stateDiagram(?:-v2)?\b/i.test(first)) return parseStateDiagram(rest);
 
   return null;
 }
@@ -74,11 +63,10 @@ export function renderMermaidBlock(source) {
     if (svg) stage.replaceChildren(svg);
   };
 
-  if (parsed.kind === "sequence" || (typeof window !== "undefined" && window.dagre)) {
-    draw(typeof window !== "undefined" ? window.dagre : null);
-  } else {
-    // Draw immediately with fallback layout, then upgrade once dagre finishes loading.
-    draw(null);
+  const loaded = globalThis.window?.dagre;
+  draw(loaded);
+  // A flowchart is drawn at once with the simple layout, and again once dagre is loaded.
+  if (parsed.kind !== "sequence" && !loaded) {
     void loadDagre().then((dagre) => {
       if (dagre && stage.isConnected) draw(dagre);
     });
