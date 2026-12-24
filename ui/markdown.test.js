@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fillInlineMarkdown, fillMarkdown, setFileLinks } from "./markdown-view.js";
+import { setFileLinks } from "./markdown-links.js";
+import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { markdownBlocks } from "./markdown.js";
 import { inline, inlinePlainText } from "./markdown-inline.js";
 import { stableMarkdownBoundary } from "./markdown-stream.js";

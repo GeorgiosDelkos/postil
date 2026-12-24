@@ -3,12 +3,19 @@
 // their elements node by node: the text is never parsed as HTML. app.css styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
-import { appendTokens, copyText, el, plainButton, scrollSmoothly } from "./dom.js";
-import { markdownBlocks } from "./markdown.js";
+import { el } from "./dom.js";
+import { codeNode } from "./markdown-code.js";
 import { inline, inlinePlainText } from "./markdown-inline.js";
+import {
+  anchorButton,
+  fileButton,
+  fileLinksVersion,
+  fileNamed,
+  imageNode,
+} from "./markdown-links.js";
 import { stableMarkdownBoundary } from "./markdown-stream.js";
-import { fileTarget, headingSlug, resolveRelativePath } from "./markdown-targets.js";
-import { renderMermaidBlock } from "./mermaid.js";
+import { headingSlug } from "./markdown-targets.js";
+import { markdownBlocks } from "./markdown.js";
 
 // Titles for GitHub's five standard alerts (NOTE, TIP, IMPORTANT, WARNING, CAUTION) plus
 // Postil's INFO extension.
@@ -20,48 +27,6 @@ const ALERT_TITLES = {
   warning: "Warning",
   caution: "Caution",
 };
-
-function decodeAnchor(raw) {
-  let text = String(raw ?? "").replace(/^#/, "");
-  try {
-    text = decodeURIComponent(text);
-  } catch {
-    // Keep raw text when percent-encoding is malformed.
-  }
-  return text.trim().toLowerCase();
-}
-
-// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`, opening
-// what is folded over it. Returns whether a matching heading was found.
-export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
-  const slug = decodeAnchor(rawAnchor);
-  if (!slug || !view?.querySelectorAll) return false;
-
-  for (const heading of view.querySelectorAll("[data-md-anchor]")) {
-    if (heading.getAttribute("data-md-anchor") !== slug) continue;
-
-    // One inside a closed `<details>` has no place on the page until that is open.
-    for (let above = heading.parentNode; above && above !== view; above = above.parentNode) {
-      if (above.tagName === "DETAILS") above.open = true;
-    }
-
-    if (scroller) {
-      const targetTop =
-        scroller.scrollTop +
-        heading.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        16;
-      scrollSmoothly(scroller, Math.max(0, targetTop));
-    } else {
-      const reduce = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      heading.scrollIntoView?.({ behavior: reduce ? "auto" : "smooth", block: "start" });
-    }
-
-    return true;
-  }
-
-  return false;
-}
 
 // What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
 // holds each block's `{ key, nodes, built }`; the first `frozen` of them are the blocks of
@@ -226,428 +191,6 @@ export function markdownStream(view, shown, read) {
       if (view.isConnected) fillMarkdown(view, shown);
     });
   };
-}
-
-// ---- Files named in the text ---------------------------------------------------------------
-
-// How the page finds and opens the files an agent's text names, set once at start (app.js):
-// `resolve(path)` gives the repository's path for one an agent wrote, or null, and
-// `open(path, line)` shows it in the code pane. Null in a page with no project, and in tests.
-let fileLinks = null;
-// Counts the changes of what `resolve` answers: a view drawn before the last one is drawn
-// whole again when it is next filled, so its buttons are for the files there are now.
-let fileLinksVersion = 0;
-
-export function setFileLinks(links) {
-  fileLinks = links;
-  fileLinksVersion += 1;
-}
-
-// Says that the repository's files changed, or that another repository is open.
-export function fileLinksChanged() {
-  fileLinksVersion += 1;
-}
-
-// The file of the repository `written` names, as `{ path, line, anchor }`, or null.
-// When `basePath` is set, relative paths (`./`, `../`, bare names, or `/root`) resolve from
-// `basePath`'s directory first; explicit relative/rooted paths never fall back to basename
-// search so `./missing.md` cannot open an unrelated file in another directory. A path that
-// holds the whole of a file's own, as one under the repository's root does, still opens it.
-// Without `basePath`, as in an agent's reply, every way of writing a file is looked up.
-// A link's address (`link`) is read as `imageFile` reads an image's: `%20` for a space, and
-// a space written as itself (`[a](<my notes.md>)`) is part of the name.
-function fileNamed(written, basePath = null, { link = false } = {}) {
-  if (!fileLinks) return null;
-
-  let candidate = written;
-  let anchor = null;
-  const hash = written.indexOf("#");
-  if (hash > 0 && !/^#L\d+(?:-L?\d+)?$/.test(written.slice(hash))) {
-    candidate = written.slice(0, hash);
-    anchor = written.slice(hash + 1) || null;
-  }
-
-  const target = fileTarget(candidate, { spaces: link });
-  if (!target) return null;
-
-  // Decoded only once the line is read off, so `%3A` and `%23` are part of the name, never
-  // a line number.
-  let name = target.path;
-  if (link) {
-    try {
-      name = decodeURIComponent(name);
-    } catch {
-      // Not percent-encoded after all: the name as written.
-    }
-  }
-
-  const path = pathNamed(name, basePath);
-
-  return path ? { path, line: target.line, anchor } : null;
-}
-
-// The repository's path for `written`, a path alone, as `fileNamed` finds it; or null.
-function pathNamed(written, basePath) {
-  if (basePath) {
-    const rel = resolveRelativePath(basePath, written);
-    if (rel && fileLinks.resolve(rel) === rel) return rel;
-  }
-
-  const found = fileLinks.resolve(written);
-  const explicit = /^(?:\.{1,2}\/|\/)/.test(written);
-  const whole = written.startsWith("/") && found && written.endsWith(`/${found}`);
-
-  return !basePath || !explicit || whole ? found : null;
-}
-
-// A button that reads as part of the text and opens `file` in the code pane.
-function fileButton(file) {
-  const button = plainButton("md-file");
-  button.title = file.line
-    ? `Open ${file.path} at line ${file.line}`
-    : file.anchor
-      ? `Open ${file.path}#${file.anchor}`
-      : `Open ${file.path}`;
-  button.addEventListener("click", (event) => {
-    event?.stopPropagation?.();
-    if (file.anchor) fileLinks?.open(file.path, file.line, file.anchor);
-    else fileLinks?.open(file.path, file.line);
-  });
-
-  return button;
-}
-
-// A button that jumps to an in-document heading anchor (`#section`).
-function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
-  const anchor = rawHref.slice(1);
-  const button = plainButton("md-file md-anchor");
-  button.title = title;
-  button.setAttribute("data-md-href", rawHref);
-  button.addEventListener("click", (event) => {
-    event?.stopPropagation?.();
-    if (ctx.onAnchor) ctx.onAnchor(anchor);
-    else scrollToMarkdownAnchor(ctx.view, anchor);
-  });
-
-  return button;
-}
-
-// The image files the page draws, by how their names end: those `GET /api/image` serves
-// (src/site/image_routes.rs).
-const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
-
-// The image file of the repository the address `href` of a file's image names, or null. The
-// address is one as GitHub takes them: `%20` for a space, and a `?query` or `#fragment` that
-// is no part of the file's name (`pic.png?raw=true`, `logo.png#gh-dark-mode-only`). An
-// address with a scheme or a host names no file, and neither does one the repository's
-// index does not know.
-function imageFile(href, basePath) {
-  let written = href.replace(/[?#].*$/s, "");
-  try {
-    written = decodeURIComponent(written);
-  } catch {
-    // Not percent-encoded after all: the name as written.
-  }
-
-  if (!written || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(written)) return null;
-
-  const path = pathNamed(written, basePath);
-
-  return path && IMAGE_FILE.test(path) ? path : null;
-}
-
-// An image a Markdown file shows (`part`, an `image` of ui/markdown.js): the file of the
-// repository its address names, found as a link's file is, drawn from `GET /api/image`.
-// One that names no image file here, and one the app will not serve (missing, too large,
-// not an image by its bytes), is its label, as an image of any other address is; so is
-// every image of a view that draws no files (`ctx.images`).
-function imageNode(part, ctx, links) {
-  const label = () => {
-    const parts = [{ type: "text", text: part.alt || "image" }];
-    const holder = appendInline(el("span"), [{ type: "ref", href: part.href, parts }], ctx, links);
-    return holder.childNodes[0];
-  };
-  const path = ctx.images && fileLinks ? imageFile(part.href, ctx.basePath) : null;
-  if (!path) return label();
-
-  const image = el("img", "md-image");
-  image.alt = part.alt;
-  image.loading = "lazy";
-  image.decoding = "async";
-  // Not to be dragged out of the page as a file, or onto its own text.
-  image.draggable = false;
-  if (part.width) image.width = part.width;
-  if (part.height) image.height = part.height;
-  image.addEventListener("error", () => image.replaceWith(label()), { once: true });
-  image.src = `api/image?path=${encodeURIComponent(path)}`;
-
-  return image;
-}
-
-// ---- Code blocks ---------------------------------------------------------------------------
-
-// Code blocks already colored, by language and text, the one used longest ago first: a view
-// drawn again (a dialog redrawn as its run moves on) colors its blocks at once, with no
-// second request and no flash of plain text. Each holds `{ lines, size }`.
-const colored = new Map();
-let coloredSize = 0;
-// The most text kept colored, and the longest block asked for, in characters. Arbitrary: a
-// long thread's blocks, and far more code than a reply holds in one block.
-const COLORED_KEPT = 2_000_000;
-const COLORED_LONGEST = 200_000;
-// How long a block must stay as it is before it is colored, in ms: one still streaming is
-// drawn again each frame, and asking for each of those would be a request a frame.
-const COLOR_AFTER_MS = 250;
-// The requests under way, by language and text: two views that show one block ask once.
-const coloring = new Map();
-// How many are sent at a time. The rest wait their turn, so a thread opened with fifty
-// blocks does not fill the workers that also answer a file's read and a run's Stop.
-const COLORING_AT_ONCE = 2;
-let coloringNow = 0;
-const coloringNext = [];
-// Fences that name no language to color.
-const PLAIN = new Set(["", "text", "txt", "plain", "plaintext", "diff", "patch", "mermaid"]);
-
-// Runs `task` once fewer than COLORING_AT_ONCE are under way, and resolves to its result.
-function inTurn(task) {
-  return new Promise((resolve) => {
-    const run = async () => {
-      coloringNow += 1;
-      try {
-        resolve(await task());
-      } finally {
-        coloringNow -= 1;
-        coloringNext.shift()?.();
-      }
-    };
-    if (coloringNow < COLORING_AT_ONCE) run();
-    else coloringNext.push(run);
-  });
-}
-
-// Pending blocks queued for the next batched `POST api/highlight/batch` round trip.
-const BATCH_MAX = 24;
-const BATCH_MAX_BYTES = 1_500_000;
-const BATCH_WAIT_MS = 16;
-let batchQueue = [];
-let batchTimer = null;
-
-function takeHighlightChunk() {
-  const chunk = [];
-  let bytes = 0;
-  while (batchQueue.length > 0 && chunk.length < BATCH_MAX) {
-    const next = batchQueue[0];
-    const nextBytes = new TextEncoder().encode(next.text).length;
-    if (chunk.length > 0 && bytes + nextBytes > BATCH_MAX_BYTES) break;
-
-    chunk.push(batchQueue.shift());
-    bytes += nextBytes;
-  }
-
-  return chunk;
-}
-
-function rememberColored(key, lines, size) {
-  colored.set(key, { lines, size });
-  coloredSize += size;
-  for (const [oldest, entry] of colored) {
-    if (coloredSize <= COLORED_KEPT) break;
-    colored.delete(oldest);
-    coloredSize -= entry.size;
-  }
-}
-
-function flushHighlightBatch() {
-  batchTimer = null;
-  while (batchQueue.length > 0) {
-    const chunk = takeHighlightChunk();
-    void inTurn(async () => {
-      try {
-        if (chunk.length === 1) {
-          const [item] = chunk;
-          const response = await fetch("api/highlight", {
-            method: "POST",
-            body: JSON.stringify({ language: item.language, text: item.text }),
-          });
-          if (!response.ok) {
-            item.resolve(null);
-            return;
-          }
-
-          const { lines } = await response.json();
-          if (lines) rememberColored(item.key, lines, item.text.length);
-          item.resolve(lines ?? null);
-
-          return;
-        }
-
-        const response = await fetch("api/highlight/batch", {
-          method: "POST",
-          body: JSON.stringify({
-            blocks: chunk.map(({ language, text }) => ({ language, text })),
-          }),
-        });
-        if (!response.ok) {
-          for (const item of chunk) item.resolve(null);
-          return;
-        }
-
-        const { results } = await response.json();
-        chunk.forEach((item, index) => {
-          const lines = results?.[index]?.lines ?? null;
-          if (lines) rememberColored(item.key, lines, item.text.length);
-          item.resolve(lines);
-        });
-      } catch {
-        for (const item of chunk) item.resolve(null);
-      } finally {
-        for (const item of chunk) coloring.delete(item.key);
-      }
-    });
-  }
-}
-
-// The lines of `text` in `language`, each a list of `[class, text]` tokens (src/highlight.rs),
-// or null when they could not be had.
-async function coloredLines(key, language, text) {
-  const known = colored.get(key);
-  if (known) {
-    // Used now: the last to go.
-    colored.delete(key);
-    colored.set(key, known);
-
-    return known.lines;
-  }
-
-  let asked = coloring.get(key);
-  if (!asked) {
-    asked = new Promise((resolve) => {
-      batchQueue.push({ key, language, text, resolve });
-      if (batchQueue.length >= BATCH_MAX) {
-        if (batchTimer !== null) {
-          clearTimeout(batchTimer);
-          batchTimer = null;
-        }
-        flushHighlightBatch();
-      } else if (batchTimer === null) {
-        batchTimer = setTimeout(flushHighlightBatch, BATCH_WAIT_MS);
-      }
-    });
-    coloring.set(key, asked);
-  }
-
-  return asked;
-}
-
-// Draws `lines` of tokens into `pre`.
-function paintLines(pre, lines) {
-  pre.replaceChildren();
-  lines.forEach((tokens, index) => {
-    if (index > 0) pre.append("\n");
-    appendTokens(pre, tokens);
-  });
-}
-
-// Colors `pre`, which shows `text` in `language`, as the code pane colors a file: at once
-// when this text was colored before, else once the block has settled. A failure, and a
-// language the app has no grammar for, leave the plain text.
-function colorCode(pre, language, text) {
-  const key = `${language}\n${text}`;
-  const known = colored.get(key);
-  if (known) {
-    paintLines(pre, known.lines);
-
-    return;
-  }
-
-  if (text.length > COLORED_LONGEST) return;
-
-  setTimeout(async () => {
-    if (!pre.isConnected) return;
-    const lines = await coloredLines(key, language, text);
-    if (lines && pre.isConnected) paintLines(pre, lines);
-  }, COLOR_AFTER_MS);
-}
-
-// The lines of a `diff` block as tokens, each with its class: added, removed, a hunk's head,
-// or none. `--- a/file` and `+++ b/file` name the files only before the first hunk: inside
-// one, `--- old` is the removed line `-- old` (a comment in SQL or Lua).
-function diffLines(text) {
-  let inHunk = false;
-  return text.split("\n").map((line) => {
-    let kind = "";
-    if (line.startsWith("@@")) {
-      inHunk = true;
-      kind = "md-diff-hunk";
-    } else if (line.startsWith("diff ")) {
-      inHunk = false;
-    } else if (inHunk || !/^(?:--- |\+\+\+ )/.test(line)) {
-      if (line.startsWith("+")) kind = "md-diff-add";
-      else if (line.startsWith("-")) kind = "md-diff-del";
-    }
-    return [[kind, line]];
-  });
-}
-
-// How long a code block's Copy button says it copied, in ms.
-const COPIED_FOR_MS = 1400;
-
-// A fenced code block, colored as the code pane colors a file of its language when the app
-// has its grammar: its text under a bar with its language, when the fence named one, and a
-// Copy button that shows as the pointer comes over the block. With no language there is no
-// bar to give a line to, and the button floats at the block's corner. A `diff` block has its
-// added and removed lines colored, as the changes view colors them.
-function codeBlock(block) {
-  const wrap = el("div", block.lang ? "md-code-wrap md-code-named" : "md-code-wrap");
-  const pre = el("pre", "run-code");
-  const language = block.lang.toLowerCase();
-  if (language === "diff" || language === "patch") {
-    paintLines(pre, diffLines(block.text));
-  } else {
-    pre.textContent = block.text;
-    if (!PLAIN.has(language)) colorCode(pre, language, block.text);
-  }
-
-  const bar = el("div", "md-code-bar");
-  if (block.lang) bar.append(el("span", "md-code-lang", block.lang));
-  const copy = plainButton("button small md-code-copy", "Copy");
-  copy.setAttribute("aria-label", "Copy code");
-  copy.addEventListener("click", async () => {
-    copy.textContent = (await copyText(block.text)) ? "Copied" : "Not copied";
-    setTimeout(() => {
-      copy.textContent = "Copy";
-    }, COPIED_FOR_MS);
-  });
-  bar.append(copy);
-  wrap.append(bar, pre);
-
-  return wrap;
-}
-
-// A Mermaid block as its diagram, or null to show it as code: when it is no diagram the
-// renderer draws, or when the renderer throws on it. It reads text an agent wrote, and a throw
-// here would lose the whole message.
-function mermaidDiagram(text) {
-  try {
-    return renderMermaidBlock(text);
-  } catch {
-    return null;
-  }
-}
-
-// The element of code block `block`: the one this view built for the same source before
-// (`reuse.spare`), else a new one. Either way it is noted in `reuse.built` for the next draw.
-function codeNode(block, reuse) {
-  const source = `${block.lang}\n${block.text}`;
-  const node =
-    reuse.spare.get(source)?.pop() ??
-    (block.lang.toLowerCase() === "mermaid" ? mermaidDiagram(block.text) : null) ??
-    codeBlock(block);
-  const same = reuse.built.get(source);
-  if (same) same.push(node);
-  else reuse.built.set(source, [node]);
-
-  return node;
 }
 
 // ---- Blocks and inline parts ---------------------------------------------------------------
@@ -834,6 +377,13 @@ function appendBlocks(view, blocks, reuse) {
   }
 }
 
+// An image's label: what it says, as a link to it is drawn.
+function imageLabel(part, ctx, links) {
+  const parts = [{ type: "text", text: part.alt || "image" }];
+  const holder = appendInline(el("span"), [{ type: "ref", href: part.href, parts }], ctx, links);
+  return holder.childNodes[0];
+}
+
 // Appends `parts` (markdown-inline.js, `inline`) to `node`, and returns it. With `files`, a path
 // that names a file of the repository is a button that opens it; without, it is text: in
 // another repository's text, and inside a link's label, where the link is what a click
@@ -895,7 +445,7 @@ function appendInline(node, parts, context, links = true) {
         node.append(ref);
       }
     } else if (part.type === "image") {
-      node.append(imageNode(part, ctx, links));
+      node.append(imageNode(part, ctx, () => imageLabel(part, ctx, links)));
     } else if (part.type === "footnote") {
       node.append(footnoteRef(part, ctx, links));
     } else if (part.type === "span") {

@@ -15,7 +15,7 @@ import { contextMenu } from "./context-menu.js";
 import { palette } from "./palette.js";
 import { diagramView } from "./diagram-view.js";
 import { fileMarks } from "./diagram-marks.js";
-import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
+import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
 import {
   getDictationContext,
   isBoxDictating,
