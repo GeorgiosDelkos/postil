@@ -1933,10 +1933,10 @@ fn a_final_review_parks_no_reviewer_told_to_change_nothing() {
     );
 }
 
-/// The page follows a pipeline's implementation run, not its last stage's (`ui/work-tree.js`,
-/// `pipelineTailId`): with a later stage's agent in the thread's slot, that follow-up starts
-/// a fresh agent. It was told the implementer's prompt and reply alone; it is told the
-/// pipeline: the task and the approved plan, and what the stages left.
+/// The page follows a pipeline's implementation run, not its last stage's
+/// (`ui/work-tree-pipeline.js`, `pipelineTailId`): with a later stage's agent in the thread's
+/// slot, that follow-up starts a fresh agent. It was told the implementer's prompt and reply
+/// alone; it is told the pipeline: the task and the approved plan, and what the stages left.
 #[test]
 fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
     let repo = TempRepo::new("lane-follow-implement");

@@ -9,7 +9,7 @@ import { actOnSecondClick } from "./second-click.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { plainTitle } from "./line-model.js";
-import { ancestorsOf, flattenVisibleTree, isNodeExpanded, stepTreeKey } from "./work-tree.js";
+import { ancestorsOf, flattenVisibleTree, isNodeExpanded, stepTreeKey } from "./work-tree-nav.js";
 
 // The marks that have an icon, the one the timeline shows; an agent is its initial.
 const MARK_ICON = { PR: "pr", "#": "issue", "¶": "note", R: "alertCircle" };

@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  ancestorsOf,
-  buildWorkTree,
-  findTreeNode,
-  flattenVisibleTree,
-  stepTreeKey,
-  workBadgeState,
-} from "./work-tree.js";
+import { ancestorsOf, findTreeNode, flattenVisibleTree, stepTreeKey } from "./work-tree-nav.js";
+import { buildWorkTree, workBadgeState } from "./work-tree.js";
 
 function issuePipeline(overrides = {}) {
   return {
@@ -265,7 +259,7 @@ describe("buildWorkTree", () => {
     assert.equal(tree.done[0].children.length, 0);
   });
 
-  it("adds Open Notes entry when unsent notes exist and supports filters", () => {
+  it("adds Open Notes entry when unsent notes exist", () => {
     const tree = buildWorkTree({
       pipelines: [prPipeline()],
       runIndex: [
@@ -285,17 +279,6 @@ describe("buildWorkTree", () => {
     });
     assert.equal(tree.openNotes?.key, "open-notes");
     assert.equal(tree.openNotes?.badge, "1");
-
-    const reviewsOnly = buildWorkTree({
-      pipelines: [prPipeline()],
-      runIndex: [
-        { id: "R1", agent: "Claude", title: "Local fix", status: "ended", endReason: "end_turn" },
-      ],
-      filter: "reviews",
-      everything: true,
-    });
-    assert.equal(reviewsOnly.needsYou.length, 1);
-    assert.equal(reviewsOnly.done.length, 0);
   });
 
   it("nests a post-fix Final Review under a completed pipeline and surfaces its live state", () => {
@@ -336,7 +319,6 @@ describe("buildWorkTree", () => {
     assert.equal(tree.working.length, 1);
     assert.equal(tree.working[0].key, "pipeline:R30");
     assert.equal(tree.working[0].meta.working, true);
-    assert.equal(tree.working[0].meta.hasReview, true);
     const reviewChild = tree.working[0].children.find((c) => c.key === "thread:R30:review");
     assert.ok(reviewChild, "expected post-fix peer review sub-node under pipeline");
     assert.equal(reviewChild.kind, "thread-review");
@@ -368,7 +350,7 @@ describe("a pull request reviewed more than once", () => {
       tree.done.map((n) => [n.key, n.sub]),
       [["pipeline:R20", "PR #143 · Earlier review"]],
     );
-    assert.equal(tree.counts.openPrs, 2);
+    assert.equal(tree.openPrsCount, 2);
   });
 });
 
@@ -511,17 +493,12 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     // R42 is a live follow-up attached to implementRunId (R40), so failedPipe moves into working.
     assert.equal(tree.working.length, 1);
     assert.equal(tree.working[0].key, "pipeline:R40");
-    // failedThread gets tone 'failed', populates counts.failed, and matches the 'failed' filter.
-    assert.equal(tree.counts.failed, 1);
-    const onlyFailed = buildWorkTree({
-      pipelines: [failedPipe],
-      knownViews: [failedThread],
-      filter: "failed",
-    });
-    assert.equal(onlyFailed.counts.failed, 2);
+    assert.equal(tree.done[0].tone, "failed");
+    const withoutFollowUp = buildWorkTree({ pipelines: [failedPipe], knownViews: [failedThread] });
     // Failed pipeline demands attention in Needs you; standalone failed note stays in done.
-    assert.equal(onlyFailed.needsYou.length, 1);
-    assert.equal(onlyFailed.done.length, 1);
+    assert.equal(withoutFollowUp.needsYou.length, 1);
+    assert.equal(withoutFollowUp.needsYou[0].tone, "failed");
+    assert.equal(withoutFollowUp.done.length, 1);
   });
 
   it("marks Review sub-node Clean/resolved when reviewJudge is skipped on zero findings", () => {
@@ -671,16 +648,5 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
       [["pipeline:R70", "Issue #70 · No changes"]],
     );
     assert.equal(tree.done.length, 0);
-
-    const openPrsOnly = buildWorkTree({
-      pipelines: [issueNoPr, issueAhead, issueOpenPr],
-      threadOf: (id) => threads.get(id) ?? null,
-      filter: "openPrs",
-    });
-    assert.deepEqual(
-      openPrsOnly.openPrs.map((n) => n.key),
-      ["pipeline:R72"],
-    );
-    assert.equal(openPrsOnly.needsYou.length, 0);
   });
 });
