@@ -264,11 +264,10 @@ function quoteBlock(lines, start, within) {
   return { block, end: end - 1 };
 }
 
-// The list that starts at `lines[start]`, whose first item is `first`, and the index of its
-// last line. An item takes the lines indented past its marker (its other
-// paragraphs, its code, the lists inside it), and an unindented line that carries on its
-// paragraph. Agents indent by two as often as by the marker's width, so any indent past the
-// marker counts.
+// The list that starts at `lines[start]`, whose first item is `first`, and the index of its last
+// line. An item takes the lines indented past its marker (its other paragraphs, its code, the
+// lists inside it), and an unindented line that carries on its paragraph. Agents indent by two
+// as often as by the marker's width, so any indent past the marker counts.
 function listBlock(lines, start, first, within) {
   const items = [];
   let loose = false;

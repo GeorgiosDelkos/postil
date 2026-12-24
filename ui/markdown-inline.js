@@ -10,8 +10,9 @@ import {
   runOf,
 } from "./markdown-text.js";
 
-// The deepest a list or a quote nests before what is inside is read as one paragraph: text
-// someone else wrote must not be able to exhaust the stack.
+// The deepest a list or a quote nests before what is inside is read as one paragraph, and the
+// deepest marks nest before what is inside is plain text: text someone else wrote must not be
+// able to exhaust the stack.
 export const MAX_DEPTH = 12;
 
 const ENTITY = /&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/iy;

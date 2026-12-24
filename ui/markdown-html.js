@@ -8,6 +8,20 @@ import { closingTag, decodeEntities, parseHtmlAttrs, tagOutsideCode } from "./ma
 const SUMMARY_OPEN = /^\s*<summary(?:\s+[^>]*)?>/i;
 const SUMMARY_CLOSE_TAG = /<\/summary\s*>/iy;
 
+// The tags the global patterns `openings` and `closings` match in `text`, in order. Looked for
+// apart, as a closing tag may stand inside a broken opening one (`<p </p>`). Loops, not
+// `matchAll`, which copies the pattern on each call: in a text of many tags never closed, each
+// line is looked at again for each.
+function tagsIn(text, openings, closings) {
+  const found = [];
+  for (const pattern of [openings, closings]) {
+    pattern.lastIndex = 0;
+    for (let tag = pattern.exec(text); tag; tag = pattern.exec(text)) found.push(tag);
+  }
+
+  return found.length > 1 ? found.sort((a, b) => a.index - b.index) : found;
+}
+
 // What stands between the opening `<tag ...>` on `lines[start]` and the `</tag>` that balances
 // it, tags inside fenced code left aside, as `{ inner, end, trailing }`: `end` is the closing
 // tag's line, and `trailing` what follows it there. Null when it is not closed; `unclosed`
@@ -27,9 +41,7 @@ function collectHtmlTag(lines, start, tag, unclosed) {
   for (let index = start; index < lines.length; index += 1) {
     const text = index === start ? lines[start].slice(opening[0].length) : lines[index];
     if (index === start || !inFence(text)) {
-      // Looked for apart: a closing tag may stand inside a broken opening one (`<p </p>`).
-      const tags = [...text.matchAll(openings), ...text.matchAll(closings)];
-      for (const found of tags.sort((a, b) => a.index - b.index)) {
+      for (const found of tagsIn(text, openings, closings)) {
         const closes = found[0][1] === "/";
         if (closes) {
           sawClose = true;
@@ -54,7 +66,8 @@ function collectHtmlTag(lines, start, tag, unclosed) {
 }
 
 // The HTML block that `lines[start]` opens, as `{ blocks, end, trailing }` (`collectHtmlTag`),
-// or null when it opens none, or one that is not closed or holds nothing to show.
+// or null when it opens none, one that is not closed, or a list or
+// table with nothing in it.
 export function htmlBlock(lines, start, read, unclosed) {
   const opening = lines[start].match(HTML_BLOCK_OPEN);
   if (!opening) return null;
@@ -66,7 +79,8 @@ export function htmlBlock(lines, start, read, unclosed) {
   return blocks && { blocks, end: found.end, trailing: found.trailing };
 }
 
-// The blocks of an HTML `tag` with `inner` inside it, or null when it holds nothing to show.
+// The blocks of an HTML `tag` with `inner` inside it, or null for a list with no item
+// and a table with no cell.
 function blocksIn(tag, attrs, inner, read) {
   const lines = () => inner.trim().split("\n");
   if (/^h[1-6]$/.test(tag)) {
@@ -216,7 +230,7 @@ export function detailsCloser(lines) {
       const from = index - moved;
       let found = pairs.get(from);
       if (index === addedLine) {
-        // A line put back was no line when the pairs were found. Opened after the line it
+        // An added line was no line when the pairs were found. Opened after the line it
         // came from (`from`, as the pairs count), it is closed by the first closing line
         // after that which no other took, as the others opened after it nest inside it.
         while (free[freeAt] <= from) freeAt += 1;

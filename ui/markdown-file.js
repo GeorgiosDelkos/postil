@@ -20,7 +20,7 @@ import { at } from "./markdown-text.js";
 // text has cited so far, in order: `number` is a note's place among them, from 1.
 export let file = null;
 
-// Reads a file whose footnotes are `notes` with `read`, which `file` is for meanwhile.
+// Runs `read` with `file` set for a file whose footnotes are `notes`, and returns its result.
 export function readingFile(notes, read) {
   file = { notes, cited: [] };
   try {
