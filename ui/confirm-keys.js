@@ -64,9 +64,9 @@ export const confirmOf = {
   threadMarkReady: (thread) => armKey("mark-ready", `thread:${thread}`),
   reviewMarkReady: (pipeline) => armKey("mark-ready", `review:${pipeline}`),
   // A plan's Discard at its gate, in the Work view, on the Hub's item or in the sheet that
-  // answers another repository's (runs-view-gate.js, hub-launch.js, hub-answer.js). The plan is the
-  // one the planner's run `plan` wrote: another plan at the gate, asked for meanwhile, asks
-  // anew.
+  // answers another repository's (runs-view-gate.js, hub-launch.js, hub-answer-gate.js). The
+  // plan is the one the planner's run `plan` wrote: another plan at the gate, asked for
+  // meanwhile, asks anew.
   gateDiscard: (repo, pipeline, { plan = null } = {}) =>
     lasting(
       armKey("gate-discard", pipeline, {
