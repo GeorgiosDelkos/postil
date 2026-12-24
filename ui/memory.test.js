@@ -14,8 +14,9 @@ import {
   partitionPointers,
   replyProblem,
 } from "./memory.js";
-import { memoryDialog, rememberDialog } from "./memory-dialog.js";
+import { memoryDialog } from "./memory-dialog.js";
 import { findingMemories, findingMemoryLink, memoryTab, runMemory } from "./memory-tab.js";
+import { rememberDialog } from "./remember-dialog.js";
 
 const strong = {
   id: "mem_01A",
