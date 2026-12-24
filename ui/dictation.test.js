@@ -102,17 +102,19 @@ test("a box started while another records keeps its options once the other is id
     const heard = [];
     // Hold-to-talk in the second box, with the composer's spoken "save" (ui/app.js).
     startDictationFor(second, {
-      onFinal: (text) => {
-        heard.push(text);
-        return true;
-      },
+      onFinal: (text) => () => heard.push([text, second.value]),
     });
 
-    // The first box ends, and the second starts in its place.
+    second.value = "fix the race";
+    second.setSelectionRange(8, 12);
+
+    // The first box ends, and the second starts in its place, over what is selected there.
     page.emit({ type: "state", state: "idle" });
+    page.emit({ type: "transcript", text: "sa", isFinal: false });
+    assert.equal(second.value, "fix the sa");
     page.emit({ type: "transcript", text: "save", isFinal: true });
-    assert.deepEqual(heard, ["save"]);
-    assert.equal(second.value, "", "what the option took is not typed");
+    assert.deepEqual(heard, [["save", "fix the race"]], "the box is as it was by then");
+    assert.equal(second.value, "fix the race", "what the option took is not typed");
     assert.equal(first.value, "");
     page.emit({ type: "state", state: "idle" });
   } finally {

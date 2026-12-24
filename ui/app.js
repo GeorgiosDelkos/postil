@@ -1480,12 +1480,12 @@ holdToTalk({
 
     return {
       onFinal(text) {
-        if (normalizeVoice(text) !== "save") return false;
+        if (normalizeVoice(text) !== "save") return null;
 
-        showToast("Save");
-        code.closeComposer({ save: true });
-
-        return true;
+        return () => {
+          showToast("Save");
+          code.closeComposer({ save: true });
+        };
       },
     };
   },

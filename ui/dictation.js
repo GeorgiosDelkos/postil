@@ -78,8 +78,9 @@ let active = null;
 let pendingStart = null;
 
 // Starts dictation in `input` if a widget is attached to it. Returns true if started or already
-// active on that input. Optional `onFinal(text)` can inspect/intercept the final utterance and
-// return `true` to drop the dictated text (used by step 10.3 for spoken "save" in the composer).
+// active on that input. Optional `onFinal(text)` sees the final utterance, and returns what to do
+// in place of writing it, or null. That runs once the words not final yet are out of the box, so
+// the composer's spoken "save" (step 10.3) does not save itself as part of the note.
 export function startDictationFor(input, options) {
   const widget = input ? attached.get(input) : null;
   if (!widget) return false;
@@ -119,6 +120,8 @@ export function attachDictation(input, { onError = showError } = {}) {
 
   let state = "idle";
   let range = null;
+  // What was selected where the words go, which the first of them replace.
+  let replaced = "";
   let hasPartial = false;
   let lastTranscript = "";
   let committedPrefix = "";
@@ -152,6 +155,13 @@ export function attachDictation(input, { onError = showError } = {}) {
   // Whether the caret is elsewhere than at the end of `range`, where writing leaves it.
   const caretMoved = () => input.selectionStart !== range.end || input.selectionEnd !== range.end;
 
+  // The next words go to the caret, over what is selected there.
+  function aimAtCaret() {
+    range = caret();
+    replaced = input.value.slice(range.start, range.end);
+    hasPartial = false;
+  }
+
   // Forgets the utterance: the next words begin a new one, at the caret.
   function forgetUtterance() {
     range = null;
@@ -164,8 +174,7 @@ export function attachDictation(input, { onError = showError } = {}) {
     if (!range || composing) return;
 
     committedPrefix = lastTranscript;
-    range = caret();
-    hasPartial = false;
+    aimAtCaret();
   }
 
   function writeInsertion(targetRange, insertText) {
@@ -179,9 +188,9 @@ export function attachDictation(input, { onError = showError } = {}) {
     return next.range;
   }
 
-  // Takes back the words written that are not final yet.
+  // Takes back the words written that are not final yet, and puts back what they replaced.
   function dropPartial() {
-    if (range && hasPartial && range.end > range.start) writeInsertion(range, "");
+    if (range && hasPartial && range.end > range.start) writeInsertion(range, replaced);
   }
 
   function applyTranscript(text, isFinal) {
@@ -197,9 +206,11 @@ export function attachDictation(input, { onError = showError } = {}) {
       return;
     }
 
-    if (isFinal && finalInterceptor?.(text)) {
+    const instead = isFinal ? finalInterceptor?.(text) : null;
+    if (instead) {
       dropPartial();
       forgetUtterance();
+      instead();
 
       return;
     }
@@ -209,10 +220,7 @@ export function attachDictation(input, { onError = showError } = {}) {
 
     lastTranscript = text;
     const delta = sliceDelta(text, committedPrefix);
-    if (!range) {
-      range = caret();
-      hasPartial = false;
-    }
+    if (!range) aimAtCaret();
 
     // Do not erase a fresh user selection when an update only revises the committed prefix.
     const keepsSelection = !hasPartial && delta === "" && range.end > range.start;
@@ -306,7 +314,7 @@ export function attachDictation(input, { onError = showError } = {}) {
     active = controller;
     input.focus();
     forgetUtterance();
-    range = caret();
+    aimAtCaret();
     pendingEvent = null;
     deferredFinal = null;
     finalInterceptor = typeof options.onFinal === "function" ? options.onFinal : null;
