@@ -33,7 +33,8 @@ export function hubSelection({
 }) {
   const { choose, retryFailedPreview, autoEvaluateIfStale } = lanes;
 
-  // The engineer picked something themselves: what was waited for is not opened over it.
+  // The engineer picked something themselves: what was waited for is not opened over it, and the
+  // finished work kept in sight for the last pick (`pinnedWorkKey`) may go.
   function letGoOfPending() {
     ui.pendingSelectIssue = null;
     ui.pendingSelectPlan = null;
