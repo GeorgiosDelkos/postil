@@ -1,5 +1,5 @@
 // Shared diff-line text rendering and progressive tree-sitter syntax highlighting used by both
-// `ui/changes-view.js` and `ui/pr-review-panel.js`.
+// `ui/changes-view.js` and `ui/pr-review-diff.js`.
 
 import { el } from "./dom.js";
 
