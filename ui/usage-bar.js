@@ -6,7 +6,7 @@
 
 import { el } from "./dom.js";
 import { agentLogoIcon } from "./ui-icons.js";
-import { fetchSettingsJson as request } from "./settings-controls.js";
+import { fetchSettingsJson as request } from "./settings-requests.js";
 import {
   highestQuotaTone,
   mergeUsageView,
