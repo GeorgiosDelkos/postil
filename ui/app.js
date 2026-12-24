@@ -1905,6 +1905,17 @@ function goToMap() {
   }
 }
 
+// Focuses the file filter, as Cmd-P does. Nothing to find on the welcome screen.
+function goToFile() {
+  if (welcome.isShown() || !state.projectOpen) return;
+  if (hub.isShown()) hideHub();
+  // The filter is in the file list, which focus mode or a collapsed drawer hides.
+  showFiles();
+  files.openFilter();
+}
+
+// ---- The map and the code ----------------------------------------------------------------
+
 // Opens the map at node `nodeId` of diagram `diagramId`, a click on its stripe or chip in the
 // code.
 function openNodeInMap(diagramId, nodeId) {
@@ -1939,15 +1950,6 @@ async function writeOnAnchor(anchor, intent) {
 
   const range = { start: anchor.lines.start - 1, end: anchor.lines.end - 1 };
   code.openComposer(range, { intent });
-}
-
-// Focuses the file filter, as Cmd-P does. Nothing to find on the welcome screen.
-function goToFile() {
-  if (welcome.isShown() || !state.projectOpen) return;
-  if (hub.isShown()) hideHub();
-  // The filter is in the file list, which focus mode or a collapsed drawer hides.
-  showFiles();
-  files.openFilter();
 }
 
 // ---- Settings -----------------------------------------------------------------------------

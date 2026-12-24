@@ -9,7 +9,7 @@ import { readChoice, saveChoice } from "./storage.js";
 const MAP_BESIDE_KEY = "postil.mapBeside";
 const TRAY_OPEN_KEY = "postil.readerTrayOpen";
 
-// `views()` gives the tray and the map, which are built later. `inWorkspace()` is whether the
+// `views()` gives the tray and the map; the map is built later. `inWorkspace()` is whether the
 // workspace is in view rather than the Hub, `isProjectInView()` whether it is on screen with a
 // project, and `backToWorkspace(openMap)` brings it back for the rail's buttons (app.js).
 // `onDraw(shown)` runs as the panes are drawn, with whether the map shows.
