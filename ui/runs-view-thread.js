@@ -208,7 +208,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     });
   }
 
-  // Where the review of the pull request of thread `record` stands (timeline-model.js,
+  // Where the review of the pull request of thread `record` stands (review-standing.js,
   // `reviewStanding`, which the Hub's Review stage reads too): its own `review` by the
   // settings' reviewers, a review stage of `pipeline`, a read-only review of the pull request
   // among the pipelines, a fix of it, or what GitHub decided. `workIds` are the runs that could

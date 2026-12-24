@@ -12,53 +12,41 @@ const lastRunAt = (ids) => Math.max(0, ...ids.map(runAt));
 // its end and was read, with findings or without: one known only by its runs' summaries, whose
 // findings were not read yet, is not. `at` is the number of its last run.
 export function summarizePostFixReview(postFixReview) {
-  if (!postFixReview) {
-    return {
-      live: false,
-      failed: false,
-      stopped: false,
-      done: false,
-      findings: 0,
-      label: "",
-      at: 0,
-    };
-  }
+  const review = postFixReview ?? {};
+  const stages = review.stages ?? [];
+  const live = Boolean(review.live || stages.some((stage) => isLive(stage)));
+  const read = stages.length > 0 && stages.every((stage) => Array.isArray(stage.entries));
+  const outcome = live ? null : (review.outcome ?? (read ? reviewOutcome(review) : null));
 
-  const live = Boolean(postFixReview.live || postFixReview.stages?.some((stage) => isLive(stage)));
-  const hasFullStages =
-    Array.isArray(postFixReview.stages) &&
-    postFixReview.stages.length > 0 &&
-    postFixReview.stages.every((s) => Array.isArray(s.entries));
-  const outcome = !live
-    ? (postFixReview.outcome ?? (hasFullStages ? reviewOutcome(postFixReview) : null))
-    : null;
-  const findings = postFixReview.findings?.length ?? postFixReview.findingsCount ?? 0;
+  // Without an outcome, the runs' summaries tell a review that did not end well.
+  const byRuns = !live && !outcome;
   const failed =
-    outcome?.tone === "failed" ||
-    (!outcome && !live && Boolean(postFixReview.stages?.some((s) => s.status === "failed")));
+    outcome?.tone === "failed" || (byRuns && stages.some((stage) => stage.status === "failed"));
   const stopped =
     outcome?.icon === "stopped" ||
-    Boolean(postFixReview.stopped) ||
-    (!outcome &&
-      !live &&
-      Boolean(postFixReview.stages?.some((s) => s.endReason && s.endReason !== "end_turn")));
+    Boolean(review.stopped) ||
+    (byRuns && stages.some((stage) => stage.endReason && stage.endReason !== "end_turn"));
 
   return {
     live,
     failed,
     stopped,
-    done: Boolean(outcome) && !live && !failed && !stopped,
-    findings,
+    done: Boolean(outcome) && !failed && !stopped,
+    findings: review.findings?.length ?? review.findingsCount ?? 0,
     label: outcome?.label ?? "",
-    at: lastRunAt((postFixReview.stages ?? []).map((stage) => stage?.id)),
+    at: lastRunAt(stages.map((stage) => stage?.id)),
   };
 }
 
+// The stages of `pipeline` that reviewed its own work and completed.
+const laneReviews = (pipeline) =>
+  (pipeline?.stages ?? []).filter(
+    (stage) => stage.kind === "reviewPropose" && stage.status === "completed",
+  );
+
 // Whether `pipeline` reviewed its own work, as one of its stages.
 export function laneReviewed(pipeline) {
-  return (pipeline?.stages ?? []).some(
-    (st) => st.kind === "reviewPropose" && st.status === "completed",
-  );
+  return laneReviews(pipeline).length > 0;
 }
 
 // Where the review of a pull request stands, `{ state, source, findings, why }`. The state:
@@ -130,15 +118,11 @@ export function reviewStanding({
     mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");
   }
 
-  if (lane.some(laneReviewed)) {
+  const ownReviews = lane.flatMap(laneReviews);
+  if (ownReviews.length > 0) {
     mark("lane", "lane");
-    // Who reviewed in the lane: the agents of its review stages that completed.
-    const reviewers = lane
-      .flatMap((pipeline) => pipeline?.stages ?? [])
-      .filter((st) => st.kind === "reviewPropose" && st.status === "completed")
-      .map((st) => st.agent)
-      .filter(Boolean);
-    marks.at(-1).by = [...new Set(reviewers)];
+    // Who reviewed in the lane: the agents of its review stages.
+    marks.at(-1).by = [...new Set(ownReviews.map((stage) => stage.agent).filter(Boolean))];
   }
 
   for (const state of ["open", "done", "stale", "lane"]) {

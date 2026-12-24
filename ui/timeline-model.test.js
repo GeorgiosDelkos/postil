@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  buildItemTimeline,
-  defaultStageForTimeline,
-  resolveInspectedStage,
-} from "./timeline-model.js";
+import { buildItemTimeline, defaultStageForTimeline, inspectedStage } from "./timeline-model.js";
 import { formatElapsed } from "./timeline-parts.js";
 import { issueStageOfPipeline } from "./pipeline-rules.js";
 import { prNextStep, reviewStanding, summarizePostFixReview } from "./review-standing.js";
@@ -61,7 +57,7 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   assert.equal(evaluating.defaultStageId, "triage");
   assert.equal(evaluating.stages[0].state, "active");
   assert.equal(evaluating.stages[0].subline, "Updated 2m ago");
-  assert.equal(evaluating.microBadge.label, "Eval…");
+  assert.equal(evaluating.stages[0].headline, "Evaluating issue against codebase…");
 
   const possiblyFixed = buildItemTimeline(
     issueItem({
@@ -77,8 +73,7 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   );
   assert.equal(possiblyFixed.defaultStageId, "triage");
   assert.equal(possiblyFixed.stages[0].state, "attention");
-  assert.match(possiblyFixed.stages[0].actionHint, /Close Issue/);
-  assert.equal(possiblyFixed.microBadge.label, "Fixed?");
+  assert.equal(possiblyFixed.stages[0].headline, "May already be fixed in codebase");
 
   const evalFailed = buildItemTimeline(
     issueItem({
@@ -117,8 +112,8 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
     }),
   );
   assert.equal(gated.defaultStageId, "plan");
-  assert.equal(gated.microBadge.label, "Plan Gate");
-  assert.ok(gated.stages[1].chips.some((c) => c.label === "Judge: approve"));
+  assert.equal(gated.stages[1].headline, "Plan Gate waiting for your approval");
+  assert.match(gated.stages[1].subline, /judge proposals ready to review/);
 
   const stoppedInPlanJudge = buildItemTimeline(
     issueItem({
@@ -141,7 +136,6 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   assert.equal(stoppedInPlanJudge.stages[1].state, "attention");
   assert.equal(stoppedInPlanJudge.stages[1].headline, "Planning stopped");
   assert.equal(stoppedInPlanJudge.stages[2].state, "upcoming");
-  assert.equal(stoppedInPlanJudge.microBadge.label, "Plan");
 
   // 3. Live Implement with permission request surfaces attention immediately.
   const nowMs = 1_700_000_125_000;
@@ -246,7 +240,7 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   );
   assert.equal(readyMerge.stages.find((s) => s.id === "review_ci").state, "done");
   assert.equal(readyMerge.defaultStageId, "merge");
-  assert.equal(readyMerge.microBadge.label, "Merge");
+  assert.equal(readyMerge.stages.at(-1).state, "attention");
 });
 
 test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI action-required", () => {
@@ -273,7 +267,7 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
   });
   assert.equal(nonActivePr.defaultStageId, "review_ci");
   assert.equal(nonActivePr.stages[1].state, "attention");
-  assert.equal(nonActivePr.stages[1].actionHint, "Submit PR Review →");
+  assert.equal(nonActivePr.stages[1].next, "submit");
 
   // Non-active Hard-lane planning, read from the Hub summary's stage kinds.
   const nonActiveHardPlan = buildItemTimeline(
@@ -319,7 +313,6 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
   assert.equal(writablePerm.stages[1].title, "Fix PR");
   assert.equal(writablePerm.stages[1].state, "attention");
   assert.equal(writablePerm.defaultStageId, "fix");
-  assert.equal(writablePerm.microBadge.label, "Needs you");
 
   // PR with `ACTION_REQUIRED` CI check does not fall through to ready-to-merge.
   const actionCi = buildItemTimeline({
@@ -451,12 +444,10 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
   assert.equal(afterDone, "implement");
 
   const tl = buildItemTimeline(issueItem({ pipeline: null }));
-  const manual = resolveInspectedStage(tl, "merge");
-  assert.equal(manual.stage.id, "merge");
-  assert.equal(manual.isManual, true);
-  const fallback = resolveInspectedStage(tl, "nonexistent");
-  assert.equal(fallback.stage.id, "triage");
-  assert.equal(fallback.isManual, false);
+  assert.equal(inspectedStage(tl, "merge").id, "merge");
+  assert.equal(inspectedStage(tl, "nonexistent").id, "triage");
+  assert.equal(inspectedStage(tl).id, "triage");
+  assert.equal(inspectedStage(null), null);
 
   assert.equal(formatElapsed(100, 145_000), "45s");
   assert.equal(formatElapsed(100, 290_000), "3m 10s");
@@ -654,13 +645,10 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
   const reviewStage = issueFixingPr.stages.find((s) => s.id === "review_ci");
   assert.equal(reviewStage.state, "active");
   assert.equal(reviewStage.headline, "Fixing PR · Implementer…");
-  assert.ok(
-    reviewStage.chips.some((c) => c.label === "Review: 2 findings" && c.tone === "warn"),
-    JSON.stringify(reviewStage.chips),
-  );
-  assert.ok(
-    !reviewStage.chips.some((c) => c.label === "Review: Not reviewed"),
-    JSON.stringify(reviewStage.chips),
+  assert.deepEqual(
+    [reviewStage.review.state, reviewStage.review.findings],
+    ["open", 2],
+    "what the posted review found is still open",
   );
 });
 
@@ -710,7 +698,6 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   const fresh = review(item());
   assert.equal(fresh.state, "attention");
   assert.equal(fresh.headline, "Draft PR open · review before triggering CI");
-  assert.equal(fresh.actionHint, "Review the Draft →");
   assert.match(fresh.subline, /starts CI; it does not review/);
 
   // Reviewed on GitHub, or by a read-only review here that was posted clean: Mark ready is next,
@@ -730,7 +717,6 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
     const stage = review(reviewed);
     assert.equal(stage.state, "attention");
     assert.equal(stage.headline, "Draft PR reviewed · mark ready to start CI");
-    assert.equal(stage.actionHint, "Mark ready (starts CI) →");
     assert.equal(stage.next, "ready");
     assert.equal(stage.review.state, "done");
   }
@@ -752,7 +738,7 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
       review(item({ hubItem: { ...ran, reviewDecision: "APPROVED" } })),
     ];
     for (const stage of stages) {
-      const words = [stage.headline, stage.subline, stage.actionHint].join(" | ");
+      const words = [stage.headline, stage.subline].join(" | ");
       assert.doesNotMatch(words, /start(s)? CI|CI starts|triggering CI/, words);
     }
   }
@@ -766,7 +752,6 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(ranFresh.subline, "Marking it ready does not review");
   const ranReviewed = review(item({ hubItem: { ...ran, reviewDecision: "APPROVED" } }));
   assert.equal(ranReviewed.headline, "Draft PR reviewed · its checks ran · mark it ready");
-  assert.equal(ranReviewed.actionHint, "Mark ready →");
   assert.equal(ranReviewed.next, "ready");
 
   // Skipped checks did not run (Postil's own workflows skip drafts): CI still starts on ready.
@@ -775,11 +760,13 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
     item({ hubItem: { ...draft, checks: [skipped], reviewDecision: "APPROVED" } }),
   );
   assert.equal(skippedReviewed.headline, "Draft PR reviewed · mark ready to start CI");
-  assert.equal(skippedReviewed.actionHint, "Mark ready (starts CI) →");
   const skippedFresh = review(item({ hubItem: { ...draft, checks: [skipped] } }));
   assert.equal(skippedFresh.subline, "Marking it ready starts CI; it does not review");
   const mixed = { ...ran, checks: [skipped, ...ran.checks], reviewDecision: "APPROVED" };
-  assert.equal(review(item({ hubItem: mixed })).actionHint, "Mark ready →");
+  assert.equal(
+    review(item({ hubItem: mixed })).headline,
+    "Draft PR reviewed · its checks ran · mark it ready",
+  );
 
   assert.equal(reviewStanding().state, "none");
   assert.equal(reviewStanding({ postFix: summarizePostFixReview(null) }).state, "none");
@@ -923,7 +910,6 @@ test("failing checks come before what a review of the pull request left to do", 
       status,
     );
     assert.match(failing.headline, /^CI failing/, status);
-    assert.equal(failing.actionHint, "Fix Failing CI →", status);
 
     // With the checks passing the review is what waits, as before.
     const passing = reviewOfPr(openPr("SUCCESS", { pipeline: readerOf(status) }));
@@ -964,7 +950,7 @@ test("commits of the pull request's own thread that are not pushed lead over fai
   const ahead = reviewOfPr(
     openPr("FAILURE", { pipeline: readerOf("completed", { writablePr: true }), thread }),
   );
-  assert.deepEqual([ahead.next, ahead.ahead, ahead.checksFailing], ["push", true, true]);
+  assert.deepEqual([ahead.next, ahead.checksFailing], ["push", true]);
   assert.equal(ahead.unpushedFix, null);
 });
 
@@ -972,8 +958,8 @@ test("a fix of another pipeline that is not pushed is what the pull request wait
   const unpushedFix = { pipelineId: "R3", threadId: "R3", agent: "Claude" };
   const waits = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("completed"), unpushedFix }));
   assert.deepEqual(
-    [waits.state, waits.next, waits.headline, waits.actionHint],
-    ["attention", "push", "A fix by Claude is not pushed yet", "Open the Fix →"],
+    [waits.state, waits.next, waits.headline],
+    ["attention", "push", "A fix by Claude is not pushed yet"],
   );
   assert.deepEqual(waits.unpushedFix, unpushedFix);
   assert.equal(waits.checksFailing, true);
@@ -1258,10 +1244,9 @@ test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)"
     const discarded = buildItemTimeline(item);
     assert.equal(discarded.defaultStageId, "triage");
     assert.equal(discarded.needsAttention, false);
-    assert.equal(discarded.stages[0].actionHint, "Pick Lane & Launch →");
+    assert.equal(discarded.stages[0].headline, "Ready to plan or implement");
     assert.equal(discarded.stages[1].state, "upcoming");
     assert.equal(discarded.stages[1].headline, "Plan discarded (Hard lane, R6)");
-    assert.notEqual(discarded.stages[1].actionHint, "Retry Stage →");
     for (const stage of discarded.stages.slice(2)) assert.equal(stage.state, "upcoming");
   }
 
@@ -1282,7 +1267,7 @@ test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)"
     issueItem({ pipeline: stopped, thread: { id: "R6", state: "open" } }),
   );
   assert.equal(onlyStopped.stages[1].headline, "Planning stopped");
-  assert.equal(onlyStopped.stages[1].actionHint, "Retry Stage →");
+  assert.equal(onlyStopped.stages[1].state, "attention");
 });
 
 test("a lane discarded while it built leaves the issue to start afresh, unless it opened a PR (#269)", () => {
@@ -1324,13 +1309,11 @@ test("a lane discarded while it built leaves the issue to start afresh, unless i
       const timeline = buildItemTimeline(item);
       assert.equal(timeline.defaultStageId, "triage");
       assert.equal(timeline.needsAttention, false);
-      assert.equal(timeline.stages[0].actionHint, "Pick Lane & Launch →");
+      assert.equal(timeline.stages[0].headline, "Ready to plan or implement");
       const build = timeline.stages.find((stage) => stage.id === "implement");
       assert.equal(build.state, "upcoming");
       assert.equal(build.headline, said);
-      assert.equal(build.actionHint, "");
       for (const stage of timeline.stages.slice(1)) assert.equal(stage.state, "upcoming");
-      assert.ok(timeline.stages.every((stage) => !/Relaunch/.test(stage.actionHint)));
     }
   }
 

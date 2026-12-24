@@ -63,7 +63,7 @@ const ASK = {
 };
 
 // What the button of a lane at its Review stage says for the step the stage names next
-// (timeline-model.js, `next`), whatever its state: a review that failed is run again, not
+// (timeline-review.js, `next`), whatever its state: a review that failed is run again, not
 // fixed. A step not named here ("work", "wait", "merge", none) says what the stage's state
 // does.
 const REVIEW_ASK = {
@@ -202,7 +202,7 @@ function groupOf(stage, timeline) {
 function askOf(item, stage, run) {
   if (run?.status === "waiting") return "Answer";
 
-  // The Review stage names what is next (timeline-model.js, `next`), and its headline says it:
+  // The Review stage names what is next (timeline-review.js, `next`), and its headline says it:
   // the button says the same, so a reviewed draft asks to be marked ready, not reviewed again.
   // Commits GitHub does not have are pushed before anything is reviewed or fixed again.
   if (stage.id === "review_ci" && Object.hasOwn(REVIEW_ASK, stage.next ?? "")) {
@@ -263,7 +263,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   // whatever its stage leads with: a review to post, a fix to push.
   const checksFail =
     group === "you" && stages.some((each) => each.id === "review_ci" && each.checksFailing);
-  const said = stage.headline ?? item.timeline?.headline ?? "";
+  const said = stage.headline ?? "";
   const why = !checksFail
     ? said
     : said.startsWith("CI failing")

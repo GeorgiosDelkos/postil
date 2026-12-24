@@ -1128,7 +1128,7 @@ export function runsView({
 
     // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again. So
     // is a finished lane whose thread was discarded before it opened a pull request: the issue
-    // reads as not started (timeline-model.js `isLaneDiscarded`).
+    // reads as not started (pipeline-rules.js `isItemLaneDiscarded`).
     const dropped =
       pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
     const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;

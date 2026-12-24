@@ -1,16 +1,12 @@
 // The last two stages of an issue's and of a pull request's timeline: Review & CI, and Merge.
 
+import { countText } from "./dom.js";
 import { checksRanOn, isConflictingPr, summarizePrReadiness, unpushedState } from "./hub.js";
 import { isLive } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
 import { reviewStanding, evaluatePostedPrReview } from "./review-standing.js";
-import { effectivePullRequest } from "./pipeline-rules.js";
-import {
-  truncateText,
-  mapReadinessTone,
-  runAgentSubline,
-  runAttentionReason,
-} from "./timeline-parts.js";
+import { effectivePullRequest, pullRequestFacts } from "./pipeline-rules.js";
+import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 
 export function buildReviewAndCiStage({
   prItem,
@@ -32,11 +28,13 @@ export function buildReviewAndCiStage({
   unpushedFix = null,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
-  const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
-  const prOpen = prItem ? true : pr?.state === "open";
-  const prMerged = !prItem && pr?.state === "merged";
-  const prClosed = !prItem && pr?.state === "closed";
-  const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
+  const {
+    number: prNumber,
+    draft: prDraft,
+    open: prOpen,
+    merged: prMerged,
+    closed: prClosed,
+  } = pullRequestFacts(prItem, pr);
   const threadMatchesPr =
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
   // Commits made on a head the pull request has moved on from are no push (`unpushedState`;
@@ -60,11 +58,6 @@ export function buildReviewAndCiStage({
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
 
-  // Most repositories run CI on drafts: once a check ran, marking it ready starts none.
-  const draftCiRan = checksRanOn(prItem);
-  const readyAsk = draftCiRan
-    ? "Marking it ready does not review"
-    : "Marking it ready starts CI; it does not review";
   const prReviewLive = Boolean(
     prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
   );
@@ -112,7 +105,6 @@ export function buildReviewAndCiStage({
     fixSuppressesChangesRequested,
     reviewClearedWithoutFix,
     postedUnfixedFindingsCount,
-    changesRequestedLocally,
   } = posted;
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
@@ -141,45 +133,10 @@ export function buildReviewAndCiStage({
   // What the review found counts until the work is changed: after that it is of before.
   const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
 
-  const chips = [];
-  if (readiness) {
-    const showPostedChip = Boolean(reviewSubmitted && readiness.review.label === "Not reviewed");
-    chips.push({
-      label: showPostedChip
-        ? fixedAfterReview
-          ? "Review: Fixes pushed"
-          : postedUnfixedFindingsCount > 0
-            ? `Review: ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`
-            : changesRequestedLocally
-              ? "Review: Changes requested"
-              : "Review: Posted"
-        : `Review: ${readiness.review.label}`,
-      tone: showPostedChip
-        ? fixedAfterReview || reviewClearedWithoutFix
-          ? "ok"
-          : "warn"
-        : mapReadinessTone(readiness.review.tone),
-    });
-    chips.push({
-      label: `CI: ${readiness.failures.label}`,
-      tone: mapReadinessTone(readiness.failures.tone),
-    });
-    if (readiness.counts.total > 0) {
-      chips.push({
-        label: `Tests: ${readiness.tests.label}`,
-        tone: mapReadinessTone(readiness.tests.tone),
-      });
-    }
-  }
-
-  if (ahead) chips.push({ label: "Unpushed commits", tone: "warn" });
-  if (hasConflicts) chips.push({ label: "Merge conflicts", tone: "bad" });
-
   let state = "upcoming";
   let headline = "Waiting for pull request";
   let subline = "";
   let preview = "";
-  let actionHint = "";
 
   // Failed for what GitHub says of the pull request, not for a run of Postil's.
   let byChecks = false;
@@ -205,7 +162,6 @@ export function buildReviewAndCiStage({
       next = "respond";
       headline = permOrQuestion;
       subline = runAgentSubline(liveRun, null, nowMs);
-      actionHint = "Respond Now →";
     } else if (isFollowUpLive) {
       state = "active";
       next = "work";
@@ -222,7 +178,6 @@ export function buildReviewAndCiStage({
             ? `Fixing PR · ${stage?.label ?? "Implementer"}…`
             : `${stage?.label ?? "Reviewing PR"}…`;
       subline = runAgentSubline(liveRun, stage, nowMs);
-      if (state === "attention") actionHint = "Approve Plan →";
     } else if (postFix.live) {
       state = "active";
       next = "wait";
@@ -239,134 +194,75 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "push";
       headline = "Unpushed fixes ready to push";
-      actionHint = "Review & Push Updates →";
     } else if (fixToPush && !ahead) {
       state = "attention";
       next = "push";
       headline = `A fix by ${fixToPush.agent || "an agent"} is not pushed yet`;
       subline = "Its commits wait in the fix's own thread";
-      actionHint = "Open the Fix →";
     } else if (prReviewFailed && !olderReadOnlyReview && !checksLead) {
       const failed = prPipeline.stages?.find((st) => st.status === "failed");
       state = "failed";
       next = "review";
       headline = `${failed?.label ?? "PR review"} failed`;
       preview = truncateText(failed?.error ?? "Retry PR review", 140);
-      actionHint = "Retry Review →";
     } else if (prReviewNeedsDecision && !olderReadOnlyReview) {
       state = "attention";
       next = "respond";
       headline = "PR review needs your decision";
       preview = truncateText(prPipeline.decision?.reason ?? "", 140);
-      actionHint = "Answer Decision →";
     } else if (prReviewStopped && !olderReadOnlyReview && !checksLead) {
       state = "attention";
       next = "review";
       headline = "PR review stopped";
-      actionHint = "Retry Review →";
     } else if (postFix.failed) {
       state = "failed";
       next = "review";
       headline = "Final review failed";
-      actionHint = "Inspect or Re-run Review →";
     } else if (postFix.stopped) {
       state = "attention";
       next = "review";
       headline = "Final review stopped";
-      actionHint = "Re-run Review or Push →";
     } else if (foundHere) {
       state = "attention";
       next = "fix";
-      headline = `Final review found ${postFix.findings} ${postFix.findings === 1 ? "issue" : "issues"}`;
-      actionHint = "Fix Findings →";
+      headline = `Final review found ${countText(postFix.findings, "issue")}`;
     } else if (prReviewUnposted && !olderReadOnlyReview && !checksLead) {
       const n = prPipeline.findings?.length ?? 0;
       state = "attention";
       next = "submit";
       headline =
         n > 0
-          ? `PR review ready · ${n} ${n === 1 ? "finding" : "findings"}`
+          ? `PR review ready · ${countText(n, "finding")}`
           : "PR review clean · ready to submit";
-      actionHint = "Submit PR Review →";
     } else if (ahead) {
       state = "attention";
       next = "push";
       headline = "Unpushed fixes ready to push";
-      actionHint = "Review & Push Updates →";
-    } else if (hasConflicts && hasFailingCi) {
+    } else if (hasConflicts || hasFailingCi) {
       state = "failed";
       byChecks = true;
       next = "fix-ci";
-      headline = "Merge conflicts & failing CI";
-      preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
-
-      // The conflicts alone: fixing the checks is the step after, on the merged branch.
-      actionHint = "Resolve Conflicts →";
-    } else if (hasConflicts) {
-      state = "failed";
-      byChecks = true;
-      next = "fix-ci";
-      headline = "Merge conflicts with base branch";
-      actionHint = "Resolve Conflicts →";
-    } else if (hasFailingCi) {
-      state = "failed";
-      byChecks = true;
-      next = "fix-ci";
-      headline = `CI failing (${readiness?.failures.detail || "check logs"})`;
-      preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
-      actionHint = "Fix Failing CI →";
+      headline = !hasConflicts
+        ? `CI failing (${readiness?.failures.detail || "check logs"})`
+        : hasFailingCi
+          ? "Merge conflicts & failing CI"
+          : "Merge conflicts with base branch";
+      if (hasFailingCi) preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
     } else if (hasActionCi) {
       state = "attention";
       next = "checks";
       headline = `CI requires action (${readiness?.failures.detail || "approval needed"})`;
-      actionHint = "Inspect CI Checks →";
     } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
       state = "attention";
       next = "fix";
       headline = "Changes requested on GitHub";
-      actionHint = "Address PR Comments →";
     } else if (postedUnfixedFindingsCount > 0) {
       state = "attention";
       next = "fix";
-      headline = `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"} to address`;
-      actionHint = "Fix PR →";
-    } else if (prDraft && standing.state === "done") {
-      state = "attention";
-      next = "ready";
-      headline = draftCiRan
-        ? "Draft PR reviewed · its checks ran · mark it ready"
-        : "Draft PR reviewed · mark ready to start CI";
-      subline = "Marking it ready promotes the draft on GitHub";
-      actionHint = draftCiRan ? "Mark ready →" : "Mark ready (starts CI) →";
-    } else if (prDraft && standing.state === "open") {
-      // A review of the pull request that was not posted, behind a fix of before it.
-      state = "attention";
-      next = "fix";
-      headline = "Draft PR reviewed · its findings are open";
-      subline = readyAsk;
-      actionHint = "See the Findings →";
-    } else if (prDraft && standing.state === "stale") {
-      state = "attention";
-      next = "review";
-      headline = "Draft PR · reviewed before the last commits";
-      subline = draftCiRan
-        ? "Review the new commits; marking it ready does not review"
-        : "Review the new commits; marking it ready starts CI and does not review";
-      actionHint = "Review Again →";
-    } else if (prDraft && standing.state === "lane") {
-      state = "attention";
-      next = "review";
-      headline = "Draft PR open · reviewed in the lane only";
-      subline = readyAsk;
-      actionHint = "Review the Draft →";
+      headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;
     } else if (prDraft) {
       state = "attention";
-      next = "review";
-      headline = draftCiRan
-        ? "Draft PR open · review it before marking it ready"
-        : "Draft PR open · review before triggering CI";
-      subline = readyAsk;
-      actionHint = "Review the Draft →";
+      ({ next, headline, subline } = draftSays(standing.state, checksRanOn(prItem)));
     } else if (hasRunningCi) {
       state = "active";
       next = "wait";
@@ -393,12 +289,10 @@ export function buildReviewAndCiStage({
           : (readiness?.counts.passed ?? 0) > 0
             ? `All clear · ${readiness.failures.detail}`
             : "Review approved · ready to merge";
-      if (!reviewed) actionHint = "Review PR →";
     } else if (prOpen) {
       state = "upcoming";
       next = "review";
       headline = "Awaiting review or CI checks";
-      actionHint = "Review PR →";
     }
   }
 
@@ -413,19 +307,58 @@ export function buildReviewAndCiStage({
     next,
     review: standing,
     prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
-    ahead,
     headline,
     subline,
-    chips,
     preview,
-    actionHint,
-    target: {
-      kind: "review_ci",
-      prNumber,
-      prPipelineId: prPipeline?.id ?? null,
-      threadId: thread?.id ?? ownerPipeline?.id ?? null,
-    },
   };
+}
+
+// What the Review stage of a draft waits for and says, from where its review stands
+// (`reviewStanding`). Most repositories run CI on drafts: once a check ran (`ciRan`), marking it
+// ready starts none.
+function draftSays(reviewState, ciRan) {
+  const readyAsk = ciRan
+    ? "Marking it ready does not review"
+    : "Marking it ready starts CI; it does not review";
+  switch (reviewState) {
+    case "done":
+      return {
+        next: "ready",
+        headline: ciRan
+          ? "Draft PR reviewed · its checks ran · mark it ready"
+          : "Draft PR reviewed · mark ready to start CI",
+        subline: "Marking it ready promotes the draft on GitHub",
+      };
+    case "open":
+      // A review of the pull request that was not posted, behind a fix of before it.
+      return {
+        next: "fix",
+        headline: "Draft PR reviewed · its findings are open",
+        subline: readyAsk,
+      };
+    case "stale":
+      return {
+        next: "review",
+        headline: "Draft PR · reviewed before the last commits",
+        subline: ciRan
+          ? "Review the new commits; marking it ready does not review"
+          : "Review the new commits; marking it ready starts CI and does not review",
+      };
+    case "lane":
+      return {
+        next: "review",
+        headline: "Draft PR open · reviewed in the lane only",
+        subline: readyAsk,
+      };
+    default:
+      return {
+        next: "review",
+        headline: ciRan
+          ? "Draft PR open · review it before marking it ready"
+          : "Draft PR open · review before triggering CI",
+        subline: readyAsk,
+      };
+  }
 }
 
 // What the Review stage of a pull request that can be merged says of a review not done, as
@@ -436,9 +369,7 @@ function unreviewedSays(standing) {
   if (standing.state !== "open") return "Not reviewed";
   if (standing.why === "changes") return "Changes requested";
 
-  const found = standing.findings;
-
-  return `${found} ${found === 1 ? "finding" : "findings"} open`;
+  return `${countText(standing.findings, "finding")} open`;
 }
 
 // `mergesHere`: Postil's Merge is offered, as the work that opened the pull request can merge
@@ -453,22 +384,17 @@ export function buildMergeStage({
   mergesHere = null,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
-  const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
-  const prMerged = !prItem && pr?.state === "merged";
-  const prClosed = !prItem && pr?.state === "closed";
-  const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
-  const prOpen = Boolean(prItem || pr?.state === "open");
-
-  const chips = [];
-  if (prNumber) chips.push({ label: `PR #${prNumber}`, tone: prMerged ? "ok" : "neutral" });
-  if (prOpen) {
-    chips.push({ label: prDraft ? "Draft" : "Merge commit", tone: prDraft ? "warn" : "neutral" });
-  }
+  const {
+    number: prNumber,
+    draft: prDraft,
+    open: prOpen,
+    merged: prMerged,
+    closed: prClosed,
+  } = pullRequestFacts(prItem, pr);
 
   let state = "upcoming";
   let headline = "Auto-retires once merged";
   let subline = "";
-  let actionHint = "";
 
   if (skippedByLocalEnd && !hasPr) {
     state = "skipped";
@@ -479,13 +405,12 @@ export function buildMergeStage({
   } else if (prClosed) {
     state = "failed";
     headline = "Closed without merging";
-    actionHint = "Clean Up Worktree →";
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
-    headline = `PR #${prNumber ?? ""} ready to merge`.trim();
+    headline = `PR #${prNumber ?? ""} ready to merge`;
 
     // Postil merges only what a thread of its own opened (docs/design.md, "A pull request is
     // merged from the work that opened it"): the words follow the dock's Merge.
@@ -493,7 +418,6 @@ export function buildMergeStage({
       (mergesHere ?? Boolean(pr))
         ? "Regular merge commit · deletes the local branch & retires item"
         : "Merge it on GitHub";
-    actionHint = "Merge PR →";
   }
 
   return {
@@ -502,13 +426,5 @@ export function buildMergeStage({
     state,
     headline,
     subline,
-    chips,
-    preview: "",
-    actionHint,
-    target: {
-      kind: "merge",
-      prNumber,
-      threadId: thread?.id ?? ownerPipeline?.id ?? null,
-    },
   };
 }

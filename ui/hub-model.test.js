@@ -171,7 +171,6 @@ test("joins issues with linked PRs, attaches linked plans (preferring parent rol
   // #82 (failed review_ci), #170 (merge attention), P2 (publish attention) = 3, NOT 4.
   assert.equal(issueEntry.item.timeline.defaultStageId, "review_ci");
   assert.equal(issueEntry.item.timeline.stages.find((s) => s.id === "review_ci").state, "failed");
-  assert.equal(issueEntry.item.timeline.microBadge.label, "Review failed");
   assert.equal(model.counts.attention, 3);
   assert.equal(model.badge.openCount, 3);
   assert.equal(model.counts.github, 3);

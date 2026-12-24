@@ -32,15 +32,6 @@ export function truncateText(text, maxChars = 140) {
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-export function mapReadinessTone(tone) {
-  if (tone === "done") return "ok";
-  if (tone === "failed") return "bad";
-  if (tone === "attention") return "warn";
-  if (tone === "accent") return "accent";
-
-  return "neutral";
-}
-
 export function runAgentSubline(run, stage, nowMs) {
   const parts = [];
   const agent = run?.agent ?? stage?.agent ?? null;

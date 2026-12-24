@@ -13,10 +13,6 @@ export function isPlanJudgeStageEntry(stage) {
   return stage?.kind === "planJudge";
 }
 
-export function isImplementStageEntry(stage) {
-  return stage?.kind === "implement";
-}
-
 export function isPlanningPhase(pipeline) {
   if (!pipeline) return false;
 
@@ -42,6 +38,20 @@ export function isPlanningPhase(pipeline) {
 // non-active-repo `HubPipelineSummary.pullRequest`).
 export function effectivePullRequest(thread, pipeline) {
   return thread?.pullRequest ?? pipeline?.pullRequest ?? null;
+}
+
+// What the stages say of the pull request, from the Hub's record of it (`prItem`), else from what
+// Postil keeps of the one its thread opened (`pr`). The Hub holds only open ones.
+export function pullRequestFacts(prItem, pr) {
+  const kept = prItem ? null : pr;
+
+  return {
+    number: prItem?.number ?? (Number(prNumberOf(pr?.url)) || null),
+    draft: prItem ? Boolean(prItem.isDraft) : Boolean(pr) && pr.isDraft !== false,
+    open: Boolean(prItem) || pr?.state === "open",
+    merged: kept?.state === "merged",
+    closed: kept?.state === "closed",
+  };
 }
 
 // Whether `pipe` can be shown in this window: it runs here and the runs view knows it.
@@ -119,25 +129,19 @@ export function prStageOfPipeline(pipeline) {
   return pipeline.writablePr ? "fix" : "review_ci";
 }
 
-// Whether `pipeline`, which opened no pull request (`ownPr`), was discarded once it stopped,
-// failed or finished: at its Plan Gate, or after a Stop while it built. Its worktree is gone
-// and its Retry refused, so no stage of it can run again. The issue then reads as one this lane
-// never started, the lane picker leading (or the pull request another opened for it). Read
-// from the thread's state, so a pipeline discarded before it was told apart reads the same.
-function isLaneDiscarded(pipeline, threadState, ownPr) {
-  return (
-    !ownPr &&
-    threadState === "discarded" &&
-    ["stopped", "failed", "completed"].includes(pipeline?.status)
-  );
-}
-
-// Whether issue `item`'s lane pipeline was discarded with nothing of it left (`isLaneDiscarded`),
-// so its issue reads as never started: on its page, and on its timeline lane (#336).
+// Whether issue `item`'s lane pipeline, which opened no pull request, was discarded once it
+// stopped, failed or finished: at its Plan Gate, or after a Stop while it built. Its worktree is
+// gone and its Retry refused, so no stage of it can run again. The issue then reads as one this
+// lane never started, on its page and on its timeline lane (#336), the lane picker leading (or the
+// pull request another opened for it). Read from the thread's state, so a pipeline discarded before
+// it was told apart reads the same.
 export function isItemLaneDiscarded(item) {
   const pipeline = item?.pipeline ?? null;
   const thread = item?.thread ?? null;
-  const ownPr = Boolean(effectivePullRequest(thread, pipeline));
 
-  return isLaneDiscarded(pipeline, effectiveThreadState(thread, pipeline), ownPr);
+  return (
+    !effectivePullRequest(thread, pipeline) &&
+    effectiveThreadState(thread, pipeline) === "discarded" &&
+    ["stopped", "failed", "completed"].includes(pipeline?.status)
+  );
 }

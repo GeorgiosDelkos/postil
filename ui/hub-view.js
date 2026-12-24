@@ -47,7 +47,7 @@ import { effortAsk, settleEfforts } from "./effort.js";
 import { laneOf, laneTag, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { spineView } from "./spine-view.js";
-import { buildItemTimeline, resolveInspectedStage } from "./timeline-model.js";
+import { buildItemTimeline, inspectedStage } from "./timeline-model.js";
 import { issueStageOfPipeline } from "./pipeline-rules.js";
 import { summarizePostFixReview } from "./review-standing.js";
 
@@ -629,7 +629,7 @@ export function hubView({
 
     if (item.threadId) requestThread(item.threadId);
     // A review known only by its runs' summaries says nothing of what it found: its runs are
-    // read, and until then it does not count as done (timeline-model.js, `reviewStanding`).
+    // read, and until then it does not count as done (review-standing.js, `reviewStanding`).
     for (const review of [item.postFixReview, item.prPostFixReview]) {
       for (const stage of review?.stages ?? []) {
         if (stage?.id && !Array.isArray(stage.entries)) requestRun?.(stage.id);
@@ -1102,7 +1102,7 @@ export function hubView({
   function renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds = null) {
     const timeline = selected.timeline;
     const manualStageId = ui.manualStageByItem.get(selected.id) ?? null;
-    const { stage: activeStage } = resolveInspectedStage(timeline, manualStageId);
+    const activeStage = inspectedStage(timeline, manualStageId);
     dom.spine.render(selected.id, timeline, activeStage);
     ui.shownStage = { id: selected.id, lane: laneOf(selected), stageId: activeStage?.id ?? null };
     const picked = ui.stagePickedFor === selected.id;

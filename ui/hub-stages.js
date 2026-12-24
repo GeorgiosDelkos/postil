@@ -141,7 +141,7 @@ export function reviewStageOf(item) {
   return timeline?.stages?.find((stage) => stage.id === "review_ci") ?? null;
 }
 
-// Where the review of the pull request of `item` stands (timeline-model.js, `reviewStanding`).
+// Where the review of the pull request of `item` stands (review-standing.js, `reviewStanding`).
 export function reviewStandingOf(item) {
   return reviewStageOf(item)?.review ?? NO_REVIEW;
 }
