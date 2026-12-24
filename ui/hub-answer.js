@@ -292,7 +292,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       parts.push(list);
     }
 
-    // What the open project's gate shows behind an icon each (runs-view.js, `renderPlanGate`).
+    // What the open project's gate shows behind an icon each (runs-view-gate.js, `renderPlanGate`).
     for (const [heading, items] of planLists(plan)) {
       parts.push(el("h4", "hub-answer-head", heading));
       const list = el("ul", "plan-steps");
