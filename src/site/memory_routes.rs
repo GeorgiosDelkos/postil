@@ -3,7 +3,9 @@
 use wry::http::{Method, Request};
 
 use super::Site;
-use super::http::{Reply, again, not_found, on, parse_body, query_param, query_value, to_json};
+use super::http::{
+    Reply, again, given, not_found, on, parse_body, query_param, query_value, to_json,
+};
 use super::views::{DraftReply, DraftRequest, JoinBundleBody};
 use crate::error::{Error, Result};
 use crate::memory::{MemoryId, RememberRequest, UpgradeS3Request};
@@ -100,8 +102,7 @@ impl Site {
     /// Memory `?id=` whole, with its history.
     fn memory_detail(&self, query: &str) -> Result<Vec<u8>> {
         self.repo()?;
-        let id = query_value(query, "id")
-            .ok_or_else(|| Error::BadRequest("expected ?id=mem_...".to_owned()))?;
+        let id = given(query, "id", "mem_...")?;
         Ok(to_json(&self.memory.detail(MemoryId::parse(&id)?)?))
     }
 

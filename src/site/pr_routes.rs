@@ -1,7 +1,7 @@
-//! The routes of a pull request on GitHub, by its number: `/api/pr` and those under it: its diff,
-//! checks and comments, marking it ready, submitting its review, and the engineer's own draft
-//! comments on it.
+//! The routes of a pull request on GitHub, under `/api/pr/`: its diff, checks and comments, marking
+//! it ready, submitting its review, and the engineer's own draft comments on it.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +10,8 @@ use wry::http::Method;
 
 use super::Site;
 use super::http::{
-    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
+    Reply, filled, given, json_or_error, not_allowed, not_found, on, parse_body, query_param,
+    to_json,
 };
 use crate::error::{Error, Result};
 use crate::lane::WorkKind;
@@ -102,7 +103,7 @@ impl Site {
 
         let number = parse_pr_number_query(query)?;
         let (repo, runner) = self.repo_and_runner()?;
-        let reviewed = super::http::query_param(query, "pipeline")?
+        let reviewed = query_param(query, "pipeline")?
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
             .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
@@ -120,10 +121,7 @@ impl Site {
     }
 
     fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
-        let target = query_value(query, "target")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
-
+        let target = filled(query, "target", "<pr-url-or-number>")?;
         let repo = self.repo()?;
         let (gh, search_path) = self.gh()?;
         let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
@@ -132,10 +130,7 @@ impl Site {
     }
 
     fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
-        let run_id = query_value(query, "run_id")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
-
+        let run_id = filled(query, "run_id", "<actions-run-id>")?;
         let repo = self.repo()?;
         let (gh, search_path) = self.gh()?;
         let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
@@ -219,25 +214,7 @@ impl Site {
 
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
-        let _held =
-            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
-                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
-                    record: crate::error::Record::PrDrafts,
-                    path: path.clone(),
-                    seconds: crate::files::LOCK_WAIT.as_secs(),
-                },
-                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
-                    path: path.clone(),
-                    source,
-                },
-            })?;
-
-        // Not written over: what a newer Postil saved, this one could not read back.
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts {
-                number: request.number,
-            });
-        }
+        let _held = hold_pr_drafts(&path, request.number)?;
 
         let stored = PrDraftCommentsFile {
             version: PR_DRAFTS_VERSION,
@@ -253,22 +230,7 @@ impl Site {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, number);
-        let _held =
-            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
-                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
-                    record: crate::error::Record::PrDrafts,
-                    path: path.clone(),
-                    seconds: crate::files::LOCK_WAIT.as_secs(),
-                },
-                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
-                    path: path.clone(),
-                    source,
-                },
-            })?;
-
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts { number });
-        }
+        let _held = hold_pr_drafts(&path, number)?;
 
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(b"[]".to_vec()),
@@ -291,6 +253,28 @@ fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrRevi
     }
 }
 
+/// Locks the draft comments on pull request `number`, at `path`, for a change to them, until the
+/// file it returns is dropped. Refused when a newer Postil saved them: this one could not read
+/// back what it would write over.
+fn hold_pr_drafts(path: &Path, number: u64) -> Result<File> {
+    let held = crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+        TryLockError::WouldBlock => Error::RecordLocked {
+            record: crate::error::Record::PrDrafts,
+            path: path.to_owned(),
+            seconds: crate::files::LOCK_WAIT.as_secs(),
+        },
+        TryLockError::Error(source) => Error::WritePrDrafts {
+            path: path.to_owned(),
+            source,
+        },
+    })?;
+    if crate::files::is_newer_version(path, PR_DRAFTS_VERSION) {
+        return Err(Error::NewerPrDrafts { number });
+    }
+
+    Ok(held)
+}
+
 /// Where the draft comments on pull request `number` are saved.
 fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
     repo.postil_dir()
@@ -299,8 +283,7 @@ fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
 }
 
 fn parse_pr_number_query(query: &str) -> Result<u64> {
-    let raw = query_value(query, "number")
-        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
+    let raw = given(query, "number", "<pull-request-number>")?;
     raw.trim()
         .parse::<u64>()
         .ok()

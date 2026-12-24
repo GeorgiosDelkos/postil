@@ -43,10 +43,9 @@ use self::cache::{
 };
 pub(crate) use self::http::{Reply, page_asset, reply};
 use self::http::{
-    bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_param, query_value,
-    required, to_json,
+    bad_request, given, json_or_error, not_allowed, not_found, on, parse_body, query_param,
+    query_value, required, to_json,
 };
-use self::hub_routes::triages_with_memory;
 use self::views::{
     EditNote, FileView, HighlightBatchBody, HighlightBody, HighlightView, LiveRun,
     MAX_HIGHLIGHT_BATCH, OpenEditorBody, RepoInfo,
@@ -511,9 +510,9 @@ impl Site {
                 )
             }),
             Arc::new(move || {
-                weak_mem.upgrade().is_some_and(|site| {
-                    triages_with_memory(&site.current_settings(), site.memory.is_ready())
-                })
+                weak_mem
+                    .upgrade()
+                    .is_some_and(|site| site.triages_with_memory())
             }),
             Arc::new(move || {
                 weak_tick.upgrade().is_some_and(|site| {
@@ -664,8 +663,7 @@ impl Site {
     /// immediately) and triggers a background sync to hydrate full GitHub metadata and checks.
     fn on_pr_opened(&self, repo_root: &Path, opened: &crate::run::OpenedPullRequest) {
         if let Some(key) = self.hub.record_opened_pr(repo_root, opened) {
-            let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
-            self.hub.sync_repo(&key, use_memory);
+            self.hub.sync_repo(&key, self.triages_with_memory());
             self.hub.follow_pr(&key, &opened.number.to_string(), None);
         }
     }
@@ -915,7 +913,8 @@ impl Site {
                 self.respond_plans(path, method, query, body)
             }
             path if path.starts_with("/api/update") => self.respond_update(path, method, query),
-            // The Hub's, Autopilot's, a lane's or a pull request's (`hub_routes.rs`), or none.
+            // The Hub's, Autopilot's, a lane's (`hub_routes.rs`) or a pull request's
+            // (`pr_routes.rs`), or none.
             path => self.respond_hub_or_lane(path, method, query, body),
         }
     }
@@ -1154,8 +1153,7 @@ impl Site {
 
     /// The reply to `GET /api/file?path=<path>`: its lines, highlighted. Cached by its stamp.
     fn file_view(&self, query: &str) -> Result<Vec<u8>> {
-        let path = &query_value(query, "path")
-            .ok_or_else(|| Error::BadRequest("expected ?path=<percent-encoded path>".to_owned()))?;
+        let path = &given(query, "path", "<percent-encoded path>")?;
         let (repo, file_cache) = self
             .open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.file_cache)))?;
         let full = repo.inside(path)?;
@@ -1305,8 +1303,7 @@ impl Site {
         query: &str,
         change: fn(&Repo, &Runner, &str) -> Result<Review>,
     ) -> Result<Vec<u8>> {
-        let id = query_value(query, "id")
-            .ok_or_else(|| Error::BadRequest("expected ?id=<note id>".to_owned()))?;
+        let id = given(query, "id", "<note id>")?;
         let (repo, runner) = self.repo_and_runner()?;
 
         Ok(to_json(&change(&repo, &runner, &id)?))

@@ -8,7 +8,8 @@ use wry::http::Method;
 
 use super::Site;
 use super::http::{
-    Reply, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
+    Reply, given, json_or_error, not_allowed, not_found, on, parse_body, query_param, query_value,
+    to_json,
 };
 use super::views::{
     AddressPrCommentsBody, AnswerPermission, AnswerQuestion, ApplyThreadBody, AskRun, CancelRun,
@@ -22,6 +23,9 @@ use crate::layout::{self, Layout, RawLayout};
 use crate::repo::Repo;
 use crate::review::Stage;
 use crate::run::{Ending, Runner};
+
+/// What a thread's routes take as its `?id=`.
+const FIRST_RUN: &str = "<the thread's first run>";
 
 impl Site {
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
@@ -37,27 +41,21 @@ impl Site {
         body: &[u8],
     ) -> Reply {
         match path {
-            "/api/thread" => match *method {
-                Method::GET => match query_value(query, "id") {
-                    Some(id) => json_or_error(
-                        self.thread_record(query, &id)
-                            .map(|thread| to_json(&thread)),
-                    ),
-                    None => bad_request("expected ?id=<the thread's first run>"),
+            "/api/thread" => on(
+                method,
+                &Method::GET,
+                "GET ?id=R1, with ?repo=<path> for another repository",
+                || {
+                    let id = given(query, "id", FIRST_RUN)?;
+
+                    Ok(to_json(&self.thread_record(query, &id)?))
                 },
-                _ => not_allowed("GET ?id=R1, with ?repo=<path> for another repository"),
-            },
-            "/api/thread/only-here" => match *method {
-                Method::GET => match query_value(query, "id") {
-                    Some(id) => json_or_error(
-                        self.runner()
-                            .and_then(|runner| runner.only_here(&id))
-                            .map(|found| to_json(&found)),
-                    ),
-                    None => bad_request("expected ?id=<the thread's first run>"),
-                },
-                _ => not_allowed("GET ?id=R1"),
-            },
+            ),
+            "/api/thread/only-here" => on(method, &Method::GET, "GET ?id=R1", || {
+                let id = given(query, "id", FIRST_RUN)?;
+
+                Ok(to_json(&self.runner()?.only_here(&id)?))
+            }),
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
                 self.discard_thread(query, body)
@@ -112,16 +110,9 @@ impl Site {
                      new one",
                 ),
             },
-            "/api/run/preview" => match *method {
-                Method::GET => match query_value(query, "notes") {
-                    Some(ids) => match super::http::query_param(query, "agent") {
-                        Ok(agent) => json_or_error(self.preview_run(&ids, agent.as_deref())),
-                        Err(error) => json_or_error(Err(error)),
-                    },
-                    None => bad_request("expected ?notes=N1,N2"),
-                },
-                _ => not_allowed("GET ?notes=N1,N2"),
-            },
+            "/api/run/preview" => on(method, &Method::GET, "GET ?notes=N1,N2", || {
+                self.preview_run(query)
+            }),
             "/api/run/changes" => on(method, &Method::GET, "GET", || self.changes(query)),
             "/api/run/contexts" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&self.runner()?.contexts()))
@@ -206,7 +197,7 @@ impl Site {
     /// `GET /api/run` reads one: only a repository [`Site::watched_repo`] accepts, and never
     /// the open project's runs in its place (issue #376).
     pub(super) fn runs(&self, query: &str) -> Result<Vec<u8>> {
-        let runner = match super::http::query_param(query, "repo")? {
+        let runner = match query_param(query, "repo")? {
             Some(path) => self.live_watched_runner(&path, "its runs")?,
             None => self.runner()?,
         };
@@ -246,7 +237,7 @@ impl Site {
     /// live there, nothing of it is under way.
     fn cancel_run(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: CancelRun = parse_body(body, Error::BadRequest)?;
-        let runner = match super::http::query_param(query, "repo")? {
+        let runner = match query_param(query, "repo")? {
             Some(path) => {
                 let repo = self.watched_repo(&path)?;
                 self.live_runner_at(repo.root()).ok_or_else(|| {
@@ -263,9 +254,8 @@ impl Site {
     /// The reply to `GET /api/run/changes?from=R1&to=R3`: what runs `from` to `to` changed
     /// (`Runner::changes`). `to` is `from` when left out.
     fn changes(&self, query: &str) -> Result<Vec<u8>> {
-        let from = query_value(query, "from")
-            .ok_or_else(|| Error::BadRequest("expected ?from=<run id>".to_owned()))?;
-        let to = super::http::query_param(query, "to")?.unwrap_or_else(|| from.clone());
+        let from = given(query, "from", "<run id>")?;
+        let to = query_param(query, "to")?.unwrap_or_else(|| from.clone());
         Ok(to_json(&self.runner()?.changes(&from, &to)?))
     }
 
@@ -303,20 +293,21 @@ impl Site {
     /// engineer's changes since the last commit, which a new thread does not see, and whether
     /// the file is among them, as the send step's preview says for its notes.
     fn uncommitted(&self, query: &str) -> Result<Vec<u8>> {
-        let files: Vec<String> = super::http::query_param(query, "file")?
-            .into_iter()
-            .collect();
+        let files: Vec<String> = query_param(query, "file")?.into_iter().collect();
         // Answers no-project as the other run routes do, before reading the working tree.
         let repo = self.repo()?;
         Ok(to_json(&uncommitted_among(&repo, &files)))
     }
 
     /// The reply to `GET /api/run/preview?notes=N1,N2[&agent=Claude]`.
-    fn preview_run(&self, ids: &str, requested_agent: Option<&str>) -> Result<Vec<u8>> {
+    fn preview_run(&self, query: &str) -> Result<Vec<u8>> {
+        let ids = given(query, "notes", "N1,N2")?;
         let ids: Vec<String> = ids.split(',').map(str::to_owned).collect();
+        let requested_agent = query_param(query, "agent")?;
         let settings = self.current_settings();
         let memory = settings.team_memory();
         let agent = requested_agent
+            .as_deref()
             .filter(|name| !name.trim().is_empty())
             .and_then(|name| settings.chosen_agent(name).ok())
             .or_else(|| settings.default_agent().ok())
@@ -402,7 +393,7 @@ impl Site {
     /// repository's, from its runner when one is live, else read from its threads file. A read
     /// never makes a runner, and reaches only a repository [`Site::watched_repo`] accepts.
     fn thread_record(&self, query: &str, id: &str) -> Result<Option<crate::run::ThreadView>> {
-        let Some(path) = super::http::query_param(query, "repo")? else {
+        let Some(path) = query_param(query, "repo")? else {
             return self.runner()?.thread_view(id);
         };
         let repo = self.watched_repo(&path)?;
@@ -462,7 +453,7 @@ impl Site {
 
     /// The runner that has the thread of `request`, as [`Site::on_thread`] says.
     fn runner_of_thread(&self, query: &str, request: &ThreadBody) -> Result<Arc<Runner>> {
-        match super::http::query_param(query, "repo")? {
+        match query_param(query, "repo")? {
             Some(path) => {
                 self.live_watched_runner(&path, &format!("its thread {}", request.thread))
             }
@@ -548,7 +539,7 @@ impl Site {
 
 /// The `after` of `GET /api/run?after=N`: the number of entries the page has; 0 without it.
 fn after_of(query: &str) -> Result<usize> {
-    super::http::query_param(query, "after")?.map_or(Ok(0), |after| {
+    query_param(query, "after")?.map_or(Ok(0), |after| {
         after.parse().map_err(|_| {
             Error::BadRequest(format!("after={after:?}: expected a number of entries"))
         })

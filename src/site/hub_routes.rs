@@ -13,7 +13,9 @@ use super::http::{Reply, not_found, on, parse_body, query_value, to_json};
 use crate::error::{Error, Result};
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
-use crate::run::pipeline::{ApproveGateRequest, ReviseGateRequest, StartPipelineRequest};
+use crate::run::pipeline::{
+    ApproveGateRequest, PipelineRun, ReviseGateRequest, StartPipelineRequest,
+};
 use crate::settings::Settings;
 
 /// The body of `POST /api/lane/retry`.
@@ -87,8 +89,8 @@ struct HubCloseIssueReply {
 }
 
 impl Site {
-    /// The replies to this file's routes and `pr_routes.rs`'s, and 404 for any other path: [`Site::respond`] sends
-    /// here every path that is none of its own.
+    /// The replies to this file's routes and `pr_routes.rs`'s, and 404 for any other path:
+    /// [`Site::respond`] sends here every path that is none of its own.
     pub(super) fn respond_hub_or_lane(
         &self,
         path: &str,
@@ -158,6 +160,22 @@ impl Site {
         Ok(to_json(&self.autopilot_view()))
     }
 
+    /// Whether a run or a plan with `settings` reads team memory: it is on, or on by itself
+    /// while `hippius-mem` is ready.
+    pub(super) fn uses_memory(&self, settings: &Settings) -> bool {
+        settings.team_memory().resolve(self.memory.is_ready())
+    }
+
+    /// Whether the Hub's triage reads team memory: the settings triage on their own, and
+    /// [`Site::uses_memory`].
+    pub(super) fn triages_with_memory(&self) -> bool {
+        let settings = self.current_settings();
+        // Asked even with triage off: the first question starts the check of `hippius-mem`.
+        let uses_memory = self.uses_memory(&settings);
+
+        settings.lanes().auto_triage && uses_memory
+    }
+
     pub(super) fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
         // Keyed by the repository's root, which is canonical as git prints it, as is the path
         // the Hub lists a repository by: neither is resolved again on every reply.
@@ -221,6 +239,25 @@ impl Site {
         })
     }
 
+    /// Refuses work on issue `number` of `repo_path` that has a pull request already
+    /// ([`Site::open_pr_for_issue`]); `instead_of` is what was asked for.
+    pub(super) fn refuse_if_issue_has_pr(
+        &self,
+        repo_path: &str,
+        number: u64,
+        instead_of: &str,
+    ) -> Result<()> {
+        let Some(pr) = self.open_pr_for_issue(repo_path, number) else {
+            return Ok(());
+        };
+
+        Err(Error::BadRequest(format!(
+            "issue #{number} already has {} {}; review or update that PR instead of {instead_of}",
+            pr.label,
+            pr.verb()
+        )))
+    }
+
     pub(super) fn hub_view(&self) -> crate::hub::HubView {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
@@ -247,10 +284,8 @@ impl Site {
                 || self.hub_repos(body),
             ),
             "/api/hub/sync" => on(method, &Method::POST, "POST with no body", || {
-                self.hub.sync_all(triages_with_memory(
-                    &self.current_settings(),
-                    self.memory.is_ready(),
-                ));
+                self.hub.sync_all(self.triages_with_memory());
+
                 Ok(to_json(&self.hub_view()))
             }),
             "/api/hub/evaluate" => on(
@@ -331,8 +366,7 @@ impl Site {
                     return Err(Error::BadRequest("expected path to monitor".to_owned()));
                 }
 
-                let use_memory =
-                    triages_with_memory(&self.current_settings(), self.memory.is_ready());
+                let use_memory = self.triages_with_memory();
                 let repo = Repo::open(Path::new(path))?;
                 self.add_project(repo.root())?;
                 self.hub.add_repo(repo.root(), use_memory)?;
@@ -358,7 +392,7 @@ impl Site {
             // Fail fast before mutating cache or recalling memory when closing or unconfigured.
             let settings = self.current_settings();
             let agent = self.require_forced_eval_agent(&settings)?;
-            let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+            let use_memory = self.uses_memory(&settings);
             let item =
                 self.hub
                     .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
@@ -393,27 +427,20 @@ impl Site {
             .hub
             .cached_repo(&request.repo)
             .or_else(|| Repo::open(Path::new(&request.repo)).ok().map(Arc::new));
+        let active = |p: &PipelineRun| {
+            p.kind == WorkKind::Issue && p.number == request.number && p.status.is_active()
+        };
         let active_pipe = repo.as_deref().and_then(|repo| {
             self.live_runner_at(repo.root())
                 .and_then(|runner| {
                     runner.with_pipelines(|list| {
-                        list.iter()
-                            .find(|p| {
-                                p.kind == WorkKind::Issue
-                                    && p.number == request.number
-                                    && p.status.is_active()
-                            })
-                            .map(|p| p.id.clone())
+                        list.iter().find(|p| active(p)).map(|p| p.id.clone())
                     })
                 })
                 .or_else(|| {
                     crate::run::pipeline::read_pipelines_summary(&repo.pipelines_file())
                         .into_iter()
-                        .find(|p| {
-                            p.kind == WorkKind::Issue
-                                && p.number == request.number
-                                && p.status.is_active()
-                        })
+                        .find(active)
                         .map(|p| p.id)
                 })
         });
@@ -441,13 +468,7 @@ impl Site {
             runner.retire_for_closed_pr_or_issues(None, &[request.number]);
         }
 
-        let still_open = self.hub.open_issue_numbers(repo_root);
-        if self.plans.retire_for_closed_issues(
-            &request.repo,
-            &[request.number],
-            still_open.as_ref(),
-        ) > 0
-        {
+        if self.retire_plans(repo_root, &[request.number]) > 0 {
             (self.signals.hub)();
         }
 
@@ -582,27 +603,20 @@ impl Site {
     fn start_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let use_memory = self.uses_memory(&settings);
 
         // The runner's own repository, so the item is looked up where it starts.
         let runner = self.runner_in(query, true)?;
         let repo_root = runner.repo().root().to_string_lossy().into_owned();
-        if request.kind == WorkKind::Issue
-            && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
-        {
-            return Err(Error::BadRequest(format!(
-                "issue #{} already has {} {}; review or update that PR instead of starting \
-                 a new implementation",
+        if request.kind == WorkKind::Issue {
+            self.refuse_if_issue_has_pr(
+                &repo_root,
                 request.number,
-                pr.label,
-                pr.verb()
-            )));
+                "starting a new implementation",
+            )?;
         }
 
         self.fill_start_request(&mut request, &repo_root, use_memory);
-        if !use_memory {
-            request.memories.clear();
-        }
 
         let pipeline = runner.start_pipeline(request, &settings)?;
 
@@ -617,13 +631,10 @@ impl Site {
     fn resolve_conflicts(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let use_memory = self.uses_memory(&settings);
         let runner = self.runner_in(query, true)?;
         let repo_root = runner.repo().root().to_string_lossy().into_owned();
         self.fill_start_request(&mut request, &repo_root, use_memory);
-        if !use_memory {
-            request.memories.clear();
-        }
 
         let started = runner.resolve_conflicts(request, &settings)?;
 
@@ -631,7 +642,8 @@ impl Site {
     }
 
     /// Fills in from the Hub's cached item what a start request left out (the page sends only
-    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`).
+    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`). Leaves
+    /// it no memories unless `use_memory`.
     pub(super) fn fill_start_request(
         &self,
         request: &mut StartPipelineRequest,
@@ -689,6 +701,10 @@ impl Site {
             if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
                 request.is_draft = Some(cached.is_draft);
             }
+        }
+
+        if !use_memory {
+            request.memories.clear();
         }
     }
 
@@ -773,16 +789,12 @@ impl Site {
         let runner = self.runner_in(query, true)?;
         if let Some(existing) = runner.pipeline(&request.pipeline)
             && existing.kind == WorkKind::Issue
-            && let Some(pr) =
-                self.open_pr_for_issue(&runner.repo().root().to_string_lossy(), existing.number)
         {
-            return Err(Error::BadRequest(format!(
-                "issue #{} already has {} {}; review or update that PR instead of retrying \
-                 implementation",
+            self.refuse_if_issue_has_pr(
+                &runner.repo().root().to_string_lossy(),
                 existing.number,
-                pr.label,
-                pr.verb()
-            )));
+                "retrying implementation",
+            )?;
         }
 
         let pipeline = runner.retry_pipeline(&request.pipeline)?;
@@ -801,10 +813,4 @@ impl IssuePrBlock {
     pub(super) const fn verb(&self) -> &'static str {
         if self.merged { "merged" } else { "open" }
     }
-}
-
-/// Whether the Hub's triage reads team memory: when the settings triage on their own and team
-/// memory is on (or auto while `hippius-mem` is ready).
-pub(super) fn triages_with_memory(settings: &Settings, memory_ready: bool) -> bool {
-    settings.lanes().auto_triage && settings.team_memory().resolve(memory_ready)
 }

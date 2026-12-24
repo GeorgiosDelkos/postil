@@ -1318,7 +1318,7 @@ impl Site {
         let request = build_autopilot_request(
             item,
             plan,
-            settings.team_memory().resolve(self.memory.is_ready()),
+            self.uses_memory(settings),
             ci_excerpt.as_deref(),
         );
 
