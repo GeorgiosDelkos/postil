@@ -97,7 +97,7 @@ export const confirmOf = {
   // ids `ids`. One more, or another of as many, asks anew.
   inboxClearDone: (count, ids = []) =>
     lasting(armKey("inbox-clear", "done", { ask: `clear ${count}: ${[...ids].sort().join(" ")}` })),
-  // A note's delete on its card, in its dialog or in the Work view's notes (notes-tray.js,
+  // A note's delete on its card, in its dialog or in the Work view's notes (note-cards.js,
   // note-dialog.js, notes-panel.js): each a place of its own. `work` names what goes with it
   // (run.js, `workDeletedWith`): once that changes, it asks anew.
   noteDelete: (place, note, work = "") =>
