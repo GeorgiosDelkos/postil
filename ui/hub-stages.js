@@ -3,12 +3,8 @@
 
 import { laneLabel, prQuickFixAction, unpushedState } from "./hub.js";
 import { canRetryPipeline, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
-import {
-  buildItemTimeline,
-  isEmbeddablePipeline,
-  issueStageOfPipeline,
-  prMergeKey,
-} from "./timeline-model.js";
+import { buildItemTimeline } from "./timeline-model.js";
+import { isEmbeddablePipeline, issueStageOfPipeline, prMergeKey } from "./pipeline-rules.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.

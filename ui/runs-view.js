@@ -66,7 +66,7 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
-import { laneReviewed } from "./timeline-model.js";
+import { laneReviewed } from "./review-standing.js";
 import { threadOf } from "./run-threads.js";
 import { reportOf } from "./run-reply.js";
 import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";

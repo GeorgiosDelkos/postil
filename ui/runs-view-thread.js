@@ -23,7 +23,7 @@ import {
   prNextStep,
   reviewStanding,
   summarizePostFixReview,
-} from "./timeline-model.js";
+} from "./review-standing.js";
 
 // `ui` is the view's own state: what is open, picked or busy for each thread is kept there.
 export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError }) {

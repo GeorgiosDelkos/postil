@@ -6,7 +6,7 @@
 import { blockerOf } from "./blocked.js";
 import { planTag } from "./plan-helpers.js";
 import { prNumberOf } from "./runs-overview.js";
-import { isItemLaneDiscarded } from "./timeline-model.js";
+import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
 // A title without the marks of its inline code, for where Markdown is not drawn. A note's first
 // line is its work's title, and an issue's may name code as well.

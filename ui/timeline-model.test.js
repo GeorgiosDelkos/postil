@@ -4,13 +4,11 @@ import test from "node:test";
 import {
   buildItemTimeline,
   defaultStageForTimeline,
-  formatElapsed,
-  issueStageOfPipeline,
   resolveInspectedStage,
-  prNextStep,
-  reviewStanding,
-  summarizePostFixReview,
 } from "./timeline-model.js";
+import { formatElapsed } from "./timeline-parts.js";
+import { issueStageOfPipeline } from "./pipeline-rules.js";
+import { prNextStep, reviewStanding, summarizePostFixReview } from "./review-standing.js";
 
 function issueItem(overrides = {}) {
   return {

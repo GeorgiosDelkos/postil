@@ -47,12 +47,9 @@ import { effortAsk, settleEfforts } from "./effort.js";
 import { laneOf, laneTag, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { spineView } from "./spine-view.js";
-import {
-  buildItemTimeline,
-  issueStageOfPipeline,
-  resolveInspectedStage,
-  summarizePostFixReview,
-} from "./timeline-model.js";
+import { buildItemTimeline, resolveInspectedStage } from "./timeline-model.js";
+import { issueStageOfPipeline } from "./pipeline-rules.js";
+import { summarizePostFixReview } from "./review-standing.js";
 
 // Runs `change`, which redraws the page, easing from what was on screen to what comes.
 function eased(change) {

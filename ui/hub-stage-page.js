@@ -24,7 +24,7 @@ import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { isItemLaneDiscarded } from "./timeline-model.js";
+import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
 // How long Review stays "Starting…" after its request returned, for the review to show as
 // running: after that it can be asked for again.

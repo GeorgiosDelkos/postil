@@ -23,7 +23,7 @@ import {
   reviewStandingOf,
   reviewSubModeFor,
 } from "./hub-stages.js";
-import { elsewhereMergeId } from "./timeline-model.js";
+import { elsewhereMergeId } from "./pipeline-rules.js";
 import { buildMergeChecklistStage, summarizeMergeCodeReview } from "./hub-merge-stage.js";
 import {
   buildPlanBridgeStage,
