@@ -1,6 +1,6 @@
 // What an agent, a teammate or GitHub wrote, drawn from its Markdown: every view that shows
 // such text draws it through here. ui/markdown.js reads the text into blocks, and this builds
-// their elements node by node: the text is never parsed as HTML. app.css styles them under
+// their elements node by node: the text is never parsed as HTML. ui/styles/ styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
 import { el } from "./dom.js";
@@ -29,7 +29,7 @@ const ALERT_TITLES = {
 };
 
 // What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
-// holds each block's `{ key, nodes, built }`; the first `frozen` of them are the blocks of
+// holds each block's `{ key, node, built }`; the first `frozen` of them are the blocks of
 // the text's first `frozenLen` characters, which end at a settled boundary
 // (`stableMarkdownBoundary`). `built` holds the code blocks and diagrams inside the block, by
 // their source.
@@ -63,7 +63,7 @@ export function fillMarkdown(
     prev.linked === (files ? fileLinksVersion : null) &&
     prev.isDocument === isDocument &&
     prev.basePath === basePath &&
-    prev.drawn.every((block) => block.nodes.every((node) => node.parentNode === view));
+    prev.drawn.every((block) => block.node.parentNode === view);
   if (whole && prev.text === trimmed) return;
 
   const kept =
@@ -93,16 +93,15 @@ export function fillMarkdown(
   // What the blocks drawn again built before, for them to take back.
   const spare = new Map();
   for (const stale of before.slice(frozen + same)) {
-    for (const node of stale.nodes) node.remove();
+    stale.node.remove();
     for (const [source, nodes] of stale.built) spare.set(source, nodes);
   }
 
   const drawn = before.slice(0, frozen + same);
   const headingSlugs = isDocument ? new Map() : null;
   for (let index = same; index < blocks.length; index += 1) {
-    const start = view.childNodes.length;
     const built = new Map();
-    appendBlocks(view, [blocks[index]], {
+    const node = blockNode(blocks[index], {
       spare,
       built,
       files,
@@ -113,9 +112,8 @@ export function fillMarkdown(
       onAnchor,
       view,
     });
-    const nodes = [];
-    for (let at = start; at < view.childNodes.length; at += 1) nodes.push(view.childNodes[at]);
-    drawn.push({ key: keys[index], nodes, built });
+    view.append(node);
+    drawn.push({ key: keys[index], node, built });
   }
 
   // The frozen prefix grows by what settled in `rest`, when its blocks are the first drawn.
@@ -169,7 +167,7 @@ export function fillInlineMarkdown(node, text, { files = true, links = true } = 
   node.replaceChildren();
   const classes = node.className.split(" ").filter(Boolean);
   if (!classes.includes("md-inline")) node.className = [...classes, "md-inline"].join(" ");
-  appendInline(node, inline(text), files, links);
+  appendInline(node, inline(text), { files }, links);
 
   return node;
 }
@@ -203,19 +201,19 @@ function tableBlock(block, reuse) {
     if (block.align[col]) node.style.textAlign = block.align[col];
     return node;
   };
-  const thead = el("thead");
-  const headRow = el("tr");
-  block.header.forEach((parts, col) => headRow.append(cell("th", parts, col)));
-  thead.append(headRow);
-  table.append(thead);
+  const row = (tag, cells) => {
+    const node = el("tr");
+    cells.forEach((parts, col) => node.append(cell(tag, parts, col)));
+
+    return node;
+  };
+  const head = el("thead");
+  head.append(row("th", block.header));
+  table.append(head);
   if (block.rows.length > 0) {
-    const tbody = el("tbody");
-    for (const row of block.rows) {
-      const tr = el("tr");
-      row.forEach((parts, col) => tr.append(cell("td", parts, col)));
-      tbody.append(tr);
-    }
-    table.append(tbody);
+    const body = el("tbody");
+    for (const cells of block.rows) body.append(row("td", cells));
+    table.append(body);
   }
 
   wrap.append(table);
@@ -329,52 +327,64 @@ function footnotesBlock(block, reuse) {
 }
 
 function appendBlocks(view, blocks, reuse) {
-  for (const block of blocks) {
-    if (block.type === "code") {
-      view.append(codeNode(block, reuse));
-    } else if (block.type === "table") {
-      view.append(tableBlock(block, reuse));
-    } else if (block.type === "hr") {
-      view.append(el("hr", "md-hr"));
-    } else if (block.type === "quote") {
-      const cls = block.alert ? `md-quote md-alert md-alert-${block.alert}` : "md-quote";
-      const bq = el("blockquote", cls);
-      if (block.alert) {
-        bq.append(el("div", "md-alert-title", ALERT_TITLES[block.alert] ?? block.alert));
-      }
+  for (const block of blocks) view.append(blockNode(block, reuse));
+}
 
-      appendBlocks(bq, block.blocks, reuse);
-      view.append(bq);
-    } else if (block.type === "details") {
-      const details = el("details", "md-details");
-      if (block.open) details.open = true;
-      const summary = appendInline(el("summary", "md-details-summary"), block.summary, reuse);
-      const body = el("div", "md-details-body");
-      appendBlocks(body, block.blocks, reuse);
-      details.append(summary, body);
-      view.append(details);
-    } else if (block.type === "list") {
-      view.append(listBlock(block, reuse));
-    } else if (block.type === "frontmatter") {
-      view.append(frontMatterBlock(block));
-    } else if (block.type === "footnotes") {
-      view.append(footnotesBlock(block, reuse));
-    } else if (block.type === "heading") {
-      if (reuse.isDocument) {
-        const tag = `h${Math.max(1, Math.min(block.level, 6))}`;
-        const heading = appendInline(el(tag), block.inline, reuse);
-        const slug = headingSlug(inlinePlainText(block.inline), reuse.headingSlugs);
-        if (slug) heading.setAttribute("data-md-anchor", slug);
-        view.append(heading);
-      } else {
-        // A reply's title is a section of the view it is shown in, so it starts at h2.
-        const tag = `h${Math.min(block.level + 1, 5)}`;
-        view.append(appendInline(el(tag), block.inline, reuse));
-      }
-    } else {
-      view.append(appendInline(el("p"), block.inline, reuse));
-    }
+function blockNode(block, reuse) {
+  switch (block.type) {
+    case "code":
+      return codeNode(block, reuse);
+    case "table":
+      return tableBlock(block, reuse);
+    case "hr":
+      return el("hr", "md-hr");
+    case "quote":
+      return quoteBlock(block, reuse);
+    case "details":
+      return detailsBlock(block, reuse);
+    case "list":
+      return listBlock(block, reuse);
+    case "frontmatter":
+      return frontMatterBlock(block);
+    case "footnotes":
+      return footnotesBlock(block, reuse);
+    case "heading":
+      return headingBlock(block, reuse);
+    default:
+      return appendInline(el("p"), block.inline, reuse);
   }
+}
+
+function quoteBlock(block, reuse) {
+  const alertClass = block.alert ? ` md-alert md-alert-${block.alert}` : "";
+  const quote = el("blockquote", `md-quote${alertClass}`);
+  if (block.alert) quote.append(el("div", "md-alert-title", ALERT_TITLES[block.alert]));
+  appendBlocks(quote, block.blocks, reuse);
+
+  return quote;
+}
+
+function detailsBlock(block, reuse) {
+  const details = el("details", "md-details");
+  if (block.open) details.open = true;
+  const summary = appendInline(el("summary", "md-details-summary"), block.summary, reuse);
+  const body = el("div", "md-details-body");
+  appendBlocks(body, block.blocks, reuse);
+  details.append(summary, body);
+
+  return details;
+}
+
+function headingBlock(block, reuse) {
+  // A reply's title is a section of the view it is shown in, so it starts at h2.
+  const level = reuse.isDocument ? block.level : Math.min(block.level + 1, 5);
+  const heading = appendInline(el(`h${level}`), block.inline, reuse);
+  if (reuse.isDocument) {
+    const slug = headingSlug(inlinePlainText(block.inline), reuse.headingSlugs);
+    if (slug) heading.setAttribute("data-md-anchor", slug);
+  }
+
+  return heading;
 }
 
 // An image's label: what it says, as a link to it is drawn.
@@ -384,78 +394,84 @@ function imageLabel(part, ctx, links) {
   return holder.childNodes[0];
 }
 
-// Appends `parts` (markdown-inline.js, `inline`) to `node`, and returns it. With `files`, a path
+// Appends `parts` (markdown-inline.js, `inline`) to `node`, and returns it. `ctx` is what
+// `fillMarkdown` gives its blocks, of which one line alone has only `files`: with it, a path
 // that names a file of the repository is a button that opens it; without, it is text: in
-// another repository's text, and inside a link's label, where the link is what a click
-// follows.
-function appendInline(node, parts, context, links = true) {
-  const ctx =
-    typeof context === "object" && context !== null
-      ? context
-      : {
-          files: Boolean(context),
-          images: false,
-          isDocument: false,
-          basePath: null,
-          onAnchor: null,
-          view: null,
-        };
-  const files = Boolean(ctx.files);
-  const plainCtx = { ...ctx, files: false };
+// another repository's text, and inside a link's label, where the link is what a click follows
+// (`links` false).
+function appendInline(node, parts, ctx, links = true) {
   for (const part of parts) {
-    if (part.type === "text") {
-      node.append(part.text);
-    } else if (part.type === "br") {
-      node.append(el("br"));
-    } else if (part.type === "code") {
-      const code = el("code", "", part.text);
-      // A name alone (`main`, `test`) is a word of the text far more often than a file.
-      const file = files && /[./]/.test(part.text) ? fileNamed(part.text, ctx.basePath) : null;
-      if (file) {
-        const button = fileButton(file);
-        button.append(code);
-        node.append(button);
-      } else {
-        node.append(code);
-      }
-    } else if (part.type === "link") {
-      if (links) {
-        const a = appendInline(el("a", "md-link"), part.parts, plainCtx, false);
-        a.href = part.href;
-        a.rel = "noopener noreferrer";
-        a.title = part.href;
-        node.append(a);
-      } else {
-        node.append(appendInline(el("span", "md-ref"), part.parts, plainCtx, false));
-      }
-    } else if (part.type === "ref") {
-      // An in-document `#anchor` link in document mode scrolls to the matching heading.
-      if (links && ctx.isDocument && part.href.startsWith("#") && part.href.length > 1) {
-        node.append(appendInline(anchorButton(part.href, ctx), part.parts, plainCtx, false));
-        continue;
-      }
-      // An address the window does not open (`http://`, `javascript:`, a path that is no
-      // file here): its label. A file of the repository opens in the code pane.
-      const file = files ? fileNamed(part.href, ctx.basePath, { link: true }) : null;
-      if (file) {
-        node.append(appendInline(fileButton(file), part.parts, plainCtx, false));
-      } else {
-        const ref = appendInline(el("span", "md-ref"), part.parts, plainCtx, false);
-        if (part.href) ref.title = part.href;
-        node.append(ref);
-      }
-    } else if (part.type === "image") {
-      node.append(imageNode(part, ctx, () => imageLabel(part, ctx, links)));
-    } else if (part.type === "footnote") {
-      node.append(footnoteRef(part, ctx, links));
-    } else if (part.type === "span") {
-      appendInline(node, part.parts, ctx, links);
-    } else {
-      // Safe inline formatting tags (`strong`, `em`, `del`, `u`, `ins`, `mark`, `sub`, `sup`,
-      // `kbd`): their type is their HTML element name.
-      node.append(appendInline(el(part.type), part.parts, ctx, links));
-    }
+    if (part.type === "span") appendInline(node, part.parts, ctx, links);
+    else node.append(inlineNode(part, ctx, links));
   }
 
   return node;
+}
+
+function inlineNode(part, ctx, links) {
+  switch (part.type) {
+    case "text":
+      return part.text;
+    case "br":
+      return el("br");
+    case "code":
+      return codePart(part, ctx);
+    case "link":
+    case "ref":
+      return appendInline(
+        linkHolder(part, ctx, links),
+        part.parts,
+        { ...ctx, files: false },
+        false,
+      );
+    case "image":
+      return imageNode(part, ctx, () => imageLabel(part, ctx, links));
+    case "footnote":
+      return footnoteRef(part, ctx, links);
+    default:
+      // Safe inline formatting tags (`strong`, `em`, `del`, `u`, `ins`, `mark`, `sub`, `sup`,
+      // `kbd`): their type is their HTML element name.
+      return appendInline(el(part.type), part.parts, ctx, links);
+  }
+}
+
+function codePart(part, ctx) {
+  const code = el("code", "", part.text);
+  // A name alone (`main`, `test`) is a word of the text far more often than a file.
+  const file = ctx.files && /[./]/.test(part.text) ? fileNamed(part.text, ctx.basePath) : null;
+  if (!file) return code;
+
+  const button = fileButton(file);
+  button.append(code);
+
+  return button;
+}
+
+// The element a link's label goes in: the link, a button, or a plain span.
+function linkHolder(part, ctx, links) {
+  if (part.type === "link") {
+    if (!links) return el("span", "md-ref");
+
+    const link = el("a", "md-link");
+    link.href = part.href;
+    link.rel = "noopener noreferrer";
+    link.title = part.href;
+
+    return link;
+  }
+
+  // An in-document `#anchor` link in document mode scrolls to the matching heading.
+  if (links && ctx.isDocument && part.href.startsWith("#") && part.href.length > 1) {
+    return anchorButton(part.href, ctx);
+  }
+
+  // A file of the repository opens in the code pane. An address the window does not open
+  // (`http://`, `javascript:`, a path that is no file here) is its label.
+  const file = ctx.files ? fileNamed(part.href, ctx.basePath, { link: true }) : null;
+  if (file) return fileButton(file);
+
+  const label = el("span", "md-ref");
+  if (part.href) label.title = part.href;
+
+  return label;
 }

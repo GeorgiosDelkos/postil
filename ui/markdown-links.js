@@ -6,7 +6,8 @@ import { fileTarget, resolveRelativePath } from "./markdown-targets.js";
 
 // How the page finds and opens the files an agent's text names, set once at start (app.js):
 // `resolve(path)` gives the repository's path for one an agent wrote, or null, and
-// `open(path, line)` shows it in the code pane. Null in a page with no project, and in tests.
+// `open(path, line, anchor)` shows it in the code pane, at the heading `anchor` names if there
+// is one. Null in a page with no project, and in tests.
 let fileLinks = null;
 // Counts the changes of what `resolve` answers: a view drawn before the last one is drawn
 // whole again when it is next filled, so its buttons are for the files there are now.
@@ -46,18 +47,18 @@ export function fileNamed(written, basePath = null, { link = false } = {}) {
 
   // Decoded only once the line is read off, so `%3A` and `%23` are part of the name, never
   // a line number.
-  let name = target.path;
-  if (link) {
-    try {
-      name = decodeURIComponent(name);
-    } catch {
-      // Not percent-encoded after all: the name as written.
-    }
-  }
-
-  const path = pathNamed(name, basePath);
+  const path = pathNamed(link ? percentDecoded(target.path) : target.path, basePath);
 
   return path ? { path, line: target.line, anchor } : null;
+}
+
+// `text` with its percent-encoding read, or as it is written when that is malformed.
+function percentDecoded(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
 }
 
 // The repository's path for `written`, a path alone, as `fileNamed` finds it; or null.
@@ -77,11 +78,8 @@ function pathNamed(written, basePath) {
 // A button that reads as part of the text and opens `file` in the code pane.
 export function fileButton(file) {
   const button = plainButton("md-file");
-  button.title = file.line
-    ? `Open ${file.path} at line ${file.line}`
-    : file.anchor
-      ? `Open ${file.path}#${file.anchor}`
-      : `Open ${file.path}`;
+  const place = file.line ? ` at line ${file.line}` : file.anchor ? `#${file.anchor}` : "";
+  button.title = `Open ${file.path}${place}`;
   button.addEventListener("click", (event) => {
     event?.stopPropagation?.();
     if (file.anchor) fileLinks?.open(file.path, file.line, file.anchor);
@@ -116,13 +114,7 @@ const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 // address with a scheme or a host names no file, and neither does one the repository's
 // index does not know.
 function imageFile(href, basePath) {
-  let written = href.replace(/[?#].*$/s, "");
-  try {
-    written = decodeURIComponent(written);
-  } catch {
-    // Not percent-encoded after all: the name as written.
-  }
-
+  const written = percentDecoded(href.replace(/[?#].*$/s, ""));
   if (!written || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(written)) return null;
 
   const path = pathNamed(written, basePath);
@@ -134,7 +126,8 @@ function imageFile(href, basePath) {
 // repository its address names, found as a link's file is, drawn from `GET /api/image`.
 // One that names no image file here, and one the app will not serve (missing, too large,
 // not an image by its bytes), is its label, as an image of any other address is; so is
-// every image of a view that draws no files (`ctx.images`).
+// every image of a view that draws no files (`ctx.images`). `label()` builds that label: at
+// once, or when the image fails to load.
 export function imageNode(part, ctx, label) {
   const path = ctx.images && fileLinks ? imageFile(part.href, ctx.basePath) : null;
   if (!path) return label();
@@ -154,13 +147,9 @@ export function imageNode(part, ctx, label) {
 }
 
 function decodeAnchor(raw) {
-  let text = String(raw ?? "").replace(/^#/, "");
-  try {
-    text = decodeURIComponent(text);
-  } catch {
-    // Keep raw text when percent-encoding is malformed.
-  }
-  return text.trim().toLowerCase();
+  const written = String(raw ?? "").replace(/^#/, "");
+
+  return percentDecoded(written).trim().toLowerCase();
 }
 
 // Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`, opening

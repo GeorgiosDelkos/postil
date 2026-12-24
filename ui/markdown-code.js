@@ -47,15 +47,17 @@ function inTurn(task) {
 const BATCH_MAX = 24;
 const BATCH_MAX_BYTES = 1_500_000;
 const BATCH_WAIT_MS = 16;
-let batchQueue = [];
+const encoder = new TextEncoder();
+const batchQueue = [];
 let batchTimer = null;
 
+// The next blocks of the queue that go in one request.
 function takeHighlightChunk() {
   const chunk = [];
   let bytes = 0;
   while (batchQueue.length > 0 && chunk.length < BATCH_MAX) {
     const next = batchQueue[0];
-    const nextBytes = new TextEncoder().encode(next.text).length;
+    const nextBytes = encoder.encode(next.text).length;
     if (chunk.length > 0 && bytes + nextBytes > BATCH_MAX_BYTES) break;
 
     chunk.push(batchQueue.shift());
@@ -79,50 +81,34 @@ function flushHighlightBatch() {
   batchTimer = null;
   while (batchQueue.length > 0) {
     const chunk = takeHighlightChunk();
-    void inTurn(async () => {
-      try {
-        if (chunk.length === 1) {
-          const [item] = chunk;
-          const response = await fetch("api/highlight", {
-            method: "POST",
-            body: JSON.stringify({ language: item.language, text: item.text }),
-          });
-          if (!response.ok) {
-            item.resolve(null);
-            return;
-          }
-
-          const { lines } = await response.json();
-          if (lines) rememberColored(item.key, lines, item.text.length);
-          item.resolve(lines ?? null);
-
-          return;
-        }
-
-        const response = await fetch("api/highlight/batch", {
-          method: "POST",
-          body: JSON.stringify({
-            blocks: chunk.map(({ language, text }) => ({ language, text })),
-          }),
-        });
-        if (!response.ok) {
-          for (const item of chunk) item.resolve(null);
-          return;
-        }
-
-        const { results } = await response.json();
-        chunk.forEach((item, index) => {
-          const lines = results?.[index]?.lines ?? null;
-          if (lines) rememberColored(item.key, lines, item.text.length);
-          item.resolve(lines);
-        });
-      } catch {
-        for (const item of chunk) item.resolve(null);
-      } finally {
-        for (const item of chunk) coloring.delete(item.key);
-      }
-    });
+    void inTurn(() => colorChunk(chunk));
   }
+}
+
+// Asks for the colors of the queued blocks of `chunk`, and answers each with its lines, or null.
+async function colorChunk(chunk) {
+  const colors = await askedColors(chunk).catch(() => []);
+  chunk.forEach(({ key, text, resolve }, index) => {
+    const lines = colors[index] ?? null;
+    if (lines) rememberColored(key, lines, text.length);
+    coloring.delete(key);
+    resolve(lines);
+  });
+}
+
+// The lines of each block of `chunk`, where the server gave them. One alone has its own route.
+async function askedColors(chunk) {
+  const blocks = chunk.map(({ language, text }) => ({ language, text }));
+  const alone = blocks.length === 1;
+  const response = await fetch(alone ? "api/highlight" : "api/highlight/batch", {
+    method: "POST",
+    body: JSON.stringify(alone ? blocks[0] : { blocks }),
+  });
+  if (!response.ok) return [];
+
+  const reply = await response.json();
+
+  return alone ? [reply.lines] : reply.results.map((result) => result?.lines);
 }
 
 // The lines of `text` in `language`, each a list of `[class, text]` tokens (src/highlight.rs),
@@ -142,14 +128,9 @@ async function coloredLines(key, language, text) {
     asked = new Promise((resolve) => {
       batchQueue.push({ key, language, text, resolve });
       if (batchQueue.length >= BATCH_MAX) {
-        if (batchTimer !== null) {
-          clearTimeout(batchTimer);
-          batchTimer = null;
-        }
+        clearTimeout(batchTimer);
         flushHighlightBatch();
-      } else if (batchTimer === null) {
-        batchTimer = setTimeout(flushHighlightBatch, BATCH_WAIT_MS);
-      }
+      } else batchTimer ??= setTimeout(flushHighlightBatch, BATCH_WAIT_MS);
     });
     coloring.set(key, asked);
   }

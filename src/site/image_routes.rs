@@ -1,5 +1,5 @@
 //! `GET /api/image?path=<path>`: an image file of the repository as its bytes, for a Markdown
-//! file shown in the code pane (`ui/markdown-view.js`), which draws it in an `<img>`.
+//! file shown in the code pane (`ui/markdown-links.js`), which draws it in an `<img>`.
 //!
 //! Only an image is served, and only one of the repository: the path passes the rule of
 //! reading a file ([`Repo::inside`]) and, unlike a file shown as text, must still be under

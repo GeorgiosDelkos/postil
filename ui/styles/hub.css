@@ -569,7 +569,7 @@ body.hub-mode > .divider {
   margin-top: 0;
 }
 
-/* An image file of the repository a Markdown file shows (markdown-view.js, `imageNode`): no
+/* An image file of the repository a Markdown file shows (markdown-links.js, `imageNode`): no
    wider than the column, at its own shape when that narrows it. A height given alone is
    kept. */
 .code-markdown .md-image {
@@ -897,7 +897,7 @@ body.hub-mode > .divider {
   text-underline-offset: 3px;
 }
 
-/* A file of the repository named in the text (markdown-view.js, `fileButton`): a button that
+/* A file of the repository named in the text (markdown-links.js, `fileButton`): a button that
    reads as the text around it and opens the file in the code pane. */
 .md-file {
   display: inline;
