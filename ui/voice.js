@@ -121,8 +121,8 @@ const OPEN_ENDED = [
 
 const noop = (reason) => ({ type: "noop", reason });
 
-// The command `transcript` (`norm`, normalized) says, before the context is asked: `{ says,
-// allowed, reason }`, what it is, whether the context has what it needs and what is said if not.
+// The command `transcript` (`norm`, normalized) says, or null: `{ says, allowed, reason }`,
+// what it is, whether `context` has what it needs, and what is said if not.
 function spoken(transcript, norm, context) {
   const fixed = FIXED.get(norm);
   if (fixed) {

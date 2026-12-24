@@ -149,7 +149,7 @@ export function attachDictation(input, { onError = showError } = {}) {
     return { start, end: input.selectionEnd ?? start };
   }
 
-  // Whether the caret left the end of the words written last (`range`).
+  // Whether the caret is elsewhere than at the end of `range`, where writing leaves it.
   const caretMoved = () => input.selectionStart !== range.end || input.selectionEnd !== range.end;
 
   // Forgets the utterance: the next words begin a new one, at the caret.

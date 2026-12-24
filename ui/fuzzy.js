@@ -67,7 +67,7 @@ export function rank(query, paths, limit) {
     const path = isStr ? item : item.path;
     const lower = isStr ? lowerAligned(path) : item.lower;
     const nameStart = isStr ? path.lastIndexOf("/") + 1 : item.nameStart;
-    // Score without allocating a `positions` array; only compute positions for the final top list.
+    // The matched characters' positions are worked out for the final top list only.
     const scored = scorePath(needle, path, lower, nameStart);
     if (scored === null) continue;
 
