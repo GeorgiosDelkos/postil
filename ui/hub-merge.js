@@ -1,0 +1,190 @@
+// Merging a pull request from an item's Merge stage: by the work of the open project that opened
+// it, or in place in a repository that is not open.
+
+import { fetchJson, postText } from "./hub-load.js";
+import { elsewhereMergeId } from "./hub-stages.js";
+import { errorText } from "./dom.js";
+import { repoRoute } from "./hub.js";
+
+// How often, and for how long at most, the record of a thread of a repository not open is
+// read while the merge asked from its Merge stage is under way.
+const ELSEWHERE_POLL_MS = 400;
+const ELSEWHERE_FOLLOW_MS = 120_000;
+
+// Where the record of thread `id` of the repository at `repoPath` is kept in
+// `ui.elsewhereThreads`: ids are each repository's own.
+function elsewhereAt(repoPath, id) {
+  return `${repoPath}\n${id}`;
+}
+
+// What a merge refused for thread record `record` hangs on: its tip, what its pull request
+// was last pushed at, and whether that is a draft or open.
+function mergeStandOf(record) {
+  const pr = record?.pullRequest;
+  return JSON.stringify([
+    record?.tip ?? null,
+    pr?.lastPushed ?? null,
+    pr?.isDraft ?? null,
+    pr?.state ?? null,
+  ]);
+}
+
+// The same for item `selected` of a repository not open: its pull request as the pipelines'
+// summaries say it.
+function elsewhereStandOf(selected) {
+  return JSON.stringify(
+    [selected.pipeline, selected.openedBy, selected.prReviewPipeline].map(
+      (pipe) => pipe?.pullRequest ?? null,
+    ),
+  );
+}
+
+// The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
+// first run), by its id.
+function threadIdOfKey(key) {
+  return /^(?:pipeline|thread):(.+)$/.exec(key ?? "")?.[1] ?? null;
+}
+
+export function stageMerges({
+  ui,
+  getActiveRepoPath,
+  getThreads,
+  getRunsMain,
+  refreshInBackground,
+  render,
+}) {
+  // The record of the thread of runs key `key`, as the runs store last read it.
+  function threadOfKey(key) {
+    const id = threadIdOfKey(key);
+    return id ? (getThreads()[id] ?? null) : null;
+  }
+
+  // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
+  function refuse(selected, message, at) {
+    ui.mergeRefusedByItem.set(selected.id, { message, at });
+    render();
+  }
+
+  // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as
+  // they did when it was refused: pushed, marked ready or moved on since, its reason may be gone.
+  function refusalOf(selected, at) {
+    const kept = ui.mergeRefusedByItem.get(selected.id);
+    if (kept && kept.at !== at) {
+      ui.mergeRefusedByItem.delete(selected.id);
+
+      return "";
+    }
+
+    return kept?.message ?? "";
+  }
+
+  // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
+  // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
+  // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
+  function stageMerge(selected, key) {
+    if (!selected.isActiveRepo) return elsewhereMerge(selected);
+
+    const id = threadIdOfKey(key);
+    if (!id) return null;
+
+    const record = threadOfKey(key);
+    const refused = (message) => refuse(selected, message, mergeStandOf(threadOfKey(key)));
+
+    return {
+      id,
+      record,
+      failure: refusalOf(selected, mergeStandOf(record)),
+      run: () => {
+        if (ui.mergeRefusedByItem.delete(selected.id)) render();
+        // A run id is its repository's own: another project opened since this was drawn
+        // could hold a thread of the same id, and its pull request is not this one.
+        const open = getActiveRepoPath();
+        if (selected.repoPath && open && selected.repoPath !== open) {
+          refused(`${selected.repoName ?? "Its repository"} is no longer the open project`);
+
+          return Promise.resolve();
+        }
+
+        return getRunsMain().mergeThread(id, refused);
+      },
+    };
+  }
+
+  // The merge of item `selected`'s pull request when its repository is not the open one (issue
+  // #311), as `stageMerge`: sent to that repository's runner by its path and the thread's id
+  // (`repoRoute`), the open project left as it is, which refuses it as it refuses the open
+  // project's (commits not pushed, the pull request not open, work under way, its head moved).
+  // Null when no thread of this Postil there merges it (`elsewhereMergeId`).
+  function elsewhereMerge(selected) {
+    const id = elsewhereMergeId(selected);
+    if (!id) return null;
+
+    const { repoPath } = selected;
+    const at = elsewhereAt(repoPath, id);
+
+    return {
+      id,
+      record: ui.elsewhereThreads.get(at) ?? null,
+      failure: refusalOf(selected, elsewhereStandOf(selected)),
+      run: async () => {
+        ui.mergeRefusedByItem.delete(selected.id);
+        // Under way from the click: the stage's Merge waits, as the thread's does.
+        ui.elsewhereThreads.set(at, { id, pullRequestWork: { kind: "updating" } });
+        render();
+        try {
+          await postText(repoRoute("api/thread/pr/merge", repoPath), {
+            thread: id,
+            method: "merge",
+            cleanup: true,
+          });
+        } catch (error) {
+          ui.elsewhereThreads.delete(at);
+          refuse(selected, errorText(error), elsewhereStandOf(selected));
+
+          return;
+        }
+
+        await followElsewhereThread(repoPath, id);
+        refreshInBackground();
+      },
+    };
+  }
+
+  // Reads the record of thread `id` of the repository at `repoPath` there until its pull
+  // request work is done: kept while it is under way, or once it failed, to say so; dropped
+  // once done, as the Hub then says how the pull request stands.
+  async function followElsewhereThread(repoPath, id) {
+    const at = elsewhereAt(repoPath, id);
+    const route = repoRoute(`api/thread?id=${encodeURIComponent(id)}`, repoPath);
+    const deadline = Date.now() + ELSEWHERE_FOLLOW_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, ELSEWHERE_POLL_MS));
+      const record = await fetchJson(route).catch(() => null);
+      const work = record?.pullRequestWork;
+      if (!work) break;
+
+      ui.elsewhereThreads.set(at, record);
+      if (work.kind === "failed") {
+        render();
+
+        return;
+      }
+    }
+
+    ui.elsewhereThreads.delete(at);
+    render();
+  }
+
+  // What the Merge stage of `selected` says of its merge by the work of runs key `key`, for the
+  // redraw check: under way or failed, here or in its own repository, and what a refusal here
+  // hangs on.
+  function mergeSays(selected, key) {
+    const record = threadOfKey(key);
+    const id = selected.isActiveRepo ? null : elsewhereMergeId(selected);
+    const elsewhere = id ? ui.elsewhereThreads.get(elsewhereAt(selected.repoPath, id)) : null;
+
+    return [record?.pullRequestWork, mergeStandOf(record), elsewhere?.pullRequestWork];
+  }
+
+  return { stageMerge, mergeSays };
+}
