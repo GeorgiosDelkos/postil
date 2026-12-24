@@ -129,27 +129,42 @@ export function attachDictation(input, { onError = showError } = {}) {
   // Preserved across `cleanup()` if `isFinal` + `state: "idle"` arrive during IME composition.
   let deferredFinal = null;
   let finalInterceptor = null;
-  let unsubscribe = null;
-  let dialogCleanup = null;
-  let observer = null;
+
+  // What a start took and `cleanup` lets go of: the bridge's events, the dialog's close, and the
+  // watch on the page.
+  const releases = [];
 
   function setVisual(nextState) {
     state = nextState;
-    const recording =
-      nextState === "starting" || nextState === "listening" || nextState === "stopping";
+    const recording = ["starting", "listening", "stopping"].includes(nextState);
     button.setAttribute("aria-pressed", String(recording));
     button.classList.toggle("recording", recording);
     button.classList.toggle("stopping", nextState === "stopping");
     if (!recording) meter.style.removeProperty("--level");
   }
 
+  // Where the caret is, or what is selected.
+  function caret() {
+    const start = input.selectionStart ?? input.value.length;
+    return { start, end: input.selectionEnd ?? start };
+  }
+
+  // Whether the caret is elsewhere than at the end of `range`, where writing leaves it.
+  const caretMoved = () => input.selectionStart !== range.end || input.selectionEnd !== range.end;
+
+  // Forgets the utterance: the next words begin a new one, at the caret.
+  function forgetUtterance() {
+    range = null;
+    hasPartial = false;
+    lastTranscript = "";
+    committedPrefix = "";
+  }
+
   function commitAtCurrentCaret() {
     if (!range || composing) return;
 
     committedPrefix = lastTranscript;
-    const pos = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? pos;
-    range = { start: pos, end };
+    range = caret();
     hasPartial = false;
   }
 
@@ -157,11 +172,16 @@ export function attachDictation(input, { onError = showError } = {}) {
     const next = insertion(input.value, targetRange, insertText);
     writing = true;
     input.value = next.text;
-    input.setSelectionRange(next.range.end, next.range.end);
+    if (input.isConnected) input.setSelectionRange(next.range.end, next.range.end);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     writing = false;
 
     return next.range;
+  }
+
+  // Takes back the words written that are not final yet.
+  function dropPartial() {
+    if (range && hasPartial && range.end > range.start) writeInsertion(range, "");
   }
 
   function applyTranscript(text, isFinal) {
@@ -177,60 +197,47 @@ export function attachDictation(input, { onError = showError } = {}) {
       return;
     }
 
-    if (isFinal && finalInterceptor && finalInterceptor(text)) {
-      if (range && hasPartial && range.end > range.start) {
-        writeInsertion(range, "");
-      }
-
-      range = null;
-      hasPartial = false;
-      lastTranscript = "";
-      committedPrefix = "";
+    if (isFinal && finalInterceptor?.(text)) {
+      dropPartial();
+      forgetUtterance();
 
       return;
     }
 
     // Detect caret movement mid-drag or during key repeat before overwriting the old range.
-    if (range && hasPartial) {
-      const pos = input.selectionStart;
-      const end = input.selectionEnd;
-      if (pos !== range.end || end !== range.end) {
-        commitAtCurrentCaret();
-      }
-    }
+    if (range && hasPartial && caretMoved()) commitAtCurrentCaret();
 
     lastTranscript = text;
     const delta = sliceDelta(text, committedPrefix);
     if (!range) {
-      const pos = input.selectionStart ?? input.value.length;
-      const end = input.selectionEnd ?? pos;
-      range = { start: pos, end };
+      range = caret();
       hasPartial = false;
     }
 
     // Do not erase a fresh user selection when an update only revises the committed prefix.
-    if (!hasPartial && delta === "" && range.end > range.start) {
-      if (isFinal) {
-        range = null;
-        lastTranscript = "";
-        committedPrefix = "";
-      }
-
-      return;
+    const keepsSelection = !hasPartial && delta === "" && range.end > range.start;
+    if (!keepsSelection) {
+      range = writeInsertion(range, delta);
+      hasPartial = delta.length > 0;
     }
 
-    range = writeInsertion(range, delta);
-    hasPartial = delta.length > 0;
-    if (isFinal) {
-      range = null;
-      hasPartial = false;
-      lastTranscript = "";
-      committedPrefix = "";
-    }
+    if (isFinal) forgetUtterance();
   }
 
+  // The level is drawn once a frame at most.
   let levelRaf = null;
   let pendingLevel = 0;
+
+  function drawLevel() {
+    levelRaf = null;
+    meter.style.setProperty("--level", String(pendingLevel));
+  }
+
+  function showLevel(level) {
+    pendingLevel = Math.max(0, Math.min(1, Number(level) || 0));
+    if (typeof requestAnimationFrame !== "function") drawLevel();
+    else levelRaf ??= requestAnimationFrame(drawLevel);
+  }
 
   function cleanup() {
     if (levelRaf !== null && typeof cancelAnimationFrame === "function") {
@@ -238,31 +245,12 @@ export function attachDictation(input, { onError = showError } = {}) {
       levelRaf = null;
     }
 
-    if (unsubscribe) {
-      unsubscribe();
-      unsubscribe = null;
-    }
-
-    if (dialogCleanup) {
-      dialogCleanup();
-      dialogCleanup = null;
-    }
-
-    if (observer) {
-      observer.disconnect();
-      observer = null;
-    }
-
-    if (composing && pendingEvent?.isFinal) {
-      deferredFinal = pendingEvent;
-    }
+    for (const release of releases.splice(0)) release();
+    if (composing && pendingEvent?.isFinal) deferredFinal = pendingEvent;
 
     const wasActive = active === controller;
     if (wasActive) active = null;
-    range = null;
-    hasPartial = false;
-    lastTranscript = "";
-    committedPrefix = "";
+    forgetUtterance();
     pendingEvent = null;
     finalInterceptor = null;
     setVisual("idle");
@@ -273,37 +261,26 @@ export function attachDictation(input, { onError = showError } = {}) {
     }
   }
 
+  function fail(message) {
+    pendingStart = null;
+    if (message) onError(message);
+    cleanup();
+  }
+
   function handleEvent(event) {
     if (!input.isConnected) {
       cancel();
+
       return;
     }
-    if (event.type === "transcript") {
-      applyTranscript(event.text ?? "", Boolean(event.isFinal));
-    } else if (event.type === "level") {
-      pendingLevel = Math.max(0, Math.min(1, Number(event.level) || 0));
-      if (levelRaf === null && typeof requestAnimationFrame === "function") {
-        levelRaf = requestAnimationFrame(() => {
-          levelRaf = null;
-          meter.style.setProperty("--level", String(pendingLevel));
-        });
-      } else if (typeof requestAnimationFrame !== "function") {
-        meter.style.setProperty("--level", String(pendingLevel));
-      }
-    } else if (event.type === "state") {
-      if (event.state === "denied" || event.state === "restricted") {
-        pendingStart = null;
-        if (event.message) onError(event.message);
-        cleanup();
-      } else if (event.state === "idle") {
-        cleanup();
-      } else {
-        setVisual(event.state);
-      }
-    } else if (event.type === "error") {
-      pendingStart = null;
-      if (event.message) onError(event.message);
-      cleanup();
+
+    if (event.type === "transcript") applyTranscript(event.text ?? "", Boolean(event.isFinal));
+    else if (event.type === "level") showLevel(event.level);
+    else if (event.type === "error") fail(event.message);
+    else if (event.type === "state") {
+      if (event.state === "denied" || event.state === "restricted") fail(event.message);
+      else if (event.state === "idle") cleanup();
+      else setVisual(event.state);
     }
   }
 
@@ -328,32 +305,29 @@ export function attachDictation(input, { onError = showError } = {}) {
 
     active = controller;
     input.focus();
-    const pos = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? pos;
-    range = { start: pos, end };
-    hasPartial = false;
-    lastTranscript = "";
-    committedPrefix = "";
+    forgetUtterance();
+    range = caret();
     pendingEvent = null;
     deferredFinal = null;
     finalInterceptor = typeof options.onFinal === "function" ? options.onFinal : null;
     setVisual("starting");
 
-    unsubscribe = bridge.subscribe(handleEvent);
+    releases.push(bridge.subscribe(handleEvent));
 
     const dialog = input.closest("dialog");
     if (dialog) {
       const onClose = () => cancel();
       dialog.addEventListener("close", onClose, { once: true });
-      dialogCleanup = () => dialog.removeEventListener("close", onClose);
+      releases.push(() => dialog.removeEventListener("close", onClose));
     }
 
     const observeRoot = dialog ?? input.closest(".composer")?.parentElement ?? document.body;
     if (typeof MutationObserver !== "undefined" && observeRoot) {
-      observer = new MutationObserver(() => {
+      const observer = new MutationObserver(() => {
         if (!input.isConnected) cancel();
       });
       observer.observe(observeRoot, { childList: true, subtree: true });
+      releases.push(() => observer.disconnect());
     }
 
     const context = contextProvider();
@@ -374,18 +348,7 @@ export function attachDictation(input, { onError = showError } = {}) {
 
     // Drop any uncommitted partial when the box is removed or cancelled, even if detached,
     // so synced JS state (`composer.text`, question `values`) reverts too.
-    if (range && hasPartial && range.end > range.start) {
-      const dropped = insertion(input.value, range, "");
-      writing = true;
-      input.value = dropped.text;
-      if (input.isConnected) {
-        input.setSelectionRange(dropped.range.start, dropped.range.start);
-      }
-
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      writing = false;
-    }
-
+    dropPartial();
     pendingStart = null;
     cleanup();
     window.postil?.dictation?.cancel();
@@ -402,13 +365,9 @@ export function attachDictation(input, { onError = showError } = {}) {
   // and continue at the new caret.
   function checkCaretMoved() {
     if (writing || composing || active !== controller || !range) return;
-
-    const pos = input.selectionStart;
-    const end = input.selectionEnd;
-    if (pos !== range.end || end !== range.end) {
-      commitAtCurrentCaret();
-    }
+    if (caretMoved()) commitAtCurrentCaret();
   }
+
   input.addEventListener("keyup", checkCaretMoved);
   input.addEventListener("mouseup", checkCaretMoved);
   input.addEventListener("select", checkCaretMoved);
@@ -423,11 +382,7 @@ export function attachDictation(input, { onError = showError } = {}) {
       const saved = deferredFinal;
       deferredFinal = null;
       const delta = sliceDelta(saved.text, saved.committed);
-      if (delta && input.isConnected) {
-        const pos = input.selectionStart ?? input.value.length;
-        const end = input.selectionEnd ?? pos;
-        writeInsertion({ start: pos, end }, delta);
-      }
+      if (delta && input.isConnected) writeInsertion(caret(), delta);
 
       return;
     }
@@ -455,27 +410,29 @@ function buildMicIcon() {
     return el("span", "dictation-icon", "Mic");
   }
 
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "dictation-icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.4");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const capsule = document.createElementNS(ns, "rect");
-  capsule.setAttribute("x", "5.5");
-  capsule.setAttribute("y", "2");
-  capsule.setAttribute("width", "5");
-  capsule.setAttribute("height", "7.5");
-  capsule.setAttribute("rx", "2.5");
-  const arc = document.createElementNS(ns, "path");
-  arc.setAttribute("d", "M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2M5.75 14.2h4.5");
-  svg.append(capsule, arc);
+  const svg = svgNode("svg", {
+    class: "dictation-icon",
+    viewBox: "0 0 16 16",
+    width: "14",
+    height: "14",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.4",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    svgNode("rect", { x: "5.5", y: "2", width: "5", height: "7.5", rx: "2.5" }),
+    svgNode("path", { d: "M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2M5.75 14.2h4.5" }),
+  );
 
   return svg;
+}
+
+function svgNode(tag, attributes) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+
+  return node;
 }
