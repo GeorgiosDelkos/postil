@@ -11,14 +11,15 @@ const GLIDE_MS = 160;
 // trackpad.
 const PINCH_RATE = 0.01;
 
-// `view` is the map's state (diagram-view.js), of which it reads `drawn` and `pendingCentre` and
-// keeps `transforms`; `body` holds the drawn diagram. `onDrag()` follows a drag that moved.
+// `view` is the map's state (diagram-view.js), of which this keeps `transforms`, reads `drawn`,
+// and clears `pendingCentre` once that node is centred; `body` holds the drawn diagram.
+// `onDrag()` follows a drag that moved.
 export function diagramPan({ view, body, onDrag }) {
   // The frame a glide asked for, and the one a pan or zoom is drawn in, or null.
   let glide = null;
   let scheduled = null;
 
-  // The size of `body` as the ResizeObserver last gave it.
+  // The size of `body` as last measured, by the ResizeObserver or `placeDrawn`.
   let cachedViewport = { width: 0, height: 0 };
   function viewport() {
     if (cachedViewport.width > 0 && cachedViewport.height > 0) return cachedViewport;

@@ -4,7 +4,8 @@ import { touched } from "./diagram-touched.js";
 import { errorText } from "./dom.js";
 import { parsePatch } from "./patch.js";
 
-// `view` is the map's state (diagram-view.js), of which this keeps `change` and `beforeChange`.
+// `view` is the map's state (diagram-view.js), of which this keeps `change` and `beforeChange`,
+// and moves `kind`, `diagramId` and `selected` on entering and leaving a change map.
 export function diagramChange({ view, stopGlide, ensureDagre, render, onChange }) {
   // Every change map asked for is numbered, and a reply to an older one, or to one left since,
   // is dropped.

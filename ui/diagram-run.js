@@ -7,8 +7,8 @@ import { el, errorText, plainButton } from "./dom.js";
 import { isLive } from "./run.js";
 import { actOnSecondClick } from "./second-click.js";
 
-// `view` is the map's state (diagram-view.js), of which this keeps `runId`, `retry`, `check` and
-// `forced`; `strip` is the element under the tools, and `runs` the run panel (run-panel.js).
+// `view` is the map's state (diagram-view.js), of which this keeps `retry`, `check` and `forced`,
+// and sets `runId` to a run it starts; `strip` is the element under the tools, and `runs` the run panel (run-panel.js).
 // `diagrams()` gives the diagrams shown, `load()` reads the analysis again, and `render()` draws
 // the map.
 export function diagramRun({ view, strip, runs, diagrams, load, render, onError }) {

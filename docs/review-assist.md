@@ -1046,7 +1046,7 @@ End to end first, as `docs/design.md` sets out.
 - **Memory** runs against the real `hippius-mem` binary with a trial vault in a temporary
   home directory when it is installed, and is skipped with a message when it is not. A test
   that only replays a fake MCP server would test our reading of the protocol, not the server.
-- **The page's rules** (`ui/diagram.js`, `ui/voice.js`, the walkthrough's ordering, the
+- **The page's rules** (`ui/diagram.js` and the files beside it, `ui/voice.js`, the walkthrough's ordering, the
   evidence states) get tests beside them under `node --test`.
 - **The diagram's clicks** (node to code, chip to node, a click during a streaming analysis)
   run in Playwright's WebKit with the others.

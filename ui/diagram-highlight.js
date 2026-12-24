@@ -5,7 +5,8 @@ import { searchNodes } from "./diagram.js";
 import { changedPaths } from "./status.js";
 
 // `view` is the map's state (diagram-view.js), `body` holds the drawn diagram, `runs` is the run
-// panel (run-panel.js), and `current()` gives the diagram to draw.
+// panel (run-panel.js), `current()` gives the diagram to draw, and `isPanning()`
+// says whether a drag moves it.
 export function diagramHighlight({ view, body, runs, current, isPanning }) {
   let hoveredNode = null;
   let hoveredEdge = null;
