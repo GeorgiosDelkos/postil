@@ -77,14 +77,8 @@ import {
   syncRecommendedLane,
 } from "./hub.js";
 import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
-import {
-  effortSelect,
-  modelReports,
-  modelSelect,
-  picker,
-  selectBox,
-  toggleSwitch,
-} from "./settings-controls.js";
+import { effortSelect, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
+import { modelReports } from "./settings-requests.js";
 import { effortAsk, settleEfforts, stageWord } from "./effort.js";
 import { laneOf, laneTag, lanesOf, nextLabel, nextLanes, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";

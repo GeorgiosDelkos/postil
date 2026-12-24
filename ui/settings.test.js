@@ -35,8 +35,10 @@ import {
   setTierSlotModel,
   settingsEffects,
 } from "./settings.js";
-import { SCAN_POLL_MS, modelSelectOptions } from "./settings-controls.js";
-import { pendingImplLabelSave, settingsDialog } from "./settings-dialog.js";
+import { modelSelectOptions } from "./settings-controls.js";
+import { SCAN_POLL_MS } from "./settings-requests.js";
+import { pendingImplLabelSave } from "./settings-autopilot.js";
+import { settingsDialog } from "./settings-dialog.js";
 
 const BUILT_IN = ["Claude", "Codex", "Antigravity", "Grok", "OpenCode"];
 

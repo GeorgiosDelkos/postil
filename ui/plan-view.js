@@ -24,7 +24,8 @@ import {
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
-import { effortSelect, modelReports, modelSelect, picker, selectBox } from "./settings-controls.js";
+import { effortSelect, modelSelect, picker, selectBox } from "./settings-controls.js";
+import { modelReports } from "./settings-requests.js";
 
 const PLAN_POLL_MS = 1200;
 const LAUNCH_LANES = ["easy", "middle", "hard"];

@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { asCloseButton, composingGate, el, isComposing } from "./dom.js";
+import { asCloseButton, composingGate, el } from "./dom.js";
 import { showError } from "./toast.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import {
@@ -18,9 +18,7 @@ import {
   modelsInUse,
   setEffortWord,
 } from "./effort.js";
-import { memoryBackendSummary } from "./hub.js";
 import {
-  SCAN_POLL_MS,
   THEMES,
   agentSlotControl,
   agentTiles,
@@ -28,9 +26,7 @@ import {
   customAgentForm,
   dialogFocus,
   dialogMenu,
-  fetchSettingsJson,
   fontStepper,
-  modelReports,
   modelSelect,
   replacePanel,
   restoreDialogFocus,
@@ -38,23 +34,19 @@ import {
   reviewerControls,
   rowCard,
   segmented,
-  selectBox,
   settingRow,
   settingSection,
   slotAddRow,
   slotAgentName,
-  stateMark,
   tileChoice,
   toggleSwitch,
 } from "./settings-controls.js";
+import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
   CAPABILITY_TIERS,
   addReviewer,
   addTierSlot,
   agentRows,
-  canSetUp,
-  lanesOf,
-  memoryState,
   moveReviewer,
   removeCustomAgent,
   removeReviewer,
@@ -66,31 +58,15 @@ import {
   setAnalyzer,
   setAnalyzerModel,
   setAgentMemory,
-  autopilotOf,
-  setAutoTriage,
-  setIssueEvalIntervalHours,
   updateAutopilot,
-  dailyLimits,
-  checkedRepositories,
   setCheckCommands,
   setEnabled,
-  setHardHumanGate,
   setReviewerModel,
   setTierSlotModel,
   tiersOf,
 } from "./settings.js";
-
-// Returns the `{ settings }` update to persist when the Settings dialog closes with an
-// uncommitted Autopilot label draft, or `null` when unchanged, locked, or missing settings.
-export function pendingImplLabelSave(draft, view, isLocked) {
-  if (draft === null || isLocked || !view?.settings) return null;
-
-  const trimmed = draft.trim();
-  const current = view.settings.autopilot?.autoImplementLabel ?? "";
-  if (trimmed === current) return null;
-
-  return updateAutopilot(view.settings, { autoImplementLabel: trimmed || null });
-}
+import { autopilotSettings, pendingImplLabelSave } from "./settings-autopilot.js";
+import { memorySettings } from "./settings-memory.js";
 
 // `apply` is called with the settings in effect whenever they change (and once on opening),
 // so the page can follow them. `openWizard` opens the startup wizard. Closing gives the focus
@@ -330,6 +306,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     return node;
   }
 
+  // Controls are off while the file cannot be saved over: a change would only be refused.
+  const locked = () => Boolean(ui.view?.problem);
+
+  const autopilotSection = autopilotSettings({ ui, save, locked });
+  const teamMemory = memorySettings({ ui, save, locked, render, show, fail, rescanAgents });
+
   // The pages, in order: one shows at a time.
   const PAGES = [
     { key: "look", label: "Look", icon: "sun", draw: () => [appearance()] },
@@ -399,9 +381,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       await refresh().catch(() => {});
     }
   }
-
-  // Controls are off while the file cannot be saved over: a change would only be refused.
-  const locked = () => Boolean(ui.view?.problem);
 
   function appearance() {
     const { settings } = ui.view;
@@ -742,609 +721,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     row.append(none);
 
     return row;
-  }
-
-  function laneRows() {
-    const lanes = lanesOf(ui.view.settings);
-    const gate = toggleSwitch(
-      "hard-human-gate",
-      lanes.hardHumanGate,
-      () => save(setHardHumanGate(ui.view.settings, !lanes.hardHumanGate)),
-      { label: "Ask me before building", disabled: locked() },
-    );
-    const triage = toggleSwitch(
-      "auto-triage",
-      lanes.autoTriage,
-      () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
-      { label: "Sort open issues", disabled: locked() },
-    );
-    const evalInterval = selectBox(
-      "issue-eval-interval",
-      "Issue re-evaluation interval",
-      [
-        ["1", "Every hour"],
-        ["6", "Every 6 hours"],
-        ["12", "Every 12 hours"],
-        ["24", "Every 24 hours"],
-        ["72", "Every 3 days"],
-        ["168", "Every 7 days"],
-      ],
-      String(lanes.issueEvalIntervalHours ?? 24),
-      (value) => save(setIssueEvalIntervalHours(ui.view.settings, Number(value) || 24)),
-      { disabled: locked() || !lanes.autoTriage },
-    );
-
-    return [
-      settingRow(
-        "Ask me before building",
-        "A Hard lane stops after its plans are judged, until you approve one",
-        gate,
-        { icon: "shieldCheck" },
-      ),
-      settingRow(
-        "Sort open issues",
-        "A read-only agent rates the open issues in the background, also with Autopilot off",
-        triage,
-        { icon: "layers" },
-      ),
-      settingRow(
-        "Sort again",
-        "Rates an issue again after this long, or sooner when new commits land",
-        evalInterval,
-        { icon: "refresh" },
-      ),
-    ];
-  }
-
-  // A text field of the settings, drawn with `value`, the text being typed or else the saved one:
-  // `type` keeps what is typed, and `commit` saves it.
-  function draftField(key, { label, placeholder, value, type, commit }) {
-    const input = el("input", "field");
-    input.type = "text";
-    input.dataset.key = key;
-    input.setAttribute("aria-label", label);
-    input.value = value;
-    input.placeholder = placeholder;
-    input.disabled = locked();
-    input.addEventListener("input", () => type(input.value));
-
-    // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
-    // draft (a model report, a poll) holds it as its value from the start, and `change` then
-    // never fires for it. A redraw takes the input out of the page, which can blur it: that is
-    // no leaving.
-    input.addEventListener("blur", () => {
-      if (input.isConnected) commit();
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !isComposing(event)) commit();
-    });
-
-    return input;
-  }
-
-  // The command that checks each repository's work, one row each.
-  function checkCommandRows() {
-    const saved = autopilotOf(ui.view.settings).checkCommands;
-
-    return checkedRepositories(ui.view).map((path) => {
-      const name = path.split("/").findLast(Boolean) ?? path;
-      const input = draftField(`check-command-${path}`, {
-        label: `Check command of ${name}`,
-        placeholder: "npm test",
-        value: ui.checkDrafts[path] ?? saved[path] ?? "",
-        type: (text) => {
-          ui.checkDrafts[path] = text;
-        },
-        commit: () => {
-          const { [path]: draft, ...others } = ui.checkDrafts;
-          if (draft === undefined) return;
-
-          const next = locked() ? null : setCheckCommands(ui.view.settings, { [path]: draft });
-          ui.checkDrafts = others;
-          if (next) save(next);
-        },
-      });
-
-      input.classList.add("check-command");
-
-      return settingRow(name, `Run in the work's own folder, for ${path}`, input, {
-        icon: "shieldCheck",
-      });
-    });
-  }
-
-  function autopilotSection() {
-    const ap = autopilotOf(ui.view.settings);
-    const patch = (next) => save(updateAutopilot(ui.view.settings, next));
-
-    const masterToggle = toggleSwitch(
-      "autopilot-enabled",
-      ap.enabled,
-      () => patch({ enabled: !ap.enabled }),
-      { label: "Autopilot", disabled: locked() },
-    );
-
-    const syncSelect = selectBox(
-      "autopilot-sync-interval",
-      "Background sync interval",
-      [
-        ["60", "Every 1 min"],
-        ["120", "Every 2 min"],
-        ["300", "Every 5 min"],
-        ["600", "Every 10 min"],
-        ["900", "Every 15 min"],
-        ["1800", "Every 30 min"],
-        ["3600", "Every hour"],
-      ],
-      String(ap.syncIntervalSecs),
-      (value) => patch({ syncIntervalSecs: Number(value) || 600 }),
-      { disabled: locked() },
-    );
-
-    const notifSelect = selectBox(
-      "autopilot-notifications",
-      "Desktop notifications",
-      [
-        ["off", "Off"],
-        ["highSignal", "Urgent only"],
-        ["all", "Everything"],
-      ],
-      ap.notifications,
-      (value) => patch({ notifications: value }),
-      { disabled: locked() },
-    );
-
-    const concSelect = selectBox(
-      "autopilot-max-concurrent",
-      "Max concurrent autopilot pipelines",
-      [1, 2, 3, 4].map((n) => [String(n), String(n)]),
-      String(ap.maxConcurrentPipelines),
-      (value) => patch({ maxConcurrentPipelines: Number(value) || 2 }),
-      { disabled: locked() },
-    );
-
-    const quotaSelect = selectBox(
-      "autopilot-quota-threshold",
-      "Quota pause threshold",
-      [60, 70, 80, 90, 100].map((n) => [String(n), `${n}%`]),
-      String(ap.quotaPauseThresholdPercent),
-      (value) => patch({ quotaPauseThresholdPercent: Number(value) || 80 }),
-      { disabled: locked() },
-    );
-
-    const dailySelect = selectBox(
-      "autopilot-daily-limit",
-      "Most launches in a day",
-      [["", "No limit"], ...dailyLimits(ap.dailyLaunchLimit).map((n) => [String(n), String(n)])],
-      String(ap.dailyLaunchLimit ?? ""),
-      (value) => patch({ dailyLaunchLimit: Number(value) || null }),
-      { disabled: locked() },
-    );
-
-    // The rules can be chosen while Autopilot is off, when they start nothing, so that what the
-    // catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
-    const reviewToggle = toggleSwitch(
-      "autopilot-review-prs",
-      ap.autoReviewPrs,
-      () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
-      { label: "Review pull requests", disabled: locked() },
-    );
-    const planToggle = toggleSwitch(
-      "autopilot-plan-issues",
-      ap.autoPlanHighPriorityIssues,
-      () => patch({ autoPlanHighPriorityIssues: !ap.autoPlanHighPriorityIssues }),
-      { label: "Plan urgent issues", disabled: locked() },
-    );
-    const fixCiToggle = toggleSwitch(
-      "autopilot-fix-ci",
-      ap.autoFixMyFailingCi,
-      () => patch({ autoFixMyFailingCi: !ap.autoFixMyFailingCi }),
-      { label: "Fix my failing checks", disabled: locked() },
-    );
-
-    const implLabelInput = draftField("autopilot-impl-label", {
-      label: "Build issues labelled",
-      placeholder: "postil:auto",
-      value: ui.implLabelDraft ?? ap.autoImplementLabel ?? "",
-      type: (text) => {
-        ui.implLabelDraft = text;
-      },
-      commit: () => {
-        const next = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
-        ui.implLabelDraft = null;
-        if (next) save(next);
-      },
-    });
-
-    const rows = checkCommandRows();
-
-    return [
-      settingSection(
-        null,
-        rowCard(
-          settingRow(
-            "Autopilot",
-            ap.enabled
-              ? "Starts work on its own when something happens on GitHub. It never merges."
-              : "Off: the rules below start nothing. Turned on, it first takes up what is open under them.",
-            masterToggle,
-            { icon: "pilot" },
-          ),
-          settingRow(
-            "Review pull requests",
-            "Read-only: ready ones, and drafts Postil opened, before you mark them ready",
-            reviewToggle,
-            { icon: "eye" },
-          ),
-          settingRow(
-            "Plan urgent issues",
-            "Plans P0 and P1 issues you opened, then waits for your approval",
-            planToggle,
-            { icon: "note" },
-          ),
-          settingRow(
-            "Fix my failing checks",
-            "Writes code: a fix in its own worktree when CI fails on your pull request",
-            fixCiToggle,
-            { icon: "bolt" },
-          ),
-          settingRow(
-            "Build issues labelled",
-            "Writes code: builds Easy issues you opened that carry this label. Empty is off.",
-            implLabelInput,
-            { icon: "tag" },
-          ),
-        ),
-      ),
-      settingSection(
-        "Limits",
-        rowCard(
-          settingRow(
-            "Runs at once",
-            "Across every project, and one for each project at most",
-            concSelect,
-            { icon: "play" },
-          ),
-          settingRow(
-            "Pause when used",
-            "Starts nothing more once an agent has used this much of its quota",
-            quotaSelect,
-            { icon: "activity" },
-          ),
-          settingRow(
-            "Launches a day",
-            "The most Autopilot starts in any 24 hours, over every project. The rest wait.",
-            dailySelect,
-            { icon: "clock" },
-          ),
-        ),
-      ),
-      settingSection(
-        "Your check",
-        ...(rows.length > 0 ? [rowCard(...rows)] : []),
-        el(
-          "p",
-          "settings-hint",
-          "Autopilot opens a pull request or pushes a fix only once this command passes on the " +
-            "work, within 15 minutes. With none, it leaves both to you. There it runs in a sandbox, " +
-            "and can write only to the work's own folder and temporary ones. It also runs once a " +
-            "pipeline whose work is yours to go on from is done, on a copy, only to tell you the result.",
-        ),
-      ),
-      settingSection(
-        "Always on",
-        rowCard(
-          ...laneRows(),
-          settingRow(
-            "Check GitHub",
-            "How often Postil reads the projects from GitHub",
-            syncSelect,
-            {
-              icon: "clock",
-            },
-          ),
-          settingRow("Notify me", "Notifications of macOS when a project changes", notifSelect, {
-            icon: "bell",
-          }),
-        ),
-      ),
-    ];
-  }
-
-  // hippius-mem: where it stands, what to do next, the output of the last set up as it printed
-  // it, and the switch. The switch shows once hippius-mem is ready, or while it is on, so a
-  // removed hippius-mem can be let go.
-  function teamMemory() {
-    const memory = ui.view.memory;
-    const state = memory.state;
-    const on = ui.view.settings.agentMemory;
-    const node = el("div", "settings-section");
-
-    const shown = memoryState(memory, on);
-    const backend = memoryBackendSummary(memory);
-    const statusText =
-      state?.kind === "ready" && backend.storage !== "unknown"
-        ? `${shown.label} · ${backend.detail}`
-        : shown.label;
-    const said = el("span", "memory-state");
-    said.append(el("span", "agent-usage", statusText), stateMark(shown));
-    const row = settingRow(
-      "hippius-mem",
-      [shown.label, state?.path].filter(Boolean).join(": "),
-      said,
-      { icon: "database" },
-    );
-    row.classList.add("agent-row", shown.kind);
-    const rows = [row];
-    if (state?.kind === "ready" || on) {
-      const flip = () => save(setAgentMemory(ui.view.settings, !on, state));
-      const control = toggleSwitch("agent-memory", on, flip, {
-        label: "Give agents team memory",
-        disabled: locked() || (!on && state?.kind !== "ready"),
-      });
-      rows.push(
-        settingRow(
-          "Give agents team memory",
-          "Agents recall the team's decisions and gotchas before they change code",
-          control,
-          { icon: "users" },
-        ),
-      );
-    }
-
-    node.append(rowCard(...rows));
-
-    // doctor's own message, as it printed it, over several lines.
-    if (state?.problem) node.append(el("pre", "memory-output failed", state.problem));
-    if (state?.kind === "missing") {
-      node.append(
-        el(
-          "p",
-          "settings-hint",
-          "Install hippius-mem (its install script, or cargo install) so that it is on PATH, " +
-            "then Rescan.",
-        ),
-      );
-    }
-
-    if (canSetUp(state)) {
-      node.append(
-        el(
-          "p",
-          "settings-hint",
-          "Set up writes hippius-mem's configuration and a vault in your home folder. It " +
-            "changes no other tool.",
-        ),
-      );
-    } else if (state?.kind === "unconfigured") {
-      node.append(
-        el(
-          "p",
-          "settings-hint",
-          "hippius-mem doctor did not pass: fix what it says in a terminal " +
-            "(hippius-mem doctor), then Check.",
-        ),
-      );
-    }
-
-    const setup = memory.setup;
-    if (setup?.status === "succeeded" || setup?.status === "failed") {
-      const failed = setup.status === "failed";
-      node.append(
-        el("pre", `memory-output${failed ? " failed" : ""}`, setup.output ?? setup.error),
-      );
-    }
-
-    node.append(memoryActions(state, setup?.status === "running"));
-    if (ui.memoryForm) node.append(memoryBackendForm(ui.memoryForm));
-
-    return node;
-  }
-
-  // The buttons under hippius-mem's state: Rescan when it is missing, Check once it is found,
-  // and Set up while it is not configured. None starts while a set up runs.
-  function memoryActions(state, settingUp) {
-    const actions = el("div", "settings-actions");
-    if (settingUp) {
-      actions.append(
-        el("span", "settings-hint", "Setting up… the first set up downloads a 129 MB model."),
-      );
-    } else if (state === null) {
-      actions.append(el("span", "settings-hint", "Checking hippius-mem…"));
-    }
-
-    if (state?.kind === "missing") {
-      const rescan = controlButton("Rescan", "memory-rescan", rescanAgents);
-      rescan.disabled = ui.scanning || settingUp;
-      actions.append(rescan);
-
-      return actions;
-    }
-
-    const check = controlButton("Check", "memory-check", () => memoryJob("api/memory/check"));
-    check.disabled = state === null || settingUp;
-    actions.append(check);
-    if (canSetUp(state)) {
-      const setUp = controlButton("Set up", "memory-setup", () =>
-        memoryJob("api/memory/setup", { setUp: true }),
-      );
-      setUp.disabled = settingUp;
-      actions.append(setUp);
-    }
-
-    if (state && state.kind !== "missing") {
-      const s3 = controlButton("Move to S3…", "memory-s3", () => {
-        ui.memoryForm = {
-          kind: "s3",
-          bucket: "",
-          accessKeyId: "",
-          secretAccessKey: "",
-          endpoint: "",
-          team: "",
-        };
-        render();
-      });
-      s3.disabled = settingUp;
-      const join = controlButton("Join a team…", "memory-join", () => {
-        ui.memoryForm = { kind: "join", bundle: "" };
-        render();
-      });
-      join.disabled = settingUp;
-      actions.append(s3, join);
-    }
-
-    return actions;
-  }
-
-  function memoryBackendForm(form) {
-    const node = el("form", "agent-form");
-    node.addEventListener("keydown", (event) => {
-      // Escape cancelling an input method's candidate is not Escape closing the form.
-      if (event.key !== "Escape" || isComposing(event)) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      // Not while it is sent: its failure would then have no form to be shown in.
-      if (form.submitting) return;
-
-      ui.memoryForm = null;
-      render();
-    });
-    const makeField = (label, key, value, placeholder, type = "text") => {
-      const wrap = el("label", "agent-field");
-      const input = el("input", "field");
-      input.type = type;
-      input.value = value;
-      input.placeholder = placeholder;
-      input.dataset.key = `memory-${key}`;
-      input.autocomplete = "off";
-      input.spellcheck = false;
-      input.disabled = Boolean(form.submitting);
-      input.addEventListener("input", () => {
-        form[key] = input.value;
-      });
-      wrap.append(el("span", "settings-hint", label), input);
-
-      return wrap;
-    };
-    if (form.kind === "s3") {
-      node.append(
-        el(
-          "p",
-          "settings-hint",
-          "Runs `hippius-mem upgrade` to copy your local vault to a paid Hippius / S3 bucket. " +
-            "Your secret key is passed via stdin and never stored by Postil.",
-        ),
-        makeField("Bucket", "bucket", form.bucket, "my-team-vault"),
-        makeField("Access key ID", "accessKeyId", form.accessKeyId, "AKIA…"),
-        makeField(
-          "Secret access key",
-          "secretAccessKey",
-          form.secretAccessKey,
-          "••••••••",
-          "password",
-        ),
-        makeField("Endpoint (optional)", "endpoint", form.endpoint, "https://s3.hippius.com"),
-        makeField("Team name (optional)", "team", form.team, "core"),
-      );
-    } else {
-      const wrap = el("label", "agent-field");
-      const area = el("textarea", "field");
-      area.rows = 3;
-      area.value = form.bundle;
-      area.dataset.key = "memory-join-bundle";
-      area.placeholder = "Paste founder's hippius-mem invite bundle…";
-      area.disabled = Boolean(form.submitting);
-      area.addEventListener("input", () => {
-        form.bundle = area.value;
-      });
-      wrap.append(
-        el("span", "settings-hint", "Invite bundle (`hippius-mem join --bundle -`)"),
-        area,
-      );
-      node.append(wrap);
-    }
-
-    if (form.error) {
-      node.append(el("div", "form-error", form.error));
-    }
-
-    const actions = el("div", "settings-actions");
-    const submit = el(
-      "button",
-      "button primary",
-      form.submitting ? "Working…" : form.kind === "s3" ? "Move" : "Join",
-    );
-    submit.type = "submit";
-    // A key, as the custom agent form's has: the redraw that follows a click on it finds no
-    // enabled control beside it while the form is sent, and gives the dialog the focus.
-    submit.dataset.key = "memory-form-submit";
-    submit.disabled = Boolean(form.submitting);
-    const cancel = controlButton("Cancel", "memory-form-cancel", () => {
-      ui.memoryForm = null;
-      render();
-    });
-    cancel.disabled = Boolean(form.submitting);
-    actions.append(cancel, submit);
-    node.append(actions);
-    node.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (form.submitting) return;
-
-      const route = form.kind === "s3" ? "api/memory/upgrade" : "api/memory/join";
-      const payload =
-        form.kind === "s3"
-          ? {
-              bucket: form.bucket.trim(),
-              accessKeyId: form.accessKeyId.trim(),
-              secretAccessKey: form.secretAccessKey,
-              endpoint: form.endpoint.trim() || null,
-              team: form.team.trim() || null,
-            }
-          : { bundle: form.bundle };
-      form.submitting = true;
-      form.error = null;
-      render();
-      try {
-        const sent = ui.saves;
-        const view = await fetchSettingsJson(route, {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        ui.memoryForm = null;
-        ui.settingUp = true;
-        show(view, sent);
-      } catch (error) {
-        form.submitting = false;
-        // The dialog closed meanwhile, its form with it: the failure is said all the same.
-        if (ui.memoryForm !== form) {
-          fail(error);
-
-          return;
-        }
-
-        form.error = String(error.message ?? error);
-        render();
-      }
-    });
-
-    return node;
-  }
-
-  // Starts a check or a set up of hippius-mem; the reply says it runs, and `show` asks again
-  // until it ends. A set up is marked as this dialog's only once its reply is in: the process
-  // answers in order, so every reply after it knows of the set up, and an older poll's reply
-  // with an earlier set up's end cannot end this one.
-  async function memoryJob(route, { setUp = false } = {}) {
-    try {
-      const sent = ui.saves;
-      const view = await fetchSettingsJson(route, { method: "POST" });
-      if (setUp) ui.settingUp = true;
-      show(view, sent);
-    } catch (error) {
-      fail(error);
-    }
   }
 
   function footer() {

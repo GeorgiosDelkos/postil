@@ -6,7 +6,6 @@
 import { asCloseButton, composingGate, el } from "./dom.js";
 import { lamps } from "./cockpit-parts.js";
 import {
-  SCAN_POLL_MS,
   THEMES,
   agentSlotControl,
   agentTiles,
@@ -14,9 +13,7 @@ import {
   customAgentForm,
   dialogFocus,
   dialogMenu,
-  fetchSettingsJson,
   fontStepper,
-  modelReports,
   replacePanel,
   restoreDialogFocus,
   rescanButton,
@@ -28,6 +25,7 @@ import {
   tileChoice,
   toggleSwitch,
 } from "./settings-controls.js";
+import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
   addReviewer,
   moveReviewer,

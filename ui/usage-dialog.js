@@ -7,13 +7,8 @@
 import { iconButton } from "./cockpit-parts.js";
 import { asCloseButton, el } from "./dom.js";
 import { agentLogoIcon } from "./ui-icons.js";
-import {
-  controlButton,
-  fetchSettingsJson as request,
-  rowCard,
-  segmented,
-  settingRow,
-} from "./settings-controls.js";
+import { controlButton, rowCard, segmented, settingRow } from "./settings-controls.js";
+import { fetchSettingsJson as request } from "./settings-requests.js";
 import { sameJson } from "./settings.js";
 import { noQuotaNote, noteParagraph, quotaTrack, ringSvg, ringTone } from "./usage-bar.js";
 import {
