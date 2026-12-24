@@ -11,6 +11,44 @@ export const firstLine = (text) =>
     .split("\n")[0]
     .replace(/^#+\s*/, "");
 
+// A part of the detail: its title, and `parts` under it.
+export function section(title, ...parts) {
+  const node = el("section", "runs-detail-section");
+  node.append(el("div", "hub-subhead", title), ...parts);
+
+  return node;
+}
+
+// A line across the detail, plain without a `tone`.
+export const banner = (text, tone = null) =>
+  el("div", `hub-banner${tone ? ` tone-${tone}` : ""}`, text);
+
+// `text`, which an agent wrote in Markdown.
+export function prose(text, className = "hub-prose") {
+  const node = el("div", className);
+  fillMarkdown(node, text);
+
+  return node;
+}
+
+// Makes `button` the main one of the dock.
+export function leads(button) {
+  button.classList.add("dock-main");
+
+  return button;
+}
+
+// Whether thread `record` still has its worktree or its branch to work on.
+export const isUnfinished = (record) => record.state === "open" || record.state === "evicted";
+
+// Whether thread `record` has work a follow-up can go on with.
+export const isOpenWork = (record) =>
+  Boolean(record && record.mode !== "read" && isUnfinished(record));
+
+// Whether tree key `key` is of the work item `id`: its pipeline, its thread, or a part of one.
+export const isKeyOf = (key, id) =>
+  [`pipeline:${id}`, `thread:${id}`].some((root) => key === root || key.startsWith(`${root}:`));
+
 // Whether commits were made on thread `record` since its pull request was last pushed.
 export const isAhead = ({ pullRequest: pr, tip }) =>
   Boolean(pr?.lastPushed && tip && pr.lastPushed !== tip);
@@ -61,14 +99,8 @@ export const wasSettled = (record) =>
   Boolean(record?.pullRequest) || record?.state === "applied" || record?.state === "discarded";
 
 export function buildDecisionSection(decision) {
-  const decSec = el("section", "runs-detail-section");
-  decSec.append(el("div", "hub-subhead", "Decision Needed"));
   const card = el("div", "work-prose-card hub-prose");
-  if (decision.reason) {
-    const reasonEl = el("div", "hub-prose");
-    fillMarkdown(reasonEl, decision.reason);
-    card.append(reasonEl);
-  }
+  if (decision.reason) card.append(prose(decision.reason));
 
   if (decision.questions?.length) {
     card.append(el("div", "plan-verdict", "Questions for you"));
@@ -90,29 +122,20 @@ export function buildDecisionSection(decision) {
     card.append(oList);
   }
 
-  decSec.append(card);
-
-  return decSec;
+  return section("Decision Needed", card);
 }
 
 export function buildArchitectPlanCard(pipeline) {
-  const card = el("div", "hub-insp-desc hub-prose");
-  if (!pipeline.plan) {
-    fillMarkdown(card, pipeline.planReply || "No structured plan captured.");
+  const { plan } = pipeline;
+  const className = "hub-insp-desc hub-prose";
+  if (!plan) return prose(pipeline.planReply || "No structured plan captured.", className);
 
-    return card;
-  }
-
-  const plan = pipeline.plan;
+  const card = el("div", className);
   if (plan.summary) {
     card.append(fillInlineMarkdown(el("p", "plan-summary"), plan.summary));
   }
 
-  if (plan.approach) {
-    const approachEl = el("div", "hub-prose");
-    fillMarkdown(approachEl, plan.approach);
-    card.append(approachEl);
-  }
+  if (plan.approach) card.append(prose(plan.approach));
 
   if (plan.steps?.length) {
     card.append(el("h4", "", "Steps"));

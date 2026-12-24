@@ -1,9 +1,9 @@
 // What the Work view (runs-view.js) does with the work of a thread: apply it, open and follow its
 // pull request, merge it, or drop it.
 
-import { isAhead } from "./runs-view-parts.js";
+import { banner, isAhead, isUnfinished, leads } from "./runs-view-parts.js";
 import { confirmPill, iconButton, pill } from "./cockpit-parts.js";
-import { el, postilCheckbox, webUrl } from "./dom.js";
+import { el, errorText, postilCheckbox, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
@@ -27,33 +27,29 @@ import {
 
 // `ui` is the view's own state: what is open, picked or busy for each thread is kept there.
 export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError }) {
+  // What the Hub last read of the pull request `pr` of a thread.
+  const hubItemOf = (pr) => hubPrOf(Number(prNumberOf(pr.url)));
+
   // What GitHub says of merging the pull request of thread `record`, as the Hub last read it.
   function standingOf(record) {
     const pr = record?.pullRequest;
-    return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url)))) : null;
+    return pr ? prStanding(hubItemOf(pr)) : null;
   }
 
   // Whether any check ran on the pull request of thread `record` (hub.js, `checksRanOn`): Mark
   // ready's wording turns on it, and `standingOf` does not tell it.
   function checksRanOf(record) {
     const pr = record?.pullRequest;
-    return pr ? checksRanOn(hubPrOf(Number(prNumberOf(pr.url)))) : false;
+    return pr ? checksRanOn(hubItemOf(pr)) : false;
   }
 
   // Where the commits of thread `record` stand against its pull request as the Hub last read
-  // it (hub.js, `unpushedState`): "none", "push", or "outdated".
+  // it (hub.js, `unpushedState`): "none", "push" when a push can send them, or "outdated" when
+  // they were made on a head the pull request has moved on from since: a push is refused.
   function commitsOf(record) {
     const pr = record?.pullRequest;
-    if (!pr) return "none";
-    return unpushedState(pr, record.tip, hubPrOf(Number(prNumberOf(pr.url))));
+    return pr ? unpushedState(pr, record.tip, hubItemOf(pr)) : "none";
   }
-
-  // Whether thread `record` has commits not pushed that were made on a head its pull request
-  // has moved on from since: a push of them is refused.
-  const outdatedOf = (record) => commitsOf(record) === "outdated";
-
-  // Whether thread `record` has commits not pushed that a push can send.
-  const pushableOf = (record) => commitsOf(record) === "push";
 
   // What only the worktree of thread `record` holds, asked for while no run changes it.
   function onlyHereOf(record) {
@@ -61,35 +57,25 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     return record && !live() ? runs.onlyHere(record.id) : undefined;
   }
 
+  // What of the open panels of thread `threadId` is drawn, for a view's digest.
   function extrasSig(threadId) {
     const extras = ui.prExtras.get(threadId);
-    return extras
-      ? [
-          extras.checksOpen,
-          extras.checksLoading,
-          extras.checksError,
-          extras.checks?.length ?? null,
-          extras.commentsOpen,
-          extras.commentsLoading,
-          extras.commentsError,
-          extras.comments?.length ?? null,
-          extras.actionBusy,
-        ]
-      : null;
+    if (!extras) return null;
+
+    const drawn = ({ open, loading, error, list }) => [open, loading, error, list?.length ?? null];
+
+    return [...drawn(extras.checks), ...drawn(extras.comments), extras.actionBusy];
   }
 
+  // What is kept of the pull request of thread `threadId`: the panels of its checks and of its
+  // comments, the comments picked, and whether an action on it goes on.
   function prExtrasFor(threadId) {
     let st = ui.prExtras.get(threadId);
     if (!st) {
+      const panel = () => ({ open: false, loading: false, error: null, list: null, asked: 0 });
       st = {
-        checksOpen: false,
-        checksLoading: false,
-        checks: null,
-        checksError: null,
-        commentsOpen: false,
-        commentsLoading: false,
-        comments: null,
-        commentsError: null,
+        checks: panel(),
+        comments: panel(),
         selectedComments: new Set(),
         actionBusy: false,
       };
@@ -98,72 +84,56 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     return st;
   }
 
-  async function toggleThreadChecks(threadId, prUrl) {
-    const st = prExtrasFor(threadId);
-    if (st.checksOpen) {
-      st.checksOpen = false;
+  // Closes `panel`, or opens it and reads its list from `url`; `onRead` gets the list read. Only
+  // the last reading counts.
+  async function togglePanel(panel, url, onRead = null) {
+    panel.open = !panel.open;
+    if (!panel.open) {
       redrawDetail();
 
       return;
     }
 
-    st.checksOpen = true;
-    st.checksLoading = true;
-    st.checksError = null;
-    const seq = (st.checksSeq = (st.checksSeq ?? 0) + 1);
+    panel.loading = true;
+    panel.error = null;
+    panel.asked += 1;
+    const { asked } = panel;
     redrawDetail();
-    let checks;
-    let checksError = null;
+    let list;
+    let failure = null;
     try {
-      const res = await fetch(`api/pr/checks?target=${encodeURIComponent(prUrl)}`);
-      if (!res.ok) throw new Error(await res.text());
-      checks = await res.json();
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(await response.text());
+
+      list = await response.json();
     } catch (error) {
-      checksError = String(error?.message ?? error);
+      failure = errorText(error);
     }
 
-    if (seq !== st.checksSeq) return;
-    if (checksError === null) st.checks = checks;
-    st.checksError = checksError;
-    st.checksLoading = false;
+    if (asked !== panel.asked) return;
+
+    if (failure === null) {
+      panel.list = list;
+      onRead?.(list ?? []);
+    }
+
+    panel.error = failure;
+    panel.loading = false;
     redrawDetail();
   }
 
-  async function toggleThreadComments(threadId, prNumber) {
+  function toggleThreadChecks(threadId, prUrl) {
+    const { checks } = prExtrasFor(threadId);
+    return togglePanel(checks, `api/pr/checks?target=${encodeURIComponent(prUrl)}`);
+  }
+
+  function toggleThreadComments(threadId, prNumber) {
     const st = prExtrasFor(threadId);
-    if (st.commentsOpen) {
-      st.commentsOpen = false;
-      redrawDetail();
-
-      return;
-    }
-
-    st.commentsOpen = true;
-    st.commentsLoading = true;
-    st.commentsError = null;
-    const seq = (st.commentsSeq = (st.commentsSeq ?? 0) + 1);
-    redrawDetail();
-    let comments;
-    let commentsError = null;
-    try {
-      const res = await fetch(`api/pr/comments?number=${encodeURIComponent(prNumber)}`);
-      if (!res.ok) throw new Error(await res.text());
-      comments = await res.json();
-    } catch (error) {
-      commentsError = String(error?.message ?? error);
-    }
-
-    if (seq !== st.commentsSeq) return;
-
-    if (commentsError === null) {
-      st.comments = comments;
-      const ours = (comments ?? []).filter((c) => commenterOf(c).ours);
-      st.selectedComments = new Set(ours.map((c) => c.id));
-    }
-
-    st.commentsError = commentsError;
-    st.commentsLoading = false;
-    redrawDetail();
+    const url = `api/pr/comments?number=${encodeURIComponent(prNumber)}`;
+    return togglePanel(st.comments, url, (comments) => {
+      const ours = comments.filter((comment) => commenterOf(comment).ours);
+      st.selectedComments = new Set(ours.map((comment) => comment.id));
+    });
   }
 
   // Runs `act` for thread `threadId`, one at a time; what it throws goes to `fail`, by default
@@ -177,7 +147,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     try {
       await act();
     } catch (error) {
-      fail(String(error?.message ?? error));
+      fail(errorText(error));
     } finally {
       st.actionBusy = false;
       redrawDetail();
@@ -222,18 +192,18 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         runs.refreshThread(threadId);
         await runs.sync();
       } catch (error) {
-        const msg = String(error?.message ?? error);
+        const said = errorText(error);
         // Only changes that do not fit the files (src/error.rs, `ApplyConflict`) have a
         // three-way merge to offer; a thread that left no commit, or changed in its worktree,
         // has not.
         if (!threeWay && error?.refused === "no-fit") {
-          ui.applyConflict.set(threadId, msg);
-          redrawDetail();
+          ui.applyConflict.set(threadId, said);
         } else {
           ui.applyConflict.delete(threadId);
-          onError(msg);
-          redrawDetail();
+          onError(said);
         }
+
+        redrawDetail();
       }
     });
   }
@@ -272,7 +242,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         thread: record,
         prItem,
         pr,
-        ahead: pushableOf(record),
+        ahead: commitsOf(record) === "push",
       }),
       prItem,
       workAt: Math.max(0, ...(workIds ?? []).map(runAt)),
@@ -325,11 +295,8 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     if (infoOnly) return parts;
 
     const isReadOnly = Boolean(root.readOnly || record.mode === "read");
-    const actionable = record.state === "open" || record.state === "evicted";
-    const main = (button) => {
-      button.classList.add("dock-main");
-      return button;
-    };
+    const actionable = isUnfinished(record);
+    const merging = actionable && Array.isArray(record.mergeUnderWay);
     const cleanup = (label) =>
       confirmPill(label, () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")), {
         key: `discard:${root.id}`,
@@ -361,49 +328,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         ...options,
       });
 
-    // A merge of the base branch that Postil started and a turn left unfinished: the thread
-    // is not pushed, applied or discarded half merged, so the ways on are here. Drawn as the
-    // banner of an Apply that conflicted is: what stands in the way, then what to do.
-    if (actionable && Array.isArray(record.mergeUnderWay)) {
-      const left = record.mergeUnderWay;
-      const banner = el("div", "runs-conflict-banner");
-      const copy = el("div", "runs-conflict-copy");
-      copy.append(
-        el("strong", "", "A merge of the base branch is under way"),
-        el(
-          "span",
-          "meta",
-          left.length === 0
-            ? "Every path is resolved, and nothing is committed yet."
-            : `Conflicts are left in ${left.join(", ")}.`,
-        ),
-      );
-      const ways = el("div", "runs-conflict-actions");
-      if (pr?.state === "open") {
-        ways.append(
-          pill(
-            "Resolve conflicts",
-            () =>
-              void runThreadPrAction(root.id, "api/thread/resolve-conflicts", {
-                thread: root.id,
-                latestRun: latest.id,
-              }),
-            { main: true, disabled, icon: "bolt", key: `resolve:${root.id}` },
-          ),
-        );
-      }
-
-      const back = confirmPill(
-        "Take the merge back",
-        () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
-        { key: `take-back:${root.id}`, ...confirmOf.takeBack(root.id), disabled, icon: "trash" },
-      );
-      back.title =
-        "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
-      ways.append(back);
-      banner.append(copy, ways);
-      sections.push(banner);
-    }
+    if (merging) sections.push(mergeUnderWayBanner(root, latest, record, disabled));
 
     if (actionable && isReadOnly) {
       more.push(cleanup("Clean up"));
@@ -418,18 +343,18 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     } else if (actionable && !pr) {
       if (reviewControl) acts.push(reviewControl);
       // An issue's work goes to GitHub, a note's into the engineer's own files.
-      acts.push(main(isIssuePipeline ? openPr(true) : apply(true)));
+      acts.push(leads(isIssuePipeline ? openPr(true) : apply(true)));
       more.push(isIssuePipeline ? apply(false) : openPr(false), cleanup("Discard"));
     } else if (actionable && pr.state === "open") {
-      const ahead = pushableOf(record);
+      const commits = commitsOf(record);
+      const ahead = commits === "push";
 
       // Made on a head the pull request moved on from: nothing to push, only to read or drop.
-      const outdated = outdatedOf(record);
+      const outdated = commits === "outdated";
       const isDraft = pr.isDraft !== false;
 
       // While a merge is under way its banner holds the ways on: nothing leads over it, and
       // Push and Mark ready, which the server refuses half merged, are not put forward.
-      const merging = Array.isArray(record.mergeUnderWay);
       // Out of date, nothing leads either: no push can send the commits, and a merge, which
       // would end the thread, is refused while they are not pushed.
       const next = merging || outdated ? null : prNextStep({ ahead, isDraft, standing });
@@ -484,23 +409,23 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         if (reviewControl && next === "review") {
           reviewControl.classList.add("is-main");
           reviewControl.firstChild.prepend(uiIcon("shieldCheck"));
-          acts.push(main(reviewControl));
+          acts.push(leads(reviewControl));
         } else if (reviewControl) {
           acts.push(reviewControl);
         }
       } else if (next) {
-        acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
+        acts.push(next === "merge" && held ? buttons.merge : leads(buttons[next]));
       }
 
       tools.push(
         iconButton("shieldCheck", "Checks", () => void toggleThreadChecks(root.id, pr.url), {
           key: `checks:${root.id}`,
-          pressed: extras.checksOpen,
+          pressed: extras.checks.open,
         }),
       );
       if (prNumber) {
         const toggle = () => void toggleThreadComments(root.id, Number(prNumber));
-        const options = { key: `comments:${root.id}`, pressed: extras.commentsOpen };
+        const options = { key: `comments:${root.id}`, pressed: extras.comments.open };
         tools.push(iconButton("ask", "Comments", toggle, options));
       }
 
@@ -519,172 +444,255 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     }
 
     // Reactive conflict recovery: only surface 3-Way Apply when a standard Apply actually fails.
-    const conflictError = ui.applyConflict.get(root.id);
-    if (conflictError && actionable && !isReadOnly) {
-      const recovery = el("div", "runs-conflict-banner");
-      const copy = el("div", "runs-conflict-copy");
-      copy.append(
-        el("strong", "", "Your files changed in the same places"),
-        el("span", "meta", conflictError),
-      );
-      const recoveryBtns = el("div", "runs-conflict-actions");
-      const threeWayBtn = pill(
-        "Merge both",
-        () => void applyThreadWithConflictRecovery(root.id, { threeWay: true }),
-        { main: true, disabled },
-      );
-      threeWayBtn.title = "Apply with a three-way merge; what conflicts is marked in the files";
-      const dismissBtn = pill("Dismiss", () => {
-        ui.applyConflict.delete(root.id);
-        redrawDetail();
-      });
-      recoveryBtns.append(threeWayBtn, dismissBtn);
-      recovery.append(copy, recoveryBtns);
-      sections.push(recovery);
+    const conflict = ui.applyConflict.get(root.id);
+    if (conflict && actionable && !isReadOnly) {
+      sections.push(applyConflictBanner(root.id, conflict, disabled));
     }
 
+    sections.push(...workNotes(record, pipeline, !actionable));
+    if (pr?.state === "open" && extras.checks.open) {
+      sections.push(checksBox(root, latest, extras, disabled));
+    }
+
+    if (pr?.state === "open" && extras.comments.open) {
+      sections.push(commentsBox(root, latest, extras, disabled));
+    }
+
+    return parts;
+  }
+
+  // What stands in the way of thread work, `title` and why, and the ways on.
+  function conflictBanner(title, why, ways) {
+    const node = el("div", "runs-conflict-banner");
+    const copy = el("div", "runs-conflict-copy");
+    copy.append(el("strong", "", title), el("span", "meta", why));
+    const buttons = el("div", "runs-conflict-actions");
+    buttons.append(...ways);
+    node.append(copy, buttons);
+
+    return node;
+  }
+
+  // A merge of the base branch that Postil started and a turn left unfinished: the thread
+  // is not pushed, applied or discarded half merged, so the ways on are here.
+  function mergeUnderWayBanner(root, latest, record, disabled) {
+    const left = record.mergeUnderWay;
+    const why =
+      left.length === 0
+        ? "Every path is resolved, and nothing is committed yet."
+        : `Conflicts are left in ${left.join(", ")}.`;
+    const ways = [];
+    if (record.pullRequest?.state === "open") {
+      const body = { thread: root.id, latestRun: latest.id };
+      ways.push(
+        pill(
+          "Resolve conflicts",
+          () => void runThreadPrAction(root.id, "api/thread/resolve-conflicts", body),
+          { main: true, disabled, icon: "bolt", key: `resolve:${root.id}` },
+        ),
+      );
+    }
+
+    const back = confirmPill(
+      "Take the merge back",
+      () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
+      { key: `take-back:${root.id}`, ...confirmOf.takeBack(root.id), disabled, icon: "trash" },
+    );
+    back.title =
+      "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
+    ways.push(back);
+
+    return conflictBanner("A merge of the base branch is under way", why, ways);
+  }
+
+  // An Apply that did not fit the engineer's files, as `why` says.
+  function applyConflictBanner(threadId, why, disabled) {
+    const threeWay = pill(
+      "Merge both",
+      () => void applyThreadWithConflictRecovery(threadId, { threeWay: true }),
+      { main: true, disabled },
+    );
+    threeWay.title = "Apply with a three-way merge; what conflicts is marked in the files";
+    const dismiss = pill("Dismiss", () => {
+      ui.applyConflict.delete(threadId);
+      redrawDetail();
+    });
+
+    return conflictBanner("Your files changed in the same places", why, [threeWay, dismiss]);
+  }
+
+  // What there is to say of the work of thread `record`, whose thread has `ended` or not: what
+  // failed, what Autopilot left, what only its worktree holds, and what goes on.
+  function workNotes(record, pipeline, ended) {
+    const notes = [];
+    const work = record.pullRequestWork;
+
     // What Autopilot did not do for its own pipeline, and why; its failure is said once.
-    const standsAt = { hasPr: Boolean(pr), ahead: pushableOf(record), ended: !actionable };
+    const standsAt = {
+      hasPr: Boolean(record.pullRequest),
+      ahead: commitsOf(record) === "push",
+      ended,
+    };
     const stepNote = autopilotStepNote(pipeline, standsAt);
-    const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
+    const prError = work?.kind === "failed" ? work.error : null;
     if (prError !== null && prError !== stepNote?.why) {
-      const banner = el("div", "hub-banner tone-error", `PR error: ${prError}`);
+      const failed = banner(`PR error: ${prError}`, "error");
       // What the failing command said, when the error says it in plain words.
-      if (record.pullRequestWork.detail) banner.title = record.pullRequestWork.detail;
-      sections.push(banner);
+      if (work.detail) failed.title = work.detail;
+      notes.push(failed);
     }
 
     if (stepNote) {
-      const note = el("div", `hub-banner tone-${stepNote.tone} autopilot-step`, stepNote.text);
+      const note = banner(stepNote.text, stepNote.tone);
+      note.classList.add("autopilot-step");
       // What the failing command said, when its error, the note's reason, says it in words.
-      if (stepNote.why === prError && record.pullRequestWork.detail) {
-        note.title = record.pullRequestWork.detail;
-      }
-      sections.push(note);
+      if (stepNote.why === prError && work.detail) note.title = work.detail;
+      notes.push(note);
     }
 
     const onlyHere = onlyHereText(onlyHereOf(record));
     if (onlyHere) {
-      sections.push(el("div", "hub-banner tone-info only-here", onlyHere));
+      const note = banner(onlyHere, "info");
+      note.classList.add("only-here");
+      notes.push(note);
       runs.saidOnlyHere(record.id);
     }
 
     const checked = ownCheckNote(pipeline, { ...standsAt, tip: record.tip });
-    if (checked)
-      sections.push(el("div", `hub-banner tone-${checked.tone} own-check`, checked.text));
-
-    const doing = pullWorkText(record.pullRequestWork);
-    if (doing) sections.push(el("div", "hub-banner tone-info", doing));
-
-    if (pr?.state === "open" && extras.checksOpen) {
-      const ciBox = el("div", "row-card runs-findings-list");
-      if (extras.checksLoading) {
-        ciBox.append(el("p", "hub-insp-hint", "Loading CI checks…"));
-      } else if (extras.checksError) {
-        ciBox.append(el("div", "hub-banner", `Could not load CI checks: ${extras.checksError}`));
-      } else if (!extras.checks?.length) {
-        ciBox.append(el("p", "hub-insp-hint", "No CI checks reported on this PR."));
-      } else {
-        let hasFailing = false;
-        for (const chk of extras.checks) {
-          if (checkTone(chk) === "failed") hasFailing = true;
-          const row = el("div", "runs-check-row");
-          row.append(
-            el(
-              "span",
-              `tool-state ${checkTone(chk)}`,
-              checkTone(chk) === "done" ? "✓" : checkTone(chk) === "failed" ? "✗" : "·",
-            ),
-            el("code", "runs-check-cmd", chk.name || "check"),
-            el("span", "meta", chk.conclusion || chk.status || "PENDING"),
-          );
-          ciBox.append(row);
-        }
-        if (hasFailing) {
-          const fixBtn = pill(
-            "Fix with an agent",
-            () =>
-              void runThreadPrAction(root.id, "api/thread/fix-ci", {
-                thread: root.id,
-                latestRun: latest.id,
-              }),
-            { main: true, tone: "magenta", disabled, icon: "bolt", key: `fix-ci:${root.id}` },
-          );
-          ciBox.append(fixBtn);
-        }
-      }
-      sections.push(ciBox);
+    if (checked) {
+      const note = banner(checked.text, checked.tone);
+      note.classList.add("own-check");
+      notes.push(note);
     }
 
-    if (pr?.state === "open" && extras.commentsOpen) {
-      const cBox = el("div", "row-card runs-findings-list");
-      if (extras.commentsLoading) {
-        cBox.append(el("p", "hub-insp-hint", "Loading PR review comments…"));
-      } else if (extras.commentsError) {
-        cBox.append(el("div", "hub-banner", `Could not load PR comments: ${extras.commentsError}`));
-      } else if (!extras.comments?.length) {
-        cBox.append(el("p", "hub-insp-hint", "No review comments on this PR."));
-      } else {
-        const chosenComments = () =>
-          extras.comments.filter((c) => extras.selectedComments.has(c.id));
-        const anyChosen = () => chosenComments().length > 0;
-        const address = () => {
-          const chosen = chosenComments();
-          if (chosen.length === 0) return;
-          void runThreadPrAction(
-            root.id,
-            "api/thread/address-comments",
-            { latestRun: latest.id, comments: chosen },
-            () => extras.selectedComments.clear(),
-          );
-        };
-        const addrBtn = pill("Address with an agent", address, {
-          main: true,
-          tone: "magenta",
-          disabled: disabled || !anyChosen(),
-          icon: "bolt",
-          key: `address:${root.id}`,
-        });
-        if (extras.comments.some((c) => !commenterOf(c).ours)) {
-          const hint =
-            "Comments from outside the repository are shown as the agent gets them. Read one before you tick it.";
-          cBox.append(el("p", "hub-insp-hint", hint));
-        }
+    const doing = pullWorkText(work);
+    if (doing) notes.push(banner(doing, "info"));
 
-        for (const c of extras.comments) {
-          const commenter = commenterOf(c);
-          const row = el("div", "proposal-item");
-          const cb = postilCheckbox({
-            checked: extras.selectedComments.has(c.id),
-            ariaLabel: `Select comment by ${c.author || "reviewer"}, ${commenter.says}`,
-            onChange: (checked) => {
-              if (checked) extras.selectedComments.add(c.id);
-              else extras.selectedComments.delete(c.id);
-              addrBtn.disabled = disabled || !anyChosen();
-            },
-          });
-          const where = c.path
-            ? `${c.path}${c.line ? `:${c.line}` : ""}${c.outdated ? " (outdated)" : c.before ? " (before the change)" : ""}`
-            : "General";
-          const infoEl = el("div", "proposal-text");
-          infoEl.append(
-            el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
-            el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
-            // Read before it is ticked, so whole: Markdown would hide a part of it.
-            commenter.ours
-              ? markdownView(c.body, "md-small")
-              : el("div", "comment-source", asSent(c.body)),
-          );
-          row.append(cb, infoEl);
-          cBox.append(row);
-        }
+    return notes;
+  }
 
-        cBox.append(addrBtn);
-      }
-      sections.push(cBox);
-    }
+  // The box of an open `panel`: `loading` while it is read, `failed` and why when it could not
+  // be, `none` when there is nothing, or what `rows(list)` makes of its list.
+  function panelBox(panel, { loading, failed, none, rows }) {
+    const hint = (text) => el("p", "hub-insp-hint", text);
+    const box = el("div", "row-card runs-findings-list");
+    if (panel.loading) box.append(hint(loading));
+    else if (panel.error) box.append(banner(`${failed}: ${panel.error}`));
+    else if (!panel.list?.length) box.append(hint(none));
+    else box.append(...rows(panel.list));
 
-    return parts;
+    return box;
+  }
+
+  const CHECK_MARK = { done: "✓", failed: "✗" };
+
+  // The checks of the pull request of thread `root`, and a way to have what fails fixed.
+  function checksBox(root, latest, extras, disabled) {
+    const rows = (checks) => {
+      const shown = checks.map((check) => {
+        const tone = checkTone(check);
+        const row = el("div", "runs-check-row");
+        row.append(
+          el("span", `tool-state ${tone}`, CHECK_MARK[tone] ?? "·"),
+          el("code", "runs-check-cmd", check.name || "check"),
+          el("span", "meta", check.conclusion || check.status || "PENDING"),
+        );
+
+        return row;
+      });
+      if (!checks.some((check) => checkTone(check) === "failed")) return shown;
+
+      const body = { thread: root.id, latestRun: latest.id };
+      const fix = pill(
+        "Fix with an agent",
+        () => void runThreadPrAction(root.id, "api/thread/fix-ci", body),
+        { main: true, tone: "magenta", disabled, icon: "bolt", key: `fix-ci:${root.id}` },
+      );
+
+      return [...shown, fix];
+    };
+
+    return panelBox(extras.checks, {
+      loading: "Loading CI checks…",
+      failed: "Could not load CI checks",
+      none: "No CI checks reported on this PR.",
+      rows,
+    });
+  }
+
+  // Where review comment `comment` was made, in words.
+  function commentPlace({ path, line, outdated, before }) {
+    if (!path) return "General";
+
+    const age = outdated ? " (outdated)" : before ? " (before the change)" : "";
+
+    return `${path}${line ? `:${line}` : ""}${age}`;
+  }
+
+  // The review comments on the pull request of thread `root`, to tick for an agent to address.
+  function commentsBox(root, latest, extras, disabled) {
+    const { selectedComments: picked } = extras;
+    const chosen = () => extras.comments.list.filter((comment) => picked.has(comment.id));
+    const address = pill(
+      "Address with an agent",
+      () => {
+        const comments = chosen();
+        if (comments.length === 0) return;
+
+        const body = { latestRun: latest.id, comments };
+        const route = "api/thread/address-comments";
+        void runThreadPrAction(root.id, route, body, () => extras.selectedComments.clear());
+      },
+      { main: true, tone: "magenta", icon: "bolt", key: `address:${root.id}` },
+    );
+    const syncAddress = () => {
+      address.disabled = disabled || chosen().length === 0;
+    };
+
+    const commentRow = (comment) => {
+      const commenter = commenterOf(comment);
+      const author = comment.author || "reviewer";
+      const row = el("div", "proposal-item");
+      const box = postilCheckbox({
+        checked: picked.has(comment.id),
+        ariaLabel: `Select comment by ${author}, ${commenter.says}`,
+        onChange: (checked) => {
+          if (checked) picked.add(comment.id);
+          else picked.delete(comment.id);
+          syncAddress();
+        },
+      });
+      const text = el("div", "proposal-text");
+      text.append(
+        el("div", "proposal-title", `@${author} · ${commentPlace(comment)}`),
+        el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
+        // Read before it is ticked, so whole: Markdown would hide a part of it.
+        commenter.ours
+          ? markdownView(comment.body, "md-small")
+          : el("div", "comment-source", asSent(comment.body)),
+      );
+      row.append(box, text);
+
+      return row;
+    };
+
+    const rows = (comments) => {
+      syncAddress();
+      const shown = [...comments.map(commentRow), address];
+      if (comments.every((comment) => commenterOf(comment).ours)) return shown;
+
+      const hint =
+        "Comments from outside the repository are shown as the agent gets them. Read one before you tick it.";
+
+      return [el("p", "hub-insp-hint", hint), ...shown];
+    };
+
+    return panelBox(extras.comments, {
+      loading: "Loading PR review comments…",
+      failed: "Could not load PR comments",
+      none: "No review comments on this PR.",
+      rows,
+    });
   }
 
   return {

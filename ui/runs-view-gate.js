@@ -1,8 +1,8 @@
 // The Plan Gate of the Work view (runs-view.js): the plan to approve, to send back or to discard.
 
-import { firstLine, buildArchitectPlanCard } from "./runs-view-parts.js";
+import { buildArchitectPlanCard, firstLine, leads } from "./runs-view-parts.js";
 import { hero, holdButton, peekRow, pill } from "./cockpit-parts.js";
-import { el } from "./dom.js";
+import { el, errorText } from "./dom.js";
 import { showToast } from "./toast.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -49,8 +49,7 @@ export function planGate({
     if (ui.gateBusy) return false;
 
     ui.gateBusy = true;
-    ui.detailDigest = null;
-    render();
+    redrawDetail();
     try {
       const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
       if (!response.ok) throw new Error(await response.text());
@@ -59,13 +58,12 @@ export function planGate({
 
       return true;
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
 
       return false;
     } finally {
       ui.gateBusy = false;
-      ui.detailDigest = null;
-      render();
+      redrawDetail();
     }
   }
 
@@ -115,7 +113,6 @@ export function planGate({
         key: `gate-approve:${pipeline.id}`,
       },
     );
-    approve.classList.add("dock-main");
     approve.title = "Start the work. What you wrote goes with the plan.";
 
     const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -131,7 +128,7 @@ export function planGate({
           judge?.verdict ? `Judge: ${judge.verdict}` : null,
         ],
       }),
-      { tools: [discard], acts: [approve] },
+      { tools: [discard], acts: [leads(approve)] },
     );
     ui.dom.drawSay({
       key: `gate:${pipeline.id}`,

@@ -5,13 +5,19 @@
 
 import { planGate } from "./runs-view-gate.js";
 import {
-  firstLine,
-  readyState,
-  wasSettled,
-  buildDecisionSection,
+  banner,
   buildArchitectPlanCard,
+  buildDecisionSection,
   contextMeter,
+  firstLine,
+  isKeyOf,
+  isOpenWork,
+  leads,
   pipelineChangesToId,
+  prose,
+  readyState,
+  section,
+  wasSettled,
 } from "./runs-view-parts.js";
 import { threadWork } from "./runs-view-thread.js";
 import {
@@ -24,12 +30,11 @@ import {
   toneOf,
 } from "./cockpit-parts.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
-import { el, focusUnlessTyping, keepFocus, plainButton, statusIcon } from "./dom.js";
+import { el, errorText, focusUnlessTyping, keepFocus, plainButton, statusIcon } from "./dom.js";
 import { forgetArmed } from "./second-click.js";
 import { showToast } from "./toast.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
-import { fillMarkdown } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";
 import { notesPanel } from "./notes-panel.js";
 import { whoRuns } from "./effort.js";
@@ -102,6 +107,15 @@ const PIPELINE_TONE = {
 };
 
 const STAGE_TONE = { completed: "done", running: "work", failed: "fail" };
+
+const pipelineName = ({ kind, number }) => `${kind === "pullRequest" ? "PR" : "Issue"} #${number}`;
+
+// Whether `pipeline` only reviews its pull request.
+const isReadOnlyPr = (pipeline) => pipeline.kind === "pullRequest" && !pipeline.writablePr;
+
+// Whether a follow-up can go on with the work of pipeline `pipeline`, whose thread is `record`.
+const takesFollowUp = (pipeline, record) =>
+  isOpenWork(record) && (pipeline.status === "completed" || pipeline.status === "needsDecision");
 
 export function runsView({
   state,
@@ -193,68 +207,51 @@ export function runsView({
     cleaning: false,
   };
 
-  async function deleteWorkItem(id, label = id) {
-    if (!id || ui.cleaning) return;
+  // Has the server delete work by `route`, one delete at a time, and reads what is left. `refused`
+  // gets a response that said no, `forget` drops what the view kept of it, and `say` puts the
+  // server's report in words.
+  async function deleteWork(route, body, { refused = null, forget = null, say }) {
+    if (ui.cleaning) return;
     ui.cleaning = true;
     try {
-      const response = await fetch("api/work/delete", {
-        method: "POST",
-        body: JSON.stringify(runs.endingBody(id, { id })),
-      });
+      const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
       if (!response.ok) {
-        await runs.noteRefused(id, response);
+        await refused?.(response);
         throw new Error(await response.text());
       }
 
       const report = await response.json();
       runs.deleted(report?.deletedRuns);
-      if (
-        ui.selectedKey &&
-        (ui.selectedKey === `pipeline:${id}` ||
-          ui.selectedKey.startsWith(`pipeline:${id}:`) ||
-          ui.selectedKey === `thread:${id}` ||
-          ui.selectedKey.startsWith(`thread:${id}:`))
-      ) {
-        ui.selectedKey = null;
-      }
-
+      forget?.();
       ui.detailDigest = null;
-      pruneWorkItemUi(id);
       await Promise.all([runs.reload(), pipelineGate.sync()]);
       onListChange();
       onWorkDeleted?.();
-      const freed = formatFreedBytes(report?.freedBytes ?? 0);
-      showToast(`Deleted ${label || id}${freed ? ` (${freed} freed)` : ""}.`);
+      showToast(say(report));
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.cleaning = false;
     }
   }
 
-  async function clearDoneWork() {
-    if (ui.cleaning) return;
-    ui.cleaning = true;
-    try {
-      const response = await fetch("api/work/clear-done", {
-        method: "POST",
-        body: "{}",
-      });
-      if (!response.ok) throw new Error(await response.text());
+  async function deleteWorkItem(id, label = id) {
+    if (!id) return;
 
-      const report = await response.json();
-      runs.deleted(report?.deletedRuns);
-      ui.detailDigest = null;
-      await Promise.all([runs.reload(), pipelineGate.sync()]);
-      onListChange();
-      onWorkDeleted?.();
-      showToast(formatClearDoneToast(report));
-    } catch (error) {
-      onError(String(error?.message ?? error));
-    } finally {
-      ui.cleaning = false;
-    }
+    await deleteWork("api/work/delete", runs.endingBody(id, { id }), {
+      refused: (response) => runs.noteRefused(id, response),
+      forget() {
+        if (ui.selectedKey && isKeyOf(ui.selectedKey, id)) ui.selectedKey = null;
+        pruneWorkItemUi(id);
+      },
+      say(report) {
+        const freed = formatFreedBytes(report?.freedBytes ?? 0);
+        return `Deleted ${label || id}${freed ? ` (${freed} freed)` : ""}.`;
+      },
+    });
   }
+
+  const clearDoneWork = () => deleteWork("api/work/clear-done", {}, { say: formatClearDoneToast });
 
   function makeDeleteActionButton(id, label) {
     const button = holdButton("trash", "Delete", () => void deleteWorkItem(id, label), {
@@ -348,10 +345,9 @@ export function runsView({
     const key = ui.selectedKey;
     head.classList.add("runs-detail-title-group");
     dom.detailHeader.replaceChildren(head);
-    const rare = more;
     const open = ui.threadOverflowOpen.has(key);
     const all = [...(links ? dockLinks() : []), ...tools];
-    if (rare.length > 0) {
+    if (more.length > 0) {
       const button = iconButton(
         "more",
         "More",
@@ -373,9 +369,31 @@ export function runsView({
     const withNext = acts.length === 0 || next;
     ui.next = withNext ? nextKey(dockPlace()) : null;
     dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton(dockPlace())] : []));
-    const shown = open ? [...drawer, ...rare] : drawer;
+    const shown = open ? [...drawer, ...more] : drawer;
     dom.drawer.replaceChildren(...shown);
     dom.drawer.hidden = shown.length === 0;
+  }
+
+  // Draws a view that has no box to write in: what `drawFrame` takes, and `sections` under it.
+  function drawView(head, frame = {}, sections = []) {
+    drawFrame(head, frame);
+    ui.dom.drawFind();
+    ui.dom.detailBody.replaceChildren(...sections);
+  }
+
+  // Whether what is drawn is still what `sig` says, with only the replies under way to go on
+  // with. If not, the caller draws it anew.
+  function stillDrawn(sig) {
+    if (sig === ui.detailDigest) {
+      for (const write of ui.streamed) write();
+
+      return true;
+    }
+
+    ui.detailDigest = sig;
+    ui.streamed = [];
+
+    return false;
   }
 
   let cachedBadgeSnapshot = null;
@@ -475,12 +493,7 @@ export function runsView({
     ui.selectedKey = resolveSelectedKey(tree, notes);
     loadRunsForSelection(tree, ui.selectedKey);
 
-    cachedBadgeSnapshot = workBadgeState({
-      pipelines,
-      liveRuns,
-      notes,
-      liveThread: (id) => runs.liveThread(id),
-    });
+    cachedBadgeSnapshot = readBadgeState();
 
     if (notifyInbox) onListChange();
 
@@ -556,45 +569,27 @@ export function runsView({
     return { tree };
   }
 
+  // The way from the item to the part `key` of it, itself last: `{ key, label }` each.
+  function trailTo(tree, key) {
+    if (!key) return [];
+    if (!key.startsWith("note:")) return ancestorsOf(tree, key);
+
+    const parents = ancestorsOf(tree, ui.noteParentKey);
+    const from = parents.length > 0 ? parents : [{ key: "open-notes", label: "Open Notes" }];
+
+    return [...from, { key, label: key.slice(5) }];
+  }
+
   function renderBreadcrumbs(tree, key) {
     const { breadcrumbs } = ui.dom;
-    if (!key) {
-      breadcrumbs.hidden = true;
+    const trail = trailTo(tree, key);
+    breadcrumbs.hidden = trail.length <= 1;
+    if (breadcrumbs.hidden) {
       breadcrumbs.replaceChildren();
 
       return;
     }
 
-    let trail = [];
-    if (key.startsWith("note:")) {
-      const noteId = key.slice(5);
-      const parentTrail = ancestorsOf(tree, ui.noteParentKey);
-      if (parentTrail.length > 0) {
-        trail = [
-          ...parentTrail.map((n) => ({ key: n.key, label: n.label })),
-          { key, label: noteId },
-        ];
-      } else {
-        trail = [
-          { key: "open-notes", label: "Open Notes" },
-          { key, label: noteId },
-        ];
-      }
-    } else {
-      const nodes = ancestorsOf(tree, key);
-      if (nodes.length > 1) {
-        trail = nodes.map((n) => ({ key: n.key, label: n.label }));
-      }
-    }
-
-    if (trail.length <= 1) {
-      breadcrumbs.hidden = true;
-      breadcrumbs.replaceChildren();
-
-      return;
-    }
-
-    breadcrumbs.hidden = false;
     const items = [];
     trail.forEach((crumb, idx) => {
       if (idx > 0) items.push(el("span", "work-crumb-sep", "›"));
@@ -612,7 +607,6 @@ export function runsView({
   // ---- Detail Pane Dispatch ------------------------------------------------------------------
 
   function renderDetailPane(tree, pipelines, liveRuns, knownViews, notes) {
-    const { detailBody } = ui.dom;
     ui.activePermissionRunId = null;
     if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey(dockPlace()))) {
       ui.detailDigest = null;
@@ -628,13 +622,9 @@ export function runsView({
     renderBreadcrumbs(tree, key);
 
     if (!key) {
-      if (ui.detailDigest === "empty") return;
+      if (stillDrawn("empty")) return;
 
-      ui.detailDigest = "empty";
-      ui.streamed = [];
-      drawFrame(hero({ tone: "rest", icon: "check", title: "Nothing left here" }));
-      ui.dom.drawFind();
-      detailBody.replaceChildren();
+      drawView(hero({ tone: "rest", icon: "check", title: "Nothing left here" }));
 
       return;
     }
@@ -646,120 +636,115 @@ export function runsView({
       if (!note) return;
 
       const info = notesView.noteSignature(note);
-      if (info.sig === ui.detailDigest) {
+      if (stillDrawn(info.sig)) {
         notesView.updateStream(note);
 
         return;
       }
 
-      ui.detailDigest = info.sig;
-      ui.streamed = [];
       const built = notesView.buildNote(note, info);
-      drawFrame(built.head, built);
-      ui.dom.drawFind();
-      detailBody.replaceChildren(...built.sections);
+      drawView(built.head, built, built.sections);
 
       return;
     }
 
     const node = findTreeNode(tree, key);
-    if (!node) return;
+    if (node) renderNode(node, { pipelines, liveRuns, knownViews });
+  }
 
-    if (node.kind === "open-notes") {
-      const sig = notesView.listSignature();
-      if (sig === ui.detailDigest) return;
+  // The view of each part of a pipeline, by its node's kind.
+  const pipelineViews = {
+    pipeline: renderPipelineDetail,
+    "pipeline-plan": renderPipelinePlanDetail,
+    "pipeline-run": renderPipelineRunDetail,
+    "pipeline-review": renderPipelineReviewDetail,
+  };
 
-      ui.detailDigest = sig;
-      ui.streamed = [];
-      const built = notesView.buildList();
-      drawFrame(built.head, built);
-      ui.dom.drawFind();
-      detailBody.replaceChildren(...built.sections);
-
-      return;
-    }
-
-    const pipelineOf = (id) => pipelines.find((p) => p.id === id) ?? null;
-
-    if (node.kind === "pipeline") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (pipeline) renderPipelineDetail(pipeline, knownViews);
+  function renderNode(node, { pipelines, liveRuns, knownViews }) {
+    const drawPipeline = pipelineViews[node.kind];
+    if (drawPipeline) {
+      const pipeline = pipelines.find((each) => each.id === node.meta.pipelineId);
+      if (pipeline) drawPipeline(pipeline, knownViews);
 
       return;
     }
 
-    if (node.kind === "pipeline-plan") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (pipeline) renderPipelinePlanDetail(pipeline);
+    switch (node.kind) {
+      case "open-notes": {
+        if (stillDrawn(notesView.listSignature())) return;
 
-      return;
-    }
-
-    if (node.kind === "pipeline-run") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (pipeline) renderPipelineRunDetail(pipeline, knownViews);
-
-      return;
-    }
-
-    if (node.kind === "pipeline-review") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (pipeline) renderPipelineReviewDetail(pipeline, knownViews);
-
-      return;
-    }
-
-    if (
-      node.kind === "stage" ||
-      node.kind === "pipeline-turn" ||
-      node.kind === "turn" ||
-      node.kind === "review-stage"
-    ) {
-      renderSingleRunDetail(node, liveRuns);
-
-      return;
-    }
-
-    if (node.kind === "thread-review") {
-      renderPeerReviewDetail(node.meta.threadId, knownViews);
-
-      return;
-    }
-
-    if (node.kind === "thread" || node.kind === "thread-run") {
-      const view = runs.byId(node.meta.threadId);
-      if (!view) {
-        renderLoadingRun(node.meta.threadId);
-
-        return;
+        const built = notesView.buildList();
+        drawView(built.head, built, built.sections);
+        break;
       }
-      renderThreadDetail(view, liveRuns, knownViews, { turnsOnly: node.kind === "thread-run" });
+
+      case "stage":
+      case "pipeline-turn":
+      case "turn":
+      case "review-stage":
+        renderSingleRunDetail(node, liveRuns);
+        break;
+
+      case "thread-review":
+        renderPeerReviewDetail(node.meta.threadId, knownViews);
+        break;
+
+      case "thread":
+      case "thread-run": {
+        const view = runs.byId(node.meta.threadId);
+        const turnsOnly = node.kind === "thread-run";
+        if (view) renderThreadDetail(view, liveRuns, knownViews, { turnsOnly });
+        else renderLoadingRun(node.meta.threadId);
+        break;
+      }
+
+      default:
     }
   }
 
   function renderLoadingRun(runId) {
     const failure = runs.failure(runId);
-    const loadSig = `loading:${runId}:${failure ?? ""}`;
-    if (ui.detailDigest === loadSig) return;
+    if (stillDrawn(`loading:${runId}:${failure ?? ""}`)) return;
 
-    ui.detailDigest = loadSig;
-    ui.streamed = [];
-    const tone = failure ? "fail" : "rest";
-    const sub = failure ? "Could not read the run" : "Loading…";
-    drawFrame(hero({ tone, icon: failure ? "alertCircle" : "activity", title: runId, sub }));
-    ui.dom.drawFind();
-    ui.dom.detailBody.replaceChildren(
-      ...(failure ? [el("div", "hub-banner tone-error", failure)] : []),
-    );
+    const head = failure
+      ? { tone: "fail", icon: "alertCircle", sub: "Could not read the run" }
+      : { tone: "rest", icon: "activity", sub: "Loading…" };
+    drawView(hero({ ...head, title: runId }), {}, failure ? [banner(failure, "error")] : []);
   }
 
   // ---- Pipeline Inspectors -------------------------------------------------------------------
+
+  // Why nothing can be sent to pipeline `pipeline` now, or null or empty when it can.
+  const busyReasonOf = (pipeline) =>
+    runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
+
+  // The follow-ups to the work of `pipeline`, oldest first, and the newest run of that work, if it
+  // is read. The work is the implementer's rather than a judge's (`pipelineTailId`).
+  function tailOf(pipeline, knownViews) {
+    const tailId = pipelineTailId(pipeline);
+    const chain = knownViews.length ? threadOf(tailId, knownViews) : [];
+
+    return { followUps: chain.slice(1), newest: chain.at(-1) ?? runs.byId(tailId) };
+  }
+
+  const followUpSections = (turns) =>
+    turns.map((turn, index) => renderTurnSection(turn, index + 1, false, "conversation"));
+
+  // Has `button` open the run of `stage`, if it has one.
+  function opensStage(button, pipeline, stage) {
+    button.disabled = !stage.runId;
+    if (!stage.runId) return;
+
+    button.addEventListener("click", () =>
+      selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
+    );
+  }
 
   function buildStageCards(pipeline, stages, failed) {
     const grid = el("div", "runs-stage-grid");
     for (const stage of stages) {
       const row = plainButton(`runs-stage-card stage-${stage.status}`);
-      row.disabled = !stage.runId;
+      opensStage(row, pipeline, stage);
       const top = el("div", "runs-stage-card-top");
       top.append(
         statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
@@ -779,12 +764,6 @@ export function runsView({
 
       if (stage.error && stage !== failed) {
         row.append(el("div", "hub-roster-error", stage.error));
-      }
-
-      if (stage.runId) {
-        row.addEventListener("click", () =>
-          selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
-        );
       }
 
       grid.append(row);
@@ -811,7 +790,7 @@ export function runsView({
         if (err) onError(err);
       }
     } catch (error) {
-      onError(String(error?.message ?? error));
+      onError(errorText(error));
     } finally {
       ui.fixingFindings.delete(scopeKey);
       redrawDetail();
@@ -841,27 +820,19 @@ export function runsView({
   const effortNotices = (stages) =>
     stages
       .filter((stage) => stage.effortRan?.notice)
-      .map((stage) =>
-        el("div", "hub-banner tone-info", `${stage.label}: ${stage.effortRan.notice}`),
-      );
+      .map((stage) => banner(`${stage.label}: ${stage.effortRan.notice}`, "info"));
 
   function buildStageStepper(pipeline, stages) {
     const strip = el("div", "runs-stage-stepper");
     for (const stage of stages) {
       const tone = STAGE_TONE[stage.status] ?? "rest";
       const button = plainButton(`runs-stage-pill pill tone-${tone} stage-${stage.status}`);
-      button.disabled = !stage.runId;
+      opensStage(button, pipeline, stage);
       button.title = `${stage.label}: ${whoRuns(stage.agent, stage.model, stage.effortRan)}, ${stage.status}`;
       button.append(
         agentLogoIcon(stage.agent) ?? uiIcon("bolt"),
         el("span", "runs-stage-pill-label", stage.label),
       );
-      if (stage.runId) {
-        button.addEventListener("click", () =>
-          selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
-        );
-      }
-
       strip.append(button);
     }
     return strip;
@@ -957,15 +928,15 @@ export function runsView({
           await runs.post("api/lane/retry", { pipeline: pipeline.id });
           await pipelineGate.sync();
         } catch (error) {
-          onError(String(error?.message ?? error));
+          onError(errorText(error));
         } finally {
           button.disabled = false;
         }
       },
       { main: true, tone: "magenta", icon: "refresh", key: `retry:${pipeline.id}` },
     );
-    button.classList.add("dock-main");
-    return button;
+
+    return leads(button);
   }
 
   // Leads to the lane picker of the item whose pipeline `pipeline` can no longer run: a new lane
@@ -977,8 +948,8 @@ export function runsView({
       icon: "bolt",
       key: `new-lane:${pipeline.id}`,
     });
-    button.classList.add("dock-main");
-    return button;
+
+    return leads(button);
   }
 
   function activeLiveRunForPipeline(pipeline) {
@@ -1002,7 +973,7 @@ export function runsView({
     const isAuditTab = activeTab === "audit";
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
-    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
+    const busy = Boolean(busyReasonOf(pipeline));
     const step = draftReviewStepOf(pipeline.number);
     // The Hub draws the draft ready at once, but not this view while the Hub is hidden.
     const ready = step && {
@@ -1018,10 +989,7 @@ export function runsView({
       busy,
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
-    if (sig === ui.detailDigest) return;
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
@@ -1030,7 +998,7 @@ export function runsView({
     }
 
     const tools = [];
-    if (!busy && pipeline.status !== "running") {
+    if (!busy) {
       tools.push(makeDeleteActionButton(pipeline.id, `PR #${pipeline.number}: ${pipeline.title}`));
     }
 
@@ -1038,7 +1006,7 @@ export function runsView({
     if (isAuditTab) {
       const failed = pipeline.stages?.find((stage) => stage.status === "failed");
       if (liveRun) appendAttentionCards(auditSections, liveRun);
-      if (failed?.error) auditSections.push(el("div", "hub-banner tone-error", failed.error));
+      if (failed?.error) auditSections.push(banner(failed.error, "error"));
       auditSections.push(buildStageCards(pipeline, pipeline.stages ?? [], failed));
     }
 
@@ -1047,17 +1015,13 @@ export function runsView({
       ready,
       onTabChange: (tab) => {
         ui.prViewTab.set(pipeline.id, tab);
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       },
       auditSections,
     });
-    const sections = [...built.sections];
-    if (activeTab === "review" && liveRun) {
-      const attn = [];
-      appendAttentionCards(attn, liveRun);
-      if (attn.length) sections.unshift(...attn);
-    }
+    const sections = [];
+    if (activeTab === "review" && liveRun) appendAttentionCards(sections, liveRun);
+    sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
     drawFrame(built.head, {
@@ -1080,8 +1044,7 @@ export function runsView({
   }
 
   function renderPipelineDetail(pipeline, knownViews = []) {
-    const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
-    if (isReadOnlyPr) {
+    if (isReadOnlyPr(pipeline)) {
       renderReadOnlyPrDetail(pipeline);
 
       return;
@@ -1091,21 +1054,15 @@ export function runsView({
     const record = runs.thread(pipeline.id);
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
-    const busyReason =
-      runs.busyThread(pipeline.id) ||
-      (pipeline.status === "running" ? "Pipeline is running…" : null);
+    const busyReason = busyReasonOf(pipeline);
     const busy = Boolean(busyReason);
-
-    // Prefer the implementer stage for follow-ups instead of a review judge stage.
-    const tailId = pipelineTailId(pipeline);
-    const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
-    const followUpTurns = tailChain.slice(1);
+    const { followUps: followUpTurns, newest } = tailOf(pipeline, knownViews);
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
       agent: pipeline.stages?.[0]?.agent ?? "agent",
       readOnly: record?.mode === "read",
     };
-    const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
+    const latest = newest ?? root;
     const postFixReview = reviewOf(root.id, knownViews);
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const liveStageRun =
@@ -1142,13 +1099,7 @@ export function runsView({
       reviewKey(postFixReview),
       reviewers(),
       reviewerChoices(),
-      ui.reviewPick.root === root.id
-        ? [
-            ui.reviewPick.open,
-            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
-            [...ui.reviewPick.picked],
-          ]
-        : null,
+      reviewPickSig(root.id),
       extrasSig(pipeline.id),
       standingOf(record),
       checksRanOf(record),
@@ -1157,14 +1108,7 @@ export function runsView({
       ui.followSending.has(pipeline.id),
       ui.fixingFindings.has(`pipeline:${pipeline.id}`),
     ]);
-    if (sig === ui.detailDigest) {
-      for (const write of ui.streamed) write();
-
-      return;
-    }
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
@@ -1172,14 +1116,9 @@ export function runsView({
       return;
     }
 
-    const kindWord =
-      pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
-    const canFollowUp =
-      record &&
-      record.mode !== "read" &&
-      (record.state === "open" || record.state === "evicted") &&
-      (pipeline.status === "completed" || pipeline.status === "needsDecision");
+    const canFollowUp = takesFollowUp(pipeline, record);
     const going = pipeline.status === "running";
+    const writes = pipeline.kind === "issue" || Boolean(pipeline.writablePr);
     const tools = [];
     const acts = [];
     const more = [];
@@ -1199,7 +1138,7 @@ export function runsView({
     const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
     if (ended && !gone) acts.push(retryButton(pipeline));
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
-    if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
+    if (writes && pipeline.implementRunId) {
       const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
       tools.push(changesTool(pipeline.implementRunId, toId, `diff:${pipeline.id}`));
     }
@@ -1207,22 +1146,11 @@ export function runsView({
     let thread = null;
     if (record && record.mode !== "read" && pipeline.implementRunId) {
       let reviewControl = null;
-      if (
-        pipeline.status === "completed" &&
-        (pipeline.kind === "issue" || Boolean(pipeline.writablePr))
-      ) {
-        const choices = reviewerChoices();
-        const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-        keepPick(ui.reviewPick, root.id, candidates, choices);
-        const options = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-        const hadReview = Boolean(postFixReview) || laneReviewed(pipeline);
-        reviewControl = reviewButton({
-          ...options,
-          reviewed: hadReview,
-          busy,
-          start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
-        });
-        if (ui.reviewPick.open) drawer.push(reviewPicker(options));
+      if (pipeline.status === "completed" && writes) {
+        const reviewed = Boolean(postFixReview) || laneReviewed(pipeline);
+        const { button, picker } = reviewControls(root.id, { reviewed, busy });
+        reviewControl = button;
+        drawer.push(...picker);
       }
 
       // On Hard Lane pipelines Stage 0 (`Plan`) is read-only even though the thread itself is
@@ -1250,45 +1178,20 @@ export function runsView({
       more.push(...thread.more);
     }
 
-    if (!busy && !going) {
-      tools.push(makeDeleteActionButton(pipeline.id, `${kindWord}: ${pipeline.title}`));
+    if (!busy) {
+      tools.push(
+        makeDeleteActionButton(pipeline.id, `${pipelineName(pipeline)}: ${pipeline.title}`),
+      );
     }
 
-    const stage =
-      pipeline.stages?.find((each) => each.runId === inlineRun?.id) ??
-      pipeline.stages?.[pipeline.currentStage];
-    let head;
-    if (pipeline.status === "needsDecision") {
-      head = hero({ tone: "you", icon: "ask", title: "Needs your decision", sub: thread?.info });
-    } else if (liveRun) {
-      const who = [stage?.runId === liveRun.id ? stage.label : null, liveRun.agent];
-      head = runHero(liveRun, { who: who.filter(Boolean).join(" · "), said: thread?.info });
-    } else if (gone) {
-      head = hero({
-        tone: "rest",
-        icon: "trash",
-        title: record?.state === "applied" ? "Applied" : "Discarded",
-        sub: [`Start a new lane for ${kindWord} to work on it again`],
-      });
-    } else if (failed || ended) {
-      head = hero({
-        tone: failed && !stopped ? "fail" : "rest",
-        icon: "alertCircle",
-        agent: failed?.agent,
-        title: failed ? `${failed.label} ${stopped ? "stopped" : "failed"}` : "Stopped",
-        sub: thread?.info,
-      });
-    } else {
-      const state = going
-        ? { title: "Starting the next stage", tone: "work", icon: "bolt" }
-        : (readyState(record, standingOf(record), commitsOf(record)) ?? {
-            title: "Finished",
-            tone: "done",
-            icon: "check",
-          });
-      head = hero({ ...state, sub: thread?.info, busy: going });
-    }
-
+    const head = pipelineHero(pipeline, {
+      record,
+      liveRun,
+      inlineRun,
+      failed,
+      gone,
+      said: thread?.info,
+    });
     drawFrame(head, { tools, acts, more, drawer });
     if (canFollowUp) {
       drawFollowUp(root, latest, busyReason);
@@ -1302,7 +1205,7 @@ export function runsView({
     }
 
     if (failed?.error) {
-      sections.push(el("div", `hub-banner${stopped ? "" : " tone-error"}`, failed.error));
+      sections.push(banner(failed.error, stopped ? null : "error"));
     }
 
     if (canFollowUp) sections.push(...notStartedBanner(latest));
@@ -1327,7 +1230,7 @@ export function runsView({
           allowCreateNote: true,
           fixTarget: {
             busy,
-            canFollowUp: Boolean(canFollowUp),
+            canFollowUp,
             latestId: latest?.id ?? null,
             agentName: root.agent,
           },
@@ -1335,11 +1238,56 @@ export function runsView({
       );
     }
 
-    for (let i = 0; i < followUpTurns.length; i += 1) {
-      sections.push(renderTurnSection(followUpTurns[i], i + 1, false, "conversation"));
+    sections.push(...followUpSections(followUpTurns));
+    detailBody.replaceChildren(...sections);
+  }
+
+  // The card on top of `pipeline`: its live run, or how it ended. `gone` is whether nothing of it
+  // can run again, and `said` what its thread's work adds to the quiet line.
+  function pipelineHero(pipeline, { record, liveRun, inlineRun, failed, gone, said }) {
+    if (pipeline.status === "needsDecision") {
+      return hero({ tone: "you", icon: "ask", title: "Needs your decision", sub: said });
     }
 
-    detailBody.replaceChildren(...sections);
+    if (liveRun) {
+      const stage =
+        pipeline.stages?.find((each) => each.runId === inlineRun?.id) ??
+        pipeline.stages?.[pipeline.currentStage];
+      const who = [stage?.runId === liveRun.id ? stage.label : null, liveRun.agent];
+
+      return runHero(liveRun, { who: who.filter(Boolean).join(" · "), said });
+    }
+
+    if (gone) {
+      return hero({
+        tone: "rest",
+        icon: "trash",
+        title: record?.state === "applied" ? "Applied" : "Discarded",
+        sub: [`Start a new lane for ${pipelineName(pipeline)} to work on it again`],
+      });
+    }
+
+    const stopped = pipeline.status === "stopped";
+    if (failed || stopped || pipeline.status === "failed") {
+      return hero({
+        tone: failed && !stopped ? "fail" : "rest",
+        icon: "alertCircle",
+        agent: failed?.agent,
+        title: failed ? `${failed.label} ${stopped ? "stopped" : "failed"}` : "Stopped",
+        sub: said,
+      });
+    }
+
+    if (pipeline.status === "running") {
+      const state = { title: "Starting the next stage", tone: "work", icon: "bolt" };
+
+      return hero({ ...state, sub: said, busy: true });
+    }
+
+    const finished = { title: "Finished", tone: "done", icon: "check" };
+    const state = readyState(record, standingOf(record), commitsOf(record)) ?? finished;
+
+    return hero({ ...state, sub: said });
   }
 
   // The row that opens the review of thread `threadId`.
@@ -1357,7 +1305,6 @@ export function runsView({
   }
 
   function renderPipelinePlanDetail(pipeline) {
-    const { detailBody } = ui.dom;
     const planStages = (pipeline.stages ?? []).filter(
       (s) => s.kind === "plan" || s.kind === "planJudge",
     );
@@ -1373,10 +1320,7 @@ export function runsView({
       gatePeek(pipeline),
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
-    if (sig === ui.detailDigest) return;
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
@@ -1384,71 +1328,54 @@ export function runsView({
       return;
     }
 
-    drawFrame(
+    const sections = [];
+    if (pipeline.plan || pipeline.planReply) sections.push(buildArchitectPlanCard(pipeline));
+    if (pipeline.planJudge) sections.push(buildJudgeSection(pipeline.planJudge));
+    if (planStages.length > 0) sections.push(buildStageStepper(pipeline, planStages));
+    drawView(
       hero({
         tone: STAGE_TONE[planStages.at(-1)?.status] ?? "done",
         icon: "plan",
         agent: planStages[0]?.agent,
         title: pipeline.plan?.summary ? firstLine(pipeline.plan.summary) : "The plan",
       }),
+      {},
+      sections,
     );
-    ui.dom.drawFind();
+  }
 
-    const sections = [];
-    if (pipeline.plan || pipeline.planReply) sections.push(buildArchitectPlanCard(pipeline));
-    if (pipeline.planJudge) {
-      const judgeSec = el("section", "runs-detail-section");
-      judgeSec.append(el("div", "hub-subhead", "Plan Judge"));
-      const judgeCard = el("div", "work-prose-card hub-prose");
-      judgeCard.append(
-        el("div", "plan-verdict", `Verdict: ${(pipeline.planJudge.verdict ?? "").toUpperCase()}`),
-      );
-      if (pipeline.planJudge.critique) {
-        const critiqueEl = el("div", "hub-prose");
-        fillMarkdown(critiqueEl, pipeline.planJudge.critique);
-        judgeCard.append(critiqueEl);
+  // What the plan's judge said, and what it proposes to change.
+  function buildJudgeSection({ verdict, critique, proposals }) {
+    const card = el("div", "work-prose-card hub-prose");
+    card.append(el("div", "plan-verdict", `Verdict: ${(verdict ?? "").toUpperCase()}`));
+    if (critique) card.append(prose(critique));
+    if (proposals?.length) {
+      // Numbered, not by the judge's ids, "P1", "P2", which read as priorities (#297).
+      const list = el("ol", "plan-steps");
+      for (const { title, priority, detail } of proposals) {
+        const item = el("li");
+        item.append(el("strong", "", `${title} (${priority})`));
+        if (detail) item.append(prose(detail));
+        list.append(item);
       }
 
-      if (pipeline.planJudge.proposals?.length) {
-        // Numbered, not by the judge's ids, "P1", "P2", which read as priorities (#297).
-        const ul = el("ol", "plan-steps");
-        for (const prop of pipeline.planJudge.proposals) {
-          const li = el("li");
-          li.append(el("strong", "", `${prop.title} (${prop.priority})`));
-          if (prop.detail) {
-            const detailEl = el("div", "hub-prose");
-            fillMarkdown(detailEl, prop.detail);
-            li.append(detailEl);
-          }
-
-          ul.append(li);
-        }
-        judgeCard.append(ul);
-      }
-
-      judgeSec.append(judgeCard);
-      sections.push(judgeSec);
+      card.append(list);
     }
 
-    if (planStages.length > 0) sections.push(buildStageStepper(pipeline, planStages));
-    detailBody.replaceChildren(...sections);
+    return section("Plan Judge", card);
   }
 
   function renderPipelineRunDetail(pipeline, knownViews) {
     const { detailBody } = ui.dom;
     const record = runs.thread(pipeline.id);
-    const busyReason =
-      runs.busyThread(pipeline.id) ||
-      (pipeline.status === "running" ? "Pipeline is running…" : null);
+    const busyReason = busyReasonOf(pipeline);
     const implStages = (pipeline.stages ?? []).filter((s) => s.kind === "implement");
-    const tailId = pipelineTailId(pipeline);
-    const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
-    const followUps = tailChain.slice(1);
+    const { followUps, newest } = tailOf(pipeline, knownViews);
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
       agent: implStages[0]?.agent ?? "agent",
     };
-    const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
+    const latest = newest ?? root;
 
     const sig = JSON.stringify([
       "pipeline-run",
@@ -1466,14 +1393,7 @@ export function runsView({
       notStartedWarning(latest),
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
-    if (sig === ui.detailDigest) {
-      for (const write of ui.streamed) write();
-
-      return;
-    }
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     const tools = [];
     if (pipeline.implementRunId) {
@@ -1492,11 +1412,7 @@ export function runsView({
       { tools },
     );
 
-    const canFollowUp =
-      record &&
-      record.mode !== "read" &&
-      (record.state === "open" || record.state === "evicted") &&
-      (pipeline.status === "completed" || pipeline.status === "needsDecision");
+    const canFollowUp = takesFollowUp(pipeline, record);
     if (canFollowUp) drawFollowUp(root, latest, busyReason);
     else ui.dom.drawFind();
 
@@ -1509,20 +1425,16 @@ export function runsView({
       sections.push(buildStageCards(pipeline, implStages, null));
     }
 
-    for (let i = 0; i < followUps.length; i += 1) {
-      sections.push(renderTurnSection(followUps[i], i + 1, false, "conversation"));
-    }
-
+    sections.push(...followUpSections(followUps));
     detailBody.replaceChildren(...sections);
   }
 
   function renderPipelineReviewDetail(pipeline, knownViews = []) {
     const { detailBody } = ui.dom;
     const record = runs.thread(pipeline.id);
-    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
-    const tailId = pipelineTailId(pipeline);
-    const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
-    const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? { id: pipeline.id };
+    const busy = Boolean(busyReasonOf(pipeline));
+    const { followUps, newest } = tailOf(pipeline, knownViews);
+    const latest = newest ?? { id: pipeline.id };
     const revStages = (pipeline.stages ?? []).filter(
       (s) => s.kind === "reviewPropose" || s.kind === "reviewJudge",
     );
@@ -1541,14 +1453,11 @@ export function runsView({
       ui.fixingFindings.has(`pipeline:${pipeline.id}`),
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
-    if (sig === ui.detailDigest) return;
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     const tools = [];
     if (pipeline.implementRunId) {
-      const toId = pipelineChangesToId(pipeline, tailChain.slice(1));
+      const toId = pipelineChangesToId(pipeline, followUps);
       tools.push(changesTool(pipeline.implementRunId, toId));
     }
 
@@ -1566,21 +1475,15 @@ export function runsView({
     ui.dom.drawFind();
 
     const sections = [buildStageCards(pipeline, revStages, null)];
-    const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
-    const canFollowUp = Boolean(
-      !isReadOnlyPr &&
-      record &&
-      record.mode !== "read" &&
-      (record.state === "open" || record.state === "evicted") &&
-      (pipeline.status === "completed" || pipeline.status === "needsDecision"),
-    );
+    const readOnly = isReadOnlyPr(pipeline);
+    const canFollowUp = !readOnly && takesFollowUp(pipeline, record);
     // Fixing the findings is a follow-up to the thread's latest run.
     if (canFollowUp) sections.push(...notStartedBanner(latest));
     sections.push(
       buildFindingsSection(pipeline.findings ?? [], {
         scopeKey: `pipeline:${pipeline.id}`,
-        allowCreateNote: !isReadOnlyPr,
-        fixTarget: isReadOnlyPr
+        allowCreateNote: !readOnly,
+        fixTarget: readOnly
           ? null
           : {
               busy,
@@ -1598,14 +1501,9 @@ export function runsView({
   function renderSingleRunDetail(node, liveRuns) {
     const runId = node.meta?.runId;
     if (!runId) {
-      const sig = `pending-stage:${node.key}`;
-      if (ui.detailDigest === sig) return;
+      if (stillDrawn(`pending-stage:${node.key}`)) return;
 
-      ui.detailDigest = sig;
-      ui.streamed = [];
-      drawFrame(hero({ tone: "rest", icon: "bolt", title: node.label, sub: "Not started yet" }));
-      ui.dom.drawFind();
-      ui.dom.detailBody.replaceChildren();
+      drawView(hero({ tone: "rest", icon: "bolt", title: node.label, sub: "Not started yet" }));
 
       return;
     }
@@ -1633,14 +1531,7 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
     ]);
-    if (sig === ui.detailDigest) {
-      for (const write of ui.streamed) write();
-
-      return;
-    }
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     const tools = [];
     const acts = [];
@@ -1651,82 +1542,26 @@ export function runsView({
       if (changeMapState() === "ready") more.push(changeMapAction(view.id, view.id));
     }
 
-    const said = [view.id, ...(fill ? [contextMeter(fill)] : [])];
-    drawFrame(runHero(view, { who: node.label || view.agent, said }), {
-      tools,
-      acts,
-      more,
-    });
-    ui.dom.drawFind();
-
     const sections = [];
     appendAttentionCards(sections, view);
-    if (view.problem) sections.push(el("div", "hub-banner tone-error", view.problem));
-    if (view.effort?.notice) {
-      sections.push(el("div", "hub-banner tone-info", view.effort.notice));
-    }
-
-    if (view.memoryNotice) sections.push(el("div", "hub-banner tone-info", view.memoryNotice));
+    if (view.problem) sections.push(banner(view.problem, "error"));
+    if (view.effort?.notice) sections.push(banner(view.effort.notice, "info"));
+    if (view.memoryNotice) sections.push(banner(view.memoryNotice, "info"));
     const steps = runSteps(view);
     if (steps) sections.push(steps);
     sections.push(...tabPanel(singleRunTabs(view, node.key), scopeKey));
-    ui.dom.detailBody.replaceChildren(...sections);
+
+    const said = [view.id, ...(fill ? [contextMeter(fill)] : [])];
+    const head = runHero(view, { who: node.label || view.agent, said });
+    drawView(head, { tools, acts, more }, sections);
   }
 
-  function singleRunTabs(view, parentKey = `thread:${view.id}`) {
-    const tabs = [
-      {
-        key: "conversation",
-        label: "Conversation",
-        draw: () => [renderTurnSection(view, view.followUp ? 1 : 0, true, "conversation", true)],
-      },
-    ];
-    const tools = foldRun(view.entries).items.filter((item) => item.type === "tool");
-    if (tools.length > 0) {
-      tabs.push({
-        key: "steps",
-        label: "Steps",
-        count: tools.length,
-        draw: () => [renderTurnSection(view, view.followUp ? 1 : 0, true, "steps", true)],
-      });
-    }
-
-    if (reportOf(view)?.report?.checks?.length) {
-      tabs.push({
-        key: "checks",
-        label: "Checks",
-        draw: () => [checksList(view, false)].filter(Boolean),
-      });
-    }
-
-    const plan = foldRun(view.entries).plan;
-    const hasContext = Boolean(view.notes?.length || plan?.length || view.prompt);
-    if (hasContext) {
-      tabs.push({
-        key: "context",
-        label: "Context",
-        count: view.notes?.length ?? 0,
-        draw: () => {
-          const out = [notesList(view, view, parentKey), planList(view)].filter(Boolean);
-          if (view.prompt) {
-            const pSec = el("section", "runs-detail-section");
-            const pCard = el("div", "hub-insp-desc hub-prose");
-            fillMarkdown(pCard, view.prompt);
-            pSec.append(el("div", "hub-subhead", "Prompt"), pCard);
-            out.push(pSec);
-          }
-          return out;
-        },
-      });
-    }
-
-    return tabs;
-  }
+  const singleRunTabs = (view, parentKey) =>
+    runTabs(view, [{ turn: view, index: view.followUp ? 1 : 0, summed: true }], parentKey);
 
   // ---- Peer Review Inspector (sub-work of a Note Thread) -------------------------------------
 
   function renderPeerReviewDetail(threadId, knownViews) {
-    const { detailBody } = ui.dom;
     const root = runs.byId(threadId);
     if (!root) {
       renderLoadingRun(threadId);
@@ -1739,9 +1574,7 @@ export function runsView({
     const review = reviewOf(root.id, knownViews);
     const record = runs.thread(root.id);
     const busy = Boolean(runs.busyThread(root.id));
-    const choices = reviewerChoices();
-    const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-    keepPick(ui.reviewPick, root.id, candidates, choices);
+    pickFor(root.id);
 
     const sig = JSON.stringify([
       "thread-review",
@@ -1756,99 +1589,19 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.fixingFindings.has(`thread:${root.id}:review:${review?.stages?.[0]?.id ?? ""}`),
-      ui.reviewPick.root === root.id
-        ? [
-            ui.reviewPick.open,
-            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
-            [...ui.reviewPick.picked],
-          ]
-        : null,
+      reviewPickSig(root.id),
     ]);
-    if (sig === ui.detailDigest) return;
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     if (!review) {
-      drawFrame(hero({ tone: "rest", icon: "shieldCheck", title: "Reading the review…" }));
-      ui.dom.drawFind();
-      detailBody.replaceChildren();
+      drawView(hero({ tone: "rest", icon: "shieldCheck", title: "Reading the review…" }));
 
       return;
     }
 
-    const outcome = reviewOutcome(review);
-    const tools = hasBeforeSnapshot(root) ? [changesTool(root.id, latest.id)] : [];
-    const options = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-    const again = reviewButton({
-      ...options,
-      reviewed: true,
-      busy,
-      start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
-    });
-    drawFrame(
-      hero({
-        tone: toneOf(outcome.tone),
-        icon: "shieldCheck",
-        title: outcome.label,
-        sub: [`Review of ${root.agent}`, root.id],
-        busy: outcome.tone === "busy" || outcome.tone === "live",
-      }),
-      { tools, acts: [again], drawer: ui.reviewPick.open ? [reviewPicker(options)] : [] },
-    );
-    ui.dom.drawFind();
-
     const sections = [];
-
-    if (review.stages?.length) {
-      const stagesSec = el("section", "runs-detail-section");
-      stagesSec.append(el("div", "hub-subhead", "Reviewers"));
-      const grid = el("div", "runs-stage-grid");
-      for (const stage of review.stages) {
-        const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
-        const card = plainButton("runs-stage-card");
-        card.title = `Inspect ${stage.id} (${stage.agent || "Reviewer"}) log`;
-        const top = el("div", "runs-stage-card-top");
-        top.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
-        const logo = agentLogoIcon(stage.agent);
-        if (logo) top.append(logo);
-        top.append(
-          el(
-            "span",
-            "runs-stage-label",
-            `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${
-              judges ? "judges and fixes" : "proposes"
-            }`,
-          ),
-          el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
-          el("span", "run-chevron", "›"),
-        );
-        card.append(top);
-        const reason = stageReason(stage);
-        if (reason) card.append(el("div", "runs-stage-reason", reason));
-        card.addEventListener("click", () =>
-          selectKey(`thread:${root.id}:review-stage:${stage.id}`),
-        );
-        grid.append(card);
-      }
-
-      stagesSec.append(grid);
-      for (const notice of review.notices ?? []) {
-        stagesSec.append(el("div", "hub-banner tone-info", notice));
-      }
-
-      for (const problem of review.problems ?? []) {
-        stagesSec.append(
-          el("div", "hub-banner tone-error", `A reviewer's findings could not be read: ${problem}`),
-        );
-      }
-
-      sections.push(stagesSec);
-    }
-
-    const canFollowUp = Boolean(
-      record && record.mode !== "read" && (record.state === "open" || record.state === "evicted"),
-    );
+    if (review.stages?.length) sections.push(reviewersSection(root.id, review));
+    const canFollowUp = isOpenWork(record);
     // Fixing the findings is a follow-up to the thread's latest run.
     if (canFollowUp) sections.push(...notStartedBanner(latest));
     sections.push(
@@ -1862,7 +1615,91 @@ export function runsView({
         },
       }),
     );
-    detailBody.replaceChildren(...sections);
+
+    const outcome = reviewOutcome(review);
+    const tools = hasBeforeSnapshot(root) ? [changesTool(root.id, latest.id)] : [];
+    const again = reviewControls(root.id, { reviewed: true, busy });
+    drawView(
+      hero({
+        tone: toneOf(outcome.tone),
+        icon: "shieldCheck",
+        title: outcome.label,
+        sub: [`Review of ${root.agent}`, root.id],
+        busy: outcome.tone === "busy" || outcome.tone === "live",
+      }),
+      { tools, acts: [again.button], drawer: again.picker },
+      sections,
+    );
+  }
+
+  // The reviewers of `review`, of thread `threadId`: each opens its own run.
+  function reviewersSection(threadId, review) {
+    const grid = el("div", "runs-stage-grid");
+    for (const stage of review.stages) {
+      const { reviewer } = stage.review ?? {};
+      const judges = review.reviewers > 1 && reviewer === review.reviewers;
+      const name = stage.agent || "Reviewer";
+      const card = plainButton("runs-stage-card");
+      card.title = `Inspect ${stage.id} (${name}) log`;
+      const top = el("div", "runs-stage-card-top");
+      top.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
+      const logo = agentLogoIcon(stage.agent);
+      if (logo) top.append(logo);
+      const part = judges ? "judges and fixes" : "proposes";
+      top.append(
+        el("span", "runs-stage-label", `${reviewer ?? ""}. ${name} · ${part}`),
+        el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
+        el("span", "run-chevron", "›"),
+      );
+      card.append(top);
+      const reason = stageReason(stage);
+      if (reason) card.append(el("div", "runs-stage-reason", reason));
+      card.addEventListener("click", () =>
+        selectKey(`thread:${threadId}:review-stage:${stage.id}`),
+      );
+      grid.append(card);
+    }
+
+    return section(
+      "Reviewers",
+      grid,
+      ...(review.notices ?? []).map((notice) => banner(notice, "info")),
+      ...(review.problems ?? []).map((problem) =>
+        banner(`A reviewer's findings could not be read: ${problem}`, "error"),
+      ),
+    );
+  }
+
+  // ---- Picking the reviewers -----------------------------------------------------------------
+
+  // What of the reviewer picker is drawn for thread `rootId`, for a view's digest.
+  function reviewPickSig(rootId) {
+    const pick = ui.reviewPick;
+    if (pick.root !== rootId) return null;
+
+    return [pick.open, Boolean(pick.starting && pick.startingRoot === rootId), [...pick.picked]];
+  }
+
+  // Keeps the picker on thread `rootId`, and what it offers.
+  function pickFor(rootId) {
+    const choices = reviewerChoices();
+    const candidates = reviewCandidates(choices.reviewers, choices.enabled);
+    keepPick(ui.reviewPick, rootId, candidates, choices);
+
+    return { candidates, pick: ui.reviewPick, redraw: redrawDetail };
+  }
+
+  // The button that has the work of thread `rootId` reviewed, and what it has open in the drawer.
+  function reviewControls(rootId, { reviewed, busy }) {
+    const options = pickFor(rootId);
+    const button = reviewButton({
+      ...options,
+      reviewed,
+      busy,
+      start: (slots) => runs.startReview(rootId, slots).finally(redrawDetail),
+    });
+
+    return { button, picker: ui.reviewPick.open ? [reviewPicker(options)] : [] };
   }
 
   // ---- Thread Overview Inspector -------------------------------------------------------------
@@ -1964,22 +1801,9 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
-      ui.reviewPick.root === root.id
-        ? [
-            ui.reviewPick.open,
-            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
-            [...ui.reviewPick.picked],
-          ]
-        : null,
+      reviewPickSig(root.id),
     ]);
-    if (sig === ui.detailDigest) {
-      for (const write of ui.streamed) write();
-
-      return;
-    }
-
-    ui.detailDigest = sig;
-    ui.streamed = [];
+    if (stillDrawn(sig)) return;
 
     const tools = [];
     const acts = [];
@@ -1988,7 +1812,7 @@ export function runsView({
     const sections = [];
     appendStopButton(acts, activeRun);
     appendAttentionCards(sections, live);
-    if (latest.problem) sections.push(el("div", "hub-banner tone-error", latest.problem));
+    if (latest.problem) sections.push(banner(latest.problem, "error"));
     if (!root.review && !root.analysis && !root.remember) {
       sections.push(...notStartedBanner(latest));
     }
@@ -2002,17 +1826,12 @@ export function runsView({
     if (!turnsOnly) {
       let reviewControl = null;
       if (!root.review && !root.readOnly && !root.analysis && record?.mode !== "read") {
-        const choices = reviewerChoices();
-        const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-        keepPick(ui.reviewPick, root.id, candidates, choices);
-        const options = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-        reviewControl = reviewButton({
-          ...options,
+        const controls = reviewControls(root.id, {
           reviewed: Boolean(review),
           busy: Boolean(busy),
-          start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
         });
-        if (ui.reviewPick.open) drawer.push(reviewPicker(options));
+        reviewControl = controls.button;
+        drawer.push(...controls.picker);
       }
 
       if (record) {
@@ -2047,13 +1866,14 @@ export function runsView({
     if (!root.review && !root.analysis && !root.remember) drawFollowUp(root, latest, busy);
     else ui.dom.drawFind();
 
+    const turns = thread.map((turn, index) => ({ turn, index, summed: turn === latest }));
     const steps = runSteps(activeRun);
     if (steps) sections.push(steps);
-    sections.push(...tabPanel(runTabs(root, thread, latest), scopeKey));
+    sections.push(...tabPanel(runTabs(root, turns, `thread:${root.id}`), scopeKey));
     detailBody.replaceChildren(...sections);
   }
 
-  // ---- Draft Protection & Thread PR Extras ---------------------------------------------------
+  // ---- Draft Protection ----------------------------------------------------------------------
 
   function pruneWorkItemUi(id) {
     ui.followDrafts.delete(id);
@@ -2064,14 +1884,7 @@ export function runsView({
     ui.stepPick.delete(id);
     ui.forceAtByRun.delete(id);
     for (const key of ui.findingSelection.keys()) {
-      if (
-        key === `pipeline:${id}` ||
-        key.startsWith(`pipeline:${id}:`) ||
-        key === `thread:${id}` ||
-        key.startsWith(`thread:${id}:`)
-      ) {
-        ui.findingSelection.delete(key);
-      }
+      if (isKeyOf(key, id)) ui.findingSelection.delete(key);
     }
   }
 
@@ -2110,113 +1923,86 @@ export function runsView({
       ...pipelines.map((p) => p.id),
       ...tree.allRoots.map((n) => n.meta.pipelineId ?? n.meta.threadId),
     ]);
-    for (const [id, st] of ui.prExtras) {
-      const busy = st.checksLoading || st.commentsLoading || st.actionBusy;
-      if (!live.has(id) && !busy && !knownRunIds.has(id)) ui.prExtras.delete(id);
-    }
-
     const pipelineIds = new Set(pipelines.map((p) => p.id));
-    for (const id of ui.gateState.keys()) {
-      if (!pipelineIds.has(id)) ui.gateState.delete(id);
-    }
+    const goneRun = (id) => !knownRunIds.has(id);
+    const goneItem = (id) => !live.has(id) && goneRun(id);
+    const gonePipeline = (id) => !pipelineIds.has(id);
+    const forget = (kept, isGone) => {
+      for (const key of kept.keys()) if (isGone(key)) kept.delete(key);
+    };
 
-    for (const id of ui.prViewTab.keys()) {
-      if (!pipelineIds.has(id)) ui.prViewTab.delete(id);
-    }
+    forget(ui.prExtras, (id) => {
+      const { checks, comments, actionBusy } = ui.prExtras.get(id);
+      return goneItem(id) && !checks.loading && !comments.loading && !actionBusy;
+    });
+    forget(ui.gateState, gonePipeline);
+    forget(ui.prViewTab, gonePipeline);
+    forget(ui.followDrafts, goneItem);
+    forget(ui.applyConflict, goneItem);
+    forget(ui.stepPick, goneRun);
+    forget(ui.forceAtByRun, goneRun);
 
-    for (const id of ui.followDrafts.keys()) {
-      if (!live.has(id) && !knownRunIds.has(id)) ui.followDrafts.delete(id);
-    }
-
-    for (const id of ui.applyConflict.keys()) {
-      if (!live.has(id) && !knownRunIds.has(id)) ui.applyConflict.delete(id);
-    }
-
-    // A tree key: `pipeline:R1`, `thread:R2:review`, or a note's, whose drawer may stay known.
-    for (const key of ui.threadOverflowOpen) {
-      const id = /^(?:pipeline|thread):([^:]+)/.exec(key)?.[1];
-      if (id && !live.has(id) && !knownRunIds.has(id)) ui.threadOverflowOpen.delete(key);
-    }
-
-    for (const id of ui.stepPick.keys()) {
-      if (!knownRunIds.has(id)) ui.stepPick.delete(id);
-    }
-
-    for (const id of ui.forceAtByRun.keys()) {
-      if (!knownRunIds.has(id)) ui.forceAtByRun.delete(id);
-    }
-
-    for (const key of ui.findingSelection.keys()) {
-      const pipeMatch = /^pipeline:([^:]+)/.exec(key);
-      if (pipeMatch && !pipelineIds.has(pipeMatch[1])) ui.findingSelection.delete(key);
-      const threadMatch = /^thread:([^:]+)/.exec(key);
-      if (threadMatch && !live.has(threadMatch[1]) && !knownRunIds.has(threadMatch[1])) {
-        ui.findingSelection.delete(key);
-      }
-    }
+    // By a tree key: `pipeline:R1`, `thread:R2:review`, or a note's, whose drawer may stay known.
+    const keyOf = (key) => /^(pipeline|thread):([^:]+)/.exec(key) ?? [];
+    forget(ui.threadOverflowOpen, (key) => {
+      const [, , id] = keyOf(key);
+      return id && goneItem(id);
+    });
+    forget(ui.findingSelection, (key) => {
+      const [, kind, id] = keyOf(key);
+      return id && (kind === "pipeline" ? gonePipeline(id) : goneItem(id));
+    });
   }
 
-  function runTabs(root, thread, latest) {
-    const newestFirst = thread.map((turn, index) => ({ turn, index })).reverse();
+  // The parts of the thread of run `root`: `turns`, oldest first, are `{ turn, index, summed }`
+  // each (`buildTurnSection`), and `parentKey` is where a note opened from here leads back to.
+  function runTabs(root, turns, parentKey) {
+    const bare = turns.length === 1;
+    const latest = turns.at(-1)?.turn ?? root;
+    const draw = (shown, tab) =>
+      shown.map(({ turn, index, summed }) => renderTurnSection(turn, index, summed, tab, bare));
+    const stepsOf = ({ turn }) =>
+      foldRun(turn.entries).items.filter((item) => item.type === "tool").length;
     const tabs = [
       {
         key: "conversation",
         label: "Conversation",
-        draw: () =>
-          newestFirst.map(({ turn, index }) =>
-            renderTurnSection(turn, index, turn === latest, "conversation", thread.length === 1),
-          ),
+        draw: () => draw([...turns].reverse(), "conversation"),
       },
     ];
-    const toolCount = thread.reduce(
-      (sum, turn) =>
-        sum + foldRun(turn.entries).items.filter((item) => item.type === "tool").length,
-      0,
-    );
-    if (toolCount) {
+    const steps = turns.reduce((sum, each) => sum + stepsOf(each), 0);
+    if (steps > 0) {
       tabs.push({
         key: "steps",
         label: "Steps",
-        count: toolCount,
+        count: steps,
         draw: () =>
-          thread.flatMap((turn, index) =>
-            foldRun(turn.entries).items.some((item) => item.type === "tool")
-              ? [renderTurnSection(turn, index, turn === latest, "steps", thread.length === 1)]
-              : [],
+          draw(
+            turns.filter((each) => stepsOf(each) > 0),
+            "steps",
           ),
       });
     }
 
-    const hasChecks = thread.some((turn) => Boolean(reportOf(turn)?.report?.checks?.length));
-    if (hasChecks) {
+    if (turns.some(({ turn }) => reportOf(turn)?.report?.checks?.length)) {
       tabs.push({
         key: "checks",
         label: "Checks",
-        draw: () => thread.map((turn) => checksList(turn, thread.length > 1)).filter(Boolean),
+        draw: () => turns.map(({ turn }) => buildChecksList(turn, !bare)).filter(Boolean),
       });
     }
 
-    const hasNotes = Boolean(root.notes?.length);
-    const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
-    const hasPrompt = Boolean(root.prompt);
-    if (hasNotes || hasPlan || hasPrompt) {
+    if (root.notes?.length || foldRun(latest.entries).plan?.length || root.prompt) {
       tabs.push({
         key: "context",
         label: "Context",
         count: root.notes?.length ?? 0,
-        draw: () => {
-          const out = [notesList(root, latest, `thread:${root.id}`), planList(latest)].filter(
-            Boolean,
-          );
-          if (root.prompt) {
-            const pSec = el("section", "runs-detail-section");
-            const pCard = el("div", "hub-insp-desc hub-prose");
-            fillMarkdown(pCard, root.prompt);
-            pSec.append(el("div", "hub-subhead", "Prompt"), pCard);
-            out.push(pSec);
-          }
-          return out;
-        },
+        draw: () =>
+          [
+            notesList(root, latest, parentKey),
+            buildPlanList(latest),
+            root.prompt && section("Prompt", prose(root.prompt, "hub-insp-desc hub-prose")),
+          ].filter(Boolean),
       });
     }
 
@@ -2226,8 +2012,6 @@ export function runsView({
   function notesList(root, latest, parentKey) {
     if (!root.notes?.length) return null;
 
-    const notesSec = el("section", "runs-detail-section");
-    notesSec.append(el("div", "hub-subhead", `Notes (${root.notes.length})`));
     const row = el("div", "runs-notes-row");
     for (const id of root.notes) {
       const note = noteOf(id);
@@ -2249,17 +2033,7 @@ export function runsView({
       row.append(btn);
     }
 
-    notesSec.append(row);
-
-    return notesSec;
-  }
-
-  function planList(latest) {
-    return buildPlanList(latest);
-  }
-
-  function checksList(turn, labelled) {
-    return buildChecksList(turn, labelled);
+    return section(`Notes (${root.notes.length})`, row);
   }
 
   function renderTurnSection(turn, index, summed, tab, bare = false) {
@@ -2270,7 +2044,7 @@ export function runsView({
   // as the run dialog's box says it (`notStartedWarning`): none otherwise.
   function notStartedBanner(latest) {
     const warning = notStartedWarning(latest);
-    return warning ? [el("div", "hub-banner", warning)] : [];
+    return warning ? [banner(warning)] : [];
   }
 
   // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null or
@@ -2299,7 +2073,7 @@ export function runsView({
             ui.followDrafts.delete(root.id);
             ui.followSent = { key, after: latest.id };
           } catch (error) {
-            onError(String(error?.message ?? error));
+            onError(errorText(error));
           } finally {
             ui.followSending.delete(root.id);
             redrawDetail();
@@ -2314,8 +2088,7 @@ export function runsView({
   function selectKey(key) {
     notesView.clearUnchangedEdit(key?.startsWith("note:") ? key.slice(5) : null);
     ui.selectedKey = key;
-    ui.detailDigest = null;
-    render();
+    redrawDetail();
   }
 
   function selectNote(noteId, parentKey = "open-notes") {
@@ -2343,18 +2116,20 @@ export function runsView({
     selectKey(matched);
   }
 
-  function badgeState() {
-    if (cachedBadgeSnapshot) {
-      const snap = cachedBadgeSnapshot;
-      cachedBadgeSnapshot = null;
-      return snap;
-    }
+  function readBadgeState() {
     return workBadgeState({
       pipelines: pipelineGate.pipelines(),
       liveRuns: runs.liveRuns(),
       notes: state.notes ?? [],
       liveThread: (id) => runs.liveThread(id),
     });
+  }
+
+  function badgeState() {
+    const drawn = cachedBadgeSnapshot;
+    cachedBadgeSnapshot = null;
+
+    return drawn ?? readBadgeState();
   }
 
   // Shows `selectionKey` in `hostEl`, at the part of it last opened there unless `atRoot`: a
