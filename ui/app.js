@@ -286,7 +286,7 @@ async function openAtLine(path, line, anchor = null) {
   return opened;
 }
 
-// The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
+// The file of the open repository a path in an agent's text names, or null (markdown-targets.js,
 // `fileIndex`): read again whenever the repository's files change (`showRepo`).
 let fileNamed = null;
 

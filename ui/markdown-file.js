@@ -5,7 +5,7 @@ import {
   COMMENT_OPEN,
   HTML_PRE_OPEN,
   NOTE_GAP,
-  fenceOpen,
+  fenceReader,
   indentOf,
   itemOf,
   outdent,
@@ -42,23 +42,20 @@ const FOOTNOTE_REF = /\[\^([^\]\s]{1,80})\]/y;
 export function footnotes(lines) {
   const notes = new Map();
   const rest = [];
-  let fence = null;
+  const inFence = fenceReader();
 
   // The tag that ends the comment or `<pre>` a line is inside, or null.
   let ends = null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const inside = fence !== null || ends !== null;
-    if (fence) {
-      if (fence.close.test(line)) fence = null;
-    } else if (ends) {
+    let defined = null;
+    if (ends) {
       if (ends.test(line)) ends = null;
-    } else {
-      fence = fenceOpen(line);
-      ends = fence ? null : textEnds(line);
+    } else if (!inFence(line)) {
+      ends = textEnds(line);
+      if (!ends) defined = line.match(FOOTNOTE);
     }
 
-    const defined = inside || fence || ends ? null : line.match(FOOTNOTE);
     if (!defined) {
       rest.push(line);
       continue;
@@ -142,15 +139,10 @@ const FRONT_MATTER_ENTRY = /^([A-Za-z_][\w.-]*):[ \t]+(\S.*)$/;
 export function frontMatter(lines) {
   if (!/^---[ \t]*$/.test(lines[0]) || (lines[1] ?? "").trim() === "") return null;
 
-  let end = -1;
-  let fence = null;
-  for (let index = 1; index < lines.length && end === -1; index += 1) {
-    if (fence) {
-      if (fence.close.test(lines[index])) fence = null;
-    } else if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[index])) end = index;
-    else fence = fenceOpen(lines[index]);
-  }
-
+  const inFence = fenceReader();
+  const end = lines.findIndex(
+    (line, index) => index > 0 && !inFence(line) && /^(?:---|\.\.\.)[ \t]*$/.test(line),
+  );
   if (end === -1) return null;
 
   const written = lines.slice(1, end);

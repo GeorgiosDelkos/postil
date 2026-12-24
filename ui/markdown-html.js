@@ -1,73 +1,46 @@
 // The blocks of the safe HTML subset a Markdown text may hold, `<details>` among them. `read`
 // reads the lines inside one into blocks (markdown.js, `blocksOf`).
 
-import { DETAILS_CLOSE, HTML_HEADING_OPEN, detailsOpening, fenceOpen } from "./markdown-lines.js";
 import { inline } from "./markdown-inline.js";
-import { decodeEntities, parseHtmlAttrs, tagOutsideCode } from "./markdown-text.js";
+import { DETAILS_CLOSE, HTML_BLOCK_OPEN, detailsOpening, fenceReader } from "./markdown-lines.js";
+import { closingTag, decodeEntities, parseHtmlAttrs, tagOutsideCode } from "./markdown-text.js";
 
 const SUMMARY_OPEN = /^\s*<summary(?:\s+[^>]*)?>/i;
 const SUMMARY_CLOSE_TAG = /<\/summary\s*>/iy;
 
-// Collects the raw content between an opening `<tag ...>` on `lines[startIndex]` and its
-// balanced `</tag>`, ignoring tags inside fenced code blocks. Returns `{ inner, endIndex }` or
-// null when unclosed.
-function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
-  const key = tag.toLowerCase();
-  if (unclosedHtml?.has(key)) return null;
+// What stands between the opening `<tag ...>` on `lines[start]` and the `</tag>` that balances
+// it, tags inside fenced code left aside, as `{ inner, end, trailing }`: `end` is the closing
+// tag's line, and `trailing` what follows it there. Null when it is not closed; `unclosed`
+// remembers the tags no line closes, so that each is searched for once.
+function collectHtmlTag(lines, start, tag, unclosed) {
+  if (unclosed.has(tag)) return null;
 
-  const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
-  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
-  const firstLine = lines[startIndex];
-  const firstOpen = new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i").exec(firstLine);
-  if (!firstOpen || firstOpen[0].endsWith("/>")) return null;
+  const opening = lines[start].match(new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i"));
+  if (!opening || opening[0].endsWith("/>")) return null;
 
+  const openings = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
+  const closings = new RegExp(`</${tag}\\s*>`, "gi");
+  const inFence = fenceReader();
+  const parts = [];
   let depth = 1;
   let sawClose = false;
-  let fence = null;
-  const parts = [];
-  let cursorLine = firstLine.slice(firstOpen[0].length);
-  for (let i = startIndex; i < lines.length; i += 1) {
-    const text = i === startIndex ? cursorLine : lines[i];
-    if (i > startIndex) {
-      if (fence) {
-        parts.push(text);
-        if (fence.close.test(text)) fence = null;
-        continue;
-      }
-      const nextFence = fenceOpen(text);
-      if (nextFence) {
-        fence = nextFence;
-        parts.push(text);
-        continue;
-      }
-    }
+  for (let index = start; index < lines.length; index += 1) {
+    const text = index === start ? lines[start].slice(opening[0].length) : lines[index];
+    if (index === start || !inFence(text)) {
+      // Looked for apart: a closing tag may stand inside a broken opening one (`<p </p>`).
+      const tags = [...text.matchAll(openings), ...text.matchAll(closings)];
+      for (const found of tags.sort((a, b) => a.index - b.index)) {
+        const closes = found[0][1] === "/";
+        if (closes) {
+          sawClose = true;
+          depth -= 1;
+        } else if (!found[0].endsWith("/>")) depth += 1;
 
-    // Scan opens and closes in order on this line.
-    const tokens = [];
-    openRe.lastIndex = 0;
-    closeRe.lastIndex = 0;
-    let m;
-    while ((m = openRe.exec(text)) !== null) {
-      if (!m[0].endsWith("/>")) {
-        tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
-      }
-    }
-
-    while ((m = closeRe.exec(text)) !== null) {
-      sawClose = true;
-      tokens.push({ idx: m.index, end: m.index + m[0].length, open: false });
-    }
-
-    tokens.sort((a, b) => a.idx - b.idx);
-    for (const tok of tokens) {
-      if (tok.open) {
-        depth += 1;
-      } else {
-        depth -= 1;
         if (depth === 0) {
-          parts.push(text.slice(0, tok.idx));
+          parts.push(text.slice(0, found.index));
+          const trailing = text.slice(found.index + found[0].length);
 
-          return { inner: parts.join("\n"), endIndex: i, trailing: text.slice(tok.end) };
+          return { inner: parts.join("\n"), end: index, trailing };
         }
       }
     }
@@ -75,201 +48,131 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
     parts.push(text);
   }
 
-  if (!sawClose) unclosedHtml?.add(key);
+  if (!sawClose) unclosed.add(tag);
 
   return null;
 }
 
-export function htmlHeadingBlock(lines, startIndex, unclosedHtml) {
-  const m = lines[startIndex].match(HTML_HEADING_OPEN);
-  if (!m) return null;
+// The HTML block that `lines[start]` opens, as `{ blocks, end, trailing }` (`collectHtmlTag`),
+// or null when it opens none, or one that is not closed or holds nothing to show.
+export function htmlBlock(lines, start, read, unclosed) {
+  const opening = lines[start].match(HTML_BLOCK_OPEN);
+  if (!opening) return null;
 
-  const level = Number(m[1]);
-  const collected = collectHtmlTag(lines, startIndex, `h${level}`, unclosedHtml);
-  if (!collected) return null;
+  const tag = opening[1].toLowerCase();
+  const found = collectHtmlTag(lines, start, tag, unclosed);
+  const blocks = found && blocksIn(tag, opening[2] ?? "", found.inner, read);
 
-  return {
-    endIndex: collected.endIndex,
-    trailing: collected.trailing,
-    block: { type: "heading", level, inline: inline(collected.inner.trim()) },
-  };
+  return blocks && { blocks, end: found.end, trailing: found.trailing };
 }
 
-export function htmlPreBlock(lines, startIndex, unclosedHtml) {
-  const collected = collectHtmlTag(lines, startIndex, "pre", unclosedHtml);
-  if (!collected) return null;
-
-  let raw = collected.inner;
-  let lang = "";
-  const codeMatch = raw.match(/^\s*<code(?:\s+([^>]*))?>([\s\S]*?)<\/code>\s*$/i);
-  if (codeMatch) {
-    const attrs = parseHtmlAttrs(codeMatch[1] ?? "");
-    const cls = attrs.class ?? "";
-    const langMatch = cls.match(/(?:language-|lang-)([a-z0-9_+-]+)/i);
-    if (langMatch) lang = langMatch[1];
-    raw = codeMatch[2];
+// The blocks of an HTML `tag` with `inner` inside it, or null when it holds nothing to show.
+function blocksIn(tag, attrs, inner, read) {
+  const lines = () => inner.trim().split("\n");
+  if (/^h[1-6]$/.test(tag)) {
+    return [{ type: "heading", level: Number(tag[1]), inline: inline(inner.trim()) }];
   }
-
-  const text = decodeEntities(raw.replace(/^\n/, "").replace(/\n$/, ""));
-
-  return {
-    endIndex: collected.endIndex,
-    trailing: collected.trailing,
-    block: { type: "code", lang, text },
-  };
-}
-
-function extractDirectTags(html, tag) {
-  const results = [];
-  const openRe = new RegExp(`<${tag}(?:\\s+([^>]*))?>`, "gi");
-  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
-  let pos = 0;
-  while (pos < html.length) {
-    openRe.lastIndex = pos;
-    const open = openRe.exec(html);
-    if (!open) break;
-
-    const start = open.index + open[0].length;
-    let depth = 1;
-    let scan = start;
-    while (scan < html.length && depth > 0) {
-      openRe.lastIndex = scan;
-      closeRe.lastIndex = scan;
-      const nextOpen = openRe.exec(html);
-      const nextClose = closeRe.exec(html);
-      if (!nextClose) {
-        scan = html.length;
-        break;
-      }
-
-      if (nextOpen && nextOpen.index < nextClose.index) {
-        depth += 1;
-        scan = nextOpen.index + nextOpen[0].length;
-      } else {
-        depth -= 1;
-        if (depth === 0) {
-          results.push({
-            attrs: parseHtmlAttrs(open[1] ?? ""),
-            inner: html.slice(start, nextClose.index),
-          });
-        }
-        scan = nextClose.index + nextClose[0].length;
-      }
-    }
-
-    pos = scan;
-  }
-
-  return results;
-}
-
-function htmlListBlock(tag, attrs, inner, read) {
-  const ordered = tag === "ol";
-  const startNum = Number(attrs.start);
-  const items = extractDirectTags(inner, "li").map((li) => {
-    const rawLines = li.inner.trim().split("\n");
-    return { task: null, blocks: read(rawLines) };
-  });
-  if (items.length === 0) return null;
-
-  const block = { type: "list", ordered, loose: false, items };
-  if (ordered) block.start = Number.isFinite(startNum) && startNum > 0 ? startNum : 1;
-
-  return block;
-}
-
-function htmlTableBlock(inner) {
-  const trList = extractDirectTags(inner, "tr");
-  if (trList.length === 0) return null;
-
-  const parsedRows = trList
-    .map((tr) => {
-      const cells = [];
-      const re = /<(th|td)(?:\s+([^>]*))?>([\s\S]*?)<\/\1\s*>/gi;
-      let m;
-      while ((m = re.exec(tr.inner)) !== null) {
-        const attrs = parseHtmlAttrs(m[2] ?? "");
-        const align = ["left", "center", "right"].includes(attrs.align?.toLowerCase())
-          ? attrs.align.toLowerCase()
-          : null;
-        cells.push({ isHeader: m[1].toLowerCase() === "th", align, inline: inline(m[3].trim()) });
-      }
-
-      return cells;
-    })
-    .filter((row) => row.length > 0);
-  if (parsedRows.length === 0) return null;
-
-  const cols = Math.max(...parsedRows.map((r) => r.length));
-  const first = parsedRows[0];
-  const hasHeader = first.some((c) => c.isHeader);
-  const header = hasHeader
-    ? Array.from({ length: cols }, (_, i) => first[i]?.inline ?? [])
-    : Array.from({ length: cols }, () => []);
-  const bodyRows = (hasHeader ? parsedRows.slice(1) : parsedRows).map((row) =>
-    Array.from({ length: cols }, (_, i) => row[i]?.inline ?? []),
-  );
-  const align = Array.from({ length: cols }, (_, i) => first[i]?.align ?? null);
-
-  return { type: "table", align, header, rows: bodyRows };
-}
-
-export function htmlContainerBlock(lines, startIndex, tag, attrs, read, unclosedHtml) {
-  const collected = collectHtmlTag(lines, startIndex, tag, unclosedHtml);
-  if (!collected) return null;
-
-  if (tag === "blockquote") {
-    return {
-      endIndex: collected.endIndex,
-      trailing: collected.trailing,
-      blocks: [{ type: "quote", blocks: read(collected.inner.trim().split("\n")) }],
-    };
-  }
-
-  if (tag === "ul" || tag === "ol") {
-    const list = htmlListBlock(tag, attrs, collected.inner, read);
-
-    return list
-      ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [list] }
-      : null;
-  }
-
-  if (tag === "table") {
-    const table = htmlTableBlock(collected.inner);
-
-    return table
-      ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [table] }
-      : null;
-  }
+  if (tag === "pre") return [preBlock(inner)];
+  if (tag === "blockquote") return [{ type: "quote", blocks: read(lines()) }];
+  if (tag === "ul" || tag === "ol") return listBlocks(tag, attrs, inner, read);
+  if (tag === "table") return tableBlocks(inner);
 
   // Container tags (`p`, `div`, `section`, `center`, etc.): unwrap and render inner Markdown/HTML.
-  const innerLines = collected.inner.trim().split("\n");
+  return read(lines());
+}
 
-  return {
-    endIndex: collected.endIndex,
-    trailing: collected.trailing,
-    blocks: read(innerLines),
-  };
+function preBlock(inner) {
+  let raw = inner;
+  let lang = "";
+  const code = inner.match(/^\s*<code(?:\s+([^>]*))?>([\s\S]*?)<\/code>\s*$/i);
+  if (code) {
+    const named = parseHtmlAttrs(code[1] ?? "").class?.match(/(?:language-|lang-)([a-z0-9_+-]+)/i);
+    lang = named?.[1] ?? "";
+    raw = code[2];
+  }
+
+  return { type: "code", lang, text: decodeEntities(raw.replace(/^\n/, "").replace(/\n$/, "")) };
+}
+
+// What stands inside each `<tag>` of `html`, those inside another of them left in it.
+function insideEach(html, tag) {
+  const opening = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
+  const found = [];
+  while (opening.exec(html)) {
+    const start = opening.lastIndex;
+    const close = closingTag(html, tag, start);
+    if (!close) break;
+
+    found.push(html.slice(start, close.index));
+    opening.lastIndex = close.end;
+  }
+
+  return found;
+}
+
+function listBlocks(tag, attrs, inner, read) {
+  const items = insideEach(inner, "li").map((item) => ({
+    task: null,
+    blocks: read(item.trim().split("\n")),
+  }));
+  if (items.length === 0) return null;
+
+  const block = { type: "list", ordered: tag === "ol", loose: false, items };
+  if (block.ordered) {
+    const start = Number(parseHtmlAttrs(attrs).start);
+    block.start = Number.isFinite(start) && start > 0 ? start : 1;
+  }
+
+  return [block];
+}
+
+function tableBlocks(inner) {
+  const rows = insideEach(inner, "tr")
+    .map(cellsOf)
+    .filter((row) => row.length > 0);
+  if (rows.length === 0) return null;
+
+  const columns = Array.from({ length: Math.max(...rows.map((row) => row.length)) }, (_, at) => at);
+  const filled = (row) => columns.map((at) => row[at]?.inline ?? []);
+  const [first] = rows;
+  const headed = first.some((cell) => cell.isHeader);
+
+  return [
+    {
+      type: "table",
+      align: columns.map((at) => first[at]?.align ?? null),
+      header: filled(headed ? first : []),
+      rows: (headed ? rows.slice(1) : rows).map(filled),
+    },
+  ];
+}
+
+// The cells of a `<tr>` with `row` inside it.
+function cellsOf(row) {
+  const cells = row.matchAll(/<(th|td)(?:\s+([^>]*))?>([\s\S]*?)<\/\1\s*>/gi);
+
+  return Array.from(cells, ([, tag, attrs, inner]) => {
+    const align = parseHtmlAttrs(attrs ?? "").align?.toLowerCase();
+
+    return {
+      isHeader: tag.toLowerCase() === "th",
+      align: ["left", "center", "right"].includes(align) ? align : null,
+      inline: inline(inner.trim()),
+    };
+  });
 }
 
 // The line that closes the `<details>` each line of `lines` opens, by the opening line's
 // index (`pairs`): a closing tag alone on its line closes the last one still open; and the
 // closing lines with none open (`free`), in order. Read in one pass, so a text of many that
 // never close is not searched again for each. Fenced code holds no tags.
-export function detailsPairs(lines) {
+function detailsPairs(lines) {
   const pairs = new Map();
   const free = [];
   const open = [];
-  let fence = null;
+  const inFence = fenceReader();
   lines.forEach((line, index) => {
-    if (fence) {
-      if (fence.close.test(line)) fence = null;
-
-      return;
-    }
-
-    fence = fenceOpen(line);
-    if (fence) return;
+    if (inFence(line)) return;
 
     if (DETAILS_CLOSE.test(line)) {
       if (open.length > 0) pairs.set(open.pop(), index);
@@ -280,6 +183,50 @@ export function detailsPairs(lines) {
   });
 
   return { pairs, free };
+}
+
+// Finds the line that closes a `<details>` of `lines`, to which lines are added while they are
+// read: `closing(index)` is that of the one `lines[index]` opens, or undefined, and
+// `added(index)` says that a line was put in there. The pairs are found once for all of them,
+// and only when one opens.
+export function detailsCloser(lines) {
+  let pairs = null;
+
+  // The closing lines no `<details>` took, the next of them at `freeAt`.
+  let free = [];
+  let freeAt = 0;
+
+  // The lines added since the pairs were found: every line still to come has moved down by that
+  // many. And the last of them.
+  let moved = 0;
+  let addedLine = -1;
+
+  return {
+    added(index) {
+      moved += 1;
+      addedLine = index;
+    },
+    closing(index) {
+      if (!pairs) {
+        ({ pairs, free } = detailsPairs(lines));
+        moved = 0;
+        addedLine = -1;
+      }
+
+      const from = index - moved;
+      let found = pairs.get(from);
+      if (index === addedLine) {
+        // A line put back was no line when the pairs were found. Opened after the line it
+        // came from (`from`, as the pairs count), it is closed by the first closing line
+        // after that which no other took, as the others opened after it nest inside it.
+        while (free[freeAt] <= from) freeAt += 1;
+        found = free[freeAt];
+        if (found !== undefined) freeAt += 1;
+      }
+
+      return found === undefined ? undefined : found + moved;
+    },
+  };
 }
 
 // The `<details>` that `lines[start]` opens (`opening`, from `detailsOpening`) and

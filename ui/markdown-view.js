@@ -731,7 +731,7 @@ function frontMatterBlock(block) {
 }
 
 // The places a file's footnotes jump between, as `data-md-anchor` names: note `number`, and
-// its `ref`th citation in the text. A heading's name holds no colon (ui/markdown.js,
+// its `ref`th citation in the text. A heading's name holds no colon (markdown-targets.js,
 // `headingSlug`), so none is ever one of these.
 const noteAnchor = (number) => `fn:${number}`;
 const citeAnchor = (number, ref) => (ref === 1 ? `fnref:${number}` : `fnref:${number}:${ref}`);
@@ -834,7 +834,7 @@ function appendBlocks(view, blocks, reuse) {
   }
 }
 
-// Appends `parts` (ui/markdown.js, `inline`) to `node`, and returns it. With `files`, a path
+// Appends `parts` (markdown-inline.js, `inline`) to `node`, and returns it. With `files`, a path
 // that names a file of the repository is a button that opens it; without, it is text: in
 // another repository's text, and inside a link's label, where the link is what a click
 // follows.

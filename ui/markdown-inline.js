@@ -1,13 +1,20 @@
 // The inline parts of a line of Markdown (markdown.js says which), read from its text.
 
 import { citedAt, file } from "./markdown-file.js";
-import { ENTITIES, at, codeSpan, decodeEntities, parseHtmlAttrs, runOf } from "./markdown-text.js";
+import {
+  at,
+  closingTag,
+  codeSpan,
+  decodeEntities,
+  parseHtmlAttrs,
+  runOf,
+} from "./markdown-text.js";
 
 // The deepest a list or a quote nests before what is inside is read as one paragraph: text
 // someone else wrote must not be able to exhaust the stack.
 export const MAX_DEPTH = 12;
 
-const ENTITY = /&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/iy;
+const ENTITY = /&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/iy;
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 const WORD = /\w/;
 const SPACE = /\s/;
@@ -38,7 +45,8 @@ const INLINE_HTML_OPEN =
 // Matches a safe inline HTML tag starting at `index` in `text`. Returns `{ part, next }` or
 // null when unclosed or unsupported (leaving generics like `Vec<T>` or `<script>` as literal
 // escaped text).
-function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
+function inlineHtmlAt(scan, index) {
+  const { text, depth, inLink, unclosed } = scan;
   const open = at(INLINE_HTML_OPEN, text, index);
   if (!open) return null;
 
@@ -58,64 +66,29 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
       return { part, next: afterOpen };
     }
 
-    if (inLink) return null;
+    if (inLink || !isWeb(src)) return null;
 
     const alt = attrs.alt?.trim() || "image";
-    if (!isWeb(src)) return null;
 
-    return {
-      part: { type: "link", href: src, parts: [{ type: "text", text: alt }] },
-      next: afterOpen,
-    };
+    return { part: linkPart(src, [{ type: "text", text: alt }]), next: afterOpen };
   }
 
-  if (selfClosing) return null;
-  if (tag === "a" && inLink) return null;
+  if (selfClosing || (tag === "a" && inLink)) return null;
 
   const unclosedKey = `<${tag}>`;
   if (unclosed.has(unclosedKey)) return null;
 
-  // Find the matching balanced closing `</tag>`.
-  const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
-  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
-  let nested = 1;
-  let scan = afterOpen;
-  let closeStart = -1;
-  let closeEnd = -1;
-  while (scan < text.length && nested > 0) {
-    openRe.lastIndex = scan;
-    closeRe.lastIndex = scan;
-    const nextOpen = openRe.exec(text);
-    const nextClose = closeRe.exec(text);
-    if (!nextClose) {
-      unclosed.add(unclosedKey);
-
-      return null;
-    }
-
-    if (nextOpen && nextOpen.index < nextClose.index) {
-      nested += 1;
-      scan = nextOpen.index + nextOpen[0].length;
-    } else {
-      nested -= 1;
-      if (nested === 0) {
-        closeStart = nextClose.index;
-        closeEnd = nextClose.index + nextClose[0].length;
-      }
-      scan = nextClose.index + nextClose[0].length;
-    }
-  }
-
-  if (closeStart === -1) {
+  const close = closingTag(text, tag, afterOpen);
+  if (!close) {
     unclosed.add(unclosedKey);
 
     return null;
   }
 
-  const inner = text.slice(afterOpen, closeStart);
+  const inner = text.slice(afterOpen, close.index);
 
   if (tag === "code") {
-    return { part: { type: "code", text: decodeEntities(inner) }, next: closeEnd };
+    return { part: { type: "code", text: decodeEntities(inner) }, next: close.end };
   }
 
   if (tag === "a") {
@@ -124,25 +97,21 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
       ? inline(inner, { depth: depth + 1, inLink: true })
       : [{ type: "text", text: href }];
 
-    return {
-      part: { type: isWeb(href) ? "link" : "ref", href, parts },
-      next: closeEnd,
-    };
+    return { part: linkPart(href, parts), next: close.end };
   }
 
-  const mapped = SAFE_INLINE_MAP[tag];
-  if (!mapped) return null;
-
   return {
-    part: { type: mapped, parts: inline(inner, { depth: depth + 1, inLink }) },
-    next: closeEnd,
+    part: { type: SAFE_INLINE_MAP[tag], parts: inline(inner, { depth: depth + 1, inLink }) },
+    next: close.end,
   };
 }
+
 // One character or one parenthesized group at a time: a run of characters under the outer
 // repeat backtracks without end on a link not yet closed, which every streamed reply holds
 // for a moment, and froze the page for a URL of 40 characters.
 const DESTINATION =
   /\(\s*(<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/y;
+
 const isSpace = (ch) => ch === undefined || SPACE.test(ch);
 const isPunct = (ch) => ch !== undefined && PUNCTUATION.test(ch);
 
@@ -260,13 +229,11 @@ function trimUrl(url) {
 export function inline(text, { depth = 0, inLink = false } = {}) {
   if (depth >= MAX_DEPTH) return text ? [{ type: "text", text }] : [];
 
+  // What the readers below share. `unclosed` holds the marks no later run closes, so a line of
+  // unclosed ones is not searched again for each, and before `noLabelBefore` the line holds no
+  // `]`, so a line of unclosed `[` is scanned once.
+  const scan = { text, depth, inLink, unclosed: new Set(), noLabelBefore: 0 };
   const parts = [];
-
-  // Marks no later run closes, so a line of unclosed ones is not searched again for each.
-  const unclosed = new Set();
-
-  // Before this index the line holds no `]`: a line of unclosed `[` is scanned once.
-  let noLabelBefore = 0;
   let plain = "";
   const push = (part) => {
     if (plain) parts.push({ type: "text", text: plain });
@@ -276,180 +243,188 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
   let index = 0;
   while (index < text.length) {
     const ch = text[index];
-    if (ch === "\\" && text[index + 1] !== undefined && ESCAPABLE.test(text[index + 1])) {
-      plain += text[index + 1];
-      index += 2;
-    } else if (ch === "\\" && text[index + 1] === "\n") {
-      // A hard break: the line break itself is kept (the views draw them), the mark is not.
-      // A file's is the only line break left in its paragraph, and is drawn as one.
-      if (file) {
-        push({ type: "br" });
-        index += 2;
-      } else index += 1;
-    } else if (ch === "`") {
-      const run = runOf(text, index);
-      const span = unclosed.has(`\`${run}`) ? null : codeSpan(text, index + run, run);
-      if (span) {
-        // A line that ends inside code ends in a space, whatever a file's line ended with.
-        const written = text.slice(index + run, span.end);
-        let code = file ? written.replace(/ *\n/g, " ") : written.replaceAll("\n", " ");
-        if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "")
-          code = code.slice(1, -1);
-        push({ type: "code", text: code });
-        index = span.next;
-      } else {
-        unclosed.add(`\`${run}`);
-        plain += text.slice(index, index + run);
-        index += run;
-      }
-    } else if (ch === "<") {
-      const link = !inLink ? at(AUTOLINK, text, index) : null;
-      if (link) {
-        push({ type: "link", href: link[1], parts: [{ type: "text", text: link[1] }] });
-        index += link[0].length;
-      } else if (at(BREAK, text, index)) {
-        push({ type: "br" });
-        index = BREAK.lastIndex;
-      } else if (text.startsWith("<!--", index)) {
-        const end = text.indexOf("-->", index + 4);
-        index = end === -1 ? text.length : end + 3;
-      } else {
-        const html = inlineHtmlAt(text, index, { depth, inLink, unclosed });
-        if (html) {
-          push(html.part);
-          index = html.next;
-        } else {
-          plain += ch;
-          index += 1;
-        }
-      }
-    } else if (file && inLink && text.startsWith("[^", index)) {
-      // A footnote cited in a link's label is cited all the same, and its note listed.
-      const cited = citedAt(text, index);
-      if (cited) push(cited.part);
-      else plain += ch;
-      index = cited ? cited.next : index + 1;
-    } else if (ch === "!" && text[index + 1] === "[" && inLink) {
-      // An image in a link's label, as a badge is written: what it says, and in a file the
-      // image itself. The link around it is what a click follows.
-      const link = linkAt(text, index + 1);
-      if (link) {
-        const alt = link.label || "image";
-        if (file && !isWeb(link.href)) push({ type: "image", href: link.href, alt });
-        else plain += alt;
-        index = link.next;
-      } else {
-        plain += ch;
-        index += 1;
-      }
-    } else if (!inLink && (ch === "[" || (ch === "!" && text[index + 1] === "["))) {
-      const image = ch === "!";
-      const open = image ? index + 1 : index;
-      const cited = file && text[index + 1] === "^" ? citedAt(text, index) : null;
-      const link = cited || open < noLabelBefore ? null : linkAt(text, open);
-      if (link === false) {
-        const lineEnd = text.indexOf("\n", open);
-        noLabelBefore = lineEnd === -1 ? text.length : lineEnd;
-      }
-
-      if (cited) {
-        push(cited.part);
-        index = cited.next;
-      } else if (link && image && file && !isWeb(link.href)) {
-        push({ type: "image", href: link.href, alt: link.label });
-        index = link.next;
-      } else if (link) {
-        const label = image
-          ? [{ type: "text", text: link.label || "image" }]
-          : link.label
-            ? inline(link.label, { depth: depth + 1, inLink: true })
-            : [{ type: "text", text: link.href }];
-        push({ type: isWeb(link.href) ? "link" : "ref", href: link.href, parts: label });
-        index = link.next;
-      } else {
-        plain += ch;
-        index += 1;
-      }
-    } else if (!inLink && (ch === "h" || ch === "H") && !WORD.test(text[index - 1] ?? "")) {
-      const url = trimUrl(at(BARE_URL, text, index)?.[0] ?? "");
-      if (url.length > "https://".length) {
-        push({ type: "link", href: url, parts: [{ type: "text", text: url }] });
-        index += url.length;
-      } else {
-        plain += ch;
-        index += 1;
-      }
-    } else if (ch === "*" || ch === "_") {
-      const run = runOf(text, index);
-      // `__init__` is a name far more often than bold, which agents write with stars.
-      const most = ch === "*" ? Math.min(run, 3) : run === 1 ? 1 : 0;
-      let made = null;
-      for (let size = most; size >= 1 && !made; size -= 1) {
-        const open = index + run - size;
-        if (unclosed.has(ch + size) || !flanking(text, open, size).opens) continue;
-
-        const close = closer(text, open + size, ch, size);
-        if (close === -1) {
-          unclosed.add(ch + size);
-          continue;
-        }
-
-        const inner = inline(text.slice(open + size, close), { depth: depth + 1, inLink });
-        const part =
-          size === 1
-            ? { type: "em", parts: inner }
-            : { type: "strong", parts: size === 3 ? [{ type: "em", parts: inner }] : inner };
-        made = { part, lead: run - size, next: close + size };
-      }
-
-      if (made) {
-        plain += ch.repeat(made.lead);
-        push(made.part);
-        index = made.next;
-      } else {
-        plain += text.slice(index, index + run);
-        index += run;
-      }
-    } else if (ch === "~" && text[index + 1] === "~" && !isSpace(text[index + 2])) {
-      const close = unclosed.has("~") ? -1 : text.indexOf("~~", index + 3);
-      if (close !== -1 && !isSpace(text[close - 1])) {
-        push({
-          type: "del",
-          parts: inline(text.slice(index + 2, close), { depth: depth + 1, inLink }),
-        });
-        index = close + 2;
-      } else {
-        if (close === -1) unclosed.add("~");
-        plain += "~~";
-        index += 2;
-      }
-    } else if (file && ch === "\n" && plain.endsWith("  ")) {
-      // A file's line that ended in two spaces: a break, as the backslash above is.
+    if (file && ch === "\n" && plain.endsWith("  ")) {
+      // A file's line that ended in two spaces: a break, as a backslash before it is.
       plain = plain.trimEnd();
       push({ type: "br" });
       index += 1;
-    } else if (ch === "&") {
-      const entity = at(ENTITY, text, index);
-      const name = entity?.[1].toLowerCase();
-      let decoded;
-      if (name?.startsWith("#")) {
-        const code = name[1] === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
-        if (code > 0 && code <= 0x10ffff) decoded = String.fromCodePoint(code);
-      } else if (name && Object.hasOwn(ENTITIES, name)) {
-        decoded = ENTITIES[name];
-      }
-
-      plain += decoded ?? ch;
-      index += decoded === undefined ? 1 : entity[0].length;
-    } else {
-      plain += ch;
-      index += 1;
+      continue;
     }
+
+    const read = READERS[ch]?.(scan, index);
+    plain += read ? (read.text ?? "") : ch;
+    if (read?.part) push(read.part);
+    index = read ? read.next : index + 1;
   }
 
   push(null);
 
   return parts;
+}
+
+// What starts at `index` of the text, by its first character: `{ text, part, next }`, the plain
+// text it is or has before its `part`, either left out when there is none, and the index after
+// it; or null when the character is only itself.
+const READERS = {
+  "\\": escapeAt,
+  "`": codeAt,
+  "<": angleAt,
+  "[": bracketAt,
+  "!": imageAt,
+  h: addressAt,
+  H: addressAt,
+  "*": emphasisAt,
+  _: emphasisAt,
+  "~": strikeAt,
+  "&": entityAt,
+};
+
+function escapeAt({ text }, index) {
+  const next = text[index + 1];
+  if (next === undefined) return null;
+  if (ESCAPABLE.test(next)) return { text: next, next: index + 2 };
+  if (next !== "\n") return null;
+
+  // A hard break: the line break itself is kept (the views draw them), the mark is not. A
+  // file's is the only line break left in its paragraph, and is drawn as one.
+  return file ? { part: { type: "br" }, next: index + 2 } : { next: index + 1 };
+}
+
+function codeAt({ text, unclosed }, index) {
+  const run = runOf(text, index);
+  const from = index + run;
+  const span = unclosed.has(`\`${run}`) ? null : codeSpan(text, from, run);
+  if (!span) {
+    unclosed.add(`\`${run}`);
+
+    return { text: text.slice(index, from), next: from };
+  }
+
+  // A line that ends inside code ends in a space, whatever a file's line ended with.
+  const code = text.slice(from, span.end).replace(file ? / *\n/g : /\n/g, " ");
+  const padded = code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "";
+
+  return { part: { type: "code", text: padded ? code.slice(1, -1) : code }, next: span.next };
+}
+
+function angleAt(scan, index) {
+  const { text, inLink } = scan;
+  const link = inLink ? null : at(AUTOLINK, text, index);
+  if (link) return { part: webLink(link[1]), next: index + link[0].length };
+  if (at(BREAK, text, index)) return { part: { type: "br" }, next: BREAK.lastIndex };
+  if (text.startsWith("<!--", index)) {
+    const end = text.indexOf("-->", index + 4);
+
+    return { next: end === -1 ? text.length : end + 3 };
+  }
+
+  return inlineHtmlAt(scan, index);
+}
+
+// A footnote's citation, also one in a link's label, or a link.
+function bracketAt(scan, index) {
+  const { text, depth, inLink } = scan;
+  const cited = file && text[index + 1] === "^" ? citedAt(text, index) : null;
+  if (cited || inLink) return cited;
+
+  const link = labelledAt(scan, index);
+  if (!link) return null;
+
+  const { label, href, next } = link;
+  const parts = label
+    ? inline(label, { depth: depth + 1, inLink: true })
+    : [{ type: "text", text: href }];
+
+  return { part: linkPart(href, parts), next };
+}
+
+function imageAt(scan, index) {
+  const { text, inLink } = scan;
+  if (text[index + 1] !== "[") return null;
+
+  const link = inLink ? linkAt(text, index + 1) : labelledAt(scan, index + 1);
+  if (!link) return null;
+
+  const { label, href, next } = link;
+  const said = label || "image";
+  if (file && !isWeb(href)) {
+    return { part: { type: "image", href, alt: inLink ? said : label }, next };
+  }
+
+  // An image in a link's label, as a badge is written, is what it says: the link around it is
+  // what a click follows.
+  if (inLink) return { text: said, next };
+
+  return { part: linkPart(href, [{ type: "text", text: said }]), next };
+}
+
+// The link whose label opens at `open` (`linkAt`), or null.
+function labelledAt(scan, open) {
+  if (open < scan.noLabelBefore) return null;
+
+  const link = linkAt(scan.text, open);
+  if (link === false) {
+    const lineEnd = scan.text.indexOf("\n", open);
+    scan.noLabelBefore = lineEnd === -1 ? scan.text.length : lineEnd;
+  }
+
+  return link || null;
+}
+
+const linkPart = (href, parts) => ({ type: isWeb(href) ? "link" : "ref", href, parts });
+const webLink = (href) => ({ type: "link", href, parts: [{ type: "text", text: href }] });
+
+// A bare address.
+function addressAt({ text, inLink }, index) {
+  if (inLink || WORD.test(text[index - 1] ?? "")) return null;
+
+  const url = trimUrl(at(BARE_URL, text, index)?.[0] ?? "");
+
+  return url.length > "https://".length ? { part: webLink(url), next: index + url.length } : null;
+}
+
+function emphasisAt({ text, depth, inLink, unclosed }, index) {
+  const mark = text[index];
+  const run = runOf(text, index);
+  const end = index + run;
+
+  // `__init__` is a name far more often than bold, which agents write with stars.
+  const most = mark === "*" ? Math.min(run, 3) : run === 1 ? 1 : 0;
+  for (let size = most; size >= 1; size -= 1) {
+    if (unclosed.has(mark + size) || !flanking(text, end - size, size).opens) continue;
+
+    const close = closer(text, end, mark, size);
+    if (close === -1) {
+      unclosed.add(mark + size);
+      continue;
+    }
+
+    const inner = inline(text.slice(end, close), { depth: depth + 1, inLink });
+    const em = size === 2 ? inner : [{ type: "em", parts: inner }];
+    const part = size === 1 ? em[0] : { type: "strong", parts: em };
+
+    return { text: mark.repeat(run - size), part, next: close + size };
+  }
+
+  return { text: text.slice(index, end), next: end };
+}
+
+function strikeAt({ text, depth, inLink, unclosed }, index) {
+  if (text[index + 1] !== "~" || isSpace(text[index + 2])) return null;
+
+  const close = unclosed.has("~") ? -1 : text.indexOf("~~", index + 3);
+  if (close === -1) unclosed.add("~");
+  if (close === -1 || isSpace(text[close - 1])) return { text: "~~", next: index + 2 };
+
+  const parts = inline(text.slice(index + 2, close), { depth: depth + 1, inLink });
+
+  return { part: { type: "del", parts }, next: close + 2 };
+}
+
+function entityAt({ text }, index) {
+  const entity = at(ENTITY, text, index)?.[0];
+
+  return entity ? { text: decodeEntities(entity), next: index + entity.length } : null;
 }
 
 // The plain text of inline `parts` with formatting marks stripped.

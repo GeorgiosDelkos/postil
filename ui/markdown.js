@@ -26,21 +26,12 @@ import {
   readingFile,
   unwrapped,
 } from "./markdown-file.js";
-import {
-  detailsBlock,
-  detailsPairs,
-  htmlContainerBlock,
-  htmlHeadingBlock,
-  htmlPreBlock,
-} from "./markdown-html.js";
+import { detailsBlock, detailsCloser, htmlBlock } from "./markdown-html.js";
 import { MAX_DEPTH, inline } from "./markdown-inline.js";
 import {
   COMMENT_OPEN,
   HEADING,
-  HTML_BLOCK_OPEN,
-  HTML_HEADING_OPEN,
   HTML_HR,
-  HTML_PRE_OPEN,
   NOTE_GAP,
   QUOTE,
   RULE,
@@ -51,7 +42,6 @@ import {
   outdent,
   startsBlock,
 } from "./markdown-lines.js";
-import { parseHtmlAttrs } from "./markdown-text.js";
 
 // The line under a file's paragraph that makes it a heading: of `=` a first level, of `-` a
 // second.
@@ -60,6 +50,7 @@ const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 // extension.
 const ALERT = /^\[!(NOTE|INFO|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 const TASK = /^\[([ xX])\]\s+(.*)$/;
+
 // The agent's text as blocks of Markdown: fenced code, GFM tables, headings, nested lists
 // (with task boxes), blockquotes (with GitHub alerts), collapsible `<details>`, horizontal
 // rules and paragraphs. HTML comments are left out, as GitHub leaves them out. `document` is
@@ -100,24 +91,7 @@ function blocksOf(inputLines, depth) {
   const lines = [...inputLines];
   const unclosedHtml = new Set();
 
-  // Which line closes the `<details>` each line opens, found once for all of them and only
-  // when one opens, and the closing lines none of them took (`free`, the next at `freeAt`);
-  // `added` counts the lines put in since the start, and `addedAt` those before the pairs
-  // were found, as every line still to come has moved down by that many.
-  let pairs = null;
-  let free = [];
-  let freeAt = 0;
-  let added = 0;
-  let addedAt = 0;
-  let addedLine = -1;
-  // Puts what followed a block's closing tag on its line back as the line after `at`.
-  const putBack = (at, text) => {
-    if (!text?.trim()) return;
-
-    lines.splice(at + 1, 0, text);
-    added += 1;
-    addedLine = at + 1;
-  };
+  const details = detailsCloser(lines);
   const blocks = [];
   let paragraph = [];
   const flush = () => {
@@ -137,12 +111,11 @@ function blocksOf(inputLines, depth) {
     const fence = fenceOpen(line);
     if (fence) {
       flush();
-      const code = [];
-      for (index += 1; index < lines.length && !fence.close.test(lines[index]); index += 1) {
-        code.push(outdent(lines[index], fence.indent));
-      }
-
+      let end = index + 1;
+      while (end < lines.length && !fence.close.test(lines[end])) end += 1;
+      const code = lines.slice(index + 1, end).map((each) => outdent(each, fence.indent));
       blocks.push({ type: "code", lang: fence.lang, text: code.join("\n") });
+      index = end;
       continue;
     }
 
@@ -179,133 +152,42 @@ function blocksOf(inputLines, depth) {
     }
 
     const opening = detailsOpening(line);
-    if (opening) {
-      let close = index;
-      if (!opening.close) {
-        if (!pairs) {
-          ({ pairs, free } = detailsPairs(lines));
-          addedAt = added;
-          addedLine = -1;
-        }
-
-        const moved = added - addedAt;
-        let found;
-        if (index === addedLine) {
-          // A line put back was no line when the pairs were found. Opened after the line it
-          // came from (`from`, as the pairs count), it is closed by the first closing line
-          // after that which no other took, as the others opened after it nest inside it.
-          const from = index - moved;
-          while (freeAt < free.length && free[freeAt] <= from) freeAt += 1;
-          found = free[freeAt];
-          if (found !== undefined) freeAt += 1;
-        } else found = pairs.get(index - moved);
-        close = found === undefined ? -1 : found + moved;
-      }
-      if (close !== -1) {
-        flush();
-        blocks.push(detailsBlock(lines, index, close, opening, within));
-        index = close;
-        continue;
-      }
-    }
-
-    if (HTML_HEADING_OPEN.test(line)) {
-      const parsed = htmlHeadingBlock(lines, index, unclosedHtml);
-      if (parsed) {
-        flush();
-        blocks.push(parsed.block);
-        putBack(parsed.endIndex, parsed.trailing);
-        index = parsed.endIndex;
-        continue;
-      }
-    }
-
-    if (HTML_PRE_OPEN.test(line)) {
-      const parsed = htmlPreBlock(lines, index, unclosedHtml);
-      if (parsed) {
-        flush();
-        blocks.push(parsed.block);
-        putBack(parsed.endIndex, parsed.trailing);
-        index = parsed.endIndex;
-        continue;
-      }
-    }
-
-    const htmlBlockOpen = line.match(HTML_BLOCK_OPEN);
-    if (htmlBlockOpen) {
-      const parsed = htmlContainerBlock(
-        lines,
-        index,
-        htmlBlockOpen[1].toLowerCase(),
-        parseHtmlAttrs(htmlBlockOpen[2] ?? ""),
-        within,
-        unclosedHtml,
-      );
-      if (parsed) {
-        flush();
-        blocks.push(...parsed.blocks);
-        putBack(parsed.endIndex, parsed.trailing);
-        index = parsed.endIndex;
-        continue;
-      }
-    }
-
-    if (index + 1 < lines.length && line.includes("|") && isTableSeparator(lines[index + 1])) {
-      const headerCells = splitTableRow(line);
-      const sepCells = splitTableRow(lines[index + 1]);
-      if (headerCells.length > 0 && headerCells.length === sepCells.length) {
-        flush();
-        const align = sepCells.map(tableCellAlign);
-
-        // Read before the rows, as it is written before them: a file's footnotes are
-        // numbered in the order they are read.
-        const header = headerCells.map(inline);
-        const rows = [];
-        index += 1;
-        while (index + 1 < lines.length) {
-          const next = lines[index + 1];
-          if (next.trim() === "" || !next.includes("|") || startsBlock(next)) break;
-
-          index += 1;
-          const cells = splitTableRow(next);
-          const row = [];
-          for (let col = 0; col < align.length; col += 1) row.push(inline(cells[col] ?? ""));
-          rows.push(row);
-        }
-
-        blocks.push({ type: "table", align, header, rows });
-        continue;
-      }
-    }
-
-    const quote = line.match(QUOTE);
-    if (quote) {
+    const close = opening && (opening.close ? index : details.closing(index));
+    if (opening && close !== undefined) {
       flush();
-      const quoted = [quote[1]];
-      while (index + 1 < lines.length) {
-        const next = lines[index + 1];
-        const more = next.match(QUOTE);
-        if (more) quoted.push(more[1]);
-        // A line with no mark carries on the quote's paragraph, as it does on GitHub.
-        else if (
-          next.trim() !== "" &&
-          quoted.at(-1).trim() !== "" &&
-          !startsBlock(next) &&
-          !itemOf(next)
-        )
-          quoted.push(next);
-        else break;
+      blocks.push(detailsBlock(lines, index, close, opening, within));
+      index = close;
+      continue;
+    }
 
-        index += 1;
+    const html = htmlBlock(lines, index, within, unclosedHtml);
+    if (html) {
+      flush();
+      blocks.push(...html.blocks);
+      index = html.end;
+      if (html.trailing.trim()) {
+        // What follows the closing tag on its line is a line of its own.
+        lines.splice(index + 1, 0, html.trailing);
+        details.added(index + 1);
       }
 
-      const alert = quoted[0].match(ALERT);
-      const block = {
-        type: "quote",
-        blocks: blocksOf(alert ? quoted.slice(1) : quoted, depth + 1),
-      };
-      if (alert) block.alert = alert[1].toLowerCase();
-      blocks.push(block);
+      continue;
+    }
+
+    const align = tableAlign(line, lines[index + 1]);
+    if (align) {
+      flush();
+      const table = tableBlock(lines, index, align);
+      blocks.push(table.block);
+      index = table.end;
+      continue;
+    }
+
+    if (QUOTE.test(line)) {
+      flush();
+      const quote = quoteBlock(lines, index, within);
+      blocks.push(quote.block);
+      index = quote.end;
       continue;
     }
 
@@ -320,29 +202,18 @@ function blocksOf(inputLines, depth) {
     // Inside a paragraph only a list that starts at 1 begins: "in\n1986. It was" is prose.
     if (item && (paragraph.length === 0 || !item.ordered || item.number === 1)) {
       flush();
-      const parsed = listBlock(lines, index, item, depth);
-      blocks.push(parsed.block);
-      index = parsed.next - 1;
+      const list = listBlock(lines, index, item, within);
+      blocks.push(list.block);
+      index = list.end;
       continue;
     }
 
     if (line.trim() === "") {
       flush();
     } else if (paragraph.length === 0 && indentOf(line) >= 4) {
-      // Lines indented by four with no paragraph above them: code, with its own indentation
-      // kept, to the first line that is not. Blank lines inside it are part of it.
-      const code = [];
-      let end = index;
-      for (let at = index; at < lines.length; at += 1) {
-        if (lines[at].trim() === "") code.push("");
-        else if (indentOf(lines[at]) >= 4) {
-          code.push(outdent(lines[at], 4));
-          end = at;
-        } else break;
-      }
-
-      blocks.push({ type: "code", lang: "", text: code.slice(0, end - index + 1).join("\n") });
-      index = end;
+      const code = indentedCode(lines, index);
+      blocks.push(code.block);
+      index = code.end;
     } else {
       paragraph.push(proseLine(line));
     }
@@ -353,12 +224,52 @@ function blocksOf(inputLines, depth) {
   return blocks;
 }
 
-// The list that starts at `lines[start]`, whose first item is `first`, and the index of the
-// first line after it. An item takes the lines indented past its marker (its other
+// The code whose lines from `lines[start]` on are indented by four, with its own indentation
+// kept, to the first line that is not, and the index of its last line. Blank lines inside it are
+// part of it.
+function indentedCode(lines, start) {
+  let end = start;
+  for (let at = start; at < lines.length; at += 1) {
+    if (indentOf(lines[at]) >= 4 && lines[at].trim() !== "") end = at;
+    else if (lines[at].trim() !== "") break;
+  }
+
+  const code = lines
+    .slice(start, end + 1)
+    .map((line) => (line.trim() === "" ? "" : outdent(line, 4)));
+
+  return { block: { type: "code", lang: "", text: code.join("\n") }, end };
+}
+
+// The quote that starts at `lines[start]`, and the index of its last line.
+function quoteBlock(lines, start, within) {
+  const quoted = [];
+  let end = start;
+  for (; end < lines.length; end += 1) {
+    const line = lines[end];
+    const marked = line.match(QUOTE);
+
+    // A line with no mark carries on the quote's paragraph, as it does on GitHub.
+    const carriesOn = () =>
+      line.trim() !== "" && quoted.at(-1).trim() !== "" && !startsBlock(line) && !itemOf(line);
+    if (!marked && !carriesOn()) break;
+
+    quoted.push(marked ? marked[1] : line);
+  }
+
+  const alert = quoted[0].match(ALERT);
+  const block = { type: "quote", blocks: within(alert ? quoted.slice(1) : quoted) };
+  if (alert) block.alert = alert[1].toLowerCase();
+
+  return { block, end: end - 1 };
+}
+
+// The list that starts at `lines[start]`, whose first item is `first`, and the index of its
+// last line. An item takes the lines indented past its marker (its other
 // paragraphs, its code, the lists inside it), and an unindented line that carries on its
 // paragraph. Agents indent by two as often as by the marker's width, so any indent past the
 // marker counts.
-function listBlock(lines, start, first, depth) {
+function listBlock(lines, start, first, within) {
   const items = [];
   let loose = false;
   let index = start;
@@ -406,7 +317,7 @@ function listBlock(lines, start, first, depth) {
 
     const task = own[0].match(TASK);
     if (task) own[0] = task[2];
-    const blocks = blocksOf(own, depth + 1);
+    const blocks = within(own);
     if (blocks.filter((block) => block.type === "paragraph").length > 1) loose = true;
     items.push({ task: task ? task[1] !== " " : null, blocks });
 
@@ -425,7 +336,7 @@ function listBlock(lines, start, first, depth) {
   const block = { type: "list", ordered: first.ordered, loose, items };
   if (first.ordered) block.start = first.number;
 
-  return { block, next: index };
+  return { block, end: index - 1 };
 }
 
 // Splits a GFM pipe table row into trimmed cell strings, respecting `\|` escapes and
@@ -470,10 +381,32 @@ function splitTableRow(line) {
   return cells;
 }
 
-function isTableSeparator(line) {
-  if (!line.includes("|")) return false;
-  const cells = splitTableRow(line);
-  return cells.length > 0 && cells.every((cell) => /^:?-{1,}:?$/.test(cell));
+// The columns' alignment of the table `line` is the header of, when `under` separates it from
+// the rows with as many cells, else null.
+function tableAlign(line, under) {
+  if (!line.includes("|") || !under?.includes("|")) return null;
+
+  const cells = splitTableRow(under);
+  if (!cells.every((cell) => /^:?-+:?$/.test(cell))) return null;
+
+  return cells.length === splitTableRow(line).length ? cells.map(tableCellAlign) : null;
+}
+
+// The table whose header is `lines[start]`, and the index of its last line. Its cells are read
+// in the order they are written: a file's footnotes are numbered as they are read.
+function tableBlock(lines, start, align) {
+  const header = splitTableRow(lines[start]).map((cell) => inline(cell));
+  const rows = [];
+  let end = start + 1;
+  for (; end + 1 < lines.length; end += 1) {
+    const line = lines[end + 1];
+    if (!line.includes("|") || startsBlock(line)) break;
+
+    const cells = splitTableRow(line);
+    rows.push(align.map((_, column) => inline(cells[column] ?? "")));
+  }
+
+  return { block: { type: "table", align, header, rows }, end };
 }
 
 function tableCellAlign(cell) {

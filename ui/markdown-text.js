@@ -1,7 +1,7 @@
 // The small readers of a Markdown text that its blocks and its inline parts share: code spans,
 // entities, and the tags of the safe HTML subset. No text is ever parsed as HTML.
 
-export const ENTITIES = {
+const ENTITIES = {
   amp: "&",
   lt: "<",
   gt: ">",
@@ -54,12 +54,9 @@ export function decodeEntities(raw) {
 // by callers; raw attributes are never attached to DOM elements.
 export function parseHtmlAttrs(raw) {
   const attrs = {};
-  const re = /([a-z][a-z0-9_-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    const key = m[1].toLowerCase();
-    const val = m[2] ?? m[3] ?? m[4] ?? "";
-    attrs[key] = decodeEntities(val);
+  const pattern = /([a-z][a-z0-9_-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
+  for (const [, name, double, single, bare] of raw.matchAll(pattern)) {
+    attrs[name.toLowerCase()] = decodeEntities(double ?? single ?? bare ?? "");
   }
 
   return attrs;
@@ -83,5 +80,28 @@ export function tagOutsideCode(text, pattern, from) {
       index += 1;
     }
   }
+  return null;
+}
+
+// The closing `</tag>` that balances an opening one that ends at `from` in `text`, as
+// `{ index, end }`, or null when none does.
+export function closingTag(text, tag, from) {
+  const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let depth = 1;
+  let scan = from;
+  while (scan < text.length) {
+    openRe.lastIndex = scan;
+    closeRe.lastIndex = scan;
+    const open = openRe.exec(text);
+    const close = closeRe.exec(text);
+    if (!close) return null;
+
+    const opens = open !== null && open.index < close.index;
+    depth += opens ? 1 : -1;
+    scan = opens ? openRe.lastIndex : closeRe.lastIndex;
+    if (depth === 0) return { index: close.index, end: scan };
+  }
+
   return null;
 }

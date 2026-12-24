@@ -17,10 +17,9 @@ const DETAILS_OPEN = /^(\s*<details(?:\s+([^>]*))?>)\s*(?:$|<summary[\s>])/i;
 export const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
 const DETAILS_CLOSE_TAG = /<\/details\s*>/iy;
 export const HTML_HR = /^\s*<hr(?:\s+[^>]*)?\s*\/?>\s*$/i;
-export const HTML_HEADING_OPEN = /^\s*<h([1-6])(?:\s+[^>]*)?>/i;
 export const HTML_PRE_OPEN = /^\s*<pre(?:\s+[^>]*)?>/i;
 export const HTML_BLOCK_OPEN =
-  /^\s*<(blockquote|ul|ol|table|p|div|section|article|header|footer|center|figure|figcaption)(?:\s+([^>]*))?>/i;
+  /^\s*<(h[1-6]|pre|blockquote|ul|ol|table|p|div|section|article|header|footer|center|figure|figcaption)(?:\s+([^>]*))?>/i;
 export const COMMENT_OPEN = /^\s*<!--/;
 
 // The opening fence `line` is, as `{ close, lang, indent }`, or null. A backtick fence's
@@ -36,6 +35,24 @@ export function fenceOpen(line) {
     close: new RegExp(`^\\s*${marks[0]}{${marks.length},}\\s*$`),
     lang,
     indent: indentOf(line),
+  };
+}
+
+// A reader of lines, given each in turn, that says whether it belongs to fenced code: its
+// opening and its closing fence do.
+export function fenceReader() {
+  let fence = null;
+
+  return (line) => {
+    if (fence) {
+      if (fence.close.test(line)) fence = null;
+
+      return true;
+    }
+
+    fence = fenceOpen(line);
+
+    return fence !== null;
   };
 }
 
@@ -99,8 +116,6 @@ export function startsBlock(line) {
     detailsOpening(line) !== null ||
     DETAILS_CLOSE.test(line) ||
     HTML_HR.test(line) ||
-    HTML_HEADING_OPEN.test(line) ||
-    HTML_PRE_OPEN.test(line) ||
     HTML_BLOCK_OPEN.test(line) ||
     COMMENT_OPEN.test(line)
   );
