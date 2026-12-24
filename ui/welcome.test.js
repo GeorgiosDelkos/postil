@@ -48,6 +48,10 @@ function fakeElement(tag = "div") {
           .filter((part) => part && part !== name)
           .join(" ");
       },
+      toggle(name, on) {
+        if (on) this.add(name);
+        else this.remove(name);
+      },
       contains(name) {
         return node.className.split(/\s+/).includes(name);
       },
