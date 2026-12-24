@@ -995,6 +995,33 @@ test("a thread changed by a pull request action is read again", async (t) => {
   assert.equal(store.thread("R1")?.state, "ended");
 });
 
+test("a list of runs whose read failed on the way is read again at the retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let listDown = false;
+  let runs = ["R1"];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") {
+      if (listDown) throw new Error("offline");
+
+      return Response.json({ runs });
+    }
+    if (url === "api/run/contexts") return Response.json([]);
+
+    return Response.json({ id: "R1", status: "ended", total: 0, entries: [] });
+  });
+  const store = runStore({ render() {}, onChange() {}, onLoaded() {}, onError() {} });
+  await store.sync();
+  assert.deepEqual(store.ids(), ["R1"]);
+
+  // An analysis starts: it is never the latest run, so only the list names it.
+  runs = ["R2", "R1"];
+  listDown = true;
+  await store.started();
+  listDown = false;
+  await store.sync();
+  assert.deepEqual(store.ids(), ["R2", "R1"]);
+});
+
 test("deleted live background run missing from api/runs is pruned without an error loop", async (t) => {
   let exists = true;
   t.mock.method(globalThis, "fetch", async (url) => {

@@ -241,7 +241,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     try {
       reply = await fetchJson("api/runs");
     } catch (error) {
-      if (error.status) listStale = true;
+      listStale = true;
       throw error;
     }
 
