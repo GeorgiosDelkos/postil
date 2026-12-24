@@ -5,7 +5,7 @@
 import { closeButton, countText, el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
-import { pickedReviewers } from "./settings.js";
+import { pickedReviewers, reviewCandidates } from "./settings.js";
 
 // A dialog's header: `lead` (an icon) before the title `title`, whose id `titleId` labels the
 // dialog and whose `titleClass` adds to its own, then `where` in muted text, and at the right
@@ -112,7 +112,7 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
 // (`reviewPicker`) to tick others. `candidates` are settings.js's `reviewCandidates`; `pick` is
 // `{ open, picked }`, `picked` a Set of keys, kept by the dialog across redraws; `start(slots)`
 // starts the review, and `redraw()` draws the dialog again once `pick` changed.
-export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }) {
+function reviewButton({ reviewed, candidates, pick, busy, start, redraw }) {
   const chosen = pickedReviewers(candidates, pick.picked);
   const starting = Boolean(pick.starting && pick.startingRoot === pick.root);
   const group = el("span", "split-button");
@@ -156,7 +156,7 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
 // Keeps `pick` (`reviewButton`) to thread `root` and the settings it was made from: another
 // thread, or reviewers changed in Settings (`choices`), start again from the settings' own
 // ticks; a tick on a reviewer no longer offered is dropped.
-export function keepPick(pick, root, candidates, choices) {
+function keepPick(pick, root, candidates, choices) {
   const made = JSON.stringify(choices);
   if (pick.root !== root || pick.made !== made) {
     pick.root = root;
@@ -173,7 +173,7 @@ export function keepPick(pick, root, candidates, choices) {
 
 // The picker the ▾ of `reviewButton` shows, under the action bar: a row per candidate with a
 // box to tick it and its part in the review, in the order they review.
-export function reviewPicker({ candidates, pick, redraw }) {
+function reviewPicker({ candidates, pick, redraw }) {
   const part = el("section", "review-picker");
   const head = el("div", "review-picker-head");
   head.append(
@@ -202,6 +202,30 @@ export function reviewPicker({ candidates, pick, redraw }) {
   if (roles.size === 0) part.append(el("div", "note-dialog-why failed", "Pick one."));
 
   return part;
+}
+
+// Keeps `pick` on thread `root`, and gives what `reviewControls` takes of it: `choices` are the
+// settings' reviewers and the agents enabled, `{ reviewers, enabled }`.
+export function pickOptions(pick, root, choices, redraw) {
+  const candidates = reviewCandidates(choices.reviewers, choices.enabled);
+  keepPick(pick, root, candidates, choices);
+
+  return { candidates, pick, redraw };
+}
+
+// The review button for `options` (`pickOptions`), and in `picker` what it has open, if anything.
+export function reviewControls(options, { reviewed, busy, start }) {
+  return {
+    button: reviewButton({ ...options, reviewed, busy, start }),
+    picker: options.pick.open ? [reviewPicker(options)] : [],
+  };
+}
+
+// What of `pick` is drawn for thread `root`, for the digest of a view.
+export function pickKey(pick, root) {
+  if (pick.root !== root) return null;
+
+  return [pick.open, Boolean(pick.starting && pick.startingRoot === root), [...pick.picked]];
 }
 
 const TAB_ICON = {
