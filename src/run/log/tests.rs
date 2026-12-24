@@ -867,7 +867,8 @@ fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
 }
 
 /// An unreadable notice between two messages with ids of their own leaves them two messages,
-/// and one at the start or the end of a run changes nothing, as `foldRun` in ui/run.js folds it.
+/// and one at the start or the end of a run changes nothing, as `foldRun` in
+/// ui/run-fold.js folds it.
 #[test]
 fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
     let temp = crate::testing::TempDir::new("run-unreadable-ids");

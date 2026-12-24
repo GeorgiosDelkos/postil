@@ -125,7 +125,7 @@ test("the run the latest replaced, once ended, is kept and not read again", asyn
   latest = r2;
   await store.sync();
   assert.equal(store.run().id, "R2");
-  // The same view, so what was folded from its entries is kept too (run.js, `foldRun`).
+  // The same view, so what was folded from its entries is kept too (run-fold.js, `foldRun`).
   assert.equal(store.byId("R1"), first);
   assert.ok(!asked.includes("api/run?id=R1"), "an ended run's whole log is not read again");
 });

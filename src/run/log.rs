@@ -1987,8 +1987,8 @@ impl RunState {
 
     /// The agent's reply: its message parts joined, a blank line between messages.
     ///
-    /// Folded as the page folds it (`ui/run.js`, `foldRun`; `ui/status.js`, `replyText`), so
-    /// the two read the same text: a part joins the message before it when it has the same
+    /// Folded as the page folds it (`ui/run-fold.js`, `foldRun`; `ui/run-reply.js`, `replyText`),
+    /// so the two read the same text: a part joins the message before it when it has the same
     /// message id (or none) and no step was drawn between them, and each message is trimmed.
     /// A part with the id of an earlier message joins that one across the steps between them,
     /// when it carries on mid-sentence ([`carries_on`]): the calls of agents that run in the
@@ -2317,7 +2317,7 @@ impl RunState {
 
     /// Each tool call's id, the output it last showed and whether it completed, in the order
     /// the calls were first reported. A change to a call the log never started is a call too,
-    /// as the page shows it (`ui/run.js`, `foldMore`): an agent that reports an edit that way
+    /// as the page shows it (`ui/run-fold.js`, `foldMore`): an agent that reports an edit that way
     /// still made it, and a run that may only read is asked for its diffs here.
     fn tool_calls(&self) -> Vec<(&str, &[Output], bool)> {
         let mut calls: Vec<(&str, &[Output], bool)> = Vec::new();
@@ -2837,7 +2837,7 @@ pub(super) use storage::{
 /// Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
 /// in its sentence rather than starting a new block: the agent's parts keep their own spaces, so
 /// text that follows a finished sentence with none is a block of its own. So is a fenced one,
-/// which is read only where it starts a line. `ui/run.js` has the same rule.
+/// which is read only where it starts a line. `ui/run-fold.js` has the same rule.
 fn carries_on(open: &str, part: &str) -> bool {
     !part.starts_with("```")
         && (!open.ends_with(['.', ':', '!', '?', '`']) || part.starts_with(char::is_whitespace))

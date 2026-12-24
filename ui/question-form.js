@@ -5,7 +5,8 @@ import { markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import { el, isComposing, plainButton } from "./dom.js";
 import { questionContent, questionFields } from "./question.js";
-import { foldRun, isLive, openQuestion } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isLive, openQuestion } from "./run.js";
 
 // The open question of `run`, while it is live, as `{ key, form }`; null when it asks none.
 // `kept` is what the dialog's last draw got from here: while the question stays the same, its

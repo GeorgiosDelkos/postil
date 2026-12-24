@@ -6,7 +6,7 @@ import { el, statusIcon } from "./dom.js";
 import { agentLogoIcon } from "./ui-icons.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { iconKind, isLive, statusLine, statusWord } from "./run.js";
-import { reviewOutcome, stageReason } from "./status.js";
+import { reviewOutcome, stageReason } from "./run-review.js";
 import { detailNav, notice, openingCard, section } from "./run-dialog-parts.js";
 
 const FINDING_ICON = { accepted: "addressed", rejected: "stopped", judging: "working" };

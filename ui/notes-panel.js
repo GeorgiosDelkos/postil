@@ -21,14 +21,8 @@ import {
   toolMark,
   waitsToSend,
 } from "./run.js";
-import {
-  agentSaid,
-  changedFiles,
-  fileStats,
-  groupNotes,
-  noteHistory,
-  replyShown,
-} from "./status.js";
+import { agentSaid, replyShown } from "./run-reply.js";
+import { changedFiles, fileStats, groupNotes, noteHistory } from "./status.js";
 
 export function notesPanel({
   state,

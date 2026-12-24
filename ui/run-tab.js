@@ -7,16 +7,9 @@ import { confirmOf } from "./confirm-keys.js";
 import { el, plainButton, statusIcon } from "./dom.js";
 import { actOnSecondClick } from "./second-click.js";
 import { agentLogoIcon } from "./ui-icons.js";
-import {
-  CHECK_MARKS,
-  CHECK_TITLES,
-  elapsed,
-  foldRun,
-  iconKind,
-  isLive,
-  openQuestion,
-  stopKey,
-} from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { CHECK_MARKS, CHECK_TITLES } from "./run-checks.js";
+import { elapsed, iconKind, isLive, openQuestion, stopKey } from "./run.js";
 import { checksOf, collectRunThreads, runCardLine, runWork } from "./runs-overview.js";
 
 // The Run tab's light for a run's tone; a run that ended well or was stopped has none.

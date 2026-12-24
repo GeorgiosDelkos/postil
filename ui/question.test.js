@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { questionContent, questionFields } from "./question.js";
-import { foldRun, openQuestion } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { openQuestion } from "./run.js";
 
 // Two questions as Claude's adapter asks them (src/elicitation.ts,
 // askUserQuestionsToCreateRequest).

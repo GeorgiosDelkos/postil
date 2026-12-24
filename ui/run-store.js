@@ -7,7 +7,8 @@
 // during one is fetched right after it. Older runs are read once each, by id, and kept: a
 // finished run does not change.
 
-import { appendEntries, isLive } from "./run.js";
+import { appendEntries } from "./run-fold.js";
+import { isLive } from "./run.js";
 
 // The most runs live at once in one repository (src/run/log.rs, `MAX_LIVE`): a send beyond
 // them is refused, so the page offers none.

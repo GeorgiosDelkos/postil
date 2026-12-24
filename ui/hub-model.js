@@ -8,7 +8,7 @@ import { buildRepoHubTree, unpushedState } from "./hub.js";
 import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 import { isLive, waitsToSend } from "./run.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { reviewOf } from "./status.js";
+import { reviewOf } from "./run-review.js";
 import { buildItemTimeline, mergesElsewhere } from "./timeline-model.js";
 
 export { mergesElsewhere };

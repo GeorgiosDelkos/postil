@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { MAX_EDITS, diffLines, diffStats } from "./line-diff.js";
+import { foldRun } from "./run-fold.js";
+import { evidence, worstEvidence } from "./run-checks.js";
 import {
   CONTEXT_HIGH,
-  MAX_EDITS,
   contextFill,
-  diffLines,
-  diffStats,
   elapsed,
   escapeAction,
-  evidence,
-  foldRun,
   isLive,
   isAsk,
   keyFor,
@@ -25,7 +23,6 @@ import {
   toolRow,
   waitsToSend,
   workDeletedWith,
-  worstEvidence,
 } from "./run.js";
 
 const note = (id, state, anchor = "found") => ({ id, state, anchor });

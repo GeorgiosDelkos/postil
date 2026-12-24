@@ -2,20 +2,11 @@
 
 import { el, plainButton, statusIcon } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import {
-  CHECK_MARKS,
-  CHECK_WORDS,
-  evidence,
-  foldRun,
-  iconKind,
-  isLive,
-  statusLine,
-  statusWord,
-  stepKey,
-  toolMark,
-  toolRow,
-} from "./run.js";
-import { planProgress, replyShown, reportOf } from "./status.js";
+import { foldRun } from "./run-fold.js";
+import { CHECK_MARKS, CHECK_WORDS, evidence } from "./run-checks.js";
+import { iconKind, isLive, statusLine, statusWord, stepKey, toolMark, toolRow } from "./run.js";
+import { replyShown, reportOf } from "./run-reply.js";
+import { planProgress } from "./status.js";
 
 export function formatFreedBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";

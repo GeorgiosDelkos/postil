@@ -16,9 +16,12 @@ import {
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
-import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
+import { foldRun } from "./run-fold.js";
+import { isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
-import { endReason, liveRunActivity, reviewOutcome, runFailure } from "./status.js";
+import { endReason, runFailure } from "./run-reply.js";
+import { reviewOutcome } from "./run-review.js";
+import { liveRunActivity } from "./status.js";
 
 // Formats an elapsed duration in seconds into a compact human string ("42s", "3m 12s", "1h 04m").
 export function formatElapsed(startedAtSecs, nowMs = Date.now()) {
