@@ -10,34 +10,43 @@ export function endReason(run) {
   return run.endReason ?? run.entries?.findLast((entry) => entry.kind === "ended")?.reason ?? null;
 }
 
-// What the agent said about note `id`: the last line of its messages that starts with the id,
-// as the prompt asks it to end ("list each note id with one line on what you did", src/notes.rs
-// `prompt`). Agents write that list in Markdown: `N3: …`, `- N3 — …`, `**N3**: …`, `1. [N3] …`,
-// and often put the note's place in brackets after the id, as Claude did on 2026-11-23:
-// "- **N1** (`src/acp.rs:36-37`): No change…". Null when no line does.
-// Precompiled pattern matching any note/finding id line (`N3: …`, `- **N1** (src/a.rs:1): …`,
-// `F1: accepted — …`). Parsed once per `run.entries` length and cached in `saidCache` so
-// streaming frames do O(1) lookups instead of compiling regexes and re-splitting every message.
-const SAID_LINE =
-  /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)\]?(?:\*\*|__|\x60)?(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$/;
+// The pattern of a line that says something of an id matching `id`, as the agents write them
+// (`N3: …`, `- **N1** (src/a.rs:1): …`, `F1: accepted — …`): the id, then what is said.
+const saidLine = (id) =>
+  new RegExp(
+    String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?(${id})\]?(?:\*\*|__|\x60)?` +
+      String.raw`(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$`,
+  );
 
-const SIMPLE_ID = /^[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*$/;
+// The same for any note or finding id, compiled once. What it finds is kept in `saidCache` per
+// `run.entries` length, so streaming frames do O(1) lookups instead of compiling regexes and
+// re-splitting every message.
+const ANY_ID = "[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*";
+const SAID_LINE = saidLine(ANY_ID);
+const SIMPLE_ID = new RegExp(`^${ANY_ID}$`);
 
 const saidCache = new WeakMap();
+
+// What the messages of `entries` say of each id, by the lines that match `pattern`: the last of
+// each id counts.
+function saidIn(entries, pattern) {
+  const said = new Map();
+  for (const item of foldRun(entries).items) {
+    if (item.type !== "message") continue;
+    for (const text of item.text.split("\n")) {
+      const match = pattern.exec(text);
+      if (match) said.set(match[1], match[2].trim());
+    }
+  }
+
+  return said;
+}
 
 function saidMapFor(entries) {
   const cached = saidCache.get(entries);
   if (cached && cached.len === entries.length) return cached.map;
 
-  const map = new Map();
-  for (const item of foldRun(entries).items) {
-    if (item.type !== "message") continue;
-    for (const text of item.text.split("\n")) {
-      const match = SAID_LINE.exec(text);
-      if (match) map.set(match[1], match[2].trim());
-    }
-  }
-
+  const map = saidIn(entries, SAID_LINE);
   saidCache.set(entries, { len: entries.length, map });
 
   return map;
@@ -47,26 +56,17 @@ export function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// What the agent said about note `id`: the last line of its messages that starts with the id,
+// as the prompt asks it to end ("list each note id with one line on what you did", src/notes.rs
+// `prompt`). Agents write that list in Markdown: `N3: …`, `- N3 — …`, `**N3**: …`, `1. [N3] …`,
+// and often put the note's place in brackets after the id, as Claude did on 2026-11-23:
+// "- **N1** (`src/acp.rs:36-37`): No change…". Null when no line does.
 export function agentSaid(run, id) {
   if (SIMPLE_ID.test(id)) {
     return saidMapFor(run.entries).get(id) ?? null;
   }
 
-  const escaped = escapeRegExp(id);
-  const line = new RegExp(
-    String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?${escaped}\]?(?:\*\*|__|\x60)?` +
-      String.raw`(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$`,
-  );
-  let said = null;
-  for (const item of foldRun(run.entries).items) {
-    if (item.type !== "message") continue;
-    for (const text of item.text.split("\n")) {
-      const match = line.exec(text);
-      if (match) said = match[1].trim();
-    }
-  }
-
-  return said;
+  return saidIn(run.entries, saidLine(escapeRegExp(id))).get(id) ?? null;
 }
 
 // Why a failed run failed, from its log, or null.

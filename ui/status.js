@@ -3,6 +3,7 @@
 // view (`GET api/run`, src/run/log.rs `RunView`), kept apart from the document so `node --test`
 // runs them.
 
+import { countText } from "./dom.js";
 import { covers } from "./note-place.js";
 import { diffStats } from "./line-diff.js";
 import { foldRun } from "./run-fold.js";
@@ -405,7 +406,7 @@ export function runSummary(run, review = null, thread = null) {
   }
 
   if (count) {
-    let steps = `${count} ${count === 1 ? "step" : "steps"}`;
+    let steps = countText(count, "step");
     if (thread && thread.length > 1) steps += ` in ${thread.length} turns`;
     // A step that failed is how an agent works (a test run before its fix): only the run's
     // own status says whether it failed, so the count is plain.
@@ -468,7 +469,7 @@ function reviewFact(review) {
   const words = (word) => review.findings.filter((finding) => finding.verdict.word === word).length;
   const accepted = words("accepted");
   const rejected = words("rejected");
-  const parts = [`${found} ${found === 1 ? "finding" : "findings"}`];
+  const parts = [countText(found, "finding")];
   if (accepted) parts.push(`${accepted} accepted`);
   if (rejected) parts.push(`${rejected} rejected`);
 
@@ -497,9 +498,9 @@ export function liveRunActivity(run) {
   if (tools.length > 0) {
     const edits = tools.filter((t) => t.tool === "edit").length;
     const cmds = tools.filter((t) => t.tool === "execute").length;
-    const parts = [`${tools.length} ${tools.length === 1 ? "step" : "steps"}`];
-    if (edits > 0) parts.push(`${edits} ${edits === 1 ? "edit" : "edits"}`);
-    if (cmds > 0) parts.push(`${cmds} ${cmds === 1 ? "command" : "commands"}`);
+    const parts = [countText(tools.length, "step")];
+    if (edits > 0) parts.push(countText(edits, "edit"));
+    if (cmds > 0) parts.push(countText(cmds, "command"));
 
     return parts.join(" · ");
   }

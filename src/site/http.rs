@@ -63,6 +63,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/line-diff.js", "text/javascript"),
     page_file!("/run-checks.js", "text/javascript"),
     page_file!("/run-fold.js", "text/javascript"),
+    page_file!("/run-only-here.js", "text/javascript"),
     page_file!("/run-reply.js", "text/javascript"),
     page_file!("/run-review.js", "text/javascript"),
     page_file!("/run-threads.js", "text/javascript"),

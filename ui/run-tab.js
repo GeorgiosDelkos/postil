@@ -5,6 +5,7 @@
 import { permissionCard } from "./dialog-parts.js";
 import { confirmOf } from "./confirm-keys.js";
 import { el, plainButton, statusIcon } from "./dom.js";
+import { openingCard } from "./run-dialog-parts.js";
 import { actOnSecondClick } from "./second-click.js";
 import { agentLogoIcon } from "./ui-icons.js";
 import { foldRun } from "./run-fold.js";
@@ -52,6 +53,11 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     if (pressed && !pressed.button.disabled) pressed.button.click();
 
     return pressed?.asks() ? store.run().id : null;
+  }
+
+  function stopClock() {
+    clearInterval(clock);
+    clock = null;
   }
 
   function forceable() {
@@ -160,18 +166,15 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
   // The card of a question waiting for the engineer: it opens the run's dialog.
   function needsYouCard(view, question) {
-    const button = plainButton("run-card needs");
-    button.append(statusIcon("needs"));
     const logo = agentLogoIcon(view.agent);
-    if (logo) button.append(logo);
-    button.append(
+    const parts = [
+      statusIcon("needs"),
+      ...(logo ? [logo] : []),
       el("span", "run-card-text", `${view.agent} has a question: ${question.message}`),
       el("span", "run-id", view.id),
-      el("span", "run-chevron", "›"),
-    );
-    button.addEventListener("click", () => dialog.open({ kind: "run", id: view.id }));
+    ];
 
-    return button;
+    return openingCard("run-card needs", parts, () => dialog.open({ kind: "run", id: view.id }));
   }
 
   // A run's card: its status, id, agent and notes, in one line. The status is its thread's
@@ -179,8 +182,8 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   // (`line`, `runCardLine`). `checks` is `latest`'s worst claimed check (`checksOf`), or null,
   // and `work` what it is of (`runWork`).
   function runCard(id, view, latest, checks, work, line) {
-    const button = plainButton("run-card run-entry");
     if (!view) {
+      const button = plainButton("run-card run-entry");
       button.disabled = true;
       const problem = store.failure(id);
       button.append(statusIcon(problem ? "failed" : "stopped"), el("span", "run-id", id));
@@ -193,24 +196,22 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
     const more = latest.id === view.id ? "" : `+${latest.id}`;
     const icon = line.tone === "failed" ? "failed" : iconKind(latest);
-    button.append(statusIcon(icon), el("span", "run-id", view.id));
     const logo = agentLogoIcon(view.agent);
-    if (logo) button.append(logo);
-    button.append(
+    const parts = [
+      statusIcon(icon),
+      el("span", "run-id", view.id),
+      ...(logo ? [logo] : []),
       el("span", "run-card-text", [view.agent, work, more].filter(Boolean).join(" · ")),
-    );
+    ];
     if (checks) {
       const mark = el("span", `run-evidence tool-state ${checks}`, CHECK_MARKS[checks]);
       mark.title = CHECK_TITLES[checks];
-      button.append(mark);
+      parts.push(mark);
     }
 
-    button.append(
-      el("span", `run-entry-status tone-${line.tone}`, line.word),
-      el("span", "run-chevron", "›"),
-    );
+    parts.push(el("span", `run-entry-status tone-${line.tone}`, line.word));
+    const button = openingCard("run-card run-entry", parts, () => dialog.open({ kind: "run", id }));
     button.title = `${latest.id} · ${view.agent} · ${line.text}`;
-    button.addEventListener("click", () => dialog.open({ kind: "run", id }));
 
     return button;
   }
@@ -230,8 +231,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   function renderHeader() {
     const run = store.run();
     if (!run) {
-      clearInterval(clock);
-      clock = null;
+      stopClock();
       header = null;
       headerEl.replaceChildren();
 
@@ -245,8 +245,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     const icon = tone === "failed" ? "failed" : iconKind(run);
     const titleSig = `${run.id}|${wordText}|${tone}|${icon}`;
     if (!header || header.key !== key) {
-      clearInterval(clock);
-      clock = null;
+      stopClock();
       header = {
         key,
         titleSig: null,
@@ -280,8 +279,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
     const { stop: button } = header;
     if (!button) {
-      clearInterval(clock);
-      clock = null;
+      stopClock();
 
       return;
     }

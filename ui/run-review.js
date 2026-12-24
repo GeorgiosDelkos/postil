@@ -3,6 +3,7 @@
 
 import { isLive, statusLine } from "./run.js";
 import { runNumber } from "./run-threads.js";
+import { countText } from "./dom.js";
 import { agentSaid, runFailure } from "./run-reply.js";
 
 // The latest review of run `id` among `views` (every run read so far; src/review.rs): its
@@ -163,7 +164,7 @@ export function reviewOutcome(review) {
     return {
       icon: "failed",
       tone: "failed",
-      label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Failed` : "Failed",
+      label: found > 0 ? `${countText(found, "finding")} · Failed` : "Failed",
       emptyMessage: "Review failed before finishing. Click a reviewer to inspect its log.",
     };
   }
@@ -172,7 +173,7 @@ export function reviewOutcome(review) {
     return {
       icon: "stopped",
       tone: "attention",
-      label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Stopped` : "Stopped",
+      label: found > 0 ? `${countText(found, "finding")} · Stopped` : "Stopped",
       emptyMessage: "Review stopped before finishing. Click a reviewer to inspect its log.",
     };
   }
@@ -181,7 +182,7 @@ export function reviewOutcome(review) {
     return {
       icon: "needs",
       tone: "attention",
-      label: found === 1 ? "1 finding" : `${found} findings`,
+      label: countText(found, "finding"),
       emptyMessage: "",
     };
   }
