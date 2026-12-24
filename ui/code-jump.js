@@ -9,13 +9,27 @@ import { showError, showToast } from "./toast.js";
 // ms: the owner's choice (2026-11-26), as the settings dialog asks again during its scan.
 const DEFINITIONS_POLL_MS = 250;
 
+// The text nodes of `cell` in order, `at` the number of its characters before each.
+function textNodesOf(cell) {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let at = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    nodes.push({ node, at });
+    at += node.data.length;
+  }
+
+  return nodes;
+}
+
 // Cmd-click on a name, or Go to Definition in the right-click menu, asks the Rust process
 // where the name is defined (src/definitions.rs) and goes there; Cmd-[ and Cmd-] go back
 // and forward (app.js). The changes view and the send step's prompt do not jump.
 //
-// `state` is the page's state, of which it reads `file` and `composer`. `currentPlace()` is where
+// `state` is the page's state, of which it reads `file`. `currentPlace()` is where
 // the pane is, and `showPlace(place)` goes to one, as `jumpHistory().step` takes it.
-export function codeJump({ state, rowsEl, currentPlace, showPlace }) {
+// `draftHolds()` says whether a draft note keeps the pane.
+export function codeJump({ state, rowsEl, currentPlace, showPlace, draftHolds }) {
   const picker = definitionsDialog($("definitions-dialog"));
   const history = jumpHistory();
 
@@ -39,44 +53,21 @@ export function codeJump({ state, rowsEl, currentPlace, showPlace }) {
     if (!cell || !rowsEl.contains(cell)) return null;
     if (token !== cell && [...token.classList].some((cls) => NO_DEFINITION.has(cls))) return null;
 
-    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-    let totalOffset = 0;
-    let foundNode = false;
-    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
-      if (cur === node) {
-        totalOffset += caret.startOffset;
-        foundNode = true;
-        break;
-      }
-      totalOffset += cur.data.length;
-    }
+    const nodes = textNodesOf(cell);
+    const pressed = nodes.find((each) => each.node === node);
+    if (!pressed) return null;
 
-    if (!foundNode) return null;
-
-    const fullText = cell.textContent ?? "";
-    const found = nameAt(fullText, totalOffset);
+    const found = nameAt(cell.textContent, pressed.at + caret.startOffset);
     if (!found) return null;
 
     // Past a line's end, WebKit puts the caret after its last character: only a point on
     // the name itself counts.
+    const holding = (offset) => nodes.find((each) => offset <= each.at + each.node.data.length);
+    const first = holding(found.start);
+    const last = holding(found.end);
     const range = document.createRange();
-    const spanWalker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-    let pos = 0;
-    let startSet = false;
-    for (let cur = spanWalker.nextNode(); cur; cur = spanWalker.nextNode()) {
-      const next = pos + cur.data.length;
-      if (!startSet && found.start <= next) {
-        range.setStart(cur, found.start - pos);
-        startSet = true;
-      }
-
-      if (startSet && found.end <= next) {
-        range.setEnd(cur, found.end - pos);
-        break;
-      }
-
-      pos = next;
-    }
+    range.setStart(first.node, found.start - first.at);
+    range.setEnd(last.node, found.end - last.at);
 
     const box = range.getBoundingClientRect();
     if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
@@ -141,8 +132,6 @@ export function codeJump({ state, rowsEl, currentPlace, showPlace }) {
     }
 
     const { definitions, total } = reply;
-    const here = (definition) =>
-      line >= 0 && definition.path === from && definition.line === line + 1;
     if (definitions.length === 0) {
       showToast(`No definition found for ${name}.`);
 
@@ -155,7 +144,7 @@ export function codeJump({ state, rowsEl, currentPlace, showPlace }) {
       definitions.length === 1 ? definitions[0] : await picker.open(name, definitions, total);
     if (!target || asked !== jumpAsked) return;
 
-    if (here(target)) {
+    if (line >= 0 && target.path === from && target.line === line + 1) {
       showToast("This is the definition.");
 
       return;
@@ -172,11 +161,7 @@ export function codeJump({ state, rowsEl, currentPlace, showPlace }) {
     if (stepping || !state.file) return;
 
     // A draft note keeps the pane, and its lines on screen: no step, not even in the file.
-    if (state.composer?.text.trim()) {
-      state.composer.node.querySelector("textarea").focus();
-
-      return;
-    }
+    if (draftHolds()) return;
 
     cancelJump();
     stepping = true;

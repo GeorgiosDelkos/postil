@@ -44,19 +44,13 @@ export function codeMenu({
 
   function clearArmedDeleteNote() {
     armedDeleteNoteId = null;
-    if (armedDeleteTimer !== null) {
-      clearTimeout(armedDeleteTimer);
-      armedDeleteTimer = null;
-    }
+    clearTimeout(armedDeleteTimer);
   }
 
   function armDeleteNote(id) {
     clearArmedDeleteNote();
     armedDeleteNoteId = id;
-    armedDeleteTimer = setTimeout(() => {
-      armedDeleteNoteId = null;
-      armedDeleteTimer = null;
-    }, 5000);
+    armedDeleteTimer = setTimeout(clearArmedDeleteNote, 5000);
   }
 
   // The actions for the selected lines; `line` is the one right-clicked, for its note, and

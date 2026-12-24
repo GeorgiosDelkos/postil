@@ -22,15 +22,7 @@ function searchableLines(lines) {
 // `state` is the page's state, of which it reads `file`. `showLine(line)` shows a 1-based line,
 // `showSource()` turns a rendered Markdown file to its source, and `redecorateRows()` draws the
 // matches on the lines.
-export function codeFind({
-  state,
-  lineCount,
-  redecorateRows,
-  showLine,
-  showSource,
-  isRendered,
-  codeEl,
-}) {
+export function codeFind({ state, lineCount, redecorateRows, showLine, showSource, codeEl }) {
   const findBar = $("code-find-bar");
   const findInput = $("code-find-input");
   const findCount = $("code-find-count");
@@ -45,11 +37,8 @@ export function codeFind({
   let findMatcher = null;
   let findQueryKey = "";
 
-  function buildFindRegex(raw) {
-    if (!raw || raw.startsWith(":")) return null;
-    const source = findUseRegex ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(source, findCaseSensitive ? "g" : "gi");
-  }
+  // Whether the box asks for a line by its number, not for a text.
+  const asksLine = () => findInput.value.startsWith(":");
 
   // Finds what the box holds in the open file. `keep`: the file was read again (a refresh),
   // and the engineer is still where they were: the find goes on from the match at or after the
@@ -61,59 +50,55 @@ export function codeFind({
     findIndex = 0;
     findMatcher = null;
     findQueryKey = `${findCaseSensitive ? 1 : 0}:${findUseRegex ? 1 : 0}:${raw}`;
-    if (!state.file || !raw) {
-      findCount.textContent = "";
-      redecorateRows();
+    if (!state.file || !raw) findCount.textContent = "";
+    else findCount.textContent = asksLine() ? findLine(raw) : findText(raw, was);
+    redecorateRows();
+  }
 
-      return;
-    }
+  // Finds the line `raw` (":12") asks for, and returns what the count says.
+  function findLine(raw) {
+    const line = Number(raw.slice(1).trim());
+    const max = lineCount();
+    if (!Number.isInteger(line) || line < 1 || line > max) return `1–${max}`;
 
-    if (raw.startsWith(":")) {
-      const line = Number(raw.slice(1).trim());
-      const max = lineCount();
-      if (Number.isInteger(line) && line >= 1 && line <= max) {
-        findMatches = [line];
-        findCount.textContent = `Line ${line}/${max}`;
-      } else {
-        findCount.textContent = `1–${max}`;
-      }
+    findMatches = [line];
 
-      redecorateRows();
+    return `Line ${line}/${max}`;
+  }
 
-      return;
-    }
-
+  // Finds the lines that hold `raw`, from the match at or after line `was` when given, and
+  // returns what the count says.
+  function findText(raw, was) {
+    const source = findUseRegex ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     try {
-      findMatcher = buildFindRegex(raw);
+      findMatcher = new RegExp(source, findCaseSensitive ? "g" : "gi");
     } catch {
-      findCount.textContent = "Invalid regex";
-      redecorateRows();
-
-      return;
+      return "Invalid regex";
     }
 
+    const { lines } = state.file;
+    let holds = (index) => {
+      findMatcher.lastIndex = 0;
+      return findMatcher.test(lineText(lines[index]));
+    };
     if (!findCaseSensitive && !findUseRegex) {
       const needle = raw.toLowerCase();
-      const lines = searchableLines(state.file.lines);
-      for (let index = 0; index < lines.length; index += 1) {
-        if (lines[index].includes(needle)) findMatches.push(index + 1);
-      }
-    } else {
-      for (let index = 0; index < state.file.lines.length; index += 1) {
-        findMatcher.lastIndex = 0;
-        if (findMatcher.test(lineText(state.file.lines[index]))) findMatches.push(index + 1);
-      }
+      const texts = searchableLines(lines);
+      holds = (index) => texts[index].includes(needle);
     }
 
-    if (was !== undefined && findMatches.length > 0) {
+    for (let index = 0; index < lines.length; index += 1) {
+      if (holds(index)) findMatches.push(index + 1);
+    }
+
+    if (findMatches.length === 0) return "0 matches";
+
+    if (was !== undefined) {
       const at = findMatches.findIndex((line) => line >= was);
       findIndex = at === -1 ? findMatches.length - 1 : at;
     }
 
-    findCount.textContent = findMatches.length
-      ? `${findIndex + 1} / ${findMatches.length}`
-      : "0 matches";
-    redecorateRows();
+    return `${findIndex + 1} / ${findMatches.length}`;
   }
 
   // Shows the match `delta` after the one shown (0 for that one), wrapping round.
@@ -121,7 +106,7 @@ export function codeFind({
     if (!state.file || findMatches.length === 0) return;
 
     findIndex = (findIndex + delta + findMatches.length) % findMatches.length;
-    if (!findInput.value.startsWith(":")) {
+    if (!asksLine()) {
       findCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
     }
 
@@ -130,7 +115,7 @@ export function codeFind({
 
   // Opens the bar, with `initial` in its box when given: ":" for Cmd-G, the caret after it.
   function openFind(initial = "") {
-    if (isRendered()) showSource();
+    showSource();
     findBar.hidden = false;
     if (initial !== "") findInput.value = initial;
     findInFile();
@@ -151,24 +136,25 @@ export function codeFind({
     return true;
   }
 
-  findCaseBtn?.addEventListener("click", () => {
-    findCaseSensitive = !findCaseSensitive;
-    findCaseBtn.setAttribute("aria-pressed", String(findCaseSensitive));
-    findInFile({ keep: true });
-    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
-    findInput.focus();
-  });
-  findRegexBtn?.addEventListener("click", () => {
-    findUseRegex = !findUseRegex;
-    findRegexBtn.setAttribute("aria-pressed", String(findUseRegex));
-    findInFile({ keep: true });
-    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
-    findInput.focus();
-  });
+  // Shows the match the find is at; a line asked for by number waits for Enter.
+  function showFound() {
+    if (!asksLine()) stepFind(0);
+  }
+
+  function onToggle(button, flip) {
+    button.addEventListener("click", () => {
+      button.setAttribute("aria-pressed", String(flip()));
+      findInFile({ keep: true });
+      showFound();
+      findInput.focus();
+    });
+  }
+  onToggle(findCaseBtn, () => (findCaseSensitive = !findCaseSensitive));
+  onToggle(findRegexBtn, () => (findUseRegex = !findUseRegex));
 
   findInput.addEventListener("input", () => {
     findInFile();
-    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
+    showFound();
   });
   findInput.addEventListener("keydown", (event) => {
     if (isComposing(event)) return;
@@ -178,7 +164,7 @@ export function codeFind({
       closeFind();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (!findInput.value.startsWith(":")) stepFind(event.shiftKey ? -1 : 1);
+      if (!asksLine()) stepFind(event.shiftKey ? -1 : 1);
       else if (findMatches.length > 0) {
         stepFind(0);
         closeFind();
@@ -195,8 +181,22 @@ export function codeFind({
     findMatcher = null;
   }
 
+  // Where the find's text stands in `text`, `[start, end]` each: the first 200, as a line may be
+  // very long.
+  function hitsIn(text) {
+    const ranges = [];
+    findMatcher.lastIndex = 0;
+    for (const { index, 0: hit } of text.matchAll(findMatcher)) {
+      if (hit.length > 0) ranges.push([index, index + hit.length]);
+      if (ranges.length >= 200) break;
+    }
+
+    return ranges;
+  }
+
   // Highlights inline find-in-file substring matches inside `.ln > .c` without dropping syntax
-  // color tokens. When `findRegex` is null, restores the original token spans if previously marked.
+  // color tokens. When nothing is looked for, restores the original token spans if previously
+  // marked.
   function applyFindHighlight(row, index) {
     const codeSpan = row.querySelector(".c");
     if (!codeSpan) return;
@@ -218,52 +218,36 @@ export function codeFind({
     }
 
     const text = lineText(tokens);
-    findMatcher.lastIndex = 0;
-    const ranges = [];
-    let m;
-    while ((m = findMatcher.exec(text)) !== null) {
-      if (m[0].length === 0) {
-        findMatcher.lastIndex += 1;
-        if (findMatcher.lastIndex > text.length) break;
-        continue;
-      }
-      ranges.push([m.index, m.index + m[0].length]);
-      if (ranges.length >= 200) break;
-    }
-
+    const ranges = hitsIn(text);
     if (ranges.length === 0) {
       appendTokens(codeSpan, tokens);
 
       return;
     }
 
-    let pos = 0;
+    // Each token is cut where a match starts or ends inside it.
+    let start = 0;
     let r = 0;
     for (const [cls, slice] of tokens) {
-      let local = 0;
-      while (local < slice.length) {
-        const abs = pos + local;
-        while (r < ranges.length && ranges[r][1] <= abs) r += 1;
-        const hit = r < ranges.length && ranges[r][0] <= abs && abs < ranges[r][1];
-        const endAbs = hit
-          ? Math.min(pos + slice.length, ranges[r][1])
-          : r < ranges.length
-            ? Math.min(pos + slice.length, ranges[r][0])
-            : pos + slice.length;
-        const part = slice.slice(local, endAbs - pos);
+      const end = start + slice.length;
+      let at = start;
+      while (at < end) {
+        while (ranges[r]?.[1] <= at) r += 1;
+        const [from, to] = ranges[r] ?? [end, end];
+        const hit = from <= at;
+        const until = Math.min(end, hit ? to : from);
+        const part = slice.slice(at - start, until - start);
         if (hit) {
           const mark = el("mark", isCurrent ? "find-hit current" : "find-hit", part);
           if (cls) mark.classList.add(cls);
           codeSpan.append(mark);
-        } else if (cls) {
-          codeSpan.append(el("span", cls, part));
         } else {
-          codeSpan.append(part);
+          appendTokens(codeSpan, [[cls, part]]);
         }
 
-        local = endAbs - pos;
+        at = until;
       }
-      pos += slice.length;
+      start = end;
     }
   }
 

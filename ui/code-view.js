@@ -1,5 +1,6 @@
 // The code pane: the open file as a virtual list, the selection of lines and the keyboard's cursor
-// on them. Its other parts are in the files named code-*.js.
+// on them. Its other parts are in code-find.js, code-jump.js, code-composer.js, code-copy.js,
+// code-menu.js and code-marks.js.
 
 import { codeComposer } from "./code-composer.js";
 import { codeCopy } from "./code-copy.js";
@@ -134,14 +135,9 @@ export function codeView({
     if (next === markdownMode) return true;
 
     if (next === "rendered") {
-      if (state.composer?.text.trim()) {
-        state.composer.node.querySelector("textarea").focus();
-
-        return false;
-      }
+      if (draftHolds()) return false;
 
       if (state.composer) {
-        state.composer = null;
         dropComposer();
         onComposerClosed();
       }
@@ -160,6 +156,20 @@ export function codeView({
     syncMarkdownView({ forceCode: next === "source" });
     onActiveLine();
     onModeChanged();
+
+    return true;
+  }
+
+  // Turns a Markdown file shown rendered to its source, where lines can be shown.
+  function showSource() {
+    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
+  }
+
+  // Whether a draft note holds the pane; it gets the focus then.
+  function draftHolds() {
+    if (!state.composer?.text.trim()) return false;
+
+    state.composer.node.querySelector("textarea").focus();
 
     return true;
   }
@@ -202,18 +212,13 @@ export function codeView({
   }
 
   async function readAndShow(path, { onlyFound, recordHistory = true }) {
-    if (state.composer?.text.trim()) {
-      state.composer.node.querySelector("textarea").focus();
-
-      return "held";
-    }
+    if (draftHolds()) return "held";
 
     // The changes view and the send step's prompt cover the code pane: the file opened takes
     // their place, unless a note being written in the changes view holds it.
     if (beforeOpen() === false) return "held";
 
     const seq = ++openSeq;
-    state.composer = null;
     dropComposer();
     state.wanted = path;
     let reply;
@@ -431,12 +436,12 @@ export function codeView({
     const lines = anchor.target === "lines" ? anchor.lines : null;
     if (!(await bringFile(anchor.path))) return false;
     if (seq !== anchorSeq) return false;
-    if (lines && isRendered()) setMarkdownMode("source", { resetScroll: false });
+    if (lines) showSource();
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     landed = held;
     redecorateRows();
-    scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
+    scrollSmoothly(codeEl, lines ? thirdDown(lines.start - 1) : 0);
 
     return true;
   }
@@ -445,16 +450,13 @@ export function codeView({
   // file: the file list shows it (file-list.js, `showFolder`).
   async function showNote(note) {
     if (!(await bringFile(note.path))) return;
-    if (onLines(note) && isRendered()) setMarkdownMode("source", { resetScroll: false });
+    if (onLines(note)) showSource();
     // The note's lines, not the map's node, are what the pane shows now; a pane already there
     // does not scroll, so the map is told here.
     held = null;
     landed = onLines(note) ? note.lines.start - 1 : null;
     onActiveLine();
-
-    // A third of the way down reads better than the very top edge.
-    const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
-    scrollSmoothly(codeEl, top);
+    scrollSmoothly(codeEl, onLines(note) ? thirdDown(note.lines.start - 1) : 0);
   }
 
   // ---- A virtual list ---------------------------------------------------------------------
@@ -470,6 +472,12 @@ export function codeView({
   // The y position of the top of line `index` inside the scroll content.
   function lineTop(index) {
     return ROWS_PADDING + index * lineHeight;
+  }
+
+  // The scroll offset with line `index` a third of the way down, which reads better than the very
+  // top edge.
+  function thirdDown(index) {
+    return lineTop(index) - codeEl.clientHeight / 3;
   }
 
   // The line at scroll offset `y`: the inverse of `lineTop`.
@@ -510,43 +518,23 @@ export function codeView({
       newLast > first &&
       rowsEl.childElementCount === last - first;
     if (canDiff) {
-      if (newFirst > first) {
-        let drop = newFirst - first;
-        while (drop > 0 && rowsEl.firstElementChild) {
-          rowsEl.firstElementChild.remove();
-          drop -= 1;
-        }
-      }
-
-      if (newLast < last) {
-        let drop = last - newLast;
-        while (drop > 0 && rowsEl.lastElementChild) {
-          rowsEl.lastElementChild.remove();
-          drop -= 1;
-        }
-      }
-
-      if (newFirst < first) {
-        const before = document.createDocumentFragment();
-        for (let index = newFirst; index < first; index += 1) before.append(lineRow(index));
-        rowsEl.prepend(before);
-      }
-
-      if (newLast > last) {
-        const after = document.createDocumentFragment();
-        for (let index = last; index < newLast; index += 1) after.append(lineRow(index));
-        rowsEl.append(after);
-      }
-
-      setRowsPadding();
-
-      return;
+      for (let index = first; index < newFirst; index += 1) rowsEl.firstElementChild.remove();
+      for (let index = newLast; index < last; index += 1) rowsEl.lastElementChild.remove();
+      rowsEl.prepend(...rowsBetween(newFirst, first));
+      rowsEl.append(...rowsBetween(last, newLast));
+    } else {
+      rowsEl.replaceChildren(...rowsBetween(newFirst, newLast));
     }
 
-    const fragment = document.createDocumentFragment();
-    for (let index = newFirst; index < newLast; index += 1) fragment.append(lineRow(index));
-    rowsEl.replaceChildren(fragment);
     setRowsPadding();
+  }
+
+  // New rows of the lines from `first` up to `last`, which is not one of them.
+  function rowsBetween(first, last) {
+    const rows = [];
+    for (let index = first; index < last; index += 1) rows.push(lineRow(index));
+
+    return rows;
   }
 
   // Stands in for the lines that are not rendered, and leaves room under the last one for the
@@ -596,13 +584,10 @@ export function codeView({
   }
 
   function redecorateRows() {
-    if (isRendered()) {
-      onActiveLine();
-      return;
+    if (!isRendered()) {
+      for (const row of rowsEl.querySelectorAll(".ln")) decorateRow(row, Number(row.dataset.line));
     }
-    for (const row of rowsEl.querySelectorAll(".ln")) {
-      decorateRow(row, Number(row.dataset.line));
-    }
+
     onActiveLine();
   }
 
@@ -757,31 +742,35 @@ export function codeView({
     const line = lineOfEvent(event);
     const mark = state.markByLine.get(line);
     const noteMark = state.noteMarkByLine.get(line);
-    if (event.target.closest(".map-stripe")) {
+    const on = (selector) => event.target.closest(selector);
+    const pick = (others) => menu.open(event.clientX, event.clientY, others);
+    if (on(".map-stripe")) {
       if (mark) openMapNode(mark.diagramId, mark.nodeId);
-    } else if (event.target.closest(".map-chip")) {
+    } else if (on(".map-chip")) {
       if (mark?.chip) openMapNode(mark.chip.diagramId, mark.chip.nodeId);
-    } else if (event.target.closest(".map-chip-more")) {
+    } else if (on(".map-chip-more")) {
       if (!mark?.chip?.others) return;
-      const others = mark.chip.others.map((other) => ({
-        label: other.label,
-        detail: other.diagramTitle,
-        run: () => openMapNode(other.diagramId, other.nodeId),
-      }));
-      menu.open(event.clientX, event.clientY, others);
-    } else if (event.target.closest(".note-stripe")) {
+      pick(
+        mark.chip.others.map((other) => ({
+          label: other.label,
+          detail: other.diagramTitle,
+          run: () => openMapNode(other.diagramId, other.nodeId),
+        })),
+      );
+    } else if (on(".note-stripe")) {
       if (noteMark) openNote(noteMark.noteId);
-    } else if (event.target.closest(".note-chip")) {
+    } else if (on(".note-chip")) {
       if (noteMark?.chip) openNote(noteMark.chip.noteId);
-    } else if (event.target.closest(".note-chip-more")) {
+    } else if (on(".note-chip-more")) {
       if (!noteMark?.chip?.others) return;
-      const others = noteMark.chip.others.map((other) => ({
-        label: other.noteId,
-        detail: other.body,
-        run: () => openNote(other.noteId),
-      }));
-      menu.open(event.clientX, event.clientY, others);
-    } else if (event.target.closest(".add-note")) {
+      pick(
+        noteMark.chip.others.map((other) => ({
+          label: other.noteId,
+          detail: other.body,
+          run: () => openNote(other.noteId),
+        })),
+      );
+    } else if (on(".add-note")) {
       const range = selectedRange();
       const inSelection = range && range.start <= line && line <= range.end;
       openComposer(inSelection ? range : { start: line, end: line });
@@ -853,7 +842,7 @@ export function codeView({
     goToDefinition,
     jumpToName,
     stepHistory,
-  } = codeJump({ state, rowsEl, currentPlace, showPlace });
+  } = codeJump({ state, rowsEl, currentPlace, showPlace, draftHolds });
 
   codeMenu({
     state,
@@ -896,9 +885,9 @@ export function codeView({
     }
 
     const returning = place.scrollTop !== null;
-    if (!returning && isRendered()) {
-      setMarkdownMode("source", { resetScroll: false });
-    } else if (returning && place.markdownMode && isMarkdownFile()) {
+    if (!returning) {
+      showSource();
+    } else if (place.markdownMode && isMarkdownFile()) {
       setMarkdownMode(place.markdownMode, { resetScroll: false });
     }
 
@@ -913,7 +902,7 @@ export function codeView({
     held = null;
     redecorateRows();
     if (returning || isRendered()) codeEl.scrollTo({ top: place.scrollTop ?? 0, behavior: "auto" });
-    else scrollSmoothly(codeEl, lineTop(place.line - 1) - codeEl.clientHeight / 3);
+    else scrollSmoothly(codeEl, thirdDown(place.line - 1));
 
     return "shown";
   }
@@ -923,11 +912,11 @@ export function codeView({
   // move the map, and at once, not smoothly, as each key typed in the find box moves it.
   function showLine(line) {
     if (!state.file) return;
-    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
+    showSource();
     jumped = { path: state.file.path, index: line - 1 };
     landed = line - 1;
     redecorateRows();
-    codeEl.scrollTo({ top: lineTop(line - 1) - codeEl.clientHeight / 3, behavior: "auto" });
+    codeEl.scrollTo({ top: thirdDown(line - 1), behavior: "auto" });
   }
 
   // ---- Keyboard line navigation & visual selection (j/k, arrows, v, gg/G) ------------------
@@ -969,7 +958,6 @@ export function codeView({
     }
 
     redecorateRows();
-    onActiveLine();
   }
 
   codeEl.addEventListener("keydown", (event) => {
@@ -981,12 +969,10 @@ export function codeView({
     if (max < 0) return;
     if (event.key !== "g" || event.shiftKey) lastGAt = 0;
     const currentLine = cursorLine();
-    if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
+    const step = { j: 1, J: 1, ArrowDown: 1, k: -1, K: -1, ArrowUp: -1 }[event.key];
+    if (step) {
       event.preventDefault();
-      moveCursor(currentLine + 1, event.shiftKey || visualMode);
-    } else if (event.key === "k" || event.key === "K" || event.key === "ArrowUp") {
-      event.preventDefault();
-      moveCursor(currentLine - 1, event.shiftKey || visualMode);
+      moveCursor(currentLine + step, event.shiftKey || visualMode);
     } else if (event.key === "v" && !event.shiftKey) {
       event.preventDefault();
       visualMode = !visualMode;
@@ -1013,8 +999,7 @@ export function codeView({
     lineCount,
     redecorateRows,
     showLine,
-    showSource: () => setMarkdownMode("source", { resetScroll: false }),
-    isRendered,
+    showSource,
     codeEl,
   });
 
@@ -1040,7 +1025,7 @@ export function codeView({
   function openComposer(range = selectedRange() ?? cursorRange(true), options = {}) {
     const { intent = "change", text = "" } = options;
     if (!range || state.composer) return;
-    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
+    showSource();
     // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
     // end: the note goes on the last line, as a composer past it would never be drawn.
     const last = lineCount() - 1;
@@ -1053,12 +1038,11 @@ export function codeView({
     const top = lineTop(range.start);
     const bottom = lineTop(range.end) + lineHeight;
     if (top < codeEl.scrollTop || bottom > codeEl.scrollTop + codeEl.clientHeight) {
-      codeEl.scrollTop = top - codeEl.clientHeight / 3;
+      codeEl.scrollTop = thirdDown(range.start);
     }
 
     const composer = { ...range, intent, text, saving: false, node: null };
     composer.node = buildComposer(composer);
-    state.composer = composer;
     hostComposer(composer);
     renderCode({ force: true });
     onActiveLine();
@@ -1088,42 +1072,44 @@ export function codeView({
     openComposer(undefined, { intent: "ask" });
   }
 
+  // Saves the composer's text, and resolves to whether it was. When it was not, the composer
+  // stays open with the reason in its label.
+  async function savedComposer(composer) {
+    composer.saving = true;
+    // What is sent is the text as it is now: an edit typed meanwhile would be lost when the
+    // composer closes, so none can be made until the save ends.
+    const textarea = composer.node.querySelector("textarea");
+    const saveButton = composer.node.querySelector("[data-action=save]");
+    textarea.readOnly = true;
+    saveButton.disabled = true;
+    let failure;
+    try {
+      failure = await saveNote(composer);
+    } catch (error) {
+      failure = `cannot ${composer.intent === "ask" ? "ask" : "save the note"}: ${error}`;
+    }
+
+    composer.saving = false;
+    textarea.readOnly = false;
+    saveButton.disabled = false;
+    if (!failure) return true;
+
+    const label = composer.node.querySelector(".composer-label");
+    label.textContent = failure;
+    label.classList.add("failed");
+
+    return false;
+  }
+
   // Closes the composer, saving its text as a note first when `save` is set. When saving
-  // fails, the composer stays open with the reason in its label, so the text is not lost.
+  // fails, the composer stays open, so the text is not lost.
   async function closeComposer({ save }) {
     const composer = state.composer;
     if (!composer || composer.saving) return;
 
     const saves = save && composer.text.trim() !== "";
-    if (saves) {
-      composer.saving = true;
-      // What is sent is the text as it is now: an edit typed meanwhile would be lost when the
-      // composer closes, so none can be made until the save ends.
-      const textarea = composer.node.querySelector("textarea");
-      const saveButton = composer.node.querySelector("[data-action=save]");
-      textarea.readOnly = true;
-      if (saveButton) saveButton.disabled = true;
-      let failure;
-      try {
-        failure = await saveNote(composer);
-      } catch (error) {
-        failure = `cannot ${composer.intent === "ask" ? "ask" : "save the note"}: ${error}`;
-      } finally {
-        composer.saving = false;
-        textarea.readOnly = false;
-        if (saveButton) saveButton.disabled = false;
-      }
+    if (saves && !(await savedComposer(composer))) return;
 
-      if (failure) {
-        const label = composer.node.querySelector(".composer-label");
-        label.textContent = failure;
-        label.classList.add("failed");
-
-        return;
-      }
-    }
-
-    state.composer = null;
     dropComposer();
     state.selection = null;
     visualMode = false;

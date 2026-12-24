@@ -2,15 +2,43 @@
 
 import { el, plainButton } from "./dom.js";
 
+// A button beside a line, out of the Tab order.
+function markButton(className, text, title) {
+  const button = plainButton(className, text);
+  button.tabIndex = -1;
+  if (title) button.title = title;
+
+  return button;
+}
+
+// The stripe of `mark`, in class `past` and saying so when it is `dimmed`; `kind` names it to a
+// reader.
+function stripeNode(className, mark, { kind, dimmed, past }) {
+  const stripe = markButton(className, "", dimmed ? `${mark.label} (${past})` : mark.label);
+  stripe.classList.toggle(past, dimmed);
+  stripe.setAttribute("aria-label", `${kind}: ${mark.label}`);
+
+  return stripe;
+}
+
+// The `+N` button for the `count` other marks on a line.
+function moreNode(className, count, noun) {
+  const more = markButton(className, `+${count}`);
+  more.setAttribute("aria-label", `${count} more ${noun}${count === 1 ? "" : "s"} on this line`);
+
+  return more;
+}
+
+function clear(row, selector) {
+  for (const old of row.querySelectorAll(selector)) old.remove();
+}
+
 // Draws `mark` (app.js, `markByLine`) on `row`, or nothing for null: the stripe at the
 // gutter's left edge, beside the line number rather than in it, whose press would start a
 // line selection; a flow's step number; and on the node's first line its chip, before any
 // note chip, and the count of other diagrams on the line.
 export function drawMark(row, mark) {
-  for (const old of row.querySelectorAll(".map-stripe, .map-step, .map-chip, .map-chip-more")) {
-    old.remove();
-  }
-
+  clear(row, ".map-stripe, .map-step, .map-chip, .map-chip-more");
   if (mark === null) {
     delete row.dataset.markKey;
 
@@ -19,38 +47,25 @@ export function drawMark(row, mark) {
 
   row.dataset.markKey = mark.key;
   const number = row.querySelector(".n");
-  const stripe = plainButton("map-stripe");
-  stripe.tabIndex = -1;
-  stripe.classList.toggle("outdated", mark.outdated);
-  stripe.title = mark.outdated ? `${mark.label} (outdated)` : mark.label;
-  stripe.setAttribute("aria-label", `Map: ${mark.label}`);
-  number.before(stripe);
+  number.before(
+    stripeNode("map-stripe", mark, { kind: "Map", dimmed: mark.outdated, past: "outdated" }),
+  );
   if (mark.step !== null) number.before(el("span", "map-step", String(mark.step)));
   if (!mark.chip) return;
 
+  const { label, others } = mark.chip;
   const noteChip = row.querySelector(".note-chip, .note-chip-more");
-  const chip = plainButton("map-chip", mark.chip.label);
-  chip.tabIndex = -1;
-  chip.title = mark.chip.label;
-  row.insertBefore(chip, noteChip);
-  const { others } = mark.chip;
-  if (others.length === 0) return;
-
-  const more = plainButton("map-chip-more", `+${others.length}`);
-  more.tabIndex = -1;
-  const diagrams = others.length === 1 ? "diagram" : "diagrams";
-  more.setAttribute("aria-label", `${others.length} more ${diagrams} on this line`);
-  row.insertBefore(more, noteChip);
+  row.insertBefore(markButton("map-chip", label, label), noteChip);
+  if (others.length > 0) {
+    row.insertBefore(moreNode("map-chip-more", others.length, "diagram"), noteChip);
+  }
 }
 
 // Draws `mark` (app.js, `noteMarkByLine`) on `row`, or nothing for null: the amber stripe
 // along the gutter's right edge spanning the note's lines, its clickable chip on its first
 // line, and a `+N` menu button when other notes overlap on that line.
 export function drawNoteMark(row, mark) {
-  for (const old of row.querySelectorAll(".note-stripe, .note-chip, .note-chip-more")) {
-    old.remove();
-  }
-
+  clear(row, ".note-stripe, .note-chip, .note-chip-more");
   if (mark === null) {
     delete row.dataset.noteKey;
 
@@ -58,26 +73,16 @@ export function drawNoteMark(row, mark) {
   }
 
   row.dataset.noteKey = mark.key;
-  const number = row.querySelector(".n");
-  const stripe = plainButton("note-stripe");
-  stripe.tabIndex = -1;
-  stripe.classList.toggle("resolved", mark.resolved);
-  stripe.title = mark.resolved ? `${mark.label} (resolved)` : mark.label;
-  stripe.setAttribute("aria-label", `Note: ${mark.label}`);
-  number.after(stripe);
+  row
+    .querySelector(".n")
+    .after(
+      stripeNode("note-stripe", mark, { kind: "Note", dimmed: mark.resolved, past: "resolved" }),
+    );
   if (!mark.chip) return;
 
-  const chip = plainButton("note-chip", mark.chip.label);
-  chip.tabIndex = -1;
-  chip.classList.toggle("resolved", mark.chip.resolved);
-  chip.title = mark.chip.label;
+  const { label, others, resolved } = mark.chip;
+  const chip = markButton("note-chip", label, label);
+  chip.classList.toggle("resolved", resolved);
   row.append(chip);
-  const { others } = mark.chip;
-  if (others.length === 0) return;
-
-  const more = plainButton("note-chip-more", `+${others.length}`);
-  more.tabIndex = -1;
-  const noun = others.length === 1 ? "note" : "notes";
-  more.setAttribute("aria-label", `${others.length} more ${noun} on this line`);
-  row.append(more);
+  if (others.length > 0) row.append(moreNode("note-chip-more", others.length, "note"));
 }

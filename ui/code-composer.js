@@ -69,19 +69,17 @@ export function codeComposer({
   function buildComposer(composer) {
     const node = $("composer-template").content.firstElementChild.cloneNode(true);
 
-    const kind = composer.intent === "ask" ? "Ask" : "Note";
-    const label =
-      composer.start === composer.end
-        ? `${kind} on line ${composer.start + 1}`
-        : `${kind} on lines ${composer.start + 1} to ${composer.end + 1}`;
-    node.querySelector("label").textContent = label;
+    const asks = composer.intent === "ask";
+    const kind = asks ? "Ask" : "Note";
+    const first = composer.start + 1;
+    const last = composer.end + 1;
+    node.querySelector("label").textContent =
+      first === last ? `${kind} on line ${first}` : `${kind} on lines ${first} to ${last}`;
     node.querySelector(".composer-line").textContent =
-      composer.start === composer.end
-        ? String(composer.start + 1)
-        : `${composer.start + 1}-${composer.end + 1}`;
+      first === last ? String(first) : `${first}-${last}`;
     const textarea = node.querySelector("textarea");
-    textarea.placeholder = composer.intent === "ask" ? "Ask, then ⌘↵" : "Write, then ⌘↵";
-    if (composer.intent === "ask") {
+    textarea.placeholder = `${asks ? "Ask" : "Write"}, then ⌘↵`;
+    if (asks) {
       const save = node.querySelector("[data-action=save]");
       save.title = "Ask (⌘↵)";
       save.setAttribute("aria-label", "Ask");
@@ -137,7 +135,9 @@ export function codeComposer({
     return node;
   }
 
+  // Lets the composer go, whatever is in it.
   function dropComposer() {
+    state.composer = null;
     hostEl.replaceChildren();
     hostEl.hidden = true;
   }
@@ -163,6 +163,7 @@ export function codeComposer({
   }
 
   function hostComposer(composer) {
+    state.composer = composer;
     hostEl.replaceChildren(composer.node);
     hostEl.hidden = false;
   }
