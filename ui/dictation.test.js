@@ -100,7 +100,7 @@ test("a box started while another records keeps its options once the other is id
     attachDictation(second);
     startDictationFor(first);
     const heard = [];
-    // Hold-to-talk in the second box, with the composer's spoken "save" (ui/app.js).
+    // Hold-to-talk in the second box, with the composer's spoken "save" (ui/hold-to-talk.js).
     startDictationFor(second, {
       onFinal: (text) => {
         heard.push(text);
