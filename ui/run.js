@@ -279,7 +279,7 @@ export function escapeAction({
   if (composer) return "close-composer";
   if (send) return "close-send";
   // In another text box (the map's search or question; one in the changes view counts as the
-  // view's, see app.js), Escape dismisses that: it must not close the changes view beside it,
+  // view's, see page-keys.js), Escape dismisses that: it must not close the changes view beside it,
   // clear what is selected behind it, leave the map, or stop the agent without asking.
   if (typing) return null;
   if (changes) return "close-changes";

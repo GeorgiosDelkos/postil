@@ -8,7 +8,7 @@ import { effortAsk, settleEfforts } from "./effort.js";
 import { itemKey, syncRecommendedLane } from "./hub.js";
 import { answerSheet } from "./hub-answer.js";
 import { hubBar } from "./hub-bar.js";
-import { RANGE_KEY, hubHome, saveChoice } from "./hub-home.js";
+import { RANGE_KEY, hubHome } from "./hub-home.js";
 import { itemActions } from "./hub-item-actions.js";
 import { itemPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
@@ -25,6 +25,7 @@ import { issueWriting } from "./hub-writing.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { forgetArmed } from "./second-click.js";
 import { modelReports } from "./settings-requests.js";
+import { saveChoice } from "./storage.js";
 import { buildItemTimeline } from "./timeline-model.js";
 
 export function hubView({

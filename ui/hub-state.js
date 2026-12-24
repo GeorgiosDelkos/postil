@@ -1,6 +1,7 @@
 // What the Hub's page keeps between two draws: what it read, what is chosen, and what was drawn.
 
-import { ONLY_MINE_KEY, RANGE_KEY, readChoice } from "./hub-home.js";
+import { ONLY_MINE_KEY, RANGE_KEY } from "./hub-home.js";
+import { readChoice } from "./storage.js";
 
 export function hubState() {
   return {
