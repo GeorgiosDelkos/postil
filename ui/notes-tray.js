@@ -474,7 +474,7 @@ export function notesTray({
     button.disabled = Boolean(state.send) && agent !== null && (count === 0 || state.send.sending);
   }
 
-  // Focus mode's pill (app.js, `toggleFocus`): the open notes' count and Send.
+  // Focus mode's pill (workspace.js, `toggleFocus`): the open notes' count and Send.
   let lastPillKey = null;
   function renderFocusPill() {
     const pill = $("focus-pill");
