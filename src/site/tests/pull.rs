@@ -37,6 +37,11 @@ case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view")
   @hold-view@
+  if [ -f "$dir/view-fails" ]; then
+    rm "$dir/view-fails"
+    echo "connection reset" >&2
+    exit 1
+  fi
   cat "$dir/state" 2>/dev/null || echo OPEN
   touch "$dir/viewed" ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
@@ -313,13 +318,13 @@ fn reading_the_state_again_keeps_the_last_failure_shown() {
     );
 
     fs::remove_file(gh.join("fail")).unwrap();
-    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    fs::write(gh.join("state"), "CLOSED\n").unwrap();
     assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
 
     let deadline = Instant::now() + 3 * WAIT;
     let record = loop {
         let record = thread(&site, "R1");
-        if record["pullRequest"]["state"] == "merged" {
+        if record["pullRequest"]["state"] == "closed" {
             break record;
         }
         nudged(&nudges, deadline, || format!("never read again: {record}"));
@@ -860,8 +865,24 @@ fn a_pull_request_put_in_a_merge_queue_keeps_its_work_until_it_is_merged() {
     assert!(body.contains("merge queue"), "{body}");
     assert!(worktree.exists() && hub_has_pull(&site, &repo.root, 7));
 
-    // The queue merged it: the next read of its state retires the work.
+    // The queue merged it while the worktree holds an edit: the work stays, and says no more
+    // that the merge waits.
     fs::write(gh.join("state"), "MERGED\n").unwrap();
+    fs::write(worktree.join("edit.txt"), "mine\n").unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+        let record: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if record["pullRequest"]["state"] == "merged" && record["pullRequestWork"].is_null() {
+            break;
+        }
+
+        nudged(&nudges, deadline, || format!("the failure stayed: {raw}"));
+    }
+
+    // With the edit gone, the next read of its state retires the work.
+    fs::remove_file(worktree.join("edit.txt")).unwrap();
     assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
     retired(&site, &nudges, "R1");
     assert!(!worktree.exists());
@@ -910,6 +931,40 @@ fn a_pull_request_closed_on_github_keeps_its_work_and_a_merged_one_does_not() {
     // Reopened, then merged.
     fs::write(gh.join("state"), "MERGED\n").unwrap();
     site.runner().unwrap().follow_closed_pull(7);
+    retired(&site, &nudges, "R1");
+}
+
+/// A read of GitHub that fails right after a merge does not make the merge a failure.
+#[test]
+fn a_merge_is_recorded_though_the_first_read_after_it_fails() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-merge-read-fails");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    fs::write(gh.join("view-fails"), "").unwrap();
+    let request = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": true });
+    assert_eq!(ask_with(&site, "pr/merge", &request).0, StatusCode::OK);
+    retired(&site, &nudges, "R1");
+    assert!(!gh.join("view-fails").exists());
+}
+
+/// A pull request leaves GitHub's open list once: when the read of how it ended fails, the next
+/// full list that lacks it has it read again.
+#[test]
+fn a_merge_whose_read_failed_is_made_up_for_by_the_next_list() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-read-again");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    fs::write(gh.join("view-fails"), "").unwrap();
+    site.runner().unwrap().follow_closed_pull(7);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+
+    site.follow_pull_drafts(&site_root(&repo.root), &[], crate::usage::now_secs());
     retired(&site, &nudges, "R1");
 }
 

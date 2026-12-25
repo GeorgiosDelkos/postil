@@ -1993,7 +1993,10 @@ Three things end a thread, each one of the engineer's clicks:
     A pull request gone from the Hub's list was merged or closed, and the list does not say
     which, so the threads that hold it read its state first (`Runner::follow_closed_pull`):
     merged, they are retired as above; closed without a merge, they keep their work, as it may
-    be opened again. Its read-only reviews are retired either way.
+    be opened again, unless the Hub knows their issue is closed too. Its read-only reviews are
+    retired either way. Each full fetch reads again the threads whose open pull request a
+    complete list lacks (`Runner::follow_unlisted_pulls`), so a read that failed, or came while
+    other work on it was under way, is made up for.
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
     With cleanup, it is refused while the thread has commits the pull request lacks; once

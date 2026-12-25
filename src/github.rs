@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::child::{self, Keep};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, error_chain};
 use crate::thread::PullState;
 
 /// Hard bound on any `gh` CLI subprocess so stalled network calls cannot wedge worker threads.
@@ -1021,7 +1021,7 @@ pub(crate) struct PrMerge<'a> {
 /// # Errors
 ///
 /// [`Error::BadRequest`] when `url` is not a valid PR target, [`Error::MergeWaits`] when it is
-/// not merged yet, or [`Error::GitHub`] when `gh` fails.
+/// not merged yet, or [`Error::GitHub`] when `gh` fails, or says nothing of how the merge went.
 pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
@@ -1037,16 +1037,31 @@ pub(crate) fn pr_merge(
 
     drop(run(program, dir, search_path, &args, None)?);
 
+    // One read that fails says nothing of the merge: the next may tell.
+    let mut unread = None;
     for wait in MERGE_READS {
         std::thread::sleep(wait);
         let args = ["pr", "view", &target, "--json", "state", "--jq", ".state"];
-        let state = run(program, dir, search_path, &args, None)?;
-        if parse_pull_state(state.trim())? == PullState::Merged {
-            return Ok(());
+        let state = run(program, dir, search_path, &args, None)
+            .and_then(|state| parse_pull_state(state.trim()));
+        match state {
+            Ok(PullState::Merged) => return Ok(()),
+            Ok(_) => unread = None,
+            Err(error) => unread = Some(error),
         }
     }
 
-    Err(Error::MergeWaits(format!("#{target}")))
+    Err(unread.map_or_else(
+        || Error::MergeWaits(format!("#{target}")),
+        |error| Error::GitHub {
+            command: "gh pr view".to_owned(),
+            message: format!(
+                "the merge of #{target} was sent, but whether GitHub merged it could not be \
+                 read: {}",
+                error_chain(&error)
+            ),
+        },
+    ))
 }
 
 /// How long [`pr_merge`] waits before each time it asks whether the pull request is merged: a

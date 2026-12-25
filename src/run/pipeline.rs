@@ -4250,8 +4250,11 @@ impl Runner {
         checked: Option<Checked>,
     ) {
         let end = match checked {
-            // Turned off while the check ran: no further step, as before one.
-            Some(Checked::Passed(tip)) => match self.autopilot_turned_off() {
+            // Turned off, or its issue closed, while the check ran: no further step, as before one.
+            Some(Checked::Passed(tip)) => match self.autopilot_turned_off().or_else(|| {
+                self.pipeline(id)
+                    .and_then(|pipeline| self.issue_closed_meanwhile(&pipeline, step))
+            }) {
                 None => return self.send_checked(id, step, &tip),
                 Some(why) => AutopilotEnd::Left { why },
             },
@@ -4308,6 +4311,19 @@ impl Runner {
         self.end_autopilot_step(id, end);
     }
 
+    /// Why no pull request is opened for `pipeline` by `step`, when its issue was closed on
+    /// GitHub since it began.
+    fn issue_closed_meanwhile(
+        &self,
+        pipeline: &PipelineRun,
+        step: AutopilotStep,
+    ) -> Option<String> {
+        let number = pipeline.number;
+
+        (step == AutopilotStep::Open && self.is_issue_closed(number))
+            .then(|| format!("issue #{number} was closed on GitHub while it was worked on"))
+    }
+
     /// Why `step` for thread `id` is the engineer's already, when it is: their own opening or
     /// push of it under way in this window, or a pull request they opened.
     fn taken_by_the_engineer(&self, id: &str, step: AutopilotStep) -> Option<String> {
@@ -4344,14 +4360,8 @@ impl Runner {
             return Some(why);
         }
 
-        if step == AutopilotStep::Open {
-            let closed = lock(&self.issue_closed).clone();
-            if closed.is_some_and(|closed| closed(pipeline.number)) {
-                return Some(format!(
-                    "issue #{} was closed on GitHub while it was worked on",
-                    pipeline.number
-                ));
-            }
+        if let Some(why) = self.issue_closed_meanwhile(pipeline, step) {
+            return Some(why);
         }
 
         let nothing_to_send = match step {

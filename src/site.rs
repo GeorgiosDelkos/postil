@@ -564,7 +564,20 @@ impl Site {
     /// ([`crate::thread::follow_drafts`]): marked ready, or back to draft, elsewhere than in the
     /// thread, its Work view offers what GitHub allows. A record that cannot be read or written
     /// keeps what it held, until the next fetch.
+    ///
+    /// The threads there whose open pull request the list lacks read how it ended
+    /// ([`Runner::follow_unlisted_pulls`]).
     pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[HubItem], read_at: u64) {
+        let pulls = items
+            .iter()
+            .filter(|item| item.kind == crate::lane::WorkKind::PullRequest);
+        let listed: Vec<u64> = pulls.map(|item| item.number).collect();
+        if listed.len() < crate::github::LIST_LIMIT
+            && let Some(runner) = self.live_runner_at(Path::new(repo_path))
+        {
+            runner.follow_unlisted_pulls(&listed);
+        }
+
         let drafts: Vec<(&str, bool)> = items
             .iter()
             .filter(|item| item.kind == crate::lane::WorkKind::PullRequest)
@@ -639,7 +652,7 @@ impl Site {
             runner.retire_for_closed_pr_or_issues_except(
                 merged.number,
                 &all_closed_issues,
-                merged.skip_id,
+                merged.skip_id.as_slice(),
             );
         }
 
