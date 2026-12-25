@@ -9561,6 +9561,117 @@ test("a review given only a part of a long diff says so, and which files", async
   );
 });
 
+test("a review stopped before its end says so, and one button leads its dock", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const stage = { kind: "review", label: "Reviewer", agent: "claude", runId: "R9" };
+  const stopped = {
+    ...PR_REVIEW,
+    status: "stopped",
+    findings: [],
+    stages: [{ ...stage, status: "stopped" }],
+  };
+  // Its agent takes a while to stop: the review is stopped at once, and its run is not yet.
+  let stopping = true;
+  const run = () => ({
+    id: "R9",
+    agent: "claude",
+    status: stopping ? "cancelling" : "cancelled",
+    startedAt: 1,
+    notes: [],
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R9"],
+        live: stopping ? [{ id: "R9", thread: "R-pr" }] : [],
+        index: [run()],
+      },
+    }),
+  );
+  await page.route(/api\/run\?id=R9(&|$)/, (route) =>
+    route.fulfill({ json: { ...run(), prompt: "Review PR #7", total: 0, entries: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [stopped] }));
+  // A stopped review is on the timeline while the Hub lists its pull request.
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const real = await (await route.fetch()).json();
+    const pull = {
+      repoName: repo.name,
+      repoPath: repo.root,
+      kind: "pullRequest",
+      number: 7,
+      title: "Make a say b",
+      url: "https://github.com/o/r/pull/7",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-02T00:00:00Z",
+      isDraft: false,
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+    };
+
+    await route.fulfill({
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [pull],
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".hero", { hasText: "Review stopped" }).waitFor();
+  await view.getByText("The review was stopped before it reported any findings.").waitFor();
+  const leads = page.locator("#hub .dock-main:visible");
+  const isLed = async (label) => {
+    await leads.filter({ hasText: label }).waitFor();
+    assert.equal(await leads.count(), 1);
+  };
+  await isLed(/Stopping|Force stop/);
+
+  stopping = false;
+  await page.evaluate(() => window.postil.runChanged());
+  await isLed("Retry");
+
+  // Something to post: Post leads, the words typed keep their focus, and Retry stands by.
+  const summary = page.locator('#hub [data-focus-key="pr-summary:7"]');
+  await summary.fill("Half read.");
+  await isLed("Post");
+  assert.equal(await summary.evaluate((field) => field === document.activeElement), true);
+  await page.locator("#hub button", { hasText: "Retry" }).filter({ visible: true }).waitFor();
+  await summary.fill("");
+  await isLed("Retry");
+
+  await page.locator("#hub").getByRole("button", { name: "Reviewers" }).click();
+  await isLed("Retry");
+  await view.locator(".hero", { hasText: "Review stopped" }).waitFor();
+});
+
+test("a review that failed says why above its findings", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const stage = { kind: "review", label: "Reviewer", agent: "claude" };
+  const failed = {
+    ...PR_REVIEW,
+    status: "failed",
+    stages: [{ ...stage, status: "failed", error: "the agent exited: no such file" }],
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [failed] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.getByText("Needs a test.").waitFor();
+  await view.getByText("the agent exited: no such file").waitFor();
+  assert.equal(await view.getByText("the agent exited: no such file").count(), 1);
+});
+
 test("a review the server posted but could not record is not offered to be posted again", async (t) => {
   const { page } = await openProject(t, "plain");
   const posts = [];
