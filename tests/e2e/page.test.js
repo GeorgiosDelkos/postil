@@ -1442,10 +1442,9 @@ async function inView(page, id) {
   });
 }
 
-// Sends "Two." to the thread of a lane that built (R1) and took a message (R2), which starts R3.
-// A request `late(path, asked)` is true for is answered only once `afterSent` is over: `asked` is
-// what was sent, null before.
-async function sendToLane(t, { late = () => false, afterSent = async () => {} } = {}) {
+// Opens a lane that built (R1) and took a message (R2). A request `late(path, asked)` is true for
+// is answered only once `answerLate` is called: `asked` is the message sent, null before.
+async function openWorkedLane(t, { late = () => false, record = {} } = {}) {
   const { page } = await openProject(t, "plain");
   const live = [];
   let read;
@@ -1486,7 +1485,9 @@ async function sendToLane(t, { late = () => false, afterSent = async () => {} } 
     return route.fulfill({ json: { ...found, entries } });
   });
   await page.route(/api\/thread\?id=R1/, (route) =>
-    route.fulfill({ json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc" } }),
+    route.fulfill({
+      json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc", ...record },
+    }),
   );
   await page.route("**/api/run/follow", (route) => {
     asked = route.request().postDataJSON();
@@ -1504,6 +1505,15 @@ async function sendToLane(t, { late = () => false, afterSent = async () => {} } 
   await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
   await openWorkView(page);
   await openLane(page, { hasText: "Tidy the slot lock" });
+
+  return { page, runs, run, live, answerLate: read, asked: () => asked };
+}
+
+// Sends "Two." to the thread of the lane, which starts R3. What is late is answered only once
+// `afterSent` is over: `asked` is what was sent.
+async function sendToLane(t, { late, afterSent = async () => {} } = {}) {
+  const lane = await openWorkedLane(t, { late });
+  const { page } = lane;
   const box = page.locator("#hub .runs-followup-input:enabled");
   await box.fill("Two.");
   const sent = page.waitForResponse("**/api/run/follow");
@@ -1511,9 +1521,9 @@ async function sendToLane(t, { late = () => false, afterSent = async () => {} } 
   await sent;
   await page.evaluate(() => window.postil.runChanged());
   await afterSent(page);
-  read();
+  lane.answerLate();
 
-  return { page, asked, runs, run, live };
+  return { ...lane, asked: lane.asked() };
 }
 
 // A lane draws its findings first and the messages after them in turn: the one sent was below
@@ -1530,6 +1540,21 @@ test("a message sent before the lane's first run is read answers its latest, in 
   });
   await inView(page, "R3");
   assert.deepEqual(asked, { of: "R2", text: "Two." });
+});
+
+test("a pull request's fix asked before the lane's first run is read follows its latest", async (t) => {
+  const { page } = await openWorkedLane(t, {
+    late: (path) => path.includes("/api/run?id=R1"),
+    record: {
+      pullRequest: { url: "https://github.com/o/r/pull/7", state: "open", isDraft: true },
+      mergeUnderWay: ["src/a.rs"],
+    },
+  });
+  await page.route("**/api/thread/resolve-conflicts", (route) => route.fulfill({ json: {} }));
+  await page.locator('#hub [data-focus-key="mode:Work"]').click();
+  const sent = page.waitForRequest("**/api/thread/resolve-conflicts");
+  await page.locator('#hub button[data-focus-key="resolve:R1"]:not(:disabled)').click();
+  assert.deepEqual((await sent).postDataJSON(), { thread: "R1", latestRun: "R2" });
 });
 
 // The thread's record, read again after a send, draws more over the turn and pushed it down.
@@ -7533,10 +7558,12 @@ test("in a narrow window a Markdown file's header keeps its name and one button 
   await toSource.waitFor();
   assert.equal(await both.isVisible(), false);
 
-  const name = await page
-    .locator("#crumbs")
-    .evaluate((node) => ({ shown: node.clientWidth, whole: node.scrollWidth }));
-  assert.ok(name.shown > 0 && name.shown >= name.whole, JSON.stringify(name));
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const name = document.querySelector("#crumbs");
+
+    return name.clientWidth > 0 && name.clientWidth >= name.scrollWidth;
+  });
   const past = await page.locator("#toggle-tray").evaluate((button) => {
     const pane = document.querySelector("#code-pane").getBoundingClientRect();
 

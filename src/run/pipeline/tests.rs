@@ -4870,6 +4870,29 @@ fn a_decision_answered_in_another_window_is_not_answered_again() {
     assert!(runner.taking_answer("R1").is_none());
 }
 
+/// A pipeline another window went on with since this one read it is followed up from its
+/// implementation, not from the plan this window still shows as its last run.
+#[test]
+fn the_latest_turn_is_of_the_pipeline_as_another_window_left_it() {
+    let dir = TempDir::new("pipeline-latest-turn-elsewhere");
+    let runner = runner(&dir);
+    std::fs::create_dir_all(runner.repo.runs_dir()).unwrap();
+    let stages = [StageKind::Plan, StageKind::Implement];
+    let mut planning = sample("R1", WorkKind::Issue, PipelineStatus::Running, &stages);
+    planning.owner_pid = None;
+    planning.implement_run_id = None;
+    insert(&runner, planning);
+
+    let mut done = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    done.owner_pid = None;
+    done.implement_run_id = Some("R2".to_owned());
+    write_file(&runner.repo.pipelines_file(), &[done]);
+
+    assert_eq!(runner.latest_turn("R1").unwrap(), "R2");
+    let mine = runner.pipeline("R1").unwrap();
+    assert_eq!(mine.status, PipelineStatus::Running, "only read");
+}
+
 /// A gate that waited when the project was last closed is told of as closed once it is settled.
 #[test]
 fn a_gate_read_from_the_file_is_told_of_as_closed_once_settled() {

@@ -1695,7 +1695,7 @@ impl Runner {
     /// [`Error::BadRequest`] when `first` is not a run id; as [`thread::find`];
     /// [`Error::ReadRun`] when the runs directory cannot be listed.
     pub(crate) fn thread_tip(&self, first: &str) -> Result<Option<String>> {
-        let first_number = checked_run_number(first)?;
+        checked_run_number(first)?;
         let Some(record) = thread::find(&self.repo, first)? else {
             return Ok(None);
         };
@@ -1703,12 +1703,24 @@ impl Runner {
             return Ok(None);
         }
 
+        self.last_follower(first).map(Some)
+    }
+
+    /// The last of the follow-ups that lead on from run `from`, or `from` itself. Reads the header
+    /// of every newer run.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `from` is not a run id; [`Error::ReadRun`] when the runs
+    /// directory cannot be listed.
+    fn last_follower(&self, from: &str) -> Result<String> {
+        let first_number = checked_run_number(from)?;
         let dir = self.repo.runs_dir();
         let mut numbers = run_numbers(&dir).map_err(cannot_read(&dir))?;
         numbers.retain(|&n| n > first_number);
         numbers.sort_unstable();
 
-        let mut tip = first.to_owned();
+        let mut tip = from.to_owned();
         // Follow-ups always have higher run numbers than the run they follow, so one ascending
         // pass over newer headers finds the tip in O(M) instead of O(K * M).
         for newer in numbers {
@@ -1722,7 +1734,7 @@ impl Runner {
             }
         }
 
-        Ok(Some(tip))
+        Ok(tip)
     }
 
     /// Asks the thread whose latest turn is run `of` to draft a team memory about `note`, as a
