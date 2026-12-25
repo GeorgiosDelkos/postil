@@ -1019,9 +1019,6 @@ export function runsView({
     if (built.retry) {
       const isMain = built.retry === "main";
       const retry = retryButton(pipeline, isMain);
-      // Comments still read may make Post lead: no click meant for it starts the review again.
-      retry.disabled = Boolean(built.isLoading);
-
       // What leads stands last.
       if (isMain) allActs.push(retry);
       else allActs.unshift(retry);

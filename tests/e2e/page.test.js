@@ -9564,7 +9564,34 @@ test("a review given only a part of a long diff says so, and which files", async
 test("a review stopped before its end says so, and one button leads its dock", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
-  const stopped = { ...PR_REVIEW, status: "stopped", findings: [] };
+  const stage = { kind: "review", label: "Reviewer", agent: "claude", runId: "R9" };
+  const stopped = {
+    ...PR_REVIEW,
+    status: "stopped",
+    findings: [],
+    stages: [{ ...stage, status: "stopped" }],
+  };
+  // Its agent takes a while to stop: the review is stopped at once, and its run is not yet.
+  let stopping = true;
+  const run = () => ({
+    id: "R9",
+    agent: "claude",
+    status: stopping ? "cancelling" : "cancelled",
+    startedAt: 1,
+    notes: [],
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R9"],
+        live: stopping ? [{ id: "R9", thread: "R-pr" }] : [],
+        index: [run()],
+      },
+    }),
+  );
+  await page.route(/api\/run\?id=R9(&|$)/, (route) =>
+    route.fulfill({ json: { ...run(), prompt: "Review PR #7", total: 0, entries: [] } }),
+  );
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [stopped] }));
   // A stopped review is on the timeline while the Hub lists its pull request.
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
@@ -9605,6 +9632,10 @@ test("a review stopped before its end says so, and one button leads its dock", a
     await leads.filter({ hasText: label }).waitFor();
     assert.equal(await leads.count(), 1);
   };
+  await isLed(/Stopping|Force stop/);
+
+  stopping = false;
+  await page.evaluate(() => window.postil.runChanged());
   await isLed("Retry");
 
   // Something to post: Post leads, the words typed keep their focus, and Retry stands by.

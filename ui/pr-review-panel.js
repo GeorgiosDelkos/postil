@@ -233,9 +233,8 @@ export function prReviewPanel({
   }
 
   // The dock of review `pr`: `acts` in it, `more` in its drawer, `retry` where its Retry goes,
-  // null for none, `isLoading` while what may lead instead of it is still read, `next` whether
-  // nothing here leads, so its Next goes last, and `focusMain` whether what leads takes the
-  // focus.
+  // null for none, `next` whether nothing here leads, so its Next goes last, and `focusMain`
+  // whether what leads takes the focus.
   function dockOf(pr, { doing, unrecorded, pendingFix }, { ready, canRetry, live }) {
     const { refs, canFix } = branchesOf(pr);
     const { isAnyKept, isSummaryWritten } = drafts.draftedOf(pr);
@@ -311,7 +310,6 @@ export function prReviewPanel({
       acts,
       more: dock.post === "more" ? [post] : [],
       retry: dock.retry,
-      isLoading,
       next: dock.next,
       focusMain: (posted || unrecorded) && poster.takeJustPosted(pr),
     };
