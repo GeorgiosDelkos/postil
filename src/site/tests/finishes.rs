@@ -156,6 +156,28 @@ fn built_with_check(
     done
 }
 
+/// An issue closed on GitHub while Autopilot built it gets no pull request: the work is left to
+/// the engineer, saying why.
+#[test]
+fn autopilot_opens_no_pull_request_for_an_issue_closed_meanwhile() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-issue-closed", "pipeline-pr");
+    enable_autopilot(&site, &[]);
+    set_check(&site, &repo, "test -f a.txt");
+    let path = repo.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&path, 5, "Fix the typo");
+    site.hub.seed_snapshot(&path, Vec::new());
+
+    let event = sample_opened_event("ev-closed", &item);
+    site.process_autopilot_events(&[event], &[item]);
+    let done = stepped(&site, 5);
+    assert_eq!(done["autopilotEnd"]["state"], "left", "{done}");
+    assert_eq!(
+        done["autopilotEnd"]["why"],
+        "issue #5 was closed on GitHub while it was worked on"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
 /// The implementer ends its reply with the pull request between marks and its report after
 /// them. Both are read: the report is the reply's last block still, and the pull request an
 /// engineer then asks for is opened with the agent's title and text, not with what it said

@@ -737,6 +737,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
         "",
         0,
     );
+    gh.answer("pr-view", "MERGED\n", "", 0);
     let moved = "https://github.com/old/r/pull/12";
     pr_merge(
         &gh.program(),
@@ -752,7 +753,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
 
     // A blank head is no head to match.
     assert!(
-        gh.calls().last().unwrap().ends_with("--rebase"),
+        gh.calls().iter().any(|call| call.ends_with("--rebase")),
         "{:?}",
         gh.calls()
     );
@@ -861,6 +862,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
         );
     }
 
+    gh.answer("pr-view", "MERGED\n", "", 0);
     let url = "https://github.com/O/R/pull/12/files";
     pr_merge(
         &gh.program(),
@@ -875,9 +877,8 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
     .unwrap();
     assert!(
         gh.calls()
-            .last()
-            .unwrap()
-            .ends_with("--rebase --match-head-commit abc123"),
+            .iter()
+            .any(|call| call.ends_with("--rebase --match-head-commit abc123")),
         "{:?}",
         gh.calls()
     );
@@ -907,6 +908,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
             "repo view --json url --jq .url",
             "repo view --json url --jq .url",
             "pr merge 12 --rebase --match-head-commit abc123",
+            "pr view 12 --json state --jq .state",
             "pr view 12 --json statusCheckRollup",
         ]
     );

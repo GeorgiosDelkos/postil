@@ -4,7 +4,9 @@
 //! a pull request's URL or the state in its `state` file, waits while a `hold` file is there
 //! (and, reading a state, while `hold-view` is),
 //! fails while a `fail` file is there, and says a pull request exists while `exists` is. A
-//! run's failed log is its `log` file.
+//! merge makes its state `MERGED`, or leaves it while a `queue` file is there, as a merge queue
+//! does. Pull requests go into the branch in its `base` file, `trunk` without one, which is the
+//! repository's default. A run's failed log is its `log` file.
 
 use super::hub::sample_auto_issue;
 use super::pipeline::in_repo;
@@ -26,7 +28,12 @@ if [ -f "$dir/exists" ]; then
   echo "https://github.com/owner/repo/pull/3" >&2
   exit 1
 fi
+case "$*" in
+*"--json baseRefName "*) cat "$dir/base" 2>/dev/null || echo trunk; exit 0 ;;
+*defaultBranchRef*) echo trunk; exit 0 ;;
+esac
 case "$1 $2" in
+"pr merge") [ -f "$dir/queue" ] || echo MERGED > "$dir/state" ;;
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view")
   @hold-view@
@@ -112,6 +119,19 @@ fn sent(site: &Site, nudges: &mpsc::Receiver<()>, body: &str) {
     let (status, reply) = send(site, &[&id]);
     assert_eq!(status, StatusCode::OK, "{reply}");
     wait_for(site, nudges, "ended");
+}
+
+/// Waits, nudge by nudge, until thread `id` is gone.
+fn retired(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (_, raw) = get(site, &format!("postil://localhost/api/thread?id={id}"));
+        if raw.trim() == "null" {
+            return;
+        }
+
+        nudged(nudges, deadline, || format!("{id} was not retired: {raw}"));
+    }
 }
 
 /// Asks for thread `id`'s pull request to be opened, or its state read, as the page does.
@@ -809,6 +829,88 @@ fn a_pull_request_of_no_thread_is_merged_at_the_commit_shown_and_leaves_the_hub(
             "pr merge 9 --merge --match-head-commit def",
         ]
     );
+}
+
+/// `gh pr merge` ends well when it only queued the pull request: nothing is recorded as merged
+/// or cleaned up, by a thread's merge or by number, until GitHub merges it.
+#[test]
+fn a_pull_request_put_in_a_merge_queue_keeps_its_work_until_it_is_merged() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-queue");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let pushed = opened["pullRequest"]["lastPushed"].as_str().unwrap();
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    hub_lists_pull(&site, &repo.root, 7, pushed);
+    fs::write(gh.join("queue"), "").unwrap();
+
+    let request = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": true });
+    assert_eq!(ask_with(&site, "pr/merge", &request).0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+    let why = record["pullRequestWork"]["error"].as_str().unwrap();
+    assert!(
+        why.contains("PR #7") && why.contains("merge queue"),
+        "{why}"
+    );
+
+    let merge = serde_json::json!({ "number": 7, "head": pushed, "method": "merge" }).to_string();
+    let (status, body) = post(&site, PR_MERGE, &merge);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("merge queue"), "{body}");
+    assert!(worktree.exists() && hub_has_pull(&site, &repo.root, 7));
+
+    // The queue merged it: the next read of its state retires the work.
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    retired(&site, &nudges, "R1");
+    assert!(!worktree.exists());
+}
+
+/// GitHub closes the issues a pull request names only when it goes into the default branch: into
+/// another, they stay open, and on the Hub.
+#[test]
+fn a_merge_into_another_branch_leaves_the_issues_it_names_open() {
+    for (base, stays) in [("release", true), ("trunk", false)] {
+        let (repo, site, _nudges, gh, _bare) = published(&format!("pull-merge-into-{base}"));
+        fs::write(gh.join("base"), format!("{base}\n")).unwrap();
+        let root = site_root(&repo.root);
+        let mut pr = sample_auto_issue(&root, 7, "one");
+        pr.kind = WorkKind::PullRequest;
+        pr.url = "https://github.com/owner/repo/pull/7".to_owned();
+        pr.head_oid = Some("abc".to_owned());
+        pr.body = "Closes #5".to_owned();
+        site.hub
+            .seed_snapshot(&root, vec![pr, sample_auto_issue(&root, 5, "the issue")]);
+
+        let merge = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+        let (status, body) = post(&site, PR_MERGE, merge);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!hub_has_pull(&site, &repo.root, 7));
+        let issue = site.hub.find_item(&root, WorkKind::Issue, 5);
+        assert_eq!(issue.is_some(), stays, "into {base}");
+    }
+}
+
+/// A pull request that left GitHub's open list keeps its thread when it was closed, as it may be
+/// reopened, and retires it when it was merged.
+#[test]
+fn a_pull_request_closed_on_github_keeps_its_work_and_a_merged_one_does_not() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-closed-elsewhere");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    fs::write(gh.join("state"), "CLOSED\n").unwrap();
+    site.runner().unwrap().follow_closed_pull(7);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "closed", "{record}");
+    assert!(PathBuf::from(record["path"].as_str().unwrap()).exists());
+
+    // Reopened, then merged.
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    site.runner().unwrap().follow_closed_pull(7);
+    retired(&site, &nudges, "R1");
 }
 
 /// What the page could get wrong, or no longer hold, is refused before `gh` is asked: no

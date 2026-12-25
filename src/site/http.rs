@@ -291,6 +291,10 @@ pub(super) fn parse_body<T: DeserializeOwned>(
 
 /// The status an error is answered with. Every variant is listed so that a new one is a
 /// decision, not a silent 500.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one line per variant; split, a variant would sit apart from its status's peers"
+)]
 pub(super) fn status_of(error: &Error) -> StatusCode {
     match error {
         // As the record's own failure: a lock another window held, a disk that is full.
@@ -334,6 +338,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::WorktreeGitFiles { .. }
         | Error::NotAWorktree { .. }
         | Error::ApplyConflict { .. }
+        | Error::MergeWaits(_)
         | Error::PipelineConflict(_)
         | Error::PipelineActive(_)
         | Error::PipelineOwnerBusy

@@ -1990,10 +1990,22 @@ Three things end a thread, each one of the engineer's clicks:
     of its own, and waits for the focus. A pull request is matched by its URL alone, so one of a repository
     renamed or transferred since the thread recorded it, and a fork's pull request the Hub
     does not list as the thread's URL, are not followed.
+    A pull request gone from the Hub's list was merged or closed, and the list does not say
+    which, so the threads that hold it read its state first (`Runner::follow_closed_pull`):
+    merged, they are retired as above; closed without a merge, they keep their work, as it may
+    be opened again. Its read-only reviews are retired either way.
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
     With cleanup, it is refused while the thread has commits the pull request lacks; once
     merged it discards the thread and deletes its `postil/` branch.
+    gh also exits 0 when it only put the pull request in the base branch's merge queue, so
+    Postil then reads the pull request's state, up to three times within two seconds, and only
+    a merged one counts (`github::pr_merge`, `Error::MergeWaits`, 409). Until it is, the thread,
+    its branch and the issue stay as they are, and the stage says that GitHub has not merged it
+    yet; the reads below retire them once it has. GitHub closes a pull request's issues only
+    when it merges into the default branch, so a merge into another branch retires the pull
+    request's thread and leaves the issue on the Hub, with its own work
+    (`github::merged_into_default`, `MergedPull::closes_issues`).
   - **Fix CI**, from the checks drawer when a check fails, reads the failing checks and the
     failed logs of the first two Actions runs, each in a fence longer than any in it, and sends
     them as a follow-up of the thread's latest run, with the repository's guidance.

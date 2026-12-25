@@ -4344,6 +4344,16 @@ impl Runner {
             return Some(why);
         }
 
+        if step == AutopilotStep::Open {
+            let closed = lock(&self.issue_closed).clone();
+            if closed.is_some_and(|closed| closed(pipeline.number)) {
+                return Some(format!(
+                    "issue #{} was closed on GitHub while it was worked on",
+                    pipeline.number
+                ));
+            }
+        }
+
         let nothing_to_send = match step {
             AutopilotStep::Open => pipeline
                 .pull_text

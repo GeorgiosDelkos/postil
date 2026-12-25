@@ -197,9 +197,23 @@ const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
 /// Callback invoked after a pull request merges (inside Postil or confirmed via `gh pr view`)
 /// so Site can prune the Hub cache, retire linked planning sessions, and retire sibling
-/// pipelines for the repo. Arguments: `(repo_root, pr_number, issue_numbers, skip_id)`.
-pub(crate) type PrMergedCallback =
-    Arc<dyn Fn(&Path, Option<u64>, &[u64], Option<&str>) + Send + Sync>;
+/// pipelines for the repo.
+pub(crate) type PrMergedCallback = Arc<dyn Fn(&Path, &MergedPull<'_>) + Send + Sync>;
+
+/// A pull request that merged, and what goes with it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MergedPull<'a> {
+    pub(crate) number: Option<u64>,
+    /// Whether GitHub closed the issues it names ([`crate::github::merged_into_default`]).
+    pub(crate) closes_issues: bool,
+    /// The issues its own work was for: closed with it, or none when it closes none.
+    pub(crate) issues: &'a [u64],
+    /// The work item to keep all the same.
+    pub(crate) skip_id: Option<&'a str>,
+}
+
+/// Says whether issue `number` of the repository is known to be closed on GitHub.
+pub(crate) type IssueClosedCheck = Arc<dyn Fn(u64) -> bool + Send + Sync>;
 
 /// Callback invoked after a draft pull request is opened via [`Runner::open_pull_request`] so
 /// Site can immediately add it to the Hub PR list and trigger a background refresh.
@@ -485,6 +499,9 @@ pub(crate) struct Runner {
     /// Asked before Autopilot's step of a pipeline it launched is taken; none wired reads as
     /// on ([`Runner::set_autopilot_on_check`]).
     autopilot_on: Mutex<Option<AutopilotOnCheck>>,
+    /// Asked before Autopilot opens the pull request of an issue's work; none wired reads as
+    /// open.
+    issue_closed: Mutex<Option<IssueClosedCheck>>,
     /// Told of each request a run leaves to the engineer, and of a stage stopped as nobody
     /// answered it ([`Runner::request_opened`]).
     request_callback: Mutex<Option<RunRequestCallback>>,
@@ -625,6 +642,7 @@ impl Runner {
             pr_opened_callback: Mutex::new(None),
             autopilot_ended_callback: Mutex::new(None),
             autopilot_on: Mutex::new(None),
+            issue_closed: Mutex::new(None),
             request_callback: Mutex::new(None),
             asked: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -696,6 +714,12 @@ impl Runner {
         *lock(&self.autopilot_on) = Some(check);
     }
 
+    /// Wires what says whether an issue was closed on GitHub: Autopilot opens no pull request for
+    /// one that was.
+    pub(crate) fn set_issue_closed_check(&self, check: IssueClosedCheck) {
+        *lock(&self.issue_closed) = Some(check);
+    }
+
     /// Wires the callback told of each request a run leaves to the engineer, of its closing,
     /// and of a stage stopped as nobody answered it ([`Runner::request_opened`]).
     pub(crate) fn set_request_callback(&self, cb: RunRequestCallback) {
@@ -756,18 +780,13 @@ impl Runner {
         }
     }
 
-    /// Notifies Site (if wired) that `pr_number` (and any `issue_numbers`) merged in this repo.
-    /// Returns `true` if a callback was registered and invoked.
-    pub(super) fn notify_pr_merged(
-        &self,
-        pr_number: Option<u64>,
-        issue_numbers: &[u64],
-        skip_id: Option<&str>,
-    ) -> bool {
+    /// Notifies Site (if wired) that `merged` merged in this repo. Returns `true` if a callback
+    /// was registered and invoked.
+    pub(super) fn notify_pr_merged(&self, merged: &MergedPull<'_>) -> bool {
         let Some(cb) = lock(&self.pr_merged_callback).clone() else {
             return false;
         };
-        cb(self.repo.root(), pr_number, issue_numbers, skip_id);
+        cb(self.repo.root(), merged);
 
         true
     }
