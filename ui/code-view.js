@@ -24,7 +24,7 @@ import { scrollToMarkdownAnchor } from "./markdown-links.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown-targets.js";
 import { lineText, onLines } from "./note-place.js";
-import { segmented } from "./settings-controls.js";
+import { controlButton, segmented } from "./settings-controls.js";
 import { shouldReveal, whyNotShown } from "./tree.js";
 import { uiIcon } from "./ui-icons.js";
 
@@ -383,10 +383,24 @@ export function codeView({
         (mode) => setMarkdownMode(mode),
         { label: "Markdown view" },
       );
+      toggle.classList.add("markdown-mode");
+
+      // In its place where the pane is too narrow for both choices (styles/work.css).
+      const [other, text] =
+        markdownMode === "source" ? ["rendered", "Rendered"] : ["source", "Source"];
+      const swap = controlButton(
+        text,
+        "markdown-mode-other",
+        () => setMarkdownMode(other),
+        "markdown-mode-other",
+      );
+      swap.setAttribute("aria-label", `Show ${text.toLowerCase()}`);
+
       keepFocus(meta, () =>
         meta.replaceChildren(
           ...memories,
           toggle,
+          swap,
           el("span", "meta-counts", countText(state.file.lines.length, "line")),
         ),
       );

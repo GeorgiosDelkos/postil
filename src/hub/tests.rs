@@ -77,7 +77,7 @@ fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
     // A start goes on from the highest event id kept, so none repeats a stored one.
     let mut seq = 41;
     let mut store = EventStore::default();
-    store.push_many(events::diff_items(
+    store.push_many(events::tests::diff_items(
         &[],
         &[evaluate_issue(
             "/b",
@@ -182,7 +182,7 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
 
     let (one, two) = (manager(Arc::default()), manager(Arc::clone(&told)));
     let mut seq = 0;
-    let from_b = events::diff_items(
+    let from_b = events::tests::diff_items(
         &[],
         &[evaluate_issue(
             "/b",
@@ -1392,7 +1392,7 @@ fn a_repository_removed_by_another_path_takes_its_events_and_tells_the_page() {
         let mut seq = 0;
         for path in [alias.as_str(), "/gone", "/kept", "/unlisted"] {
             let issue = evaluate_issue(path, "o/r", sample_issue(1, "t", &[]), vec![], &[]);
-            let raised = events::diff_items(&[], &[issue], 1, &mut seq);
+            let raised = events::tests::diff_items(&[], &[issue], 1, &mut seq);
             assert_eq!(raised.len(), 1);
             inner.events.push_many(raised);
         }
@@ -1494,7 +1494,7 @@ fn a_repository_removed_takes_the_events_only_another_window_holds() {
             added_at: 1,
         });
         let issue = evaluate_issue(path, "o/r", sample_issue(1, "t", &[]), vec![], &[]);
-        theirs.extend(events::diff_items(&[], &[issue], 1, &mut seq));
+        theirs.extend(events::tests::diff_items(&[], &[issue], 1, &mut seq));
     }
     events::save_events_file(&events_file, theirs, &[]);
 

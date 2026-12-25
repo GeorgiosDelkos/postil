@@ -125,6 +125,7 @@ function repoEntry(repo) {
     syncing: Boolean(repo.syncing),
     error: repo.error ?? null,
     lastSynced: repo.lastSynced ?? null,
+    cutLists: repo.cutLists ?? [],
     rawItems: [],
   };
 }
@@ -134,7 +135,7 @@ function repoEntry(repo) {
 function closedSince(pipe, repo) {
   if (!((repo.lastSynced ?? 0) > (pipe.createdAt ?? Infinity))) return false;
 
-  return listsAll(repo.rawItems, pipe.kind);
+  return listsAll(repo, pipe.kind);
 }
 
 // How the pull request pipeline `pipe` works on ended, as its thread's record says ("merged" or

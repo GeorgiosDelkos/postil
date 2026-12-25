@@ -497,10 +497,10 @@ test("a plan leaves with the issue it was published as, once that is read as clo
     publishedIssues: [{ number: 10, role: "issue" }],
     updatedAt: 1000,
   };
-  const plansShown = (over, lastSynced = 2000, items = [], pinnedWorkKeys = []) => {
-    const repos = [{ path: "/r", name: "r", selected: true, lastSynced }];
+  const plansShown = (over, lastSynced = 2000, pinnedWorkKeys = [], cutLists = []) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced, cutLists }];
     const model = buildUnifiedHubModel({
-      hubView: { repos, items, events: [] },
+      hubView: { repos, items: [], events: [] },
       plans: [{ ...plan, ...over }],
       activeRepoPath: "/r",
       pinnedWorkKeys,
@@ -508,17 +508,15 @@ test("a plan leaves with the issue it was published as, once that is read as clo
     return model.draftPlans.length;
   };
   assert.equal(plansShown({}), 0, "closed");
-  assert.equal(plansShown({}, 2000, [], ["plan:P1"]), 1, "text in it is not saved");
+  assert.equal(plansShown({}, 2000, ["plan:P1"]), 1, "text in it is not saved");
   assert.equal(plansShown({}, 1030), 1, "GitHub may not list it yet");
   assert.equal(plansShown({}, null), 1, "never read");
   assert.equal(plansShown({ publishedIssues: [] }), 1, "a draft");
   assert.equal(plansShown({ activeRunId: "R1" }), 1, "a planner is at it");
   const left = [{ id: "S1", title: "Second half", included: true }];
   assert.equal(plansShown({ subIssues: left }), 1, "part of it is not published");
-  const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
-  const many = Array.from({ length: 100 }, (_, index) => issue(index + 100));
-  assert.equal(plansShown({}, 2000, many), 1, "the list may be cut");
-  assert.equal(plansShown({}, 2000, many.slice(1)), 0);
+  assert.equal(plansShown({}, 2000, [], ["issue"]), 1, "the list was cut");
+  assert.equal(plansShown({}, 2000, [], ["pullRequest"]), 0);
 });
 
 // #297: merging an issue's pull request takes the issue off the Hub at once, and the server
@@ -536,8 +534,8 @@ test("a plan made for an issue leaves with it once the issue is read as closed",
     updatedAt: 5000,
   };
   const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
-  const shown = (items, lastSynced = 2000, over = {}) => {
-    const repos = [{ path: "/r", name: "r", selected: true, lastSynced }];
+  const shown = (items, lastSynced = 2000, over = {}, cutLists = []) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced, cutLists }];
     const model = buildUnifiedHubModel({
       hubView: { repos, items, events: [] },
       plans: [{ ...plan, ...over }],
@@ -554,8 +552,7 @@ test("a plan made for an issue leaves with it once the issue is read as closed",
   assert.deepEqual(shown([], 900), [1, null], "read before the plan");
   assert.deepEqual(shown([], 2000, { createdAt: undefined }), [1, null], "made when, unknown");
   assert.deepEqual(shown([], 2000, { activeRunId: "R1" }), [1, null], "a planner is at it");
-  const many = Array.from({ length: 100 }, (_, index) => issue(index + 100));
-  assert.deepEqual(shown(many), [1, null], "the list may be cut");
+  assert.deepEqual(shown([], 2000, {}, ["issue"]), [1, null], "the list was cut");
 });
 
 test("an item knows the last run that could change its work, which a review is told old by", () => {
@@ -1047,9 +1044,9 @@ test("work whose issue closed on GitHub since it began says so, once a whole lis
     stages: [{ kind: "implement", label: "Implementer", status: "running", runId: "R1" }],
   };
   const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
-  const says = (lastSynced, items = []) => {
+  const says = (lastSynced, items = [], cutLists = []) => {
     const model = buildUnifiedHubModel({
-      hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced }], items },
+      hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced, cutLists }], items },
       pipelines: [pipe],
       activeRepoPath: "/r",
     });
@@ -1060,11 +1057,10 @@ test("work whose issue closed on GitHub since it began says so, once a whole lis
       laneOf(item).why.startsWith("Issue closed on GitHub"),
     ];
   };
-  const others = Array.from({ length: 100 }, (_, index) => issue(index + 100));
 
   assert.deepEqual(says(2000), [true, true]);
   assert.deepEqual(says(900), [false, false], "read before it began");
-  assert.deepEqual(says(2000, others), [false, false], "the list may be cut");
+  assert.deepEqual(says(2000, [], ["issue"]), [false, false], "the list was cut");
   assert.deepEqual(says(2000, [issue(1)]), [false, false], "open");
 });
 
