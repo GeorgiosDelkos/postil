@@ -791,10 +791,9 @@ boolean today and becomes a lookup.
 - `tools/list` lacks a tool Postil calls: the tab says this hippius-mem does not match, with
   both versions.
 - The process dies: restarted once on the next call; a second death in a minute is reported
-  and not retried until Rescan.
+  and not retried until Check in Settings.
 - A call takes over 10 seconds: reported; the queue moves on.
-- The queue is full (the engineer opens files quickly): the oldest pending recall for a file
-  no longer open is dropped.
+- The engineer opens files quickly: the pending recalls for a file no longer open are dropped.
 - Every pointer is weak: "Nothing recorded for this file". None at all: the same.
 - A memory id is checked against `^mem_[0-9A-Z]+$` before it is used in a request.
 - A body is a teammate's text: Markdown subset, never HTML, and cut at 64 KiB in the dialog.

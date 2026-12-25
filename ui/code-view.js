@@ -367,13 +367,9 @@ export function codeView({
   function renderHeader(path) {
     const parts = path.split("/");
     const crumbs = $("crumbs");
-    crumbs.replaceChildren(
-      parts
-        .slice(0, -1)
-        .map((part) => `${part} / `)
-        .join(""),
-    );
-    crumbs.append(el("b", "", parts.at(-1)));
+    const folders = parts.slice(0, -1).map((part) => `${part} / `);
+    crumbs.replaceChildren(el("b", "", parts.at(-1)));
+    if (folders.length > 0) crumbs.prepend(el("span", "crumb-folders", folders.join("")));
     const meta = $("file-meta");
     const memories = state.file ? [...loadingInHeader(), ...memoriesInHeader()] : [];
     if (state.file && isMarkdownFile()) {
@@ -396,7 +392,7 @@ export function codeView({
       );
     } else {
       const count = state.file ? countText(state.file.lines.length, "line") : "";
-      keepFocus(meta, () => meta.replaceChildren(...memories, count));
+      keepFocus(meta, () => meta.replaceChildren(...memories, el("span", "meta-counts", count)));
     }
   }
 
@@ -405,7 +401,8 @@ export function codeView({
     if (!state.memoriesLoading) return [];
 
     const said = el("span", "memory-loading");
-    said.append(uiIcon("refresh"), "Loading memories…");
+    said.title = "Loading memories…";
+    said.append(uiIcon("refresh"), el("span", "memory-loading-words", said.title));
 
     return [said];
   }

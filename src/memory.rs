@@ -61,8 +61,9 @@
 //! which alone owns the server; the routes only queue a task and answer with what is known: the
 //! answer, or "pending", and the page asks again, after 250 ms and then less often, up to every 2 s
 //! (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds
-//! [`QUEUE_CAP`] tasks at most, each once; a full queue drops the oldest recall for a file that is
-//! no longer open, then the oldest other recall or read, and never a refresh or a remember. Answers
+//! [`QUEUE_CAP`] tasks at most, each once. Opening a file drops the recalls queued for the one
+//! before, and a full queue the oldest recall or read, the open file's last, and never a refresh or
+//! a remember. Answers
 //! are kept for the session, the latest 256 recalls, 256 files' tied memories and 256 reads, a
 //! failure only until it is read once, so asking again runs the call again. A refresh or a
 //! remember that succeeds, a new check, a set up, a Rescan and another project drop them. A
@@ -233,8 +234,8 @@ const ANSWERS_CAP: usize = 256;
 const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memory to see \
                            what it holds before trying again.";
 
-/// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
-/// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
+/// The most tasks queued for the memory thread. Arbitrary: far above what the page asks for in
+/// the seconds a slow recall takes, and small enough that the oldest is still wanted.
 const QUEUE_CAP: usize = 32;
 
 /// The most memories tied to one file that are asked for. Arbitrary: more marks than a file's
@@ -1034,8 +1035,8 @@ impl Memory {
 /// The memory server's side of [`Memory`] (module docs, "The memory server").
 impl Memory {
     /// The recall for the open file `path`, and the label of the node selected in it when
-    /// there is one, as far as it is known. Marks `path` as the file open now, so a full queue
-    /// keeps its recall. Never waits for the call.
+    /// there is one, as far as it is known. Marks `path` as the file open now, whose recalls
+    /// alone stay queued. Never waits for the call.
     ///
     /// # Errors
     ///
@@ -1050,8 +1051,6 @@ impl Memory {
             text: cut(text),
             file: Some(path.to_owned()),
         };
-        self.lock().calls.open_file = Some(path.to_owned());
-
         self.recall(query)
     }
 
@@ -1064,22 +1063,22 @@ impl Memory {
     ///
     /// As [`Memory::recall_file`].
     pub(crate) fn tied_to(&self, path: &str) -> Result<Reply<Recall>> {
-        {
-            let mut inner = self.lock();
-            let unnamed = inner
-                .project
-                .as_ref()
-                .is_some_and(|project| project.repo.is_none());
-            if unnamed {
-                return Ok(Reply::Ready(Recall::default()));
-            }
-
-            inner.calls.open_file = Some(path.to_owned());
+        let unnamed = self
+            .lock()
+            .project
+            .as_ref()
+            .is_some_and(|project| project.repo.is_none());
+        if unnamed {
+            return Ok(Reply::Ready(Recall::default()));
         }
 
         let path = path.to_owned();
 
-        self.ask(Task::Tied(path.clone()), |calls| calls.tied.settled(&path))
+        self.ask(Task::Tied(path.clone()), |calls| {
+            calls.show(&path);
+
+            calls.tied.settled(&path)
+        })
     }
 
     /// The recall for `text`, a run's prompt and changed paths, cut at [`RECALL_TEXT_LIMIT`].
@@ -1114,8 +1113,14 @@ impl Memory {
     }
 
     fn recall(&self, query: Query) -> Result<Reply<Recall>> {
-        let text = query.text.clone();
-        self.ask(Task::Recall(query), |calls| calls.recalls.settled(&text))
+        let Query { text, file } = query.clone();
+        self.ask(Task::Recall(query), |calls| {
+            if let Some(path) = &file {
+                calls.show(path);
+            }
+
+            calls.recalls.settled(&text)
+        })
     }
 
     /// Memory `id` whole, its history with it, as far as it is known.
@@ -2304,7 +2309,7 @@ impl Memory {
         }
 
         let error = format!(
-            "{PROGRAM} {how} twice within {}, and is not started again until Rescan in \
+            "{PROGRAM} {how} twice within {}, and is not started again until Check in \
              Settings{}",
             duration_words(self.restart_window),
             last_words(stderr)
@@ -2331,7 +2336,7 @@ impl Memory {
 
         let error = format!(
             "{PROGRAM} did not answer within {} twice in a row on starting, and is not started \
-             again until Rescan in Settings",
+             again until Check in Settings",
             duration_words(self.first_call_timeout)
         );
         calls.health = Health::Halted(error.clone());
@@ -2655,6 +2660,20 @@ enum Task {
 }
 
 impl Task {
+    /// The file a page's recall is for.
+    fn file(&self) -> Option<&str> {
+        match self {
+            Self::Recall(query) => query.file.as_deref(),
+            Self::Tied(path) => Some(path),
+            Self::Detail(_)
+            | Self::Refresh
+            | Self::Remember(_)
+            | Self::Review(_)
+            | Self::HubRecall(_)
+            | Self::Taste(_) => None,
+        }
+    }
+
     /// The [`Asker::id`] of a task a caller waits on.
     fn asker_id(&self) -> Option<u64> {
         match self {
@@ -2783,7 +2802,7 @@ struct Calls {
     /// Counts the projects opened. A task's answer is stored only in the epoch it was taken
     /// in, and a server of an older one is stopped.
     epoch: u64,
-    /// The file the page shows, the one whose recall a full queue keeps.
+    /// The file the page shows, the only one with recalls queued ([`Calls::show`]).
     open_file: Option<String>,
     /// At most [`QUEUE_CAP`] tasks, each once, none of them `running`.
     queue: VecDeque<Task>,
@@ -2868,8 +2887,20 @@ impl Calls {
         }
     }
 
+    /// The page shows the file at `path` from now on. The recalls queued for another file go: no
+    /// page waits for them, and the open file's would wait behind each.
+    fn show(&mut self, path: &str) {
+        if self.open_file.as_deref() == Some(path) {
+            return;
+        }
+
+        self.open_file = Some(path.to_owned());
+        self.queue
+            .retain(|task| task.file().is_none_or(|file| file == path));
+    }
+
     /// Queues `task` unless it is queued or running already. A full queue drops one first:
-    /// the oldest recall for a file that is not open, else the oldest recall or read. A
+    /// the oldest recall or read that is not for the open file, else the oldest that is. A
     /// refresh, a remember and a review's recall are never dropped: each is a click the page,
     /// or a stage's start, waits on, and a dropped remember would lose the engineer's text.
     /// Returns false, queuing nothing, when the queue is full of those.
@@ -2877,16 +2908,8 @@ impl Calls {
         if self.running.as_ref() == Some(&task) || self.queue.contains(&task) {
             return true;
         }
+
         if self.queue.len() == QUEUE_CAP {
-            let open = self.open_file.as_deref();
-            let closed_file = self.queue.iter().position(|queued| {
-                let file = match queued {
-                    Task::Recall(query) => query.file.as_deref(),
-                    Task::Tied(path) => Some(path.as_str()),
-                    _ => None,
-                };
-                file.is_some() && file != open
-            });
             let droppable = |queued: &Task| match queued {
                 Task::Recall(_)
                 | Task::Tied(_)
@@ -2895,11 +2918,14 @@ impl Calls {
                 | Task::Taste(_) => true,
                 Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
             };
-            let Some(index) = closed_file.or_else(|| self.queue.iter().position(droppable)) else {
+            let of_no_file = |queued: &Task| droppable(queued) && queued.file().is_none();
+            let found = self.queue.iter().position(of_no_file);
+            let Some(index) = found.or_else(|| self.queue.iter().position(droppable)) else {
                 return false;
             };
             self.queue.remove(index);
         }
+
         self.queue.push_back(task);
 
         true

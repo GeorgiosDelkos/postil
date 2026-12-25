@@ -967,6 +967,27 @@ body.tray-collapsed > #divider-tray {
   color: var(--text-strong);
 }
 
+/* In a narrow pane a file's folders are cut before its name is. */
+.crumbs:has(> .crumb-folders) {
+  display: flex;
+}
+
+.crumb-folders,
+.crumb-folders + b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crumb-folders + b {
+  flex: none;
+  max-width: 100%;
+}
+
+.crumb-folders {
+  /* Keeps the space after the last slash. */
+  white-space: pre;
+}
+
 /* A pane with no file open still names what it is for, rather than showing an empty bar. */
 .crumbs:empty::before {
   content: "No file open";
@@ -1910,4 +1931,3 @@ button.repo-name:hover {
   color: var(--text-strong);
   border-color: var(--text-muted);
 }
-
