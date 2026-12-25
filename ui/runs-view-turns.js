@@ -105,7 +105,17 @@ export function buildChecksList(turn, labelled) {
 }
 
 // `bare` leaves out the turn's name and state, for a run of one turn: the card on top has them.
-export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bare = false }) {
+// `drawHeld(draw)` writes more of a reply without moving what is read under it.
+export function buildTurnSection({
+  turn,
+  index,
+  summed,
+  tab,
+  runs,
+  streamed,
+  drawHeld,
+  bare = false,
+}) {
   const sec = el("section", `runs-detail-section runs-turn-section${bare ? " is-bare" : ""}`);
   sec.dataset.run = turn.id;
   const head = el("div", "runs-turn-head");
@@ -146,14 +156,16 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
           raf = null;
           if (!current.isConnected) return;
 
-          if (placeholder) {
-            const prose = el("div", "work-prose-card hub-prose run-message runs-turn-reply");
-            current.replaceWith(prose);
-            current = prose;
-            placeholder = false;
-          }
+          drawHeld(() => {
+            if (placeholder) {
+              const prose = el("div", "work-prose-card hub-prose run-message runs-turn-reply");
+              current.replaceWith(prose);
+              current = prose;
+              placeholder = false;
+            }
 
-          fillMarkdown(current, reply);
+            fillMarkdown(current, reply);
+          });
         });
       });
     };

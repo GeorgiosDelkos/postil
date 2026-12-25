@@ -523,17 +523,22 @@ export function runsView({
 
   const turnSections = () => [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")];
 
-  // How far the turn `section` stands under the top of what shows of the detail.
+  // What a thread's page is read by, each found again after a draw: its turns by their run, and a
+  // lane's findings, which have none.
+  const readSections = () => [
+    ...ui.dom.detailBody.querySelectorAll(".runs-turn-section, .work-findings-section"),
+  ];
+
+  // How far `section` stands under the top of what shows of the detail.
   const underTop = (section) =>
     section.getBoundingClientRect().top - ui.dom.detailBody.getBoundingClientRect().top;
 
-  // The turn at the top of the detail once scrolled to, `{ run, at }`, or null: a newer turn, or
-  // more of a reply, is drawn over it, and would push it down as it is read. What stands over all
-  // the turns is not one, and stays where it is by itself.
+  // The turn, or the findings, at the top of the detail once scrolled to, `{ run, at }`, or null: a
+  // newer turn, or more of a reply, is drawn over it, and would push it down as it is read.
   function turnBeingRead() {
     if (ui.dom.detailBody.scrollTop === 0) return null;
 
-    const sections = turnSections();
+    const sections = readSections();
     if (sections.length === 0 || underTop(sections[0]) >= 1) return null;
 
     const read = sections.find((section) => underTop(section) + section.offsetHeight > 0);
@@ -545,10 +550,21 @@ export function runsView({
     return read ? { run: read.dataset.run, at: underTop(read) - missed } : null;
   }
 
+  // Has `draw` write more of a reply, outside a render, with what is read held in its place. The
+  // message just sent stays the one in view (`showSentTurn`).
+  function drawHeld(draw) {
+    const reading = turnBeingRead();
+    const sent = ui.followSent;
+    const isSentInView = sent !== null && sent.at === ui.dom.detailBody.scrollTop;
+    draw();
+    if (reading) holdTurn(reading);
+    if (isSentInView) sent.at = ui.dom.detailBody.scrollTop;
+  }
+
   // Scrolls the detail so that the turn `run` stands `at` under its top again, within the pixel a
   // scroll is rounded to.
   function holdTurn({ run, at }) {
-    const section = turnSections().find(({ dataset }) => dataset.run === run);
+    const section = readSections().find(({ dataset }) => dataset.run === run);
     if (!section) return;
 
     const { detailBody } = ui.dom;
@@ -2117,7 +2133,9 @@ export function runsView({
   }
 
   function renderTurnSection(turn, index, summed, tab, bare = false) {
-    return buildTurnSection({ turn, index, summed, tab, runs, streamed: ui.streamed, bare });
+    const { streamed } = ui;
+
+    return buildTurnSection({ turn, index, summed, tab, runs, streamed, drawHeld, bare });
   }
 
   // The warning over a follow-up to `latest` while its agent is not started in its repository,

@@ -304,6 +304,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* What is read is held in place by runs-view.js (`holdTurn`): not every WebKit does it. */
+  overflow-anchor: none;
   padding: 24px 28px 56px;
   display: flex;
   flex-direction: column;

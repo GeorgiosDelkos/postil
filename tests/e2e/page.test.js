@@ -1444,7 +1444,7 @@ async function inView(page, id) {
 
 // Opens a lane that built (R1) and took a message (R2). A request `late(path, asked)` is true for
 // is answered only once `answerLate` is called: `asked` is the message sent, null before.
-async function openWorkedLane(t, { late = () => false, record = {} } = {}) {
+async function openWorkedLane(t, { late = () => false, record = {}, findings = [] } = {}) {
   const { page } = await openProject(t, "plain");
   const live = [];
   let read;
@@ -1458,6 +1458,7 @@ async function openWorkedLane(t, { late = () => false, record = {} } = {}) {
     stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
     implementRunId: "R1",
     currentStage: 0,
+    findings,
   };
   const run = (id, more) => ({
     id,
@@ -1581,21 +1582,21 @@ async function readRunsAgain(page) {
   await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
 }
 
-test("a message being read stays where it is as a review starts over it and its reply grows", async (t) => {
-  const { page, runs, run, live } = await openWorkedLane(t);
-  const message = page.locator('#hub .runs-turn-section[data-run="R2"]');
-  const top = () => message.evaluate((node) => Math.round(node.getBoundingClientRect().top));
-  // Drawn for good: a draw under way would replace what is scrolled to.
-  await message.waitFor({ state: "attached" });
+// Scrolls the lane `by` past the top of `section`, once drawn for good: a draw under way would
+// replace it. Resolves to a function that reads where it stands.
+async function readFrom(page, section, by) {
+  await section.waitFor({ state: "attached" });
   await readRunsAgain(page);
-  const under = await page
-    .locator("#hub .runs-detail-body")
-    .evaluate((body) => body.getBoundingClientRect().top);
-  await page
-    .locator("#hub .runs-detail-body")
-    .evaluate((body, by) => (body.scrollTop += by), (await top()) - under + 100);
-  const read = await top();
+  const top = () => section.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  const body = page.locator("#hub .runs-detail-body");
+  const under = (await top()) - (await body.evaluate((node) => node.getBoundingClientRect().top));
+  await body.evaluate((node, past) => (node.scrollTop += past), under + by);
 
+  return top;
+}
+
+// Starts a review of the lane, drawn over what it has. Its reply then grows by `grow()`.
+async function startReview({ page, runs, run, live }) {
   runs.R3 = run("R3", {
     status: "running",
     endedAt: null,
@@ -1605,13 +1606,40 @@ test("a message being read stays where it is as a review starts over it and its 
   await readRunsAgain(page);
   const review = page.locator('#hub .runs-turn-section[data-run="R3"]');
   await review.waitFor({ state: "attached" });
-  assert.equal(await top(), read);
 
-  const height = await review.evaluate((node) => node.offsetHeight);
-  runs.R3.entries.push({ kind: "message", text: "One more line.\n\n".repeat(80) });
-  runs.R3.total = 2;
-  await readRunsAgain(page);
-  assert.ok((await review.evaluate((node) => node.offsetHeight)) > height, "the reply grew");
+  return async () => {
+    const height = await review.evaluate((node) => node.offsetHeight);
+    runs.R3.entries.push({ kind: "message", text: "One more line.\n\n".repeat(80) });
+    runs.R3.total = 2;
+    await page.evaluate(() => window.postil.runChanged());
+    await page.waitForFunction(
+      (was) => document.querySelector('#hub [data-run="R3"]').offsetHeight > was,
+      height,
+    );
+  };
+}
+
+test("a message being read stays where it is as a review starts over it and its reply grows", async (t) => {
+  const lane = await openWorkedLane(t);
+  const message = lane.page.locator('#hub .runs-turn-section[data-run="R2"]');
+  const top = await readFrom(lane.page, message, 100);
+  const read = await top();
+
+  const grow = await startReview(lane);
+  assert.equal(await top(), read);
+  await grow();
+  assert.equal(await top(), read);
+});
+
+test("a lane's findings being read stay where they are as a review starts over them", async (t) => {
+  const findings = [{ id: "F1", severity: "high", text: "It leaks.", path: "src/a.rs", line: 1 }];
+  const lane = await openWorkedLane(t, { findings });
+  const top = await readFrom(lane.page, lane.page.locator("#hub .work-findings-section"), 20);
+  const read = await top();
+
+  const grow = await startReview(lane);
+  assert.equal(await top(), read);
+  await grow();
   assert.equal(await top(), read);
 });
 
