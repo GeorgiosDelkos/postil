@@ -392,43 +392,61 @@ fn diff_pr_transition(
 }
 
 /// Per kind, the creation time of the oldest item of a list that `gh` cut at
-/// [`crate::github::LIST_LIMIT`], or `None` for a list it gave whole.
-type ListCut<'a> = [(WorkKind, Option<&'a str>); 2];
-
-fn list_cut(items: &[HubItem]) -> ListCut<'_> {
-    [WorkKind::Issue, WorkKind::PullRequest].map(|kind| {
-        let listed: Vec<&str> = items
-            .iter()
-            .filter(|i| i.kind == kind && !i.created_here)
-            .map(|i| i.created_at.as_str())
-            .collect();
-        let oldest = (listed.len() > crate::github::LIST_LIMIT)
-            .then(|| listed.into_iter().min())
-            .flatten();
-        (kind, oldest)
-    })
+/// [`crate::github::LIST_LIMIT`], or `None` for a list it gave whole. Taken from the lists as
+/// GitHub gave them ([`Self::of`]) and kept beside the snapshot made of them: what is merged or
+/// closed here leaves the snapshot, which by its length would then look whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ListCut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issues: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pulls: Option<String>,
 }
 
-/// Whether `item`, missing from `items`, a repository's snapshot, may still be open past the
-/// end of one of its lists that `gh` cut at [`crate::github::LIST_LIMIT`]: then its absence
-/// says nothing about it being closed.
-pub(crate) fn may_be_past_the_end(items: &[HubItem], item: &HubItem) -> bool {
-    past_the_end(&list_cut(items), item)
-}
+impl ListCut {
+    /// Where the lists of `fetched`, a full fetch with nothing added or taken out, were cut.
+    pub(crate) fn of(fetched: &[HubItem]) -> Self {
+        let oldest = |kind| {
+            let listed = || fetched.iter().filter(move |item| item.kind == kind);
+            (listed().count() > crate::github::LIST_LIMIT)
+                .then(|| listed().map(|item| item.created_at.clone()).min())
+                .flatten()
+        };
 
-/// Whether `item` may be open past the end of a list `cut` describes: no newer than its oldest.
-fn past_the_end(cut: &ListCut<'_>, item: &HubItem) -> bool {
-    cut.iter().any(|(kind, oldest)| {
-        *kind == item.kind && oldest.is_some_and(|oldest| item.created_at.as_str() <= oldest)
-    })
+        Self {
+            issues: oldest(WorkKind::Issue),
+            pulls: oldest(WorkKind::PullRequest),
+        }
+    }
+
+    fn oldest(&self, kind: WorkKind) -> Option<&str> {
+        match kind {
+            WorkKind::Issue => self.issues.as_deref(),
+            WorkKind::PullRequest => self.pulls.as_deref(),
+        }
+    }
+
+    /// Whether the list of `kind` was given whole: what is not in it is not open.
+    pub(crate) fn is_whole(&self, kind: WorkKind) -> bool {
+        self.oldest(kind).is_none()
+    }
+
+    /// Whether `item`, missing from the lists, may still be open past the end of a cut one, as
+    /// it is no newer than its oldest: then its absence says nothing about it being closed.
+    pub(crate) fn may_hide(&self, item: &HubItem) -> bool {
+        self.oldest(item.kind)
+            .is_some_and(|oldest| item.created_at.as_str() <= oldest)
+    }
 }
 
 /// Computes typed [`HubEvent`] transitions between a repository's previous snapshot and its new
-/// snapshot. Callers should skip diffing on the very first cold sync of a newly added repository
-/// so pre-existing issues and PRs do not trigger a burst of notifications.
+/// snapshot, each with where its lists were cut. Callers should skip diffing on the very first
+/// cold sync of a newly added repository so pre-existing issues and PRs do not trigger a burst of
+/// notifications.
 pub(crate) fn diff_items(
-    prev: &[HubItem],
-    next: &[HubItem],
+    (prev, prev_cut): (&[HubItem], &ListCut),
+    (next, next_cut): (&[HubItem], &ListCut),
     now: u64,
     seq: &mut u64,
 ) -> Vec<HubEvent> {
@@ -439,12 +457,11 @@ pub(crate) fn diff_items(
     // A list as long as `gh` gives holds the newest only (`github::LIST_LIMIT`): an item older
     // than its oldest may be open past the end. One missing from such a list is not closed, and
     // one back in the next is not newly opened, unless it is newer than what that list held.
-    let (prev_cut, next_cut) = (list_cut(prev), list_cut(next));
     let mut out = Vec::new();
 
     for item in next {
         match prev_map.get(&(item.kind, item.number)) {
-            None if past_the_end(&prev_cut, item) => {}
+            None if prev_cut.may_hide(item) => {}
             None => {
                 out.push(make_event(item, HubEventKind::opened(item.kind), now, seq));
                 // Failed before it was first seen (between two syncs): no later snapshot can
@@ -474,7 +491,7 @@ pub(crate) fn diff_items(
     }
 
     for old in prev {
-        if !listed.contains(&(old.kind, old.number)) && !past_the_end(&next_cut, old) {
+        if !listed.contains(&(old.kind, old.number)) && !next_cut.may_hide(old) {
             let kind = match old.kind {
                 WorkKind::Issue => HubEventKind::IssueClosed,
                 WorkKind::PullRequest => HubEventKind::PrClosedOrMerged,
@@ -491,6 +508,18 @@ pub(crate) mod tests {
     use super::*;
     use crate::github::{GhIssue, GhPr};
     use crate::hub::{evaluate_issue, evaluate_pr};
+
+    /// [`super::diff_items`] of two snapshots that are each as GitHub gave them.
+    pub(crate) fn diff_items(
+        prev: &[HubItem],
+        next: &[HubItem],
+        now: u64,
+        seq: &mut u64,
+    ) -> Vec<HubEvent> {
+        let (prev_cut, next_cut) = (ListCut::of(prev), ListCut::of(next));
+
+        super::diff_items((prev, &prev_cut), (next, &next_cut), now, seq)
+    }
 
     fn make_issue(number: u64, title: &str, updated_at: &str) -> HubItem {
         evaluate_issue(
@@ -702,25 +731,17 @@ pub(crate) mod tests {
         let short = list(&mut (3..=10));
         assert!(kinds(&short, &list(&mut (4..=10))).contains(&(3, HubEventKind::IssueClosed)));
 
-        // Nor is one only an issue created here, and not listed yet, makes as long as a full one.
-        let mut padded = list(&mut (2..limit + 1));
-        padded.push(HubItem {
-            created_here: true,
-            ..issue(limit + 1)
-        });
-        assert!(kinds(&full, &padded).contains(&(1, HubEventKind::IssueClosed)));
-
         // What Autopilot's queue asks of a snapshot: #1 may be open past the end of the full
         // list it fell off, #50 missing from among newer ones may not, nor #3 from a short one.
-        assert!(may_be_past_the_end(&pushed, &issue(1)));
+        assert!(ListCut::of(&pushed).may_hide(&issue(1)));
 
         // An issue made here, listed by `gh` for the first time, was not updated.
         let mut made = issue(5);
         made.created_here = true;
         made.revision = String::new();
         assert_eq!(kinds(&[made], &[issue(5)]), []);
-        assert!(!may_be_past_the_end(&closed, &issue(50)));
-        assert!(!may_be_past_the_end(&list(&mut (4..=10)), &issue(3)));
+        assert!(!ListCut::of(&closed).may_hide(&issue(50)));
+        assert!(!ListCut::of(&list(&mut (4..=10))).may_hide(&issue(3)));
     }
 
     /// CI's events compare the checks as they last settled: a run between two snapshots is

@@ -319,6 +319,7 @@ fn age_cached_fetch(fake: &Fake, then: u64) {
         SyncMarks {
             events_etag: cache.events_etag,
             full_fetch: Some((then, then)),
+            ..SyncMarks::default()
         },
     );
 }
@@ -2968,6 +2969,7 @@ fn other_window_fetched(fake: &Fake, items: &[HubItem], ago: u64) {
         SyncMarks {
             events_etag: Some("W/\"other\"".to_owned()),
             full_fetch: Some((landed - 2, landed)),
+            ..SyncMarks::default()
         },
     );
 }
@@ -3151,6 +3153,7 @@ fn a_full_fetch_another_window_started_before_this_one_s_is_not_taken_though_it_
         SyncMarks {
             events_etag: None,
             full_fetch: Some((now_secs() - 30, landed)),
+            ..SyncMarks::default()
         },
     );
 
@@ -3547,4 +3550,92 @@ fn how_a_pull_request_ended_is_not_asked_for_a_repository_that_raises_no_events(
 
     assert_eq!(fake.sync(true).items.len(), 0);
     assert_eq!(count_calls(&fake, "api graphql"), 1, "the first sync's own");
+}
+
+/// What is merged or closed here leaves the snapshot at once: a list GitHub cut short is no
+/// whole one for that, or an old pull request past its end would be said opened, or closed.
+#[test]
+fn a_merge_made_here_says_nothing_of_old_pull_requests_past_a_cut_list() {
+    let fake = Fake::new("hub-merged-of-many");
+    monitor(&fake);
+    lock(&fake.hub.inner).repos[0].selected = true;
+    fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+    fake.answer("issues", "[]", "", 0);
+
+    // Newest first, as `gh` lists them; a pull request's number tells its age.
+    let list = |numbers: &[u64]| {
+        let pull = |number: &u64| {
+            format!(
+                r#"{{"number":{number},"title":"Fix","url":"https://github.com/o/r/pull/{number}","headRefOid":"abc","createdAt":"2026-12-01T{:02}:{:02}:00Z","updatedAt":"2026-12-02T00:00:00Z"}}"#,
+                number / 60,
+                number % 60
+            )
+        };
+        let pulls: Vec<String> = numbers.iter().map(pull).collect();
+
+        fake.answer("prs", &format!("[{}]", pulls.join(",")), "", 0);
+        fake.sync(true);
+    };
+    let said = || {
+        let events = lock(&fake.hub.inner).events.all();
+
+        events.into_iter().map(|e| e.number).collect::<Vec<_>>()
+    };
+    let merge = |number| {
+        let mut inner = lock(&fake.hub.inner);
+        let state = inner.by_path.values_mut().next().unwrap();
+        state.record_closed(WorkKind::PullRequest, number);
+    };
+
+    // #50 to #150 are listed, and #49 is past the end.
+    let full: Vec<u64> = (50..=150).rev().collect();
+    list(&full);
+
+    // Merged here: the next list has #49 in its place, which is not opened.
+    merge(150);
+    list(&(49..=149).rev().collect::<Vec<_>>());
+    assert_eq!(said(), [0u64; 0]);
+
+    // #151 opens as #149 is merged here, and GitHub's list still has #149: #49 and #50 are pushed
+    // past its end, and are not gone.
+    merge(149);
+    list(
+        &std::iter::once(151)
+            .chain((51..=149).rev())
+            .chain([50])
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(said(), [151]);
+
+    // Where the list was cut is in the cache too, for a restart or another window.
+    let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+    assert_eq!(cached.items.len(), 100);
+    assert!(!cached.list_cut.is_whole(WorkKind::PullRequest));
+}
+
+#[test]
+fn an_issue_missing_from_a_cut_list_is_not_known_closed_after_others_close_here() {
+    let hub = super::tests::test_manager();
+    let issues = |count: u64| -> Vec<HubItem> {
+        (1..=count)
+            .map(|number| {
+                let issue = super::tests::sample_issue(number + 1000, "t", &[]);
+
+                evaluate_issue("/r", "r", issue, Vec::new(), &[])
+            })
+            .collect()
+    };
+    let limit = github::LIST_LIMIT as u64;
+
+    hub.seed_snapshot("/r", issues(limit + 1));
+    for number in [1001, 1002, 1003] {
+        let mut inner = lock(&hub.inner);
+        let state = inner.by_path.get_mut("/r").unwrap();
+        state.record_closed(WorkKind::Issue, number);
+    }
+    assert!(!hub.is_issue_closed(Path::new("/r"), 5));
+
+    hub.seed_snapshot("/r", issues(limit));
+    assert!(hub.is_issue_closed(Path::new("/r"), 5), "a whole list");
+    assert!(!hub.is_issue_closed(Path::new("/r"), 1001), "listed");
 }

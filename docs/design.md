@@ -2670,8 +2670,10 @@ engineer turns on one by one.
   should they name two; a repository with no item yet has no check, only full fetches.
 - **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
-  nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it
-  is closed. An issue created here and not listed yet does not count toward a list's length.
+  nor opened by it. Where a list was cut is kept beside the snapshot (`ListCut`,
+  src/hub/events.rs), as GitHub gave it: one merged or closed here leaves the snapshot, which
+  does not make a cut list whole. A repository with exactly 100 has a whole list, and an item
+  that leaves it is closed. An issue created here and not listed yet is no part of GitHub's list.
   The repositories' sheet says "+" after the count of a list cut short, and its tooltip why.
   An item a pipeline here works on that a whole list, read since the pipeline began, lacks is
   said to be closed on GitHub, on its lane and in its triage (`closedSince`, ui/hub-model.js):

@@ -108,6 +108,9 @@ struct RepoCacheFile {
     /// made it: another window takes it rather than fetch again ([`adopt_cache`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     full_fetch_at: Option<u64>,
+    /// Where the lists the items are of were cut ([`RepoSyncState::list_cut`]).
+    #[serde(default)]
+    list_cut: events::ListCut,
 }
 
 /// One unified Issue or Pull Request analyzed for the Hub priority queue.
@@ -210,8 +213,8 @@ pub(crate) struct HubItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) settled_checks: Option<SettledChecks>,
     /// An issue created here that `gh` has not listed yet ([`merge_created`]): not part of the
-    /// list `gh` gave, so it does not make that list look full ([`events::diff_items`]). Kept
-    /// in the cache, so a restart before `gh` lists it does not count it either.
+    /// list `gh` gave, so the page does not count it as such, and its first listing is no
+    /// update ([`events::diff_items`]). Kept in the cache, for a restart before `gh` lists it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) created_here: bool,
     /// What holds this issue back, as the last full fetch found it ([`blocked::mark_blocked`]):
@@ -637,6 +640,7 @@ fn adopt_cache(repo: &Repo, held: Option<u64>, full_refresh_secs: u64) -> Option
 
     (fresh && newer).then_some(SyncFetch::Updated {
         items: cache.items,
+        cut: cache.list_cut,
         etag: cache.events_etag,
         ended: HashMap::new(),
         adopted: Some((started, landed)),
@@ -719,6 +723,9 @@ fn keep_ready(pending: &mut Vec<(u64, u64)>, items: &mut [HubItem], now: u64) {
 #[derive(Debug, Default)]
 struct RepoSyncState {
     items: Vec<HubItem>,
+    /// Where the lists `items` are of were cut, as GitHub gave them: an item closed here since
+    /// leaves `items`, and a cut list stays cut.
+    list_cut: events::ListCut,
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
@@ -772,12 +779,13 @@ struct RepoSyncState {
 type CacheSnapshot = (u64, Vec<HubItem>, SyncMarks);
 
 /// What a repository's cache holds of how its items were read, beside them: the events `ETag`,
-/// and when the last full fetch started and landed.
+/// when the last full fetch started and landed, and where its lists were cut.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SyncMarks {
     events_etag: Option<String>,
     /// When the full fetch started and when it landed.
     full_fetch: Option<(u64, u64)>,
+    list_cut: events::ListCut,
 }
 
 impl RepoSyncState {
@@ -787,6 +795,7 @@ impl RepoSyncState {
     fn from_cache(cache: RepoCacheFile, trusted: bool) -> Self {
         Self {
             items: cache.items,
+            list_cut: cache.list_cut,
             last_synced: Some(cache.synced_at),
             has_synced_once: trusted,
             events_etag: cache.events_etag,
@@ -802,13 +811,15 @@ impl RepoSyncState {
             .map(|ts| (ts, self.items.clone(), self.sync_marks()))
     }
 
-    /// The events `ETag`, and the last full fetch this state holds, as its cache keeps them.
+    /// The events `ETag`, the last full fetch this state holds, and where its lists were cut, as
+    /// its cache keeps them.
     fn sync_marks(&self) -> SyncMarks {
         SyncMarks {
             events_etag: self.events_etag.clone(),
             full_fetch: self
                 .last_full_fetch
                 .map(|landed| (self.heads_read_at.unwrap_or(landed), landed)),
+            list_cut: self.list_cut.clone(),
         }
     }
 
@@ -2533,8 +2544,15 @@ impl HubManager {
     /// Whether issue `number` of `repo_path` is known to be closed: its open issues were read, all
     /// of them, and it is not among them.
     pub(crate) fn is_issue_closed(&self, repo_path: &Path, number: u64) -> bool {
-        self.open_issue_numbers(repo_path)
-            .is_some_and(|open| open.len() < github::LIST_LIMIT && !open.contains(&number))
+        let inner = lock(&self.inner);
+        let state = Self::resolve_state_key(&inner.by_path, repo_path)
+            .and_then(|key| inner.by_path.get(&key));
+
+        state.is_some_and(|state| {
+            state.has_synced_once
+                && state.list_cut.is_whole(WorkKind::Issue)
+                && !state.items.iter().any(|i| i.is(WorkKind::Issue, number))
+        })
     }
 
     /// Immediately removes a merged pull request (and, when it `closes_issues`, those linked to
@@ -2814,6 +2832,7 @@ impl HubManager {
         }
 
         let state = inner.by_path.entry(path).or_default();
+        state.list_cut = events::ListCut::of(&items);
         state.items = items;
         state.has_synced_once = true;
         state.landed_here = landed_here;
@@ -2852,9 +2871,9 @@ impl HubManager {
     }
 
     /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
-    /// out, as it may be still open past its end ([`events::may_be_past_the_end`]).
+    /// out, as it may be still open past its end ([`events::ListCut::may_hide`]).
     pub(crate) fn may_be_past_the_end(&self, repo_path: &str, item: &HubItem) -> bool {
-        let past = |state: &RepoSyncState| events::may_be_past_the_end(&state.items, item);
+        let past = |state: &RepoSyncState| state.list_cut.may_hide(item);
         self.read_state(repo_path, past) == Some(true)
     }
 
@@ -3067,6 +3086,7 @@ impl HubManager {
                 }
                 Ok(SyncFetch::Updated {
                     mut items,
+                    cut,
                     etag,
                     ended,
                     adopted,
@@ -3082,6 +3102,7 @@ impl HubManager {
 
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
+                    let prev_cut = std::mem::replace(&mut state.list_cut, cut.clone());
 
                     // Not selected (a Sync all takes every repository), or not since the last
                     // snapshot: it is brought up to date, and nothing it finds is news.
@@ -3106,8 +3127,12 @@ impl HubManager {
                         ..Synced::default()
                     };
                     if had_synced {
-                        synced.events =
-                            events::diff_items(&prev_items, &items, ts, &mut inner.event_seq);
+                        synced.events = events::diff_items(
+                            (&prev_items, &prev_cut),
+                            (&items, &cut),
+                            ts,
+                            &mut inner.event_seq,
+                        );
                         ended::say_ends(&mut synced.events, &ended);
                         if !synced.events.is_empty() {
                             inner.events.push_many(synced.events.clone());
@@ -3230,8 +3255,11 @@ impl HubManager {
         if let Some((held, full_refresh_secs)) = adoptable
             && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
         {
-            if let SyncFetch::Updated { items, ended, .. } = &mut adopted {
-                *ended = ended::settle_gone(&prev_by_key, items, ask_ends);
+            if let SyncFetch::Updated {
+                items, cut, ended, ..
+            } = &mut adopted
+            {
+                *ended = ended::settle_gone(&prev_by_key, items, cut, ask_ends);
             }
 
             return Ok(adopted);
@@ -3274,10 +3302,11 @@ impl HubManager {
             .into_iter()
             .map(|pr| evaluate_pr(path, &repo_name, pr, Vec::new(), &components));
         let mut items: Vec<HubItem> = issues.chain(prs).collect();
+        let cut = events::ListCut::of(&items);
 
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
         merging::mark_merging(&mut items, &prev_by_key, ask);
-        let ended = ended::settle_gone(&prev_by_key, &mut items, ask_ends);
+        let ended = ended::settle_gone(&prev_by_key, &mut items, &cut, ask_ends);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.
@@ -3307,6 +3336,7 @@ impl HubManager {
 
         Ok(SyncFetch::Updated {
             items,
+            cut,
             etag: new_etag,
             ended,
             adopted: None,

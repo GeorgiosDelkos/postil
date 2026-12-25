@@ -331,7 +331,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
 
     let ready = issue(6, PLAYGROUND, &[]);
     let mut seq = 0;
-    let events = crate::hub::events::diff_items(
+    let events = crate::hub::events::tests::diff_items(
         std::slice::from_ref(&blocked),
         std::slice::from_ref(&ready),
         100,
@@ -342,7 +342,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
     assert_eq!(events[0].summary, "Ready: postil-playground-api#4 closed");
 
     // Still blocked, or blocked anew: no news.
-    let still = crate::hub::events::diff_items(
+    let still = crate::hub::events::tests::diff_items(
         std::slice::from_ref(&blocked),
         std::slice::from_ref(&blocked),
         100,
@@ -350,7 +350,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
     );
     assert_eq!(still, []);
 
-    let anew = crate::hub::events::diff_items(
+    let anew = crate::hub::events::tests::diff_items(
         std::slice::from_ref(&ready),
         std::slice::from_ref(&blocked),
         100,
@@ -369,7 +369,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
 
     let mut unlabelled = issue(1, "", &[]);
     unlabelled.revision = "later".to_owned();
-    let events = crate::hub::events::diff_items(&[labelled], &[unlabelled], 100, &mut seq);
+    let events = crate::hub::events::tests::diff_items(&[labelled], &[unlabelled], 100, &mut seq);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].summary, "Ready: no longer labelled blocked");
 }

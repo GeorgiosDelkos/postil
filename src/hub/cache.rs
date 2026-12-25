@@ -24,6 +24,8 @@ pub(super) enum SyncFetch {
     Unchanged,
     Updated {
         items: Vec<HubItem>,
+        /// Where GitHub's lists were cut, as it gave them.
+        cut: events::ListCut,
         etag: Option<String>,
         /// How the pull requests gone from GitHub's open list ended, by number
         /// ([`super::ended::settle_gone`]).
@@ -294,6 +296,7 @@ pub(super) fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], ma
         full_fetch_started_at: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         full_fetch_at: Option<u64>,
+        list_cut: events::ListCut,
     }
 
     let path = cache_path(repo);
@@ -312,6 +315,7 @@ pub(super) fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], ma
         events_etag: marks.events_etag,
         full_fetch_started_at: marks.full_fetch.map(|(started, _)| started),
         full_fetch_at: marks.full_fetch.map(|(_, landed)| landed),
+        list_cut: marks.list_cut,
     };
     drop(save_json_relaxed(&path, &file));
 }

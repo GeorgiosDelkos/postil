@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::hub::HubItem;
 use crate::hub::blocked::RepoId;
-use crate::hub::events::{HubEvent, HubEventKind, may_be_past_the_end};
+use crate::hub::events::{HubEvent, HubEventKind, ListCut};
 use crate::lane::WorkKind;
 use crate::thread::PullState;
 
@@ -18,19 +18,20 @@ use crate::thread::PullState;
 const MAX_ENDED: usize = 100;
 
 /// How each pull request of `prev`, a repository's items before, that `items` no longer lists
-/// ended, by its number; one GitHub calls open is put back in `items` as it was. `ask(host,
-/// query)` runs a GraphQL query and gives GitHub's reply, or `None`. One GitHub did not tell of
-/// is in neither.
+/// ended, by its number; one GitHub calls open is put back in `items` as it was. `cut` is where
+/// the lists `items` are of were cut. `ask(host, query)` runs a GraphQL query and gives GitHub's
+/// reply, or `None`. One GitHub did not tell of is in neither.
 pub(super) fn settle_gone(
     prev: &HashMap<(WorkKind, u64), HubItem>,
     items: &mut Vec<HubItem>,
+    cut: &ListCut,
     ask: impl FnOnce(&str, &str) -> Option<Value>,
 ) -> HashMap<u64, PullState> {
     let mut gone: Vec<&HubItem> = prev
         .values()
         .filter(|old| old.kind == WorkKind::PullRequest)
         .filter(|old| !items.iter().any(|item| item.is(old.kind, old.number)))
-        .filter(|old| !may_be_past_the_end(items, old))
+        .filter(|old| !cut.may_hide(old))
         .collect();
     gone.sort_unstable_by_key(|old| Reverse(old.number));
     gone.truncate(MAX_ENDED);
