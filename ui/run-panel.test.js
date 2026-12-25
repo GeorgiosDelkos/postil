@@ -65,7 +65,8 @@ test("the run panel gives every method its callers use on runs (#358)", () => {
   const missing = [];
   for (const file of callers) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
-    for (const [, name] of source.matchAll(/\bruns(?:\(\))?\s*\??\.([A-Za-z_]\w*)/g)) {
+    // Not the file name in an import of work-tree-runs.js.
+    for (const [, name] of source.matchAll(/(?<!-)\bruns(?:\(\))?\s*\??\.([A-Za-z_]\w*)/g)) {
       if (!(name in runs)) missing.push(`${file}: runs.${name}`);
     }
   }

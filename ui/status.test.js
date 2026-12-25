@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { latestOfThreads, threadOf, threadTip, followTip } from "./run-threads.js";
+import { latestOfThreads, threadEnd, threadOf, threadTip, followTip } from "./run-threads.js";
 import {
   agentSaid,
   closingText,
@@ -1064,4 +1064,19 @@ test("prLiveRunKey ignores streaming chunks on Review tab and reacts to stop/att
     entries: [...withQuestion.entries, { kind: "reply", request: 2, content: "Yes", at: 9 }],
   };
   assert.deepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(questionReplied));
+});
+
+test("a thread's latest run is known from the list of runs, reviews and other threads apart", () => {
+  const run = (id, followUpOf = null, more = {}) => ({ id, followUpOf, review: null, ...more });
+  const list = [
+    run("R10", "R9"),
+    run("R12", "R11"),
+    run("R11"),
+    run("R9", "R1"),
+    run("R13", "R10", { review: { of: "R10" } }),
+  ];
+  assert.equal(threadEnd("R1", list), "R10", "R1 itself need not be listed");
+  assert.equal(threadEnd("R9", list), "R10");
+  assert.equal(threadEnd("R11", list), "R12");
+  assert.equal(threadEnd("R7", list), "R7");
 });

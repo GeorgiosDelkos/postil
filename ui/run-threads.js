@@ -17,6 +17,16 @@ export function threadOf(id, views) {
     .sort((a, b) => runNumber(a) - runNumber(b));
 }
 
+// The latest run of the thread that goes on from run `id`, by its id, among `summaries`
+// (work-tree-runs.js, `summarizeRuns`): known from the list of runs before the runs are read.
+export function threadEnd(id, summaries) {
+  const thread = new Set([id]);
+  const byNumber = summaries.toSorted((a, b) => runNumber(a) - runNumber(b));
+  for (const run of byNumber) if (!run.review && thread.has(run.followUpOf)) thread.add(run.id);
+
+  return [...thread].at(-1);
+}
+
 // Each thread's latest run among `views`, by the id of the run it started from. The Run tab
 // reads it once per draw, rather than `threadOf` once per card.
 export function latestOfThreads(views) {
