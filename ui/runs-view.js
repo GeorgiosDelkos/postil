@@ -67,7 +67,7 @@ import {
   formatFreedBytes,
 } from "./runs-view-turns.js";
 import { laneReviewed } from "./review-standing.js";
-import { threadOf } from "./run-threads.js";
+import { threadEnd, threadOf } from "./run-threads.js";
 import { reportOf } from "./run-reply.js";
 import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";
 import {
@@ -80,6 +80,7 @@ import {
 } from "./status.js";
 import { ancestorsOf, findTreeNode } from "./work-tree-nav.js";
 import { pipelineTailId } from "./work-tree-pipeline.js";
+import { summarizeRuns } from "./work-tree-runs.js";
 import { workSummary } from "./work-summary.js";
 import { buildWorkTree, workBadgeState } from "./work-tree.js";
 
@@ -183,8 +184,10 @@ export function runsView({
     stepPick: new Map(),
     followDrafts: new Map(),
     followSending: new Set(),
-    // The message just sent, `{ key, after }`: the item it is of and the turn it answers. Its
-    // own turn is brought into view once drawn: a review's findings may stand over it.
+    // The message just sent, `{ key, after, at }`: the item it is of, the turn it answers, and
+    // where the detail was scrolled to once its own turn was brought into view, else null. A
+    // review's findings may stand over that turn, and what is read later may push it down: it is
+    // held in view until the engineer scrolls.
     followSent: null,
     forceAtByRun: new Map(),
     gateState: new Map(),
@@ -496,6 +499,8 @@ export function runsView({
 
     // Another thread or part: what was armed in the one left is not armed here.
     if (moved) forgetArmed();
+    const sentAt = ui.followSent?.at ?? null;
+    if (sentAt !== null && ui.dom.detailBody.scrollTop !== sentAt) ui.followSent = null;
     keepFocus(ui.embeddedHost, () =>
       renderDetailPane(tree, pipelines, liveRuns, knownViews, notes),
     );
@@ -521,8 +526,8 @@ export function runsView({
     );
     if (!turn) return;
 
-    ui.followSent = null;
     turn.scrollIntoView({ block: "start" });
+    sent.at = ui.dom.detailBody.scrollTop;
   }
 
   function syncClock(hasLive) {
@@ -712,13 +717,28 @@ export function runsView({
   const busyReasonOf = (pipeline) =>
     runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
 
+  // Sends `text` to the thread that goes on from run `from`, and resolves to the run it answers:
+  // the thread's latest, which may not be drawn yet, as the server refuses to follow an earlier
+  // one.
+  async function followUp(from, text) {
+    if (runs.ids().length === 0) await runs.sync();
+
+    const { knownViews, liveRuns, runIndex } = gatherData();
+    const summaries = summarizeRuns({ runIndex, knownViews, liveRuns, failure: runs.failure });
+    const of = threadEnd(from, [...summaries.values()]);
+    await runs.post("api/run/follow", { of, text });
+
+    return of;
+  }
+
   // The follow-ups to the work of `pipeline`, oldest first, and the newest run of that work, if it
   // is read. The work is the implementer's rather than a judge's (`pipelineTailId`).
   function tailOf(pipeline, knownViews) {
     const tailId = pipelineTailId(pipeline);
     const chain = knownViews.length ? threadOf(tailId, knownViews) : [];
+    const newest = chain.at(-1) ?? runs.byId(tailId);
 
-    return { followUps: chain.slice(1), newest: chain.at(-1) ?? runs.byId(tailId) };
+    return { followUps: chain.slice(1), newest, newestId: newest?.id ?? tailId };
   }
 
   const followUpSections = (turns) =>
@@ -772,10 +792,7 @@ export function runsView({
     redrawDetail();
     try {
       if (fixTarget.canFollowUp && fixTarget.latestId) {
-        await runs.post("api/run/follow", {
-          of: fixTarget.latestId,
-          text: formatFindingsFixPrompt(findings),
-        });
+        await followUp(fixTarget.latestId, formatFindingsFixPrompt(findings));
         const countWord = findings.length === 1 ? "1 finding" : `${findings.length} findings`;
         const who = fixTarget.agentName ? ` to ${fixTarget.agentName}` : "";
         showToast(`Sent ${countWord}${who} for fix.`);
@@ -1064,7 +1081,7 @@ export function runsView({
     ui.activePermissionRunId = liveRun?.id ?? null;
     const busyReason = busyReasonOf(pipeline);
     const busy = Boolean(busyReason);
-    const { followUps: followUpTurns, newest } = tailOf(pipeline, knownViews);
+    const { followUps: followUpTurns, newest, newestId } = tailOf(pipeline, knownViews);
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
       agent: pipeline.stages?.[0]?.agent ?? "agent",
@@ -1217,7 +1234,7 @@ export function runsView({
     });
     drawFrame(head, { tools, acts, more, drawer });
     if (canFollowUp) {
-      drawFollowUp(root, latest, busyReason);
+      drawFollowUp(root, newestId, busyReason);
     } else {
       ui.dom.drawFind();
       if (record) ui.followDrafts.delete(root.id);
@@ -1255,7 +1272,7 @@ export function runsView({
           fixTarget: {
             busy,
             canFollowUp,
-            latestId: latest?.id ?? null,
+            latestId: newestId,
             agentName: root.agent,
           },
         }),
@@ -1394,7 +1411,7 @@ export function runsView({
     const record = runs.thread(pipeline.id);
     const busyReason = busyReasonOf(pipeline);
     const implStages = (pipeline.stages ?? []).filter((s) => s.kind === "implement");
-    const { followUps, newest } = tailOf(pipeline, knownViews);
+    const { followUps, newest, newestId } = tailOf(pipeline, knownViews);
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
       agent: implStages[0]?.agent ?? "agent",
@@ -1437,7 +1454,7 @@ export function runsView({
     );
 
     const canFollowUp = takesFollowUp(pipeline, record);
-    if (canFollowUp) drawFollowUp(root, latest, busyReason);
+    if (canFollowUp) drawFollowUp(root, newestId, busyReason);
     else ui.dom.drawFind();
 
     const sections = canFollowUp ? notStartedBanner(latest) : [];
@@ -1457,7 +1474,7 @@ export function runsView({
     const { detailBody } = ui.dom;
     const record = runs.thread(pipeline.id);
     const busy = Boolean(busyReasonOf(pipeline));
-    const { followUps, newest } = tailOf(pipeline, knownViews);
+    const { followUps, newest, newestId } = tailOf(pipeline, knownViews);
     const latest = newest ?? { id: pipeline.id };
     const revStages = (pipeline.stages ?? []).filter(
       (s) => s.kind === "reviewPropose" || s.kind === "reviewJudge",
@@ -1512,7 +1529,7 @@ export function runsView({
           : {
               busy,
               canFollowUp,
-              latestId: latest?.id ?? null,
+              latestId: newestId,
               agentName: pipeline.stages?.[0]?.agent ?? null,
             },
       }),
@@ -1868,7 +1885,7 @@ export function runsView({
       }),
       { tools, acts, more, drawer },
     );
-    if (!root.review && !root.analysis && !root.remember) drawFollowUp(root, latest, busy);
+    if (!root.review && !root.analysis && !root.remember) drawFollowUp(root, latest.id, busy);
     else ui.dom.drawFind();
 
     const turns = thread.map((turn, index) => ({ turn, index, summed: turn === latest }));
@@ -2054,7 +2071,7 @@ export function runsView({
 
   // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null or
   // empty (`busyThread`) when it can.
-  function drawFollowUp(root, latest, busy) {
+  function drawFollowUp(root, latestId, busy) {
     const sending = ui.followSending.has(root.id);
     const label = `Write to ${root.agent}`;
     ui.dom.drawSay({
@@ -2074,9 +2091,9 @@ export function runsView({
           const key = ui.selectedKey;
           redrawDetail();
           try {
-            await runs.post("api/run/follow", { of: latest.id, text });
+            const after = await followUp(latestId, text);
             ui.followDrafts.delete(root.id);
-            ui.followSent = { key, after: latest.id };
+            ui.followSent = { key, after, at: null };
           } catch (error) {
             onError(errorText(error));
           } finally {
