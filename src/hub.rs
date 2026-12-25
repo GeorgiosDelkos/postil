@@ -3,6 +3,7 @@
 
 pub(crate) mod blocked;
 mod cache;
+mod ended;
 pub(crate) mod eval;
 pub(crate) mod events;
 mod follow;
@@ -637,6 +638,7 @@ fn adopt_cache(repo: &Repo, held: Option<u64>, full_refresh_secs: u64) -> Option
     (fresh && newer).then_some(SyncFetch::Updated {
         items: cache.items,
         etag: cache.events_etag,
+        ended: HashMap::new(),
         adopted: Some((started, landed)),
     })
 }
@@ -3066,6 +3068,7 @@ impl HubManager {
                 Ok(SyncFetch::Updated {
                     mut items,
                     etag,
+                    ended,
                     adopted,
                 }) => {
                     let now = now_secs();
@@ -3105,6 +3108,7 @@ impl HubManager {
                     if had_synced {
                         synced.events =
                             events::diff_items(&prev_items, &items, ts, &mut inner.event_seq);
+                        ended::say_ends(&mut synced.events, &ended);
                         if !synced.events.is_empty() {
                             inner.events.push_many(synced.events.clone());
                             synced.events_to_save = inner.events.snapshot();
@@ -3270,6 +3274,9 @@ impl HubManager {
         merging::mark_merging(&mut items, &prev_by_key, |host, query| {
             github::graphql(&gh, repo.root(), &search_path, host, query).ok()
         });
+        let ended = ended::read_ends(&prev_by_key, &items, |host, query| {
+            github::graphql(&gh, repo.root(), &search_path, host, query).ok()
+        });
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.
@@ -3300,6 +3307,7 @@ impl HubManager {
         Ok(SyncFetch::Updated {
             items,
             etag: new_etag,
+            ended,
             adopted: None,
         })
     }
