@@ -541,6 +541,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
         if (!mine()) return render();
 
         threads.set(id, record);
+        askIfMissed(id);
         render();
       })
       .catch((error) => {
@@ -598,17 +599,45 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   function checkPullRequests() {
     for (const [id, record] of threads) {
       const state = record?.pullRequest?.state;
-      if (!state || state === "merged") continue;
-      post("api/thread/pr/state", { thread: id }).then(
-        () => refreshThread(id),
-        // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
-        () => {},
-      );
+      if (state && state !== "merged") askPullRequest(id);
     }
+  }
+
+  // Asks GitHub for the state of thread `id`'s pull request, which its record then holds.
+  function askPullRequest(id) {
+    post("api/thread/pr/state", { thread: id }).then(
+      () => refreshThread(id),
+      // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
+      () => {},
+    );
   }
 
   // The Hub sync each thread was last read again for, by id (`followPullRequests`).
   const followed = new Map();
+  // The threads GitHub was asked about as the open project's list lacks their pull request.
+  const missed = new Set();
+  // The addresses of the pull requests the Hub lists, once it has read the open project's.
+  let listed = null;
+
+  const address = (url) => String(url).trim().replace(/\/+$/, "").toLowerCase();
+
+  // Asks GitHub about thread `id`'s pull request when its record says it is open and the Hub's
+  // list of the open project lacks it: it was closed or merged elsewhere, maybe while the
+  // project was not open, which the server tells no thread of. Once until it is listed again,
+  // not at each sync: one that is open but never listed (past the end of a long list, or of a
+  // repository renamed since) would be asked about over and over.
+  function askIfMissed(id) {
+    const pr = threads.get(id)?.pullRequest;
+    if (!listed || !pr?.url || pr.state !== "open") return;
+
+    if (listed.has(address(pr.url))) {
+      missed.delete(id);
+    } else if (!missed.has(id)) {
+      missed.add(id);
+      askPullRequest(id);
+    }
+  }
+
   // Forgets each thread read whose open pull request `hub`, the Hub as the page draws it, says
   // is a draft, or ready, where the record read says otherwise: the server records in the
   // thread what a Hub read of GitHub found (a pull request marked ready from the Hub or on
@@ -616,8 +645,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // allows. At most once for each sync of the pull request's repository (`lastSynced`): a
   // record the server did not change (another project's pull request, a read of GitHub older
   // than the thread's, no full fetch yet) is not read over and over.
-  function followPullRequests(hub) {
-    const address = (url) => String(url).trim().replace(/\/+$/, "").toLowerCase();
+  // It also asks GitHub about those the list of the open project (`openPath`) lacks
+  // (`askIfMissed`), as a thread read later does.
+  function followPullRequests(hub, openPath = null) {
     const syncedAt = new Map((hub?.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
     const drafts = new Map();
     for (const item of hub?.items ?? []) {
@@ -627,14 +657,15 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       }
     }
 
-    if (drafts.size === 0) return;
-
+    const open = (hub?.repos ?? []).find((repo) => repo.path === openPath);
+    listed = open?.selected && open.lastSynced && !open.error ? new Set(drafts.keys()) : null;
     let forgot = false;
     for (const [id, record] of threads) {
       const pr = record?.pullRequest;
       if (!pr?.url || pr.state !== "open") continue;
 
       const read = drafts.get(address(pr.url));
+      askIfMissed(id);
       if (!read || read.draft === (pr.isDraft !== false)) continue;
       if (followed.get(id) === read.sync) continue;
 
