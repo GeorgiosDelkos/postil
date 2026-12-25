@@ -7558,10 +7558,12 @@ test("in a narrow window a Markdown file's header keeps its name and one button 
   await toSource.waitFor();
   assert.equal(await both.isVisible(), false);
 
-  const name = await page
-    .locator("#crumbs")
-    .evaluate((node) => ({ shown: node.clientWidth, whole: node.scrollWidth }));
-  assert.ok(name.shown > 0 && name.shown >= name.whole, JSON.stringify(name));
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const name = document.querySelector("#crumbs");
+
+    return name.clientWidth > 0 && name.clientWidth >= name.scrollWidth;
+  });
   const past = await page.locator("#toggle-tray").evaluate((button) => {
     const pane = document.querySelector("#code-pane").getBoundingClientRect();
 
