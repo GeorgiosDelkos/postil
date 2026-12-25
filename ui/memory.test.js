@@ -422,7 +422,7 @@ test("a memory's body is drawn as text, never HTML, and cut at 64 KiB", () =>
 
       dialog.open("mem_01BIG");
       await settle();
-      const shown = dialogEl.find("run-message")[0].text;
+      const shown = dialogEl.find("memory-body")[0].text;
       assert.equal(shown.length, MEMORY_BODY_LIMIT);
       assert.ok(dialogEl.text.includes("Cut at 64 KiB."));
     },

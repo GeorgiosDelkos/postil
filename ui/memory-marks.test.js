@@ -142,3 +142,103 @@ test("the memories known stay while the file is read again, and go with another 
 
   memories.ask(null);
 });
+
+// Runs `run({ replies, page, loads, memories })` with `fetch` held until a test answers it, a fake
+// document `page`, and mock time.
+async function withLoads(t, run) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: RETRY_AFTER_MS });
+  const replies = [];
+  t.mock.method(globalThis, "fetch", () => {
+    const { promise, resolve } = Promise.withResolvers();
+    replies.push((body) => resolve({ ok: true, json: async () => body }));
+
+    return promise;
+  });
+  const listeners = new Set();
+  const page = {
+    hidden: false,
+    addEventListener: (_type, listener) => listeners.add(listener),
+    removeEventListener: (_type, listener) => listeners.delete(listener),
+    setHidden(hidden) {
+      this.hidden = hidden;
+      for (const listener of listeners) listener();
+    },
+  };
+  const previous = globalThis.document;
+  globalThis.document = page;
+  try {
+    const loads = [];
+    const memories = fileMemories({ onChange: () => {}, onLoad: (load) => loads.push(load) });
+    await run({ replies, page, loads, memories, settle });
+    memories.ask(null);
+  } finally {
+    globalThis.document = previous;
+  }
+}
+
+async function settle() {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+const found = { state: "ready", memories: [memory("a", "gotcha", 1)] };
+
+test("a load is timed until its memories are in, and a file read again keeps that time", (t) =>
+  withLoads(t, async ({ replies, loads, memories }) => {
+    memories.ask("a.rs");
+    t.mock.timers.tick(30);
+    replies[0]({ state: "pending" });
+    await settle();
+    assert.deepEqual(loads.at(-1), { path: "a.rs", state: "loading", waitedMs: 30 });
+
+    // Read again meanwhile: the engineer has waited since the first ask.
+    memories.ask("a.rs");
+    t.mock.timers.tick(200);
+    replies[1](found);
+    await settle();
+    const ready = { path: "a.rs", state: "ready", tookMs: 230, count: 1 };
+    assert.deepEqual(loads.at(-1), ready);
+
+    // hippius-mem's answer is kept by now, and comes at once.
+    const before = loads.length;
+    memories.ask("a.rs");
+    t.mock.timers.tick(2);
+    replies[2](found);
+    await settle();
+    assert.deepEqual(loads.slice(before), [ready]);
+  }));
+
+test("a load the window was hidden during has no time", (t) =>
+  withLoads(t, async ({ replies, page, loads, memories }) => {
+    memories.ask("a.rs");
+    page.setHidden(true);
+    t.mock.timers.tick(60_000);
+    page.setHidden(false);
+    replies[0](found);
+    await settle();
+    assert.equal(loads.at(-1).state, "ready");
+    assert.equal(loads.at(-1).tookMs, null);
+  }));
+
+test("a failed load says why, and is asked again once hippius-mem is ready", (t) =>
+  withLoads(t, async ({ replies, loads, memories }) => {
+    memories.ask("a.rs");
+    replies[0]({ state: "failed", error: "no answer" });
+    await settle();
+    assert.deepEqual(loads.at(-1), { path: "a.rs", state: "failed", problem: "no answer" });
+
+    // Another file, opened while nothing is asked for: that one is asked for then.
+    memories.ask("b.rs");
+    assert.equal(replies.length, 1);
+    memories.askIfFailed();
+    assert.equal(replies.length, 2);
+
+    // Read again before the answer: the load goes on, though the failure is recent.
+    memories.ask("b.rs");
+    assert.equal(replies.length, 3);
+    replies[2](found);
+    await settle();
+    assert.deepEqual([loads.at(-1).path, loads.at(-1).state], ["b.rs", "ready"]);
+
+    memories.askIfFailed();
+    assert.equal(replies.length, 3, "nothing to ask again for");
+  }));

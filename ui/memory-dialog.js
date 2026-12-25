@@ -1,11 +1,13 @@
-// A memory's dialog: its summary, author and times, its body (`get`) and its history
-// (`history`) with where each change was anchored (docs/review-assist.md, "Postil shows
-// memory"). The body is a teammate's writing: it is drawn as the Markdown subset, node by node
-// (markdown-view.js, `fillMarkdown`), never as HTML, and cut at MEMORY_BODY_LIMIT.
+// A memory's dialog, laid out as a note's is (note-dialog.js): its kind, then its summary with
+// the author and times, its body (`get`), its tags and its history (`history`) with where each
+// change was anchored (docs/review-assist.md, "Postil shows memory"). The body is a teammate's
+// writing: it is drawn as the Markdown subset, node by node (markdown-view.js, `fillMarkdown`),
+// never as HTML, and cut at MEMORY_BODY_LIMIT.
 
 import { dialogHeader, dialogSection } from "./dialog-parts.js";
 import { el } from "./dom.js";
 import { fillMarkdown } from "./markdown-view.js";
+import { memoryLook } from "./memory-marks.js";
 import {
   MEMORY_BODY_LIMIT,
   anchorWords,
@@ -16,6 +18,7 @@ import {
   replyProblem,
   shortAuthor,
 } from "./memory.js";
+import { uiIcon } from "./ui-icons.js";
 
 // `dialogEl` is the `<dialog>`. `open(id)` shows memory `id`, asking for it until it is in;
 // an id that is not a memory id opens nothing.
@@ -46,19 +49,22 @@ export function memoryDialog(dialogEl) {
   }
 
   function draw(id, reply) {
-    const ready = reply.state === "ready";
     const body = el("div", "note-dialog-body");
     if (reply.state === "pending") body.append(el("div", "empty", "Loading…"));
-    else if (!ready) body.append(el("div", "run-notice", replyProblem(reply)));
+    else if (reply.state !== "ready") body.append(el("div", "run-notice", replyProblem(reply)));
     else body.append(...detailParts(reply));
-    dialogEl.replaceChildren(header(ready ? reply.summary : id, ready ? reply.noteType : ""), body);
+    dialogEl.replaceChildren(header(id, reply), body);
   }
 
-  function header(title, where) {
+  // What kind of memory it is, with the icon its mark has in the code, once that is known.
+  function header(id, reply) {
+    const look = reply.state === "ready" ? memoryLook(reply) : null;
+
     return dialogHeader({
-      title,
+      title: look?.word ?? "Team memory",
       titleId: "memory-dialog-title",
-      where,
+      where: id,
+      lead: look ? [uiIcon(look.icon, `memory-icon ${look.tone}`)] : [],
       onClose: () => dialogEl.close(),
     });
   }
@@ -91,16 +97,31 @@ function detailParts(detail) {
   const now = Date.now();
   const times = ` · written ${ago(detail.created, now)} · changed ${ago(detail.updated, now)}`;
   const { text, cut } = cutBody(detail.body);
-  const message = el("div", "run-message");
+  const message = el("div", "work-prose-card hub-prose note-dialog-note memory-body");
   fillMarkdown(message, text);
-  const parts = [quiet(authorEl(detail.author), times), message];
-  if (cut) parts.push(quiet(`Cut at ${MEMORY_BODY_LIMIT / 1024} KiB.`));
-  if (detail.tags.length > 0) parts.push(quiet(detail.tags.join(", ")));
+  const memory = dialogSection("Memory", message);
+  if (cut) memory.append(quiet(`Cut at ${MEMORY_BODY_LIMIT / 1024} KiB.`));
 
-  const history = el("ol", "memory-history");
+  const parts = [
+    dialogSection(
+      "Summary",
+      el("div", "note-dialog-note", detail.summary),
+      quiet(authorEl(detail.author), times),
+    ),
+    memory,
+  ];
+  if (detail.tags.length > 0) {
+    const tags = el("div", "memory-tags");
+    tags.append(...detail.tags.map((tag) => el("span", "memory-tag", tag)));
+    parts.push(dialogSection("Tags", tags));
+  }
+
+  const history = el("ol", "note-dialog-history");
   for (const { kind, author, anchor } of detail.history) {
     const row = el("li");
-    row.append(`${kind} · `, authorEl(author), ` · ${anchorWords(anchor)}`);
+    const said = el("span", "target");
+    said.append(`${kind} · `, authorEl(author), ` · ${anchorWords(anchor)}`);
+    row.append(said);
     history.append(row);
   }
 

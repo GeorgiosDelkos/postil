@@ -6490,8 +6490,8 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   await card.waitFor();
   await card.click();
   const dialog = page.locator("#memory-dialog");
-  await dialog.locator(".run-message").filter({ hasText: "It is lazy." }).waitFor();
-  assert.equal(await dialog.locator(".run-message em").textContent(), "is");
+  await dialog.locator(".memory-body").filter({ hasText: "It is lazy." }).waitFor();
+  assert.equal(await dialog.locator(".memory-body em").textContent(), "is");
   await dialog.getByText("Edit · 5CrAuthor · anchored in the vault").waitFor();
   await page.keyboard.press("Escape");
 });
@@ -6518,13 +6518,18 @@ test("the memories tied to a file show on their lines and in its header, and ope
   await openFile(page, "src/a.rs");
   const onLine = (line) => page.locator(`.ln[data-line="${line}"] .memory-mark`);
   await onLine(1).waitFor();
+
+  // The top bar says how long they took.
+  const ring = page.locator("#memory-strip");
+  await ring.locator(".quota-ring.tone-work").waitFor();
+  assert.match(await ring.getAttribute("title"), /4 memories for a\.rs, loaded in \d+ ms/);
   assert.equal(await page.locator(".ln .memory-mark").count(), 2);
   assert.equal(await onLine(2).textContent(), "2");
 
   // One memory opens at once.
   await onLine(1).click();
   const dialog = page.locator("#memory-dialog");
-  await dialog.locator(".run-message").filter({ hasText: "It is lazy." }).waitFor();
+  await dialog.locator(".memory-body").filter({ hasText: "It is lazy." }).waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
@@ -6568,7 +6573,7 @@ test("the memories tied to a file show on their lines and in its header, and ope
 
   await header.click();
   await items.filter({ hasText: "about the file" }).click();
-  await dialog.locator(".run-message").waitFor();
+  await dialog.locator(".memory-body").waitFor();
   await page.keyboard.press("Escape");
 
   // Another file has none of them, once its own answer is in.
@@ -6643,7 +6648,7 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
 
   // Seen once on CI to time out: say whether the dialog opened, and what it showed.
   await page
-    .locator("#memory-dialog .run-message")
+    .locator("#memory-dialog .memory-body")
     .filter({ hasText: "It is lazy." })
     .waitFor()
     .catch(async (error) => {
@@ -6705,7 +6710,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await cited.click();
   const memory = page.locator("#memory-dialog");
   await memory
-    .locator(".run-message")
+    .locator(".memory-body")
     .filter({ hasText: /^It is lazy\.$/ })
     .waitFor();
   await page.keyboard.press("Escape");
@@ -6717,7 +6722,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await flagged.filter({ hasText: /^mem_01A · a\.rs parses lazily$/ }).waitFor();
   await flagged.click();
   await memory
-    .locator(".run-message")
+    .locator(".memory-body")
     .filter({ hasText: /^It is lazy\.$/ })
     .waitFor();
 });
@@ -6812,7 +6817,7 @@ test("Remember waits for the thread's run, saves a note's text, and the note ope
   await duplicate.click();
   const memory = page.locator("#memory-dialog");
   await memory
-    .locator(".run-message")
+    .locator(".memory-body")
     .filter({ hasText: /^It is lazy\.$/ })
     .waitFor();
   await page.keyboard.press("Escape");
@@ -6852,7 +6857,7 @@ test("Remember waits for the thread's run, saves a note's text, and the note ope
   assert.equal(await chip.textContent(), "Remembered");
   await chip.click();
   await memory
-    .locator(".run-message")
+    .locator(".memory-body")
     .filter({ hasText: /^It is lazy\.$/ })
     .waitFor();
 });

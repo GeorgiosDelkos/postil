@@ -149,22 +149,32 @@ const MEMORY_POLL_MAX_MS = 2000;
 // answers at all, which would otherwise leave a Save or a list on "pending" for good.
 export const MEMORY_POLL_TIMEOUT_MS = 10 * 60_000;
 
+// How long a load took, `ms`, in few enough letters for the top bar: "240 ms", "1.2 s", "12 s".
+export function loadTime(ms) {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+
+  return ms < 9950 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`;
+}
+
 // Asks `url` with `method`, and `body` when given, and again while the answer is pending (after
-// MEMORY_POLL_MS, doubling up to MEMORY_POLL_MAX_MS), calling `onReply(reply)` with each answer,
+// `firstMs`, doubling up to `maxMs`), calling `onReply(reply)` with each answer,
 // pending ones included. A failed request is a failed answer, and so is no answer within
 // MEMORY_POLL_TIMEOUT_MS of asking. While the window is hidden it does not ask; shown again,
 // it asks at once, and the time starts over. Every ask after the first carries the header
 // X-Postil-Again, so the server answers a save or refresh it already ran however long ago it
 // ended, and never runs it again (src/memory.rs, `Memory::remember`). Returns a function that
 // stops asking; no `onReply` comes after it.
-export function pollMemory(url, { method = "GET", body, onReply }) {
+export function pollMemory(
+  url,
+  { method = "GET", body, firstMs = MEMORY_POLL_MS, maxMs = MEMORY_POLL_MAX_MS, onReply },
+) {
   // None where the tests run without a page.
   const page = globalThis.document?.addEventListener ? document : null;
   let stopped = false;
   let inFlight = false;
   let asked = false;
   let timer = null;
-  let delay = MEMORY_POLL_MS;
+  let delay = firstMs;
   let startedAt = Date.now();
 
   function stop() {
@@ -176,7 +186,7 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
   function onVisible() {
     if (page.hidden || inFlight || timer !== null) return;
 
-    delay = MEMORY_POLL_MS;
+    delay = firstMs;
     startedAt = Date.now();
     void ask();
   }
@@ -188,7 +198,7 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
       onReply({ state: "failed", error: `hippius-mem did not answer in ${minutes} minutes.` });
     } else if (!page?.hidden) {
       timer = setTimeout(ask, delay);
-      delay = Math.min(delay * 2, MEMORY_POLL_MAX_MS);
+      delay = Math.min(delay * 2, maxMs);
     }
   }
 

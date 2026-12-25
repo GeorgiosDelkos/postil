@@ -1305,6 +1305,21 @@ body.tray-collapsed > #divider-tray {
   --tone: var(--info);
 }
 
+/* The open file's memories are loading: where their icon will be. */
+.memory-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
+  color: var(--accent);
+}
+
+.memory-loading .ui-icon {
+  width: 13px;
+  height: 13px;
+  animation: spin 1.2s linear infinite;
+}
+
 .meta .memory-mark {
   vertical-align: middle;
 }
