@@ -534,6 +534,19 @@ body.focus-mode .code {
   color: var(--text-muted);
 }
 
+.remember-tie {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.remember-tie > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .remember-body {
   min-height: 140px;
   line-height: 1.5;

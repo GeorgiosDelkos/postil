@@ -178,6 +178,7 @@ fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
         summary: format!("s{n}"),
         body: String::new(),
         repo: "global".to_owned(),
+        path: None,
         force: false,
     };
 

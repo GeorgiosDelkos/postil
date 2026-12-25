@@ -64,7 +64,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "/api/memory/remember",
         &[Method::POST],
         "POST {\"note\": \"N1\", \"noteType\": ..., \"summary\": ..., \"body\": ..., \
-         \"scope\": \"repo\" or \"global\"}",
+         \"scope\": \"repo\" or \"global\", \"path\": <a file, or none>}",
     ),
     ("/api/memory/refresh", &[Method::POST], "POST with no body"),
     ("/api/memory/check", &[Method::POST], "POST with no body"),

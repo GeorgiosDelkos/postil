@@ -13,6 +13,7 @@ import {
   memoryAge,
   partitionPointers,
   replyProblem,
+  tiedPath,
 } from "./memory.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { findingMemories, findingMemoryLink, memoryTab, runMemory } from "./memory-tab.js";
@@ -801,6 +802,55 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
       assert.equal(dialogEl.open, false);
     },
   );
+});
+
+test("a memory is tied to the note's file while its box is ticked and the repository's own", () =>
+  withPage(
+    (url) => {
+      if (url === "api/memory/draft") return { kind: "fallback", body: "Why." };
+      if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+
+      return { state: "ready", id: "mem_01NEW", repo: "postil" };
+    },
+    async (asked) => {
+      const cases = [
+        { path: "src/a.rs", scope: "repo", ticked: true, sent: "src/a.rs" },
+        { path: "src/a.rs", scope: "repo", ticked: false, sent: undefined },
+        { path: "src/a.rs", scope: "global", ticked: true, sent: undefined },
+        { path: null, scope: "repo", ticked: true, sent: undefined },
+      ];
+      for (const { path, scope, ticked, sent } of cases) {
+        const dialogEl = new FakeElement("dialog");
+        const { dialog } = rememberOn(dialogEl);
+        dialog.open({ note: "N1", where: "N1", path, body: "Why." });
+        await settle();
+        type(one(dialogEl, "remember-summary"), "two lines");
+
+        const scopeEl = one(dialogEl, "remember-scope").find("field")[0];
+        scopeEl.value = scope;
+        scopeEl.dispatchEvent(new Event("change"));
+
+        const tie = one(dialogEl, "remember-tie");
+        assert.equal(tie !== undefined, path !== null);
+        if (tie) {
+          assert.equal(tie.text, `Show beside the code of ${path}`);
+          assert.equal(tie.hidden, scope === "global");
+          one(tie, "postil-check").checked = ticked;
+        }
+
+        one(dialogEl, "remember-save").click();
+        await settle();
+        const last = asked.lastIndexOf("POST api/memory/remember");
+        assert.equal(JSON.parse(asked.bodies[last]).path, sent);
+      }
+    },
+  ));
+
+test("a memory can be tied to a note's file, not to a folder or a path too long for a tag", () => {
+  assert.equal(tiedPath({ target: "lines", path: "src/a.rs" }), "src/a.rs");
+  assert.equal(tiedPath({ target: "file", path: "a".repeat(123) }), "a".repeat(123));
+  assert.equal(tiedPath({ target: "file", path: "a".repeat(124) }), null);
+  assert.equal(tiedPath({ target: "folder", path: "src" }), null);
 });
 
 test("a Save still pending when its dialog closes goes on, and says how it went", () => {

@@ -118,8 +118,9 @@
 //!
 //! Only the engineer's Save writes memory (docs/review-assist.md, "Postil writes memory"): a
 //! remember sends exactly the summary, body, kind and scope the Remember dialog showed, with
-//! the repository named explicitly (`global` for the whole team's), and no tags. hippius-mem
-//! refuses a near-duplicate summary unless the engineer saves anyway, which passes `force`.
+//! the repository named explicitly (`global` for the whole team's), and the file it offered to
+//! show the memory beside, if any, as its one tag ([`path_tag`]). hippius-mem refuses a
+//! near-duplicate summary unless the engineer saves anyway, which passes `force`.
 //! The memory thread marks the note the memory was drafted from with its id
 //! ([`notes::remember`]).
 //!
@@ -1637,7 +1638,7 @@ impl Memory {
                 let arguments = TiedArguments {
                     text: &text,
                     repo,
-                    tags: [format!("path:{path}")],
+                    tags: [path_tag(path)],
                     k: TIED_LIMIT,
                 };
                 let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
@@ -1936,6 +1937,7 @@ impl Memory {
             summary: &job.summary,
             body: &job.body,
             repo: &job.repo,
+            tags: job.path.as_deref().map(|path| [path_tag(path)]),
             force: job.force,
         };
 
@@ -2393,6 +2395,9 @@ pub(crate) struct RememberRequest {
     summary: String,
     body: String,
     scope: MemoryScope,
+    /// The file the memory shows beside in the code: only for the repository's own scope.
+    #[serde(default)]
+    path: Option<String>,
     /// Writes a summary hippius-mem refused as a near-duplicate: the dialog's "Save anyway".
     #[serde(default)]
     force: bool,
@@ -2408,7 +2413,8 @@ impl RememberRequest {
     /// # Errors
     ///
     /// [`Error::BadRequest`] for a blank or too long summary or body, and for the repository's
-    /// scope when it has no `origin` remote, which names it; as [`notes::exists`] for the note.
+    /// scope when it has no `origin` remote, which names it, and for a file named with the whole
+    /// team's scope; as [`notes::exists`] for the note, and [`Repo::check_path`] for the file.
     pub(crate) fn into_job(self, repo: &Repo) -> Result<RememberJob> {
         for (field, text, limit) in [
             ("summary", &self.summary, SUMMARY_WRITE_LIMIT),
@@ -2427,6 +2433,16 @@ impl RememberRequest {
         if let Some(note) = &self.note {
             notes::exists(repo, note)?;
         }
+        if let Some(path) = &self.path {
+            // The whole team's memory names no repository, so nothing says whose file it is.
+            if self.scope == MemoryScope::Global {
+                return Err(Error::BadRequest(
+                    "a memory for the whole team is tied to no file".to_owned(),
+                ));
+            }
+
+            repo.check_path(path)?;
+        }
         let repo = match self.scope {
             MemoryScope::Repo => repo.memory_name().ok_or_else(|| {
                 Error::BadRequest(
@@ -2444,6 +2460,7 @@ impl RememberRequest {
             summary: self.summary,
             body: self.body,
             repo,
+            path: self.path,
             force: self.force,
         })
     }
@@ -2455,6 +2472,7 @@ impl fmt::Debug for RememberRequest {
             .field("note", &self.note)
             .field("note_type", &self.note_type)
             .field("scope", &self.scope)
+            .field("path", &self.path)
             .field("force", &self.force)
             .finish_non_exhaustive()
     }
@@ -2471,6 +2489,7 @@ pub(crate) struct RememberJob {
     summary: String,
     body: String,
     repo: String,
+    path: Option<String>,
     force: bool,
 }
 
@@ -2480,6 +2499,7 @@ impl fmt::Debug for RememberJob {
             .field("note", &self.note)
             .field("note_type", &self.note_type)
             .field("repo", &self.repo)
+            .field("path", &self.path)
             .field("force", &self.force)
             .finish_non_exhaustive()
     }
@@ -3035,14 +3055,22 @@ struct TasteProfile {
     body: String,
 }
 
-/// `remember`'s arguments: what the dialog showed, and no `tags`, so nothing the engineer did
-/// not see is sent.
+/// The tag that ties a memory to the file at `path` in its repository, as hippius-mem's users
+/// write it.
+fn path_tag(path: &str) -> String {
+    format!("path:{path}")
+}
+
+/// `remember`'s arguments: what the dialog showed. The only tag is the file it named, so nothing
+/// the engineer did not see is sent.
 #[derive(Serialize)]
 struct RememberArguments<'a> {
     note_type: NoteType,
     summary: &'a str,
     body: &'a str,
     repo: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<[String; 1]>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     force: bool,
 }

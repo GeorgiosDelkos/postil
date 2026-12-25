@@ -2473,6 +2473,72 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
     assert_eq!(detail["state"], "ready", "{detail}");
     assert_eq!(detail["noteType"], "gotcha");
     assert_eq!(detail["summary"], drafted["summary"]);
+
+    // Tied to a file, a memory shows on what its summary names there. The path's capitals and
+    // space are in the tag as they are in the file's name.
+    repo.write("src/Read All.rs", "\nfn read_all() {}\n");
+    let tied = remember(
+        &site,
+        &serde_json::json!({
+            "noteType": "decision",
+            "summary": "`read_all` keeps blank lines, which the page counts",
+            "body": "A dropped blank line moves every note below it.",
+            "scope": "repo",
+            "path": "src/Read All.rs",
+        }),
+    );
+    assert_eq!(tied["state"], "ready", "{tied}");
+
+    let marks = settle(
+        &site,
+        &Method::GET,
+        &format!("{MARKS}?path=src%2FRead%20All.rs"),
+    );
+    let shown = &marks["memories"][0];
+    assert_eq!(shown["id"], tied["id"], "{marks}");
+    assert_eq!(shown["noteType"], "decision", "{marks}");
+    assert_eq!(shown["line"], 2, "{marks}");
+}
+
+#[test]
+fn a_memory_is_tied_only_to_a_file_of_the_repository_it_is_saved_for() {
+    let repo = TempRepo::new("memory-save-tied");
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/team/tied.git",
+    ]);
+    repo.write("a.txt", "a\n");
+
+    let bin = TempDir::new("memory-save-tied-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        r#"  *'"name":"remember"'*) text "$id" '{\"id\":\"mem_01SAVED\",\"repo\":\"tied\"}' ;;"#,
+    );
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    let request = |scope: &str, path: Option<&str>| {
+        serde_json::json!({
+            "summary": "a.txt is one line",
+            "body": "The parser reads a.txt whole.",
+            "scope": scope,
+            "path": path,
+        })
+    };
+
+    for (scope, path) in [("global", "a.txt"), ("repo", "../a.txt")] {
+        let (status, body) = post(&site, REMEMBER, &request(scope, Some(path)).to_string());
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{scope} {path}: {body}");
+    }
+
+    remember(&site, &request("repo", Some("a.txt")));
+    remember(&site, &request("repo", None));
+
+    let sent = remembered(&bin);
+    let tags: Vec<_> = sent.iter().map(|arguments| arguments.get("tags")).collect();
+    assert_eq!(tags, [Some(&serde_json::json!(["path:a.txt"])), None]);
 }
 
 #[test]

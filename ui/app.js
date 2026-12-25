@@ -55,6 +55,7 @@ import { fileIndex } from "./markdown-targets.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
+import { tiedPath } from "./memory.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
 import { pageNotes } from "./page-notes.js";
@@ -447,13 +448,19 @@ const remember = rememberDialog($("remember-dialog"), {
         : "Saved to team memory.",
     );
     memory.remembered();
+    tied.ask(state.file?.path ?? null, { now: true });
     void loadNotes();
   },
 });
 
 // Opens the Remember dialog on `note`, to draft a team memory from it.
 function rememberNote(note) {
-  remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body });
+  remember.open({
+    note: note.id,
+    where: `${note.id} · ${fullPlace(note)}`,
+    path: tiedPath(note),
+    body: note.body,
+  });
 }
 
 // Shows what `note` is on: a folder in the file list, a file or its lines in the code pane.

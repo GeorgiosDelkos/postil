@@ -4,7 +4,7 @@
 
 import { dialogHeader, dialogSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing, plainButton } from "./dom.js";
+import { el, isComposing, plainButton, postilCheckbox } from "./dom.js";
 import { recallView } from "./memory-tab.js";
 import {
   MEMORY_WRITE_LIMIT,
@@ -29,9 +29,10 @@ const COUNT_FROM = (MEMORY_WRITE_LIMIT * 3) / 4;
 // `dialogEl` is the Remember `<dialog>`. `memoryRepo()` gives the repository's name in team
 // memory, or null when it has none (no origin remote); `openMemory(id)` opens a memory's
 // dialog; `onDraftStarted()` says a draft run started, which the runs follow; `onSaved(reply)`
-// follows a Save, with what hippius-mem wrote. `open({ note, where, body })` drafts from note
-// `note` (`where` names it in the header, `body` is its text, what the dialog falls back to
-// when the draft cannot even start).
+// follows a Save, with what hippius-mem wrote. `open({ note, where, path, body })` drafts from
+// note `note` (`where` names it in the header, `path` is the file the memory can show beside in
+// the code, or null, and `body` is its text, what the dialog falls back to when the draft cannot
+// even start).
 export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarted, onSaved }) {
   // The dialog while open: what it drafts from, the draft run while it runs, the form once
   // there is one, and what stops its asks (`stops`). Null while closed.
@@ -70,10 +71,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     }
   });
 
-  function open({ note, where, body }) {
+  function open({ note, where, path = null, body }) {
     if (shown) release(shown);
     if (dialogEl.open) dialogEl.close();
-    shown = { note, where, body, draftRun: null, form: null, stops: new Map() };
+    shown = { note, where, path, body, draftRun: null, form: null, stops: new Map() };
     const drafting = shown;
     dialogEl.replaceChildren(
       header(where),
@@ -126,6 +127,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
         ["repo", repo ? `This repository (${repo})` : "This repository"],
         ["global", "The whole team"],
       ]),
+      tie: shown.path ? tieBox(shown.path) : null,
       summaryEl: el("input", "field remember-summary"),
       bodyEl: el("textarea", "field remember-body"),
       countEl: el("span", "meta remember-count"),
@@ -141,6 +143,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     // No origin remote: the repository has no name in team memory to write it under.
     form.scopeEl.control.value = repo ? "repo" : "global";
     form.scopeEl.options[0].disabled = !repo;
+    form.scopeEl.control.addEventListener("change", showTie);
+    showTie();
     form.summaryEl.value = summary;
     form.summaryEl.setAttribute("aria-label", "Summary");
     form.summaryEl.placeholder = "One line, with the words a teammate would search for";
@@ -175,6 +179,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     main.append(
       dialogSection("Already recorded?", form.checkEl),
       fields,
+      ...(form.tie ? [form.tie.label] : []),
       dialogSection("Summary", summaryRow),
       bodyLabel,
       form.bodyEl,
@@ -187,6 +192,12 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     dialogEl.replaceChildren(header(shown.where), main, foot);
     checkNow();
     form.summaryEl.focus();
+  }
+
+  // The whole team's memory names no repository, so it is tied to no file.
+  function showTie() {
+    const { tie, scopeEl } = shown.form;
+    if (tie) tie.label.hidden = scopeEl.control.value !== "repo";
   }
 
   // The body's size, shown once it nears what a Save sends.
@@ -251,6 +262,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
 
     const request = { ...draft, noteType: form.typeEl.control.value };
     if (shown.note) request.note = shown.note;
+    if (form.tie?.box.checked && draft.scope === "repo") request.path = shown.path;
     if (force) request.force = true;
     setSaving(form, true);
     say("Saving…", false);
@@ -335,6 +347,16 @@ function bodyPart(...children) {
   main.append(...children);
 
   return main;
+}
+
+// The box that ties the memory to the file at `path`, ticked: `{ label, box }`.
+function tieBox(path) {
+  const label = el("label", "remember-tie");
+  label.title = "On the line of the function or type the summary names, or in the file's header";
+  const box = postilCheckbox({ checked: true });
+  label.append(box, el("span", "", `Show beside the code of ${path}`));
+
+  return { label, box };
 }
 
 // A labelled `<select>` of `choices`, `[value, text]` each: `{ label, control, options }`.

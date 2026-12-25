@@ -59,7 +59,9 @@ fn draft_ask(note: &str, profile: PromptProfile) -> String {
          a decision, a convention, a gotcha, a reference, or context, with its reason and where \
          it applies. End your reply with a ```json block holding one object: \
          {{\"summary\": \"one line, with the words a teammate would search for\", \"body\": \
-         \"the fact in full\"}}.\n\n{note}"
+         \"the fact in full\"}}. When the fact is about a function or a type, name it in the \
+         summary as the code spells it, in backticks: Postil shows the memory beside its \
+         definition.\n\n{note}"
     )
 }
 
