@@ -2776,6 +2776,8 @@ rl.on('line', (line) => {{
                 created_at: 100,
                 pull_request: pr,
                 pr_review_submitted: false,
+                findings_count: 0,
+                decision: None,
                 writable_pr: false,
                 thread_state,
                 runs_elsewhere: false,

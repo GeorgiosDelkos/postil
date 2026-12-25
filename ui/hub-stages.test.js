@@ -1517,6 +1517,30 @@ test("another repository's lane that is done or needs a decision is not said to 
   });
 });
 
+test("another repository's lane that needs a decision says what it asks", () => {
+  const asked = (decision, status = "needsDecision") =>
+    withPage(() =>
+      buildRunsElsewhereCard(
+        {
+          kind: "issue",
+          repoName: "other",
+          repoPath: "/other",
+          pipeline: { id: "R30", lane: "easy", status, decision },
+        },
+        { onSwitchRepo() {}, onStop() {}, onTriage() {} },
+      )
+        .nodes.slice(1)
+        .map((node) => node.textContent),
+    );
+
+  const reason = "The issue names no store";
+  assert.deepEqual(asked({ reason, questions: ["Where do tokens live?", "Who makes them?"] }), [
+    "Where do tokens live? Who makes them?",
+  ]);
+  assert.deepEqual(asked({ reason, questions: [] }), [reason]);
+  assert.deepEqual(asked(undefined), []);
+});
+
 // #340: what runs in another repository is stopped in place, asking once more.
 test("a run of another repository is stopped from its item, after a second click", (t) => {
   const running = { id: "R30", lane: "easy", status: "running", activeRunId: "R31" };

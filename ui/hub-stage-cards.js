@@ -101,8 +101,17 @@ export function buildRunsElsewhereCard(item, { onSwitchRepo, onStop, onTriage })
     secondaryLabel: "Triage",
     onSecondary: onTriage,
   });
+  const asked = pipe.status === "needsDecision" ? decisionAsked(pipe.decision) : "";
+  if (asked) card.nodes.push(el("div", "hub-banner decision-asked", asked));
 
   return withStop(card, item, onStop);
+}
+
+// What `decision` asks, in the agent's words: its questions, else why it stopped.
+function decisionAsked(decision) {
+  const questions = (decision?.questions ?? []).filter(Boolean);
+
+  return questions.length > 0 ? questions.join(" ") : (decision?.reason ?? "");
 }
 
 // What a stage of an issue's lane is called on its spine.

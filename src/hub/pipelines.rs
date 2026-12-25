@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::hub::HubItem;
-use crate::lane::{Lane, StageKind, WorkKind};
+use crate::lane::{DecisionRequest, Lane, StageKind, WorkKind};
 use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 use crate::sync::lock;
@@ -69,6 +69,13 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) pull_request: Option<HubPipelinePrSummary>,
     #[serde(default)]
     pub(crate) pr_review_submitted: bool,
+    /// How many findings its reviews left, which only its own repository's page reads in full:
+    /// without it a review of another repository would read as clean.
+    #[serde(default)]
+    pub(crate) findings_count: usize,
+    /// What it asks the engineer to decide, while it waits for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) decision: Option<DecisionRequest>,
     #[serde(default)]
     pub(crate) writable_pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +127,8 @@ pub(crate) struct PipelineBrief {
     active_run_id: Option<String>,
     created_at: u64,
     pr_review_submitted: bool,
+    findings_count: usize,
+    decision: Option<DecisionRequest>,
     writable_pr: bool,
     owner: PipelineOwner,
     waiting: Option<HubPipelineWaiting>,
@@ -164,6 +173,11 @@ impl PipelineBrief {
             active_run_id,
             created_at: p.created_at,
             pr_review_submitted: p.pr_review_submitted.is_some(),
+            findings_count: p.findings.len(),
+            decision: p
+                .decision
+                .clone()
+                .filter(|_| p.status == PipelineStatus::NeedsDecision),
             writable_pr: p.writable_pr,
             owner,
             waiting: None,
@@ -547,6 +561,8 @@ fn summarize_pipeline(
         created_at: best.created_at,
         pull_request,
         pr_review_submitted: best.pr_review_submitted,
+        findings_count: best.findings_count,
+        decision: best.decision.clone(),
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
         runs_elsewhere: best.owner == PipelineOwner::RunningElsewhere,
@@ -702,6 +718,36 @@ mod tests {
         let json = serde_json::to_value(summarize_pipeline(&brief, &HashMap::new(), (None, None)))
             .unwrap();
         assert!(json["stages"][0].get("error").is_none());
+    }
+
+    /// A review of another repository says how many findings it left, so that the Hub does not
+    /// call it clean, and one that needs a decision says which, only while it waits for it.
+    #[test]
+    fn a_pipeline_summary_says_what_its_review_found_and_what_is_to_decide() {
+        let finding = |id: &str| -> crate::review::Finding {
+            serde_json::from_value(serde_json::json!({ "id": id, "text": "Off by one" })).unwrap()
+        };
+        let mut run = pipe("R11", PipelineStatus::NeedsDecision, 100, "R11");
+        run.findings = vec![finding("F1"), finding("F2")];
+        run.decision = Some(DecisionRequest {
+            reason: "The issue names no store".to_owned(),
+            questions: vec!["Where should valid tokens live?".to_owned()],
+            options: Vec::new(),
+        });
+        let said = |run: &PipelineRun| {
+            let brief = PipelineBrief::from_run(run);
+            serde_json::to_value(summarize_pipeline(&brief, &HashMap::new(), (None, None))).unwrap()
+        };
+
+        let waits = said(&run);
+        assert_eq!(waits["findingsCount"], 2);
+        assert_eq!(
+            waits["decision"]["questions"][0],
+            "Where should valid tokens live?"
+        );
+
+        run.status = PipelineStatus::Completed;
+        assert!(said(&run).get("decision").is_none());
     }
 
     /// Only a pipeline another process runs is marked for the page to read again on a timer:

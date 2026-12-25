@@ -962,3 +962,84 @@ test("what could not be read again is named, with each reason once", () => {
     /read Autopilot, your projects and the open project's pipelines, .*\(Load failed; busy\)$/,
   );
 });
+
+// The review of a pull request of a repository that is not open is known by its summary, which
+// says how many findings it left: it read as clean, whatever it had found.
+test("another repository's review with findings is not said to be clean", () => {
+  const stageWith = (findingsCount) => {
+    const model = buildUnifiedHubModel({
+      hubView: {
+        repos: [
+          { path: "/repo", name: "repo", selected: true },
+          { path: "/web", name: "web", selected: true },
+        ],
+        items: [
+          {
+            repoPath: "/web",
+            repoName: "web",
+            kind: "pullRequest",
+            number: 7,
+            title: "Say 0 copies",
+            checks: [],
+            pipeline: {
+              id: "R11",
+              lane: "easy",
+              status: "completed",
+              currentStage: 0,
+              stages: [],
+              prReviewSubmitted: false,
+              writablePr: false,
+              threadState: "discarded",
+              findingsCount,
+            },
+          },
+        ],
+      },
+      activeRepoPath: "/repo",
+    });
+
+    return model.byId.get("pr:/web::7").timeline.stages.find((stage) => stage.id === "review_ci");
+  };
+
+  const found = stageWith(3);
+  assert.deepEqual([found.next, found.headline], ["submit", "PR review ready · 3 findings"]);
+  assert.deepEqual([found.review.state, found.review.findings], ["open", 3]);
+  assert.equal(stageWith(0).headline, "PR review clean · ready to submit");
+});
+
+test("a failed pipeline whose item is closed shows only while its thread holds commits", () => {
+  const failed = {
+    id: "R18",
+    kind: "issue",
+    number: 17,
+    lane: "easy",
+    status: "failed",
+    title: "Closed since",
+    currentStage: 0,
+    stages: [{ kind: "implement", label: "Implementer", status: "failed", runId: "R18" }],
+  };
+  const shows = (repo, thread = { state: "open", fork: "aaa", tip: "aaa" }, items = []) =>
+    buildUnifiedHubModel({
+      hubView: { repos: [{ path: "/repo", name: "repo", selected: true, ...repo }], items },
+      pipelines: [failed],
+      threads: { R18: { id: "R18", mode: "work", ...thread } },
+      activeRepoPath: "/repo",
+    }).byId.has("issue:/repo::17");
+
+  assert.equal(shows({ lastSynced: 100 }), false);
+  assert.equal(shows({ lastSynced: 100 }, { state: "open", fork: "aaa", tip: "bbb" }), true);
+  assert.equal(shows({ lastSynced: 100 }, { state: "discarded", fork: "aaa", tip: "bbb" }), false);
+
+  // A list not read, read with an error or cut at the server's limit says nothing of an item
+  // it lacks.
+  assert.equal(shows({ lastSynced: null }), true);
+  assert.equal(shows({ lastSynced: 100, error: "gh: no network" }), true);
+  const many = Array.from({ length: 100 }, (_, at) => ({
+    repoPath: "/repo",
+    kind: "issue",
+    number: 100 + at,
+    title: "Open",
+  }));
+  assert.equal(shows({ lastSynced: 100 }, undefined, many), true);
+  assert.equal(shows({ lastSynced: 100 }, undefined, many.slice(1)), false);
+});
