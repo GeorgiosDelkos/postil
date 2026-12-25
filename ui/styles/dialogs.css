@@ -27,6 +27,7 @@
 }
 
 #note-dialog,
+#memory-dialog,
 #node-dialog,
 #run-detail {
   width: min(var(--sheet-wide), 100vw - 32px);
@@ -1138,6 +1139,7 @@ body.keyboard-input .slot-add:focus-visible {
 }
 
 .settings:focus,
+.note-dialog:focus,
 .wizard:focus {
   outline: none;
 }

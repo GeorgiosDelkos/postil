@@ -131,9 +131,9 @@ Rules for this app:
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
-  ring per agent with what is left of its quota (none in a window of 800 px or less, where they
-  would reach the views; the window is never under 720 x 480), the activity bell, Usage and
-  Settings. The
+  ring for the team's memory, a ring per agent with what is left of its quota (none in a window
+  of 800 px or less, or 900 beside the memory's, where they would reach the views; the window is never under 720 x 480), the
+  activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
   its head, and by the repository when there are more; Up, Down, Home and End move the focus
@@ -538,6 +538,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/dictation.js`, `ui/dictation-bridge.js`, `ui/voice.js`, `ui/voice-commands.js`, `ui/hold-to-talk.js` | Dictation on the page and its way to the native side, the voice commands' grammar (tested with `node --test`), what each command does, and the key held down to talk. |
 | `ui/page-notes.js`, `ui/finding-notes.js` | The page's copy of the notes with the changes asked of them, and the notes made of what a review found. |
 | `ui/workspace.js`, `ui/page-keys.js`, `ui/pending-open.js`, `ui/storage.js` | Which panes of the Code workspace show, with focus mode and the map beside the code or in its place, the keyboard, what the page goes on with once another project is open (tested with `node --test`), and the choices kept between launches. |
+| `ui/memory-bar.js` | The team memory's ring in the top bar: whether hippius-mem works, and how long the open file's memories took to load. |
 | `ui/usage-bar.js` | The quota rings in the top bar, and the quota badges in agent menus. |
 | `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
 

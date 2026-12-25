@@ -24,7 +24,9 @@
   .welcome-quote > span,
   .is-holding,
   .hover-hint:popover-open,
-  .icon-button.is-busy .ui-icon {
+  .icon-button.is-busy .ui-icon,
+  .quota-ring.is-busy svg.ring,
+  .memory-loading .ui-icon {
     animation: none;
   }
   body.panes-moving > .left-rail,

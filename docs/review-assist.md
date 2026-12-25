@@ -729,8 +729,17 @@ server's own limits (`ui/memory.js`, `pollMemory`).
     comment: a field, another file's function, or any name in a file whose language has no
     definitions. A memory that names nothing in the file is in the header alone.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
-    starts its server. When it cannot be asked, the code shows no marks and no error: the tab
-    says why.
+    starts its server. When it cannot be asked, the code shows no marks and no error: the top
+    bar's ring turns red and says why, as the tab does.
+- **The top bar's ring** (2026-12-25, asked for by the owner): left of the agents' quota rings and
+  drawn as they are, Hippius's logo with how long the open file's memories took to load. Green
+  works, orange took 2 s or more, red failed, and it turns while a load of 100 ms or more goes on,
+  when the file's header says "Loading memories…" too. A click opens Team memory in Settings.
+  There is no ring while hippius-mem is not installed or never set up.
+  - The time is what the engineer waits, measured on the page (`fileMemories`): from asking until
+    the memories show, the server's start and the pause between asks included. That pause starts at
+    50 ms for this ask and stays under 250 ms. A file read again keeps the time of its load, and a
+    load the window was hidden during has none.
 - **A run's dialog** has a Memory section: the recall for the run's prompt and changed paths.
 - **The Hub's cards** show the memories recalled for an issue or pull request's title and
   labels, in its repository, open or not. Postil queries its persistent `hippius-mem` MCP server
@@ -739,8 +748,9 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   again on a later sync, and one failure in a sync skips the rest of that sync's recalls.
 - **Weak pointers** list dimmed under "Possibly related". When every pointer is weak, the tab
   says nothing is recorded for this file.
-- **A card opens the memory's dialog:** its body (`get`), its author and its history
-  (`history`), with whether its anchor verified.
+- **A card opens the memory's dialog**, laid out as a note's: its kind, its summary, author and
+  times, its body (`get`), its tags and its history (`history`), with where each change was
+  anchored.
 - Memory text is a teammate's writing. Postil draws it as the Markdown subset the run's text
   uses, node by node, never as HTML, and never acts on it. Its `https://` links are links, with
   the label the teammate wrote: a click opens the address in the default browser, outside

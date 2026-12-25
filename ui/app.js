@@ -52,6 +52,7 @@ import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown-targets.js";
+import { memoryBar, showsLoading } from "./memory-bar.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
@@ -124,6 +125,8 @@ const state = {
   // 1-based or null, and the mark on each 0-based line (memory-marks.js), by `indexMemories`.
   memories: [],
   memoryMarkByLine: new Map(),
+  // Whether the open file's memories have been loading long enough to say so.
+  memoriesLoading: false,
   // Whether the stripes and chips show (View > Map Markers), for this window's session.
   mapMarkers: true,
   // The repository's files as a tree (tree.js), rebuilt when the file list changes, and the
@@ -426,6 +429,18 @@ const tied = fileMemories({
     indexMemories();
     code.memoriesChanged();
   },
+  onLoad: (load) => {
+    memoryRing.setLoad(load);
+    const isLoading = showsLoading(load);
+    if (isLoading === state.memoriesLoading) return;
+
+    state.memoriesLoading = isLoading;
+    code.memoriesLoadingChanged();
+  },
+});
+const memoryRing = memoryBar({
+  buttonEl: $("memory-strip"),
+  openSettings: () => settings.open("memory"),
 });
 const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
@@ -2046,8 +2061,11 @@ const liveQuotas = usageBar({
   openUsage: () => usage.open(),
 });
 
-// Lights the settings button while team memory is set up and cannot work.
+// Shows where team memory stands in the top bar, and lights the settings button while it is set
+// up and cannot work. Found ready, it is asked again for what it could not answer before.
 function showMemoryState(memoryView = settings?.view?.()?.memory) {
+  memoryRing.setMemory(memoryView, state.settings?.agentMemory ?? false);
+  if (memoryView?.state?.kind === "ready") tied.askIfFailed();
   const mem = memoryBackendSummary(memoryView);
   const isBroken = mem.kind === "missing";
   $("memory-dot").hidden = !isBroken;

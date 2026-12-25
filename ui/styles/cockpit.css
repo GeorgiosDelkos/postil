@@ -192,6 +192,23 @@
   stroke-dasharray: 4 4;
 }
 
+/* The team's memory (memory-bar.js): the same ring, whole while it works, which turns while
+   memories load, and beside it the time the open file's took. */
+.top-bar .memory-strip:not([hidden]) {
+  align-items: center;
+}
+
+.quota-ring.is-busy svg.ring {
+  animation: spin 1.2s linear infinite;
+}
+
+.memory-strip-time {
+  padding-right: 8px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* ---- Buttons --------------------------------------------------------------------------- */
 
 .pill {
@@ -2622,9 +2639,23 @@ button.sheet-row:hover {
   }
 }
 
-/* The rings of four agents would reach the views; Usage, beside them, tells the same. */
+/* The rings of four agents would reach the views; Usage, beside them, tells the same. The
+   memory's ring stays, without its time, which its title says. */
 @media (max-width: 800px) {
-  .top-bar .quota-strip {
+  .top-bar .quota-strip:not(.memory-strip) {
+    display: none;
+  }
+}
+
+/* With the memory's ring beside them they would reach the views sooner. */
+@media (max-width: 900px) {
+  .top-bar .memory-strip:not([hidden]) ~ .quota-strip {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .memory-strip-time {
     display: none;
   }
 }

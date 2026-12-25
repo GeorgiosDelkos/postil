@@ -37,9 +37,9 @@ const TICK_HEIGHT = 10;
 const OVERSCAN = 40;
 
 // `state` is the page's state: the view keeps `file`, `wanted`, `selection` and `composer`,
-// and reads `noteByLine`, `noteMarkByLine`, `markByLine`, `mapMarkers`, `memories` and
-// `memoryMarkByLine`. `menu` is the context menu (context-menu.js) and `files` the file list
-// (file-list.js), which `reveal`s the open file.
+// and reads `noteByLine`, `noteMarkByLine`, `markByLine`, `mapMarkers`, `memories`,
+// `memoryMarkByLine` and `memoriesLoading`. `menu` is the context menu (context-menu.js) and
+// `files` the file list (file-list.js), which `reveal`s the open file.
 // The callbacks:
 // - `indexNotes()` derives `noteByLine`, `noteMarkByLine` and `noteCountByPath` again after the
 //   file or the notes changed, `indexMarks()` derives `markByLine` after the file changed, and
@@ -375,7 +375,7 @@ export function codeView({
     );
     crumbs.append(el("b", "", parts.at(-1)));
     const meta = $("file-meta");
-    const memories = state.file ? memoriesInHeader() : [];
+    const memories = state.file ? [...loadingInHeader(), ...memoriesInHeader()] : [];
     if (state.file && isMarkdownFile()) {
       const toggle = segmented(
         "markdown-mode",
@@ -398,6 +398,16 @@ export function codeView({
       const count = state.file ? countText(state.file.lines.length, "line") : "";
       keepFocus(meta, () => meta.replaceChildren(...memories, count));
     }
+  }
+
+  // Says the open file's memories are loading, or nothing.
+  function loadingInHeader() {
+    if (!state.memoriesLoading) return [];
+
+    const said = el("span", "memory-loading");
+    said.append(uiIcon("refresh"), "Loading memories…");
+
+    return [said];
   }
 
   // The button of every memory of the open file, those on no line too: `[button]`, or none. It
@@ -527,6 +537,11 @@ export function codeView({
     redecorateRows();
     drawMemoryRail();
     if (!headerHeld()) renderHeader(state.file.path);
+  }
+
+  // The open file's memories began or ended loading (`state.memoriesLoading`).
+  function memoriesLoadingChanged() {
+    if (state.file && !headerHeld()) renderHeader(state.file.path);
   }
 
   // Gives the pane's header back to the open file when a view over it closes; clears it when
@@ -1337,6 +1352,7 @@ export function codeView({
     render: renderCode,
     redecorate: redecorateRows,
     memoriesChanged,
+    memoriesLoadingChanged,
     setLineHeight,
     clearSelection,
     copyLines,
