@@ -732,7 +732,12 @@ server's own limits (`ui/memory.js`, `pollMemory`).
     in the header and the tick at the top alone.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
     starts its server. When it cannot be asked, the code shows no marks and no error: the top
-    bar's ring turns red and says why, as the tab does.
+    bar's ring turns red and says why, as the tab does. That file is not asked for again for a
+    minute, but another one opened is.
+  - A file that was checked and has none says "No memories" in its header, so it is not taken for
+    one that was not checked.
+  - Once a file's memories are known, their texts are read in one `get` (at most 20 at a time), so
+    a click shows the text at once. A failure is dropped: the click asks again.
 - **The top bar's ring** (2026-12-25, asked for by the owner): left of the agents' quota rings and
   drawn as they are, Hippius's logo in a ring. Hippius's blue works, orange took 2 s or more to
   load the open file's memories, red failed, and it turns while Postil connects and while a load
@@ -758,7 +763,12 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   says nothing is recorded for this file.
 - **A card opens the memory's dialog**, laid out as a note's: its kind, its summary, author and
   times, its body (`get`), its tags and its history (`history`), with where each change was
-  anchored.
+  anchored. The history is a request of its own (`GET /api/memory/history`), made once the text
+  shows, and fills in its section when it comes: hippius-mem has taken minutes for one.
+- **What nobody waits for gives way.** A history, and the texts read ahead, run after every other
+  call, stop waiting for their answer when another call is asked for, and run again after it. One
+  that is out of time fails alone: hippius-mem is not stopped for it, since its next start would
+  hold up the next click.
 - Memory text is a teammate's writing. Postil draws it as the Markdown subset the run's text
   uses, node by node, never as HTML, and never acts on it. Its `https://` links are links, with
   the label the teammate wrote: a click opens the address in the default browser, outside

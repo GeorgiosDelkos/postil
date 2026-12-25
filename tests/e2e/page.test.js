@@ -6495,6 +6495,37 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   await page.keyboard.press("Escape");
 });
 
+// hippius-mem's `history` was seen to take minutes where its `get` answered at once.
+test("a memory's text shows while its history is still on its way, or fails", async (t) => {
+  const { page } = await openProject(t, "plain", "new-memory-server");
+  let answer = { state: "pending" };
+  await page.route("**/api/memory/history?*", (route) => route.fulfill({ json: answer }));
+  await openFile(page, "src/a.rs");
+  await page.locator("#tab-memory").click();
+  const card = page.locator("#memory .memory-card").filter({ hasText: "a.rs parses lazily" });
+  await card.click();
+
+  const dialog = page.locator("#memory-dialog");
+  const body = dialog.locator(".memory-body").filter({ hasText: "It is lazy." });
+  await body.waitFor();
+  const history = dialog.locator(".memory-history");
+  assert.equal(await history.textContent(), "Loading…");
+
+  await body.evaluate((node) => (node.dataset.kept = "yes"));
+  answer = { state: "failed", error: "hippius-mem did not answer within 30 s" };
+  await history.getByText("hippius-mem did not answer within 30 s").waitFor();
+  assert.equal(await body.getAttribute("data-kept"), "yes", "the text was not drawn again");
+});
+
+test("a file that was checked and has no memories says so", async (t) => {
+  const { page } = await openProject(t, "plain", "new-memory-server");
+  await page.route("**/api/memory/marks?*", (route) =>
+    route.fulfill({ json: { state: "ready", memories: [] } }),
+  );
+  await openFile(page, "src/a.rs");
+  await page.locator("#file-meta .memory-none").filter({ hasText: "No memories" }).waitFor();
+});
+
 test("the memories tied to a file show on their lines and in its header, and open", async (t) => {
   const { page } = await openProject(t, "plain", "new-memory-server");
   const memory = (id, noteType, line, summary) => {

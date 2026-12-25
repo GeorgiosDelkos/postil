@@ -127,6 +127,8 @@ const state = {
   memoryMarkByLine: new Map(),
   // Whether the open file's memories have been loading long enough to say so.
   memoriesLoading: false,
+  // Whether the open file was checked and has none: said, or it would look like one not checked.
+  memoriesNone: false,
   // Whether the stripes and chips show (View > Map Markers), for this window's session.
   mapMarkers: true,
   // The repository's files as a tree (tree.js), rebuilt when the file list changes, and the
@@ -432,9 +434,12 @@ const tied = fileMemories({
   onLoad: (load) => {
     memoryRing.setLoad(load);
     const isLoading = showsLoading(load);
-    if (isLoading === state.memoriesLoading) return;
+    // Without hippius-mem there is no ring, and nothing was checked.
+    const isNone = load?.state === "ready" && load.count === 0 && !$("memory-strip").hidden;
+    if (isLoading === state.memoriesLoading && isNone === state.memoriesNone) return;
 
     state.memoriesLoading = isLoading;
+    state.memoriesNone = isNone;
     code.memoriesLoadingChanged();
   },
 });

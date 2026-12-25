@@ -26,6 +26,9 @@ impl Site {
             "/api/memory" => on(method, &Method::GET, "GET ?id=mem_...", || {
                 self.memory_detail(query)
             }),
+            "/api/memory/history" => on(method, &Method::GET, "GET ?id=mem_...", || {
+                self.memory_history(query)
+            }),
             "/api/memory/recall" => on(
                 method,
                 &Method::GET,
@@ -124,11 +127,18 @@ impl Site {
         Ok(to_json(&reply))
     }
 
-    /// Memory `?id=` whole, with its history.
+    /// Memory `?id=` whole.
     fn memory_detail(&self, query: &str) -> Result<Vec<u8>> {
         self.repo()?;
         let id = given(query, "id", "mem_...")?;
         Ok(to_json(&self.memory.detail(MemoryId::parse(&id)?)?))
+    }
+
+    /// The history of memory `?id=`.
+    fn memory_history(&self, query: &str) -> Result<Vec<u8>> {
+        self.repo()?;
+        let id = given(query, "id", "mem_...")?;
+        Ok(to_json(&self.memory.history(MemoryId::parse(&id)?)?))
     }
 
     fn memory_refresh(&self, again: bool) -> Result<Vec<u8>> {
