@@ -957,7 +957,7 @@ impl Runner {
                 merged_writer.store(true, Ordering::Release);
                 let root = runner.repo.root();
                 let landing = github::merge_landing(&program, root, search_path, &pull.url);
-                drop(landed_writer.set(landing));
+                landed_writer.get_or_init(|| landing);
                 thread::update(&runner.repo, &thread_id, |stored| {
                     if let Some(pr) = &mut stored.pull_request {
                         pr.state = PullState::Merged;
