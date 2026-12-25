@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { RETRY_AFTER_MS, fileMemories, memoryMarks } from "./memory-marks.js";
+import {
+  RETRY_AFTER_MS,
+  fileMemories,
+  memoriesInOrder,
+  memoryMarks,
+  memoryTicks,
+} from "./memory-marks.js";
 
 const memory = (id, noteType, line) => ({ id, noteType, line, summary: `about ${id}` });
 
@@ -28,6 +34,50 @@ test("a memory of the whole file, or past the end of one that shrank, marks no l
   );
 
   assert.deepEqual([...marks.keys()], [9]);
+});
+
+test("lines whose ticks would cover each other share one, with the memories of all", () => {
+  const marks = memoryMarks(
+    [memory("low", "decision", 40), memory("b", "gotcha", 12), memory("a", "decision", 10)],
+    50,
+  );
+  const ticks = memoryTicks(marks, (line) => line * 3, 10);
+
+  assert.deepEqual(
+    ticks.map(({ lines, top, mark }) => [lines, top, mark.look.tone]),
+    [
+      [[9, 11], 27, "warning"],
+      [[39], 117, "important"],
+    ],
+  );
+  assert.deepEqual(
+    ticks[0].mark.memories.map(({ id }) => id),
+    ["b", "a"],
+  );
+});
+
+test("the header lists memories down the file, and those on no line of it last", () => {
+  const listed = memoriesInOrder(
+    [
+      memory("whole", "gotcha", null),
+      memory("past", "decision", 11),
+      memory("low", "gotcha", 9),
+      memory("why", "decision", 2),
+      memory("trap", "gotcha", 2),
+    ],
+    10,
+  );
+
+  assert.deepEqual(
+    listed.map(({ id, line }) => [id, line]),
+    [
+      ["trap", 2],
+      ["why", 2],
+      ["low", 9],
+      ["whole", null],
+      ["past", null],
+    ],
+  );
 });
 
 test("a kind this Postil does not know still shows, behind the ones it does", () => {

@@ -709,8 +709,11 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   and is kept per path for the session; Refresh pulls the team's latest and asks again.
 - **Marks in the code** (2026-12-25, asked for by the owner): the memories tied to the open file
   show as small icons, a warning triangle for a gotcha, an exclamation mark for a decision and an
-  "i" for the rest. A click opens the memory, or a menu when a line has several. The file's
-  header has one icon for all that were found, with their count when there are several.
+  "i" for the rest, on a line tinted alike. A click opens the memory, or a menu when a line has
+  several. The file's header has one icon for all that were found, with their count when there
+  are several: it lists them down the file, each with its line, and choosing one goes there
+  (Cmd-[ goes back), or opens it when it is on no line. A tick on the code's right edge shows
+  where each marked line is in the whole file, and goes to it.
   - A memory is tied to a file by hippius-mem's `path:<file>` tag, asked for with `recall`'s
     `tags` (`Memory::tied_to`, `GET /api/memory/marks`). The tab's recall by likeness is not used:
     a guess drawn on a line reads as a fact about it. A `path:` tag on a folder marks nothing.
@@ -721,8 +724,10 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   - hippius-mem ties no memory to a line. `src/memory/marks.rs` finds the first name written as
     code in its summary that the file defines exactly once, and the mark goes on that definition,
     read from the file at each ask. `child::run` counts only where `child` is the file, or a name
-    it defines or implements. A memory that names none is in the header alone, and so is
-    every one in a file whose language has no definitions.
+    it defines or implements. When the file defines none of its names, the mark goes on the line
+    that declares one, a constant, or else on the first line of code that uses one, no import or
+    comment: a field, another file's function, or any name in a file whose language has no
+    definitions. A memory that names nothing in the file is in the header alone.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
     starts its server. When it cannot be asked, the code shows no marks and no error: the tab
     says why.

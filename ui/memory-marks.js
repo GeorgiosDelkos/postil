@@ -55,6 +55,37 @@ export function memoryMarks(memories, lineCount) {
   return new Map([...byLine].map(([line, found]) => [line, memoryMark(found)]));
 }
 
+// The ticks for the marks `byLine` (`memoryMarks`) on an edge where 0-based line `line` is at
+// `topOf(line)` px: one for each line, but one for lines closer than `gap` px to the first of
+// them, which would cover each other. Each is `{ lines, top, mark }`, down the file.
+export function memoryTicks(byLine, topOf, gap) {
+  const groups = [];
+  for (const line of [...byLine.keys()].toSorted((a, b) => a - b)) {
+    const top = topOf(line);
+    const last = groups.at(-1);
+    if (last && top - last.top < gap) last.lines.push(line);
+    else groups.push({ lines: [line], top });
+  }
+
+  return groups.map((group) => ({
+    ...group,
+    mark: memoryMark(group.lines.flatMap((line) => byLine.get(line).memories)),
+  }));
+}
+
+// `memories` in the order the header lists them for a file of `lineCount` lines: those on a line
+// down the file, the most urgent first on one line, then those of the whole file, with `line` null.
+export function memoriesInOrder(memories, lineCount) {
+  const placed = memories.map((memory) => ({
+    ...memory,
+    line: memory.line && memory.line <= lineCount ? memory.line : null,
+  }));
+
+  return placed.toSorted(
+    (a, b) => (a.line ?? Infinity) - (b.line ?? Infinity) || urgency(a) - urgency(b),
+  );
+}
+
 // The memories tied to the open file. `ask(path)` asks for them when the file is shown, or read
 // again since its lines may have moved; those known stay until the answer is in. `of(path)` are
 // those known, none for another file. `onChange()` is called when they change. With no answer,

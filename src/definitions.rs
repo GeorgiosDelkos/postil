@@ -754,29 +754,104 @@ pub(crate) struct FileDefinitions {
     implemented: HashSet<String>,
     /// The file's own name as a module: `run` for `src/run.rs`, `src/run/mod.rs` and `run.js`.
     module: String,
+    source: String,
+    comments: Comments,
+}
+
+/// How a language writes its comments, as far as finding a line of code needs it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Comments {
+    /// `//` to the line's end, and `/*` to `*/`.
+    #[default]
+    Slashes,
+    /// `/*` to `*/` alone, as in CSS.
+    Blocks,
+    /// `#` to the line's end.
+    Hashes,
+    /// Text: none, and no imports either.
+    None,
+}
+
+impl Comments {
+    /// Those of the file `path`, by its extension.
+    fn of(path: &str) -> Self {
+        match path.rsplit(['.', '/']).next().unwrap_or_default() {
+            "css" => Self::Blocks,
+            "py" | "rb" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" => Self::Hashes,
+            "md" | "markdown" | "txt" | "json" | "html" => Self::None,
+            _ => Self::Slashes,
+        }
+    }
+}
+
+/// The lines of `source` that are code, each with its 0-based index: not those that are a comment
+/// from their start, nor those of an import, which may go on until its brackets close.
+fn code_lines(source: &str, comments: Comments) -> impl Iterator<Item = (usize, &str)> {
+    let blocks = matches!(comments, Comments::Slashes | Comments::Blocks);
+    let mut in_block = false;
+    let mut open_brackets = 0;
+
+    source.lines().enumerate().filter(move |(_, line)| {
+        let code = line.trim_start();
+        if in_block || (blocks && code.starts_with("/*")) {
+            in_block = !code.contains("*/");
+
+            return false;
+        }
+
+        let is_comment = match comments {
+            Comments::Slashes => code.starts_with("//"),
+            Comments::Hashes => code.starts_with('#'),
+            Comments::Blocks | Comments::None => false,
+        };
+        if is_comment {
+            return false;
+        }
+
+        if open_brackets == 0 && (comments == Comments::None || !is_import(code)) {
+            return true;
+        }
+
+        let count = |brackets: [char; 2]| code.matches(brackets).count();
+        open_brackets = (open_brackets + count(['{', '('])).saturating_sub(count(['}', ')']));
+
+        false
+    })
+}
+
+/// Whether the line `code` starts an import: `use` in Rust, after any `pub(...)`, and `import` or
+/// `from` elsewhere.
+fn is_import(code: &str) -> bool {
+    let item = code.strip_prefix("pub").map_or(code, |rest| {
+        let scoped = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
+
+        scoped.map_or(rest, |(_, rest)| rest).trim_start()
+    });
+
+    ["use ", "import ", "from "]
+        .iter()
+        .any(|keyword| item.starts_with(keyword))
 }
 
 impl FileDefinitions {
-    /// Reads the file `path`, which is at `full`. Names nothing in a language without
-    /// definitions, and in a file [`parse_symbols`] reads none of.
+    /// Reads the file `path`, which is at `full`. Defines nothing in a language without
+    /// definitions, and is empty for a file [`read_source`] reads none of.
     pub(crate) fn read(path: &str, full: &std::path::Path) -> Self {
-        let mut source = Vec::new();
-        let symbols = highlight::tags_grammar(path)
-            .and_then(|grammar| {
-                let mut context = TagsContext::new();
-                parse_symbols(&mut context, &mut source, full, grammar, PAGE_BUDGET)
-            })
-            .unwrap_or_default();
-        if symbols.is_empty() {
+        let mut read_buf = Vec::new();
+        let Ok(Some(source)) = read_source(&mut read_buf, full) else {
             return Self::default();
-        }
+        };
+
+        let symbols = highlight::tags_grammar(path).map_or_default(|grammar| {
+            symbols_in(&mut TagsContext::new(), source, grammar, PAGE_BUDGET)
+        });
 
         let mut lines: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
         for symbol in symbols {
             lines.entry(symbol.name).or_default().push(symbol.line);
         }
 
-        let implemented = String::from_utf8_lossy(&source)
+        let implemented = source
             .lines()
             .map(str::trim_start)
             .filter(|line| line.starts_with("impl"))
@@ -788,7 +863,38 @@ impl FileDefinitions {
             lines,
             implemented,
             module: module_of(path).to_owned(),
+            source: source.to_owned(),
+            comments: Comments::of(path),
         }
+    }
+
+    /// The line (1-based) of the constant or variable `name` that the file declares at its top
+    /// level, which its definitions leave out, else the first line of code that has `name` as a
+    /// whole word. One that only imports it is no such line, nor is a comment.
+    pub(crate) fn first_use(&self, name: &str) -> Option<u32> {
+        let is_part = |part: char| part.is_alphanumeric() || part == '_' || part == '$';
+        let uses = |line: &str| {
+            line.match_indices(name).any(|(at, _)| {
+                !line[..at].ends_with(is_part) && !line[at + name.len()..].starts_with(is_part)
+            })
+        };
+        let declares = |line: &str| {
+            let before = line.split(name).next().unwrap_or_default().trim_end();
+            let keyword = before.rsplit(' ').next().unwrap_or_default();
+
+            !line.starts_with(char::is_whitespace)
+                && ["const", "static", "let", "var", "mut"].contains(&keyword)
+        };
+
+        let used: Vec<_> = code_lines(&self.source, self.comments)
+            .filter(|(_, line)| uses(line))
+            .collect();
+        let (at, _) = used
+            .iter()
+            .find(|(_, line)| declares(line))
+            .or(used.first())?;
+
+        u32::try_from(at + 1).ok()
     }
 
     /// Whether what is named `owner::name` can be this file's own: `owner` is a name it defines or
@@ -819,9 +925,26 @@ fn module_of(path: &str) -> &str {
     }
 }
 
+/// The text of the file at `full`, in the caller's reusable `read_buf`: `None` for one over
+/// [`MAX_HIGHLIGHTED`] bytes or not UTF-8.
+fn read_source<'a>(
+    read_buf: &'a mut Vec<u8>,
+    full: &std::path::Path,
+) -> std::io::Result<Option<&'a str>> {
+    // At most one byte past the limit, which tells a file over it.
+    read_buf.clear();
+    File::open(full)?
+        .take(MAX_HIGHLIGHTED as u64 + 1)
+        .read_to_end(read_buf)?;
+
+    let source = std::str::from_utf8(read_buf).ok();
+
+    Ok(source.filter(|source| source.len() <= MAX_HIGHLIGHTED))
+}
+
 /// The definitions in the file at `full`, parsed with the caller's reusable `context` and
-/// `read_buf` within `budget`; none for one over [`MAX_HIGHLIGHTED`] bytes, not UTF-8, or that
-/// takes longer. `None` when it cannot be read.
+/// `read_buf` within `budget`; none for one [`read_source`] gives no text of, or that takes
+/// longer. `None` when it cannot be read.
 fn parse_symbols(
     context: &mut TagsContext,
     read_buf: &mut Vec<u8>,
@@ -829,22 +952,20 @@ fn parse_symbols(
     grammar: TagsGrammar,
     budget: Duration,
 ) -> Option<Vec<FileSymbol>> {
-    let limit = MAX_HIGHLIGHTED as u64;
+    let source = read_source(read_buf, full).ok()?;
 
-    // At most one byte past the limit, which tells a file over it.
-    read_buf.clear();
-    File::open(full)
-        .and_then(|file| file.take(limit + 1).read_to_end(read_buf))
-        .ok()?;
+    Some(source.map_or_else(Vec::new, |source| {
+        symbols_in(context, source, grammar, budget)
+    }))
+}
 
-    let Ok(source) = std::str::from_utf8(read_buf) else {
-        return Some(Vec::new());
-    };
-
-    if source.len() > MAX_HIGHLIGHTED {
-        return Some(Vec::new());
-    }
-
+/// The definitions in `source`; none when the parse takes longer than `budget`.
+fn symbols_in(
+    context: &mut TagsContext,
+    source: &str,
+    grammar: TagsGrammar,
+    budget: Duration,
+) -> Vec<FileSymbol> {
     let configuration = grammar.configuration();
 
     // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or
@@ -853,7 +974,7 @@ fn parse_symbols(
     let Ok((tags, _)) =
         context.generate_tags(configuration, source.as_bytes(), Some(cancel.flag()))
     else {
-        return Some(Vec::new());
+        return Vec::new();
     };
 
     let mut symbols = Vec::new();
@@ -878,7 +999,7 @@ fn parse_symbols(
         });
     }
 
-    Some(symbols)
+    symbols
 }
 
 #[cfg(test)]

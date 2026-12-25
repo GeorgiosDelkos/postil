@@ -102,17 +102,32 @@ export function memoryButton(mark) {
   return button;
 }
 
+// The tick `{ lines, top, mark }` (memory-marks.js, `memoryTicks`) on the code's right edge. Out
+// of the Tab order, as the marks on the lines are: the keyboard has the header's list.
+export function memoryTick({ lines, top, mark }) {
+  const numbers = lines.map((line) => line + 1).join(", ");
+  const where = `${lines.length === 1 ? "Line" : "Lines"} ${numbers}`;
+  const tick = markButton(`memory-tick ${mark.look.tone}`, "", `${where}\n${mark.label}`);
+  tick.setAttribute("aria-label", `Team memory. ${where}. ${mark.label}`);
+  tick.dataset.line = String(lines[0]);
+  tick.style.top = `${top}px`;
+
+  return tick;
+}
+
 // Draws `mark` (app.js, `memoryMarkByLine`) on `row`, or nothing for null: its icon right after
-// the code, before any chip.
+// the code, before any chip, and its tone, which tints the line.
 export function drawMemoryMark(row, mark) {
   clear(row, ".memory-mark");
   if (mark === null) {
     delete row.dataset.memoryKey;
+    delete row.dataset.memoryTone;
 
     return;
   }
 
   row.dataset.memoryKey = mark.key;
+  row.dataset.memoryTone = mark.look.tone;
   const button = memoryButton(mark);
   button.tabIndex = -1;
   row.querySelector(".c").after(button);

@@ -6540,6 +6540,32 @@ test("the memories tied to a file show on their lines and in its header, and ope
 
   const header = page.locator("#file-meta .memory-mark");
   assert.equal(await header.textContent(), "4");
+
+  // The header lists them down the file, and choosing one goes to its line.
+  await header.click();
+  await items.first().waitFor();
+  assert.deepEqual(await items.locator(".menu-detail").allTextContents(), [
+    "line 2",
+    "line 3",
+    "line 3",
+    "whole file",
+  ]);
+  await items.first().click();
+  await page.locator('.ln.jumped[data-line="1"]').waitFor();
+  assert.equal(await dialog.isVisible(), false);
+
+  // So does a tick on the right edge, which stands beside its line in a file this short.
+  const tick = page.locator('.memory-tick[data-line="2"]');
+  const middle = async (locator) => {
+    const { y, height } = await locator.boundingBox();
+
+    return y + height / 2;
+  };
+  const beside = await middle(page.locator('.ln[data-line="2"]'));
+  assert.ok(Math.abs((await middle(tick)) - beside) <= 1);
+  await tick.click();
+  await page.locator('.ln.jumped[data-line="2"]').waitFor();
+
   await header.click();
   await items.filter({ hasText: "about the file" }).click();
   await dialog.locator(".run-message").waitFor();
@@ -6553,7 +6579,48 @@ test("the memories tied to a file show on their lines and in its header, and ope
   });
   await openFile(page, "src/b.rs");
   await answered;
-  assert.equal(await page.locator(".memory-mark").count(), 0);
+  assert.equal(await page.locator(".memory-mark, .memory-tick").count(), 0);
+});
+
+test("in a file longer than the pane, ticks stand where their lines are in it and go there", async (t) => {
+  const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
+  const memory = (id, line) => ({ id, noteType: "gotcha", line, summary: `about ${id}` });
+  await page.route("**/api/memory/marks?path=long.txt", (route) =>
+    route.fulfill({
+      json: { state: "ready", memories: [memory("a", 1), memory("b", 500), memory("c", 502)] },
+    }),
+  );
+  await openFile(page, "long.txt");
+
+  // The two lines beside each other share a tick, half-way down; the first line's is whole.
+  const ticks = page.locator(".memory-tick");
+  await ticks.nth(1).waitFor();
+  assert.equal(await ticks.count(), 2);
+  const pane = await page.locator("#code").boundingBox();
+  const first = await ticks.nth(0).boundingBox();
+  const shared = await ticks.nth(1).boundingBox();
+  assert.ok(first.y >= pane.y);
+  assert.ok(Math.abs(shared.y + shared.height / 2 - (pane.y + pane.height / 2)) <= 3);
+
+  await ticks.nth(1).click();
+  const items = page.locator(".menu-item:visible");
+  await items.filter({ hasText: "line 502" }).click();
+  await page.locator('.ln.jumped[data-line="501"]').waitFor();
+  const scrolled = () => page.locator("#code").evaluate((code) => code.scrollTop);
+  await until(page, () => document.querySelector("#code").scrollTop > 9000);
+
+  // Gone to again, it is no new place to come back from: one step back is the file's top.
+  await ticks.nth(1).click();
+  await items.filter({ hasText: "line 502" }).click();
+  await page.keyboard.press("Meta+BracketLeft");
+  await until(page, () => document.querySelector("#code").scrollTop === 0);
+
+  // A wheel over a tick scrolls the code under it.
+  await ticks.nth(1).hover();
+  await page.mouse.wheel(0, 300);
+  await until(page, () => document.querySelector("#code").scrollTop > 0);
+  assert.ok((await scrolled()) <= 300);
 });
 
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {
