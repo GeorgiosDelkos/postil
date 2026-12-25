@@ -267,7 +267,12 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "fix";
       headline = "Changes requested on GitHub";
-    } else if (postedUnfixedFindingsCount > 0) {
+    } else if (postedUnfixedFindingsCount > 0 && standing.state === "stale" && !prDraft) {
+      // Whether the new commits deal with them is for another review to say.
+      state = "attention";
+      next = "review";
+      headline = `${countText(postedUnfixedFindingsCount, "finding")} posted before the last commits`;
+    } else if (postedUnfixedFindingsCount > 0 && standing.state !== "stale") {
       state = "attention";
       next = "fix";
       headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;

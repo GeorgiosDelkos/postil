@@ -120,7 +120,7 @@ impl RepoId {
     }
 
     /// Its host, its owner and its name.
-    pub(super) fn parts(&self) -> (&str, &str, &str) {
+    pub(crate) fn parts(&self) -> (&str, &str, &str) {
         (&self.host, &self.owner, &self.name)
     }
 

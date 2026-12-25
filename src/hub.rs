@@ -169,8 +169,8 @@ pub(crate) struct HubItem {
     /// How it is merged where its repository allows no merge commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) merge_method: Option<github::MergeMethod>,
-    /// GitHub's decision, or, where no review is required and it gives none, what the latest
-    /// reviews of those who can write to the repository come to.
+    /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
+    /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
     pub(crate) review_decision: Option<String>,
     #[serde(default)]
@@ -938,7 +938,9 @@ impl RepoSyncState {
                     && ((item.checks_state.as_deref() == Some("pending")
                         && !awaits_only_approval(item)
                         && !untouched_for(item, STALE_PENDING_SECS, now))
-                        || item.mergeable.as_deref() == Some("UNKNOWN"))
+                        || item.mergeable.as_deref() == Some("UNKNOWN")
+                        || (item.merge_state.as_deref() == Some("UNKNOWN")
+                            && !untouched_for(item, STALE_PENDING_SECS, now)))
             })
     }
 }
@@ -3272,11 +3274,9 @@ impl HubManager {
                     fresh_memories.get(&key),
                     checked_now && fresh_memories.contains_key(&key),
                 );
-                let mut scored = if memories.is_empty() {
-                    item
-                } else {
-                    re_score_item(item, memories, &components)
-                };
+                // Scored again without memories too: what its reviews come to counts, and was read
+                // after the item was first scored.
+                let mut scored = re_score_item(item, memories, &components);
                 scored.memories_checked = checked;
 
                 scored

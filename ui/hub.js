@@ -842,7 +842,8 @@ const NO_RESULT = new Set(["CANCELLED", "STALE"]);
 // not conflict, from the Hub's `item` of it: `{ id, value, says, waits }`, or null when it can be
 // merged, or when that is not known. `value` is its light's word, `says` the headline, and
 // `waits` whether GitHub or someone else goes on with it, rather than the engineer. The ids:
-// "queue", "auto", "review", "behind", "checks", "blocked" and "checking".
+// "queue", "review", "behind", "checks", "auto", "changes", "blocked" and "checking". What
+// someone must do comes before auto-merge, which waits for it without a word.
 export function mergeHold(item) {
   if (!item || item.isDraft || item.settling || isConflictingPr(item)) return null;
 
@@ -851,12 +852,10 @@ export function mergeHold(item) {
     return hold("queue", "Queued", "In GitHub's merge queue", true);
   }
 
-  if (item.autoMerge) {
-    return hold("auto", "Auto-merge", "GitHub merges it once its rules allow it", true);
-  }
-
   if (item.reviewDecision === "REVIEW_REQUIRED") {
-    return hold("review", "Needs approval", "Needs an approving review on GitHub", true);
+    const then = item.autoMerge ? ", then GitHub merges it" : "";
+
+    return hold("review", "Needs approval", `Needs an approving review on GitHub${then}`, true);
   }
 
   const verdict = item.mergeState ?? "";
@@ -873,11 +872,32 @@ export function mergeHold(item) {
     return hold("checks", "Checks to run", says, false);
   }
 
-  if (verdict === "BLOCKED") {
+  // Checks that fail, run or wait for someone say so themselves, and are what a rule waits for.
+  const unsettled = (item.checks ?? []).some((check) =>
+    ["failed", "action", "running"].includes(checkBucket(check)),
+  );
+  if (verdict === "UNSTABLE" && !unsettled) {
+    return hold(
+      "checks",
+      "Check not passing",
+      "A check does not pass on GitHub: look there",
+      false,
+    );
+  }
+
+  if (item.autoMerge) {
+    return hold("auto", "Auto-merge", "GitHub merges it once its rules allow it", true);
+  }
+
+  if (verdict === "BLOCKED" && item.reviewDecision === "CHANGES_REQUESTED") {
+    return hold("changes", "Changes requested", "Changes requested on GitHub", false);
+  }
+
+  if (verdict === "BLOCKED" && !unsettled) {
     return hold("blocked", "Blocked", "A branch rule on GitHub holds the merge", false);
   }
 
-  if (String(item.mergeable ?? "").toUpperCase() === "UNKNOWN") {
+  if ([item.mergeable, verdict].some((said) => String(said ?? "").toUpperCase() === "UNKNOWN")) {
     return hold("checking", "Checking", "GitHub is checking whether it merges", true);
   }
 

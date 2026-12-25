@@ -257,21 +257,28 @@ Rules for this app:
 - **"Ready to merge" is GitHub's to say** (owner, 2026-12-25). No conflicts and passing checks do
   not mean that GitHub takes a merge, so `mergeHold` (ui/hub.js) names what still holds one back,
   and the timeline, the Review and Merge stages and the work's dock all read it there: a merge
-  queue it is in, auto-merge that is on, an approving review a rule requires, a base branch it is
-  behind, checks that ended with no result (cancelled, stale), another branch rule, or GitHub
-  still working out whether it merges, which is said as such and never as "No conflicts". Merge
+  queue it is in, an approving review a rule requires, a base branch it is behind, checks that
+  ended with no result (cancelled, stale) or that GitHub alone says do not pass, auto-merge that
+  is on, changes asked for, another branch rule, or GitHub still working out whether it merges,
+  which is said as such and never as "No conflicts". They are told in that order: auto-merge
+  waits for ever for what someone must do, and a rule that waits for checks still running or
+  failing is not named, as the checks are. Merge
   does not lead then, though it stays at hand: an owner may be let past a rule. What GitHub or
   someone else goes on with waits; the rest is under You. A check that waits for a deployment to
   be approved is one for someone to act on, not a running one. The Checks light counts only the
   checks that passed as passed.
-  - The full fetch reads this from `gh pr list` (`mergeStateStatus`, `autoMergeRequest`,
-    `latestReviews`), and from one GraphQL query what `gh` does not tell: the default branch's
-    merge queue, and whether the repository allows merge commits (`src/hub/merging.rs`). Where it
-    allows none, Postil squashes, else rebases (`methodOf`), and says so.
-  - Where no review is required GitHub gives no decision, and the latest reviews of the owner,
-    members and collaborators count (`review_decision`, src/github.rs), never a stranger's.
-  - A check run again on one commit counts as it last went, by its name and its workflow's
-    (`latest_checks`).
+  - The full fetch reads this from `gh pr list` (`mergeStateStatus`, `autoMergeRequest`), and
+    from one GraphQL query what `gh` does not tell: the default branch's merge queue, and whether
+    the repository allows merge commits (`src/hub/merging.rs`). Where it allows none, Postil
+    squashes, else rebases (`methodOf`), and says so.
+  - Where no review is required GitHub gives no decision, and the last word of each reviewer who
+    can write to the repository counts, never a stranger's (`latestOpinionatedReviews`, in the
+    same query): changes asked for until that reviewer says otherwise, whatever they comment
+    after, and an approval only of the commit the pull request is at.
+  - A check run again on one commit by the same event counts as it last went (`latest_checks`,
+    src/github/check_runs.rs). A push and the pull request each start a workflow of their own, and
+    both results count. `gh` does not tell the event, so it is asked for where one check has two
+    results that differ; unread, both count.
   - A read-only review, posted or not, is of the head it read: once the pull request is at
     another, whoever pushed, it is of before (`reviewStanding`).
   - The same query gives the issues GitHub links each pull request to (`github_links`): one

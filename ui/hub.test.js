@@ -865,18 +865,37 @@ test("what GitHub holds a pull request back for is named, and nothing where it m
     return hold && [hold.id, hold.waits];
   };
   assert.equal(held({}), null, "GitHub gave no verdict");
-  for (const mergeState of ["CLEAN", "HAS_HOOKS", "UNSTABLE"])
-    assert.equal(held({ mergeState }), null);
+  for (const mergeState of ["CLEAN", "HAS_HOOKS"]) assert.equal(held({ mergeState }), null);
 
   assert.deepEqual(held({ mergeState: "BLOCKED" }), ["blocked", false]);
   assert.deepEqual(held({ mergeState: "BEHIND" }), ["behind", false]);
   const review = { mergeState: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" };
   assert.deepEqual(held(review), ["review", true]);
-  assert.deepEqual(held({ ...review, autoMerge: true }), ["auto", true]);
+  assert.deepEqual(held({ ...review, autoMerge: true }), ["review", true]);
   assert.deepEqual(held({ mergeState: "BLOCKED", inMergeQueue: true }), ["queue", true]);
   assert.deepEqual(held({ mergeable: "UNKNOWN", mergeState: "UNKNOWN" }), ["checking", true]);
   assert.deepEqual(held({ mergeState: "UNSTABLE", checks: cancelled }), ["checks", false]);
   assert.equal(held({ mergeState: "CLEAN", checks: cancelled }), null);
+  assert.deepEqual(held({ mergeState: "UNKNOWN" }), ["checking", true]);
+  assert.deepEqual(held({ mergeState: "UNSTABLE" }), ["checks", false], "one Postil does not see");
+
+  // Auto-merge waits by itself for what nobody has to do, and for ever for the rest.
+  assert.deepEqual(held({ mergeState: "BLOCKED", autoMerge: true }), ["auto", true]);
+  assert.deepEqual(held({ mergeState: "BEHIND", autoMerge: true }), ["behind", false]);
+  const rerun = { mergeState: "BLOCKED", autoMerge: true, checks: cancelled };
+  assert.deepEqual(held(rerun), ["checks", false]);
+
+  // A rule that waits for checks, or for the changes asked for, is not named as another one.
+  for (const [status, conclusion] of [
+    ["COMPLETED", "FAILURE"],
+    ["IN_PROGRESS", ""],
+  ]) {
+    const unsettled = [{ name: "unit", status, conclusion }];
+    assert.equal(held({ mergeState: "BLOCKED", checks: unsettled }), null);
+    assert.equal(held({ mergeState: "UNSTABLE", checks: unsettled }), null);
+  }
+  const asked = { mergeState: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" };
+  assert.deepEqual(held(asked), ["changes", false]);
 
   // Told of otherwise, and first: a draft, conflicts, a push GitHub has yet to look at.
   assert.equal(held({ mergeState: "BLOCKED", isDraft: true }), null);

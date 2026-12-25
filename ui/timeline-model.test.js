@@ -813,6 +813,15 @@ test("a pull request GitHub holds is not said to be ready to merge", () => {
   assert.equal(moved.review.state, "stale");
   assert.match(moved.headline, /^Reviewed before the last commits/);
   assert.equal(stagesOf({ ...approval, headOid: "b" }).review_ci.next, "review");
+
+  // So are findings posted: the new commits may deal with them, and are to be reviewed.
+  const found = { prReviewSubmitted: { verdict: "comment", commentsCount: 3, submittedAt: 1 } };
+  assert.equal(stagesOf({ headOid: "a" }, found).review_ci.next, "fix");
+  const after = stagesOf({ headOid: "b" }, found).review_ci;
+  assert.deepEqual(
+    [after.next, after.headline],
+    ["review", "3 findings posted before the last commits"],
+  );
   assert.equal(stagesOf({ headOid: "b", settling: true }).review_ci.review.state, "done");
 
   const rebased = stagesOf({ headOid: "a", mergeMethod: "rebase" }).merge;
