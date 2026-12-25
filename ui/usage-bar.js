@@ -10,6 +10,7 @@ import { agentLogoIcon } from "./ui-icons.js";
 import { isReading, usagePoll } from "./usage-poll.js";
 import { ringSvg, ringTone } from "./usage-ring.js";
 import {
+  hiddenQuotaWarning,
   mergeUsageView,
   nextQuotaRetry,
   quotaUnknown,
@@ -145,14 +146,16 @@ export function usageBar({ stripEl, openUsage }) {
     const rings = agents.map((agent) => {
       const text = tightestQuotaText(agent.quota);
       const win = tightestQuotaWindow(agent.quota);
+      const hidden = hiddenQuotaWarning(agent.quota);
+      const tones = [win?.tone, hidden?.tone];
 
       return {
         name: agent.name,
         // Null for a quota of credits alone, which has no ring.
         left: win ? 100 - win.usedPercent : text ? null : 0,
-        tone: ringTone(win?.tone),
+        tone: ringTone(tones.includes("critical") ? "critical" : (hidden?.tone ?? win?.tone)),
         isUnknown: !text,
-        says: text || unknownSays(agent),
+        says: [text || unknownSays(agent), hidden?.text].filter(Boolean).join(" · "),
       };
     });
     const key = JSON.stringify(rings);

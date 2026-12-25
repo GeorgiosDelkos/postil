@@ -225,6 +225,22 @@ export function tightestQuotaText(quota) {
   return "";
 }
 
+// The most used window the ring leaves out (a model's own limit, beside the account's) when it is
+// nearly used up, or null: `{ text, tone }`.
+export function hiddenQuotaWarning(quota) {
+  if (!hasQuotaData(quota)) return null;
+
+  const shown = new Set(compactQuotaWindows(quota).map(({ fullLabel }) => fullLabel));
+  const [win] = (quota.windows ?? [])
+    .filter(({ label, usedPercent }) => !shown.has(label) && usedPercent >= 90)
+    .toSorted((a, b) => b.usedPercent - a.usedPercent);
+  if (!win) return null;
+
+  const { label, usedPercent } = win;
+
+  return { text: `${label} ${formatPercent(usedPercent)}`, tone: quotaTone(usedPercent) };
+}
+
 // Merges a newly fetched usage view with the previous one so agents and their last-known-good
 // quotas are never lost while a scan/probe is in flight or after a transient probe error.
 export function mergeUsageView(previousView, nextView) {

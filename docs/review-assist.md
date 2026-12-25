@@ -742,7 +742,8 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   - As a project opens, Postil connects to a hippius-mem that has a configuration, without waiting
     for `doctor`, which can take minutes, and to any other once `doctor` finds it ready
     (`connectMemory` in `ui/app.js`, `POST /api/memory/connect`): its server starts and answers a
-    small recall, so the first file opened does not wait out the warmup.
+    small recall, so the first file opened does not wait out the warmup. It connects again after each
+    check and set up. The Hub's recalls ask a `hippius-mem serve` daemon first during the warmup.
   - The time is what the engineer waits, measured on the page (`fileMemories`): from asking until
     the memories show, the server's start and the pause between asks included. That pause starts at
     50 ms for this ask and stays under 250 ms. A file read again keeps the time of its load, and a

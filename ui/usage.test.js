@@ -11,6 +11,7 @@ import {
   formatRetry,
   formatTokens,
   hasQuotaData,
+  hiddenQuotaWarning,
   mergeUsageView,
   nextQuotaRetry,
   quotaTone,
@@ -122,6 +123,23 @@ test("compactQuotaWindows, tightestQuotaWindow, tightestQuotaText, and visibleQu
     visibleQuotaAgents(agents, []).map((a) => a.name),
     ["Claude", "Antigravity"],
   );
+});
+
+test("a limit the ring leaves out warns once it is nearly used up", () => {
+  const quota = (used) => ({
+    status: "ok",
+    windows: [
+      { label: "Gemini models (5h)", shortLabel: "5h", usedPercent: 96 },
+      { label: "Claude & GPT (5h)", usedPercent: used },
+    ],
+  });
+
+  assert.equal(hiddenQuotaWarning(quota(89)), null);
+  assert.deepEqual(hiddenQuotaWarning(quota(97)), {
+    text: "Claude & GPT (5h) 97%",
+    tone: "critical",
+  });
+  assert.equal(hiddenQuotaWarning({ ...quota(97), status: "unavailable" }), null);
 });
 
 test("cached quota data stays displayable during loading and transient errors", () => {

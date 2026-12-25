@@ -87,10 +87,10 @@ export function memoryRing({ memory, isOn, link, load, wasShown }) {
 
 // `buttonEl` holds the ring. `setMemory(memory, isOn)` takes the settings' view of hippius-mem,
 // `setLoad(load)` the open file's load, and `setLink(link)` how connecting to it goes:
-// `{ state: "connecting" | "ready" }` or `{ state: "failed", problem }`. A load that ends says as
-// much, and takes its place.
+// `{ state: "connecting" | "ready" }` or `{ state: "failed", problem }`. The newer of a load and a
+// connection says how hippius-mem is. Connecting again while it answers shows only if it fails.
 export function memoryBar({ buttonEl, openSettings }) {
-  const ui = { memory: null, isOn: false, link: null, load: null, key: "" };
+  const ui = { memory: null, isOn: false, link: null, load: null, loadBefore: null, key: "" };
 
   function draw() {
     const { memory, isOn, link, load } = ui;
@@ -133,6 +133,18 @@ export function memoryBar({ buttonEl, openSettings }) {
       draw();
     },
     setLink(link) {
+      if (link.state === "connecting") {
+        ui.loadBefore = ui.load;
+        if (ui.link?.state === "ready") return;
+      }
+
+      if (link.state === "failed") {
+        // A load that ended since is newer.
+        if (ui.load?.state === "ready" && ui.load !== ui.loadBefore) return;
+
+        if (ui.load?.state === "ready") ui.load = null;
+      }
+
       ui.link = link;
       draw();
     },

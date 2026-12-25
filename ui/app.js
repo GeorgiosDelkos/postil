@@ -2060,29 +2060,28 @@ const liveQuotas = usageBar({
   openUsage: () => usage.open(),
 });
 
-// Whether hippius-mem was ready when `showMemoryState` last looked.
+// Whether hippius-mem was ready, with no check or set up under way, when `showMemoryState` last
+// looked.
 let wasMemoryReady = false;
-// Whether an answer to `connectMemory` is awaited, and whether one was good.
-const memoryLink = { isAsked: false, isUp: false };
+// Whether an answer to `connectMemory` is awaited.
+let isMemoryAsked = false;
 
 // Has hippius-mem start and answer in the open project, so its memories load at once when a file
-// opens, and shows how that goes. Asked again once connected, it says nothing unless that fails.
-// Not in a benchmark, which measures the window and asks no one anything.
+// opens, and shows how that goes. Not in a benchmark, which measures the window and asks no one
+// anything.
 function connectMemory() {
-  if (!state.projectOpen || state.repo?.bench || memoryLink.isAsked) return;
+  if (!state.projectOpen || state.repo?.bench || isMemoryAsked) return;
 
-  memoryLink.isAsked = true;
-  if (!memoryLink.isUp) memoryRing.setLink({ state: "connecting" });
+  isMemoryAsked = true;
+  memoryRing.setLink({ state: "connecting" });
   pollMemory("api/memory/connect", {
     method: "POST",
     onReply(reply) {
       if (reply.state === "pending") return;
 
-      memoryLink.isAsked = false;
-      memoryLink.isUp = reply.state === "ready";
-      memoryRing.setLink(
-        memoryLink.isUp ? { state: "ready" } : { state: "failed", problem: replyProblem(reply) },
-      );
+      isMemoryAsked = false;
+      const problem = replyProblem(reply);
+      memoryRing.setLink(problem === null ? { state: "ready" } : { state: "failed", problem });
     },
   });
 }
@@ -2092,7 +2091,9 @@ function connectMemory() {
 // before; not at every change of the settings, as each ask may hold it for its whole time limit.
 function showMemoryState(memoryView = settings?.view?.()?.memory) {
   memoryRing.setMemory(memoryView, state.settings?.agentMemory ?? false);
-  const isReady = memoryView?.state?.kind === "ready";
+  // Each check and set up that ends has hippius-mem asked again, the state the same or not: its
+  // server may be another one, and what failed before may work.
+  const isReady = memoryView?.state?.kind === "ready" && !memoryView.pending;
   if (isReady && !wasMemoryReady) {
     connectMemory();
     tied.askIfFailed();
@@ -2220,7 +2221,7 @@ async function start() {
     loadLayout().catch(() => {}),
     fetch("api/repo"),
   ]);
-  showMemoryState(settingsView?.memory);
+  showMemoryState();
   if (!response.ok) {
     // In the part for it: the pane's hints stay for the file list to come.
     $("code-empty").classList.add("has-problem");
@@ -2261,7 +2262,8 @@ async function start() {
   showRepo(repo);
 
   // One that was set up is connected to at once: its check may take minutes.
-  const memoryView = settingsView?.memory;
+  // As it is now: a poll may have told of its end since `settingsView`.
+  const memoryView = settings.view()?.memory;
   if (memoryView?.state?.kind === "ready" || (!memoryView?.state && isConfigured(memoryView))) {
     connectMemory();
   }

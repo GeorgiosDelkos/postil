@@ -4006,6 +4006,58 @@ esac"#
     );
 }
 
+#[test]
+fn a_hub_recall_asks_the_daemon_while_the_server_warms_up_and_the_server_after() {
+    let repo = TempRepo::new("memory-hub-warmup");
+    let bin = TempDir::new("memory-hub-warmup-bin");
+    let gate = bin.path().join("gate");
+    let daemon = bin.path().join("daemon");
+    fs::write(&daemon, "").unwrap();
+
+    // The server's recalls wait for the gate, as one does out its warmup.
+    let hit = r#"{"pointers":[{"id":"mem_01DAEMON","summary":"From the daemon"}]}"#;
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", &held_arms(&gate)).replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) exit 0 ;;\nrecall*) [ -f {} ] || exit 1; echo '{hit}'; exit 0 ;;",
+            daemon.display()
+        ),
+    );
+    program(&bin, &script);
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    let root = fs::canonicalize(&repo.root).unwrap();
+    let recall = || {
+        let hits = site
+            .memory
+            .recall_for_hub_repo(&memory::HubRecallRequest {
+                repo_dir: &root,
+                repo_name: Some("postil"),
+                query: "flaky",
+                limit: 3,
+                wait_for_check: true,
+            })
+            .unwrap();
+        hits[0].id.clone()
+    };
+    let connect = "postil://localhost/api/memory/connect";
+    assert_eq!(post(&site, connect, "").1, r#"{"state":"pending"}"#);
+    assert_eq!(recall(), "mem_01DAEMON");
+
+    // With no daemon, the server is waited for.
+    fs::remove_file(&daemon).unwrap();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(recall);
+        site.memory.wait_queued(1);
+        fs::write(&gate, "").unwrap();
+        assert_ne!(waits.join().unwrap(), "mem_01DAEMON");
+    });
+
+    // Warm, it is asked first.
+    fs::write(&daemon, "").unwrap();
+    assert_ne!(recall(), "mem_01DAEMON");
+}
+
 /// A review that stops waiting takes its own recall out of the queue, and only that: a recall
 /// the page queued beside it still runs.
 #[test]

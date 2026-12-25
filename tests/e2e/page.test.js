@@ -6601,6 +6601,26 @@ test("hippius-mem is connected to as a project opens, with no file open and no c
   assert.equal(await ring.textContent(), "", "the ring alone, with no time beside it");
 });
 
+test("each check that ends connects to hippius-mem again, and the newest answer shows", async (t) => {
+  const { page } = await openProject(t, "plain", "new-memory-server");
+  await openFile(page, "src/a.rs");
+  const ring = (title) => page.locator(`#memory-strip[title*="${title}"] .quota-ring`);
+  await ring("memories for a.rs").waitFor();
+
+  // The file's memories loaded, but the server a new check brings does not answer.
+  await page.route("**/api/memory/connect", (route) =>
+    route.fulfill({ json: { state: "failed", error: "exited twice" } }),
+  );
+  await page.locator("#memory-strip").click();
+  const check = page.locator('#settings [data-key="memory-check"]');
+  await check.click();
+  await ring("exited twice").and(page.locator(".tone-fail")).waitFor();
+
+  await page.unroute("**/api/memory/connect");
+  await check.click();
+  await ring("connected").and(page.locator(".tone-work")).waitFor();
+});
+
 test("in a file longer than the pane, ticks stand where their lines are in it and go there", async (t) => {
   const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
   const { page } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
@@ -6628,6 +6648,11 @@ test("in a file longer than the pane, ticks stand where their lines are in it an
   await page.locator('.ln.jumped[data-line="501"]').waitFor();
   const scrolled = () => page.locator("#code").evaluate((code) => code.scrollTop);
   await until(page, () => document.querySelector("#code").scrollTop > 9000);
+
+  // The jump's scroll event comes a frame later, and closes a menu opened before it.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
 
   // Gone to again, it is no new place to come back from: one step back is the file's top.
   await ticks.nth(1).click();
