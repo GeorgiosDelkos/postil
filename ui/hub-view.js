@@ -14,6 +14,7 @@ import { itemPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
 import { launchParts } from "./hub-launch.js";
 import { hubLoading } from "./hub-load.js";
+import { showToast } from "./toast.js";
 import { stageMerges } from "./hub-merge.js";
 import { hubSelection } from "./hub-selection.js";
 import { hubShell } from "./hub-shell.js";
@@ -116,7 +117,10 @@ export function hubView({
     syncAnswers: () => answers?.sync(ui.data?.items ?? []),
     setAutopilotEnabled,
     openSettings,
-    onItems,
+    onItems: (hub) => {
+      tellEnded(hub);
+      onItems?.(hub);
+    },
     onBadgeChange,
     onError,
   });
@@ -269,7 +273,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, mergeSays } = stageMerges({
+  const { stageMerge, mergeSays, tellEnded } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -277,6 +281,7 @@ export function hubView({
     load,
     refreshInBackground,
     render,
+    say: showToast,
   });
   const { renderStagePage, itemLinks } = stagePages({
     ui,

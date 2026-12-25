@@ -9,6 +9,7 @@ import { confirmOf } from "./confirm-keys.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import {
   LANES,
+  closedWords,
   laneLabel,
   laneSummary,
   openPrInfo,
@@ -83,6 +84,13 @@ export function launchParts({
   // that is already open, or the lanes to choose from.
   function buildLaunchWorkbenchSections(item, pipe, activePipe, lane, settingsView, options) {
     if (activePipe) return underWay(item, pipe, options);
+
+    // Nothing starts on a pull request that is open no more: GitHub takes no push or review for it.
+    if (item.endedAs) {
+      const icon = item.endedAs === "merged" ? "gitMerge" : "pr";
+
+      return [hero({ tone: "rest", icon, title: `PR #${item.number}`, sub: closedWords(item) })];
+    }
 
     const pr = openPrInfo(item);
 
@@ -380,6 +388,7 @@ export function launchParts({
   // The dock's actions for starting work on `item`, the main one last.
   function launchActs(item, pipe, activePipe, lane, options) {
     if (activePipe) return runActs(item, pipe, options);
+    if (item.endedAs) return [];
 
     const pr = openPrInfo(item);
 

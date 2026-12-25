@@ -319,6 +319,8 @@ export function stagePages({
 
   // How ready the pull request `item` is; `more` says where its review stands.
   function readinessOf(item, { pipe, lane }, more) {
+    if (item.endedAs) return { nodes: [], acts: [] };
+
     return buildPrReadiness(item, {
       activePipe: isPipelineActive(pipe),
       lane,

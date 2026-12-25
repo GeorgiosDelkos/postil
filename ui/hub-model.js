@@ -27,7 +27,7 @@ import {
 import { waitsToSend } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
-import { mergesElsewhere } from "./pipeline-rules.js";
+import { keepsUnpushed, mergesElsewhere } from "./pipeline-rules.js";
 
 // The id of the Hub's item that is GitHub's `item`, an issue or a pull request.
 export function hubItemId({ kind, repoPath, number }) {
@@ -137,6 +137,17 @@ function closedSince(pipe, repo) {
   return listsAll(repo.rawItems, pipe.kind);
 }
 
+// How the pull request pipeline `pipe` works on ended, as its thread's record says ("merged" or
+// "closed"), or "gone" when only GitHub's list tells that it is open no more; else null.
+function endedAs(pipe, thread, repo) {
+  if (pipe.kind !== "pullRequest") return null;
+
+  const state = thread?.pullRequest?.state;
+  if (state === "merged" || state === "closed") return state;
+
+  return closedSince(pipe, repo) ? "gone" : null;
+}
+
 // The item of a local pipeline GitHub's list lacks, as `api/hub` would give it.
 function syntheticItem(pipe, thread, repo) {
   return {
@@ -155,6 +166,7 @@ function syntheticItem(pipe, thread, repo) {
     checks: [],
     synthetic: true,
     closedOnGitHub: closedSince(pipe, repo),
+    endedAs: endedAs(pipe, thread, repo),
   };
 }
 
@@ -179,7 +191,7 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
 
   const listed = new Set(active.rawItems.map((item) => `${item.kind}::${item.number}`));
   for (const [key, list] of byItem) {
-    const pipe = pickBestPipeline(list);
+    const pipe = pickBestPipeline(list, threads);
     if (listed.has(key) || !shows(pipe)) continue;
 
     active.rawItems.push(syntheticItem(pipe, threads[pipe.id] ?? null, active));
@@ -194,7 +206,8 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
 function githubItem(hubItem, { repo, parentIssueId, isActiveRepo, byItem, threads, runIndex }) {
   const kind = hubItem.kind === "pullRequest" ? "pr" : "issue";
   const localList = isActiveRepo ? byItem.get(`${hubItem.kind}::${hubItem.number}`) : null;
-  const localPipeline = pickBestPipeline(localList);
+  // On an item GitHub lists, work kept from a pull request that ended never hides newer work.
+  const localPipeline = pickBestPipeline(localList, hubItem.synthetic ? threads : {});
   const review = kind === "pr" && localPipeline?.writablePr ? pickReadOnlyReview(localList) : null;
   const pipeline = localPipeline ?? hubItem.pipeline ?? null;
   const work = isActiveRepo
@@ -330,10 +343,11 @@ function threadRoots(runIndex, pipelines) {
     .sort((a, b) => runNumber(b.id) - runNumber(a.id));
 }
 
-// Whether the thread of run `root` is over: its pull request merged or closed, its changes
-// applied or discarded, or it only answered a question. A failed answer is not.
+// Whether the thread of run `root` is over: its pull request merged or closed with nothing left
+// to push, its changes applied or discarded, or it only answered a question. A failed answer is
+// not.
 function threadIsOver(root, thread, latestRun) {
-  if (["merged", "closed"].includes(thread?.pullRequest?.state)) return true;
+  if (["merged", "closed"].includes(thread?.pullRequest?.state)) return !keepsUnpushed(thread);
   if (["applied", "discarded"].includes(thread?.state)) return true;
 
   return Boolean(root.readOnly || thread?.mode === "read") && latestRun.status !== "failed";

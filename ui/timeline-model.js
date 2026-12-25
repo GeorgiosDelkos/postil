@@ -4,7 +4,7 @@
 // Free of the DOM, so `node --test` tests every state directly.
 
 import { countText } from "./dom.js";
-import { formatAge, laneLabel } from "./hub.js";
+import { closedWords, formatAge, laneLabel } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
@@ -17,6 +17,7 @@ import {
   isPlanJudgeStageEntry,
   isPlanningPhase,
   effectivePullRequest,
+  keepsUnpushed,
   pullRequestFacts,
   prMergeKey,
   elsewhereMergeId,
@@ -253,7 +254,11 @@ function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, now
     headline = "Applied directly to local working tree";
   } else {
     state = "done";
-    headline = hasPr ? "Implemented & pushed to PR" : "Implementation ready in isolated worktree";
+    headline = !hasPr
+      ? "Implementation ready in isolated worktree"
+      : keepsUnpushed(thread)
+        ? "Implemented · commits not pushed"
+        : "Implemented & pushed to PR";
     if (thread?.branch) subline = thread.branch;
   }
 
@@ -424,11 +429,16 @@ function buildPrTimeline(item, nowMs) {
 
   const branches =
     prItem?.headRef && prItem?.baseRef ? `${prItem.headRef} → ${prItem.baseRef}` : "";
+  const name = `PR #${item.number}`;
   const triageStage = {
     id: "triage",
     title: "PR Context",
     state: "done",
-    headline: prItem?.isDraft ? `Draft PR #${item.number} open` : `PR #${item.number} open`,
+    headline: prItem?.endedAs
+      ? `${name} · ${closedWords(prItem)}`
+      : prItem?.isDraft
+        ? `Draft ${name} open`
+        : `${name} open`,
     subline: [branches, prItem?.author ? `by @${prItem.author}` : ""].filter(Boolean).join(" · "),
     preview: truncateText(prItem?.aiEvaluation?.summary || prItem?.priorityReason || "", 140),
   };
@@ -634,7 +644,10 @@ function buildThreadTimeline(item, nowMs) {
   const hasChanges = Boolean(thread && (!thread.fork || !thread.tip || thread.tip !== thread.fork));
   let finishState = "upcoming";
   let finishHeadline = "Apply locally or open PR";
-  if (pr?.state === "merged" || thread?.state === "applied") {
+  if (keepsUnpushed(thread)) {
+    finishState = "attention";
+    finishHeadline = `PR #${prNumberOf(pr.url) ?? ""} ${pr.state} with commits not pushed`;
+  } else if (pr?.state === "merged" || thread?.state === "applied") {
     finishState = "done";
     finishHeadline = pr?.state === "merged" ? "PR merged" : "Applied to working tree";
   } else if (pr?.state === "closed") {
