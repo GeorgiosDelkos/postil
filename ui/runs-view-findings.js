@@ -92,6 +92,7 @@ export function buildFindingsSectionView(
   },
 ) {
   const findSec = el("section", "runs-detail-section work-findings-section");
+  findSec.dataset.read = "findings";
   const secHead = el("div", "work-section-head");
   const titleWrap = el("div", "work-section-title-group");
   titleWrap.append(

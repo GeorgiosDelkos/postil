@@ -1444,7 +1444,7 @@ async function inView(page, id) {
 
 // Opens a lane that built (R1) and took a message (R2). A request `late(path, asked)` is true for
 // is answered only once `answerLate` is called: `asked` is the message sent, null before.
-async function openWorkedLane(t, { late = () => false, record = {} } = {}) {
+async function openWorkedLane(t, { late = () => false, record = {}, findings = [] } = {}) {
   const { page } = await openProject(t, "plain");
   const live = [];
   let read;
@@ -1458,6 +1458,7 @@ async function openWorkedLane(t, { late = () => false, record = {} } = {}) {
     stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
     implementRunId: "R1",
     currentStage: 0,
+    findings,
   };
   const run = (id, more) => ({
     id,
@@ -1580,6 +1581,94 @@ async function readRunsAgain(page) {
   await read;
   await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
 }
+
+// Scrolls the page of an item `by` past the top of its `section`. Resolves to a function that reads
+// where that stands.
+async function readFrom(page, section, by) {
+  await section.waitFor({ state: "attached" });
+  const top = () => section.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  const body = page.locator("#hub .runs-detail-body");
+  const under = (await top()) - (await body.evaluate((node) => node.getBoundingClientRect().top));
+  await body.evaluate((node, past) => (node.scrollTop += past), under + by);
+
+  return top;
+}
+
+// Fails unless `now` is `read` within the pixel a scroll is rounded to.
+const staysAt = (now, read) => assert.ok(Math.abs(now - read) <= 1, `${now} is not ${read}`);
+
+// Starts a review of the lane, drawn over what it has. Its reply then grows by `grow()`.
+async function startReview({ page, runs, run, live }) {
+  runs.R3 = run("R3", {
+    status: "running",
+    endedAt: null,
+    entries: [{ kind: "message", text: "One line." }],
+  });
+  live.push({ id: "R3", thread: "R1" });
+  await readRunsAgain(page);
+  const review = page.locator('#hub .runs-turn-section[data-run="R3"]');
+  await review.waitFor({ state: "attached" });
+
+  return async () => {
+    const height = await review.evaluate((node) => node.offsetHeight);
+    runs.R3.entries.push({ kind: "message", text: "One more line.\n\n".repeat(80) });
+    runs.R3.total = 2;
+    await page.evaluate(() => window.postil.runChanged());
+    await page.waitForFunction(
+      (was) => document.querySelector('#hub [data-run="R3"]').offsetHeight > was,
+      height,
+    );
+  };
+}
+
+test("a message being read stays where it is as a review starts over it and its reply grows", async (t) => {
+  const lane = await openWorkedLane(t);
+  await readRunsAgain(lane.page);
+  const message = lane.page.locator('#hub .runs-turn-section[data-run="R2"]');
+  const top = await readFrom(lane.page, message, 100);
+  const read = await top();
+
+  const grow = await startReview(lane);
+  staysAt(await top(), read);
+  await grow();
+  staysAt(await top(), read);
+});
+
+test("a lane's findings being read stay where they are as a review starts over them", async (t) => {
+  const findings = [{ id: "F1", severity: "high", text: "It leaks.", path: "src/a.rs", line: 1 }];
+  const lane = await openWorkedLane(t, { findings });
+  await readRunsAgain(lane.page);
+  const top = await readFrom(lane.page, lane.page.locator("#hub .work-findings-section"), 20);
+  const read = await top();
+
+  const grow = await startReview(lane);
+  staysAt(await top(), read);
+  await grow();
+  staysAt(await top(), read);
+});
+
+// The findings of a review and the comments on its diff are two parts of one page.
+test("a review's comment being edited stays where it is, under the findings", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const comments = [{ path: "src/a.rs", line: 1, side: "RIGHT", body: "Why?" }];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: comments }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.addStyleTag({ content: ".work-findings-section { min-height: 900px; }" });
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+  const section = page.locator('#hub .work-findings-section[data-read="comments"]');
+  const top = await readFrom(page, section, 20);
+  // Reaching for the button may scroll to it first.
+  const edit = section.getByRole("button", { name: "Edit" });
+  await edit.hover();
+  const read = await top();
+
+  await edit.click();
+  await section.locator("textarea").waitFor();
+  staysAt(await top(), read);
+});
 
 test("a review started since does not take the place of the message in view, nor does a click", async (t) => {
   const { page, runs, run, live } = await sendToLane(t);

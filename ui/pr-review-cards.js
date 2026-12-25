@@ -18,9 +18,11 @@ const cardButton = (label, run, disabled) => {
 
 const tag = (text, tone = "muted") => el("span", `work-verdict-pill tone-${tone}`, text);
 
-// A section of cards headed `title`, with `count` beside it and `end` at the right.
-function cardSection(title, count, end = []) {
+// A section of cards headed `title`, with `count` beside it and `end` at the right. `read` names it
+// for the page to hold it in place as it is read (runs-view.js, `partBeingRead`).
+function cardSection(read, title, count, end = []) {
   const section = el("section", "runs-detail-section work-findings-section");
+  section.dataset.read = read;
   const head = el("div", "work-section-head");
   const group = el("div", "work-section-title-group");
   group.append(el("div", "hub-subhead", title), el("span", "work-count-pill", String(count)));
@@ -91,7 +93,7 @@ export function findingsSection(pr, drafts, { controls, busy, onKept, showPlace,
     end = [stats];
   }
 
-  const section = cardSection("Agent Findings", findings.length, end);
+  const section = cardSection("findings", "Agent Findings", findings.length, end);
   section.append(
     findings.length === 0
       ? el("p", "empty work-empty-inline", noFindingsText(pr.status))
@@ -177,7 +179,7 @@ export function commentsSection(pr, drafts, { busy, error, onRetry, onRedraw }) 
   const pull = drafts.pullOf(pr.number);
   if (pull.comments.length === 0 && !pull.error) return null;
 
-  const section = cardSection("Manual PR Diff Comments", pull.comments.length);
+  const section = cardSection("comments", "Manual PR Diff Comments", pull.comments.length);
   if (pull.error) {
     const banner = el("div", "hub-banner tone-error");
     const says = error === pull.error ? "Could not load saved manual comments." : pull.error;
