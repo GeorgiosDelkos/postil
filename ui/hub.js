@@ -343,6 +343,12 @@ export function switchPrMode(state, nextMode, recommendedLane) {
   };
 }
 
+// What is said of `hubItem`, which closed on GitHub while Postil works on it. A pull request that
+// left the list of open ones may as well have been merged.
+export function closedWords(hubItem) {
+  return hubItem.kind === "pullRequest" ? "No longer open on GitHub" : "Issue closed on GitHub";
+}
+
 // Returns the open/merged PR info attached to an issue (either linked from open PRs in the same
 // repo or attached to its local Postil pipeline), or `null` when none exists.
 export function openPrInfo(item) {

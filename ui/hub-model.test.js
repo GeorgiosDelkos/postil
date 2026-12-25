@@ -1035,3 +1035,56 @@ test("a failed pipeline whose item is closed shows until its thread has ended", 
   assert.deepEqual(["open", "evicted", null].map(shows), [true, true, true]);
   assert.deepEqual(["discarded", "applied"].map(shows), [false, false]);
 });
+
+// The work goes on, as nobody here ended it: its lane says that its issue is closed.
+test("work whose issue closed on GitHub since it began says so, once a whole list lacks it", () => {
+  const pipe = {
+    id: "R1",
+    kind: "issue",
+    number: 1,
+    status: "running",
+    createdAt: 1000,
+    stages: [{ kind: "implement", label: "Implementer", status: "running", runId: "R1" }],
+  };
+  const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
+  const says = (lastSynced, items = []) => {
+    const model = buildUnifiedHubModel({
+      hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced }], items },
+      pipelines: [pipe],
+      activeRepoPath: "/r",
+    });
+    const item = model.byId.get("issue:/r::1");
+
+    return [
+      item.hubItem.closedOnGitHub ?? false,
+      laneOf(item).why.startsWith("Issue closed on GitHub"),
+    ];
+  };
+  const others = Array.from({ length: 100 }, (_, index) => issue(index + 100));
+
+  assert.deepEqual(says(2000), [true, true]);
+  assert.deepEqual(says(900), [false, false], "read before it began");
+  assert.deepEqual(says(2000, others), [false, false], "the list may be cut");
+  assert.deepEqual(says(2000, [issue(1)]), [false, false], "open");
+});
+
+test("of two pull requests that close an issue, the page shows the one the server names", () => {
+  const pull = (number) => ({
+    kind: "pullRequest",
+    repoPath: "/r",
+    number,
+    title: `PR ${number}`,
+    linkedIssues: [1],
+    checks: [],
+  });
+  const issue = { kind: "issue", repoPath: "/r", number: 1, title: "t", linkedPr: { number: 8 } };
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/r", name: "r", selected: true }],
+      items: [issue, pull(7), pull(8)],
+    },
+    activeRepoPath: "/r",
+  });
+
+  assert.equal(model.byId.get("issue:/r::1").linkedPrItem.number, 8);
+});

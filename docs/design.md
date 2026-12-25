@@ -274,6 +274,11 @@ Rules for this app:
     (`latest_checks`).
   - A read-only review, posted or not, is of the head it read: once the pull request is at
     another, whoever pushed, it is of before (`reviewStanding`).
+  - The same query gives the issues GitHub links each pull request to (`github_links`): one
+    linked by hand in the sidebar is in no word of it, and merging closes it all the same. They
+    count beside those its title and body name (`pr_closing_issues`, src/hub/links.rs).
+  - Of several open pull requests that close one issue, the issue shows the one its own work
+    opened, else the one the server names (`keep_best`): ready before draft, then the newest.
   - GitHub forgets whether a pull request merges at every push to its base: `known_mergeable`
     keeps its last answer, so a conflict told again raises no second event.
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
@@ -2633,6 +2638,10 @@ engineer turns on one by one.
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
   nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it
   is closed. An issue created here and not listed yet does not count toward a list's length.
+  The repositories' sheet says "+" after the count of a list cut short, and its tooltip why.
+  An item a pipeline here works on that a whole list, read since the pipeline began, lacks is
+  said to be closed on GitHub, on its lane and in its triage (`closedSince`, ui/hub-model.js):
+  the work goes on until the engineer ends it.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try, which fetches in full when the fetch that failed was one asked for (Mark
   ready, Sync all): it is still owed. A clock moved back counts the repository as due rather than
@@ -2789,7 +2798,8 @@ engineer turns on one by one.
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
-  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote,
+  and the issue rules one the user wrote that is assigned to others alone
   (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
   not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
   often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is

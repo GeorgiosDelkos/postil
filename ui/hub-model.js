@@ -13,7 +13,7 @@ import {
   showsWithoutItem,
   unpushedFixOf,
 } from "./hub-model-pipelines.js";
-import { planIsOver, planIssueNumbers, shownOnHub } from "./hub-model-plans.js";
+import { listsAll, planIsOver, planIssueNumbers, shownOnHub } from "./hub-model-plans.js";
 import {
   followUpParentOf,
   indexRuns,
@@ -129,6 +129,14 @@ function repoEntry(repo) {
   };
 }
 
+// Whether pipeline `pipe`, whose item the list of `repo` lacks, works on one that closed on GitHub
+// since: a read after the pipeline began gave the whole list without it.
+function closedSince(pipe, repo) {
+  if (!((repo.lastSynced ?? 0) > (pipe.createdAt ?? Infinity))) return false;
+
+  return listsAll(repo.rawItems, pipe.kind);
+}
+
 // The item of a local pipeline GitHub's list lacks, as `api/hub` would give it.
 function syntheticItem(pipe, thread, repo) {
   return {
@@ -146,6 +154,7 @@ function syntheticItem(pipe, thread, repo) {
     isDraft: thread?.pullRequest ? thread.pullRequest.isDraft !== false : false,
     checks: [],
     synthetic: true,
+    closedOnGitHub: closedSince(pipe, repo),
   };
 }
 
@@ -240,13 +249,14 @@ function localItem(repoPath, fields) {
 }
 
 // Puts on issue `parent` what its linked pull requests (`children`) say: of several, the one its
-// own work opened, else the first.
+// own work opened, else the one the server names (src/hub/links.rs, `keep_best`), else the first.
 function joinPullRequest(parent, children) {
   const openedNumber = pullNumber(
     parent.thread?.pullRequest?.url ?? parent.pipeline?.pullRequest?.url,
   );
   const opened = children.find((child) => child.number === openedNumber);
-  const primary = opened ?? children[0];
+  const named = children.find((child) => child.number === parent.hubItem.linkedPr?.number);
+  const primary = opened ?? named ?? children[0];
 
   // The pull request the issue's own thread opened is merged and pushed from that thread,
   // unless a writable pipeline of the pull request's own works on it: only while the thread is

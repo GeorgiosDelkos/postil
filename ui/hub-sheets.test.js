@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { eventDotTone, eventIsAlert } from "./hub-sheets.js";
+import { eventDotTone, eventIsAlert, repoSays } from "./hub-sheets.js";
 
 test("an agent that waits for the engineer, or was stopped for want of an answer, is an alert", () => {
   for (const eventKind of ["agentWaits", "agentStopped", "prCiFailed"]) {
@@ -31,4 +31,15 @@ test("an agent that ran a gated call without asking is an alert, read or not", (
   };
   assert.equal(eventIsAlert(entry), true);
   assert.equal(eventIsAlert({ ...entry, read: true }), true);
+});
+
+test("a repository with more open items than one read gives says that there are more", () => {
+  const items = (count) =>
+    Array.from({ length: count }, (_, at) => ({ kind: "issue", number: at + 1 }));
+  const repo = { selected: true };
+
+  assert.equal(repoSays(repo, items(100)), "100");
+  assert.equal(repoSays(repo, items(101)), "101+");
+  // One created here since is not of GitHub's list.
+  assert.equal(repoSays(repo, [...items(100), { kind: "issue", createdHere: true }]), "101");
 });

@@ -162,6 +162,10 @@ pub(crate) struct HubItem {
     /// Whether it is in its base branch's merge queue ([`merging::mark_merging`]).
     #[serde(default)]
     pub(crate) in_merge_queue: bool,
+    /// The issues of its repository GitHub itself links this pull request to, by its words or by
+    /// hand in its sidebar ([`merging::mark_merging`]): merging it closes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) github_links: Vec<u64>,
     /// How it is merged where its repository allows no merge commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) merge_method: Option<github::MergeMethod>,
@@ -218,7 +222,7 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
-    /// Open PR in the same repository whose title/body closes this issue (computed dynamically).
+    /// Open PR in the same repository that closes this issue (computed dynamically).
     #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
     pub(crate) linked_pr: Option<HubLinkedPr>,
     /// Issue numbers in the same repository that this pull request closes (computed dynamically).

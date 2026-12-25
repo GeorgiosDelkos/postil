@@ -584,7 +584,18 @@ pub(crate) enum Authorship {
 pub(crate) fn authorship(item: &HubItem, current_user: Option<&str>) -> Authorship {
     match current_user {
         None => Authorship::Unknown,
-        Some(me) if !me.is_empty() && item.author.eq_ignore_ascii_case(me) => Authorship::Mine,
+        Some(me) if !me.is_empty() && item.author.eq_ignore_ascii_case(me) => {
+            let is_me = |login: &String| login.eq_ignore_ascii_case(me);
+            let handed_on = item.kind == WorkKind::Issue
+                && !item.assignees.is_empty()
+                && !item.assignees.iter().any(is_me);
+
+            if handed_on {
+                Authorship::Theirs
+            } else {
+                Authorship::Mine
+            }
+        }
         Some(_) => Authorship::Theirs,
     }
 }
@@ -600,12 +611,22 @@ fn not_my_pr(item: &HubItem) -> AutopilotRecord {
 }
 
 /// What is recorded of `rule`, one of the two issue rules, passing over an issue someone else
-/// opened.
+/// opened, or that is assigned to others alone.
 fn not_my_issue(rule: AutopilotRule, item: &HubItem) -> AutopilotRecord {
+    let detail = if item.assignees.is_empty() {
+        format!("Issue author `{}` is not current GitHub user", item.author)
+    } else {
+        format!(
+            "Issue by `{}`, assigned to `{}`, is not the current GitHub user's",
+            item.author,
+            item.assignees.join("`, `")
+        )
+    };
+
     AutopilotRecord {
         rule,
         outcome: AutopilotOutcome::SkippedNotMyIssue,
-        detail: format!("Issue author `{}` is not current GitHub user", item.author),
+        detail,
         pipeline_id: None,
     }
 }

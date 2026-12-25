@@ -2289,3 +2289,22 @@ fn a_pipeline_that_stopped_for_the_engineer_is_told_of_in_its_own_words() {
         assert_eq!(told, Some((kind, says.to_owned())));
     }
 }
+
+/// An issue one opened and gave to someone else is theirs to work on; a pull request stays its
+/// author's, as its assignees may as well be who reviews it.
+#[test]
+fn an_issue_assigned_to_others_alone_is_not_the_users_own() {
+    let whose = |kind: WorkKind, assignees: &[&str]| {
+        let mut item = crate::hub::events::tests::make_pr(1, "a");
+        item.kind = kind;
+        item.author = "Ann".to_owned();
+        item.assignees = assignees.iter().map(|&login| login.to_owned()).collect();
+
+        authorship(&item, Some("ann"))
+    };
+
+    assert_eq!(whose(WorkKind::Issue, &[]), Authorship::Mine);
+    assert_eq!(whose(WorkKind::Issue, &["bob", "ann"]), Authorship::Mine);
+    assert_eq!(whose(WorkKind::Issue, &["bob"]), Authorship::Theirs);
+    assert_eq!(whose(WorkKind::PullRequest, &["bob"]), Authorship::Mine);
+}
