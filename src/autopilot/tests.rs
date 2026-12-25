@@ -43,6 +43,8 @@ fn sample_pr(author: &str, labels: &[&str], is_draft: bool) -> HubItem {
             is_draft,
             is_cross_repository: false,
             mergeable: "MERGEABLE".to_owned(),
+            merge_state: String::new(),
+            auto_merge: false,
             review_decision: String::new(),
             checks_state: "failing".to_owned(),
             checks: Vec::new(),

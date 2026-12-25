@@ -119,6 +119,11 @@ impl RepoId {
         })
     }
 
+    /// Its host, its owner and its name.
+    pub(super) fn parts(&self) -> (&str, &str, &str) {
+        (&self.host, &self.owner, &self.name)
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.host == other.host
             && self.owner.eq_ignore_ascii_case(&other.owner)

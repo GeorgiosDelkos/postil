@@ -1666,3 +1666,56 @@ fn remote_url_host_parses_https_ssh_scp_and_ipv6_urls() {
     assert_eq!(remote_url_host("/local/path/repo"), None);
     assert_eq!(remote_url_host("/Users/a@corp/repo"), None);
 }
+
+/// A check run again on the same commit counts as it last went, queued again or done; two
+/// workflows' checks of one name are two.
+#[test]
+fn only_the_newest_result_of_a_check_run_again_counts() {
+    let run = |workflow: &str, started: &str, conclusion: &str| {
+        serde_json::json!({
+            "name": "test",
+            "workflowName": workflow,
+            "startedAt": started,
+            "status": if conclusion.is_empty() { "QUEUED" } else { "COMPLETED" },
+            "conclusion": conclusion,
+        })
+    };
+    let failed = run("CI", "2026-01-01T10:00:00Z", "FAILURE");
+    let passed = run("CI", "2026-01-01T11:00:00Z", "SUCCESS");
+    let rollup = serde_json::json!([passed, failed]);
+    assert_eq!(summarize_checks(Some(&rollup)), "passing");
+    assert_eq!(parse_checks(Some(&rollup)).len(), 1);
+
+    let queued = run("CI", "0001-01-01T00:00:00Z", "");
+    let rollup = serde_json::json!([queued, passed]);
+    assert_eq!(summarize_checks(Some(&rollup)), "pending");
+
+    let nightly = run("Nightly", "2026-01-01T09:00:00Z", "FAILURE");
+    let rollup = serde_json::json!([nightly, passed]);
+    assert_eq!(summarize_checks(Some(&rollup)), "failing");
+}
+
+/// Where no review is required GitHub decides nothing: the reviews of those who can write do.
+#[test]
+fn reviews_count_where_github_gives_no_decision_and_only_of_those_who_can_write() {
+    let decided = |decision: &str, reviews: &[(&str, &str)]| {
+        let reviews: Vec<Value> = reviews
+            .iter()
+            .map(|(state, who)| serde_json::json!({ "state": state, "authorAssociation": who }))
+            .collect();
+
+        review_decision(&serde_json::json!({
+            "reviewDecision": decision,
+            "latestReviews": reviews,
+        }))
+    };
+    let approved = ("APPROVED", "OWNER");
+    let asked = ("CHANGES_REQUESTED", "COLLABORATOR");
+    assert_eq!(decided("", &[approved]), "APPROVED");
+    assert_eq!(decided("", &[approved, asked]), "CHANGES_REQUESTED");
+    assert_eq!(
+        decided("", &[("APPROVED", "NONE"), ("COMMENTED", "OWNER")]),
+        ""
+    );
+    assert_eq!(decided("REVIEW_REQUIRED", &[approved]), "REVIEW_REQUIRED");
+}

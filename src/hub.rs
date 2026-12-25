@@ -7,6 +7,7 @@ pub(crate) mod eval;
 pub(crate) mod events;
 mod follow;
 mod links;
+mod merging;
 mod pipelines;
 mod triage;
 
@@ -146,6 +147,26 @@ pub(crate) struct HubItem {
     pub(crate) is_fork: bool,
     #[serde(default)]
     pub(crate) mergeable: Option<String>,
+    /// What GitHub last said of whether it merges, once it had worked it out: `mergeable` goes
+    /// back to `UNKNOWN` after every push to its base branch, and a conflict told again after
+    /// that is no new one ([`events::diff_items`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) known_mergeable: Option<String>,
+    /// GitHub's verdict on merging it now (`mergeStateStatus`): `CLEAN`, `BLOCKED` by a branch
+    /// rule, `BEHIND` its base, and others.
+    #[serde(default)]
+    pub(crate) merge_state: Option<String>,
+    /// Whether GitHub is to merge it by itself once its branch rules let it.
+    #[serde(default)]
+    pub(crate) auto_merge: bool,
+    /// Whether it is in its base branch's merge queue ([`merging::mark_merging`]).
+    #[serde(default)]
+    pub(crate) in_merge_queue: bool,
+    /// How it is merged where its repository allows no merge commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) merge_method: Option<github::MergeMethod>,
+    /// GitHub's decision, or, where no review is required and it gives none, what the latest
+    /// reviews of those who can write to the repository come to.
     #[serde(default)]
     pub(crate) review_decision: Option<String>,
     #[serde(default)]
@@ -3226,6 +3247,9 @@ impl HubManager {
         }
 
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
+        merging::mark_merging(&mut items, &prev_by_key, |host, query| {
+            github::graphql(&gh, repo.root(), &search_path, host, query).ok()
+        });
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.

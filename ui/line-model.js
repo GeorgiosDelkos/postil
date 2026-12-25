@@ -75,6 +75,7 @@ const REVIEW_ASK = {
   submit: "Submit",
   "fix-ci": "Fix",
   checks: "Look",
+  hold: "Look",
   ready: "Mark ready",
 };
 

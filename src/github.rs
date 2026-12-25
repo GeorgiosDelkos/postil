@@ -324,6 +324,11 @@ pub(crate) struct GhPr {
     #[serde(default)]
     pub(crate) mergeable: String,
     #[serde(default)]
+    pub(crate) merge_state: String,
+    #[serde(default)]
+    pub(crate) auto_merge: bool,
+    /// [`review_decision`].
+    #[serde(default)]
     pub(crate) review_decision: String,
     #[serde(default)]
     pub(crate) checks_state: String,
@@ -763,7 +768,7 @@ pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Resul
         "--limit",
         &limit,
         "--json",
-        "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
+        "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,latestReviews,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
 
@@ -1487,7 +1492,11 @@ fn parse_pr_value(item: &Value) -> Option<GhPr> {
         is_draft: flag(item, "isDraft"),
         is_cross_repository: flag(item, "isCrossRepository"),
         mergeable: text(item, "mergeable"),
-        review_decision: text(item, "reviewDecision"),
+        merge_state: text(item, "mergeStateStatus"),
+        auto_merge: item
+            .get("autoMergeRequest")
+            .is_some_and(|request| !request.is_null()),
+        review_decision: review_decision(item),
         checks_state: summarize_checks(rollup),
         checks: parse_checks(rollup),
         additions: count("additions"),
@@ -1498,10 +1507,64 @@ fn parse_pr_value(item: &Value) -> Option<GhPr> {
     })
 }
 
-fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
-    let Some(items) = rollup.and_then(Value::as_array) else {
-        return Vec::new();
+/// GitHub's review decision on the pull request `item`, or, where no review is required and it
+/// gives none, what the latest reviews come to: changes asked for by one who can write to the
+/// repository, else an approval of one. Anyone may review a public repository's pull request.
+fn review_decision(item: &Value) -> String {
+    let decision = text(item, "reviewDecision");
+    if !decision.is_empty() {
+        return decision;
+    }
+
+    let said = |state: &str| {
+        let reviews = item.get("latestReviews").and_then(Value::as_array);
+
+        reviews.into_iter().flatten().any(|review| {
+            text(review, "state") == state
+                && matches!(
+                    text(review, "authorAssociation").as_str(),
+                    "OWNER" | "MEMBER" | "COLLABORATOR"
+                )
+        })
     };
+    let states = ["CHANGES_REQUESTED", "APPROVED"];
+
+    states
+        .into_iter()
+        .find(|state| said(state))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The entries of a pull request's `rollup` that count, in GitHub's order: of a check run again
+/// on the same commit, by its name and its workflow's, only the one started last.
+fn latest_checks(rollup: Option<&Value>) -> Vec<&Value> {
+    let entries = rollup.and_then(Value::as_array);
+    let mut out: Vec<&Value> = Vec::new();
+    for entry in entries.into_iter().flatten() {
+        let of = |entry: &Value| ["name", "context", "workflowName"].map(|key| text(entry, key));
+        let named = !text(entry, "name").is_empty() || !text(entry, "context").is_empty();
+        match out.iter_mut().find(|kept| named && of(kept) == of(entry)) {
+            // One queued has no start yet, or the year 1: it is the newest.
+            Some(kept) => {
+                let started = |entry: &Value| {
+                    let at = text(entry, "startedAt");
+
+                    (at.is_empty() || at.starts_with("0001"), at)
+                };
+                if started(entry) >= started(kept) {
+                    *kept = entry;
+                }
+            }
+            None => out.push(entry),
+        }
+    }
+
+    out
+}
+
+fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
+    let items = latest_checks(rollup);
     let mut out = Vec::with_capacity(items.len());
     for entry in items {
         // A check run's field, else a commit status's name for the same thing.
@@ -1530,9 +1593,7 @@ fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
 }
 
 fn summarize_checks(rollup: Option<&Value>) -> String {
-    let Some(items) = rollup.and_then(Value::as_array) else {
-        return String::new();
-    };
+    let items = latest_checks(rollup);
     if items.is_empty() {
         return String::new();
     }

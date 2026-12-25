@@ -2191,6 +2191,8 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
                 is_draft: false,
                 is_cross_repository: false,
                 mergeable: mergeable.to_owned(),
+                merge_state: String::new(),
+                auto_merge: false,
                 review_decision: String::new(),
                 checks_state: checks_state.to_owned(),
                 checks: Vec::new(),
