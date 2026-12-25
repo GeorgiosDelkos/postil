@@ -1091,41 +1091,90 @@ test("of two pull requests that close an issue, the page shows the one the serve
 
 // GitHub closes a pull request whose head branch is deleted or renamed: a fix not pushed yet is
 // then nowhere else, and Postil keeps its thread until the engineer ends it.
-test("work whose pull request ended shows while it holds commits never pushed, and as ended", () => {
-  const url = "https://github.com/o/r/pull/69";
-  const pipe = {
-    id: "R33",
-    kind: "pullRequest",
-    number: 69,
-    status: "completed",
-    writablePr: true,
-    createdAt: 1000,
-    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R33" }],
-  };
-  const itemOf = ({ tip = "b", state = "open", pullState = "closed", over = {} } = {}) => {
-    const pullRequest = { url, state: pullState, lastPushed: "a" };
-    const model = buildUnifiedHubModel({
-      hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }], items: [] },
-      pipelines: [{ ...pipe, ...over }],
-      threads: { R33: { id: "R33", mode: "work", fork: "a", tip, state, pullRequest } },
-      activeRepoPath: "/r",
-    });
+const ENDED_PULL = "https://github.com/o/r/pull/69";
 
-    return model.byId.get("pr:/r::69");
-  };
-  const headlines = (item) =>
-    Object.fromEntries(item.timeline.stages.map((stage) => [stage.id, stage.headline]));
+const pipeOn69 = (id, over = {}) => ({
+  id,
+  kind: "pullRequest",
+  number: 69,
+  status: "completed",
+  writablePr: true,
+  createdAt: 1000,
+  stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: id }],
+  ...over,
+});
 
-  const closed = itemOf();
-  assert.equal(closed.hubItem.endedAs, "closed");
-  assert.equal(headlines(closed).triage, "PR #69 · Closed on GitHub");
-  assert.equal(headlines(closed).merge, "Closed without merging");
-  assert.equal(itemOf({ tip: "a" }), undefined, "nothing left that was not pushed");
-  assert.equal(itemOf({ state: "discarded" }), undefined);
+const threadOn69 = ({ id = "R33", tip = "b", state = "open", pullState = "closed" } = {}) => ({
+  id,
+  mode: "work",
+  fork: "a",
+  tip,
+  state,
+  pullRequest: { url: ENDED_PULL, state: pullState, lastPushed: "a" },
+});
 
-  // Running still, before its thread read how the pull request ended.
-  const gone = itemOf({ pullState: "open", over: { status: "running" } });
-  assert.equal(gone.hubItem.endedAs, "gone");
-  assert.equal(headlines(gone).merge, "No longer open on GitHub");
-  assert.equal(laneOf(gone).group, "work");
+// The one item of a repository whose list, read after the work began, has none.
+function endedItem({ pipelines = [], threads = [threadOn69()], runs = [] }) {
+  const model = buildUnifiedHubModel({
+    hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }], items: [] },
+    pipelines,
+    runs,
+    threads: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+    activeRepoPath: "/r",
+  });
+
+  return [...model.byId.values()][0];
+}
+
+const headlinesOf = (item) =>
+  Object.fromEntries(item.timeline.stages.map((stage) => [stage.id, stage.headline]));
+
+test("work whose pull request ended waits for the engineer while it holds commits never pushed", () => {
+  const pipelines = [pipeOn69("R33")];
+  for (const [pullState, words] of [
+    ["closed", "Closed"],
+    ["merged", "Merged"],
+  ]) {
+    const item = endedItem({ pipelines, threads: [threadOn69({ pullState })] });
+    const says = headlinesOf(item);
+    assert.equal(item.hubItem.endedAs, pullState);
+    assert.equal(says.triage, `PR #69 · ${words} on GitHub`);
+    assert.equal(says.fix, "Implemented · commits not pushed");
+    assert.equal(says.merge, `${words} with commits not pushed`);
+
+    const { group, ask } = laneOf(item);
+    assert.deepEqual([group, ask], ["you", "Look"], "there is nothing to merge");
+  }
+
+  for (const over of [{ tip: "a" }, { state: "discarded" }, { state: "applied" }]) {
+    assert.equal(endedItem({ pipelines, threads: [threadOn69(over)] }), undefined);
+  }
+});
+
+test("a note's thread whose pull request ended stays for its commits never pushed", () => {
+  const runs = [{ id: "R33", status: "ended", title: "A note", entries: [] }];
+  const item = endedItem({ runs });
+  assert.equal(headlinesOf(item).apply_or_pr, "PR #69 closed with commits not pushed");
+  assert.equal(laneOf(item).group, "you");
+  assert.equal(endedItem({ runs, threads: [threadOn69({ tip: "a" })] }), undefined);
+});
+
+test("commits never pushed show behind a newer review of the pull request that ended", () => {
+  const review = pipeOn69("R40", { writablePr: false, createdAt: 1500 });
+  for (const prReviewSubmitted of [{ findingsCount: 0, submittedAt: 1600 }, null]) {
+    const pipelines = [pipeOn69("R33"), { ...review, prReviewSubmitted }];
+    assert.equal(endedItem({ pipelines }).pipeline.id, "R33");
+  }
+});
+
+test("what runs or waits on a pull request that left GitHub's list still says so", () => {
+  const review = { writablePr: false };
+  const laneWith = (over, threads = []) =>
+    laneOf(endedItem({ pipelines: [pipeOn69("R33", over)], threads })).group;
+  assert.equal(laneWith({ ...review, status: "running" }), "work");
+  assert.equal(laneWith({ ...review, status: "needsDecision" }), "you");
+  assert.equal(laneWith(review), "you", "a review to submit");
+
+  // A fix at work on one that closed is for the engineer to see, not hidden while it runs.
+  assert.equal(laneWith({ status: "running" }, [threadOn69({ tip: "a" })]), "you");
 });

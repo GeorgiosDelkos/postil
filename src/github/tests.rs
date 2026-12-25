@@ -493,6 +493,7 @@ key=$(printf '%s-%s' "$1" "$2" | tr '/?=&' '____')
 cat > "$dir/stdin-$key"
 if [ -f "$dir/err-$key" ]; then cat "$dir/err-$key" >&2; fi
 if [ -f "$dir/out-$key" ]; then cat "$dir/out-$key"; fi
+if [ "$key" = pr-merge ]; then echo MERGED > "$dir/out-pr-view"; fi
 exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
 "#;
 
@@ -737,7 +738,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
         "",
         0,
     );
-    gh.answer("pr-view", "MERGED\n", "", 0);
+    gh.answer("pr-view", "OPEN\n", "", 0);
     let moved = "https://github.com/old/r/pull/12";
     pr_merge(
         &gh.program(),
@@ -862,7 +863,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
         );
     }
 
-    gh.answer("pr-view", "MERGED\n", "", 0);
+    gh.answer("pr-view", "OPEN\n", "", 0);
     let url = "https://github.com/O/R/pull/12/files";
     pr_merge(
         &gh.program(),
@@ -907,6 +908,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
             "api repos/o/other --hostname github.com --jq .html_url",
             "repo view --json url --jq .url",
             "repo view --json url --jq .url",
+            "pr view 12 --json state --jq .state",
             "pr merge 12 --rebase --match-head-commit abc123",
             "pr view 12 --json state --jq .state",
             "pr view 12 --json statusCheckRollup",

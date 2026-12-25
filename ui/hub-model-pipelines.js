@@ -2,6 +2,7 @@
 // beside it, and which still show though GitHub's list lacks their item.
 
 import { unpushedState } from "./hub.js";
+import { THREAD_ENDED, keepsUnpushed } from "./pipeline-rules.js";
 import { isPipelineActive } from "./runs-overview.js";
 
 const byNewest = (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0);
@@ -61,24 +62,14 @@ function pipelineRank(pipe) {
 }
 
 // The pipeline of `list` its item stands for: one at work, else one that waits for the
-// engineer, else the newest.
-export function pickBestPipeline(list) {
+// engineer, else one whose pull request ended before its commits were pushed (its thread in
+// `threads`): nothing else leads to them. Else the newest.
+export function pickBestPipeline(list, threads = {}) {
+  const keeps = (pipe) => Number(keepsUnpushed(threads[pipe.id]));
   const ranked = (list ?? []).toSorted(
-    (a, b) => pipelineRank(b) - pipelineRank(a) || byNewest(a, b),
+    (a, b) => pipelineRank(b) - pipelineRank(a) || keeps(b) - keeps(a) || byNewest(a, b),
   );
   return ranked[0] ?? null;
-}
-
-// The states of a thread that has ended.
-const ENDED = ["applied", "discarded"];
-
-// Whether `thread`, whose pull request merged or closed, still holds commits that were never
-// pushed: they are nowhere else, and Postil retires no such thread by itself (src/run/ending.rs,
-// `retire_if_safe`).
-export function keepsUnpushed(thread) {
-  const pushed = thread?.pullRequest?.lastPushed;
-
-  return Boolean(pushed && thread.tip && thread.tip !== pushed && !ENDED.includes(thread.state));
 }
 
 // Whether local pipeline `pipe`, whose thread is `thread`, shows though GitHub's list lacks its
@@ -88,10 +79,12 @@ export function keepsUnpushed(thread) {
 export function showsWithoutItem(pipe, thread, pinnedIds) {
   if (pinnedIds.has(pipe.id)) return true;
 
+  if (isPipelineActive(pipe)) return true;
+
   const prState = thread?.pullRequest?.state ?? null;
   if (prState === "merged" || prState === "closed") return keepsUnpushed(thread);
-  if (isPipelineActive(pipe) || waitsForEngineer(pipe)) return true;
-  if (pipe.status === "failed" && !ENDED.includes(thread?.state)) return true;
+  if (waitsForEngineer(pipe)) return true;
+  if (pipe.status === "failed" && !THREAD_ENDED.includes(thread?.state)) return true;
   if (prState === "open") return true;
   if (pipe.status !== "completed") return false;
 

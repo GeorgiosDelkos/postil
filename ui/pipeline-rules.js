@@ -40,6 +40,21 @@ export function effectivePullRequest(thread, pipeline) {
   return thread?.pullRequest ?? pipeline?.pullRequest ?? null;
 }
 
+// The states of a thread that has ended.
+export const THREAD_ENDED = ["applied", "discarded"];
+
+// Whether `thread`, whose pull request merged or closed, still holds commits that were never
+// pushed: they are nowhere else, and Postil retires no such thread by itself (src/run/ending.rs,
+// `retire_if_safe`).
+export function keepsUnpushed(thread) {
+  const { state, lastPushed } = thread?.pullRequest ?? {};
+  if (state !== "merged" && state !== "closed") return false;
+
+  return Boolean(
+    lastPushed && thread.tip && thread.tip !== lastPushed && !THREAD_ENDED.includes(thread.state),
+  );
+}
+
 // What the stages say of the pull request, from the Hub's record of it (`prItem`), else from what
 // Postil keeps of the one its thread opened (`pr`). The Hub holds only open ones, and the item made
 // up for one it lost says how that ended (`endedAs`, hub-model.js): `gone` when that is not known.

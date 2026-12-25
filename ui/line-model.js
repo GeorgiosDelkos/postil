@@ -202,6 +202,7 @@ function groupOf(stage, timeline) {
 
 function askOf(item, stage, run) {
   if (run?.status === "waiting") return "Answer";
+  if (stage.ask) return stage.ask;
 
   // The Review stage names what is next (timeline-review.js, `next`), and its headline says it:
   // the button says the same, so a reviewed draft asks to be marked ready, not reviewed again.

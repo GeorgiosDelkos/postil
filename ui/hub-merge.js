@@ -65,6 +65,7 @@ export function stageMerges({
   load,
   refreshInBackground,
   render,
+  say,
 }) {
   // The record of the thread of runs key `key`, as the runs store last read it.
   function threadOfKey(key) {
@@ -73,9 +74,23 @@ export function stageMerges({
   }
 
   // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
-  function refuse(selected, message, at) {
-    ui.mergeRefusedByItem.set(selected.id, { message, at });
+  // `pull` is the pull request, when only the Hub's list holds it.
+  function refuse(selected, message, at, pull = null) {
+    ui.mergeRefusedByItem.set(selected.id, { message, at, pull });
     render();
+  }
+
+  // Says what became of a refused merge whose pull request `hub`, just read, lists no more (closed
+  // or merged on GitHub meanwhile): its page leaves with it, as after a merge that went through.
+  function tellEnded(hub) {
+    for (const [id, { message, pull }] of ui.mergeRefusedByItem) {
+      const repo = pull && hub.repos?.find(({ path }) => path === pull.repoPath);
+      if (!repo || repo.selected === false || hub.items?.some(({ url }) => url === pull.url))
+        continue;
+
+      ui.mergeRefusedByItem.delete(id);
+      say(`PR #${pull.number} is no longer open. Its merge failed: ${message}`, "you");
+    }
   }
 
   // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as
@@ -199,7 +214,7 @@ export function stageMerges({
           });
         } catch (error) {
           ui.elsewhereThreads.delete(at);
-          refuse(selected, errorText(error), pullStandOf(pull));
+          refuse(selected, errorText(error), pullStandOf(pull), pull);
           // What GitHub holds may be why: commits pushed since, or a merge that landed though
           // its answer never came.
           void load({ sync: true });
@@ -258,5 +273,5 @@ export function stageMerges({
     ];
   }
 
-  return { stageMerge, mergeSays };
+  return { stageMerge, mergeSays, tellEnded };
 }

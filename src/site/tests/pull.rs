@@ -37,7 +37,7 @@ case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view")
   @hold-view@
-  if [ -f "$dir/view-fails" ]; then
+  if [ -f "$dir/view-fails" ] && grep -q MERGED "$dir/state"; then
     rm "$dir/view-fails"
     echo "connection reset" >&2
     exit 1
@@ -814,6 +814,8 @@ fn a_pull_request_of_no_thread_is_merged_at_the_commit_shown_and_leaves_the_hub(
     assert!(!hub_has_pull(&site, &repo.root, 7));
     assert!(hub_has_pull(&site, &other.root, 9));
 
+    // The fake `gh` holds one state, which the first merge changed: the other is open.
+    fs::remove_file(gh.join("state")).unwrap();
     let there = r#"{"number": 9, "head": "def", "method": "merge"}"#;
     let (status, body) = post(&site, &in_repo(PR_MERGE, &other.root), there);
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1005,6 +1007,36 @@ fn a_pull_request_is_not_merged_unseen_unlisted_or_where_it_is_not_followed() {
     fs::remove_file(gh.join("fail")).unwrap();
     let (status, reply) = post(&site, PR_MERGE, merge);
     assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// GitHub merges a closed pull request when it is asked to: one closed there since the Hub read it
+/// is not merged by its number nor by its thread, and one merged there counts as merged.
+#[test]
+fn a_pull_request_closed_since_it_was_read_is_not_merged() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-closed");
+    hub_lists_pull(&site, &repo.root, 7, "abc");
+    fs::write(gh.join("state"), "CLOSED\n").unwrap();
+
+    let merge = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+    let (status, reply) = post(&site, PR_MERGE, merge);
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert!(reply.contains("closed on GitHub"), "{reply}");
+
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    let request = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": true });
+    assert_eq!(ask_with(&site, "pr/merge", &request).0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    let why = record["pullRequestWork"]["error"].as_str().unwrap();
+    assert!(why.contains("closed on GitHub"), "{why}");
+    assert!(PathBuf::from(record["path"].as_str().unwrap()).exists());
+
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    assert_eq!(ask_with(&site, "pr/merge", &request).0, StatusCode::OK);
+    retired(&site, &nudges, "R1");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(!calls.contains("pr merge"), "{calls}");
 }
 
 /// Two merges of one pull request asked at once run `gh pr merge` once.

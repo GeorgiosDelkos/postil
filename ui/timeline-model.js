@@ -17,6 +17,7 @@ import {
   isPlanJudgeStageEntry,
   isPlanningPhase,
   effectivePullRequest,
+  keepsUnpushed,
   pullRequestFacts,
   prMergeKey,
   elsewhereMergeId,
@@ -253,7 +254,11 @@ function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, now
     headline = "Applied directly to local working tree";
   } else {
     state = "done";
-    headline = hasPr ? "Implemented & pushed to PR" : "Implementation ready in isolated worktree";
+    headline = !hasPr
+      ? "Implementation ready in isolated worktree"
+      : keepsUnpushed(thread)
+        ? "Implemented · commits not pushed"
+        : "Implemented & pushed to PR";
     if (thread?.branch) subline = thread.branch;
   }
 
@@ -639,7 +644,10 @@ function buildThreadTimeline(item, nowMs) {
   const hasChanges = Boolean(thread && (!thread.fork || !thread.tip || thread.tip !== thread.fork));
   let finishState = "upcoming";
   let finishHeadline = "Apply locally or open PR";
-  if (pr?.state === "merged" || thread?.state === "applied") {
+  if (keepsUnpushed(thread)) {
+    finishState = "attention";
+    finishHeadline = `PR #${prNumberOf(pr.url) ?? ""} ${pr.state} with commits not pushed`;
+  } else if (pr?.state === "merged" || thread?.state === "applied") {
     finishState = "done";
     finishHeadline = pr?.state === "merged" ? "PR merged" : "Applied to working tree";
   } else if (pr?.state === "closed") {

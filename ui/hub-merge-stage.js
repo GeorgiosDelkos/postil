@@ -101,8 +101,12 @@ export function buildMergeChecklistStage(
     });
   }
 
-  const isDraft =
-    !prHub?.endedAs && Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
+  // How it ended, if it did. The thread may know that before the Hub's list does.
+  const threadsOwn = !prHub || Number(prNumberOf(prThread?.url)) === prHub.number;
+  const threadSays = threadsOwn && prThread?.state !== "open" ? prThread?.state : null;
+  const ended = prHub?.endedAs ?? threadSays ?? null;
+
+  const isDraft = !ended && Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
   const checks = checksLamp(prHub);
@@ -123,21 +127,15 @@ export function buildMergeChecklistStage(
   const reviewStage = reviewStageOf(item);
   const hold = mergeHold(prHub, { answered: reviewStage?.next === "merge" });
   const standing = reviewStage?.review ?? null;
-  const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing };
+  const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing, ended };
   const lights = mergeLamps(item, facts);
   const readyNext = reviewStage?.next === "ready";
   const reviewFirst = isDraft && !readyNext;
   const clear = !isDraft && !conflicts && !hold && ["done", "neutral"].includes(checks.tone);
 
-  // The thread knows it merged or closed, and the Hub's list does not yet: nothing to merge.
-  const over =
-    Boolean(prHub?.endedAs) ||
-    (["merged", "closed"].includes(prThread?.state) &&
-      (!prHub || Number(prNumberOf(prThread.url)) === prHub.number));
-
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
-  const direct = merge && !over && !conflicts && commits === "none";
+  const direct = merge && !ended && !conflicts && commits === "none";
   if (direct) {
     // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
     // Review stage says the merge is next; else it stays at hand, asking once more all the
@@ -162,13 +160,13 @@ export function buildMergeChecklistStage(
   } else if (canOpenEmbedded) {
     // The work's own dock merges or pushes: this one says which is next there.
     let next = conflicts ? "Merge or push" : "Merge…";
-    if (over || commits === "outdated") next = "Open the work…";
+    if (ended || commits === "outdated") next = "Open the work…";
     else if (commits === "push") next = "Push…";
 
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    // A draft is reviewed or marked ready first. Out of date or over, the work's dock has
+    // A draft is reviewed or marked ready first. Out of date or ended, the work's dock has
     // nothing to merge or push: it leads nothing.
-    if (over || reviewFirst || (isDraft && prHub) || commits === "outdated") {
+    if (ended || reviewFirst || (isDraft && prHub) || commits === "outdated") {
       open.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
@@ -258,11 +256,10 @@ function checksLamp(prHub) {
 }
 
 // The lights of a pull request that is open no more: how it ended, and what never reached it.
-function endedLamps(prHub, unpushed) {
-  const says = { merged: "Merged", closed: "Closed", gone: "Not open" }[prHub.endedAs];
-  const lights = [
-    { label: "Pull request", icon: "pr", value: says, tone: "neutral", title: closedWords(prHub) },
-  ];
+function endedLamps(endedAs, unpushed) {
+  const value = { merged: "Merged", closed: "Closed", gone: "Not open" }[endedAs];
+  const title = closedWords({ kind: "pullRequest", endedAs });
+  const lights = [{ label: "Pull request", icon: "pr", value, tone: "neutral", title }];
   if (unpushed) {
     const title = "commits in the worktree were not pushed before the pull request ended";
     lights.push({
@@ -279,9 +276,9 @@ function endedLamps(prHub, unpushed) {
 
 // The lights of the Merge stage: one for each thing that must be right before the merge.
 function mergeLamps(item, facts) {
-  const { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing } = facts;
+  const { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing, ended } = facts;
   const unpushed = commits === "push";
-  if (prHub?.endedAs) return endedLamps(prHub, unpushed);
+  if (ended) return endedLamps(ended, unpushed);
 
   const review = summarizeMergeCodeReview(item, { prHub, prThread, unpushed, standing });
   const lights = [

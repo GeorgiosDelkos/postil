@@ -30,7 +30,7 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
 
     return Promise.resolve(answer());
   });
-  const { stageMerge } = stageMerges({
+  const { stageMerge, tellEnded } = stageMerges({
     ui,
     getActiveRepoPath: () => "/repo",
     getThreads: () => threads,
@@ -42,9 +42,10 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
     },
     refreshInBackground: () => {},
     render: () => {},
+    say: (text) => log.push(["say", text]),
   });
 
-  return { stageMerge, log };
+  return { stageMerge, tellEnded, log };
 }
 
 test("a pull request no thread merges is merged once by its number, at the head drawn, in its own repository", async (t) => {
@@ -79,6 +80,23 @@ test("a merge by number that is refused says why until the pull request moves on
   const moved = pullItem({ hubItem: { ...PULL, headOid: "def" } });
   assert.equal(stageMerge(moved, null).failure, "");
   assert.equal(stageMerge(moved, null).head, "def");
+});
+
+test("a refused merge whose pull request left the Hub meanwhile is told, once", async (t) => {
+  const answer = () => new Response("Pull request is closed", { status: 502 });
+  const { stageMerge, tellEnded, log } = mergesOver(t, { answer });
+  const pull = { ...PULL, repoPath: "/repo" };
+  await stageMerge(pullItem({ hubItem: pull }), null).run();
+  const told = () => log.filter(([what]) => what === "say").map(([, text]) => text);
+
+  // Listed still, or its repository taken off the Hub: nothing says that it ended.
+  tellEnded({ repos: [{ path: "/repo", selected: true }], items: [pull] });
+  tellEnded({ repos: [{ path: "/repo", selected: false }], items: [] });
+  assert.deepEqual(told(), []);
+
+  tellEnded({ repos: [{ path: "/repo", selected: true }], items: [] });
+  tellEnded({ repos: [{ path: "/repo", selected: true }], items: [] });
+  assert.deepEqual(told(), ["PR #23 is no longer open. Its merge failed: Pull request is closed"]);
 });
 
 test("the thread that opened the pull request merges it, never one that holds another or none", async (t) => {

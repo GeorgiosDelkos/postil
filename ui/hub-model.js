@@ -7,7 +7,6 @@
 import { buildRepoHubTree } from "./hub.js";
 import { countItems, itemFilter } from "./hub-model-filter.js";
 import {
-  keepsUnpushed,
   opensHere,
   pickBestPipeline,
   pickReadOnlyReview,
@@ -28,7 +27,7 @@ import {
 import { waitsToSend } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
-import { mergesElsewhere } from "./pipeline-rules.js";
+import { keepsUnpushed, mergesElsewhere } from "./pipeline-rules.js";
 
 // The id of the Hub's item that is GitHub's `item`, an issue or a pull request.
 export function hubItemId({ kind, repoPath, number }) {
@@ -192,7 +191,7 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
 
   const listed = new Set(active.rawItems.map((item) => `${item.kind}::${item.number}`));
   for (const [key, list] of byItem) {
-    const pipe = pickBestPipeline(list);
+    const pipe = pickBestPipeline(list, threads);
     if (listed.has(key) || !shows(pipe)) continue;
 
     active.rawItems.push(syntheticItem(pipe, threads[pipe.id] ?? null, active));
@@ -207,7 +206,7 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
 function githubItem(hubItem, { repo, parentIssueId, isActiveRepo, byItem, threads, runIndex }) {
   const kind = hubItem.kind === "pullRequest" ? "pr" : "issue";
   const localList = isActiveRepo ? byItem.get(`${hubItem.kind}::${hubItem.number}`) : null;
-  const localPipeline = pickBestPipeline(localList);
+  const localPipeline = pickBestPipeline(localList, threads);
   const review = kind === "pr" && localPipeline?.writablePr ? pickReadOnlyReview(localList) : null;
   const pipeline = localPipeline ?? hubItem.pipeline ?? null;
   const work = isActiveRepo

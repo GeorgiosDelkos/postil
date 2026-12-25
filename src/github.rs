@@ -1025,13 +1025,17 @@ pub(crate) struct PrMerge<'a> {
 /// moved). Local/worktree cleanup is handled separately by Postil so `gh` never fails trying
 /// to delete a branch currently checked out in a worktree.
 ///
+/// GitHub merges a closed pull request as well when it is asked to, and `gh` asks: its state is
+/// read first, and one that is closed is refused. One merged meanwhile needs no merge.
+///
 /// `gh` ends well too when it only put the pull request in its base branch's merge queue, so
 /// GitHub is asked whether it is merged: nothing is to be cleaned up before it is.
 ///
 /// # Errors
 ///
-/// [`Error::BadRequest`] when `url` is not a valid PR target, [`Error::MergeWaits`] when it is
-/// not merged yet, or [`Error::GitHub`] when `gh` fails, or says nothing of how the merge went.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, [`Error::PipelineConflict`] when
+/// it is closed, [`Error::MergeWaits`] when it is not merged yet, or [`Error::GitHub`] when `gh`
+/// fails, or says nothing of how the merge went.
 pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
@@ -1040,6 +1044,21 @@ pub(crate) fn pr_merge(
 ) -> Result<()> {
     let PrMerge { url, method, head } = *merge;
     let target = pr_target_here(program, dir, search_path, url)?;
+    let read_state = || {
+        let args = ["pr", "view", &target, "--json", "state", "--jq", ".state"];
+        run(program, dir, search_path, &args, None).and_then(|state| parse_pull_state(state.trim()))
+    };
+
+    match read_state()? {
+        PullState::Open => {}
+        PullState::Merged => return Ok(()),
+        PullState::Closed => {
+            return Err(Error::PipelineConflict(format!(
+                "PR #{target} is closed on GitHub: reopen it there to merge it"
+            )));
+        }
+    }
+
     let mut args = vec!["pr", "merge", &target, method.cli_flag()];
     if let Some(head) = head.map(str::trim).filter(|head| !head.is_empty()) {
         args.extend(["--match-head-commit", head]);
@@ -1051,10 +1070,7 @@ pub(crate) fn pr_merge(
     let mut unread = None;
     for wait in MERGE_READS {
         std::thread::sleep(wait);
-        let args = ["pr", "view", &target, "--json", "state", "--jq", ".state"];
-        let state = run(program, dir, search_path, &args, None)
-            .and_then(|state| parse_pull_state(state.trim()));
-        match state {
+        match read_state() {
             Ok(PullState::Merged) => return Ok(()),
             Ok(_) => unread = None,
             Err(error) => unread = Some(error),

@@ -12,7 +12,7 @@ import {
 import { isLive } from "./run.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 import { evaluatePostedPrReview, findingsCountOf, reviewStanding } from "./review-standing.js";
-import { effectivePullRequest, pullRequestFacts } from "./pipeline-rules.js";
+import { effectivePullRequest, keepsUnpushed, pullRequestFacts } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 
 export function buildReviewAndCiStage({
@@ -88,6 +88,10 @@ export function buildReviewAndCiStage({
     prPipeline.status === "completed" &&
     !prPipeline.prReviewSubmitted,
   );
+  // What goes on, waits for an answer or can still be posted comes before how the pull request
+  // ended, unless its thread read that it did and nothing runs.
+  const goesOn = Boolean(permOrQuestion || isFollowUpLive || prReviewLive || postFix.live);
+  const outlasts = goesOn || (prGone && (prReviewNeedsDecision || prReviewUnposted));
   const fixPipeline = ownerPipeline?.writablePr
     ? ownerPipeline
     : prPipeline?.writablePr
@@ -161,10 +165,10 @@ export function buildReviewAndCiStage({
     state = "skipped";
     headline = "Skipped";
   } else if (hasPr) {
-    if (prMerged) {
+    if (prMerged && !outlasts) {
       state = "done";
       headline = "Reviewed & checks passed";
-    } else if (prClosed) {
+    } else if (prClosed && !outlasts) {
       state = "done";
       headline = prGone ? closedWords(prItem) : "PR closed on GitHub";
     } else if (permOrQuestion) {
@@ -434,9 +438,18 @@ export function buildMergeStage({
   let headline = "Auto-retires once merged";
   let subline = "";
 
+  // What the lane's button says, when it is not Merge.
+  let ask = null;
+
   if (skippedByLocalEnd && !hasPr) {
     state = "skipped";
     headline = "Skipped";
+  } else if (keepsUnpushed(thread) && (prMerged || prClosed)) {
+    // Only the engineer can say what becomes of them: applied, or cleaned up.
+    state = "attention";
+    ask = "Look";
+    headline = `${prMerged ? "Merged" : "Closed"} with commits not pushed`;
+    subline = "Apply them or clean them up";
   } else if (prMerged) {
     state = "done";
     headline = "Merged — lifecycle complete";
@@ -467,6 +480,7 @@ export function buildMergeStage({
     id: "merge",
     title: "Merge",
     state,
+    ask,
     headline,
     subline,
   };
