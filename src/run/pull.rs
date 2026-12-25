@@ -602,7 +602,8 @@ impl Runner {
 
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        let pull_url = pull.url.clone();
+        let held = pull;
+        let pull_url = held.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
         self.spawn_job(
@@ -616,32 +617,43 @@ impl Runner {
                     state,
                     is_draft,
                     head,
-                } = github::state(&program, root, search_path, &pull.url)?;
+                } = github::state(&program, root, search_path, &held.url)?;
                 let closes_issues = state == PullState::Merged
-                    && github::merge_landing(&program, root, search_path, &pull.url).closes_issues;
+                    && github::merge_landing(&program, root, search_path, &held.url).closes_issues;
+
+                // Where the work ends, commits made in its worktree from a terminal included.
+                // Not told while something there is in no commit: the record then stays.
+                let end = (state != PullState::Open)
+                    .then(|| runner.thread_end(&thread_id))
+                    .flatten();
 
                 thread::update(&runner.repo, &thread_id, |stored| {
-                    let tip = &stored.tip;
+                    let known = stored.tip.clone();
                     // A merge or a ready recorded while `gh` was asked is newer than its answer:
                     // only a record still as this read found it takes it. A ready can start while
                     // this read runs, beside a failure (above).
-                    if let Some(stored) = &mut stored.pull_request
-                        && stored.state == pull.state
-                        && stored.is_draft == pull.is_draft
+                    if let Some(pull) = &mut stored.pull_request
+                        && pull.state == held.state
+                        && pull.is_draft == held.is_draft
                     {
-                        stored.state = state;
-
-                        // It ended at the thread's last commit, which was pushed from elsewhere
-                        // (a terminal): nothing of the thread is left out.
-                        if state != PullState::Open && head.as_ref() == Some(tip) {
-                            stored.last_pushed = head;
-                            stored.last_pushed_at = Some(asked);
+                        pull.state = state;
+                        if let Some(draft) = is_draft {
+                            pull.is_draft = Some(draft);
+                            let learned = pull.is_draft_at.map_or(asked, |at| at.max(asked));
+                            pull.is_draft_at = Some(learned);
                         }
 
-                        if let Some(draft) = is_draft {
-                            stored.is_draft = Some(draft);
-                            let learned = stored.is_draft_at.map_or(asked, |at| at.max(asked));
-                            stored.is_draft_at = Some(learned);
+                        // A run may have moved the thread on since: its own record is newer.
+                        if let Some((from, end)) = end.filter(|(from, _)| *from == known) {
+                            // The pull request ended with all of it, pushed from elsewhere.
+                            if head.as_ref() == Some(&end) {
+                                pull.last_pushed = head;
+                                pull.last_pushed_at = Some(asked);
+                            }
+
+                            if from != end {
+                                stored.tip = end;
+                            }
                         }
                     }
                 })?;
@@ -1002,6 +1014,20 @@ impl Runner {
         );
 
         Ok(())
+    }
+
+    /// The tip thread `id` is recorded at, and the commit it ends at ([`thread::check`]); `None`
+    /// when that cannot be told, or it ended.
+    fn thread_end(&self, id: &str) -> Option<(String, String)> {
+        let home = self.home.as_deref()?;
+        let thread = thread::find(&self.repo, id).ok().flatten()?;
+        if thread.state.ended() {
+            return None;
+        }
+
+        let end = thread::check(&self.repo, home, &thread).ok()?;
+
+        Some((thread.tip, end))
     }
 
     /// The commit `thread` ends at ([`thread::check`]), which its pull request `pull` has.

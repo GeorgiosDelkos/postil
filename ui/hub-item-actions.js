@@ -1,12 +1,21 @@
 // What the Hub does to one item, or to its work: opens the one an event is about, marks a pull
 // request ready, closes an issue, and retries or stops work of another repository.
 
-import { errorText } from "./dom.js";
+import { el, errorText, webUrl } from "./dom.js";
+import { showToast } from "./toast.js";
 import { checksRanOn, itemKey, keepMarkedReady, repoRoute } from "./hub.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { fetchJson, postJson, postText } from "./hub-load.js";
 import { hubItemId } from "./hub-model.js";
 import { reviewStageOf, reviewStandingOf } from "./hub-stages.js";
+
+// Opens `url` in the browser, as a click on a link to it does (src/shell.rs).
+function openLink(url) {
+  const link = el("a");
+  link.href = url;
+  link.rel = "noopener noreferrer";
+  link.click();
+}
 
 // `work` is the Hub's items (hub-work.js), `loading` what reads and changes them (hub-load.js).
 export function itemActions({
@@ -101,7 +110,10 @@ export function itemActions({
     }
 
     if (!match) {
-      onError(`#${about.number} is no longer in ${about.repoName}'s list.`);
+      const text = `#${about.number} is no longer in ${about.repoName}'s list.`;
+      const url = webUrl(about.url);
+      if (url) showToast(text, "you", { label: "View on GitHub", run: () => openLink(url) });
+      else onError(text);
 
       return true;
     }

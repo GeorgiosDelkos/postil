@@ -917,7 +917,8 @@ export function mergeHold(item, { answered = false } = {}) {
 // What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",
 // "action" (a check waits for someone), "running" (so does one Postil just changed count, whose
 // checks are still to be told: `settling`), "unknown" while GitHub works out whether it merges,
-// "held" for another reason of GitHub's (`mergeHold`), "clear", or null when the Hub has no copy.
+// "empty" for one that changes no file, "held" for another reason of GitHub's (`mergeHold`),
+// "clear", or null when the Hub has no copy.
 export function prStanding(item) {
   if (!item) return null;
   if (item.settling) return "running";
@@ -930,6 +931,8 @@ export function prStanding(item) {
 
   const hold = mergeHold(item);
   if (!hold) return "clear";
+
+  if (hold.id === "empty") return "empty";
 
   return hold.id === "checking" ? "unknown" : "held";
 }

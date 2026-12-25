@@ -1493,6 +1493,17 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(planGateOf(building), null);
   assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P3");
   assert.equal(hasDualPlanModes(building, plan), false);
+  // One that closed on GitHub is offered no plan, which would start work on it.
+  withPage(() => {
+    const planActs = (closedOnGitHub) => {
+      const own = { ...issue, isActiveRepo: true, pipeline: null, hubItem: { closedOnGitHub } };
+
+      return dockOf(buildPlanBridgeStage(own, {}).acts);
+    };
+    assert.deepEqual(planActs(false), ["Make a plan!"]);
+    assert.deepEqual(planActs(true), []);
+  });
+
   // With no plan attached, its Plan stage does not say a plan waits there.
   withPage(() => {
     const card = buildPlanBridgeStage({ ...building, plan: null }, { onSwitchRepo() {} });

@@ -1064,27 +1064,38 @@ fn a_merge_of_a_pull_request_just_closed_is_told_in_the_activity_bell() {
     }
 }
 
-/// Commits the engineer pushed from a terminal are not held for unpushed once the pull request
-/// merged with them: the work is retired as after Postil's own push.
+/// Commits the engineer made and pushed from a terminal are not held for unpushed once the pull
+/// request merged with them: the work is retired as after Postil's own push. Merged without the
+/// last of them, it stays, and its record tells of them.
 #[test]
 fn a_merge_with_commits_pushed_from_a_terminal_retires_the_work() {
-    let (repo, site, nudges, gh, _bare) = published("pull-merge-terminal-push");
-    sent(&site, &nudges, "one");
-    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
-    let opened = settled(&site, &nudges, "R1");
-    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
-    fs::write(worktree.join("more.txt"), "more\n").unwrap();
-    git_out(&worktree, &["add", "more.txt"]);
-    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
-    let tip = git_out(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
-    let open = crate::repo::Repo::open(&repo.root).unwrap();
-    crate::thread::update(&open, "R1", |stored| stored.tip.clone_from(&tip)).unwrap();
+    for all_merged in [true, false] {
+        let name = format!("pull-merge-terminal-push-{all_merged}");
+        let (_repo, site, nudges, gh, _bare) = published(&name);
+        sent(&site, &nudges, "one");
+        assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+        let opened = settled(&site, &nudges, "R1");
+        let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+        fs::write(worktree.join("more.txt"), "more\n").unwrap();
+        git_out(&worktree, &["add", "more.txt"]);
+        git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+        let end = git_out(&worktree, &["rev-parse", "HEAD"]);
+        let pushed = opened["pullRequest"]["lastPushed"].as_str().unwrap();
+        let head = if all_merged { end.trim() } else { pushed };
 
-    let read = format!(r#"{{"state":"MERGED","isDraft":false,"headRefOid":"{tip}"}}"#);
-    fs::write(gh.join("state"), read).unwrap();
-    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
-    retired(&site, &nudges, "R1");
-    assert!(!worktree.exists());
+        let read = format!(r#"{{"state":"MERGED","isDraft":false,"headRefOid":"{head}"}}"#);
+        fs::write(gh.join("state"), read).unwrap();
+        assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+        if all_merged {
+            retired(&site, &nudges, "R1");
+        } else {
+            let record = settled(&site, &nudges, "R1");
+            assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
+            assert_eq!(record["pullRequest"]["lastPushed"], pushed);
+            assert_eq!(record["tip"], end.trim());
+        }
+        assert_eq!(worktree.exists(), !all_merged);
+    }
 }
 
 /// Two merges of one pull request asked at once run `gh pr merge` once.

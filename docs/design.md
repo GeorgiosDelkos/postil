@@ -254,13 +254,17 @@ Rules for this app:
   drops the pull request and the issues it closes at once, as after a thread's merge. A second
   merge meanwhile is refused (409), and a failure shows in the stage until the pull request
   moves on. A pull request the Hub does not list, or already merged or closed, has no Merge.
+  GitHub itself merges a closed one when it is asked to, so `pr_merge` (src/github.rs) reads its
+  state first; one closed in the moment after that is merged all the same, which its closing time
+  before its merge time tells (`merge_landing`), and the Activity bell says so.
 - **"Ready to merge" is GitHub's to say** (owner, 2026-12-25). No conflicts and passing checks do
   not mean that GitHub takes a merge, so `mergeHold` (ui/hub.js) names what still holds one back,
   and the timeline, the Review and Merge stages and the work's dock all read it there: a merge
   queue it is in, an approving review a rule requires, a base branch it is behind, checks that
   ended with no result (cancelled, stale) or that GitHub alone says do not pass, changes asked
   for, auto-merge that is on, another branch rule, or GitHub still working out whether it merges,
-  which is said as such and never as "No conflicts". They are told in that order: auto-merge
+  which is said as such and never as "No conflicts". Last comes a pull request that changes no
+  file: GitHub merges it, though there is nothing to merge. They are told in that order: auto-merge
   waits for ever for what someone must do, and a rule that waits for checks still running or
   failing is not named, as the checks are. Merge
   does not lead then, though it stays at hand: an owner may be let past a rule. What GitHub or
@@ -1998,7 +2002,8 @@ Three things end a thread, each one of the engineer's clicks:
   (push, ready, merge, Fix CI, addressing review comments) is refused, 400, rather than wait
   for the thread's lock and blame another window. Postil reads the state (`gh pr view <number> --json state,isDraft,headRefOid`,
   once the URL is found to name this repository, below) when the window regains focus, for every pull request not merged of the threads the page has read
-  (a closed one may be reopened), never on a timer. Merged or closed, the dialog says so and
+  (a closed one may be reopened), never on a timer. One that ended has the thread's record take
+  the commits made in its worktree from a terminal, and as pushed when it ended at the last. Merged or closed, the dialog says so and
   that Discard ends the thread: its changes reach the working tree through the base branch,
   not through Apply. Only a line of gh's output naming a pull request (`/pull/`) is kept as
   the URL, and its link opens in the default browser (`open`): the page itself never
