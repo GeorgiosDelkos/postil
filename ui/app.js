@@ -53,6 +53,7 @@ import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown-targets.js";
 import { memoryDialog } from "./memory-dialog.js";
+import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
@@ -118,6 +119,10 @@ const state = {
   // they show before the map is first opened) by `indexMarks`: the stripe and chip on each
   // 0-based line of the open file (diagram-marks.js, `fileMarks`).
   markByLine: new Map(),
+  // The team's memories tied to the open file, `{ id, noteType, summary, line, ... }` with `line`
+  // 1-based or null, and the mark on each 0-based line (memory-marks.js), by `indexMemories`.
+  memories: [],
+  memoryMarkByLine: new Map(),
   // Whether the stripes and chips show (View > Map Markers), for this window's session.
   mapMarkers: true,
   // The repository's files as a tree (tree.js), rebuilt when the file list changes, and the
@@ -195,6 +200,8 @@ const code = codeView({
   files,
   indexNotes,
   indexMarks,
+  indexMemories,
+  openMemory: (id) => memoryDetail.open(id),
   openMapNode: openNodeInMap,
   openNote: (id) => noteDetail.open(id),
   traceFromHere: (path) => {
@@ -213,6 +220,7 @@ const code = codeView({
   headerHeld: () => changes.isOpen() || Boolean(state.send?.preview),
   marginBox: () => tray.marginBox(),
   onFileShown: () => {
+    tied.ask(state.file?.path ?? null);
     void history.show(state.file?.path ?? null);
     dock.draw();
   },
@@ -401,7 +409,13 @@ const tray = notesTray({
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
 });
 
-// Team memory: the tray's Memory tab and a memory's dialog.
+// Team memory: the marks in the code, the tray's Memory tab and a memory's dialog.
+const tied = fileMemories({
+  onChange: () => {
+    indexMemories();
+    code.memoriesChanged();
+  },
+});
 const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
@@ -409,6 +423,7 @@ const memory = memoryTab({
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open("memory"),
+  onRefreshed: () => tied.ask(state.file?.path ?? null),
 });
 
 // The Remember dialog: a team memory drafted from a note, edited and saved by the engineer.
@@ -1319,6 +1334,12 @@ function indexMarks() {
   const lineCount = code.lineCount();
   const openDiagramId = map.openDiagramId();
   state.markByLine = fileMarks(map.analysis(), state.file?.path, lineCount, { openDiagramId });
+}
+
+// Rebuilds `memories` and `memoryMarkByLine` for the open file from those known of it.
+function indexMemories() {
+  state.memories = tied.of(state.file?.path ?? null);
+  state.memoryMarkByLine = memoryMarks(state.memories, code.lineCount());
 }
 
 // ---- Send and run -------------------------------------------------------------------------

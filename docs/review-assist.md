@@ -707,6 +707,20 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   file: one card each with the summary, the author and the age. The query is the file's path
   and the selected node's label when there is one. It runs when a file opens, not on scroll,
   and is kept per path for the session; Refresh pulls the team's latest and asks again.
+- **Marks in the code** (2026-12-25, asked for by the owner): the memories tied to the open file
+  show as small icons, a warning triangle for a gotcha, an exclamation mark for a decision and an
+  "i" for the rest. A click opens the memory, or a menu when a line has several. The file's
+  header has one icon with the count of them all.
+  - A memory is tied to a file by hippius-mem's `path:<file>` tag, asked for with `recall`'s
+    `tags` (`Memory::tied_to`, `GET /api/memory/marks`). The tab's recall by likeness is not used:
+    a guess drawn on a line reads as a fact about it. A `path:` tag on a folder marks nothing.
+  - hippius-mem ties no memory to a line. `src/memory/marks.rs` finds the first name written as
+    code in its summary that the file defines exactly once, and the mark goes on that definition,
+    read from the file at each ask. A memory that names none is in the header alone, and so is
+    every one in a file whose language has no definitions.
+  - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
+    starts its server. When it cannot be asked, the code shows no marks and no error: the tab
+    says why.
 - **A run's dialog** has a Memory section: the recall for the run's prompt and changed paths.
 - **The Hub's cards** show the memories recalled for an issue or pull request's title and
   labels, in its repository, open or not. Postil queries its persistent `hippius-mem` MCP server

@@ -64,7 +64,15 @@ function memoryCard(pointer, openMemory, now) {
 // or null), or null with none; `openMemory(id)` opens a memory's dialog; `openSettings()` the
 // settings. No recall runs while the tab is hidden; one runs when it shows and when a file
 // opens while it shows, and its answer is kept per file for the session (`show`, `fileOpened`).
-export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSettings }) {
+// `onRefreshed()` is told a Refresh ended, for what else shows memories to ask again.
+export function memoryTab({
+  panelEl,
+  headerEl,
+  currentFile,
+  openMemory,
+  openSettings,
+  onRefreshed = () => {},
+}) {
   // The answers kept, by file and node, bounded so long sessions stay light.
   const MAX_KEPT = 100;
   const kept = new Map();
@@ -164,6 +172,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
     refresh.disabled = false;
     status.textContent = says;
     recallAnew();
+    onRefreshed();
   }
 
   return {

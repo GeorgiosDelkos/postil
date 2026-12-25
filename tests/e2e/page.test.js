@@ -6496,6 +6496,60 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   await page.keyboard.press("Escape");
 });
 
+test("the memories tied to a file show on their lines and in its header, and open", async (t) => {
+  const { page } = await openProject(t, "plain", "new-memory-server");
+  const memory = (id, noteType, line, summary) => {
+    return { id, noteType, line, summary, weak: false, author: "5CrAuthor", updated: 1 };
+  };
+  await page.route("**/api/memory/marks?path=src%2Fa.rs", (route) =>
+    route.fulfill({
+      json: {
+        state: "ready",
+        memories: [
+          memory("mem_01A", "gotcha", 2, "two drops blanks"),
+          memory("mem_01B", "decision", 3, "three stays last"),
+          memory("mem_01C", "gotcha", 3, "three is slow"),
+          memory("mem_01D", "reference", null, "about the file"),
+        ],
+      },
+    }),
+  );
+
+  await openFile(page, "src/a.rs");
+  const onLine = (line) => page.locator(`.ln[data-line="${line}"] .memory-mark`);
+  await onLine(1).waitFor();
+  assert.equal(await page.locator(".ln .memory-mark").count(), 2);
+  assert.equal(await onLine(2).textContent(), "2");
+
+  // One memory opens at once.
+  await onLine(1).click();
+  const dialog = page.locator("#memory-dialog");
+  await dialog.locator(".run-message").filter({ hasText: "It is lazy." }).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  // Several open a menu, the most urgent first; the header's holds every one.
+  const items = page.locator(".menu-item:visible");
+  await onLine(2).click();
+  await items.first().waitFor();
+  assert.deepEqual(await items.locator(".menu-label").allTextContents(), [
+    "Gotcha: three is slow",
+    "Decision: three stays last",
+  ]);
+  await page.keyboard.press("Escape");
+
+  const header = page.locator("#file-meta .memory-mark");
+  assert.equal(await header.textContent(), "4");
+  await header.click();
+  await items.filter({ hasText: "about the file" }).click();
+  await dialog.locator(".run-message").waitFor();
+  await page.keyboard.press("Escape");
+
+  // Another file has none of them.
+  await openFile(page, "src/b.rs");
+  assert.equal(await page.locator(".memory-mark").count(), 0);
+});
+
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const note = await addNote(api, "Rename two.");

@@ -6,7 +6,7 @@ import { codeComposer } from "./code-composer.js";
 import { codeCopy } from "./code-copy.js";
 import { codeFind } from "./code-find.js";
 import { codeJump } from "./code-jump.js";
-import { drawMark, drawNoteMark } from "./code-marks.js";
+import { drawMark, drawMemoryMark, drawNoteMark, memoryButton } from "./code-marks.js";
 import { codeMenu } from "./code-menu.js";
 import {
   $,
@@ -19,12 +19,14 @@ import {
   scrollSmoothly,
 } from "./dom.js";
 import { showError } from "./toast.js";
+import { memoryLook, memoryMark } from "./memory-marks.js";
 import { scrollToMarkdownAnchor } from "./markdown-links.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown-targets.js";
 import { lineText, onLines } from "./note-place.js";
 import { segmented } from "./settings-controls.js";
 import { shouldReveal, whyNotShown } from "./tree.js";
+import { uiIcon } from "./ui-icons.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
@@ -33,11 +35,14 @@ const ROWS_PADDING = 12;
 const OVERSCAN = 40;
 
 // `state` is the page's state: the view keeps `file`, `wanted`, `selection` and `composer`,
-// and reads `noteByLine`, `noteMarkByLine`, `markByLine` and `mapMarkers`. `menu` is the context
-// menu (context-menu.js) and `files` the file list (file-list.js), which `reveal`s the open file.
+// and reads `noteByLine`, `noteMarkByLine`, `markByLine`, `mapMarkers`, `memories` and
+// `memoryMarkByLine`. `menu` is the context menu (context-menu.js) and `files` the file list
+// (file-list.js), which `reveal`s the open file.
 // The callbacks:
 // - `indexNotes()` derives `noteByLine`, `noteMarkByLine` and `noteCountByPath` again after the
-//   file or the notes changed, and `indexMarks()` derives `markByLine` after the file changed;
+//   file or the notes changed, `indexMarks()` derives `markByLine` after the file changed, and
+//   `indexMemories()` `memories` and `memoryMarkByLine`;
+// - `openMemory(id)` opens a team memory's dialog, a click on its mark;
 // - `openMapNode(diagramId, nodeId)` opens the map at a node, a click on its stripe or chip;
 // - `openNote(id)` opens a note's detail dialog, a click on its stripe or chip;
 // - `traceFromHere(path)` opens the map's Flows box, to trace a flow from the file at `path`;
@@ -64,6 +69,8 @@ export function codeView({
   files,
   indexNotes,
   indexMarks,
+  indexMemories,
+  openMemory,
   openMapNode,
   openNote,
   traceFromHere,
@@ -317,6 +324,7 @@ export function codeView({
 
     indexNotes();
     indexMarks();
+    indexMemories();
 
     // The changes view and the send step's prompt hold the header while they are open over the
     // file; a refresh of the file under them (on focus, or as a run moves on) leaves it alone.
@@ -360,6 +368,7 @@ export function codeView({
     );
     crumbs.append(el("b", "", parts.at(-1)));
     const meta = $("file-meta");
+    const memories = state.file ? memoriesInHeader() : [];
     if (state.file && isMarkdownFile()) {
       const toggle = segmented(
         "markdown-mode",
@@ -373,13 +382,60 @@ export function codeView({
       );
       keepFocus(meta, () =>
         meta.replaceChildren(
+          ...memories,
           toggle,
           el("span", "meta-counts", countText(state.file.lines.length, "line")),
         ),
       );
     } else {
-      meta.textContent = state.file ? countText(state.file.lines.length, "line") : "";
+      const count = state.file ? countText(state.file.lines.length, "line") : "";
+      keepFocus(meta, () => meta.replaceChildren(...memories, count));
     }
+  }
+
+  // The button of every memory of the open file, those on no line too: `[button]`, or none.
+  function memoriesInHeader() {
+    if (state.memories.length === 0) return [];
+
+    const button = memoryButton(memoryMark(state.memories));
+    button.dataset.focusKey = "file-memories";
+    button.addEventListener("click", () => {
+      const { left, bottom } = button.getBoundingClientRect();
+      openMemories(memoryMark(state.memories).memories, left, bottom + 4);
+    });
+
+    return [button];
+  }
+
+  // Opens the one memory of `memories`, or a menu of them at (`x`, `y`).
+  function openMemories(memories, x, y) {
+    if (memories.length === 1) {
+      openMemory(memories[0].id);
+
+      return;
+    }
+
+    menu.open(
+      x,
+      y,
+      memories.map((memory) => {
+        const { word, icon, tone } = memoryLook(memory);
+
+        return {
+          label: `${word}: ${memory.summary}`,
+          icon: uiIcon(icon, `memory-icon ${tone}`),
+          run: () => openMemory(memory.id),
+        };
+      }),
+    );
+  }
+
+  // The memories of the open file changed (`indexMemories`): its lines and header show them.
+  function memoriesChanged() {
+    if (!state.file) return;
+
+    redecorateRows();
+    if (!headerHeld()) renderHeader(state.file.path);
   }
 
   // Gives the pane's header back to the open file when a view over it closes; clears it when
@@ -583,6 +639,9 @@ export function codeView({
     const noteMark = state.noteMarkByLine.get(index) ?? null;
     row.classList.toggle("noted", Boolean(noteMark));
     if ((row.dataset.noteKey ?? null) !== (noteMark?.key ?? null)) drawNoteMark(row, noteMark);
+
+    const memory = state.memoryMarkByLine.get(index) ?? null;
+    if ((row.dataset.memoryKey ?? null) !== (memory?.key ?? null)) drawMemoryMark(row, memory);
   }
 
   function redecorateRows() {
@@ -709,11 +768,11 @@ export function codeView({
   let textDrag = null;
 
   rowsEl.addEventListener("mousedown", (event) => {
-    // A press on the + or on a map or note stripe/chip starts neither a text selection nor a
-    // drag, whose release would clear the selection: its click adds/opens the note or map.
+    // A press on the +, on a map or note stripe/chip or on a memory's icon starts neither a text
+    // selection nor a drag, whose release would clear the selection: its click adds or opens.
     if (
       event.target.closest(
-        ".add-note, .map-stripe, .map-chip, .map-chip-more, .note-stripe, .note-chip, .note-chip-more",
+        ".add-note, .map-stripe, .map-chip, .map-chip-more, .note-stripe, .note-chip, .note-chip-more, .memory-mark",
       )
     ) {
       event.preventDefault();
@@ -772,6 +831,9 @@ export function codeView({
           run: () => openNote(other.noteId),
         })),
       );
+    } else if (on(".memory-mark")) {
+      const memory = state.memoryMarkByLine.get(line);
+      if (memory) openMemories(memory.memories, event.clientX, event.clientY);
     } else if (on(".add-note")) {
       const range = selectedRange();
       const inSelection = range && range.start <= line && line <= range.end;
@@ -1181,6 +1243,7 @@ export function codeView({
     activeLine,
     render: renderCode,
     redecorate: redecorateRows,
+    memoriesChanged,
     setLineHeight,
     clearSelection,
     copyLines,

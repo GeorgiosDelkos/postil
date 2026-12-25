@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
+use std::time::Duration;
 
 use serde::Serialize;
 use tree_sitter_tags::TagsContext;
@@ -46,6 +47,13 @@ use crate::repo::{FileStamp, Repo};
 /// The most definitions a lookup lists. Arbitrary: more than a list of one-line cards can be
 /// read through; the reply says how many there were in all.
 pub(crate) const MAX_LISTED: usize = 50;
+
+/// How long one file's parse may take on the index's own thread.
+const INDEX_BUDGET: Duration = Duration::from_secs(15);
+
+/// How long it may take on a page worker, which other requests wait for. Arbitrary: a file at
+/// the size limit takes a fraction of it.
+const PAGE_BUDGET: Duration = Duration::from_secs(2);
 
 /// The index of one open project, built and refreshed on its own thread. Cloning gives
 /// another handle on the same index.
@@ -701,7 +709,12 @@ impl<'a> Indexer<'a> {
                     break;
                 }
 
-                let symbols = parse_symbols(context, read_buf, full, *stamp, *grammar);
+                // A file over the limit is not even opened.
+                let symbols = if stamp.len() > MAX_HIGHLIGHTED as u64 {
+                    Some(Vec::new())
+                } else {
+                    parse_symbols(context, read_buf, full, *grammar, INDEX_BUDGET)
+                };
                 parsed.push((path.clone(), *stamp, symbols));
             }
 
@@ -730,22 +743,38 @@ impl<'a> Indexer<'a> {
     }
 }
 
+/// The lines (1-based) that define each name in the file `path`, which is at `full`, read now:
+/// not from the index, which may still hold the file as it was. Empty for a language without
+/// definitions, and for a file [`parse_symbols`] reads none of.
+pub(crate) fn lines_by_name(path: &str, full: &std::path::Path) -> HashMap<Arc<str>, Vec<u32>> {
+    let symbols = highlight::tags_grammar(path)
+        .and_then(|grammar| {
+            let mut context = TagsContext::new();
+            parse_symbols(&mut context, &mut Vec::new(), full, grammar, PAGE_BUDGET)
+        })
+        .unwrap_or_default();
+
+    let mut lines: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
+    for symbol in symbols {
+        lines.entry(symbol.name).or_default().push(symbol.line);
+    }
+
+    lines
+}
+
 /// The definitions in the file at `full`, parsed with the caller's reusable `context` and
-/// `read_buf`; none for one over [`MAX_HIGHLIGHTED`] bytes or not UTF-8. `None` when it cannot
-/// be read.
+/// `read_buf` within `budget`; none for one over [`MAX_HIGHLIGHTED`] bytes, not UTF-8, or that
+/// takes longer. `None` when it cannot be read.
 fn parse_symbols(
     context: &mut TagsContext,
     read_buf: &mut Vec<u8>,
     full: &std::path::Path,
-    stamp: FileStamp,
     grammar: TagsGrammar,
+    budget: Duration,
 ) -> Option<Vec<FileSymbol>> {
     let limit = MAX_HIGHLIGHTED as u64;
-    if stamp.len() > limit {
-        return Some(Vec::new());
-    }
 
-    // At most one byte past the limit: the file may have grown since its `stat`.
+    // At most one byte past the limit, which tells a file over it.
     read_buf.clear();
     File::open(full)
         .and_then(|file| file.take(limit + 1).read_to_end(read_buf))
@@ -762,8 +791,8 @@ fn parse_symbols(
     let configuration = grammar.configuration();
 
     // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or
-    // minified files never stall the background definitions indexer indefinitely.
-    let cancel = highlight::Cancel::after(std::time::Duration::from_secs(15));
+    // minified files never stall the caller indefinitely.
+    let cancel = highlight::Cancel::after(budget);
     let Ok((tags, _)) =
         context.generate_tags(configuration, source.as_bytes(), Some(cancel.flag()))
     else {
