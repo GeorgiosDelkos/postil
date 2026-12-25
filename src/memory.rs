@@ -1051,8 +1051,6 @@ impl Memory {
             text: cut(text),
             file: Some(path.to_owned()),
         };
-        self.lock().calls.show(path);
-
         self.recall(query)
     }
 
@@ -1065,22 +1063,22 @@ impl Memory {
     ///
     /// As [`Memory::recall_file`].
     pub(crate) fn tied_to(&self, path: &str) -> Result<Reply<Recall>> {
-        {
-            let mut inner = self.lock();
-            let unnamed = inner
-                .project
-                .as_ref()
-                .is_some_and(|project| project.repo.is_none());
-            if unnamed {
-                return Ok(Reply::Ready(Recall::default()));
-            }
-
-            inner.calls.show(path);
+        let unnamed = self
+            .lock()
+            .project
+            .as_ref()
+            .is_some_and(|project| project.repo.is_none());
+        if unnamed {
+            return Ok(Reply::Ready(Recall::default()));
         }
 
         let path = path.to_owned();
 
-        self.ask(Task::Tied(path.clone()), |calls| calls.tied.settled(&path))
+        self.ask(Task::Tied(path.clone()), |calls| {
+            calls.show(&path);
+
+            calls.tied.settled(&path)
+        })
     }
 
     /// The recall for `text`, a run's prompt and changed paths, cut at [`RECALL_TEXT_LIMIT`].
@@ -1115,8 +1113,14 @@ impl Memory {
     }
 
     fn recall(&self, query: Query) -> Result<Reply<Recall>> {
-        let text = query.text.clone();
-        self.ask(Task::Recall(query), |calls| calls.recalls.settled(&text))
+        let Query { text, file } = query.clone();
+        self.ask(Task::Recall(query), |calls| {
+            if let Some(path) = &file {
+                calls.show(path);
+            }
+
+            calls.recalls.settled(&text)
+        })
     }
 
     /// Memory `id` whole, its history with it, as far as it is known.

@@ -2877,8 +2877,8 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
         .collect();
     assert_eq!(summaries, ["slow one", "queued behind it"]);
     assert!(
-        !calls(&bin).contains(r#""text":"f1.rs""#),
-        "f1.rs's recall was dropped"
+        !calls(&bin).contains(r#""id":"mem_10""#),
+        "the oldest read was dropped"
     );
     assert_eq!(
         remember(&site, &serde_json::from_str(&write("slow one")).unwrap())["id"],

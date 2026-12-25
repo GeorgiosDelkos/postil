@@ -975,8 +975,12 @@ body.tray-collapsed > #divider-tray {
   text-overflow: ellipsis;
 }
 
+.crumb-folders + b {
+  flex: none;
+  max-width: 100%;
+}
+
 .crumb-folders {
-  flex: 0 1000 auto;
   /* Keeps the space after the last slash. */
   white-space: pre;
 }
