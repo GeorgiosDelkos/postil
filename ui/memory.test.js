@@ -750,7 +750,7 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
     async (asked) => {
       const dialogEl = new FakeElement("dialog");
       const { dialog, told } = rememberOn(dialogEl);
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+      dialog.open({ note: "N1", where: "N1 · a.txt:1", path: "a.txt", body: "keep it short" });
       assert.equal(dialogEl.open, true);
       assert.ok(dialogEl.text.includes("Drafting from the thread…"));
       await settle();
@@ -787,6 +787,7 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
       const posts = () => asked.filter((line) => line === "POST api/memory/remember");
       assert.equal(posts().length, 1);
       assert.equal(one(dialogEl, "remember-save").disabled, true);
+      assert.equal(one(dialogEl, "postil-check").disabled, true, "what is saved is what it shows");
       const sent = JSON.parse(asked.bodies[asked.indexOf("POST api/memory/remember")]);
       assert.deepEqual(sent, {
         summary: "  a.txt is one line, on purpose ",
@@ -794,6 +795,7 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
         scope: "repo",
         noteType: "gotcha",
         note: "N1",
+        path: "a.txt",
       });
       mock.timers.tick(MEMORY_POLL_MS);
       await settle();
@@ -846,11 +848,20 @@ test("a memory is tied to the note's file while its box is ticked and the reposi
     },
   ));
 
-test("a memory can be tied to a note's file, not to a folder or a path too long for a tag", () => {
-  assert.equal(tiedPath({ target: "lines", path: "src/a.rs" }), "src/a.rs");
-  assert.equal(tiedPath({ target: "file", path: "a".repeat(123) }), "a".repeat(123));
-  assert.equal(tiedPath({ target: "file", path: "a".repeat(124) }), null);
-  assert.equal(tiedPath({ target: "folder", path: "src" }), null);
+test("a memory can be tied to a note's file while it is there, not to a folder", () => {
+  const [longest, tooLong] = ["a".repeat(123), "a".repeat(124)];
+  const repo = {
+    files: ["src/a.rs", "src/deleted.rs", longest, tooLong],
+    fileStatus: { "src/a.rs": "M", "src/deleted.rs": "D" },
+  };
+  const tied = (target, path) => tiedPath({ target, path }, repo);
+
+  assert.equal(tied("lines", "src/a.rs"), "src/a.rs");
+  assert.equal(tied("file", longest), longest);
+  assert.equal(tied("file", tooLong), null, "over what a tag holds");
+  assert.equal(tied("lines", "src/deleted.rs"), null, "deleted, not committed yet");
+  assert.equal(tied("lines", "src/renamed.rs"), null, "no longer listed");
+  assert.equal(tied("folder", "src"), null);
 });
 
 test("a Save still pending when its dialog closes goes on, and says how it went", () => {

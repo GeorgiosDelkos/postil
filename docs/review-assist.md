@@ -763,7 +763,7 @@ out of 9.4.
   opens with the note's text. A draft that fails, or whose reply ends without a
   `{"summary", "body"}` block, falls back the same way and says why.
 - While a run of the thread is under way, Remember is disabled ("Wait for the run").
-- Save sends exactly the summary, body, type and scope shown, through the memory thread, with
+- Save sends exactly the summary, body, type, scope and file shown, through the memory thread, with
   the repository named explicitly. A repository without an origin remote has no name in
   team memory, so a save for it is refused and the engineer saves for the whole team. A
   blank summary or body, or one over its limit (1 KiB, 16 KiB), is refused before the call.
@@ -771,10 +771,10 @@ out of 9.4.
   which passes `force`; any other failure keeps the dialog open with the text.
 - A note on a file or its lines offers "Show beside the code of <file>", ticked: Save then sends
   the file as the memory's one tag, `path:<file>`, so it gets a mark in the code (above), and the
-  open file's marks are asked for again. It is not offered for a folder, for the whole team's
-  scope, whose memories name no repository the path could be in, or for a path too long for a
-  tag. The draft is asked to name the function or type it is about in its summary, which puts
-  the mark on that line.
+  open file's marks are asked for again. It is not offered for a folder or a file that is gone,
+  for the whole team's scope, whose memories name no repository the path could be in, or for a
+  path too long for a tag. The draft is asked to name the function or type it is about in its
+  summary, which puts the mark on that line.
 - The duplicate check is a recall of the summary; one that cannot run says so and leaves Save
   as it was.
 

@@ -458,7 +458,7 @@ function rememberNote(note) {
   remember.open({
     note: note.id,
     where: `${note.id} · ${fullPlace(note)}`,
-    path: tiedPath(note),
+    path: tiedPath(note, state.repo),
     body: note.body,
   });
 }

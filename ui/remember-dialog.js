@@ -300,11 +300,14 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     });
   }
 
-  // While `form` is saved its boxes take no typing: what is saved is what they show.
+  // While `form` is saved nothing in it can be changed: what is saved is what they show.
   function setSaving(form, saving) {
     form.saving = saving;
     form.saveEl.disabled = saving;
     form.anywayEl.disabled = saving;
+    form.typeEl.control.disabled = saving;
+    form.scopeEl.control.disabled = saving;
+    if (form.tie) form.tie.box.disabled = saving;
     form.summaryEl.readOnly = saving;
     form.bodyEl.readOnly = saving;
   }
@@ -352,8 +355,10 @@ function bodyPart(...children) {
 // The box that ties the memory to the file at `path`, ticked: `{ label, box }`.
 function tieBox(path) {
   const label = el("label", "remember-tie");
-  label.title = "On the line of the function or type the summary names, or in the file's header";
-  const box = postilCheckbox({ checked: true });
+  const box = postilCheckbox({
+    checked: true,
+    title: "On the line of the function or type the summary names, or in the file's header",
+  });
   label.append(box, el("span", "", `Show beside the code of ${path}`));
 
   return { label, box };
