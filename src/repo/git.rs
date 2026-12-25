@@ -158,9 +158,13 @@ pub(super) fn read_bounded_line(
     Ok((n, true))
 }
 
+/// The most characters of a matched line that are kept.
+const MATCH_TEXT: usize = 300;
+
 /// One line of `git grep -z -n --column` output, `path\0line\0column\0text\n`, as a
-/// [`SearchMatch`] with its text cut to 300 characters. The path is git's verbatim (`-z`), so
-/// a name with a colon or a character git would otherwise quote comes through whole.
+/// [`SearchMatch`] with its text cut to [`MATCH_TEXT`] characters around the match. The path is
+/// git's verbatim (`-z`), so a name with a colon or a character git would otherwise quote comes
+/// through whole.
 pub(super) fn parse_grep_line(raw: &[u8]) -> Option<SearchMatch> {
     let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
     let mut fields = raw.splitn(4, |&byte| byte == 0);
@@ -168,13 +172,27 @@ pub(super) fn parse_grep_line(raw: &[u8]) -> Option<SearchMatch> {
     let number = |field: Option<&[u8]>| std::str::from_utf8(field?).ok()?.parse::<u64>().ok();
     let line = number(fields.next())?;
     let column = number(fields.next())?;
-    let text = String::from_utf8_lossy(fields.next()?);
+    let text = fields.next()?;
+    let before = text.get(..usize::try_from(column).ok()?.saturating_sub(1));
+    let before = String::from_utf8_lossy(before.unwrap_or_default())
+        .chars()
+        .count();
+    // A match far into a long line would be cut off: the text then starts shortly before it.
+    let skipped = if before > MATCH_TEXT / 2 {
+        before - MATCH_TEXT / 4
+    } else {
+        0
+    };
 
     Some(SearchMatch {
         path: String::from_utf8_lossy(path).into_owned(),
         line,
         column,
-        text: text.chars().take(300).collect(),
+        text: String::from_utf8_lossy(text)
+            .chars()
+            .skip(skipped)
+            .take(MATCH_TEXT)
+            .collect(),
     })
 }
 

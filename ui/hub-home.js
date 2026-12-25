@@ -336,8 +336,13 @@ export function hubHome({
   }
 
   // What else a lane is found by.
-  function searchWords({ item, repoName }) {
-    const words = [repoName, item?.hubItem?.priority, ...(item?.hubItem?.labels ?? [])];
+  function searchWords(lane) {
+    const { item, repoName } = lane;
+    const words = [
+      `${repoName ?? ""} ${laneTag(lane)}`,
+      item?.hubItem?.priority,
+      ...(item?.hubItem?.labels ?? []),
+    ];
     words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
     for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
 
@@ -358,10 +363,13 @@ export function hubHome({
     // A pull request its issue speaks for has no lane, and is found by its own name.
     const held = new Set(lanes.map((lane) => lane.id));
     for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
+    const many = manyRepos();
     const work = lanes.map((lane, index) => ({
       id: lane.id,
       icon: icons[lane.kind] ?? "issue",
       label: lane.title,
+      // With more than one repository, "#7" alone may be of any.
+      place: many ? lane.repoName : null,
       tag: laneTag(lane),
       words: searchWords(lane),
       quiet: index >= 4,

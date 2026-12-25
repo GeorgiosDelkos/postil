@@ -2160,6 +2160,14 @@ test("with two repositories a group's lanes stand by repository, each under its 
   await page.locator("#hub .line-ruler .segment", { hasText: "1w" }).click();
   await page.locator('#hub .line-ruler .segment[aria-pressed="true"]', { hasText: "1w" }).waitFor();
   assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
+
+  // The palette has no heads: there a lane's tag names its repository.
+  await page.keyboard.press("Meta+k");
+  await page.keyboard.type("api #4");
+  const found = page.locator("#palette .palette-row");
+  await page.locator("#palette .palette-tag", { hasText: "#4" }).waitFor();
+  assert.equal(await found.count(), 1);
+  assert.equal(await found.locator(".palette-place").textContent(), "api");
 });
 
 // #321: with two repositories, Space and the dock's Next go first to a run that waits for the

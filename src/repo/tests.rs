@@ -1588,6 +1588,11 @@ fn parse_grep_line_needs_all_four_fields() {
 
     let long = [b"p\x001\x001\x00".as_slice(), "é".repeat(400).as_bytes()].concat();
     assert_eq!(parse_grep_line(&long).unwrap().text.chars().count(), 300);
+
+    // A match past the cut is still in the text.
+    let far = format!("p\x001\x00{}\x00{}needle", 2 * 400 + 1, "é".repeat(400));
+    let text = parse_grep_line(far.as_bytes()).unwrap().text;
+    assert_eq!(text, format!("{}needle", "é".repeat(75)));
 }
 
 #[test]

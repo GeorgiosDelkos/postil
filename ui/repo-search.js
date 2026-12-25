@@ -2,9 +2,16 @@
 // (`git grep`, `GET api/search`), and the matches by file.
 
 import { el, errorText, plainButton } from "./dom.js";
+import { lowerAligned } from "./fuzzy.js";
 
 // How long the box must be left alone before its text is searched for.
 const SEARCH_DELAY = 180;
+
+// The most characters shown before a match: the rail is narrow, and cuts what is past its edge.
+const LEAD = 6;
+
+// The fewest characters worth cutting off a line.
+const CUT = 5;
 
 // `onChange()` is called at each change of what `current()` gives: `{ query, busy, error,
 // matches }`, a new object each time.
@@ -63,7 +70,7 @@ export function searchResults({ query, busy, error, matches }, openHit) {
   for (const [path, hits] of byPath) {
     const group = el("div", "search-group");
     group.append(el("div", "search-group-path", `${path} (${hits.length})`));
-    for (const hit of hits) group.append(hitButton(hit, openHit));
+    for (const hit of hits) group.append(hitButton(hit, query, openHit));
     groups.append(group);
   }
 
@@ -78,12 +85,25 @@ function whyNoMatches({ query, busy, error, matches }) {
   return error || (matches.length === 0 ? "No matches." : null);
 }
 
-function hitButton({ path, line, text }, openHit) {
+// The matched line `text` from shortly before `query` on, so that the row shows the match.
+export function hitText(text, query) {
+  const whole = text.trim();
+  const at = lowerAligned(whole).indexOf(lowerAligned(query.trim()));
+  if (at < LEAD + CUT) return whole;
+
+  // Never from the second half of a character of two units.
+  const from = whole.codePointAt(at - LEAD - 1) > 0xffff ? at - LEAD + 1 : at - LEAD;
+
+  return `…${whole.slice(from).trimStart()}`;
+}
+
+function hitButton({ path, line, text }, query, openHit) {
   const button = plainButton("search-hit");
   button.append(
     el("span", "search-hit-line", String(line)),
-    el("span", "search-hit-text", text.trim()),
+    el("span", "search-hit-text", hitText(text, query)),
   );
+  button.title = text.trim();
   button.addEventListener("click", () => openHit(path, line));
 
   return button;

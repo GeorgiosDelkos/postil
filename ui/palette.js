@@ -8,11 +8,12 @@ import { rank, splitLine } from "./fuzzy.js";
 const SHOWN = 9;
 
 // The entries matching `query`, best first: those that name it in order of `entries` when it
-// is empty. An entry is `{ id, icon, label, tag?, key?, words?, run, atLine? }`; one with
-// `atLine` is a file, which a query ending in `:N` ("fees.py:22", as the sidebar's finder takes)
-// finds by the rest and opens at line N, `atLine(N)`. The files found so come first, and after
-// them what matches the query whole: fuzzy, the rest finds a file in nearly any project, and a
-// work item or command whose name ends in `:N` would be hidden.
+// is empty. An entry is `{ id, icon, label, place?, tag?, key?, words?, run, atLine? }`. Its
+// `place`, shown before the tag, is found only through `words`, which keep the entries' order.
+// One with `atLine` is a file, which a query ending in `:N` ("fees.py:22", as the sidebar's
+// finder takes) finds by the rest and opens at line N, `atLine(N)`. The files found so come
+// first, and after them what matches the query whole: fuzzy, the rest finds a file in nearly
+// any project, and a work item or command whose name ends in `:N` would be hidden.
 export function matchEntries(query, entries, limit = SHOWN) {
   const { text, line } = splitLine(query);
   if (line === null) return matchQuery(query, entries, limit);
@@ -103,6 +104,7 @@ export function palette({
       row.id = `${dialogEl.id}-${index}`;
       row.setAttribute("role", "option");
       row.append(uiIcon(entry.icon), el("span", "palette-label", entry.label));
+      if (entry.place) row.append(el("span", "palette-place", entry.place));
       if (entry.tag) row.append(el("span", "palette-tag num", entry.tag));
       if (entry.key) row.append(el("kbd", "", entry.key));
       row.addEventListener("mousemove", () => {
