@@ -3407,9 +3407,11 @@ engineer turns on one by one.
   in this window or in the pipelines file (one another window started); two windows starting
   one in the same instant can still both pass. A Retry starts only agents that are turned on
   (`PipelineRun::restaff`): a stage still to run whose agent was turned off since goes to the
-  one a new start of the lane takes for it, and one whose agent is on starts with the command
+  one a new start of the lane takes for it, chosen beside those that stay so that no agent
+  checks its own work while another is on, and one whose agent is on starts with the command
   the settings have now. A review posted before its Retry counts as not posted, as what it finds
-  then is new. Approve, Revise, Retry and Discard first read
+  then is new; what it had found is `settled`, left out of the next post unless ticked again. A
+  review that is being posted is not retried. Approve, Revise, Retry and Discard first read
   the pipeline's copy in the file when this window does not own it and another changed it
   since: a gate another window approved and finished is not approved again here, nor written
   back over the file. A stage that fails says why in the run's own words when it has them:

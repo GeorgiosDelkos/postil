@@ -1732,13 +1732,14 @@ fn a_retry_gives_the_stages_still_to_run_to_agents_that_are_turned_on() {
     pipeline.stages[3].model = None;
     pipeline.stages[3].command = "/old/Second".to_owned();
 
-    let settings = enabled(&["First", "Second"]);
+    let settings = enabled(&["Second", "First"]);
     let staffed = pipeline.restaff(2, &settings, &[], &|_| true).unwrap();
 
     // What completed keeps who did it.
     assert!(staffed[..2].iter().all(|stage| stage.agent == "Codex"));
 
-    // Codex is off: a new start's agent takes its place, and never its model.
+    // Codex is off: another takes its place, without its model, and not the one that checks it,
+    // though that is the default agent.
     assert_eq!(staffed[2].agent, "First");
     assert_eq!(staffed[2].model, None);
     assert_eq!(staffed[2].command, "/new/First");
@@ -1753,6 +1754,44 @@ fn a_retry_gives_the_stages_still_to_run_to_agents_that_are_turned_on() {
         .restaff(2, &enabled(&[]), &[], &|_| true)
         .unwrap_err();
     assert!(matches!(error, Error::BadRequest(_)), "{error}");
+}
+
+/// A custom lane based on Hard whose plan is approved has no planner left to tell it by.
+#[test]
+fn a_retry_gives_two_reviewers_of_a_custom_lane_two_agents() {
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD[2..]);
+    pipeline.lane = Lane::Custom;
+    for (stage, label) in pipeline.stages.iter_mut().zip([
+        "Implementer",
+        "Reviewer 1",
+        "Reviewer 2",
+        "Final Judge & Fixer",
+    ]) {
+        stage.agent = "Codex".to_owned();
+        stage.label = label.to_owned();
+    }
+
+    let settings = enabled(&["First", "Second", "Third"]);
+    let staffed = pipeline.restaff(0, &settings, &[], &|_| true).unwrap();
+    let agents: Vec<_> = staffed.iter().map(|stage| stage.agent.as_str()).collect();
+    assert_eq!(agents, ["First", "Second", "Third", "First"]);
+}
+
+#[test]
+fn a_review_that_is_being_posted_is_not_run_again() {
+    let dir = TempDir::new("pipeline-retry-posting");
+    let runner = runner(&dir);
+    let mut review = running("R1", std::process::id());
+    review.kind = WorkKind::PullRequest;
+    review.status = PipelineStatus::Failed;
+    review.owner_pid = None;
+    lock(&runner.submitting_reviews).insert(review.number);
+    insert(&runner, review);
+
+    let error = runner
+        .retry_pipeline("R1", &enabled(&["Fake"]))
+        .unwrap_err();
+    assert!(error.to_string().contains("being posted"), "{error}");
 }
 
 #[test]
@@ -4005,6 +4044,7 @@ fn findings_are_listed_by_id_with_their_ruling_one_line_each() {
             word,
             text: String::new(),
         }),
+        settled: false,
     };
 
     let mut text = String::new();
@@ -5078,6 +5118,7 @@ fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
         fix: None,
         memory: None,
         verdict: None,
+        settled: false,
     }];
     insert(&runner, judged);
 

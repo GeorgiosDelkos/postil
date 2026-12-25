@@ -202,6 +202,20 @@ impl PipelineStageRecord {
             effort: self.effort.clone(),
         }
     }
+
+    /// The stage as its lane resolved it.
+    fn resolved(&self) -> ResolvedStage {
+        ResolvedStage {
+            kind: self.kind,
+            label: self.label.clone(),
+            tier: self.tier,
+            agent: self.agent.clone(),
+            model: self.model.clone(),
+            read_only: self.read_only,
+            diverse: self.diverse,
+            choice: self.choice(),
+        }
+    }
 }
 
 /// A stage's run that a retry or a revised plan took the place of ([`PipelineRun::earlier_tries`]).
@@ -544,12 +558,13 @@ impl PipelineRun {
 
     /// The pipeline's stages with those from `from` on that did not complete given to agents
     /// `settings` has turned on: a stage's own while it is, started with the command it has
-    /// there now, or else the one a new start of the lane takes for that stage, with its model
-    /// and effort. `authors` and `installed` are as for [`lane::resolve_review_stages`].
+    /// there now, or else the one a new start of the lane takes for that stage beside those that
+    /// stay ([`lane::resolve_beside`]), with its model and effort. `authors` and `installed` are as
+    /// for [`lane::resolve_review_stages`].
     ///
     /// # Errors
     ///
-    /// Those of [`Settings::choice`] and [`lane::resolve_review_stages`]: [`Error::BadRequest`]
+    /// Those of [`Settings::choice`] and [`lane::resolve_beside`]: [`Error::BadRequest`]
     /// when a stage needs another agent and none is turned on.
     fn restaff(
         &self,
@@ -559,67 +574,85 @@ impl PipelineRun {
         installed: lane::Installed<'_>,
     ) -> Result<Vec<PipelineStageRecord>> {
         let mut stages = self.stages.clone();
-        let mut lane_stages = None;
-        for index in from..stages.len() {
-            let stage = &mut stages[index];
-            if stage.status == StageStatus::Completed {
+        let mut kept = Vec::new();
+        for (index, stage) in stages.iter_mut().enumerate() {
+            let is_left = index >= from && stage.status != StageStatus::Completed;
+            if is_left && !settings.is_enabled(&stage.agent) {
                 continue;
             }
 
-            if settings.is_enabled(&stage.agent) {
+            if is_left {
                 stage.command = settings.choice(&stage.agent, stage.model.clone())?.command;
+            }
+            kept.push(stage.resolved());
+        }
+
+        if kept.len() == stages.len() {
+            return Ok(stages);
+        }
+
+        let lane_stages = self.lane_stages(settings, authors, &kept, installed)?;
+        for stage in &mut stages {
+            if kept.iter().any(|kept| kept.label == stage.label) {
                 continue;
             }
 
-            if lane_stages.is_none() {
-                lane_stages = Some(self.lane_stages(settings, authors, installed)?);
-            }
-
-            // A lane has two reviewers at most, told apart by their labels.
-            let same_kind = || {
-                let resolved = lane_stages.iter().flatten();
-                resolved.filter(|resolved| resolved.kind == stage.kind)
-            };
-            let chosen = same_kind()
-                .find(|resolved| resolved.label == stage.label)
-                .or_else(|| same_kind().next());
-            let (choice, tier) = if let Some(resolved) = chosen {
-                (resolved.choice.clone(), resolved.tier)
+            let chosen = lane_stages
+                .iter()
+                .find(|chosen| chosen.label == stage.label)
+                .or_else(|| lane_stages.iter().find(|chosen| chosen.kind == stage.kind));
+            let (choice, tier, diverse) = if let Some(chosen) = chosen {
+                (chosen.choice.clone(), chosen.tier, chosen.diverse)
             } else {
                 let choice = settings.default_agent()?;
                 let tier = lane::tier_of(settings, &choice, stage.tier);
-                (settings.for_job(choice, stage.kind.effort_job()), tier)
+                (
+                    settings.for_job(choice, stage.kind.effort_job()),
+                    tier,
+                    false,
+                )
             };
             stage.agent = choice.name;
             stage.model = choice.model;
             stage.command = choice.command;
             stage.effort = choice.effort;
             stage.tier = tier;
+            stage.diverse = diverse;
+        }
 
-            for later in index.max(1)..stages.len().min(index + 2) {
-                let (before, after) = (&stages[later - 1], &stages[later]);
-                stages[later].diverse = before.agent != after.agent || before.model != after.model;
+        // One that stays may check another agent than before.
+        for index in from.max(1)..stages.len() {
+            let (before, rest) = stages.split_at_mut(index);
+            let stage = &mut rest[0];
+            let mut checked = before
+                .iter()
+                .filter(|other| stage.kind.checks(other.kind) && other.kind != stage.kind);
+            if let Some(checked) = checked.next_back() {
+                stage.diverse = stage.agent != checked.agent || stage.model != checked.model;
             }
         }
 
         Ok(stages)
     }
 
-    /// The stages a new start of the pipeline's lane has under `settings`. A custom lane does not
-    /// say which one it was based on, but its stages do.
+    /// The stages a new start of the pipeline's lane has under `settings` beside those `kept`. A
+    /// custom lane does not say which one it was based on, but its stages do: only Hard plans,
+    /// and only Hard, its plan approved and gone, has two reviewers.
     fn lane_stages(
         &self,
         settings: &Settings,
         authors: &[AgentChoice],
+        kept: &[ResolvedStage],
         installed: lane::Installed<'_>,
     ) -> Result<Vec<ResolvedStage>> {
+        let count = |kind| {
+            self.stages
+                .iter()
+                .filter(|stage| stage.kind == kind)
+                .count()
+        };
         let template = match self.lane {
-            Lane::Custom
-                if self
-                    .stages
-                    .iter()
-                    .any(|stage| stage.kind == StageKind::Plan) =>
-            {
+            Lane::Custom if count(StageKind::Plan) > 0 || count(StageKind::ReviewPropose) > 1 => {
                 Lane::Hard
             }
             Lane::Custom if self.stages.len() == 1 => Lane::Easy,
@@ -632,7 +665,7 @@ impl PipelineRun {
             self.kind
         };
 
-        lane::resolve_review_stages(settings, template, kind, authors, installed)
+        lane::resolve_beside(settings, template, kind, authors, kept, installed)
     }
 
     /// Every run id the pipeline holds: its own (its thread's first run), those of its
@@ -3104,14 +3137,15 @@ impl Runner {
     /// Retries a `Failed` or `Stopped` pipeline from its failed/current stage without losing
     /// prior completed stages or the thread's worktree. The stages still to run go to agents
     /// `settings` has turned on ([`PipelineRun::restaff`]), and a review posted before counts as
-    /// not posted: what it finds now is new.
+    /// not posted: what it finds now is new, and what it had found is settled
+    /// ([`review::Finding::settled`]).
     ///
     /// # Errors
     ///
     /// [`Error::NoSuchPipeline`] when the pipeline does not exist, and
     /// [`Error::PipelineConflict`] when it is not failed or stopped, its thread ended (a
-    /// pipeline discarded at its gate), or another pipeline is active for the same item; and
-    /// those of [`PipelineRun::restaff`].
+    /// pipeline discarded at its gate), its review is being posted, or another pipeline is
+    /// active for the same item; and those of [`PipelineRun::restaff`].
     pub(crate) fn retry_pipeline(
         self: &Arc<Self>,
         pipeline_id: &str,
@@ -3127,6 +3161,14 @@ impl Runner {
             self.refuse_if_thread_ended(pipeline_id, known.item())?;
             self.refuse_if_active_in_file(known.item(), Some(pipeline_id))?;
             if known.is_review() {
+                // The post would mark what this run finds as posted.
+                if lock(&self.submitting_reviews).contains(&known.number) {
+                    return Err(Error::PipelineConflict(format!(
+                        "the review of PR #{} is being posted: wait for it",
+                        known.number
+                    )));
+                }
+
                 authors = self.pr_authors(known.number, &known.url);
             }
         }
@@ -3156,7 +3198,11 @@ impl Runner {
             let staffed = pipeline.restaff(stage_idx, settings, &authors, &installed)?;
             let prior = self.claim(pipeline)?;
             pipeline.stages = staffed;
-            pipeline.pr_review_submitted = None;
+            if pipeline.pr_review_submitted.take().is_some() {
+                for finding in &mut pipeline.findings {
+                    finding.settled = true;
+                }
+            }
             pipeline.set_aside_run(stage_idx, prior.status == PipelineStatus::Failed);
             pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);

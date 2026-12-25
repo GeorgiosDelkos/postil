@@ -63,7 +63,16 @@ export function workSummary({ repoRoot, showChanges, onRead }) {
   function filesSection(work) {
     const read = filesOf(work);
     if (!read) return null;
-    if (read.problem) return section("Changed files", banner(read.problem));
+    if (read.problem) {
+      const again = plainButton("pill", "Try again");
+      again.addEventListener("click", () => {
+        reads.delete(keyOf(work));
+        onRead();
+      });
+
+      return section("Changed files", banner(read.problem), again);
+    }
+
     if (read.files.length === 0) return null;
 
     const card = el("div", "work-prose-card work-files");

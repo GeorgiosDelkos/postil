@@ -1085,7 +1085,11 @@ export function runsView({
     const done =
       writes && pipeline.status === "completed" && pipeline.implementRunId && !busy
         ? {
-            run: runs.byId(pipeline.implementRunId),
+            // A turn that went on with the work, after a question of its agent's say, tells of
+            // it as it is now.
+            run:
+              followUpTurns.findLast((turn) => !turn.readOnly) ??
+              runs.byId(pipeline.implementRunId),
             pullText: pipeline.pullText ?? null,
             from: pipeline.implementRunId,
             to: changesTo,

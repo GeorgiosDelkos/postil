@@ -336,9 +336,7 @@ export function prReviewPanel({
     forgetGonePrs(prPipelines) {
       // One that is being posted is held until it is.
       const held = [...prPipelines, ...poster.underWay()];
-      const again = rerun(prPipelines);
-      drafts.forgetFindings(again);
-      poster.forgetPosts(again);
+      poster.forgetPosts(rerun(prPipelines));
       drafts.forgetGone(held);
       poster.forgetGone(held);
     },

@@ -397,8 +397,9 @@ export function nextLanes(lanes) {
   return lanes.filter((lane) => lane.group === "you").toSorted((a, b) => tier(a) - tier(b));
 }
 
-// The lane whose work made one of the open project's runs `ids`, or null. The lane of the notes
-// behind a pull request opens the same item, which speaks for itself.
+// The lane whose work made one of the open project's runs `ids`, or null: of an issue and the
+// pull request its work opened, the one that waits for the engineer. The lane of the notes behind
+// a pull request opens the same item, which speaks for itself.
 export function laneOfRuns(lanes, ids) {
   const wanted = new Set(ids);
   const isOf = ({ item, node, source }) => {
@@ -407,8 +408,9 @@ export function laneOfRuns(lanes, ids) {
     // Another repository's runs go by the same ids.
     if (item.isActiveRepo === false) return false;
 
-    const held = [item.threadId, item.thread?.id, item.latestRun?.id, item.liveRun?.id];
-    for (const pipeline of [item.pipeline, item.prReviewPipeline]) {
+    const held = [item.threadId, item.latestRun?.id, item.liveRun?.id];
+    held.push(item.thread?.id, item.prThread?.id);
+    for (const pipeline of [item.pipeline, item.prReviewPipeline, item.openedBy]) {
       held.push(pipeline?.id, pipeline?.implementRunId, ...(pipeline?.historyRunIds ?? []));
       held.push(...(pipeline?.stages ?? []).map((stage) => stage.runId));
     }
@@ -416,7 +418,9 @@ export function laneOfRuns(lanes, ids) {
     return held.some((id) => wanted.has(id));
   };
 
-  return lanes.find(isOf) ?? null;
+  const found = lanes.filter(isOf);
+
+  return found.find(({ group }) => group === "you") ?? found[0] ?? null;
 }
 
 // A lane for where another's work came from, which the Hub's model folds into that other: the

@@ -114,6 +114,16 @@ impl StageKind {
         }
     }
 
+    /// Whether the stage checks what one of kind `other` did, or gives a second opinion beside it.
+    pub(crate) const fn checks(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::PlanJudge, Self::Plan)
+                | (Self::ReviewPropose, Self::Implement | Self::ReviewPropose)
+                | (Self::ReviewJudge, Self::ReviewPropose)
+        )
+    }
+
     /// Whether the stage's agent may change no file: only an issue's implementer and its judge,
     /// who fixes, write.
     fn read_only(self, kind: WorkKind) -> bool {
@@ -288,6 +298,28 @@ pub(crate) fn resolve_review_stages(
     authors: &[AgentChoice],
     installed: Installed<'_>,
 ) -> Result<Vec<ResolvedStage>> {
+    resolve_beside(settings, lane, kind, authors, &[], installed)
+}
+
+/// As [`resolve_review_stages`], for a pipeline that keeps the stages `kept` as they are, each
+/// told by its label: the others are chosen to differ from the kept ones they check, and from
+/// those that check them.
+///
+/// # Errors
+///
+/// As [`resolve_stages`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`resolve_review_stages` and what is kept; a struct would be made for one call"
+)]
+pub(crate) fn resolve_beside(
+    settings: &Settings,
+    lane: Lane,
+    kind: WorkKind,
+    authors: &[AgentChoice],
+    kept: &[ResolvedStage],
+    installed: Installed<'_>,
+) -> Result<Vec<ResolvedStage>> {
     use CapabilityTier::{Fast, Frontier, Standard};
     use StageKind::{Implement, Plan, PlanJudge, ReviewJudge, ReviewPropose};
 
@@ -306,13 +338,20 @@ pub(crate) fn resolve_review_stages(
                 reviewer_index: usize,
                 avoid: &[&ResolvedStage]|
      -> Result<ResolvedStage> {
+        let label = stage.label(kind, reviewer_index);
+        if let Some(kept) = kept.iter().find(|kept| kept.label == label) {
+            return Ok(kept.clone());
+        }
+
         let mut pool = tier_pool(settings, tier)?;
-        let avoid = avoid.iter().map(|stage| &stage.choice);
+        let checkers = kept.iter().filter(|kept| kept.kind.checks(stage));
+        let avoid = avoid.iter().copied().chain(checkers);
+        let avoid = avoid.map(|stage| &stage.choice);
         // A stage that checks a pull request's authors' work, or another stage's when no tier
         // is set, looks further for an agent that is neither when its pool holds none: a
         // second opinion. Tiers the engineer set are kept as they are.
-        if !authors.is_empty() || (avoid.len() > 0 && !tiered) {
-            let checked = avoid.clone().next();
+        let checked = avoid.clone().next();
+        if !authors.is_empty() || (checked.is_some() && !tiered) {
             widen_past_authors(settings, &mut pool, authors, checked, tier, installed);
         }
 
@@ -322,7 +361,7 @@ pub(crate) fn resolve_review_stages(
 
         Ok(ResolvedStage {
             kind: stage,
-            label: stage.label(kind, reviewer_index),
+            label,
             tier,
             agent: choice.name.clone(),
             model: choice.model.clone(),

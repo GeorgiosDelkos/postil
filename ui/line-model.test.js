@@ -548,6 +548,10 @@ test("the runs whose changes are read lead to their own lane, never one that wai
   assert.equal(laneOfRuns(lanes, ["R7"]), hard);
   assert.equal(laneOfRuns(lanes, ["R12", "R9"]), done);
   assert.equal(laneOfRuns(lanes, ["R12"]), null);
+
+  // The pull request the work opened waits, its issue rests.
+  const pull = { ...lane("f", { isActiveRepo: true, openedBy: { id: "R3" } }), group: "you" };
+  assert.equal(laneOfRuns([...lanes, pull], ["R3"]), pull);
 });
 
 // #341: "Answer #13" is ambiguous when api#13 and web#13 both wait.
