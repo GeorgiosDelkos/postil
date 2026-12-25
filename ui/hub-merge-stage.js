@@ -5,7 +5,7 @@ import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { checkBucket, checksRanOn, isConflictingPr, openPrInfo } from "./hub.js";
-import { isFailingCheck, pullWorkText } from "./runs-overview.js";
+import { isFailingCheck, prNumberOf, pullWorkText } from "./runs-overview.js";
 import { evaluatePostedPrReview } from "./review-standing.js";
 import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
@@ -56,12 +56,13 @@ export function summarizeMergeCodeReview(
   return { value: "Awaiting review", tone: "neutral" };
 }
 
-// What must be right before a merge, a light each. `merge` is the work that merges the pull
-// request here, `{ id, record, failure, run }`: its thread, the thread's record (its pull
-// request work under way or failed), why the last merge asked from here was refused, and the
-// merge itself, the thread's own (runs-view.js, `mergeThread`), or, in a repository that is
-// not open, the same merge sent to its runner (issue #311). With it, Merge merges at its second
-// click, as the thread's does; without, Merge… opens the work.
+// What must be right before a merge, a light each. `merge` is what merges the pull request here
+// (hub-merge.js, `stageMerge`), `{ id, head, record, failure, run }`: its thread, or its number
+// when no thread of Postil's merges it, with the head it merges then; the thread's record (its
+// pull request work under way or failed); why the last merge asked from here was refused; and
+// the merge itself, the thread's own (runs-view.js, `mergeThread`), the same sent to the runner
+// of a repository that is not open (issue #311), or the pull request's by its number. With it,
+// Merge merges at its second click, as the thread's does; without, Merge… opens the work.
 // `onReview` goes to the Review stage: the main thing to do for a draft whose review is not
 // done.
 export function buildMergeChecklistStage(
@@ -113,10 +114,14 @@ export function buildMergeChecklistStage(
   const reviewFirst = isDraft && !readyNext;
   const clear = !isDraft && !conflicts && ["done", "neutral"].includes(checks.tone);
 
+  // The thread knows it merged or closed, and the Hub's list does not yet: nothing to merge.
+  const over =
+    ["merged", "closed"].includes(prThread?.state) &&
+    (!prHub || Number(prNumberOf(prThread.url)) === prHub.number);
+
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
-  const direct =
-    merge && (canOpenEmbedded || !item.isActiveRepo) && !conflicts && commits === "none";
+  const direct = merge && !over && !conflicts && commits === "none";
   if (direct) {
     // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
     // Review stage says the merge is next; else it stays at hand, asking once more all the
@@ -128,7 +133,7 @@ export function buildMergeChecklistStage(
     const button = confirmPill("Merge", () => merge.run(), {
       key: lead ? "dock-main" : `merge-stage:${merge.id}`,
       ...confirmOf.stageMerge(item.repoPath, merge.id, {
-        head: prThread?.lastPushed ?? prHub?.headOid,
+        head: merge.head ?? prThread?.lastPushed ?? prHub?.headOid,
       }),
       main: lead,
       tone: lead ? "cyan" : null,
@@ -141,13 +146,13 @@ export function buildMergeChecklistStage(
   } else if (canOpenEmbedded) {
     // The work's own dock merges or pushes: this one says which is next there.
     let next = conflicts ? "Merge or push" : "Merge…";
-    if (commits === "outdated") next = "Open the work…";
+    if (over || commits === "outdated") next = "Open the work…";
     else if (commits === "push") next = "Push…";
 
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    // A draft is reviewed or marked ready first. Out of date, the work's dock has nothing to
-    // merge or push: it leads nothing.
-    if (reviewFirst || (isDraft && prHub) || commits === "outdated") {
+    // A draft is reviewed or marked ready first. Out of date or over, the work's dock has
+    // nothing to merge or push: it leads nothing.
+    if (over || reviewFirst || (isDraft && prHub) || commits === "outdated") {
       open.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
@@ -172,30 +177,26 @@ export function buildMergeChecklistStage(
     acts.push(reviewPill("Review", onReview, true, title));
   }
 
-  const nodes = [lights];
-
   // What the merge, or other pull request work of the thread, is doing or why it failed, in
-  // place: the thread's dock says the same.
+  // place: the thread's dock says the same. Over the lights: under them, the dock covers it in
+  // the smallest window.
+  const nodes = [];
   const doing = pullWorkText(work);
   const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");
   if (doing) nodes.push(el("div", "hub-banner tone-info", doing));
   if (failed) nodes.push(el("div", "hub-banner tone-error merge-failed", failed));
+  nodes.push(lights);
 
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
   if (!url) return { nodes, acts };
 
-  // No thread of Postil's opened it, or, in the repository open here, none is at hand: its
-  // controls cannot merge it, and GitHub is the way to.
-  if (clear && (!prThread || (item.isActiveRepo && !canOpenEmbedded))) {
-    const link = gitHubLink(url, "gitMerge", "Merge on GitHub");
-    link.classList.add("is-main", "dock-main", "tone-cyan");
-    link.dataset.focusKey = "dock-main";
-    link.title = "Open the pull request on GitHub to merge it";
-    acts.push(link);
+  // Beside what the dock does, before it, as the main action is last. Under the lights with
+  // nothing to do here, as the dock then leads on to the next lane, and where the dock has no
+  // room for it: with a draft's Merge, Mark ready and Review.
+  const link = gitHubLink(url);
+  if (acts.length > 0 && acts.length < 3) {
+    acts.unshift(link);
   } else {
-    const number = prHub?.number ?? fallbackPr?.number;
-    const link = gitHubLink(url, "externalLink", number ? `PR #${number}` : "Pull request");
-    link.title = "Open the pull request on GitHub";
     const row = el("div", "peeks");
     row.append(link);
     nodes.push(row);
@@ -204,11 +205,13 @@ export function buildMergeChecklistStage(
   return { nodes, acts };
 }
 
-function gitHubLink(url, icon, label) {
+function gitHubLink(url) {
   const link = el("a", "pill");
   link.href = url;
   link.rel = "noopener noreferrer";
-  link.append(uiIcon(icon), el("span", "", label));
+  link.title = "Open the pull request on GitHub";
+  link.dataset.focusKey = "view-on-github";
+  link.append(uiIcon("externalLink"), el("span", "", "View on GitHub"));
 
   return link;
 }

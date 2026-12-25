@@ -751,6 +751,162 @@ fn the_hub_marking_a_thread_s_pull_request_ready_marks_it_in_the_thread() {
     assert_eq!(record["pullRequest"]["state"], "open", "{record}");
 }
 
+/// The merge of a pull request by its number, as the Merge stage asks it.
+const PR_MERGE: &str = "postil://localhost/api/pr/merge";
+
+/// Has the Hub list open pull request `number` of the repository at `root`, at commit `head`.
+fn hub_lists_pull(site: &Site, root: &Path, number: u64, head: &str) {
+    let root = site_root(root);
+    let mut pr = sample_auto_issue(&root, number, "one");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = format!("https://github.com/owner/repo/pull/{number}");
+    pr.head_oid = Some(head.to_owned());
+    site.hub.seed_snapshot(&root, vec![pr]);
+}
+
+/// Whether the Hub still lists pull request `number` of the repository at `root`.
+fn hub_has_pull(site: &Site, root: &Path, number: u64) -> bool {
+    site.hub
+        .find_item(&site_root(root), WorkKind::PullRequest, number)
+        .is_some()
+}
+
+/// A pull request no thread of Postil's opened is merged from the Hub, in the open project and
+/// in a followed repository, at the commit shown and never past the branch's protection; it
+/// leaves the Hub's list at once, so a second merge finds nothing to merge.
+#[test]
+fn a_pull_request_of_no_thread_is_merged_at_the_commit_shown_and_leaves_the_hub() {
+    let (repo, site, _nudges, gh, _bare) = published("pull-merge-listed");
+    let other = TempRepo::new("pull-merge-listed-other");
+    other.write("b.txt", "b\n");
+    other.commit();
+    hub_lists_pull(&site, &repo.root, 7, "abc");
+    hub_lists_pull(&site, &other.root, 9, "def");
+
+    let here = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+    let (status, body) = post(&site, PR_MERGE, here);
+    assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"ok":true}"#));
+    assert!(!hub_has_pull(&site, &repo.root, 7));
+    assert!(hub_has_pull(&site, &other.root, 9));
+
+    let there = r#"{"number": 9, "head": "def", "method": "merge"}"#;
+    let (status, body) = post(&site, &in_repo(PR_MERGE, &other.root), there);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!hub_has_pull(&site, &other.root, 9));
+
+    let (status, body) = post(&site, PR_MERGE, here);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    let merges: Vec<&str> = calls
+        .lines()
+        .filter(|c| c.starts_with("pr merge"))
+        .collect();
+    assert_eq!(
+        merges,
+        [
+            "pr merge 7 --merge --match-head-commit abc",
+            "pr merge 9 --merge --match-head-commit def",
+        ]
+    );
+}
+
+/// What the page could get wrong, or no longer hold, is refused before `gh` is asked: no
+/// commit, another than the one listed, a pull request not listed, a repository not followed.
+/// A merge GitHub refuses says why and leaves the pull request in the Hub.
+#[test]
+fn a_pull_request_is_not_merged_unseen_unlisted_or_where_it_is_not_followed() {
+    let (repo, site, _nudges, gh, _bare) = published("pull-merge-listed-refused");
+    let stranger = TempRepo::new("pull-merge-listed-stranger");
+    stranger.write("c.txt", "c\n");
+    stranger.commit();
+    hub_lists_pull(&site, &repo.root, 7, "abc");
+
+    let merge = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+    for body in [
+        r#"{"number": 7, "method": "merge"}"#,
+        r#"{"number": 7, "head": " ", "method": "merge"}"#,
+        r#"{"number": 7, "head": "abd", "method": "merge"}"#,
+        r#"{"number": 8, "head": "abc", "method": "merge"}"#,
+    ] {
+        let (status, reply) = post(&site, PR_MERGE, body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+    }
+
+    let (status, reply) = post(&site, &in_repo(PR_MERGE, &stranger.root), merge);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
+    assert!(!calls.contains("pr merge"), "{calls}");
+
+    fs::write(gh.join("fail"), "").unwrap();
+    let (status, reply) = post(&site, PR_MERGE, merge);
+    assert!(!status.is_success(), "{reply}");
+    assert!(reply.contains("not logged in"), "{reply}");
+    assert!(hub_has_pull(&site, &repo.root, 7));
+
+    // Nothing of the failed merge is left in the way of the next.
+    fs::remove_file(gh.join("fail")).unwrap();
+    let (status, reply) = post(&site, PR_MERGE, merge);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Two merges of one pull request asked at once run `gh pr merge` once.
+#[test]
+fn a_pull_request_being_merged_is_not_merged_twice() {
+    let (repo, site, _nudges, gh, _bare) = published("pull-merge-listed-twice");
+    hub_lists_pull(&site, &repo.root, 7, "abc");
+    fs::write(gh.join("hold"), "").unwrap();
+
+    let merge = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| post(&site, PR_MERGE, merge));
+        let deadline = Instant::now() + WAIT;
+        while !gh.join("calls").exists() {
+            assert!(Instant::now() < deadline, "the first merge never asked gh");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let second = post(&site, PR_MERGE, merge);
+        fs::remove_file(gh.join("hold")).unwrap();
+        assert_eq!(second.0, StatusCode::CONFLICT, "{}", second.1);
+        assert!(second.1.contains("being merged already"), "{}", second.1);
+        assert_eq!(first.join().unwrap().0, StatusCode::OK);
+    });
+
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert_eq!(calls.matches("pr merge").count(), 1, "{calls}");
+}
+
+/// A merge by number does not go around a thread that holds the pull request: with commits to
+/// push it is refused; with none, the thread is retired as after its own merge.
+#[test]
+fn a_merge_by_number_asks_the_thread_that_holds_the_pull_request() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-listed-thread");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let pushed = opened["pullRequest"]["lastPushed"].as_str().unwrap();
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    hub_lists_pull(&site, &repo.root, 7, pushed);
+
+    fs::write(worktree.join("more.txt"), "more\n").unwrap();
+    git_out(&worktree, &["add", "more.txt"]);
+    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+    let merge = serde_json::json!({ "number": 7, "head": pushed, "method": "merge" }).to_string();
+    let (status, body) = post(&site, PR_MERGE, &merge);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("R1 has commits"), "{body}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(!calls.contains("pr merge"), "{calls}");
+
+    git_out(&worktree, &["reset", "--quiet", "--hard", pushed]);
+    let (status, body) = post(&site, PR_MERGE, &merge);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+    assert_eq!(raw.trim(), "null", "the thread is retired");
+    assert!(!worktree.exists());
+}
+
 /// A thread's draft marked ready on GitHub, then back to draft: each Hub read of the pull
 /// request says so in the thread's record, which the Work view offers its actions by.
 #[test]

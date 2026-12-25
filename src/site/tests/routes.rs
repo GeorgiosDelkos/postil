@@ -172,6 +172,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
     ),
+    (
+        "/api/pr/merge",
+        &[Method::POST],
+        "POST {\"number\": ..., \"head\": \"<commit>\", \"method\": \"merge\"}, with ?repo=<path>",
+    ),
     ("/api/pr/diff", &[Method::GET], "GET ?number=<n>"),
     (
         "/api/pr/checks",

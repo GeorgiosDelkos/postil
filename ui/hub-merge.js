@@ -1,8 +1,9 @@
 // Merging a pull request from an item's Merge stage: by the work of the open project that opened
-// it, or in place in a repository that is not open.
+// it, in place in a repository that is not open, or, with no such work, by its number.
 
 import { fetchJson, postText } from "./hub-load.js";
 import { elsewhereMergeId } from "./pipeline-rules.js";
+import { prNumberOf } from "./runs-overview.js";
 import { errorText } from "./dom.js";
 import { repoRoute } from "./hub.js";
 
@@ -39,6 +40,17 @@ export function elsewhereStandOf(selected) {
   );
 }
 
+// The pull request the Merge stage of item `selected` is about, as the Hub lists it, or null.
+const pullItemOf = (selected) =>
+  (selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem) ?? null;
+
+// What the merge of pull request item `pull` by its number is kept under, where a thread's is
+// kept under its id.
+const pullId = (pull) => `#${pull.number}`;
+
+// As `mergeStandOf`, for a pull request merged by its number, from its Hub item.
+const pullStandOf = (pull) => JSON.stringify([pull.headOid, pull.isDraft, pull.updatedAt]);
+
 // The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
 // first run), by its id.
 function threadIdOfKey(key) {
@@ -50,6 +62,7 @@ export function stageMerges({
   getActiveRepoPath,
   getThreads,
   getRunsMain,
+  load,
   refreshInBackground,
   render,
 }) {
@@ -80,14 +93,20 @@ export function stageMerges({
 
   // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
   // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
-  // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
+  // `mergeThread`), its refusal kept to be shown in place. With no such work, or when its thread
+  // is known to hold another pull request or none, by the pull request's number (`pullMerge`).
   function stageMerge(selected, key) {
-    if (!selected.isActiveRepo) return elsewhereMerge(selected);
+    if (!selected.isActiveRepo) return elsewhereMerge(selected) ?? pullMerge(selected);
 
     const id = threadIdOfKey(key);
-    if (!id) return null;
+    if (!id) return pullMerge(selected);
 
     const record = threadOfKey(key);
+    const pull = pullItemOf(selected);
+    if (pull && record && Number(prNumberOf(record.pullRequest?.url)) !== pull.number) {
+      return pullMerge(selected);
+    }
+
     const refused = (message) => refuse(selected, message, mergeStandOf(threadOfKey(key)));
 
     return {
@@ -150,6 +169,52 @@ export function stageMerges({
     };
   }
 
+  // The merge of item `selected`'s pull request by its number, as `stageMerge`, for one no thread
+  // of this Postil merges: at the head the Hub lists, which is the one drawn, in the item's own
+  // repository, open or not. Null when the Hub does not list it, or knows no head of it.
+  function pullMerge(selected) {
+    const pull = pullItemOf(selected);
+    if (!pull?.headOid) return null;
+
+    const { repoPath } = selected;
+    const at = elsewhereAt(repoPath, pullId(pull));
+
+    return {
+      id: pullId(pull),
+      head: pull.headOid,
+      record: ui.elsewhereThreads.get(at) ?? null,
+      failure: refusalOf(selected, pullStandOf(pull)),
+      run: async () => {
+        // Drawn again under way or not, one click asks for one merge.
+        if (ui.elsewhereThreads.has(at)) return;
+
+        ui.mergeRefusedByItem.delete(selected.id);
+        ui.elsewhereThreads.set(at, { pullRequestWork: { kind: "updating" } });
+        render();
+        try {
+          await postText(repoRoute("api/pr/merge", repoPath), {
+            number: pull.number,
+            head: pull.headOid,
+            method: "merge",
+          });
+        } catch (error) {
+          ui.elsewhereThreads.delete(at);
+          refuse(selected, errorText(error), pullStandOf(pull));
+          // What GitHub holds may be why: commits pushed since, or a merge that landed though
+          // its answer never came.
+          void load({ sync: true });
+
+          return;
+        }
+
+        // Under way until the Hub, which lists it no more, is read again.
+        await load({ background: true });
+        ui.elsewhereThreads.delete(at);
+        render();
+      },
+    };
+  }
+
   // Reads the record of thread `id` of the repository at `repoPath` there until its pull
   // request work is done: kept while it is under way, or once it failed, to say so; dropped
   // once done, as the Hub then says how the pull request stands.
@@ -176,14 +241,21 @@ export function stageMerges({
   }
 
   // What the Merge stage of `selected` says of its merge by the work of runs key `key`, for the
-  // redraw check: under way or failed, here or in its own repository, and what a refusal here
-  // hangs on.
+  // redraw check: under way or failed, here, in its own repository or by its number, and what a
+  // refusal here hangs on.
   function mergeSays(selected, key) {
     const record = threadOfKey(key);
     const id = selected.isActiveRepo ? null : elsewhereMergeId(selected);
-    const elsewhere = id ? ui.elsewhereThreads.get(elsewhereAt(selected.repoPath, id)) : null;
+    const pull = pullItemOf(selected);
+    const workOf = (kept) =>
+      kept && ui.elsewhereThreads.get(elsewhereAt(selected.repoPath, kept))?.pullRequestWork;
 
-    return [record?.pullRequestWork, mergeStandOf(record), elsewhere?.pullRequestWork];
+    return [
+      record?.pullRequestWork,
+      mergeStandOf(record),
+      workOf(id),
+      workOf(pull && pullId(pull)),
+    ];
   }
 
   return { stageMerge, mergeSays };

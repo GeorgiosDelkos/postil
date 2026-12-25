@@ -331,6 +331,13 @@
   min-width: 176px;
 }
 
+/* Room for the draft's other actions beside it, in the smallest window. */
+@media (max-width: 800px) {
+  .dock-main {
+    min-width: 132px;
+  }
+}
+
 .dock-find {
   container: find / inline-size;
   display: flex;
@@ -372,6 +379,13 @@
 
   .dock-find > .dock-find-short {
     display: inline;
+  }
+}
+
+/* Beside a draft's three actions, not even for that: its shortcut alone. */
+@container find (width < 60px) {
+  .dock-find > .dock-find-short {
+    display: none;
   }
 }
 

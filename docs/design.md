@@ -225,8 +225,7 @@ Rules for this app:
   stays at hand, and a draft's is disabled until it is marked ready. Why a merge was refused,
   or failed on GitHub, shows in the stage itself, a refusal until the thread is pushed, marked
   ready or moves on. With commits to push, conflicts or work out of date, Merge… opens the
-  work, whose dock deals with them. With no such work, Merge is not offered and Merge on
-  GitHub leads. An item of another repository merges in place too (issue #311): the thread
+  work, whose dock deals with them. An item of another repository merges in place too (issue #311): the thread
   that opened its pull request, known from its pipeline's summary (its thread open or evicted,
   its pull request open: `mergesElsewhere`, `elsewhereMergeId`), is merged with
   `POST /api/thread/pr/merge?repo=<path>` in that repository's runner, which refuses it as it
@@ -234,9 +233,31 @@ Rules for this app:
   its head moved since the last push: `--match-head-commit`), and the stage reads the thread
   with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
-  home. The Merge stage's line follows the same rule: "Regular merge commit" where Merge is
-  offered, in the open project or in place in another (#341), "Merge it on GitHub" where it
-  is not.
+  home. The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
+  branch & retires item" where that work merges it, in the open project or in place in another
+  (#341), "Regular merge commit" where it is merged by its number.
+- **A pull request no such work opened is merged from Postil too** (owner, 2026-12-25), from the
+  same Merge, with the same two clicks, armed for its repository, its number and its head, and
+  leading by the same rule (`pullMerge`, ui/hub-merge.js): `POST /api/pr/merge` with its number
+  and the head commit the page shows, and `?repo=<path>` for its repository, the open one or
+  one the Hub follows (403 for any other). It is refused with no head, with another than the
+  Hub holds, and for a pull request the Hub does not list; GitHub takes it only while its head
+  is that commit (`--match-head-commit`) and by the branch's own rules, as `--admin` and
+  `--auto` are never passed. It makes a merge commit, as the thread's merge from the Hub does,
+  and deletes no branch on GitHub: that is the repository's own setting. It does not go around
+  a thread: where one that has not ended holds the pull request open though the page did not
+  know it (another window runs it, a review took its place on the item), the thread must be
+  idle, clean and have nothing to push, its lock is held for the merge, and it is then marked
+  merged and retired as the threads of a pull request merged on GitHub are
+  (`Runner::merge_listed_pull_request`). The reply comes once GitHub took the merge: the Hub
+  drops the pull request and the issues it closes at once, as after a thread's merge. A second
+  merge meanwhile is refused (409), and a failure shows in the stage until the pull request
+  moves on. A pull request the Hub does not list, or already merged or closed, has no Merge.
+- **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
+  (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
+  leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the
+  dock no room in the smallest window. What a merge is doing, or why it failed, is over the
+  lights, where the dock never covers it.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
   checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
   posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
@@ -1352,7 +1373,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `/api/run/permission`, `/api/run/question`, `/api/pipelines`, `/api/lane/start`,
   `/api/lane/resolve-conflicts`, `/api/lane/retry`, `/api/lane/gate/approve` and
   `/gate/revise`, `/api/thread` (GET),
-  `/api/thread/pr/merge`, the routes whose body is a thread alone (`/api/thread/discard`,
+  `/api/thread/pr/merge`, `/api/pr/merge`, the routes whose body is a thread alone (`/api/thread/discard`,
   `/pr`, `/pr/state`, `/pr/push`, `/pr/ready`, `/take-back-merge`), and the body's `repo` of
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository

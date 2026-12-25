@@ -274,6 +274,7 @@ export function hubView({
     getActiveRepoPath,
     getThreads,
     getRunsMain,
+    load,
     refreshInBackground,
     render,
   });

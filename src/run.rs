@@ -521,6 +521,9 @@ pub(crate) struct Runner {
     /// Pull requests a review is being posted to from this window: a second post meanwhile,
     /// from another dialog, would post it twice ([`Runner::submit_pr_review`]).
     submitting_reviews: Mutex<HashSet<u64>>,
+    /// Pull requests being merged from this window with no thread's own merge: a second merge
+    /// meanwhile is refused ([`Runner::merge_listed_pull_request`]).
+    merging_pulls: Mutex<HashSet<u64>>,
     /// Per-run completion callbacks for Planning Mode turns & judge critiques, keyed by run id.
     plan_callbacks: Mutex<HashMap<String, PlanFinishCallback>>,
     /// Holds a review's next stage, once, until a test lets it start ([`Runner::hold_next_stage`]):
@@ -635,6 +638,7 @@ impl Runner {
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),
+            merging_pulls: Mutex::new(HashSet::new()),
             plan_callbacks: Mutex::new(HashMap::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
