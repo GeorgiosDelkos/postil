@@ -1,6 +1,7 @@
 // A memory's dialog, laid out as a note's is (note-dialog.js): its kind, then its summary with
 // the author and times, its body (`get`), its tags and its history (`history`) with where each
-// change was anchored (docs/review-assist.md, "Postil shows memory"). The body is a teammate's
+// change was anchored (docs/review-assist.md, "Postil shows memory"). The history is asked for once
+// the rest shows, and filled in, or why there is none, when it comes. The body is a teammate's
 // writing: it is drawn as the Markdown subset, node by node (markdown-view.js, `fillMarkdown`),
 // never as HTML, and cut at MEMORY_BODY_LIMIT.
 
@@ -10,6 +11,7 @@ import { fillMarkdown } from "./markdown-view.js";
 import { memoryLook } from "./memory-marks.js";
 import {
   MEMORY_BODY_LIMIT,
+  SOON,
   anchorWords,
   cutBody,
   isMemoryId,
@@ -40,19 +42,34 @@ export function memoryDialog(dialogEl) {
     }
 
     stop = pollMemory(`api/memory?id=${encodeURIComponent(id)}`, {
+      ...SOON,
       // `open` drew the pending state; drawing it again would replace the header under a
       // click on esc.
-      onReply: (reply) => {
-        if (reply.state !== "pending") draw(id, reply);
+      onReply(reply) {
+        if (reply.state === "pending") return;
+
+        const historyEl = el("div", "memory-history");
+        historyEl.append(quiet("Loading…"));
+        draw(id, reply, historyEl);
+        if (reply.state === "ready") askHistory(id, historyEl);
       },
     });
   }
 
-  function draw(id, reply) {
+  // Fills in the history alone, so what is read or selected above it stays as it is.
+  function askHistory(id, historyEl) {
+    stop = pollMemory(`api/memory/history?id=${encodeURIComponent(id)}`, {
+      onReply(reply) {
+        if (reply.state !== "pending") historyEl.replaceChildren(changesEl(reply));
+      },
+    });
+  }
+
+  function draw(id, reply, historyEl) {
     const body = el("div", "note-dialog-body");
     if (reply.state === "pending") body.append(el("div", "empty", "Loading…"));
     else if (reply.state !== "ready") body.append(el("div", "run-notice", replyProblem(reply)));
-    else body.append(...detailParts(reply));
+    else body.append(...detailParts(reply, historyEl));
     dialogEl.replaceChildren(header(id, reply), body);
   }
 
@@ -93,7 +110,7 @@ const quiet = (...content) => {
   return line;
 };
 
-function detailParts(detail) {
+function detailParts(detail, historyEl) {
   const now = Date.now();
   const times = ` · written ${ago(detail.created, now)} · changed ${ago(detail.updated, now)}`;
   const { text, cut } = cutBody(detail.body);
@@ -116,8 +133,14 @@ function detailParts(detail) {
     parts.push(dialogSection("Tags", tags));
   }
 
+  return [...parts, dialogSection("History", historyEl)];
+}
+
+function changesEl(reply) {
+  if (reply.state !== "ready") return el("div", "run-notice", replyProblem(reply));
+
   const history = el("ol", "note-dialog-history");
-  for (const { kind, author, anchor } of detail.history) {
+  for (const { kind, author, anchor } of reply.history) {
     const row = el("li");
     const said = el("span", "target");
     said.append(`${kind} · `, authorEl(author), ` · ${anchorWords(anchor)}`);
@@ -125,5 +148,5 @@ function detailParts(detail) {
     history.append(row);
   }
 
-  return [...parts, dialogSection("History", history)];
+  return history;
 }

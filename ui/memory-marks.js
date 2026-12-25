@@ -1,7 +1,7 @@
 // The team's memories tied to the open file, as marks in the code and a count in its header
 // (docs/review-assist.md, "Marks in the code"). src/memory/marks.rs says which line each is on.
 
-import { pollMemory, replyProblem } from "./memory.js";
+import { SOON, pollMemory, replyProblem } from "./memory.js";
 
 // How each kind of memory looks, the most urgent first: a line with several shows the first's.
 // `icon` is a name of ui-icons.js, `tone` a class of app.css.
@@ -92,8 +92,9 @@ export function memoriesInOrder(memories, lineCount) {
 // those known leave their lines, which may have moved, for the header alone; nothing says so, since
 // a file without marks is the normal case and the Memory tab says why hippius-mem cannot be asked.
 //
-// Nobody clicked for these: after a failure, which may have held the memory thread for its whole
-// time limit, nothing is asked for RETRY_AFTER_MS, unless `now` says the engineer pulled anew.
+// Nobody clicked for these: a file whose load failed, which may have held the memory thread for
+// its whole time limit, is not asked for again for RETRY_AFTER_MS, unless `now` says the engineer
+// pulled anew. Another file is: it would show no memories as if it had none.
 //
 // `onLoad(load)` is told how the open file's load goes, for the top bar and the file's header to
 // show: `{ path, state: "loading", waitedMs }` as it starts and at each pending answer, then
@@ -104,15 +105,11 @@ export function memoriesInOrder(memories, lineCount) {
 // load: hippius-mem's answer is kept by then, and says nothing of its speed.
 export const RETRY_AFTER_MS = 60_000;
 
-// Asked for sooner and more often than what a click waits for (memory.js, `pollMemory`): the
-// pause between asks is time the engineer waits, and is measured with the rest.
-const LOAD_POLL_MS = 50;
-const LOAD_POLL_MAX_MS = 250;
-
 export function fileMemories({ onChange, onLoad = () => {} }) {
   let held = { path: null, memories: [] };
   let stop = null;
-  let failedAt = -Infinity;
+  // When and why the last load of a file failed, by its path: `{ at, problem }`.
+  const failures = new Map();
   let load = null;
   // When the load under way started, or null once the window was hidden during it.
   let startedAt = null;
@@ -149,15 +146,17 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
       return;
     }
 
-    if (!now && Date.now() - failedAt < RETRY_AFTER_MS) {
+    const failure = failures.get(path);
+    if (!now && failure && Date.now() - failure.at < RETRY_AFTER_MS) {
       unplace();
+      tell({ path, state: "failed", problem: failure.problem });
 
       return;
     }
 
     // An ask under way ends the pause: the next plain ask goes on with it, rather than stop it
     // and ask nothing.
-    failedAt = -Infinity;
+    failures.delete(path);
     const isSameFile = load?.path === path;
     const known = !now && isSameFile && load.state === "ready" ? load : null;
     if (!known) {
@@ -167,8 +166,7 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
     }
 
     stop = pollMemory(`api/memory/marks?path=${encodeURIComponent(path)}`, {
-      firstMs: LOAD_POLL_MS,
-      maxMs: LOAD_POLL_MAX_MS,
+      ...SOON,
       onReply(reply) {
         if (reply.state === "pending") {
           if (!known) tell({ path, state: "loading", waitedMs: waited() });
@@ -176,14 +174,15 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
           return;
         }
 
-        failedAt = reply.state === "failed" ? Date.now() : -Infinity;
         if (reply.state === "ready") {
           const tookMs = known ? known.tookMs : waited();
           hold(reply.memories);
           tell({ path, state: "ready", tookMs, count: reply.memories.length });
         } else {
+          const problem = replyProblem(reply);
+          if (reply.state === "failed") failures.set(path, { at: Date.now(), problem });
           unplace();
-          tell({ path, state: "failed", problem: replyProblem(reply) });
+          tell({ path, state: "failed", problem });
         }
       },
     });
@@ -192,8 +191,7 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
   return {
     ask,
     of: (path) => (path === held.path ? held.memories : []),
-    // Asks at once for the open file after a failure: hippius-mem was found ready since. The file
-    // that failed may be another, left while nothing was asked for.
+    // Asks at once for the open file after a failure: hippius-mem was found ready since.
     askIfFailed() {
       if (load?.state === "failed") ask(held.path, { now: true });
     },

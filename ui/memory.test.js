@@ -387,20 +387,25 @@ async function settle() {
 
 test("a memory's body is drawn as text, never HTML, and cut at 64 KiB", () =>
   withPage(
-    (url) => ({
-      state: "ready",
-      id: "mem_01A",
-      noteType: "gotcha",
-      author: "5CrAuthor",
-      created: 0,
-      updated: 0,
-      tags: [],
-      summary: "a.rs parses lazily",
-      body: url.includes("mem_01BIG")
-        ? "x".repeat(MEMORY_BODY_LIMIT + 1)
-        : "<img src=x onerror=alert(1)> [click](javascript:alert(1)) <script>x</script>",
-      history: [{ kind: "Remember", author: "5CrAuthor", anchor: "local" }],
-    }),
+    (url) =>
+      url.includes("/history")
+        ? {
+            state: "ready",
+            history: [{ kind: "Remember", author: "5CrAuthor", anchor: "local" }],
+          }
+        : {
+            state: "ready",
+            id: "mem_01A",
+            noteType: "gotcha",
+            author: "5CrAuthor",
+            created: 0,
+            updated: 0,
+            tags: [],
+            summary: "a.rs parses lazily",
+            body: url.includes("mem_01BIG")
+              ? "x".repeat(MEMORY_BODY_LIMIT + 1)
+              : "<img src=x onerror=alert(1)> [click](javascript:alert(1)) <script>x</script>",
+          },
     async (asked) => {
       const dialogEl = new FakeElement("dialog");
       const dialog = memoryDialog(dialogEl);
@@ -413,7 +418,7 @@ test("a memory's body is drawn as text, never HTML, and cut at 64 KiB", () =>
       assert.equal(dialogEl.open, true);
       assert.ok(dialogEl.text.includes("Loading…"));
       await settle();
-      assert.deepEqual(asked, ["GET api/memory?id=mem_01A"]);
+      assert.deepEqual(asked, ["GET api/memory?id=mem_01A", "GET api/memory/history?id=mem_01A"]);
       const tags = new Set([...dialogEl.nodes()].map((node) => node.tagName));
       for (const tag of ["IMG", "A", "SCRIPT"]) assert.ok(!tags.has(tag), `no ${tag}`);
       assert.ok(dialogEl.text.includes("<img src=x onerror=alert(1)>"), "shown as text");

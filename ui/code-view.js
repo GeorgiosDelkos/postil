@@ -410,8 +410,14 @@ export function codeView({
     }
   }
 
-  // Says the open file's memories are loading, or nothing.
+  // Says the open file's memories are loading, or that it has none, or nothing.
   function loadingInHeader() {
+    if (state.memoriesNone) {
+      const none = el("span", "meta-counts memory-none", "No memories");
+      none.title = "Found none tied to this file. The Memory tab lists what may be related.";
+
+      return [none];
+    }
     if (!state.memoriesLoading) return [];
 
     const said = el("span", "memory-loading");
@@ -557,7 +563,7 @@ export function codeView({
     if (!headerHeld()) renderHeader(state.file.path);
   }
 
-  // The open file's memories began or ended loading (`state.memoriesLoading`).
+  // The open file's memories began or ended loading (`state.memoriesLoading`, `memoriesNone`).
   function memoriesLoadingChanged() {
     if (state.file && !headerHeld()) renderHeader(state.file.path);
   }

@@ -1332,6 +1332,11 @@ body.tray-collapsed > #divider-tray {
   --tone: var(--info);
 }
 
+/* The open file was checked and has no memories, beside its count of lines. */
+.memory-none {
+  margin-right: 12px;
+}
+
 /* The open file's memories are loading: where their icon will be. */
 .memory-loading {
   display: inline-flex;

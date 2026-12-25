@@ -142,6 +142,10 @@ export function replyProblem(reply) {
 // doubles from MEMORY_POLL_MS, so a quick answer is seen at once and a slow one asks every 2 s.
 const MEMORY_POLL_MAX_MS = 2000;
 
+// What the engineer waits for with nothing else to look at, a file's memories or the text of one,
+// is asked for sooner and more often: the pause between asks is time they wait.
+export const SOON = { firstMs: 50, maxMs: 250 };
+
 // How long the page keeps asking while the window shows, before it says hippius-mem did not
 // answer. Far past the server's own limits, which end a call and answer how it ended: 120 s
 // for a just-started server's first call (src/memory.rs, `FIRST_CALL_TIMEOUT`), 180 s for set

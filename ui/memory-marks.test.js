@@ -129,16 +129,24 @@ test("the memories known stay while the file is read again, and go with another 
   memories.ask("a.rs", { now: true });
   replies[3].answer({ state: "failed", error: "no answer" });
   await settle();
+
+  // Another file is asked for though the last one failed, or it would look like one with none.
+  memories.ask("b.rs");
+  assert.equal(replies[4].url, "api/memory/marks?path=b.rs");
+
+  // Come back to, the one that failed still waits, whatever was opened between.
+  memories.ask("a.rs");
+  assert.equal(replies.length, 5);
   t.mock.timers.tick(RETRY_AFTER_MS);
 
   // An answer for a file left meanwhile is not the new file's.
   memories.ask("a.rs");
   memories.ask("src/b c.rs");
-  replies[4].answer(found);
+  replies[5].answer(found);
   await settle();
   assert.deepEqual(memories.of("src/b c.rs"), []);
   assert.deepEqual(memories.of("a.rs"), []);
-  assert.equal(replies[5].url, "api/memory/marks?path=src%2Fb%20c.rs");
+  assert.equal(replies[6].url, "api/memory/marks?path=src%2Fb%20c.rs");
 
   memories.ask(null);
 });
@@ -226,18 +234,18 @@ test("a failed load says why, and is asked again once hippius-mem is ready", (t)
     await settle();
     assert.deepEqual(loads.at(-1), { path: "a.rs", state: "failed", problem: "no answer" });
 
-    // Another file, opened while nothing is asked for: that one is asked for then.
-    memories.ask("b.rs");
+    // Read again soon after: nothing is asked for, until hippius-mem is found ready.
+    memories.ask("a.rs");
     assert.equal(replies.length, 1);
     memories.askIfFailed();
     assert.equal(replies.length, 2);
 
     // Read again before the answer: the load goes on, though the failure is recent.
-    memories.ask("b.rs");
+    memories.ask("a.rs");
     assert.equal(replies.length, 3);
     replies[2](found);
     await settle();
-    assert.deepEqual([loads.at(-1).path, loads.at(-1).state], ["b.rs", "ready"]);
+    assert.deepEqual([loads.at(-1).path, loads.at(-1).state], ["a.rs", "ready"]);
 
     memories.askIfFailed();
     assert.equal(replies.length, 3, "nothing to ask again for");

@@ -44,6 +44,10 @@ const STDERR_TAIL: usize = 4096;
 /// words come with the error. Arbitrary: a process that exits closes both at once.
 const STDERR_GRACE: Duration = Duration::from_millis(500);
 
+/// How often [`Server::call_tool_unless`] asks whether its reply is still wanted. Arbitrary: too
+/// short to notice in what waits behind the call.
+const UNWANTED_POLL: Duration = Duration::from_millis(50);
+
 /// A running hippius-mem server, in its own process group. Dropping it kills the group and
 /// reaps the process.
 pub(super) struct Server {
@@ -79,6 +83,11 @@ pub(super) enum CallError {
     NotSent { stderr: String },
     /// No reply came by the deadline. The server may still answer: it must be stopped.
     TimedOut,
+    /// The caller of [`Server::call_tool_unless`] stopped waiting. The server is left to finish,
+    /// and its late reply is skipped by its id.
+    GaveWay,
+    /// The deadline of a [`Server::call_tool_unless`] came. The server is left to finish too.
+    Late,
     /// The server answered with an error: its message, as it wrote it.
     Refused(String),
     /// The server answered with something else than the tool's result.
@@ -180,20 +189,33 @@ impl Server {
         deadline: Instant,
     ) -> Result<T, CallError> {
         let params = serde_json::json!({ "name": name, "arguments": arguments });
-        let result: ToolResult = self
-            .request("tools/call", &params, deadline)
-            .and_then(read)?;
-        let text = result
-            .content
-            .into_iter()
-            .find_map(|content| (content.kind == "text").then_some(content.text))
-            .unwrap_or_default();
-        if result.is_error {
-            return Err(CallError::Refused(text));
-        }
+        let result = self.request("tools/call", &params, deadline)?;
 
-        serde_json::from_str(&text)
-            .map_err(|error| CallError::Unreadable(format!("hippius-mem's {name}: {error}")))
+        tool_result(name, result)
+    }
+
+    /// As [`Server::call_tool`], but gives up as soon as `is_unwanted` says so, asked every
+    /// [`UNWANTED_POLL`]: for a call nothing should wait behind.
+    pub(super) fn call_tool_unless<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+        arguments: &impl Serialize,
+        deadline: Instant,
+        is_unwanted: impl Fn() -> bool,
+    ) -> Result<T, CallError> {
+        let params = serde_json::json!({ "name": name, "arguments": arguments });
+        let (id, sent) = self.write_request("tools/call", &params);
+        let result = loop {
+            let until = deadline.min(Instant::now() + UNWANTED_POLL);
+            match self.reply_to(id, sent, until) {
+                Err(CallError::TimedOut) if is_unwanted() => return Err(CallError::GaveWay),
+                Err(CallError::TimedOut) if Instant::now() < deadline => {}
+                Err(CallError::TimedOut) => return Err(CallError::Late),
+                other => break other?,
+            }
+        };
+
+        tool_result(name, result)
     }
 
     /// Sends request `method` and waits for its reply until `deadline`.
@@ -203,6 +225,13 @@ impl Server {
         params: &impl Serialize,
         deadline: Instant,
     ) -> Result<Value, CallError> {
+        let (id, sent) = self.write_request(method, params);
+
+        self.reply_to(id, sent, deadline)
+    }
+
+    /// Writes request `method`, and returns its id and whether it was written.
+    fn write_request(&mut self, method: &str, params: &impl Serialize) -> (u64, bool) {
         let id = self.next_id;
         self.next_id += 1;
         let line =
@@ -212,6 +241,11 @@ impl Server {
         while self.replies.try_recv().is_ok() {}
         let sent = self.send(&line);
 
+        (id, sent)
+    }
+
+    /// Waits until `deadline` for the reply to the request `id`, which `sent` says was written.
+    fn reply_to(&self, id: u64, sent: bool, deadline: Instant) -> Result<Value, CallError> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
@@ -393,6 +427,22 @@ fn spawn_thread(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<(
         .map(drop)
 }
 
+/// The JSON in the one text content of the tool `name`'s `result`, as a `T`.
+fn tool_result<T: DeserializeOwned>(name: &str, result: Value) -> Result<T, CallError> {
+    let result: ToolResult = read(result)?;
+    let text = result
+        .content
+        .into_iter()
+        .find_map(|content| (content.kind == "text").then_some(content.text))
+        .unwrap_or_default();
+    if result.is_error {
+        return Err(CallError::Refused(text));
+    }
+
+    serde_json::from_str(&text)
+        .map_err(|error| CallError::Unreadable(format!("hippius-mem's {name}: {error}")))
+}
+
 fn read<T: DeserializeOwned>(value: Value) -> Result<T, CallError> {
     serde_json::from_value(value).map_err(|error| CallError::Unreadable(error.to_string()))
 }
@@ -471,8 +521,7 @@ pub(crate) struct Pointer {
     updated: u64,
 }
 
-/// One memory whole: `get` and `history` together. Times are in milliseconds since the Unix
-/// epoch.
+/// One memory whole, as `get` gives it. Times are in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Detail {
@@ -484,11 +533,10 @@ pub(crate) struct Detail {
     tags: Vec<String>,
     summary: String,
     body: String,
-    history: Vec<Op>,
 }
 
-impl Detail {
-    pub(super) fn new(note: Note, history: History) -> Self {
+impl From<Note> for Detail {
+    fn from(note: Note) -> Self {
         Self {
             id: note.id,
             note_type: note.kind,
@@ -498,6 +546,19 @@ impl Detail {
             tags: note.tags,
             summary: note.summary,
             body: note.body,
+        }
+    }
+}
+
+/// The changes to a memory, oldest first, as the page gets them.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Changes {
+    history: Vec<Op>,
+}
+
+impl From<History> for Changes {
+    fn from(history: History) -> Self {
+        Self {
             history: history.entries.into_iter().map(Op::from).collect(),
         }
     }
@@ -561,7 +622,7 @@ pub(crate) struct Refreshed {
 /// `get`'s result.
 #[derive(Debug, Deserialize)]
 pub(super) struct Note {
-    id: String,
+    pub(super) id: String,
     #[serde(rename = "note_type")]
     pub(super) kind: String,
     pub(super) author: String,
@@ -571,6 +632,12 @@ pub(super) struct Note {
     tags: Vec<String>,
     pub(super) summary: String,
     pub(super) body: String,
+}
+
+/// `get`'s result for several ids: the notes it could read.
+#[derive(Debug, Deserialize)]
+pub(super) struct Notes {
+    pub(super) notes: Vec<Note>,
 }
 
 /// `history`'s result.

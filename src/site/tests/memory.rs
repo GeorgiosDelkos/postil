@@ -557,6 +557,7 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
 const RECALL: &str = "postil://localhost/api/memory/recall";
 const MARKS: &str = "postil://localhost/api/memory/marks";
 const MEMORY: &str = "postil://localhost/api/memory";
+const HISTORY: &str = "postil://localhost/api/memory/history";
 const REFRESH: &str = "postil://localhost/api/memory/refresh";
 
 /// `value` as a tool result's text: JSON in a JSON string, without its quotes, to go in a
@@ -884,6 +885,13 @@ fn a_memory_is_read_with_its_history_and_refresh_drops_what_was_kept() {
             "tags": [],
             "summary": "a.rs parses lazily",
             "body": "It *is* lazy.",
+        })
+    );
+    assert_eq!(calls(&bin).matches(r#""name":"history""#).count(), 0);
+    assert_eq!(
+        settle(&site, &Method::GET, &format!("{HISTORY}?id=mem_01A")),
+        serde_json::json!({
+            "state": "ready",
             "history": [
                 { "kind": "Remember", "author": "5CrAuthor", "anchor": "none" },
                 { "kind": "Edit", "author": "5CrAuthor", "anchor": "local" },
@@ -925,6 +933,150 @@ fn a_memory_is_read_with_its_history_and_refresh_drops_what_was_kept() {
         3,
         "the recall runs again after a refresh"
     );
+}
+
+/// The texts of the open file's memories are read in one call as its marks come, so a click on
+/// one asks hippius-mem nothing.
+#[test]
+fn the_texts_of_a_file_s_memories_are_read_before_a_click() {
+    let repo = TempRepo::new("memory-ahead");
+    repo.git(&["remote", "add", "origin", "git@github.com:Owner/postil.git"]);
+    repo.write("a.rs", "fn a() {}\n");
+    let bin = TempDir::new("memory-ahead-bin");
+    let note = serde_json::json!({
+        "id": "mem_01A", "note_type": "gotcha", "author": "5CrAuthor", "created": 1,
+        "updated": 2, "summary": "a.rs parses lazily", "body": "Read ahead.",
+    });
+    let notes = tool_text(&serde_json::json!({ "notes": [note], "errors": [], "omitted": [] }));
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        &format!(r#"  *'"ids":["mem_01A"]'*) text "$id" '{notes}' ;;"#),
+    );
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    let marks = settle(&site, &Method::GET, &format!("{MARKS}?path=a.rs"));
+    assert_eq!(marks["memories"][0]["id"], "mem_01A", "{marks}");
+    site.memory.wait_idle();
+
+    let reply = get_json(&site, &format!("{MEMORY}?id=mem_01A"));
+    assert_eq!(
+        (&reply["state"], &reply["body"]),
+        (&"ready".into(), &"Read ahead.".into()),
+        "{reply}"
+    );
+    assert_eq!(calls(&bin).matches(r#""name":"get""#).count(), 1);
+}
+
+/// A history that hangs gives way to the next call at once, on the same server, and is asked for
+/// again by a page still waiting; at its own limit it fails, and the server runs on.
+#[test]
+fn a_history_that_hangs_holds_up_no_call_and_stops_no_server() {
+    let repo = TempRepo::new("memory-history-hangs");
+    let bin = TempDir::new("memory-history-hangs-bin");
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        // Answers nothing, and goes on reading, as hippius-mem does while its storage hangs.
+        r#"  *'"name":"history"'*) ;;"#,
+    );
+
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_call_timeout(Duration::from_secs(3))
+    });
+    let history = format!("{HISTORY}?id=mem_01A");
+    assert_eq!(recall(&site, "a.rs")["state"], "ready");
+
+    assert_eq!(get_json(&site, &history)["state"], "pending");
+    let deadline = Instant::now() + WAIT;
+    while !calls(&bin).contains(r#""name":"history""#) {
+        assert!(Instant::now() < deadline, "the history was never asked for");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let asked = Instant::now();
+    let text = settle(&site, &Method::GET, &format!("{MEMORY}?id=mem_01A"));
+    assert_eq!(text["state"], "ready", "{text}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+
+    assert_eq!(
+        settle(&site, &Method::GET, &history),
+        serde_json::json!({
+            "state": "failed",
+            "error": "hippius-mem did not answer within 3 s",
+        })
+    );
+    assert_eq!(calls(&bin).matches(r#""name":"history""#).count(), 2);
+    assert_eq!(recall(&site, "b.rs")["state"], "ready");
+    assert_eq!(servers(&bin).len(), 1, "one server all along");
+}
+
+/// The page shows one memory at a time: the history of the one closed does not hold up the next's.
+#[test]
+fn a_history_gives_way_to_a_newer_one() {
+    let repo = TempRepo::new("memory-histories");
+    let bin = TempDir::new("memory-histories-bin");
+    let entries = tool_text(&serde_json::json!({ "entries": [] }));
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        &format!(
+            r#"  *mem_01B*'"name":"history"'*) text "$id" '{entries}' ;;
+  *'"name":"history"'*) ;;"#
+        ),
+    );
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    assert_eq!(recall(&site, "a.rs")["state"], "ready");
+    for id in ["mem_01A", "mem_01C"] {
+        let asked = get_json(&site, &format!("{HISTORY}?id={id}"));
+        assert_eq!(asked["state"], "pending", "{asked}");
+    }
+
+    let asked = Instant::now();
+    let newest = settle(&site, &Method::GET, &format!("{HISTORY}?id=mem_01B"));
+    assert_eq!(newest["state"], "ready", "{newest}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// The first call on a server may give way while it warms up: the next still gets the time a
+/// warmup takes.
+#[test]
+fn the_call_after_one_that_gave_way_on_a_new_server_waits_out_the_warmup() {
+    let repo = TempRepo::new("memory-gave-way");
+    let bin = TempDir::new("memory-gave-way-bin");
+    let found = pointers();
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        &format!(
+            r#"  *'"name":"history"'*) ;;
+  *'"name":"recall"'*) sleep 2; text "$id" '{found}' ;;"#
+        ),
+    );
+
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_call_timeout(Duration::from_millis(500))
+    });
+    let history = format!("{HISTORY}?id=mem_01A");
+    assert_eq!(get_json(&site, &history)["state"], "pending");
+    let deadline = Instant::now() + WAIT;
+    while !calls(&bin).contains(r#""name":"history""#) {
+        assert!(Instant::now() < deadline, "the history was never asked for");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let reply = recall(&site, "a.rs");
+    assert_eq!(reply["state"], "ready", "{reply}");
+    assert_eq!(servers(&bin).len(), 1, "{}", calls(&bin));
 }
 
 #[test]
@@ -1654,12 +1806,15 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
     assert_eq!(detail["state"], "ready", "{detail}");
     assert_eq!(detail["body"], body);
 
-    let history = detail["history"].as_array().unwrap();
-    assert_eq!(history[0]["kind"], "Remember", "{detail}");
+    let changes = settle(&site, &Method::GET, &format!("{HISTORY}?id={id}"));
+    assert_eq!(changes["state"], "ready", "{changes}");
+
+    let history = changes["history"].as_array().unwrap();
+    assert_eq!(history[0]["kind"], "Remember", "{changes}");
     assert_eq!(history[0]["author"], detail["author"]);
     assert!(
         ["none", "local", "chain"].contains(&history[0]["anchor"].as_str().unwrap()),
-        "{detail}"
+        "{changes}"
     );
 }
 

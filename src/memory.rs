@@ -99,6 +99,14 @@
 //!   during a long `doctor` is not asked of a second cold server. A set up, an upgrade or a
 //!   join is another server: one started while it ran stops when it ends.
 //!
+//! A memory's history, and the texts of the open file's memories read ahead of a click, are calls
+//! nothing waits behind ([`Task::gives_way`]): `history` was measured past two minutes on
+//! 2026-12-25, on a vault whose storage was slow, while `get` answered at once. Each runs once
+//! nothing else is queued, and is given up on as soon as something is, a newer history included, or
+//! at its limit. The server is not stopped then: it answers other calls meanwhile, and one that
+//! hangs is stopped by the next call it does not answer. A page still waiting for a history given
+//! up on asks for it again.
+//!
 //! Every recall passes the repository explicitly, named as hippius-mem names it
 //! ([`Repo::memory_name`]): a server in a checkout that `hippius-mem init` did not provision
 //! binds none (spike S3).
@@ -155,8 +163,8 @@ use crate::agents::{self, Scanner};
 use crate::child;
 use crate::definitions::FileDefinitions;
 use crate::error::{Error, Result, error_chain};
-use crate::memory::client::{CallError, Note, RawRemembered, Server, StartError};
-pub(crate) use crate::memory::client::{Detail, Recall, Refreshed};
+use crate::memory::client::{CallError, History, Note, Notes, RawRemembered, Server, StartError};
+pub(crate) use crate::memory::client::{Changes, Detail, Recall, Refreshed};
 pub(crate) use crate::memory::marks::Marks;
 use crate::notes;
 use crate::repo::Repo;
@@ -241,6 +249,9 @@ const QUEUE_CAP: usize = 32;
 /// The most memories tied to one file that are asked for. Arbitrary: more marks than a file's
 /// code can be read beside, and far above the 12 a recall gives of itself.
 const TIED_LIMIT: u32 = 50;
+
+/// The most memories one `get` reads: hippius-mem's own limit (0.15.0).
+const GET_LIMIT: usize = 20;
 
 /// The longest recall text sent, in bytes. Arbitrary: a query that long is no sharper, and it
 /// keeps a request below a pipe's 16 KiB buffer (`client.rs`, module docs) even escaped as JSON,
@@ -1076,8 +1087,13 @@ impl Memory {
 
         self.ask(Task::Tied(path.clone()), |calls| {
             calls.show(&path);
+            let answer = calls.tied.settled(&path);
+            if let Some(Ok(recall)) = &answer {
+                calls.read_ahead(&path, recall);
+                self.shared.work.notify_all();
+            }
 
-            calls.tied.settled(&path)
+            answer
         })
     }
 
@@ -1123,7 +1139,7 @@ impl Memory {
         })
     }
 
-    /// Memory `id` whole, its history with it, as far as it is known.
+    /// Memory `id` whole, as far as it is known.
     ///
     /// # Errors
     ///
@@ -1131,6 +1147,17 @@ impl Memory {
     pub(crate) fn detail(&self, id: MemoryId) -> Result<Reply<Detail>> {
         let key = id.clone();
         self.ask(Task::Detail(id), |calls| calls.details.settled(&key))
+    }
+
+    /// The history of memory `id`, as far as it is known: apart from [`Memory::detail`], as it can
+    /// take minutes when the text takes none (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Memory::recall_file`].
+    pub(crate) fn history(&self, id: MemoryId) -> Result<Reply<Changes>> {
+        let key = id.clone();
+        self.ask(Task::History(id), |calls| calls.histories.settled(&key))
     }
 
     /// Pulls the team's latest notes into the server's index: the first call queues it, and
@@ -1614,7 +1641,7 @@ impl Memory {
             if server.is_some_and(|epoch| epoch != calls.epoch) {
                 return Wake::Moved;
             }
-            if let Some(task) = calls.queue.pop_front() {
+            if let Some(task) = calls.next() {
                 calls.running = Some(task.clone());
                 return Wake::Task(Next {
                     task,
@@ -1648,12 +1675,15 @@ impl Memory {
                 Task::Detail(id) => {
                     calls.details.insert(id.clone(), Err(failed));
                 }
+                Task::History(id) => {
+                    calls.histories.insert(id.clone(), Err(failed));
+                }
                 Task::Refresh => calls.refreshed = Some((Instant::now(), Err(failed))),
                 Task::Remember(job) => {
                     let answer = (Instant::now(), Err(failed));
                     calls.remembered.insert(job.clone(), answer);
                 }
-                Task::Review(_) | Task::HubRecall(_) | Task::Taste(_) => {}
+                Task::Texts { .. } | Task::Review(_) | Task::HubRecall(_) | Task::Taste(_) => {}
             }
         }
 
@@ -1675,43 +1705,20 @@ impl Memory {
                     calls.recalls.insert(query.text.clone(), answer);
                 });
             }
-            Task::Tied(path) => {
-                let file = next
-                    .project
-                    .handle
-                    .inside(path)
-                    .map_or_default(|full| FileDefinitions::read(path, &full));
-                let text = tied_query(repo, path, &file);
-                let arguments = TiedArguments {
-                    text: &text,
-                    repo,
-                    tags: [path_tag(path)],
-                    k: TIED_LIMIT,
-                };
-                let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
-                    let mut recall: Recall = server.call_tool("recall", &arguments, deadline)?;
-                    // A recall finds the whole team's memories too, and the same path in one of
-                    // those is another repository's file.
-                    recall
-                        .pointers
-                        .retain(|pointer| pointer.repo.as_deref() == repo);
-                    Ok(recall)
-                });
-                self.store(next, done, |calls, answer| {
-                    calls.tied.insert(path.clone(), answer);
-                });
-            }
+            Task::Tied(path) => self.run_tied(server, next, path),
             Task::Detail(id) => {
                 let arguments = serde_json::json!({ "id": id.0 });
                 let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
-                    let note = server.call_tool("get", &arguments, deadline)?;
-                    let history = server.call_tool("history", &arguments, deadline)?;
-                    Ok(Detail::new(note, history))
+                    server
+                        .call_tool::<Note>("get", &arguments, deadline)
+                        .map(Detail::from)
                 });
                 self.store(next, done, |calls, answer| {
                     calls.details.insert(id.clone(), answer);
                 });
             }
+            Task::History(id) => self.run_history(server, next, id),
+            Task::Texts { path, ids } => self.run_texts(server, next, path, ids),
             Task::Refresh => {
                 let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
                     server.call_tool("refresh", &serde_json::json!({}), deadline)
@@ -1763,6 +1770,104 @@ impl Memory {
                 taste.asker.answer(found.ok().flatten());
             }
         }
+    }
+
+    /// Asks for the memories tied to the file `path`.
+    fn run_tied(&self, server: &mut Option<Running>, next: &Next, path: &str) {
+        let repo = next.project.repo.as_deref();
+        let file = next
+            .project
+            .handle
+            .inside(path)
+            .map_or_default(|full| FileDefinitions::read(path, &full));
+        let text = tied_query(repo, path, &file);
+        let arguments = TiedArguments {
+            text: &text,
+            repo,
+            tags: [path_tag(path)],
+            k: TIED_LIMIT,
+        };
+        let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
+            let mut recall: Recall = server.call_tool("recall", &arguments, deadline)?;
+            // A recall finds the whole team's memories too, and the same path in one of
+            // those is another repository's file.
+            recall
+                .pointers
+                .retain(|pointer| pointer.repo.as_deref() == repo);
+            Ok(recall)
+        });
+        self.store(next, done, |calls, answer| {
+            calls.tied.insert(path.to_owned(), answer);
+        });
+    }
+
+    /// Reads the history of memory `id`, unless it gives way: the page asks for it again then.
+    fn run_history(&self, server: &mut Option<Running>, next: &Next, id: &MemoryId) {
+        let arguments = serde_json::json!({ "id": id.0 });
+        let found = self.perform_giving_way::<History>(server, next, "history", &arguments);
+        match found {
+            None => self.ended(),
+            Some(done) => self.store(next, done, |calls, answer| {
+                calls
+                    .histories
+                    .insert(id.clone(), answer.map(Changes::from));
+            }),
+        }
+    }
+
+    /// Reads the memories `ids`, tied to the open file `path`, ahead of a click on one:
+    /// [`GET_LIMIT`] at a time, the rest queued again. A failure is dropped, for the click to meet
+    /// on its own: so is that of a hippius-mem whose `get` takes one id.
+    fn run_texts(&self, server: &mut Option<Running>, next: &Next, path: &str, ids: &[MemoryId]) {
+        let (now, later) = ids.split_at(ids.len().min(GET_LIMIT));
+        let names: Vec<&str> = now.iter().map(|id| id.0.as_str()).collect();
+        let arguments = serde_json::json!({ "ids": names });
+        let found = self.perform_giving_way::<Notes>(server, next, "get", &arguments);
+
+        let mut inner = self.lock();
+        let calls = &mut inner.calls;
+        calls.running = None;
+        if calls.epoch == next.epoch {
+            let rest = match found {
+                None => ids,
+                Some(Done::Found(found)) => {
+                    for note in found.notes {
+                        let id = now.iter().find(|id| id.0 == note.id);
+                        if let Some(id) = id.filter(|id| calls.details.get(*id).is_none()) {
+                            calls.details.insert(id.clone(), Ok(Detail::from(note)));
+                        }
+                    }
+
+                    later
+                }
+                Some(Done::Failed(_) | Done::Unusable) => &[],
+            };
+            calls.queue_texts(path, rest.to_vec());
+        }
+
+        self.shared.changed.notify_all();
+    }
+
+    /// [`Memory::perform`] for a read that gives way ([`Task::gives_way`]): `None` once it did. One
+    /// past its limit fails, and leaves the server running.
+    fn perform_giving_way<T: de::DeserializeOwned>(
+        &self,
+        server: &mut Option<Running>,
+        next: &Next,
+        tool: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<Done<T>> {
+        let mut gave_way = false;
+        let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
+            let found = server.call_tool_unless(tool, arguments, deadline, || {
+                self.lock().calls.is_wanted_elsewhere()
+            });
+            gave_way = matches!(found, Err(CallError::GaveWay));
+
+            found
+        });
+
+        (!gave_way).then_some(done)
     }
 
     /// The team's coding taste for [`Memory::taste`]: a `taste` `get` per sample file name,
@@ -2103,14 +2208,16 @@ impl Memory {
     }
 
     /// Runs `call` once, on the server, starting one first when none runs. One deadline covers
-    /// the start and the call: [`FIRST_CALL_TIMEOUT`] on a new server, else [`CALL_TIMEOUT`].
+    /// the start and the call: [`FIRST_CALL_TIMEOUT`] on a server that has answered none yet, as
+    /// the call before may have given way during its warmup, else [`CALL_TIMEOUT`].
     fn attempt<T>(
         &self,
         server: &mut Option<Running>,
         next: &Next,
         call: &mut impl FnMut(&mut Server, Instant) -> std::result::Result<T, CallError>,
     ) -> std::result::Result<T, Failure<T>> {
-        let fresh = server.is_none();
+        let is_down = server.is_none();
+        let fresh = is_down || !self.lock().calls.answered;
         let limit = if fresh {
             self.first_call_timeout
         } else {
@@ -2123,12 +2230,18 @@ impl Memory {
             // a save survives too, sent once more to a new server.
             CallError::Exited { stderr } | CallError::NotSent { stderr } => Failure::Exited(stderr),
             CallError::TimedOut => Failure::TimedOut(limit),
+            CallError::Late => Failure::Done(Done::Failed(format!(
+                "{PROGRAM} did not answer within {}",
+                duration_words(limit)
+            ))),
+            // Never shown: who gave way drops it.
+            CallError::GaveWay => Failure::Done(Done::Failed("gave way".to_owned())),
             CallError::Refused(message) | CallError::Unreadable(message) => {
                 Failure::Done(Done::Failed(message))
             }
         };
 
-        if fresh {
+        if is_down {
             let running = self.spawn_server(next)?;
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
@@ -2158,7 +2271,7 @@ impl Memory {
         let running = server.as_mut().expect("a server was started above");
 
         let found = call(&mut running.server, deadline);
-        if found.is_ok() {
+        if matches!(found, Ok(_) | Err(CallError::Refused(_))) {
             self.lock().calls.answered = true;
         }
 
@@ -2652,6 +2765,12 @@ enum Task {
     /// The memories tied to the file at this path ([`Memory::tied_to`]).
     Tied(String),
     Detail(MemoryId),
+    History(MemoryId),
+    /// The memories `ids`, tied to the open file `path`, read before one is opened.
+    Texts {
+        path: String,
+        ids: Vec<MemoryId>,
+    },
     Refresh,
     Remember(RememberJob),
     Review(ReviewRecall),
@@ -2664,14 +2783,21 @@ impl Task {
     fn file(&self) -> Option<&str> {
         match self {
             Self::Recall(query) => query.file.as_deref(),
-            Self::Tied(path) => Some(path),
+            Self::Tied(path) | Self::Texts { path, .. } => Some(path),
             Self::Detail(_)
+            | Self::History(_)
             | Self::Refresh
             | Self::Remember(_)
             | Self::Review(_)
             | Self::HubRecall(_)
             | Self::Taste(_) => None,
         }
+    }
+
+    /// Whether every other task goes before it, and it is given up on when one comes (module
+    /// docs).
+    fn gives_way(&self) -> bool {
+        matches!(self, Self::History(_) | Self::Texts { .. })
     }
 
     /// The [`Asker::id`] of a task a caller waits on.
@@ -2683,6 +2809,8 @@ impl Task {
             Self::Recall(_)
             | Self::Tied(_)
             | Self::Detail(_)
+            | Self::History(_)
+            | Self::Texts { .. }
             | Self::Refresh
             | Self::Remember(_) => None,
         }
@@ -2811,6 +2939,7 @@ struct Calls {
     /// The memories tied to a file, by its path.
     tied: Kept<String, Answer<Recall>, ANSWERS_CAP>,
     details: Kept<MemoryId, Answer<Detail>, ANSWERS_CAP>,
+    histories: Kept<MemoryId, Answer<Changes>, ANSWERS_CAP>,
     /// The last refresh's ending and when it ended, until read, or until [`UNREAD_LIMIT`]
     /// passed.
     refreshed: Option<(Instant, Answer<Refreshed>)>,
@@ -2842,6 +2971,7 @@ impl Calls {
         self.recalls.clear();
         self.tied.clear();
         self.details.clear();
+        self.histories.clear();
         self.taste = None;
     }
 
@@ -2899,6 +3029,62 @@ impl Calls {
             .retain(|task| task.file().is_none_or(|file| file == path));
     }
 
+    /// Takes the task to run next: the oldest that does not give way, else a history, which a
+    /// dialog shows, else the oldest.
+    fn next(&mut self) -> Option<Task> {
+        let is_history = |task: &Task| matches!(task, Task::History(_));
+        let first = self.queue.iter().position(|task| !task.gives_way());
+        let first = first.or_else(|| self.queue.iter().position(is_history));
+
+        self.queue.remove(first.unwrap_or(0))
+    }
+
+    /// Whether a task that gives way, running now, should: another waits, or its project closed. A
+    /// history does for a newer one too: the page shows one memory at a time.
+    fn is_wanted_elsewhere(&self) -> bool {
+        let is_wanted = |task: &Task| !matches!(task, Task::Texts { .. });
+
+        self.closed || self.queue.iter().any(is_wanted)
+    }
+
+    /// Queues the texts of the memories `recall` found tied to `path` that are not known, unless
+    /// some of the file's are being read already.
+    fn read_ahead(&mut self, path: &str, recall: &Recall) {
+        let is_texts = |task: &Task| matches!(task, Task::Texts { path: of, .. } if of == path);
+        if self.running.iter().chain(&self.queue).any(is_texts) {
+            return;
+        }
+
+        let ids = recall
+            .pointers
+            .iter()
+            .filter_map(|pointer| MemoryId::parse(&pointer.id).ok())
+            .filter(|id| self.details.get(id).is_none())
+            .collect();
+
+        self.queue_texts(path, ids);
+    }
+
+    /// Queues the memories `ids` of `path` to be read ahead, while it is the open file. Never
+    /// makes room in a full queue: nobody waits for them.
+    fn queue_texts(&mut self, path: &str, ids: Vec<MemoryId>) {
+        let is_open = self.open_file.as_deref() == Some(path);
+        if ids.is_empty() || !is_open || self.queue.len() >= QUEUE_CAP {
+            return;
+        }
+
+        self.enqueue(Task::Texts {
+            path: path.to_owned(),
+            ids,
+        });
+    }
+
+    /// Whether the memory `id` is being read ahead now, which a click on it waits for.
+    fn is_reading_ahead(&self, id: &MemoryId) -> bool {
+        matches!(&self.running, Some(Task::Texts { ids, .. })
+            if ids.iter().take(GET_LIMIT).any(|each| each == id))
+    }
+
     /// Queues `task` unless it is queued or running already. A full queue drops one first:
     /// the oldest recall or read that is not for the open file, else the oldest that is. A
     /// refresh, a remember and a review's recall are never dropped: each is a click the page,
@@ -2908,12 +3094,24 @@ impl Calls {
         if self.running.as_ref() == Some(&task) || self.queue.contains(&task) {
             return true;
         }
+        if let Task::Detail(id) = &task
+            && self.is_reading_ahead(id)
+        {
+            return true;
+        }
+        // The memory shown before is not any more: a page still waiting for it asks again.
+        if matches!(task, Task::History(_)) {
+            self.queue
+                .retain(|queued| !matches!(queued, Task::History(_)));
+        }
 
         if self.queue.len() == QUEUE_CAP {
             let droppable = |queued: &Task| match queued {
                 Task::Recall(_)
                 | Task::Tied(_)
                 | Task::Detail(_)
+                | Task::History(_)
+                | Task::Texts { .. }
                 | Task::HubRecall(_)
                 | Task::Taste(_) => true,
                 Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
