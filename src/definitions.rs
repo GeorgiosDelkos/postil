@@ -743,9 +743,6 @@ impl<'a> Indexer<'a> {
     }
 }
 
-/// What starts a line that names something without being about it: an import, or a comment.
-const PASSED_OVER: [&str; 8] = ["use ", "pub use ", "import ", "from ", "//", "/*", "*", "#"];
-
 /// What one file defines, read now and not from the index, which may still hold the file as it
 /// was.
 #[derive(Debug, Default)]
@@ -758,6 +755,82 @@ pub(crate) struct FileDefinitions {
     /// The file's own name as a module: `run` for `src/run.rs`, `src/run/mod.rs` and `run.js`.
     module: String,
     source: String,
+    comments: Comments,
+}
+
+/// How a language writes its comments, as far as finding a line of code needs it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Comments {
+    /// `//` to the line's end, and `/*` to `*/`.
+    #[default]
+    Slashes,
+    /// `/*` to `*/` alone, as in CSS.
+    Blocks,
+    /// `#` to the line's end.
+    Hashes,
+    /// Text: none, and no imports either.
+    None,
+}
+
+impl Comments {
+    /// Those of the file `path`, by its extension.
+    fn of(path: &str) -> Self {
+        match path.rsplit(['.', '/']).next().unwrap_or_default() {
+            "css" => Self::Blocks,
+            "py" | "rb" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" => Self::Hashes,
+            "md" | "markdown" | "txt" | "json" | "html" => Self::None,
+            _ => Self::Slashes,
+        }
+    }
+}
+
+/// The lines of `source` that are code, each with its 0-based index: not those that are a comment
+/// from their start, nor those of an import, which may go on until its brackets close.
+fn code_lines(source: &str, comments: Comments) -> impl Iterator<Item = (usize, &str)> {
+    let blocks = matches!(comments, Comments::Slashes | Comments::Blocks);
+    let mut in_block = false;
+    let mut open_brackets = 0;
+
+    source.lines().enumerate().filter(move |(_, line)| {
+        let code = line.trim_start();
+        if in_block || (blocks && code.starts_with("/*")) {
+            in_block = !code.contains("*/");
+
+            return false;
+        }
+
+        let is_comment = match comments {
+            Comments::Slashes => code.starts_with("//"),
+            Comments::Hashes => code.starts_with('#'),
+            Comments::Blocks | Comments::None => false,
+        };
+        if is_comment {
+            return false;
+        }
+
+        if open_brackets == 0 && (comments == Comments::None || !is_import(code)) {
+            return true;
+        }
+
+        let count = |brackets: [char; 2]| code.matches(brackets).count();
+        open_brackets = (open_brackets + count(['{', '('])).saturating_sub(count(['}', ')']));
+
+        false
+    })
+}
+
+/// Whether the line `code` starts an import: `use` in Rust, after any `pub(...)`, and `import` or
+/// `from` elsewhere.
+fn is_import(code: &str) -> bool {
+    let item = code.strip_prefix("pub").map_or(code, |rest| {
+        let scoped = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
+
+        scoped.map_or(rest, |(_, rest)| rest).trim_start()
+    });
+
+    ["use ", "import ", "from "]
+        .iter()
+        .any(|keyword| item.starts_with(keyword))
 }
 
 impl FileDefinitions {
@@ -791,24 +864,35 @@ impl FileDefinitions {
             implemented,
             module: module_of(path).to_owned(),
             source: source.to_owned(),
+            comments: Comments::of(path),
         }
     }
 
-    /// The first line (1-based) of code that has `name` as a whole word, not one that only
-    /// imports it or, at its start, comments on it.
+    /// The line (1-based) of the constant or variable `name` that the file declares at its top
+    /// level, which its definitions leave out, else the first line of code that has `name` as a
+    /// whole word. One that only imports it is no such line, nor is a comment.
     pub(crate) fn first_use(&self, name: &str) -> Option<u32> {
-        let part = |part: char| part.is_alphanumeric() || part == '_' || part == '$';
+        let is_part = |part: char| part.is_alphanumeric() || part == '_' || part == '$';
         let uses = |line: &str| {
             line.match_indices(name).any(|(at, _)| {
-                !line[..at].ends_with(part) && !line[at + name.len()..].starts_with(part)
+                !line[..at].ends_with(is_part) && !line[at + name.len()..].starts_with(is_part)
             })
         };
+        let declares = |line: &str| {
+            let before = line.split(name).next().unwrap_or_default().trim_end();
+            let keyword = before.rsplit(' ').next().unwrap_or_default();
 
-        let at = self.source.lines().position(|line| {
-            let code = line.trim_start();
+            !line.starts_with(char::is_whitespace)
+                && ["const", "static", "let", "var", "mut"].contains(&keyword)
+        };
 
-            uses(code) && !PASSED_OVER.iter().any(|start| code.starts_with(start))
-        })?;
+        let used: Vec<_> = code_lines(&self.source, self.comments)
+            .filter(|(_, line)| uses(line))
+            .collect();
+        let (at, _) = used
+            .iter()
+            .find(|(_, line)| declares(line))
+            .or(used.first())?;
 
         u32::try_from(at + 1).ok()
     }

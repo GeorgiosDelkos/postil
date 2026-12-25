@@ -724,9 +724,10 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   - hippius-mem ties no memory to a line. `src/memory/marks.rs` finds the first name written as
     code in its summary that the file defines exactly once, and the mark goes on that definition,
     read from the file at each ask. `child::run` counts only where `child` is the file, or a name
-    it defines or implements. When the file defines none of its names, the mark goes on the first
-    line of code that uses one: a field, another file's function, or any name in a file whose
-    language has no definitions. A memory that names nothing in the file is in the header alone.
+    it defines or implements. When the file defines none of its names, the mark goes on the line
+    that declares one, a constant, or else on the first line of code that uses one, no import or
+    comment: a field, another file's function, or any name in a file whose language has no
+    definitions. A memory that names nothing in the file is in the header alone.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
     starts its server. When it cannot be asked, the code shows no marks and no error: the tab
     says why.

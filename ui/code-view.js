@@ -417,9 +417,10 @@ export function codeView({
 
   // Goes to the one memory of `found`, or lists them at (`x`, `y`) to choose from.
   function goToOneOf(found, x, y) {
+    const { path } = state.file;
     const memories = memoriesInOrder(found, lineCount());
     if (memories.length === 1) {
-      void goToMemory(memories[0]);
+      void goToMemory(memories[0], path);
 
       return;
     }
@@ -431,7 +432,7 @@ export function codeView({
         ...memoryAction(memory),
         detail: memory.line ? `line ${memory.line}` : "whole file",
         separated: index > 0 && !memory.line && Boolean(memories[index - 1].line),
-        run: () => goToMemory(memory),
+        run: () => goToMemory(memory, path),
       })),
     );
   }
@@ -442,19 +443,26 @@ export function codeView({
     return { label: `${word}: ${memory.summary}`, icon: uiIcon(icon, `memory-icon ${tone}`) };
   }
 
-  // Goes to the line `memory` is on, where its mark opens it; one of the whole file opens here.
-  async function goToMemory(memory) {
+  // Goes to the line of the file `path` that `memory` is on, where its mark opens it; one of the
+  // whole file opens here. Another file opened since the list was drawn does not have the line.
+  async function goToMemory(memory, path) {
     if (!memory.line) {
       openMemory(memory.id);
 
       return;
     }
 
-    // As a jump to a definition: Cmd-[ goes back.
+    if (state.file?.path !== path) return;
+
+    // As a jump to a definition: Cmd-[ goes back, and a line already gone to is no new place.
     const { line } = memory;
+    const isThere = !isRendered() && landedLine() === line - 1;
     const left = currentPlace();
-    const landing = { path: state.file.path, line, scrollTop: null, selection: null };
-    if ((await showPlace(landing)) === "shown") history.jump(left, landing);
+    const landing = { path, line, scrollTop: null, selection: null };
+    if ((await showPlace(landing)) !== "shown") return;
+
+    if (!isThere) history.jump(left, landing);
+    codeEl.focus({ preventScroll: true });
   }
 
   // Draws a tick on the code's right edge for each line with a memory, where the line is in the
@@ -462,7 +470,12 @@ export function codeView({
   function drawMemoryRail() {
     const pane = viewportHeight || codeEl.clientHeight;
     const whole = Math.max(2 * ROWS_PADDING + lineCount() * lineHeight, overhang, pane);
-    const topOf = (line) => Math.round(((lineTop(line) + lineHeight / 2) / whole) * pane);
+    const half = TICK_HEIGHT / 2;
+    const topOf = (line) => {
+      const top = Math.round(((lineTop(line) + lineHeight / 2) / whole) * pane);
+
+      return Math.max(half, Math.min(pane - half, top));
+    };
     railTicks = isRendered() ? [] : memoryTicks(state.memoryMarkByLine, topOf, TICK_HEIGHT);
 
     const key = JSON.stringify(railTicks.map(({ lines, top, mark }) => [lines, top, mark.key]));
@@ -472,6 +485,12 @@ export function codeView({
     railEl.hidden = railTicks.length === 0;
     railEl.replaceChildren(...railTicks.map((tick) => memoryTick(tick)));
   }
+
+  // The rail is beside the code, not in it: a wheel over a tick scrolls the code all the same.
+  railEl.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    codeEl.scrollBy({ top: event.deltaY, left: event.deltaX, behavior: "auto" });
+  });
 
   railEl.addEventListener("click", (event) => {
     const tick = railTicks[[...railEl.children].indexOf(event.target)];

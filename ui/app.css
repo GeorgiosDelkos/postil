@@ -1314,14 +1314,16 @@ body.tray-collapsed > #divider-tray {
   position: sticky;
   right: 18px;
   background: color-mix(in srgb, var(--tone) 9%, var(--surface));
+  color: color-mix(in srgb, var(--tone) 80%, var(--surface));
+  opacity: 1;
 }
 
 .ln .memory-mark:hover {
   background: color-mix(in srgb, var(--tone) 24%, var(--surface));
 }
 
-/* The ticks on the code's right edge: where in the file its memories are. Only they take the
-   pointer, so the scrollbar under them still does. */
+/* The ticks on the code's right edge: where in the file its memories are. Between them the
+   pointer reaches the scrollbar. */
 .memory-rail {
   position: absolute;
   inset: 0 0 0 auto;

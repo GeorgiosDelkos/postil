@@ -70,7 +70,7 @@ fn line_of(summary: &str, file: &FileDefinitions) -> Option<u32> {
         .chain(types)
         .filter(|name| match name.owner {
             Owner::None => true,
-            Owner::Named(owner) => file.owns(owner),
+            Owner::Named { owner, .. } => file.owns(owner),
             Owner::Unread => false,
         })
         .find_map(|name| match file.lines.get(name.text)?.as_slice() {
@@ -81,15 +81,16 @@ fn line_of(summary: &str, file: &FileDefinitions) -> Option<u32> {
     defined.or_else(|| names.iter().find_map(|name| use_of(name, file)))
 }
 
-/// The first line of `file` that uses `name`, which it does not define. A name qualified in the
-/// summary is looked for as it is there, and any other only when it cannot be a plain word.
+/// The line of `file` that declares or first uses `name`, which is not among its definitions. A
+/// name qualified in the summary is looked for as it is there, and any other only when it cannot
+/// be a plain word.
 fn use_of(name: &CodeName<'_>, file: &FileDefinitions) -> Option<u32> {
     if file.lines.contains_key(name.text) {
         return None;
     }
 
     match name.owner {
-        Owner::Named(owner) => file.first_use(&format!("{owner}::{}", name.text)),
+        Owner::Named { whole, .. } => file.first_use(whole),
         Owner::None if is_code_shaped(name.text) => file.first_use(name.text),
         Owner::None | Owner::Unread => None,
     }
@@ -107,7 +108,11 @@ struct CodeName<'a> {
 #[derive(Clone, Copy)]
 enum Owner<'a> {
     None,
-    Named(&'a str),
+    Named {
+        owner: &'a str,
+        /// The owner and the name, with what joins them.
+        whole: &'a str,
+    },
     /// Something that is no plain name, as in `Vec<T>::new`.
     Unread,
 }
@@ -126,6 +131,10 @@ fn code_names(summary: &str) -> Vec<CodeName<'_>> {
         let (before, text, after) = (&summary[..start], &summary[start..end], &summary[end..]);
         let between = &summary[at..start];
         let previous = std::mem::replace(&mut last, text);
+        let named = Owner::Named {
+            owner: previous,
+            whole: &summary[at - previous.len()..end],
+        };
         at = end;
 
         let in_path = before.ends_with('/') || after.starts_with('/') || is_dotted(after);
@@ -136,11 +145,11 @@ fn code_names(summary: &str) -> Vec<CodeName<'_>> {
         let owner = if !before.ends_with("::") {
             // `keys` of `Object.keys()` is a member too, of what its dot follows.
             match between {
-                "." if !is_code_shaped(text) => Owner::Named(previous),
+                "." if !is_code_shaped(text) => named,
                 _ => Owner::None,
             }
         } else if between == "::" && !previous.is_empty() {
-            Owner::Named(previous)
+            named
         } else {
             Owner::Unread
         };
@@ -241,6 +250,25 @@ mod tests {
         ] {
             assert_eq!(placed("src/uses.rs", source, summary), line, "{summary}");
         }
+
+        let script = "import {\n  drawMark,\n  other,\n} from \"./marks.js\";\n/* drawMark\n\
+                      \x20  drawMark */\ngo(LAST_LINE);\ndrawMark(1);\nstore.list();\n\
+                      const LAST_LINE = 3;\n";
+        for (summary, line) in [
+            ("drawMark clears the row", Some(8)),
+            // Its declaration, which the definitions leave out, comes before its first use.
+            ("LAST_LINE is a guess", Some(10)),
+            ("store.list() is sorted", Some(9)),
+        ] {
+            assert_eq!(placed("ui/uses.js", script, summary), line, "{summary}");
+        }
+
+        let scoped =
+            "pub(super) use crate::a::{\n    kept_run,\n};\nfn go() {\n    *kept_run = 1;\n}\n";
+        assert_eq!(
+            placed("src/scoped.rs", scoped, "kept_run is reset"),
+            Some(5)
+        );
 
         let css = ".a {}\n.b { --code_width: 3px; }\n";
         assert_eq!(
