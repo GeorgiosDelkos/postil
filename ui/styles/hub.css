@@ -449,6 +449,14 @@ body.hub-mode > .divider {
   min-width: 0;
 }
 
+.work-prose-card.work-files {
+  padding: 4px;
+}
+
+.work-files > .sheet-row {
+  min-height: 36px;
+}
+
 /* GitHub-style Markdown prose inside the Hub issue/PR description. */
 .hub-prose {
   font-size: var(--fs-md);

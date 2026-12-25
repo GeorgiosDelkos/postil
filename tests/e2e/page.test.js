@@ -11678,6 +11678,85 @@ test("a fix run of findings asked for again after it failed to start makes no no
   assert.equal(await detail.locator(".note-dialog-show").count(), 0);
 });
 
+test("finished work shows its summary and its files, and its changes lead back to it alone", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const pipelineOf = (id, number, title, more) => ({
+    id,
+    kind: "issue",
+    number,
+    title,
+    lane: "easy",
+    implementRunId: id,
+    stages: [
+      { index: 0, kind: "implement", label: "Implementer", agent: "Claude", runId: id, ...more },
+    ],
+    findings: [],
+    ...more,
+  });
+  const pipelines = [
+    // Broken, so it is what the dock's Next would lead to.
+    pipelineOf("R70", 70, "Broken work", { status: "failed", error: "it broke" }),
+    {
+      ...pipelineOf("R80", 80, "Finished work", { status: "completed" }),
+      pullText: { title: "Cap the fee", body: "It was never **capped**." },
+    },
+  ];
+  const index = pipelines.map(({ id, title, status }) => ({
+    id,
+    agent: "Claude",
+    title,
+    status: status === "failed" ? "failed" : "ended",
+  }));
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: index.map((run) => run.id), index, live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: pipelines }));
+  await page.route(/api\/thread\?id=R[78]0/, (route) => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+
+    return route.fulfill({
+      json: { id, state: "open", mode: "work", branch: `postil/${id}`, fork: "aaa", tip: "bbb" },
+    });
+  });
+  const patch = [
+    "diff --git a/src/fee.rs b/src/fee.rs",
+    "--- a/src/fee.rs",
+    "+++ b/src/fee.rs",
+    "@@ -1 +1,2 @@",
+    "-old",
+    "+new",
+    "+more",
+    "diff --git a/src/cap.rs b/src/cap.rs",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/cap.rs",
+    "@@ -0,0 +1 @@",
+    "+cap",
+    "",
+  ].join("\n");
+  await page.route(/\/api\/run\/changes\?from=R80&to=R80/, (route) =>
+    route.fulfill({ json: { before: "a", after: "b", patch, tooLarge: [] } }),
+  );
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Finished work" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".work-prose-card strong", { hasText: "Cap the fee" }).waitFor();
+  const files = view.locator(".work-file");
+  await files.nth(1).waitFor();
+  assert.deepEqual(await files.locator(".changes-stats").allTextContents(), ["+2 -1", "+1 -0"]);
+  assert.match(await files.nth(1).textContent(), /src\/cap\.rs.*new/);
+
+  // Its changes in Code, scrolled to the file: the dock leads back to this work.
+  await files.nth(1).click();
+  await page.locator("#changes-view, .changes-file").first().waitFor();
+  const next = page.locator("#code-dock .dock-main");
+  await next.filter({ hasText: "Open PR #80" }).click();
+  await view.locator(".work-file").first().waitFor();
+});
+
 test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {
   const { page } = await openProject(t, "plain");
   let pipelines = [

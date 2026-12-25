@@ -1097,6 +1097,7 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
         fix: None,
         memory: memory.map(str::to_owned),
         verdict: None,
+        settled: false,
     };
 
     let run = create(&dir, "p");

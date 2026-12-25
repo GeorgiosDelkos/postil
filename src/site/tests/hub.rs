@@ -738,10 +738,16 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
         }
     };
 
+    // Its agent is off by now: the stages still to run go to the one that is on.
+    set_agents(&site, &[("Other", &fake_agent("echo"))], "Other");
     let retry_body = serde_json::json!({ "pipeline": pipeline_id }).to_string();
     let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry_body);
     assert_eq!(status, StatusCode::OK, "{body}");
     let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for stage in retried["stages"].as_array().unwrap() {
+        assert_eq!(stage["agent"], "Other", "{retried}");
+    }
+
     assert!(
         retried["historyRunIds"]
             .as_array()

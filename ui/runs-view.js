@@ -80,6 +80,7 @@ import {
 } from "./status.js";
 import { ancestorsOf, findTreeNode } from "./work-tree-nav.js";
 import { pipelineTailId } from "./work-tree-pipeline.js";
+import { workSummary } from "./work-summary.js";
 import { buildWorkTree, workBadgeState } from "./work-tree.js";
 
 const STAGE_TO_STATUS_ICON = {
@@ -316,6 +317,8 @@ export function runsView({
     threadStanding,
     threadParts,
   } = threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError });
+
+  const summary = workSummary({ repoRoot, showChanges, onRead: redrawDetail });
 
   function ensureShell(hostEl = ui.embeddedHost) {
     if (ui.dom) return;
@@ -1077,6 +1080,22 @@ export function runsView({
     const inlineRun = liveStageRun ?? (ended && failed?.runId ? runs.byId(failed.runId) : null);
     const inlineScopeKey = inlineRun ? `pipeline-inline:${pipeline.id}:${inlineRun.id}` : null;
     const inlineTabs = inlineRun ? singleRunTabs(inlineRun, `pipeline:${pipeline.id}`) : null;
+    const writes = pipeline.kind === "issue" || Boolean(pipeline.writablePr);
+    const changesTo = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
+    const done =
+      writes && pipeline.status === "completed" && pipeline.implementRunId && !busy
+        ? {
+            // A turn that went on with the work, after a question of its agent's say, tells of
+            // it as it is now.
+            run:
+              followUpTurns.findLast((turn) => !turn.readOnly) ??
+              runs.byId(pipeline.implementRunId),
+            pullText: pipeline.pullText ?? null,
+            from: pipeline.implementRunId,
+            to: changesTo,
+            tip: record?.tip ?? null,
+          }
+        : null;
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -1112,6 +1131,7 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.followSending.has(pipeline.id),
       ui.fixingFindings.has(`pipeline:${pipeline.id}`),
+      done && [Boolean(done.run), done.pullText, summary.drawnKey(done)],
     ]);
     if (stillDrawn(sig)) return;
 
@@ -1123,7 +1143,6 @@ export function runsView({
 
     const canFollowUp = takesFollowUp(pipeline, record);
     const going = pipeline.status === "running";
-    const writes = pipeline.kind === "issue" || Boolean(pipeline.writablePr);
     const tools = [];
     const acts = [];
     const more = [];
@@ -1144,8 +1163,7 @@ export function runsView({
     if (ended && !gone) acts.push(retryButton(pipeline));
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if (writes && pipeline.implementRunId) {
-      const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
-      tools.push(changesTool(pipeline.implementRunId, toId, `diff:${pipeline.id}`));
+      tools.push(changesTool(pipeline.implementRunId, changesTo, `diff:${pipeline.id}`));
     }
 
     let thread = null;
@@ -1220,6 +1238,7 @@ export function runsView({
     }
 
     if (thread) sections.push(...thread.sections);
+    if (done) sections.push(...summary.sectionsOf(done));
     if (postFixReview) sections.push(reviewLink(root.id, postFixReview, "Final review"));
 
     if (inlineRun) {

@@ -5,7 +5,7 @@ import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus, plainButton } from "./dom.js";
 import { autopilotDockLabel, autopilotWaiting } from "./autopilot-says.js";
 import { byRepository } from "./line-groups.js";
-import { laneOf, laneTag, lanesOf, nextLabel, nextLanes } from "./line-model.js";
+import { laneOf, laneOfRuns, laneTag, lanesOf, nextLabel, nextLanes } from "./line-model.js";
 import { confirmOf } from "./confirm-keys.js";
 import { actOnSecondClick } from "./second-click.js";
 import { saveChoice } from "./storage.js";
@@ -244,8 +244,15 @@ export function hubHome({
     return lane.stage !== shown.stageId || away ? lane : null;
   }
 
-  // What the dock's way to the next lane shows of it, for a digest.
-  function nextKey({ away = false } = {}) {
+  // What the dock's way to the next lane shows of it, for a digest. `away` and `showing` are as
+  // for `nextButton`.
+  function nextKey({ away = false, showing = null } = {}) {
+    if (showing) {
+      const lane = laneOfRuns(ui.lanes, showing);
+
+      return ["showing", lane && [lane.id, lane.ask, lane.tone, lane.title]];
+    }
+
     const own = ownLane(away);
     if (own) return ["own", own.id, own.stage, own.ask, own.tone];
 
@@ -291,10 +298,25 @@ export function hubHome({
   }
 
   // The dock's main action where nothing on screen has one of its own: the next thing that
-  // waits for the engineer.
-  function nextButton({ away = false } = {}) {
+  // waits for the engineer. With `showing`, the ids of the runs whose changes are on screen in
+  // Code, it leads to their own item, whatever else waits.
+  function nextButton({ away = false, showing = null } = {}) {
     const go = plainButton("pill dock-main");
     go.dataset.focusKey = "dock-main";
+    if (showing) {
+      const lane = laneOfRuns(ui.lanes, showing);
+      const said = lane ? nextLabel(lane, { manyRepos: manyRepos() }) : "Back to the Hub";
+      if (lane?.group === "you") go.classList.add("is-hot", `tone-${lane.tone}`);
+      go.append(el("span", "", said), uiIcon("arrowRight"));
+      go.title = lane?.title ?? "";
+      go.addEventListener("click", () => {
+        showSelf();
+        if (lane) openLane(lane);
+      });
+
+      return go;
+    }
+
     const own = ownLane(away);
     if (own) {
       go.classList.add("is-hot", `tone-${own.tone}`);
