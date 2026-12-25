@@ -197,6 +197,7 @@ const code = codeView({
   rowsEl: $("code-rows"),
   markdownEl: $("code-markdown"),
   codeEmptyEl: $("code-empty"),
+  railEl: $("memory-rail"),
   menu,
   files,
   indexNotes,

@@ -1077,6 +1077,11 @@ body.tray-collapsed > #divider-tray {
   cursor: text;
 }
 
+/* A line with a team memory, in its icon's tone. Before the other washes, which win over it. */
+.ln[data-memory-tone] {
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+}
+
 /* Before the note rules: a note on the lines a map node stands for shows as noted. */
 .ln.mapped {
   background: var(--map-wash);
@@ -1279,16 +1284,22 @@ body.tray-collapsed > #divider-tray {
   color: inherit;
 }
 
+.ln[data-memory-tone="warning"],
+.memory-tick.warning,
 .memory-mark.warning,
 .memory-icon.warning {
   --tone: var(--note);
 }
 
+.ln[data-memory-tone="important"],
+.memory-tick.important,
 .memory-mark.important,
 .memory-icon.important {
   --tone: var(--accent);
 }
 
+.ln[data-memory-tone="info"],
+.memory-tick.info,
 .memory-mark.info,
 .memory-icon.info {
   --tone: var(--info);
@@ -1296,6 +1307,45 @@ body.tray-collapsed > #divider-tray {
 
 .meta .memory-mark {
   vertical-align: middle;
+}
+
+/* On a line longer than the pane, its icon stays in view at the edge, over the code. */
+.ln .memory-mark {
+  position: sticky;
+  right: 18px;
+  background: color-mix(in srgb, var(--tone) 9%, var(--surface));
+}
+
+.ln .memory-mark:hover {
+  background: color-mix(in srgb, var(--tone) 24%, var(--surface));
+}
+
+/* The ticks on the code's right edge: where in the file its memories are. Only they take the
+   pointer, so the scrollbar under them still does. */
+.memory-rail {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 14px;
+  pointer-events: none;
+}
+
+.memory-tick {
+  position: absolute;
+  right: 0;
+  width: 14px;
+  height: 10px;
+  padding: 3px 2px;
+  border: 0;
+  background: var(--tone) content-box;
+  opacity: 0.75;
+  transform: translateY(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.memory-tick:hover {
+  padding: 2px 0;
+  opacity: 1;
 }
 
 /* A code column under 520 px has no room for chips; the stripes stay. `.code` is the

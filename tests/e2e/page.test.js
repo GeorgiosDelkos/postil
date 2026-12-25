@@ -6540,6 +6540,32 @@ test("the memories tied to a file show on their lines and in its header, and ope
 
   const header = page.locator("#file-meta .memory-mark");
   assert.equal(await header.textContent(), "4");
+
+  // The header lists them down the file, and choosing one goes to its line.
+  await header.click();
+  await items.first().waitFor();
+  assert.deepEqual(await items.locator(".menu-detail").allTextContents(), [
+    "line 2",
+    "line 3",
+    "line 3",
+    "whole file",
+  ]);
+  await items.first().click();
+  await page.locator('.ln.jumped[data-line="1"]').waitFor();
+  assert.equal(await dialog.isVisible(), false);
+
+  // So does a tick on the right edge, which stands beside its line in a file this short.
+  const tick = page.locator('.memory-tick[data-line="2"]');
+  const middle = async (locator) => {
+    const { y, height } = await locator.boundingBox();
+
+    return y + height / 2;
+  };
+  const beside = await middle(page.locator('.ln[data-line="2"]'));
+  assert.ok(Math.abs((await middle(tick)) - beside) <= 1);
+  await tick.click();
+  await page.locator('.ln.jumped[data-line="2"]').waitFor();
+
   await header.click();
   await items.filter({ hasText: "about the file" }).click();
   await dialog.locator(".run-message").waitFor();
@@ -6553,7 +6579,7 @@ test("the memories tied to a file show on their lines and in its header, and ope
   });
   await openFile(page, "src/b.rs");
   await answered;
-  assert.equal(await page.locator(".memory-mark").count(), 0);
+  assert.equal(await page.locator(".memory-mark, .memory-tick").count(), 0);
 });
 
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {

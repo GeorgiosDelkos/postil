@@ -6,7 +6,7 @@ import { codeComposer } from "./code-composer.js";
 import { codeCopy } from "./code-copy.js";
 import { codeFind } from "./code-find.js";
 import { codeJump } from "./code-jump.js";
-import { drawMark, drawMemoryMark, drawNoteMark, memoryButton } from "./code-marks.js";
+import { drawMark, drawMemoryMark, drawNoteMark, memoryButton, memoryTick } from "./code-marks.js";
 import { codeMenu } from "./code-menu.js";
 import {
   $,
@@ -19,7 +19,7 @@ import {
   scrollSmoothly,
 } from "./dom.js";
 import { showError } from "./toast.js";
-import { memoryLook, memoryMark } from "./memory-marks.js";
+import { memoriesInOrder, memoryLook, memoryMark, memoryTicks } from "./memory-marks.js";
 import { scrollToMarkdownAnchor } from "./markdown-links.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown-targets.js";
@@ -30,6 +30,8 @@ import { uiIcon } from "./ui-icons.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
+// How tall a tick on the code's right edge is, in px (app.css, `.memory-tick`).
+const TICK_HEIGHT = 10;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
 const OVERSCAN = 40;
@@ -65,6 +67,7 @@ export function codeView({
   rowsEl,
   markdownEl,
   codeEmptyEl,
+  railEl,
   menu,
   files,
   indexNotes,
@@ -99,6 +102,9 @@ export function codeView({
   // How far down a card beside the last lines reaches (notes-margin.js), in px of the content.
   let overhang = 0;
 
+  // The ticks drawn on the code's right edge (`drawMemoryRail`).
+  let railTicks = [];
+
   let lastFileRaw = null;
 
   // How a Markdown file is shown: "rendered" by default, or "source" for line-anchored work.
@@ -124,6 +130,7 @@ export function codeView({
     const showingRendered = isRendered();
     rowsEl.hidden = showingRendered;
     markdownEl.hidden = !showingRendered;
+    drawMemoryRail();
     if (showingRendered) {
       fillMarkdown(markdownEl, fileSourceText(), {
         document: true,
@@ -393,7 +400,8 @@ export function codeView({
     }
   }
 
-  // The button of every memory of the open file, those on no line too: `[button]`, or none.
+  // The button of every memory of the open file, those on no line too: `[button]`, or none. It
+  // lists them down the file, and choosing one goes to its line.
   function memoriesInHeader() {
     if (state.memories.length === 0) return [];
 
@@ -401,11 +409,79 @@ export function codeView({
     button.dataset.focusKey = "file-memories";
     button.addEventListener("click", () => {
       const { left, bottom } = button.getBoundingClientRect();
-      openMemories(memoryMark(state.memories).memories, left, bottom + 4);
+      goToOneOf(state.memories, left, bottom + 4);
     });
 
     return [button];
   }
+
+  // Goes to the one memory of `found`, or lists them at (`x`, `y`) to choose from.
+  function goToOneOf(found, x, y) {
+    const memories = memoriesInOrder(found, lineCount());
+    if (memories.length === 1) {
+      void goToMemory(memories[0]);
+
+      return;
+    }
+
+    menu.open(
+      x,
+      y,
+      memories.map((memory, index) => ({
+        ...memoryAction(memory),
+        detail: memory.line ? `line ${memory.line}` : "whole file",
+        separated: index > 0 && !memory.line && Boolean(memories[index - 1].line),
+        run: () => goToMemory(memory),
+      })),
+    );
+  }
+
+  function memoryAction(memory) {
+    const { word, icon, tone } = memoryLook(memory);
+
+    return { label: `${word}: ${memory.summary}`, icon: uiIcon(icon, `memory-icon ${tone}`) };
+  }
+
+  // Goes to the line `memory` is on, where its mark opens it; one of the whole file opens here.
+  async function goToMemory(memory) {
+    if (!memory.line) {
+      openMemory(memory.id);
+
+      return;
+    }
+
+    // As a jump to a definition: Cmd-[ goes back.
+    const { line } = memory;
+    const left = currentPlace();
+    const landing = { path: state.file.path, line, scrollTop: null, selection: null };
+    if ((await showPlace(landing)) === "shown") history.jump(left, landing);
+  }
+
+  // Draws a tick on the code's right edge for each line with a memory, where the line is in the
+  // whole file, or in a file shorter than the pane beside the line itself.
+  function drawMemoryRail() {
+    const pane = viewportHeight || codeEl.clientHeight;
+    const whole = Math.max(2 * ROWS_PADDING + lineCount() * lineHeight, overhang, pane);
+    const topOf = (line) => Math.round(((lineTop(line) + lineHeight / 2) / whole) * pane);
+    railTicks = isRendered() ? [] : memoryTicks(state.memoryMarkByLine, topOf, TICK_HEIGHT);
+
+    const key = JSON.stringify(railTicks.map(({ lines, top, mark }) => [lines, top, mark.key]));
+    if (railEl.dataset.key === key) return;
+
+    railEl.dataset.key = key;
+    railEl.hidden = railTicks.length === 0;
+    railEl.replaceChildren(...railTicks.map((tick) => memoryTick(tick)));
+  }
+
+  railEl.addEventListener("click", (event) => {
+    const tick = railTicks[[...railEl.children].indexOf(event.target)];
+    if (!tick) return;
+
+    // Several memories of one line are one place to go to: its mark lists them.
+    const { memories } = tick.mark;
+    const listed = tick.lines.length === 1 ? memories.slice(0, 1) : memories;
+    goToOneOf(listed, event.clientX, event.clientY);
+  });
 
   // Opens the one memory of `memories`, or a menu of them at (`x`, `y`).
   function openMemories(memories, x, y) {
@@ -418,23 +494,19 @@ export function codeView({
     menu.open(
       x,
       y,
-      memories.map((memory) => {
-        const { word, icon, tone } = memoryLook(memory);
-
-        return {
-          label: `${word}: ${memory.summary}`,
-          icon: uiIcon(icon, `memory-icon ${tone}`),
-          run: () => openMemory(memory.id),
-        };
-      }),
+      memories.map((memory) => ({
+        ...memoryAction(memory),
+        run: () => openMemory(memory.id),
+      })),
     );
   }
 
-  // The memories of the open file changed (`indexMemories`): its lines and header show them.
+  // The memories of the open file changed (`indexMemories`): its lines, header and rail show them.
   function memoriesChanged() {
     if (!state.file) return;
 
     redecorateRows();
+    drawMemoryRail();
     if (!headerHeld()) renderHeader(state.file.path);
   }
 
@@ -603,6 +675,7 @@ export function codeView({
     const below = Math.max(0, overhang - end);
     rowsEl.style.paddingTop = `${ROWS_PADDING + first * lineHeight}px`;
     rowsEl.style.paddingBottom = `${ROWS_PADDING + (lineCount() - last) * lineHeight + below}px`;
+    drawMemoryRail();
   }
 
   function lineRow(index) {
@@ -1218,6 +1291,7 @@ export function codeView({
     const height = entries[0]?.contentRect.height ?? 0;
     if (height > 0) viewportHeight = height;
     renderCode();
+    drawMemoryRail();
     placeComposer();
   }).observe(codeEl);
 
