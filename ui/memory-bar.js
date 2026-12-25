@@ -1,12 +1,12 @@
 // The team's memory in the top bar, beside the agents' quotas and drawn as they are: its logo in
-// a ring. Green works, orange is slow, red cannot be asked; the ring turns while Postil connects
+// a ring. Blue works, orange is slow, red cannot be asked; the ring turns while Postil connects
 // to it and while memories load. A click opens its page in Settings.
 
 import { el } from "./dom.js";
 import { loadTime } from "./memory.js";
 import { memoryState } from "./settings.js";
 import { icon } from "./ui-icons.js";
-import { ringSvg } from "./usage-ring.js";
+import { ringSvg, setRingLeft } from "./usage-ring.js";
 
 const NAME = "hippius-mem";
 
@@ -90,6 +90,13 @@ export function memoryRing({ memory, isOn, link, load, wasShown }) {
 // `{ state: "connecting" | "ready" }` or `{ state: "failed", problem }`. The newer of a load and a
 // connection says how hippius-mem is. Connecting again while it answers shows only if it fails.
 export function memoryBar({ buttonEl, openSettings }) {
+  // Kept from one state to the next: a new one would start turning over again.
+  const ringEl = el("span");
+  const logo = icon("memory-hippius");
+  logo.setAttribute("class", "agent-logo");
+  ringEl.append(ringSvg(100), logo);
+  buttonEl.replaceChildren(ringEl);
+
   const ui = { memory: null, isOn: false, link: null, load: null, loadBefore: null, key: "" };
 
   function draw() {
@@ -104,12 +111,9 @@ export function memoryBar({ buttonEl, openSettings }) {
 
     const { tone, isBusy, isUnknown, says } = ring;
     const state = `${isBusy ? " is-busy" : ""}${isUnknown ? " is-unknown" : ""}`;
-    const ringEl = el("span", `quota-ring tone-${tone}${state}`);
-    const logo = icon("memory-hippius");
-    logo.setAttribute("class", "agent-logo");
+    ringEl.className = `quota-ring tone-${tone}${state}`;
     // A turning ring needs a gap to be seen turning.
-    ringEl.append(ringSvg(isUnknown ? 0 : isBusy ? 30 : 100), logo);
-    buttonEl.replaceChildren(ringEl);
+    setRingLeft(ringEl, isUnknown ? 0 : isBusy ? 30 : 100);
     // hippius-mem's own errors name it already.
     buttonEl.title = says.startsWith(NAME) ? says : `${NAME} · ${says}`;
     buttonEl.setAttribute("aria-label", `Team memory. ${buttonEl.title}`);

@@ -734,11 +734,11 @@ server's own limits (`ui/memory.js`, `pollMemory`).
     starts its server. When it cannot be asked, the code shows no marks and no error: the top
     bar's ring turns red and says why, as the tab does.
 - **The top bar's ring** (2026-12-25, asked for by the owner): left of the agents' quota rings and
-  drawn as they are, Hippius's logo in a ring. Green works, orange took 2 s or more to load the
-  open file's memories, red failed, and it turns while Postil connects and while a load of 100 ms
-  or more goes on, when the file's header says "Loading memories…" too. The time a load took is
-  in its tooltip. A click opens Team memory in Settings. There is no ring while hippius-mem is not
-  installed or never set up.
+  drawn as they are, Hippius's logo in a ring. Hippius's blue works, orange took 2 s or more to
+  load the open file's memories, red failed, and it turns while Postil connects and while a load
+  of 100 ms or more goes on, when the file's header says "Loading memories…" too. The time a load
+  took is in its tooltip. A click opens Team memory in Settings. There is no ring while
+  hippius-mem is not installed or never set up.
   - As a project opens, Postil connects to a hippius-mem that has a configuration, without waiting
     for `doctor`, which can take minutes, and to any other once `doctor` finds it ready
     (`connectMemory` in `ui/app.js`, `POST /api/memory/connect`): its server starts and answers a
