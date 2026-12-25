@@ -18,9 +18,11 @@ import {
   clampTransform,
   diagramCounts,
   droppedText,
+  fitLabel,
   fitTransform,
   nearestNode,
   nodeState,
+  roomOf,
   notesOn,
   runProblem,
   searchNodes,
@@ -986,4 +988,14 @@ test("the nodes a run changes are looked for in the diagram given, not the one d
   });
   const next = { nodes: [nodeOf("a", "src/new.rs"), nodeOf("b", "src/other.rs")] };
   assert.deepEqual([...liveNodes(next)], ["a"]);
+});
+
+test("a node's label is cut by the room its letters take, not by their number", () => {
+  assert.equal(fitLabel("settings persistence", 20), "settings persistence");
+  assert.equal(fitLabel("settings persistence", 19), "settings persisten…");
+  assert.equal(fitLabel("SETTINGS PERSISTENCE", 20), "SETTINGS PERSISTE…");
+  assert.equal(fitLabel("W".repeat(18), 19), `${"W".repeat(12)}…`);
+  assert.equal(roomOf("fees"), 4);
+  assert.equal(roomOf("WWWW"), 6);
+  assert.equal(fitLabel("設定".repeat(8), 19), `${"設定".repeat(5)}設…`);
 });

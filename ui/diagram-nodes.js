@@ -2,7 +2,7 @@
 //
 // `mark` is "touched" or "near" on a change map, else null.
 
-import { cutAt, nodeState, wrapLines } from "./diagram.js";
+import { fitLabel, nodeState, roomOf, wrapLines } from "./diagram.js";
 import { edgePath, kindIcon, svgEl, svgText } from "./diagram-svg.js";
 import { el } from "./dom.js";
 
@@ -10,8 +10,8 @@ import { el } from "./dom.js";
 export function groupBox(box, { mark, selected }) {
   const group = svgEl("g", `map-group ${nodeState(box.node)}`);
   if (mark) group.classList.add(mark);
-  const labelText = shorten(box.node.label, Math.max(16, Math.floor((box.width - 44) / 6.5)));
-  const pillW = Math.min(box.width - 20, Math.max(52, labelText.length * 6.5 + 26));
+  const labelText = fitLabel(box.node.label, Math.max(16, Math.floor((box.width - 44) / 6.5)));
+  const pillW = Math.min(box.width - 20, Math.max(52, roomOf(labelText) * 6.5 + 26));
   const head = svgEl("g", "map-group-head", {
     role: "button",
     tabindex: "-1",
@@ -65,8 +65,8 @@ export function edgeLine({ edge, points, labelPos }, byId) {
       (points.length === 2
         ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
         : points[Math.floor(points.length / 2)]);
-    const text = shorten(edge.label, 26);
-    const pillW = Math.max(28, text.length * 6.0 + 16);
+    const text = fitLabel(edge.label, 26);
+    const pillW = Math.max(28, roomOf(text) * 6 + 16);
     const pillH = 20;
     const pill = svgEl("g", "map-edge-label");
     pill.append(
@@ -144,7 +144,7 @@ export function nodeCard(box, { step, hasChild, mark, live, selected }) {
   }
 
   if (hasChild) labelMax -= 3;
-  card.append(svgText("map-node-label", left, headerY + 13, shorten(node.label, labelMax)));
+  card.append(svgText("map-node-label", left, headerY + 13, fitLabel(node.label, labelMax)));
 
   if (hasSummary) {
     const summaryEl = svgEl("text", "map-node-summary", { x: 13, y: 44 });
@@ -199,8 +199,4 @@ export function mapLegend(positioned, isChange) {
   bar.append(...items);
 
   return bar;
-}
-
-function shorten(text, length) {
-  return text.length > length ? `${cutAt(text, length - 1)}…` : text;
 }

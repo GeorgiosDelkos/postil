@@ -26,6 +26,35 @@ export function cutAt(text, n) {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff && end < text.length ? end - 1 : end);
 }
 
+// Characters about as wide as they are tall: CJK, Hangul, full-width forms and emoji.
+const WIDE =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]|\p{Extended_Pictographic}/u;
+
+// How much of a line `char` takes in the page's font, where most lowercase letters take 1.
+function charRoom(char) {
+  if (WIDE.test(char)) return 1.6;
+  if ("MW@".includes(char)) return 1.5;
+
+  return char >= "A" && char <= "Z" ? 1.1 : 1;
+}
+
+// The room `text` takes on one line, in lowercase letters.
+export const roomOf = (text) => [...text].reduce((sum, char) => sum + charRoom(char), 0);
+
+// `text` cut to `room` lowercase letters' width, with "…" when it does not fit: one of capitals
+// or wide characters is cut sooner, so that it stays in its box.
+export function fitLabel(text, room) {
+  let taken = 0;
+  let kept = "";
+  for (const char of text) {
+    taken += charRoom(char);
+    if (taken > room) return `${kept}…`;
+    if (taken <= room - 1) kept += char;
+  }
+
+  return text;
+}
+
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
 // spaces when possible and ellipsising the final line when text overflows, and a word cut to
 // fit a line.
