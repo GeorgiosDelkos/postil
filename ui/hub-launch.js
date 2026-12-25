@@ -39,6 +39,10 @@ const LANE_SAYS = {
   },
 };
 
+// Whether `item` is open no more on GitHub, where nothing new starts: a pull request takes no push
+// or review then, and an issue is reopened first. What was done on it stays on its stages.
+export const isOver = (item) => Boolean(item.endedAs || item.closedOnGitHub);
+
 export function launchParts({
   ui,
   models,
@@ -85,11 +89,12 @@ export function launchParts({
   function buildLaunchWorkbenchSections(item, pipe, activePipe, lane, settingsView, options) {
     if (activePipe) return underWay(item, pipe, options);
 
-    // Nothing starts on a pull request that is open no more: GitHub takes no push or review for it.
-    if (item.endedAs) {
-      const icon = item.endedAs === "merged" ? "gitMerge" : "pr";
+    if (isOver(item)) {
+      const isPull = item.kind === "pullRequest";
+      const icon = !isPull ? "issue" : item.endedAs === "merged" ? "gitMerge" : "pr";
+      const title = `${isPull ? "PR" : "Issue"} #${item.number}`;
 
-      return [hero({ tone: "rest", icon, title: `PR #${item.number}`, sub: closedWords(item) })];
+      return [hero({ tone: "rest", icon, title, sub: closedWords(item) })];
     }
 
     const pr = openPrInfo(item);
@@ -388,7 +393,7 @@ export function launchParts({
   // The dock's actions for starting work on `item`, the main one last.
   function launchActs(item, pipe, activePipe, lane, options) {
     if (activePipe) return runActs(item, pipe, options);
-    if (item.endedAs) return [];
+    if (isOver(item)) return [];
 
     const pr = openPrInfo(item);
 

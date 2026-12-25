@@ -29,7 +29,7 @@ if [ -f "$dir/exists" ]; then
   exit 1
 fi
 case "$*" in
-*"--json baseRefName "*) cat "$dir/base" 2>/dev/null || echo trunk; exit 0 ;;
+*"--json baseRefName,"*) cat "$dir/base" 2>/dev/null || echo trunk; exit 0 ;;
 *defaultBranchRef*) echo trunk; exit 0 ;;
 esac
 case "$1 $2" in
@@ -1037,6 +1037,54 @@ fn a_pull_request_closed_since_it_was_read_is_not_merged() {
     retired(&site, &nudges, "R1");
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
     assert!(!calls.contains("pr merge"), "{calls}");
+}
+
+/// Closed between Postil's look at it and its merge, a pull request is merged all the same, which
+/// GitHub allows: the Activity bell says so.
+#[test]
+fn a_merge_of_a_pull_request_just_closed_is_told_in_the_activity_bell() {
+    for (closed, told) in [("2026-12-25T15:09:28Z", 1), ("2026-12-25T15:09:37Z", 0)] {
+        let (repo, site, _nudges, gh, _bare) = published(&format!("pull-merge-raced-{told}"));
+        hub_lists_pull(&site, &repo.root, 7, "abc");
+        fs::write(
+            gh.join("base"),
+            format!("trunk\t{closed}\t2026-12-25T15:09:37Z\n"),
+        )
+        .unwrap();
+
+        let merge = r#"{"number": 7, "head": "abc", "method": "merge"}"#;
+        assert_eq!(post(&site, PR_MERGE, merge).0, StatusCode::OK);
+        let (_, raw) = get(&site, "postil://localhost/api/hub");
+        let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let unread = hub["events"].as_array().unwrap().iter().filter(|event| {
+            let says = event["summary"].as_str().unwrap();
+            event["read"] == false && says.contains("just after it was closed")
+        });
+        assert_eq!(unread.count(), told, "{raw}");
+    }
+}
+
+/// Commits the engineer pushed from a terminal are not held for unpushed once the pull request
+/// merged with them: the work is retired as after Postil's own push.
+#[test]
+fn a_merge_with_commits_pushed_from_a_terminal_retires_the_work() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-terminal-push");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    fs::write(worktree.join("more.txt"), "more\n").unwrap();
+    git_out(&worktree, &["add", "more.txt"]);
+    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+    let tip = git_out(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let open = crate::repo::Repo::open(&repo.root).unwrap();
+    crate::thread::update(&open, "R1", |stored| stored.tip.clone_from(&tip)).unwrap();
+
+    let read = format!(r#"{{"state":"MERGED","isDraft":false,"headRefOid":"{tip}"}}"#);
+    fs::write(gh.join("state"), read).unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    retired(&site, &nudges, "R1");
+    assert!(!worktree.exists());
 }
 
 /// Two merges of one pull request asked at once run `gh pr merge` once.

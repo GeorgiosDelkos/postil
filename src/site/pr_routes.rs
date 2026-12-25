@@ -245,12 +245,13 @@ impl Site {
             method: request.method,
             head: Some(head),
         };
-        let closes_issues = self
+        let landing = self
             .runner_in(query, true)?
             .merge_listed_pull_request(number, &merge)?;
         let merged = crate::run::MergedPull {
             number: Some(number),
-            closes_issues,
+            closes_issues: landing.closes_issues,
+            was_closed: landing.was_closed,
             issues: &[],
             skip_id: None,
         };

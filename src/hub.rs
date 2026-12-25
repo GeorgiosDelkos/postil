@@ -1569,6 +1569,20 @@ impl HubManager {
         Some(event)
     }
 
+    /// Tells the engineer that Postil merged pull request `number` of `repo_path` though someone
+    /// had just closed it on GitHub. Unread, it counts in the Activity bell; it goes to no
+    /// listener, as [`Self::raise_for_engineer`].
+    pub(crate) fn raise_merged_closed(&self, repo_path: &Path, number: u64) {
+        let summary = "Merged by Postil just after it was closed on GitHub: revert it there if it \
+                       was not to be merged";
+        drop(self.add_event(
+            &repo_path.to_string_lossy(),
+            (WorkKind::PullRequest, number),
+            HubEventKind::PrClosedOrMerged,
+            Some(summary.to_owned()),
+        ));
+    }
+
     /// Request `number` of run `run_id` of `repo_path` was answered, withdrawn or stopped: the
     /// entry that said it waits ([`Self::raise_for_engineer`]) is marked read, and stays in
     /// the feed. Returns whether such an entry was known.

@@ -898,6 +898,9 @@ test("what GitHub holds a pull request back for is named, and nothing where it m
   assert.deepEqual(held(asked), ["changes", false]);
   assert.deepEqual(held({ ...asked, autoMerge: true }), ["changes", false]);
   const unruled = { kind: "pullRequest", reviewDecision: "CHANGES_REQUESTED", mergeState: "CLEAN" };
+  const empty = { kind: "pullRequest", mergeable: "MERGEABLE", mergeState: "CLEAN", checks: [] };
+  assert.equal(mergeHold({ ...empty, changedFiles: 0 }).id, "empty");
+  assert.equal(mergeHold({ ...empty, changedFiles: 1 }), null);
   assert.equal(mergeHold(unruled).id, "changes");
   assert.equal(mergeHold(unruled, { answered: true }), null, "a fix pushed from here");
 

@@ -846,7 +846,8 @@ const NO_RESULT = new Set(["CANCELLED", "STALE"]);
 // not conflict, from the Hub's `item` of it: `{ id, value, says, waits }`, or null when it can be
 // merged, or when that is not known. `value` is its light's word, `says` the headline, and
 // `waits` whether GitHub or someone else goes on with it, rather than the engineer. The ids:
-// "queue", "review", "behind", "checks", "changes", "auto", "blocked" and "checking". What
+// "queue", "review", "behind", "checks", "changes", "auto", "blocked", "checking" and "empty",
+// of one that changes no file, which GitHub would merge all the same. What
 // someone must do comes before auto-merge, which waits for it without a word. `answered` is
 // whether a fix pushed from here dealt with the changes asked for: then only a rule holds it.
 export function mergeHold(item, { answered = false } = {}) {
@@ -904,6 +905,10 @@ export function mergeHold(item, { answered = false } = {}) {
 
   if ([item.mergeable, verdict].some((said) => String(said ?? "").toUpperCase() === "UNKNOWN")) {
     return hold("checking", "Checking", "GitHub is checking whether it merges", true);
+  }
+
+  if (item.changedFiles === 0) {
+    return hold("empty", "No changes", "Changes no file: there is nothing to merge", false);
   }
 
   return null;
