@@ -217,7 +217,7 @@ pub(crate) struct EarlierTry {
 }
 
 /// Record of a PR review submitted to GitHub from Postil.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrSubmitted {
     /// The verdict GitHub took: a review of one's own pull request can only be a comment.

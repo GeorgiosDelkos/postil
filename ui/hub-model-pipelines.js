@@ -69,15 +69,20 @@ export function pickBestPipeline(list) {
   return ranked[0] ?? null;
 }
 
+// The states of a thread that has ended.
+const ENDED = ["applied", "discarded"];
+
 // Whether local pipeline `pipe`, whose thread is `thread`, shows though GitHub's list lacks its
 // item: one at work or that needs the engineer, or whose page is open (`pinnedIds`), never one
-// finished long ago.
+// finished long ago. One that failed is done with once its thread was discarded or applied: it
+// cannot be tried again, and holds no work.
 export function showsWithoutItem(pipe, thread, pinnedIds) {
   if (pinnedIds.has(pipe.id)) return true;
 
   const prState = thread?.pullRequest?.state ?? null;
   if (prState === "merged" || prState === "closed") return false;
-  if (isPipelineActive(pipe) || waitsForEngineer(pipe) || pipe.status === "failed") return true;
+  if (isPipelineActive(pipe) || waitsForEngineer(pipe)) return true;
+  if (pipe.status === "failed" && !ENDED.includes(thread?.state)) return true;
   if (prState === "open") return true;
   if (pipe.status !== "completed") return false;
 

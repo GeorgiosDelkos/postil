@@ -3009,6 +3009,175 @@ test("another repository's stopped lane says it stopped and retries there in pla
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// A review of a pull request of a repository that is not open is submitted there: its findings
+// are said, never that it is clean, and the main button is the switch. A decision asked there
+// says its question.
+test("with two repositories, a review and a decision of the one not open say what they hold", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const base = {
+    repoPath: "/api",
+    repoName: "api",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    checks: [],
+    priority: "P2",
+    priorityScore: 10,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  const review = {
+    ...base,
+    kind: "pullRequest",
+    number: 19,
+    title: "Round the fees once",
+    url: "https://github.com/o/api/pull/19",
+    headRef: "fees",
+    baseRef: "main",
+    isDraft: false,
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    mergeable: "MERGEABLE",
+    linkedIssues: [],
+    pipeline: {
+      id: "R14",
+      lane: "easy",
+      kind: "pullRequest",
+      number: 19,
+      writablePr: false,
+      status: "completed",
+      threadState: "open",
+      currentStage: 0,
+      findingsCount: 2,
+      stages: [
+        { kind: "review", label: "Reviewer", agent: "Fake", status: "completed", runId: "R14" },
+      ],
+      createdAt: 3,
+    },
+  };
+  const asking = {
+    ...base,
+    kind: "issue",
+    number: 18,
+    title: "Split the ledger",
+    url: "https://github.com/o/api/issues/18",
+    pipeline: {
+      id: "R13",
+      lane: "easy",
+      kind: "issue",
+      number: 18,
+      status: "needsDecision",
+      threadState: "open",
+      currentStage: 0,
+      decision: { reason: "Two ways", questions: ["By year or by member?"] },
+      stages: [
+        {
+          kind: "implement",
+          label: "Implementer",
+          agent: "Fake",
+          status: "completed",
+          runId: "R13",
+        },
+      ],
+      createdAt: 2,
+    },
+  };
+  const posted = {
+    ...review,
+    number: 20,
+    title: "Name the fee cap",
+    url: "https://github.com/o/api/pull/20",
+    pipeline: {
+      ...review.pipeline,
+      id: "R15",
+      number: 20,
+      prReviewSubmitted: { verdict: "comment", commentsCount: 2, submittedAt: 4 },
+    },
+  };
+  const deciding = {
+    ...review,
+    number: 22,
+    title: "Say which fee",
+    url: "https://github.com/o/api/pull/22",
+    pipeline: {
+      ...review.pipeline,
+      id: "R17",
+      number: 22,
+      status: "needsDecision",
+      decision: { reason: "Which of the two fees?", questions: [] },
+    },
+  };
+  const fixing = {
+    ...review,
+    number: 21,
+    title: "Cap the fee",
+    url: "https://github.com/o/api/pull/21",
+    pipeline: { ...asking.pipeline, id: "R16", kind: "pullRequest", number: 21, writablePr: true },
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [review, posted, deciding, asking, fixing],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/open$/, (route) =>
+    route.fulfill({ status: 500, body: "no switch here" }),
+  );
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "issue:/api::18");
+  await hub.locator(".decision-asked", { hasText: "By year or by member?" }).waitFor();
+
+  await openLane(page, "pr:/api::21");
+  await hub.getByText("The fix needs your decision in api").waitFor();
+  await hub.locator(".decision-asked", { hasText: "By year or by member?" }).waitFor();
+
+  // One that was posted with findings is not all clear: they are to be fixed, from here.
+  await openLane(page, "pr:/api::20");
+  await hub
+    .getByText(/2 findings/)
+    .first()
+    .waitFor();
+  assert.equal(await hub.locator(".pill", { hasText: "Switch to api" }).count(), 0);
+
+  // One that asks for a decision says it, and is answered there.
+  await openLane(page, "pr:/api::22");
+  await hub.locator(".decision-asked", { hasText: "Which of the two fees?" }).waitFor();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
+
+  // Fix, once picked, leads: it starts from here.
+  await hub.getByRole("button", { name: "Fix", exact: true }).click();
+  await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
+
+  await openLane(page, "pr:/api::19");
+  await hub.getByText("PR review ready · 2 findings").first().waitFor();
+  assert.equal(await hub.getByText(/PR review clean/).count(), 0);
+  const asked = page.waitForRequest(/\/api\/open$/);
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
+  assert.equal(JSON.parse((await asked).postData()).path, "/api");
+});
+
 // #359, #360: with two repositories, lanes of the one not open that failed or stopped there.
 // The stages after the one where a lane ended say nothing reached them and lead back to it,
 // never that a draft is ready or that it runs; a pull request's fix that stopped says so on its
