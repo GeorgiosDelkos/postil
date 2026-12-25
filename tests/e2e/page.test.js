@@ -1420,11 +1420,26 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
 
 // Waits until the turn of run `id` is drawn at the top of its item.
 async function inView(page, id) {
-  await page.waitForFunction((run) => {
+  const seen = page.waitForFunction((run) => {
     const turn = document.querySelector(`#hub .runs-turn-section[data-run="${run}"]`);
     const top = turn?.getBoundingClientRect().top ?? -1;
     return top > 0 && top < innerHeight / 2;
   }, id);
+  await seen.catch(async (error) => {
+    const drawn = await page.evaluate(() => ({
+      turns: [...document.querySelectorAll("#hub .runs-turn-section")].map((turn) => [
+        turn.dataset.run,
+        Math.round(turn.getBoundingClientRect().top),
+        turn.offsetHeight,
+      ]),
+      scrolled: [...document.querySelectorAll("#hub *")]
+        .filter((box) => box.scrollTop > 0)
+        .map((box) => [box.className, Math.round(box.scrollTop), box.scrollHeight]),
+      focus: document.activeElement?.className,
+      height: innerHeight,
+    }));
+    throw new Error(`${id} is not in view: ${JSON.stringify(drawn)}`, { cause: error });
+  });
 }
 
 // A lane draws its findings first and the messages after them in turn: the one sent was below
