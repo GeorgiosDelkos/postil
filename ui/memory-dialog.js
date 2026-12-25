@@ -1,7 +1,7 @@
 // A memory's dialog, laid out as a note's is (note-dialog.js): its kind, then its summary with
 // the author and times, its body (`get`), its tags and its history (`history`) with where each
 // change was anchored (docs/review-assist.md, "Postil shows memory"). The history is asked for once
-// the rest shows, and filled in when it comes: it can take minutes. The body is a teammate's
+// the rest shows, and filled in, or why there is none, when it comes. The body is a teammate's
 // writing: it is drawn as the Markdown subset, node by node (markdown-view.js, `fillMarkdown`),
 // never as HTML, and cut at MEMORY_BODY_LIMIT.
 

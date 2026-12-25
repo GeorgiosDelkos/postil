@@ -1015,6 +1015,70 @@ fn a_history_that_hangs_holds_up_no_call_and_stops_no_server() {
     assert_eq!(servers(&bin).len(), 1, "one server all along");
 }
 
+/// The page shows one memory at a time: the history of the one closed does not hold up the next's.
+#[test]
+fn a_history_gives_way_to_a_newer_one() {
+    let repo = TempRepo::new("memory-histories");
+    let bin = TempDir::new("memory-histories-bin");
+    let entries = tool_text(&serde_json::json!({ "entries": [] }));
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        &format!(
+            r#"  *mem_01B*'"name":"history"'*) text "$id" '{entries}' ;;
+  *'"name":"history"'*) ;;"#
+        ),
+    );
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    assert_eq!(recall(&site, "a.rs")["state"], "ready");
+    for id in ["mem_01A", "mem_01C"] {
+        let asked = get_json(&site, &format!("{HISTORY}?id={id}"));
+        assert_eq!(asked["state"], "pending", "{asked}");
+    }
+
+    let asked = Instant::now();
+    let newest = settle(&site, &Method::GET, &format!("{HISTORY}?id=mem_01B"));
+    assert_eq!(newest["state"], "ready", "{newest}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// The first call on a server may give way while it warms up: the next still gets the time a
+/// warmup takes.
+#[test]
+fn the_call_after_one_that_gave_way_on_a_new_server_waits_out_the_warmup() {
+    let repo = TempRepo::new("memory-gave-way");
+    let bin = TempDir::new("memory-gave-way-bin");
+    let found = pointers();
+    server(
+        &bin,
+        "hippius-mem 0.15.0",
+        &format!(
+            r#"  *'"name":"history"'*) ;;
+  *'"name":"recall"'*) sleep 2; text "$id" '{found}' ;;"#
+        ),
+    );
+
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_call_timeout(Duration::from_millis(500))
+    });
+    let history = format!("{HISTORY}?id=mem_01A");
+    assert_eq!(get_json(&site, &history)["state"], "pending");
+    let deadline = Instant::now() + WAIT;
+    while !calls(&bin).contains(r#""name":"history""#) {
+        assert!(Instant::now() < deadline, "the history was never asked for");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let reply = recall(&site, "a.rs");
+    assert_eq!(reply["state"], "ready", "{reply}");
+    assert_eq!(servers(&bin).len(), 1, "{}", calls(&bin));
+}
+
 #[test]
 fn a_dead_memory_server_restarts_once_and_halts_on_a_second_death_until_rescan() {
     let repo = TempRepo::new("memory-dies");

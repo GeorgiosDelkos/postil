@@ -735,7 +735,8 @@ server's own limits (`ui/memory.js`, `pollMemory`).
     bar's ring turns red and says why, as the tab does. That file is not asked for again for a
     minute, but another one opened is.
   - A file that was checked and has none says "No memories" in its header, so it is not taken for
-    one that was not checked.
+    one that was not checked. Its tooltip says that none tied to the file were found: as above, one
+    can be missing.
   - Once a file's memories are known, their texts are read in one `get` (at most 20 at a time), so
     a click shows the text at once. A failure is dropped: the click asks again.
 - **The top bar's ring** (2026-12-25, asked for by the owner): left of the agents' quota rings and
@@ -764,9 +765,11 @@ server's own limits (`ui/memory.js`, `pollMemory`).
 - **A card opens the memory's dialog**, laid out as a note's: its kind, its summary, author and
   times, its body (`get`), its tags and its history (`history`), with where each change was
   anchored. The history is a request of its own (`GET /api/memory/history`), made once the text
-  shows, and fills in its section when it comes: hippius-mem has taken minutes for one.
+  shows, and fills in its section when it comes: hippius-mem has taken minutes for one. One past
+  the limit of a call says so there.
 - **What nobody waits for gives way.** A history, and the texts read ahead, run after every other
-  call, stop waiting for their answer when another call is asked for, and run again after it. One
+  call, stop waiting for their answer when another call is asked for, and run again after it. A
+  history gives way to a newer one too, as the page shows one memory at a time. One
   that is out of time fails alone: hippius-mem is not stopped for it, since its next start would
   hold up the next click.
 - Memory text is a teammate's writing. Postil draws it as the Markdown subset the run's text

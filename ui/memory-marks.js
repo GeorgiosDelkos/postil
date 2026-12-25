@@ -108,8 +108,8 @@ export const RETRY_AFTER_MS = 60_000;
 export function fileMemories({ onChange, onLoad = () => {} }) {
   let held = { path: null, memories: [] };
   let stop = null;
-  // When the load `load` tells of failed.
-  let failedAt = -Infinity;
+  // When and why the last load of a file failed, by its path: `{ at, problem }`.
+  const failures = new Map();
   let load = null;
   // When the load under way started, or null once the window was hidden during it.
   let startedAt = null;
@@ -146,13 +146,17 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
       return;
     }
 
-    const hasFailed = load?.path === path && load.state === "failed";
-    if (!now && hasFailed && Date.now() - failedAt < RETRY_AFTER_MS) {
+    const failure = failures.get(path);
+    if (!now && failure && Date.now() - failure.at < RETRY_AFTER_MS) {
       unplace();
+      tell({ path, state: "failed", problem: failure.problem });
 
       return;
     }
 
+    // An ask under way ends the pause: the next plain ask goes on with it, rather than stop it
+    // and ask nothing.
+    failures.delete(path);
     const isSameFile = load?.path === path;
     const known = !now && isSameFile && load.state === "ready" ? load : null;
     if (!known) {
@@ -175,9 +179,10 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
           hold(reply.memories);
           tell({ path, state: "ready", tookMs, count: reply.memories.length });
         } else {
-          failedAt = reply.state === "failed" ? Date.now() : -Infinity;
+          const problem = replyProblem(reply);
+          if (reply.state === "failed") failures.set(path, { at: Date.now(), problem });
           unplace();
-          tell({ path, state: "failed", problem: replyProblem(reply) });
+          tell({ path, state: "failed", problem });
         }
       },
     });

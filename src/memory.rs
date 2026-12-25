@@ -102,9 +102,10 @@
 //! A memory's history, and the texts of the open file's memories read ahead of a click, are calls
 //! nothing waits behind ([`Task::gives_way`]): `history` was measured past two minutes on
 //! 2026-12-25, on a vault whose storage was slow, while `get` answered at once. Each runs once
-//! nothing else is queued, and is given up on as soon as something is, or at its limit. The server
-//! is not stopped then: it answers other calls meanwhile, and one that hangs is stopped by the next
-//! call it does not answer. A page still waiting for a history given up on asks for it again.
+//! nothing else is queued, and is given up on as soon as something is, a newer history included, or
+//! at its limit. The server is not stopped then: it answers other calls meanwhile, and one that
+//! hangs is stopped by the next call it does not answer. A page still waiting for a history given
+//! up on asks for it again.
 //!
 //! Every recall passes the repository explicitly, named as hippius-mem names it
 //! ([`Repo::memory_name`]): a server in a checkout that `hippius-mem init` did not provision
@@ -1086,8 +1087,13 @@ impl Memory {
 
         self.ask(Task::Tied(path.clone()), |calls| {
             calls.show(&path);
+            let answer = calls.tied.settled(&path);
+            if let Some(Ok(recall)) = &answer {
+                calls.read_ahead(&path, recall);
+                self.shared.work.notify_all();
+            }
 
-            calls.tied.settled(&path)
+            answer
         })
     }
 
@@ -1766,7 +1772,7 @@ impl Memory {
         }
     }
 
-    /// Asks for the memories tied to the file `path`, and queues their texts to be read ahead.
+    /// Asks for the memories tied to the file `path`.
     fn run_tied(&self, server: &mut Option<Running>, next: &Next, path: &str) {
         let repo = next.project.repo.as_deref();
         let file = next
@@ -1791,10 +1797,6 @@ impl Memory {
             Ok(recall)
         });
         self.store(next, done, |calls, answer| {
-            if let Ok(recall) = &answer {
-                calls.read_ahead(path, recall);
-            }
-
             calls.tied.insert(path.to_owned(), answer);
         });
     }
@@ -1855,21 +1857,14 @@ impl Memory {
         tool: &str,
         arguments: &serde_json::Value,
     ) -> Option<Done<T>> {
-        let limit = self.call_timeout;
         let mut gave_way = false;
         let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
             let found = server.call_tool_unless(tool, arguments, deadline, || {
                 self.lock().calls.is_wanted_elsewhere()
             });
-            gave_way = matches!(found, Err(CallError::GaveUp(_)));
+            gave_way = matches!(found, Err(CallError::GaveWay));
 
-            found.map_err(|error| match error {
-                CallError::TimedOut => CallError::GaveUp(format!(
-                    "{PROGRAM} did not answer within {}",
-                    duration_words(limit)
-                )),
-                other => other,
-            })
+            found
         });
 
         (!gave_way).then_some(done)
@@ -2213,14 +2208,16 @@ impl Memory {
     }
 
     /// Runs `call` once, on the server, starting one first when none runs. One deadline covers
-    /// the start and the call: [`FIRST_CALL_TIMEOUT`] on a new server, else [`CALL_TIMEOUT`].
+    /// the start and the call: [`FIRST_CALL_TIMEOUT`] on a server that has answered none yet, as
+    /// the call before may have given way during its warmup, else [`CALL_TIMEOUT`].
     fn attempt<T>(
         &self,
         server: &mut Option<Running>,
         next: &Next,
         call: &mut impl FnMut(&mut Server, Instant) -> std::result::Result<T, CallError>,
     ) -> std::result::Result<T, Failure<T>> {
-        let fresh = server.is_none();
+        let is_down = server.is_none();
+        let fresh = is_down || !self.lock().calls.answered;
         let limit = if fresh {
             self.first_call_timeout
         } else {
@@ -2233,12 +2230,18 @@ impl Memory {
             // a save survives too, sent once more to a new server.
             CallError::Exited { stderr } | CallError::NotSent { stderr } => Failure::Exited(stderr),
             CallError::TimedOut => Failure::TimedOut(limit),
-            CallError::GaveUp(message)
-            | CallError::Refused(message)
-            | CallError::Unreadable(message) => Failure::Done(Done::Failed(message)),
+            CallError::Late => Failure::Done(Done::Failed(format!(
+                "{PROGRAM} did not answer within {}",
+                duration_words(limit)
+            ))),
+            // Never shown: who gave way drops it.
+            CallError::GaveWay => Failure::Done(Done::Failed("gave way".to_owned())),
+            CallError::Refused(message) | CallError::Unreadable(message) => {
+                Failure::Done(Done::Failed(message))
+            }
         };
 
-        if fresh {
+        if is_down {
             let running = self.spawn_server(next)?;
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
@@ -2268,7 +2271,7 @@ impl Memory {
         let running = server.as_mut().expect("a server was started above");
 
         let found = call(&mut running.server, deadline);
-        if found.is_ok() {
+        if matches!(found, Ok(_) | Err(CallError::Refused(_))) {
             self.lock().calls.answered = true;
         }
 
@@ -3026,20 +3029,32 @@ impl Calls {
             .retain(|task| task.file().is_none_or(|file| file == path));
     }
 
-    /// Takes the task to run next: the oldest that does not give way, else the oldest.
+    /// Takes the task to run next: the oldest that does not give way, else a history, which a
+    /// dialog shows, else the oldest.
     fn next(&mut self) -> Option<Task> {
+        let is_history = |task: &Task| matches!(task, Task::History(_));
         let first = self.queue.iter().position(|task| !task.gives_way());
+        let first = first.or_else(|| self.queue.iter().position(is_history));
 
         self.queue.remove(first.unwrap_or(0))
     }
 
-    /// Whether a task that gives way, running now, should: another waits, or its project closed.
+    /// Whether a task that gives way, running now, should: another waits, or its project closed. A
+    /// history does for a newer one too: the page shows one memory at a time.
     fn is_wanted_elsewhere(&self) -> bool {
-        self.closed || self.queue.iter().any(|task| !task.gives_way())
+        let is_wanted = |task: &Task| !matches!(task, Task::Texts { .. });
+
+        self.closed || self.queue.iter().any(is_wanted)
     }
 
-    /// Queues the texts of the memories `recall` found tied to `path` that are not known.
+    /// Queues the texts of the memories `recall` found tied to `path` that are not known, unless
+    /// some of the file's are being read already.
     fn read_ahead(&mut self, path: &str, recall: &Recall) {
+        let is_texts = |task: &Task| matches!(task, Task::Texts { path: of, .. } if of == path);
+        if self.running.iter().chain(&self.queue).any(is_texts) {
+            return;
+        }
+
         let ids = recall
             .pointers
             .iter()
@@ -3083,6 +3098,11 @@ impl Calls {
             && self.is_reading_ahead(id)
         {
             return true;
+        }
+        // The memory shown before is not any more: a page still waiting for it asks again.
+        if matches!(task, Task::History(_)) {
+            self.queue
+                .retain(|queued| !matches!(queued, Task::History(_)));
         }
 
         if self.queue.len() == QUEUE_CAP {

@@ -134,6 +134,11 @@ test("the memories known stay while the file is read again, and go with another 
   memories.ask("b.rs");
   assert.equal(replies[4].url, "api/memory/marks?path=b.rs");
 
+  // Come back to, the one that failed still waits, whatever was opened between.
+  memories.ask("a.rs");
+  assert.equal(replies.length, 5);
+  t.mock.timers.tick(RETRY_AFTER_MS);
+
   // An answer for a file left meanwhile is not the new file's.
   memories.ask("a.rs");
   memories.ask("src/b c.rs");

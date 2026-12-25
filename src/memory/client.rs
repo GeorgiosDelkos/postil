@@ -83,9 +83,11 @@ pub(super) enum CallError {
     NotSent { stderr: String },
     /// No reply came by the deadline. The server may still answer: it must be stopped.
     TimedOut,
-    /// The caller of [`Server::call_tool_unless`] stopped waiting, or its deadline came: why. The
-    /// server is left to finish, and its late reply is skipped by its id.
-    GaveUp(String),
+    /// The caller of [`Server::call_tool_unless`] stopped waiting. The server is left to finish,
+    /// and its late reply is skipped by its id.
+    GaveWay,
+    /// The deadline of a [`Server::call_tool_unless`] came. The server is left to finish too.
+    Late,
     /// The server answered with an error: its message, as it wrote it.
     Refused(String),
     /// The server answered with something else than the tool's result.
@@ -206,12 +208,9 @@ impl Server {
         let result = loop {
             let until = deadline.min(Instant::now() + UNWANTED_POLL);
             match self.reply_to(id, sent, until) {
-                Err(CallError::TimedOut) if is_unwanted() => {
-                    return Err(CallError::GaveUp(format!(
-                        "the {name} gave way to another call"
-                    )));
-                }
+                Err(CallError::TimedOut) if is_unwanted() => return Err(CallError::GaveWay),
                 Err(CallError::TimedOut) if Instant::now() < deadline => {}
+                Err(CallError::TimedOut) => return Err(CallError::Late),
                 other => break other?,
             }
         };
