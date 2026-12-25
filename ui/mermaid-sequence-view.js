@@ -168,7 +168,7 @@ const messageClass = (message) => `md-mermaid-edge${message.dashed ? " dotted" :
 
 // A message of the participant at `x` to itself: a loop beside its line.
 function appendSelfMessage(svg, message, x, arrow) {
-  const { y, text } = message;
+  const { y, lines } = message;
   const right = x + 34;
   const bottom = y + 22;
   svg.append(
@@ -178,8 +178,14 @@ function appendSelfMessage(svg, message, x, arrow) {
       "marker-end": arrow,
     }),
   );
-  if (text) {
-    svg.append(svgEl("text", { x: right + 6, y: y + 15, class: "md-mermaid-edge-text" }, text));
+
+  // Its last line of text beside the loop, the others above it, in the room its row has.
+  for (const [index, line] of lines.entries()) {
+    const lineY = y + 15 - (lines.length - 1 - index) * 14;
+    if (line) {
+      const attrs = { x: right + 6, y: lineY, class: "md-mermaid-edge-text" };
+      svg.append(svgEl("text", attrs, line));
+    }
   }
 }
 

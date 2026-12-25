@@ -88,19 +88,19 @@ export function tagOutsideCode(text, pattern, from) {
 export function closingTag(text, tag, from) {
   const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
   const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let open = at(openRe, text, from);
+  let close = at(closeRe, text, from);
   let depth = 1;
-  let scan = from;
-  while (scan < text.length) {
-    openRe.lastIndex = scan;
-    closeRe.lastIndex = scan;
-    const open = openRe.exec(text);
-    const close = closeRe.exec(text);
-    if (!close) return null;
-
+  while (close) {
     const opens = open !== null && open.index < close.index;
+    const scan = opens ? openRe.lastIndex : closeRe.lastIndex;
     depth += opens ? 1 : -1;
-    scan = opens ? openRe.lastIndex : closeRe.lastIndex;
     if (depth === 0) return { index: close.index, end: scan };
+
+    // Only a tag passed is looked for again: many openings before the first closing one would
+    // each have it searched for anew, which grows as the square of the text.
+    if (open !== null && open.index < scan) open = at(openRe, text, scan);
+    if (close.index < scan) close = at(closeRe, text, scan);
   }
 
   return null;

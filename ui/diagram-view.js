@@ -214,7 +214,6 @@ export function diagramView({
     view,
     body,
     runs,
-    current,
     isPanning: pan.isPanning,
   });
   const { liveRun, divergedShown, startRun, analyzeDeeper, renderStrip, check } = diagramRun({
@@ -780,7 +779,7 @@ export function diagramView({
   // `diagram` as SVG, laid out as `positioned`: `{ svg, pane, cards, edgeEls }`, `pane` the group
   // the pan and zoom move, and `cards` the cards by node id.
   function diagramSvg(diagram, positioned) {
-    const lit = liveNodes();
+    const lit = liveNodes(diagram);
     const parentIds = new Set(diagrams().map((each) => each.parent));
 
     // The cards, and the boundaries' labels, which select and open a boundary as a card does.

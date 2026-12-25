@@ -1645,3 +1645,35 @@ test("a <details> whose tag follows another block's closing tag folds, as on mai
     assert.ok(took < 5000, `${took} ms`);
   }
 });
+
+test("footnotes cited in an HTML block right under a paragraph are numbered after its own", () => {
+  const notes = "\n\n[^a]: A\n[^b]: B";
+  for (const block of [
+    "<div>x[^b]</div>",
+    "<h2>x[^b]</h2>",
+    "<ul><li>x[^b]</li></ul>",
+    "<table><tr><td>x[^b]</td></tr></table>",
+  ]) {
+    const listed = fileBlocks(`Text[^a]\n${block}${notes}`).at(-1).notes;
+    assert.deepEqual(
+      listed.map((note) => note.blocks),
+      [[paragraph(text("A"))], [paragraph(text("B"))]],
+      block,
+    );
+  }
+
+  // A list or table with nothing in it is no block: its line stays the paragraph's.
+  assert.deepEqual(types(markdownBlocks("Text\n<ul></ul>\nmore")), ["paragraph"]);
+});
+
+test("many tags nested, or closed on one line, are read in time", () => {
+  for (const many of [
+    `${"<b>".repeat(16_000)}x${"</b>".repeat(16_000)}`,
+    "<div>x</div>".repeat(8_000),
+  ]) {
+    const started = performance.now();
+    markdownBlocks(many);
+    const took = performance.now() - started;
+    assert.ok(took < 1000, `${took} ms`);
+  }
+});

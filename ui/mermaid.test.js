@@ -326,3 +326,110 @@ test("reserved Object.prototype node ids lay out without polluting Object.protot
     globalThis.document = previous;
   }
 });
+
+test("longer arrows, crosses and circles are read as links, spaced or not", () => {
+  const edgeOf = (line) => {
+    const { edges } = parseMermaid(`graph TB\n${line}`);
+
+    return edges.map((edge) => [edge.from, edge.to, edge.label, edge.style, edge.arrow].join("|"));
+  };
+
+  for (const arrow of ["--->", "----->", "-->>"]) {
+    assert.deepEqual(edgeOf(`A${arrow}B`), ["A|B||solid|end"], arrow);
+    assert.deepEqual(edgeOf(`A ${arrow}|yes| B`), ["A|B|yes|solid|end"], arrow);
+    assert.deepEqual(edgeOf(`A -- yes ${arrow} B`), ["A|B|yes|solid|end"], arrow);
+  }
+
+  assert.deepEqual(edgeOf("A -..-> B"), ["A|B||dotted|end"]);
+  assert.deepEqual(edgeOf("A ===> B"), ["A|B||thick|end"]);
+  assert.deepEqual(edgeOf("A <---> B"), ["A|B||solid|both"]);
+  for (const line of ["A --x B", "A--xB", "A --o B", "A ---x B", "A x--x B", "A ----- B"]) {
+    assert.deepEqual(edgeOf(line), ["A|B||solid|none"], line);
+  }
+
+  // A name that starts or ends in an x or an o stays whole.
+  assert.deepEqual(edgeOf("Box--x B"), ["Box|B||solid|none"]);
+  assert.deepEqual(edgeOf("A---ok"), ["A|ok||solid|none"]);
+});
+
+test("a flowchart may start on the line that names it", () => {
+  const { direction, nodes, edges } = parseMermaid("graph LR; A-->B; B-->C\nC-->D");
+  assert.equal(direction, "LR");
+  assert.deepEqual([...nodes.keys()], ["A", "B", "C", "D"]);
+  assert.equal(edges.length, 3);
+  assert.equal(parseMermaid("graph; A-->B").edges.length, 1);
+});
+
+test("a long run of blanks before no & is read in time", () => {
+  const started = performance.now();
+  parseMermaid(`graph TB\nA[x${" ".repeat(100_000)}y] & C --> B`);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+  assert.equal(parseMermaid("graph TB\nA  &  B --> C & D").edges.length, 4);
+});
+
+test("an edge to or from a subgraph joins its frame, and makes no node", () => {
+  const parsed = parseMermaid(`
+    flowchart TB
+      start --> one
+      subgraph one [The first]
+        a --> b
+      end
+      subgraph two
+        c
+      end
+      one --> two
+  `);
+  assert.deepEqual([...parsed.nodes.keys()], ["start", "a", "b", "c"]);
+  const [one, two] = parsed.subgraphs;
+  assert.deepEqual(
+    parsed.edges.map(({ from, to, fromGroup, toGroup }) => [from, to, fromGroup, toGroup]),
+    [
+      ["start", "a", undefined, one],
+      ["a", "b", undefined, undefined],
+      ["b", "c", one, two],
+    ],
+  );
+
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const { children } = renderMermaidSvg(parsed, dagre);
+    const frames = children
+      .filter(({ attrs }) => attrs.class === "md-mermaid-subgraph")
+      .map((group) => group.children[0].attrs)
+      .map(({ y, height }) => ({ top: Number(y), bottom: Number(y) + Number(height) }));
+    const ends = children
+      .filter(({ tag }) => tag === "path")
+      .map(({ attrs }) => attrs.d.match(/-?[\d.]+/g).map(Number))
+      .map((at) => ({ top: at[1], bottom: at.at(-1) }));
+    const near = (got, wanted) => assert.ok(Math.abs(got - wanted) < 0.01, `${got}, ${wanted}`);
+    near(ends[0].bottom, frames[0].top);
+    near(ends[2].top, frames[0].bottom);
+    near(ends[2].bottom, frames[1].top);
+  } finally {
+    globalThis.document = previous;
+  }
+
+  // One that holds a node of its own name, or nothing, leaves the node.
+  const own = parseMermaid("graph TB\nsubgraph API\nAPI --> DB\nend\nx --> API");
+  assert.deepEqual([...own.nodes.keys()], ["API", "DB", "x"]);
+  const empty = parseMermaid("graph TB\nsubgraph API\nend\nx --> API");
+  assert.deepEqual([...empty.nodes.keys()], ["x", "API"]);
+});
+
+test("a message to oneself keeps its line breaks", () => {
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const { children } = renderMermaidSvg(parseMermaid("sequenceDiagram\nA->>A: first<br/>second"));
+    const lines = children.filter(({ attrs }) => attrs.class === "md-mermaid-edge-text");
+    assert.deepEqual(
+      lines.map((line) => line.textContent),
+      ["first", "second"],
+    );
+    assert.equal(Number(lines[1].attrs.y) - Number(lines[0].attrs.y), 14);
+  } finally {
+    globalThis.document = previous;
+  }
+});

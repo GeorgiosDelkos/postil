@@ -36,18 +36,36 @@ function parseNodeToken(token) {
 // A label between halves is at most about 500 characters: unbounded, a line of many ` -- ` with
 // no closing arrow had each read to its end, which grows as the square of the line. It starts
 // and ends with no blank: could it take some of the blanks around it, a long run of them was
-// parted in every way there is, which froze the page.
+// parted in every way there is, which froze the page. An arrow may be drawn longer, `---->`,
+// and end in a cross or a circle, `--x`.
 const LABELED = new RegExp(
   [
-    /\s+--\s+(?:((?!--)\S(?:[^>]{0,500}?[^>\s])??)\s+)?(-->|---)\s+/,
-    /\s+-\.\s+(?:((?!\.-)\S(?:[^.]{0,500}?[^.\s])??)\s+)?(\.->|\.-)\s+/,
-    /\s+==\s+(?:((?!==)\S(?:[^=]{0,500}?[^=\s])??)\s+)?(==>|===)\s+/,
+    /\s+--\s+(?:((?!--)\S(?:[^>]{0,500}?[^>\s])??)\s+)?(-{2,20}(?:>{1,2}|[xo])|-{3,20})\s+/,
+    /\s+-\.\s+(?:((?!\.-)\S(?:[^.]{0,500}?[^.\s])??)\s+)?(\.{1,20}-[>xo]?)\s+/,
+    /\s+==\s+(?:((?!==)\S(?:[^=]{0,500}?[^=\s])??)\s+)?(={2,20}[>xo]|={3,20})\s+/,
   ]
     .map((pattern) => pattern.source)
     .join("|"),
   "y",
 );
-const PLAIN = /\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/y;
+// Of a cross or a circle after a line that is one without it, `---x`, a blank follows: `A---ok`
+// is a line to `ok`. Before a line, no name ends in it: `Box--x B` starts at `Box`.
+const PLAIN = new RegExp(
+  `\\s*(${[
+    /<?-{2,}>{1,2}/,
+    /<?-\.+->/,
+    /<?={2,}>/,
+    /(?<!\w)[ox]-{2,}[ox]/,
+    /--[ox]/,
+    /(?:-{3,}|-\.+-|={2,})[ox](?=[\s|])/,
+    /-{3,}/,
+    /-\.+-/,
+    /={3,}/,
+  ]
+    .map((pattern) => pattern.source)
+    .join("|")})(?:\\|([^|]*)\\|)?\\s*`,
+  "y",
+);
 
 // The connector of `line` at `start`, as `{ length, label, style, arrow }`, or null.
 function connectorAt(line, start) {
@@ -188,8 +206,9 @@ export function parseFlowchart(lines, headDirection) {
 
     const subgraph = statement.match(/^subgraph\s+(.*)$/i);
     if (subgraph) {
-      const titled = subgraph[1].match(/^[A-Za-z0-9_.-]+\s*\[([\s\S]*)\]$/);
-      const group = { title: cleanLabel(titled ? titled[1] : subgraph[1]), nodes: new Set() };
+      const titled = subgraph[1].match(/^([A-Za-z0-9_.-]+)\s*\[([\s\S]*)\]$/);
+      const title = cleanLabel(titled ? titled[2] : subgraph[1]);
+      const group = { id: titled ? titled[1] : title, title, nodes: new Set() };
       subgraphs.push(group);
       open.push(group);
       continue;
@@ -206,10 +225,11 @@ export function parseFlowchart(lines, headDirection) {
       continue;
     }
 
+    // Parted at the `&` alone, its blanks left to `nodeOf`: with them in the pattern, a long run
+    // of blanks is read again from each, which grows as its square.
     const groups = segments.map((segment) =>
       segment
-        .trim()
-        .split(/\s+&\s+/)
+        .split(/(?<=\s)&(?=\s)/)
         .map(nodeOf)
         .filter(Boolean),
     );
@@ -222,7 +242,35 @@ export function parseFlowchart(lines, headDirection) {
 
   if (nodes.size === 0) return null;
 
+  joinSubgraphs(nodes, edges, subgraphs);
+
   return { kind: "flowchart", direction, nodes, edges, subgraphs };
+}
+
+// Has each edge from or to the id of a subgraph join one of the nodes inside it, as only nodes
+// are laid out, and name the subgraph in `fromGroup` or `toGroup`, at whose frame it is drawn to
+// end (mermaid-flowchart-view.js). The node its id made goes. A subgraph that holds a node of
+// its own id, or no other node, is not one an edge can join: the id stays that node's.
+function joinSubgraphs(nodes, edges, subgraphs) {
+  const named = subgraphs.filter(({ id, nodes: inside }) => nodes.has(id) && !inside.has(id));
+  const ids = new Set(named.map((group) => group.id));
+  const joined = new Map();
+  for (const group of named) {
+    const inside = [...group.nodes].filter((id) => !ids.has(id));
+    if (inside.length > 0 && !joined.has(group.id)) joined.set(group.id, { group, inside });
+  }
+
+  for (const id of joined.keys()) {
+    nodes.delete(id);
+    for (const group of subgraphs) group.nodes.delete(id);
+  }
+
+  for (const edge of edges) {
+    const from = joined.get(edge.from);
+    const to = joined.get(edge.to);
+    if (from) Object.assign(edge, { from: from.inside.at(-1), fromGroup: from.group });
+    if (to) Object.assign(edge, { to: to.inside[0], toGroup: to.group });
+  }
 }
 
 export function parseStateDiagram(lines) {

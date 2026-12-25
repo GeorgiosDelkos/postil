@@ -163,7 +163,7 @@ function blocksOf(inputLines, depth) {
     const html = htmlBlock(lines, index, within, unclosedHtml);
     if (html) {
       flush();
-      blocks.push(...html.blocks);
+      blocks.push(...html.blocks());
       index = html.end;
       if (html.trailing.trim()) {
         // What follows the closing tag on its line is a line of its own.

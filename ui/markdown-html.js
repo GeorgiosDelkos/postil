@@ -3,24 +3,10 @@
 
 import { inline } from "./markdown-inline.js";
 import { DETAILS_CLOSE, HTML_BLOCK_OPEN, detailsOpening, fenceReader } from "./markdown-lines.js";
-import { closingTag, decodeEntities, parseHtmlAttrs, tagOutsideCode } from "./markdown-text.js";
+import { at, closingTag, decodeEntities, parseHtmlAttrs, tagOutsideCode } from "./markdown-text.js";
 
 const SUMMARY_OPEN = /^\s*<summary(?:\s+[^>]*)?>/i;
 const SUMMARY_CLOSE_TAG = /<\/summary\s*>/iy;
-
-// The tags the global patterns `openings` and `closings` match in `text`, in order. Looked for
-// apart, as a closing tag may stand inside a broken opening one (`<p </p>`). Loops, not
-// `matchAll`, which copies the pattern on each call: in a text of many tags never closed, each
-// line is looked at again for each.
-function tagsIn(text, openings, closings) {
-  const found = [];
-  for (const pattern of [openings, closings]) {
-    pattern.lastIndex = 0;
-    for (let tag = pattern.exec(text); tag; tag = pattern.exec(text)) found.push(tag);
-  }
-
-  return found.length > 1 ? found.sort((a, b) => a.index - b.index) : found;
-}
 
 // What stands between the opening `<tag ...>` on `lines[start]` and the `</tag>` that balances
 // it, tags inside fenced code left aside, as `{ inner, end, trailing }`: `end` is the closing
@@ -41,19 +27,29 @@ function collectHtmlTag(lines, start, tag, unclosed) {
   for (let index = start; index < lines.length; index += 1) {
     const text = index === start ? lines[start].slice(opening[0].length) : lines[index];
     if (index === start || !inFence(text)) {
-      for (const found of tagsIn(text, openings, closings)) {
-        const closes = found[0][1] === "/";
-        if (closes) {
-          sawClose = true;
-          depth -= 1;
-        } else if (!found[0].endsWith("/>")) depth += 1;
+      // Each looked for apart, as a closing tag may stand inside a broken opening one
+      // (`<p </p>`), and no further than the tag that balances. Not with `matchAll`, which
+      // copies the pattern on each call: in a text of many tags never closed, each line is
+      // looked at again for each.
+      let opens = at(openings, text, 0);
+      let closes = at(closings, text, 0);
+      while (opens || closes) {
+        if (!closes || (opens && opens.index < closes.index)) {
+          if (!opens[0].endsWith("/>")) depth += 1;
+          opens = openings.exec(text);
+          continue;
+        }
 
+        sawClose = true;
+        depth -= 1;
         if (depth === 0) {
-          parts.push(text.slice(0, found.index));
-          const trailing = text.slice(found.index + found[0].length);
+          parts.push(text.slice(0, closes.index));
+          const trailing = text.slice(closes.index + closes[0].length);
 
           return { inner: parts.join("\n"), end: index, trailing };
         }
+
+        closes = closings.exec(text);
       }
     }
 
@@ -66,8 +62,9 @@ function collectHtmlTag(lines, start, tag, unclosed) {
 }
 
 // The HTML block that `lines[start]` opens, as `{ blocks, end, trailing }` (`collectHtmlTag`),
-// or null when it opens none, one that is not closed, or a list or
-// table with nothing in it.
+// or null when it opens none, one that is not closed, or a list or table with nothing in it.
+// `blocks()` reads its blocks: a file's footnotes are numbered as they are read, so what stands
+// above it is read before.
 export function htmlBlock(lines, start, read, unclosed) {
   const opening = lines[start].match(HTML_BLOCK_OPEN);
   if (!opening) return null;
@@ -79,20 +76,20 @@ export function htmlBlock(lines, start, read, unclosed) {
   return blocks && { blocks, end: found.end, trailing: found.trailing };
 }
 
-// The blocks of an HTML `tag` with `inner` inside it, or null for a list with no item
-// and a table with no cell.
+// Reads the blocks of an HTML `tag` with `inner` inside it once called; null for a list with no
+// item and a table with no cell.
 function blocksIn(tag, attrs, inner, read) {
   const lines = () => inner.trim().split("\n");
   if (/^h[1-6]$/.test(tag)) {
-    return [{ type: "heading", level: Number(tag[1]), inline: inline(inner.trim()) }];
+    return () => [{ type: "heading", level: Number(tag[1]), inline: inline(inner.trim()) }];
   }
-  if (tag === "pre") return [preBlock(inner)];
-  if (tag === "blockquote") return [{ type: "quote", blocks: read(lines()) }];
+  if (tag === "pre") return () => [preBlock(inner)];
+  if (tag === "blockquote") return () => [{ type: "quote", blocks: read(lines()) }];
   if (tag === "ul" || tag === "ol") return listBlocks(tag, attrs, inner, read);
   if (tag === "table") return tableBlocks(inner);
 
   // Container tags (`p`, `div`, `section`, `center`, etc.): unwrap and render inner Markdown/HTML.
-  return read(lines());
+  return () => read(lines());
 }
 
 function preBlock(inner) {
@@ -125,19 +122,19 @@ function insideEach(html, tag) {
 }
 
 function listBlocks(tag, attrs, inner, read) {
-  const items = insideEach(inner, "li").map((item) => ({
-    task: null,
-    blocks: read(item.trim().split("\n")),
-  }));
-  if (items.length === 0) return null;
+  const found = insideEach(inner, "li");
+  if (found.length === 0) return null;
 
-  const block = { type: "list", ordered: tag === "ol", loose: false, items };
-  if (block.ordered) {
-    const start = Number(parseHtmlAttrs(attrs).start);
-    block.start = Number.isFinite(start) && start > 0 ? start : 1;
-  }
+  return () => {
+    const items = found.map((item) => ({ task: null, blocks: read(item.trim().split("\n")) }));
+    const block = { type: "list", ordered: tag === "ol", loose: false, items };
+    if (block.ordered) {
+      const start = Number(parseHtmlAttrs(attrs).start);
+      block.start = Number.isFinite(start) && start > 0 ? start : 1;
+    }
 
-  return [block];
+    return [block];
+  };
 }
 
 function tableBlocks(inner) {
@@ -146,15 +143,16 @@ function tableBlocks(inner) {
     .filter((row) => row.length > 0);
   if (rows.length === 0) return null;
 
-  const columns = Array.from({ length: Math.max(...rows.map((row) => row.length)) }, (_, at) => at);
-  const filled = (row) => columns.map((at) => row[at]?.inline ?? []);
+  const width = Math.max(...rows.map((row) => row.length));
+  const columns = Array.from({ length: width }, (_, column) => column);
+  const filled = (row) => columns.map((column) => inline(row[column]?.inner ?? ""));
   const [first] = rows;
   const headed = first.some((cell) => cell.isHeader);
 
-  return [
+  return () => [
     {
       type: "table",
-      align: columns.map((at) => first[at]?.align ?? null),
+      align: columns.map((column) => first[column]?.align ?? null),
       header: filled(headed ? first : []),
       rows: (headed ? rows.slice(1) : rows).map(filled),
     },
@@ -171,7 +169,7 @@ function cellsOf(row) {
     return {
       isHeader: tag.toLowerCase() === "th",
       align: ["left", "center", "right"].includes(align) ? align : null,
-      inline: inline(inner.trim()),
+      inner: inner.trim(),
     };
   });
 }
