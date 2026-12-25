@@ -1,7 +1,7 @@
 // The layout of the map's diagrams, by dagre (ui/vendor/): where each card, boundary, edge and
 // edge label is, in CSS px at zoom 1.
 
-import { addTo, boundaries } from "./diagram.js";
+import { addTo, boundaries, edgeLabel } from "./diagram.js";
 
 // A node's card in CSS px, at zoom 1: a header row (kind icon or step badge + label) and up to
 // two wrapped summary lines. Fixed, so a change of the code font never lays the diagram out again.
@@ -57,7 +57,7 @@ export function layoutDiagram(diagram, dagre, cache) {
     let labelPos = geometry.labelPos[index] ?? null;
     if (!labelPos && edge.label && !geometry.points[index]) {
       if (!geometry.spots.has(index)) {
-        const half = { x: Math.min(26, edge.label.trim().length) * 3 + 8, y: 10 };
+        const half = { x: edgeLabel(edge.label).width / 2, y: 10 };
         geometry.spots.set(index, clearSpot(points, nodes, half));
       }
       labelPos = geometry.spots.get(index);
@@ -188,7 +188,7 @@ function layoutWith(diagram, dagre) {
         const label = edge.label ? edge.label.trim() : "";
         const edgeAttr = label
           ? {
-              width: Math.min(28, label.length) * 6.2 + 18,
+              width: edgeLabel(label).width + 6,
               height: 22,
               labelpos: "c",
             }
