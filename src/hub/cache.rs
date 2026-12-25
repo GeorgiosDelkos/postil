@@ -17,6 +17,7 @@ use crate::files::{Stored, load_versioned, load_versioned_migrating, save_json_r
 use crate::lane::WorkKind;
 use crate::memory::HubMemoryHit;
 use crate::repo::Repo;
+use crate::thread::PullState;
 
 pub(super) enum SyncFetch {
     Stale,
@@ -24,6 +25,9 @@ pub(super) enum SyncFetch {
     Updated {
         items: Vec<HubItem>,
         etag: Option<String>,
+        /// How the pull requests gone from GitHub's open list ended, by number
+        /// ([`super::ended::settle_gone`]).
+        ended: HashMap<u64, PullState>,
         /// When the full fetch started and landed, when it is another window's taken from the
         /// cache (`adopt_cache`) rather than made now.
         adopted: Option<(u64, u64)>,

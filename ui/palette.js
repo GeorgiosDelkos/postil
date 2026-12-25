@@ -103,7 +103,7 @@ export function palette({
       const row = el("div", "palette-row");
       row.id = `${dialogEl.id}-${index}`;
       row.setAttribute("role", "option");
-      row.append(uiIcon(entry.icon), el("span", "palette-label", entry.label));
+      row.append(uiIcon(entry.icon, "", entry.kind), el("span", "palette-label", entry.label));
       if (entry.place) row.append(el("span", "palette-place", entry.place));
       if (entry.tag) row.append(el("span", "palette-tag num", entry.tag));
       if (entry.key) row.append(el("kbd", "", entry.key));
