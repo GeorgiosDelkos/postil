@@ -212,35 +212,83 @@ test("postedReviewLine says what a posted review went to GitHub as, and why by w
 test("noFindingsText waits only while the review still runs", () => {
   assert.equal(noFindingsText("running"), "No findings yet.");
   assert.equal(noFindingsText("completed"), "The reviewers found nothing to raise.");
-  assert.doesNotMatch(noFindingsText("failed"), /yet/);
+  assert.match(noFindingsText("failed"), /failed before/);
+  assert.match(noFindingsText("stopped"), /stopped before/);
+});
+
+test("prReviewDock has one lead for a review that did not run to its end", () => {
+  const lead = (standing) => {
+    const { post, ready, retry, next } = prReviewDock({ canRetry: true, ...standing });
+
+    return { post, ready, retry, next };
+  };
+
+  // Nothing to post: Retry leads, and Post, which would be off, stands by.
+  assert.deepEqual(lead({ empty: true }), {
+    post: "aside",
+    ready: null,
+    retry: "main",
+    next: false,
+  });
+  // Something found or written: posting it leads.
+  assert.deepEqual(lead({ drafted: true }), {
+    post: "main",
+    ready: null,
+    retry: "aside",
+    next: false,
+  });
+  // Posted: posting again is no step forward, running it again is.
+  assert.deepEqual(lead({ posted: true, drafted: true }), {
+    post: "more",
+    ready: null,
+    retry: "main",
+    next: false,
+  });
+  assert.deepEqual(lead({ empty: true, ready: { next: "ready" } }), {
+    post: "aside",
+    ready: "main",
+    retry: "aside",
+    next: false,
+  });
+  // A fix still to start leads whatever else there is.
+  assert.equal(lead({ posted: true, pendingFix: true, empty: true }).retry, "aside");
 });
 
 test("prReviewDock puts Mark ready first for a reviewed draft and never leads with posting again", () => {
   const done = { next: "ready" };
   // The stage says Mark ready, and nothing waits to be posted: it leads, Approve stands by.
-  assert.deepEqual(prReviewDock({ ready: done }), { post: "aside", ready: "main", next: false });
+  assert.deepEqual(prReviewDock({ ready: done }), {
+    post: "aside",
+    ready: "main",
+    retry: null,
+    next: false,
+  });
   // Posted: posting again is in the drawer, Mark ready leads.
   assert.deepEqual(prReviewDock({ posted: true, ready: done }), {
     post: "more",
     ready: "main",
+    retry: null,
     next: false,
   });
   // A review not posted yet, which the stage waits for: Post leads, Mark ready stands by.
   assert.deepEqual(prReviewDock({ ready: { next: "submit" } }), {
     post: "main",
     ready: "aside",
+    retry: null,
     next: false,
   });
   // Something written waits to be posted: Post leads, Mark ready stands by.
   assert.deepEqual(prReviewDock({ drafted: true, ready: done }), {
     post: "main",
     ready: "aside",
+    retry: null,
     next: false,
   });
   // Findings open: the stage says fix, so Post and fix leads.
   assert.deepEqual(prReviewDock({ drafted: true, canFix: true, ready: { next: "fix" } }), {
     post: "main",
     ready: "aside",
+    retry: null,
     next: false,
   });
   // Posted, and the stage waits for something this dock does not do (a review of newer
@@ -250,6 +298,7 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
     assert.deepEqual(prReviewDock({ posted: true, ready: { next } }), {
       post: "more",
       ready: "aside",
+      retry: null,
       next: true,
     });
   }
@@ -259,35 +308,50 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
     assert.deepEqual(prReviewDock({ posted: true, ready: { next } }), {
       post: "more",
       ready: null,
+      retry: null,
       next: true,
     });
-    assert.deepEqual(prReviewDock({ ready: { next } }), { post: "main", ready: null, next: false });
+    assert.deepEqual(prReviewDock({ ready: { next } }), {
+      post: "main",
+      ready: null,
+      retry: null,
+      next: false,
+    });
   }
 
   // A ready pull request offers no Mark ready; once posted, nothing here leads but Next.
-  assert.deepEqual(prReviewDock({}), { post: "main", ready: null, next: false });
-  assert.deepEqual(prReviewDock({ posted: true }), { post: "more", ready: null, next: true });
+  assert.deepEqual(prReviewDock({}), { post: "main", ready: null, retry: null, next: false });
+  assert.deepEqual(prReviewDock({ posted: true }), {
+    post: "more",
+    ready: null,
+    retry: null,
+    next: true,
+  });
   // Posted with findings kept: Post starts their fix, which still leads.
   assert.deepEqual(prReviewDock({ posted: true, canFix: true }), {
     post: "main",
     ready: null,
+    retry: null,
     next: false,
   });
   // Posted but not recorded: Post stays in view (it says Posted, disabled), Mark ready leads.
   assert.deepEqual(prReviewDock({ unrecorded: true, drafted: true, ready: done }), {
     post: "aside",
     ready: "main",
+    retry: null,
     next: false,
   });
   assert.deepEqual(prReviewDock({ unrecorded: true, drafted: true }), {
     post: "main",
     ready: null,
+    retry: null,
     next: false,
   });
   // A fix that failed to start after posting is retried first.
   assert.deepEqual(prReviewDock({ posted: true, pendingFix: true, ready: done }), {
     post: "main",
     ready: "aside",
+    retry: null,
     next: false,
   });
 });

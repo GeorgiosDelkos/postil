@@ -910,7 +910,8 @@ export function runsView({
     ];
   }
 
-  function retryButton(pipeline) {
+  // Runs `pipeline` again from where it ended. It leads the dock unless something else does.
+  function retryButton(pipeline, main = true) {
     const button = pill(
       "Retry",
       async () => {
@@ -924,10 +925,10 @@ export function runsView({
           button.disabled = false;
         }
       },
-      { main: true, tone: "magenta", icon: "refresh", key: `retry:${pipeline.id}` },
+      { main, tone: main ? "magenta" : null, icon: "refresh", key: `retry:${pipeline.id}` },
     );
 
-    return leads(button);
+    return main ? leads(button) : button;
   }
 
   // Leads to the lane picker of the item whose pipeline `pipeline` can no longer run: a new lane
@@ -984,9 +985,7 @@ export function runsView({
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
-    if (canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null)) {
-      acts.push(retryButton(pipeline));
-    }
+    const canRetry = canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
 
     const tools = [];
     if (!busy) {
@@ -1004,6 +1003,7 @@ export function runsView({
     const built = prReview.build(pipeline, {
       activeTab,
       ready,
+      canRetry,
       onTabChange: (tab) => {
         ui.prViewTab.set(pipeline.id, tab);
         redrawDetail();
@@ -1015,6 +1015,9 @@ export function runsView({
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
+    // What leads stands last. The Audit side has nothing else to lead.
+    if (canRetry && built.retry === "aside") allActs.unshift(retryButton(pipeline, false));
+    else if (canRetry) allActs.push(retryButton(pipeline));
     drawFrame(built.head, {
       tools: [...built.tools, ...tools],
       acts: allActs,

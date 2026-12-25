@@ -12,6 +12,7 @@ import { reviewDrafts } from "./pr-review-drafts.js";
 import { reviewPoster } from "./pr-review-post.js";
 import {
   autoPrVerdict,
+  endedEarly,
   partlyRead,
   postedReviewLine,
   prReviewDock,
@@ -72,7 +73,8 @@ export function prReviewPanel({
 
   // `ready` is what the Review stage says of the pull request while it is an open draft, and
   // the way to mark it ready (hub-item-actions.js, `draftReviewStep`); null otherwise.
-  function build(pr, { activeTab, onTabChange, auditSections, ready }) {
+  // `canRetry` is whether the caller has a Retry for it, which goes where `retry` says.
+  function build(pr, { activeTab, onTabChange, auditSections, ready, canRetry }) {
     // Read at once, so that no count leaves out the comments saved in an earlier session.
     if (drafts.isMissing(pr)) queueMicrotask(() => void drafts.load(pr));
 
@@ -111,7 +113,7 @@ export function prReviewPanel({
     return {
       head: headOf(pr, standing, counts.total),
       tools,
-      ...dockOf(pr, standing, ready),
+      ...dockOf(pr, standing, ready, canRetry),
       say: {
         key: `pr-summary:${pr.id}`,
         focusKey: `pr-summary:${pr.number}`,
@@ -150,11 +152,21 @@ export function prReviewPanel({
     if (pendingFix) title = "Review posted · Fix pending";
     else if (pr.prReviewSubmitted) title = "Review posted";
 
+    // With comments to post the title says what they go as, and the line under it how it ended.
+    const ended = endedEarly(pr.status);
+    const isTitle = Boolean(ended) && !pr.prReviewSubmitted && drafts.countOf(pr) === 0;
+    if (isTitle) title = ended;
+
     return hero({
       tone: busy ? "work" : "you",
       icon: "shieldCheck",
       title,
-      sub: [busy && "Agents are still reading", total, postedReviewLine(pr.prReviewSubmitted)],
+      sub: [
+        busy && "Agents are still reading",
+        !isTitle && ended,
+        total,
+        postedReviewLine(pr.prReviewSubmitted),
+      ],
       busy,
     });
   }
@@ -217,14 +229,16 @@ export function prReviewPanel({
     return sections;
   }
 
-  // The dock of review `pr`: `acts` in it, `more` in its drawer, `next` whether nothing here
-  // leads, so its Next goes last, and `focusMain` whether what leads takes the focus.
-  function dockOf(pr, { doing, unrecorded, pendingFix }, ready) {
+  // The dock of review `pr`: `acts` in it, `more` in its drawer, `retry` where its Retry goes
+  // when it `canRetry`, `next` whether nothing here leads, so its Next goes last, and
+  // `focusMain` whether what leads takes the focus.
+  function dockOf(pr, { doing, unrecorded, pendingFix }, ready, canRetry) {
     const { refs, canFix } = branchesOf(pr);
     const { isAnyKept, isSummaryWritten } = drafts.draftedOf(pr);
     const posted = Boolean(pr.prReviewSubmitted);
     // Whether the main button starts the fix of what is kept: with the post, or alone after it.
     const fixes = canFix && isAnyKept && !pendingFix && !unrecorded;
+    const isEmpty = !pendingFix && pr.status !== "completed" && !isAnyKept && !isSummaryWritten;
     const dock = prReviewDock({
       posted,
       unrecorded,
@@ -232,6 +246,8 @@ export function prReviewPanel({
       canFix: fixes,
       drafted: isAnyKept || isSummaryWritten,
       ready,
+      canRetry,
+      empty: isEmpty,
     });
 
     let label = "Post";
@@ -244,7 +260,6 @@ export function prReviewPanel({
 
     const isLoading = drafts.pullOf(pr.number).loading;
     const isOff = doing !== null || unrecorded || isLoading;
-    const isEmpty = !pendingFix && pr.status !== "completed" && !isAnyKept && !isSummaryWritten;
     const run = () => {
       if (pendingFix) return poster.retryFix(pr);
       if (fixes && posted) return poster.fix(pr, refs);
@@ -290,6 +305,7 @@ export function prReviewPanel({
     return {
       acts,
       more: dock.post === "more" ? [post] : [],
+      retry: dock.retry,
       next: dock.next,
       focusMain: (posted || unrecorded) && poster.takeJustPosted(pr),
     };

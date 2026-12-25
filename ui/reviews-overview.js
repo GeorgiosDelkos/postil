@@ -145,8 +145,18 @@ export function partlyRead(leftOut) {
 // What the findings of a review with none say, by the status of its review.
 export function noFindingsText(prStatus) {
   if (prStatus === "completed") return "The reviewers found nothing to raise.";
-  if (prStatus === "failed" || prStatus === "stopped") return "The review ended with no findings.";
+  if (prStatus === "failed") return "The review failed before it reported any findings.";
+  if (prStatus === "stopped") return "The review was stopped before it reported any findings.";
+
   return "No findings yet.";
+}
+
+// How a review that did not run to its end ended, in words, or null for any other.
+export function endedEarly(prStatus) {
+  if (prStatus === "failed") return "Review failed";
+  if (prStatus === "stopped") return "Review stopped";
+
+  return null;
 }
 
 // Where the dock of a read-only review of a pull request puts Post and Mark ready: "main"
@@ -159,8 +169,10 @@ export function noFindingsText(prStatus) {
 // review is posted, posting it again is no step forward: it goes to the drawer. Mark ready
 // leads where the stage says it is next and nothing written waits to be posted; while the
 // work has a run to answer, commits to push or work to see, it is not offered, as in the
-// Review stage's own dock (`reviewStageActs`). `next` is whether nothing here leads, so the
-// dock's Next, to what waits, goes last.
+// Review stage's own dock (`reviewStageActs`). `canRetry` is whether the review, failed or
+// stopped, can run again: its Retry leads where nothing else does, `empty` (nothing to post
+// yet) included. `next` is whether nothing here leads, so the dock's Next, to what waits, goes
+// last.
 export function prReviewDock({
   posted = false,
   unrecorded = false,
@@ -168,6 +180,8 @@ export function prReviewDock({
   canFix = false,
   drafted = false,
   ready = null,
+  canRetry = false,
+  empty = false,
 } = {}) {
   const offered = ready && !["respond", "work", "push"].includes(ready.next) ? ready : null;
   const repost = posted && !unrecorded && !pendingFix && !canFix;
@@ -176,10 +190,13 @@ export function prReviewDock({
     offered.next === "ready" &&
     !pendingFix &&
     (posted || unrecorded || !drafted);
-  const post = pendingFix ? "main" : repost ? "more" : readyLeads ? "aside" : "main";
+  const waits = readyLeads || (canRetry && empty);
+  const post = pendingFix ? "main" : repost ? "more" : waits ? "aside" : "main";
   const readyAt = offered ? (readyLeads ? "main" : "aside") : null;
+  const isLed = post === "main" || readyAt === "main";
+  const retry = canRetry ? (isLed ? "aside" : "main") : null;
 
-  return { post, ready: readyAt, next: post !== "main" && readyAt !== "main" };
+  return { post, ready: readyAt, retry, next: !isLed && retry !== "main" };
 }
 
 export function verdictMeta(verdict) {

@@ -209,7 +209,8 @@ Rules for this app:
   be posted, asks first where the review is not done, and is not offered while the work has
   a run to answer, commits to push or work to see. Once the review is posted, posting it
   again is in the drawer, never the main action; when nothing else leads, the dock's Next
-  does. The head says what the review went to GitHub as, and why when GitHub took it as a
+  does. A review that failed or was stopped says so in its head, and its Retry leads where
+  nothing else does: with nothing found or written, Post stands by. The head says what the review went to GitHub as, and why when GitHub took it as a
   comment: the server keeps the verdict asked for (`PrSubmitted.requested`) beside the one
   GitHub took.
 - **A pull request is merged from the work that opened it.** Its Merge stage's work side is a
