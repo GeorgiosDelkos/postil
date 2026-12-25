@@ -98,7 +98,6 @@ export function buildMergeChecklistStage(
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
   const checks = checksLamp(prHub);
-  const hold = mergeHold(prHub);
 
   const acts = [];
   if (conflicts) {
@@ -114,6 +113,7 @@ export function buildMergeChecklistStage(
   // The Review stage says what is next for a draft: until that is to mark it ready, the way
   // there leads, and Mark ready stands by, asking once more.
   const reviewStage = reviewStageOf(item);
+  const hold = mergeHold(prHub, { answered: reviewStage?.next === "merge" });
   const standing = reviewStage?.review ?? null;
   const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing };
   const lights = mergeLamps(item, facts);

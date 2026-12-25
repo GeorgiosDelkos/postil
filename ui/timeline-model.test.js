@@ -822,6 +822,8 @@ test("a pull request GitHub holds is not said to be ready to merge", () => {
     [after.next, after.headline],
     ["review", "3 findings posted before the last commits"],
   );
+  const cleared = stagesOf({ headOid: "b", reviewDecision: "APPROVED" }, found).review_ci;
+  assert.equal(cleared.next, "merge", "someone approved the new commits");
   assert.equal(stagesOf({ headOid: "b", settling: true }).review_ci.review.state, "done");
 
   const rebased = stagesOf({ headOid: "a", mergeMethod: "rebase" }).merge;

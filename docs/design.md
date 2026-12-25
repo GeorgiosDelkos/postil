@@ -258,8 +258,8 @@ Rules for this app:
   not mean that GitHub takes a merge, so `mergeHold` (ui/hub.js) names what still holds one back,
   and the timeline, the Review and Merge stages and the work's dock all read it there: a merge
   queue it is in, an approving review a rule requires, a base branch it is behind, checks that
-  ended with no result (cancelled, stale) or that GitHub alone says do not pass, auto-merge that
-  is on, changes asked for, another branch rule, or GitHub still working out whether it merges,
+  ended with no result (cancelled, stale) or that GitHub alone says do not pass, changes asked
+  for, auto-merge that is on, another branch rule, or GitHub still working out whether it merges,
   which is said as such and never as "No conflicts". They are told in that order: auto-merge
   waits for ever for what someone must do, and a rule that waits for checks still running or
   failing is not named, as the checks are. Merge
@@ -277,8 +277,10 @@ Rules for this app:
     after, and an approval only of the commit the pull request is at.
   - A check run again on one commit by the same event counts as it last went (`latest_checks`,
     src/github/check_runs.rs). A push and the pull request each start a workflow of their own, and
-    both results count. `gh` does not tell the event, so it is asked for where one check has two
-    results that differ; unread, both count.
+    both results count. `gh` does not tell the event, so it is asked for where a check that
+    did not pass has a later run that stands differently. Unread, the checks are pending: a failure
+    made of a doubt would be told as news, and Autopilot would fix it. Two jobs of one name in one
+    run are two checks.
   - A read-only review, posted or not, is of the head it read: once the pull request is at
     another, whoever pushed, it is of before (`reviewStanding`).
   - The same query gives the issues GitHub links each pull request to (`github_links`): one

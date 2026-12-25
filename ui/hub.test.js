@@ -896,6 +896,10 @@ test("what GitHub holds a pull request back for is named, and nothing where it m
   }
   const asked = { mergeState: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" };
   assert.deepEqual(held(asked), ["changes", false]);
+  assert.deepEqual(held({ ...asked, autoMerge: true }), ["changes", false]);
+  const unruled = { kind: "pullRequest", reviewDecision: "CHANGES_REQUESTED", mergeState: "CLEAN" };
+  assert.equal(mergeHold(unruled).id, "changes");
+  assert.equal(mergeHold(unruled, { answered: true }), null, "a fix pushed from here");
 
   // Told of otherwise, and first: a draft, conflicts, a push GitHub has yet to look at.
   assert.equal(held({ mergeState: "BLOCKED", isDraft: true }), null);

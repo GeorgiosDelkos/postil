@@ -842,9 +842,10 @@ const NO_RESULT = new Set(["CANCELLED", "STALE"]);
 // not conflict, from the Hub's `item` of it: `{ id, value, says, waits }`, or null when it can be
 // merged, or when that is not known. `value` is its light's word, `says` the headline, and
 // `waits` whether GitHub or someone else goes on with it, rather than the engineer. The ids:
-// "queue", "review", "behind", "checks", "auto", "changes", "blocked" and "checking". What
-// someone must do comes before auto-merge, which waits for it without a word.
-export function mergeHold(item) {
+// "queue", "review", "behind", "checks", "changes", "auto", "blocked" and "checking". What
+// someone must do comes before auto-merge, which waits for it without a word. `answered` is
+// whether a fix pushed from here dealt with the changes asked for: then only a rule holds it.
+export function mergeHold(item, { answered = false } = {}) {
   if (!item || item.isDraft || item.settling || isConflictingPr(item)) return null;
 
   const hold = (id, value, says, waits) => ({ id, value, says, waits });
@@ -885,12 +886,12 @@ export function mergeHold(item) {
     );
   }
 
-  if (item.autoMerge) {
-    return hold("auto", "Auto-merge", "GitHub merges it once its rules allow it", true);
+  if (item.reviewDecision === "CHANGES_REQUESTED" && (verdict === "BLOCKED" || !answered)) {
+    return hold("changes", "Changes requested", "Changes requested on GitHub", false);
   }
 
-  if (verdict === "BLOCKED" && item.reviewDecision === "CHANGES_REQUESTED") {
-    return hold("changes", "Changes requested", "Changes requested on GitHub", false);
+  if (item.autoMerge) {
+    return hold("auto", "Auto-merge", "GitHub merges it once its rules allow it", true);
   }
 
   if (verdict === "BLOCKED" && !unsettled) {

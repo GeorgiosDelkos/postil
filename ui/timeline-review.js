@@ -62,7 +62,6 @@ export function buildReviewAndCiStage({
     !settling && (prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck));
   const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
   const approvalOf = readiness?.sortedChecks.find((check) => checkState(check) === "WAITING");
-  const hold = mergeHold(prItem);
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
 
@@ -114,6 +113,7 @@ export function buildReviewAndCiStage({
     reviewClearedWithoutFix,
     postedUnfixedFindingsCount,
   } = posted;
+  const hold = mergeHold(prItem, { answered: fixSuppressesChangesRequested });
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
   );
@@ -272,7 +272,7 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "review";
       headline = `${countText(postedUnfixedFindingsCount, "finding")} posted before the last commits`;
-    } else if (postedUnfixedFindingsCount > 0 && standing.state !== "stale") {
+    } else if (postedUnfixedFindingsCount > 0 && standing.state === "open") {
       state = "attention";
       next = "fix";
       headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;
@@ -425,6 +425,8 @@ export function buildMergeStage({
     closed: prClosed,
   } = pullRequestFacts(prItem, pr);
 
+  const hold = mergeHold(prItem, { answered: reviewCiNext === "merge" });
+
   let state = "upcoming";
   let headline = "Auto-retires once merged";
   let subline = "";
@@ -441,8 +443,8 @@ export function buildMergeStage({
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
-  } else if (hasPr && prOpen && mergeHold(prItem)) {
-    headline = mergeHold(prItem).says;
+  } else if (hasPr && prOpen && hold) {
+    headline = hold.says;
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;

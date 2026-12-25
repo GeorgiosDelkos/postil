@@ -617,7 +617,7 @@ fn not_my_issue(rule: AutopilotRule, item: &HubItem) -> AutopilotRecord {
         format!("Issue author `{}` is not current GitHub user", item.author)
     } else {
         format!(
-            "Issue by `{}`, assigned to `{}`, is not the current GitHub user's",
+            "Issue by `{}`, assigned to `{}`, is not the current GitHub user's own",
             item.author,
             item.assignees.join("`, `")
         )

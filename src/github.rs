@@ -1548,7 +1548,13 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
     // Pending on someone's approval (a deployment's protection rule): it may wait for days,
     // and hides no failure meanwhile.
     let mut saw_waiting = false;
-    for entry in items {
+    for entry in &items {
+        // A pass or a failure made of a doubt would be told as news, and the fix rule act on it.
+        if check_runs::awaits_source(entry, &items) {
+            saw_pending = true;
+            continue;
+        }
+
         let non_empty = |key: &str| {
             entry
                 .get(key)
