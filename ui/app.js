@@ -2061,11 +2061,17 @@ const liveQuotas = usageBar({
   openUsage: () => usage.open(),
 });
 
+// Whether hippius-mem was ready when `showMemoryState` last looked.
+let wasMemoryReady = false;
+
 // Shows where team memory stands in the top bar, and lights the settings button while it is set
-// up and cannot work. Found ready, it is asked again for what it could not answer before.
+// up and cannot work. Once it is found ready, it is asked again for what it could not answer
+// before; not at every change of the settings, as each ask may hold it for its whole time limit.
 function showMemoryState(memoryView = settings?.view?.()?.memory) {
   memoryRing.setMemory(memoryView, state.settings?.agentMemory ?? false);
-  if (memoryView?.state?.kind === "ready") tied.askIfFailed();
+  const isReady = memoryView?.state?.kind === "ready";
+  if (isReady && !wasMemoryReady) tied.askIfFailed();
+  wasMemoryReady = isReady;
   const mem = memoryBackendSummary(memoryView);
   const isBroken = mem.kind === "missing";
   $("memory-dot").hidden = !isBroken;

@@ -155,6 +155,9 @@ export function fileMemories({ onChange, onLoad = () => {} }) {
       return;
     }
 
+    // An ask under way ends the pause: the next plain ask goes on with it, rather than stop it
+    // and ask nothing.
+    failedAt = -Infinity;
     const isSameFile = load?.path === path;
     const known = !now && isSameFile && load.state === "ready" ? load : null;
     if (!known) {

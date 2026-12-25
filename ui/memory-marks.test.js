@@ -231,10 +231,14 @@ test("a failed load says why, and is asked again once hippius-mem is ready", (t)
     assert.equal(replies.length, 1);
     memories.askIfFailed();
     assert.equal(replies.length, 2);
-    replies[1](found);
+
+    // Read again before the answer: the load goes on, though the failure is recent.
+    memories.ask("b.rs");
+    assert.equal(replies.length, 3);
+    replies[2](found);
     await settle();
     assert.deepEqual([loads.at(-1).path, loads.at(-1).state], ["b.rs", "ready"]);
 
     memories.askIfFailed();
-    assert.equal(replies.length, 2, "nothing to ask again for");
+    assert.equal(replies.length, 3, "nothing to ask again for");
   }));
