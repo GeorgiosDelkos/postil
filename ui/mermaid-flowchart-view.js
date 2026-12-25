@@ -9,9 +9,13 @@ const PAD = 16;
 
 export function renderFlowchartSvg(parsed, dagre) {
   const { boxes, routes } = layoutFlowchart(parsed, dagre);
-  const groups = parsed.subgraphs
-    .filter((subgraph) => subgraph.nodes.size > 0)
-    .map((subgraph) => groupBox(subgraph, boxes));
+  const frames = new Map(
+    parsed.subgraphs
+      .filter((subgraph) => subgraph.nodes.size > 0)
+      .map((subgraph) => [subgraph, groupBox(subgraph, boxes)]),
+  );
+  const groups = [...frames.values()];
+  for (const route of routes) route.points = betweenFrames(route, frames);
 
   const points = routes.flatMap((route) => route.points);
   const area = boundsOf([...boxes.values(), ...groups], points);
@@ -75,6 +79,43 @@ function groupBox(subgraph, boxes) {
     width: inside.width + 28,
     height: inside.height + 42,
   };
+}
+
+// The points of `route`, cut at the frame of the subgraph its edge comes from or goes to.
+function betweenFrames({ edge, points }, frames) {
+  const cut = cutAt(points, frames.get(edge.toGroup));
+
+  return cutAt(cut.toReversed(), frames.get(edge.fromGroup)).toReversed();
+}
+
+// `points` up to where they enter `frame`, to stay inside it; all of them when there is no
+// frame, or when they never leave it.
+function cutAt(points, frame) {
+  if (!frame) return points;
+
+  const right = frame.x + frame.width;
+  const bottom = frame.y + frame.height;
+  const last = points.findLastIndex(
+    ({ x, y }) => x < frame.x || x > right || y < frame.y || y > bottom,
+  );
+  if (last === -1 || last === points.length - 1) return points;
+
+  // How far along the line from the last point outside to the next, inside, it is within the
+  // frame's sides, then within its top and bottom: the later of the two is where it enters.
+  const from = points[last];
+  const to = points[last + 1];
+  const enters = (start, end, low, high) => {
+    if (start < low) return (low - start) / (end - start);
+
+    return start > high ? (high - start) / (end - start) : 0;
+  };
+  const along = Math.max(
+    enters(from.x, to.x, frame.x, right),
+    enters(from.y, to.y, frame.y, bottom),
+  );
+  const entry = { x: from.x + (to.x - from.x) * along, y: from.y + (to.y - from.y) * along };
+
+  return [...points.slice(0, last + 1), entry];
 }
 
 function groupNode({ title, x, y, width, height }) {

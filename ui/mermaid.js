@@ -20,7 +20,12 @@ export function parseMermaid(source) {
 
   const [first, ...rest] = lines;
   const flowchart = first.match(/^(?:flowchart|graph)(?:\s+(TB|TD|BT|RL|LR))?\b/i);
-  if (flowchart) return parseFlowchart(rest, directionNamed(flowchart[1] ?? "TB"));
+  if (flowchart) {
+    // The diagram may start on the same line: `graph LR; A-->B`.
+    const after = first.slice(flowchart[0].length).match(/^\s*;(.*)$/)?.[1] ?? "";
+
+    return parseFlowchart([after, ...rest], directionNamed(flowchart[1] ?? "TB"));
+  }
   if (/^sequenceDiagram\b/i.test(first)) return parseSequence(rest);
   if (/^stateDiagram(?:-v2)?\b/i.test(first)) return parseStateDiagram(rest);
 

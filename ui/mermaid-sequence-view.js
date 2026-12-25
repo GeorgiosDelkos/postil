@@ -10,11 +10,21 @@ const HEAD_HEIGHT = 34;
 const GAP = 46;
 // Where the frames start and end, a little outside the participants.
 const FRAME_X = PAD_X - 10;
+// How far a message to oneself loops out, and where its text starts after that.
+const LOOP_WIDTH = 34;
+const LOOP_TEXT_GAP = 6;
 
 export function renderSequenceSvg(parsed) {
-  const { columns, width } = columnsOf(parsed.participants);
+  const { columns, width: columnsWidth } = columnsOf(parsed.participants);
   const { placed, frames, bottom } = rowsOf(parsed.events);
   const footY = bottom + 10;
+  const centerOf = (id) => columns.get(id).cx;
+
+  // The text beside a loop may reach past the last participant.
+  const width = placed
+    .filter((event) => event.type === "message" && event.from === event.to)
+    .map(({ to, lines }) => centerOf(to) + LOOP_WIDTH + LOOP_TEXT_GAP + longest(lines) * 6.8)
+    .reduce((most, end) => Math.max(most, Math.ceil(end + PAD_X)), columnsWidth);
 
   const svg = drawing("Mermaid sequence diagram", {
     x: 0,
@@ -30,7 +40,6 @@ export function renderSequenceSvg(parsed) {
   for (const frame of frames) svg.append(frameNode(frame, width));
   for (const column of columns.values()) svg.append(...participantNodes(column, footY));
 
-  const centerOf = (id) => columns.get(id).cx;
   for (const event of placed) {
     if (event.type === "note") svg.append(noteNode(event, event.targets.map(centerOf), width));
     else if (event.from === event.to) appendSelfMessage(svg, event, centerOf(event.to), arrow.url);
@@ -168,8 +177,8 @@ const messageClass = (message) => `md-mermaid-edge${message.dashed ? " dotted" :
 
 // A message of the participant at `x` to itself: a loop beside its line.
 function appendSelfMessage(svg, message, x, arrow) {
-  const { y, text } = message;
-  const right = x + 34;
+  const { y, lines } = message;
+  const right = x + LOOP_WIDTH;
   const bottom = y + 22;
   svg.append(
     svgEl("path", {
@@ -178,8 +187,14 @@ function appendSelfMessage(svg, message, x, arrow) {
       "marker-end": arrow,
     }),
   );
-  if (text) {
-    svg.append(svgEl("text", { x: right + 6, y: y + 15, class: "md-mermaid-edge-text" }, text));
+
+  // Its last line of text beside the loop, the others above it, in the room its row has.
+  for (const [index, line] of lines.entries()) {
+    const lineY = y + 15 - (lines.length - 1 - index) * 14;
+    if (line) {
+      const attrs = { x: right + LOOP_TEXT_GAP, y: lineY, class: "md-mermaid-edge-text" };
+      svg.append(svgEl("text", attrs, line));
+    }
   }
 }
 

@@ -326,3 +326,196 @@ test("reserved Object.prototype node ids lay out without polluting Object.protot
     globalThis.document = previous;
   }
 });
+
+test("longer arrows, crosses and circles are read as links, spaced or not", () => {
+  const edgeOf = (line) => {
+    const { edges } = parseMermaid(`graph TB\n${line}`);
+
+    return edges.map((edge) => [edge.from, edge.to, edge.label, edge.style, edge.arrow].join("|"));
+  };
+
+  for (const arrow of ["--->", "----->", "-->>"]) {
+    assert.deepEqual(edgeOf(`A${arrow}B`), ["A|B||solid|end"], arrow);
+    assert.deepEqual(edgeOf(`A ${arrow}|yes| B`), ["A|B|yes|solid|end"], arrow);
+    assert.deepEqual(edgeOf(`A -- yes ${arrow} B`), ["A|B|yes|solid|end"], arrow);
+  }
+
+  assert.deepEqual(edgeOf("A -..-> B"), ["A|B||dotted|end"]);
+  assert.deepEqual(edgeOf("A ===> B"), ["A|B||thick|end"]);
+  assert.deepEqual(edgeOf("A <---> B"), ["A|B||solid|both"]);
+  for (const line of ["A --x B", "A--xB", "A --o B", "A ---x B", "A x--x B", "A ----- B"]) {
+    assert.deepEqual(edgeOf(line), ["A|B||solid|none"], line);
+  }
+
+  // A name that starts or ends in an x or an o stays whole.
+  assert.deepEqual(edgeOf("Box--x B"), ["Box|B||solid|none"]);
+  assert.deepEqual(edgeOf("A---ok"), ["A|ok||solid|none"]);
+});
+
+test("a flowchart may start on the line that names it", () => {
+  const { direction, nodes, edges } = parseMermaid("graph LR; A-->B; B-->C\nC-->D");
+  assert.equal(direction, "LR");
+  assert.deepEqual([...nodes.keys()], ["A", "B", "C", "D"]);
+  assert.equal(edges.length, 3);
+  assert.equal(parseMermaid("graph; A-->B").edges.length, 1);
+});
+
+test("a long run of blanks before no & is read in time", () => {
+  const started = performance.now();
+  parseMermaid(`graph TB\nA[x${" ".repeat(100_000)}y] & C --> B`);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+  assert.equal(parseMermaid("graph TB\nA  &  B --> C & D").edges.length, 4);
+});
+
+test("an edge to or from a subgraph joins its frame, and makes no node", () => {
+  const parsed = parseMermaid(`
+    flowchart TB
+      start --> one
+      subgraph one [The first]
+        a --> b
+      end
+      subgraph two
+        c
+      end
+      one --> two
+  `);
+  assert.deepEqual([...parsed.nodes.keys()], ["start", "a", "b", "c"]);
+  const [one, two] = parsed.subgraphs;
+  assert.deepEqual(
+    parsed.edges.map(({ from, to, fromGroup, toGroup }) => [from, to, fromGroup, toGroup]),
+    [
+      ["start", "a", undefined, one],
+      ["a", "b", undefined, undefined],
+      ["b", "c", one, two],
+    ],
+  );
+
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const { children } = renderMermaidSvg(parsed, dagre);
+    const frames = children
+      .filter(({ attrs }) => attrs.class === "md-mermaid-subgraph")
+      .map((group) => group.children[0].attrs)
+      .map(({ y, height }) => ({ top: Number(y), bottom: Number(y) + Number(height) }));
+    const ends = children
+      .filter(({ tag }) => tag === "path")
+      .map(({ attrs }) => attrs.d.match(/-?[\d.]+/g).map(Number))
+      .map((at) => ({ top: at[1], bottom: at.at(-1) }));
+    const near = (got, wanted) => assert.ok(Math.abs(got - wanted) < 0.01, `${got}, ${wanted}`);
+    near(ends[0].bottom, frames[0].top);
+    near(ends[2].top, frames[0].bottom);
+    near(ends[2].bottom, frames[1].top);
+  } finally {
+    globalThis.document = previous;
+  }
+
+  // One that holds a node of its own name, or nothing, leaves the node.
+  const own = parseMermaid("graph TB\nsubgraph API\nAPI --> DB\nend\nx --> API");
+  assert.deepEqual([...own.nodes.keys()], ["API", "DB", "x"]);
+  const empty = parseMermaid("graph TB\nsubgraph API\nend\nx --> API");
+  assert.deepEqual([...empty.nodes.keys()], ["x", "API"]);
+});
+
+test("a message to oneself keeps its line breaks", () => {
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const { children } = renderMermaidSvg(parseMermaid("sequenceDiagram\nA->>A: first<br/>second"));
+    const lines = children.filter(({ attrs }) => attrs.class === "md-mermaid-edge-text");
+    assert.deepEqual(
+      lines.map((line) => line.textContent),
+      ["first", "second"],
+    );
+    assert.equal(Number(lines[1].attrs.y) - Number(lines[0].attrs.y), 14);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
+test("an & inside a node's label does not part the node", () => {
+  const labels = {
+    'A["R & D"]': "R & D",
+    "A[R & D]": "R & D",
+    "A(R & D)": "R & D",
+    "A{R & D}": "R & D",
+    "A([R & D])": "R & D",
+    "A>R & D]": "R & D",
+    'A["R ] & D"]': "R ] & D",
+  };
+  for (const [node, label] of Object.entries(labels)) {
+    const { nodes, edges } = parseMermaid(`graph TB\n${node} & C --> B & ${node}`);
+    assert.deepEqual([...nodes.keys()], ["A", "C", "B"], node);
+    assert.equal(nodes.get("A").label, label);
+    assert.equal(edges.length, 4);
+  }
+
+  const started = performance.now();
+  parseMermaid(`graph TB\nA${" ".repeat(100_000)}x & C${" & D".repeat(20_000)} --> B`);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+});
+
+test("the text of the last participant's message to itself is inside the drawing", () => {
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const said = "a message far longer than the column";
+    const drawn = (text) => renderMermaidSvg(parseMermaid(`sequenceDiagram\nA->>B: hi\n${text}`));
+    const svg = drawn(`B->>B: ${said}<br>short`);
+    const text = svg.children.find(({ textContent }) => textContent === said);
+    assert.ok(Number(svg.attrs.width) > Number(text.attrs.x) + said.length * 6.5);
+
+    // One with room for its text is as wide as its columns.
+    assert.equal(drawn("A->>A: ok").attrs.width, drawn("B->>A: ok").attrs.width);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
+// The nodes and edges of a flowchart of `lines`, in short.
+function graphOf(lines) {
+  const { nodes, edges } = parseMermaid(`graph TB\n${lines}`);
+
+  return {
+    labels: [...nodes.values()].map(({ id, label }) => `${id}=${label}`),
+    edges: edges.map(({ from, to, label }) => [from, label, to].filter(Boolean).join(" ")),
+  };
+}
+
+test("a > inside a label with no quotes is its text", () => {
+  for (const [line, labels, edges] of [
+    ["A[first<br>second] --> B", ["A=first\nsecond", "B=B"], ["A B"]],
+    ["A --> B[one<br>two] --> C", ["A=A", "B=one\ntwo", "C=C"], ["A B", "B C"]],
+    ["A[Vec<String>] --> B --> C", ["A=Vec<String>", "B=B", "C=C"], ["A B", "B C"]],
+    ["A{n>5} -->|yes| B", ["A=n>5", "B=B"], ["A yes B"]],
+    ["A--> B[x>=3]-->C", ["A=A", "B=x>=3", "C=C"], ["A B", "B C"]],
+    ["A -- first<br>second --> B", ["A=A", "B=B"], ["A B"]],
+    ["A -- a>b --> C[d]", ["A=A", "C=d"], ["A C"]],
+    ["A>x --> C", ["A=A", "C=C"], ["A C"]],
+    // Right after a node's name it opens the label.
+    ["A>a --> b] --> B", ["A=a --> b", "B=B"], ["A B"]],
+  ]) {
+    assert.deepEqual(graphOf(line), { labels, edges }, line);
+  }
+});
+
+test("an x or an o that a link or an & follows is a node", () => {
+  assert.deepEqual(graphOf("A---x --> B").edges, ["A x", "x B"]);
+  assert.deepEqual(graphOf("A---o & C").edges, ["A o", "A C"]);
+  assert.deepEqual(graphOf("foo-.-o --> B").edges, ["foo o", "o B"]);
+  assert.deepEqual(graphOf("A--x--> B").edges, ["A--x B"]);
+  assert.deepEqual(graphOf("A ---x B").edges, ["A B"]);
+});
+
+test("a subgraph joined to itself, or to what it holds, stays a node of its own", () => {
+  const inside = "subgraph S\nA-->B\nend\n";
+  assert.deepEqual(graphOf(`${inside}A-->S`).edges, ["A B", "A S"]);
+  assert.deepEqual(graphOf(`${inside}S-->S`).edges, ["A B", "S S"]);
+  assert.deepEqual(graphOf(`${inside}S-->B`).edges, ["A B", "S B"]);
+
+  // Two that share a node have no room between them either.
+  const shared = graphOf(`${inside}subgraph T\nB-->C\nend\nS-->T`);
+  assert.deepEqual(shared.edges, ["A B", "B C", "S T"]);
+});

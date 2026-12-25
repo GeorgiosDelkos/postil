@@ -69,7 +69,8 @@ export function nodeDialog({
       main.append(section(noted.length === 1 ? "Note" : `Notes · ${noted.length}`, cards));
     }
 
-    const child = childDiagram(shownAnalysis(), node.id);
+    const analysis = shownAnalysis();
+    const child = analysis && childDiagram(analysis, node.id);
     if (child) {
       const deeper = plainButton("button node-deeper", `Open ${child.title}`);
       closeOnClick(deeper, () => openDiagram(child.id));
@@ -128,9 +129,12 @@ export function nodeDialog({
   // The edges into and out of `node`, each to the node at its other end, with the code that
   // justifies it when the agent cited one.
   function edgeList(node) {
+    // None is drawn while a change map is read, which a menu opened before may outlast.
+    const shown = view.drawn?.diagram ?? current();
+    if (!shown) return null;
+
     // Each edge's code is shown in the files as they are now.
-    const diagram = checkoutDiagram(view.drawn?.diagram ?? current());
-    if (!diagram) return null;
+    const diagram = checkoutDiagram(shown);
 
     const byId = new Map(diagram.nodes.map((each) => [each.id, each]));
     const touching = diagram.edges.filter((edge) => edge.from === node.id || edge.to === node.id);

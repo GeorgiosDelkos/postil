@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { diagramHighlight } from "./diagram-highlight.js";
 import { NODE_HEIGHT, NODE_WIDTH, clearSpot, layoutDiagram } from "./diagram-layout.js";
 import { fileMarks, innermost, nodeAtLine } from "./diagram-marks.js";
 import { nodeTouchesHunk, touched } from "./diagram-touched.js";
@@ -971,4 +972,18 @@ test("reserved Object.prototype node ids lay out without polluting Object.protot
     const box = laid.nodes.find((entry) => entry.node.id === n.id);
     assert.ok(box && Number.isFinite(box.x) && Number.isFinite(box.y), `box for ${n.id}`);
   }
+});
+
+test("the nodes a run changes are looked for in the diagram given, not the one drawn", () => {
+  const nodeOf = (id, path) => ({ id, anchors: [{ path, state: "found", target: "file" }] });
+  const output = [{ type: "diff", path: "src/new.rs" }];
+  const run = { entries: [{ kind: "tool", id: "t1", title: "Edit", output }] };
+  const { liveNodes } = diagramHighlight({
+    view: { change: null, drawn: { diagram: { nodes: [nodeOf("old", "src/new.rs")] } } },
+    body: { addEventListener() {} },
+    runs: { liveRuns: () => [run] },
+    isPanning: () => false,
+  });
+  const next = { nodes: [nodeOf("a", "src/new.rs"), nodeOf("b", "src/other.rs")] };
+  assert.deepEqual([...liveNodes(next)], ["a"]);
 });

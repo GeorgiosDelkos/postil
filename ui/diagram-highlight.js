@@ -5,19 +5,18 @@ import { searchNodes } from "./diagram.js";
 import { changedPaths } from "./status.js";
 
 // `view` is the map's state (diagram-view.js), `body` holds the drawn diagram, `runs` is the run
-// panel (run-panel.js), `current()` gives the diagram to draw, and `isPanning()`
-// says whether a drag moves it.
-export function diagramHighlight({ view, body, runs, current, isPanning }) {
+// panel (run-panel.js), and `isPanning()` says whether a drag moves it.
+export function diagramHighlight({ view, body, runs, isPanning }) {
   let hoveredNode = null;
   let hoveredEdge = null;
 
-  // The nodes whose files a run under way has changed: lit on the map.
-  function liveNodes() {
+  // The nodes of `diagram` whose files a run under way has changed: lit on the map.
+  function liveNodes(diagram) {
     const paths = new Set(runs.liveRuns().flatMap((run) => changedPaths(run)));
     const lit = new Set();
     if (paths.size === 0 || view.change) return lit;
 
-    for (const node of view.drawn?.diagram.nodes ?? current()?.nodes ?? []) {
+    for (const node of diagram.nodes) {
       const here = node.anchors.some(
         ({ path, state, target }) =>
           state !== "unverified" && target !== "folder" && paths.has(path),
@@ -30,7 +29,7 @@ export function diagramHighlight({ view, body, runs, current, isPanning }) {
 
   function syncLive() {
     if (!view.shown || !view.drawn) return;
-    const lit = liveNodes();
+    const lit = liveNodes(view.drawn.diagram);
     for (const [id, card] of view.drawn.cards) card.classList.toggle("is-live", lit.has(id));
   }
 
