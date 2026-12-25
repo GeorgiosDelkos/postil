@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { GAP } from "./panes.js";
+import { ICON_KIND } from "./ui-icons.js";
 
 // All stylesheets as ui/index.html loads them in cascade order, with comments stripped so prose
 // cannot match.
@@ -71,6 +72,8 @@ const ROLES = [
   "--info",
   "--cyan",
   "--map",
+  "--code",
+  "--hippius",
   "--syntax-type",
   "--syntax-keyword",
   "--syntax-function",
@@ -97,6 +100,15 @@ test("no two roles share a colour, and selected differs from hovered, in either 
     }
 
     assert.notEqual(value("--pill-active"), value("--hover"), `${name}: selected is not hovered`);
+  }
+});
+
+test("every kind an icon can have has a colour", () => {
+  const html = readFileSync(new URL("index.html", import.meta.url), "utf8");
+  const inPage = [...html.matchAll(/data-kind="([\w-]+)"/g)].map((match) => match[1]);
+  assert.ok(inPage.length > 0, "the page's own icons have kinds");
+  for (const kind of new Set([...Object.values(ICON_KIND), ...inPage])) {
+    assert.ok(css.includes(`\n[data-kind="${kind}"]`), `cockpit.css has no colour for ${kind}`);
   }
 });
 

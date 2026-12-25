@@ -10,8 +10,8 @@ import { partLines } from "./line-diff.js";
 import { foldRun } from "./run-fold.js";
 import { onFile, stepKey, toolRow } from "./run.js";
 
-// A round button of one icon. `label` is its name and its hover text.
-export function iconButton(icon, label, run, { key = null, disabled = false, pressed } = {}) {
+// A round button of one icon. `label` is its name and its hover text, `kind` as `uiIcon` takes it.
+export function iconButton(icon, label, run, { key = null, disabled = false, pressed, kind } = {}) {
   const button = plainButton("icon-button");
   button.title = label;
   button.setAttribute("aria-label", label);
@@ -20,7 +20,9 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
   button.tabIndex = 0;
   if (key) button.dataset.focusKey = key;
   if (pressed !== undefined) button.setAttribute("aria-pressed", String(pressed));
-  button.append(uiIcon(icon));
+  const mark = uiIcon(icon, "", kind);
+  if (mark.dataset.kind) button.dataset.kind = mark.dataset.kind;
+  button.append(mark);
   if (run) button.addEventListener("click", run);
 
   return button;
@@ -158,14 +160,15 @@ export function lamps(items) {
 }
 
 // Icons for what waits behind them, and under them the one that is open. `peeks` are
-// `{ key, icon, label, draw, count, bare }`: `count` stands beside the icon, and a `bare` one is
-// drawn without a card around it. `open` is the open one's key or null, and `choose(key)` is
-// called with the key picked, null to close it.
+// `{ key, icon, kind, label, draw, count, bare }`: `kind` is as `uiIcon` takes it, `count` stands
+// beside the icon, and a `bare` one is drawn without a card around it. `open` is the open one's
+// key or null, and `choose(key)` is called with the key picked, null to close it.
 export function peekRow(peeks, open, choose) {
   const row = el("div", "peeks");
-  for (const { key, icon, label, count = 0 } of peeks) {
+  for (const { key, icon, kind, label, count = 0 } of peeks) {
     const button = iconButton(icon, label, () => choose(open === key ? null : key), {
       key: `peek:${key}`,
+      kind,
     });
     button.setAttribute("aria-expanded", String(open === key));
     if (count > 0) {

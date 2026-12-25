@@ -7686,6 +7686,27 @@ const node = (page, label) => {
     .filter({ has: page.locator(".map-node-label", { hasText: exact }) });
 };
 
+test("each view and each pane tab has a colour of its own, open or not", async (t) => {
+  const { page } = await openMapped(t);
+  const colors = (selector) =>
+    page
+      .locator(selector)
+      .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).color));
+
+  for (const [group, count] of [
+    [".top-views .ui-icon", 3],
+    [".sidebar-modes .ui-icon", 3],
+    [".tray-tabs .ui-icon", 3],
+  ]) {
+    const seen = await colors(group);
+    assert.equal(new Set(seen).size, count, `${group}: ${seen}`);
+  }
+
+  const before = await colors(".top-views .ui-icon");
+  await page.locator("#toggle-hub").click();
+  assert.deepEqual(await colors(".top-views .ui-icon"), before, "a view keeps its colour");
+});
+
 test("the map loads its layout only when opened, and a node's click opens its lines", async (t) => {
   const { page, dagre } = await openMapped(t);
   assert.deepEqual(dagre, [], "a window that never opens the map never loads dagre");

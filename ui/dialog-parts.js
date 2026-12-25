@@ -252,7 +252,9 @@ export function tabBar(tabs, current, choose) {
     button.tabIndex = selected ? 0 : -1;
     if (TAB_ICON[tab.key]) {
       button.title = tab.label;
-      button.append(uiIcon(TAB_ICON[tab.key]), el("span", "visually-hidden", tab.label));
+      const mark = uiIcon(TAB_ICON[tab.key]);
+      if (mark.dataset.kind) button.dataset.kind = mark.dataset.kind;
+      button.append(mark, el("span", "visually-hidden", tab.label));
     } else {
       button.append(el("span", "", tab.label));
     }

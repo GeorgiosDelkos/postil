@@ -193,9 +193,27 @@ const UI_ICON_PATHS = {
   ],
 };
 
+// The kind of thing an icon stands for, whose colour cockpit.css gives it where icons stand side
+// by side to be told apart. An icon of an action (close, copy, delete) or one that stands for
+// several things has none, and stays grey.
+export const ICON_KIND = {
+  issue: "issue",
+  pr: "pr",
+  prDraft: "pr",
+  plan: "plan",
+  note: "note",
+  diff: "change",
+  terminal: "run",
+  database: "memory",
+  code: "code",
+  file: "code",
+  search: "search",
+};
+
 const UI_ICON_TEMPLATE_CACHE = new Map();
 
-export function uiIcon(name, className = "") {
+// `kind` is what it stands for here, when its name does not say (`ICON_KIND`).
+export function uiIcon(name, className = "", kind = ICON_KIND[name]) {
   let cached = UI_ICON_TEMPLATE_CACHE.get(name);
   if (!cached) {
     const svg = document.createElementNS(SVG, "svg");
@@ -215,6 +233,7 @@ export function uiIcon(name, className = "") {
 
   const node = cached.cloneNode(true);
   node.setAttribute("class", className ? `ui-icon ${className}` : "ui-icon");
+  if (kind) node.dataset.kind = kind;
 
   return node;
 }
