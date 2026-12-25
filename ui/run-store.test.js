@@ -921,7 +921,7 @@ test("a thread read is read again when the Hub reads its pull request's draft st
   assert.deepEqual(forgotten(), ["R1", "R2", "R4"]);
 });
 
-test("GitHub is asked once a sync for an open pull request the open project's list lacks", async (t) => {
+test("GitHub is asked once for an open pull request the open project's list lacks", async (t) => {
   const url = (n) => `https://github.com/o/r/pull/${n}`;
   const { posts } = fakeServer(t, {
     threads: {
@@ -931,12 +931,17 @@ test("GitHub is asked once a sync for an open pull request the open project's li
     },
   });
   const { store } = quietStore();
-  const follow = async (repo) => {
+  const follow = async (repo, listed = [23]) => {
     for (const id of ["R1", "R2", "R3"]) store.thread(id);
     await settle();
     posts.length = 0;
     const repos = [{ path: "/r", selected: true, lastSynced: 1, ...repo }];
-    const items = [{ kind: "pullRequest", repoPath: "/r", url: url(23), isDraft: false }];
+    const items = listed.map((n) => ({
+      kind: "pullRequest",
+      repoPath: "/r",
+      url: url(n),
+      isDraft: false,
+    }));
     store.followPullRequests({ repos, items }, "/r");
     await settle();
 
@@ -949,8 +954,26 @@ test("GitHub is asked once a sync for an open pull request the open project's li
   assert.deepEqual(await follow({ path: "/other" }), []);
 
   assert.deepEqual(await follow({}), [["api/thread/pr/state", "R1"]]);
-  assert.deepEqual(await follow({}), []);
-  assert.deepEqual(await follow({ lastSynced: 2 }), [["api/thread/pr/state", "R1"]]);
+  // One that GitHub says is open all the same is not asked about at each sync.
+  assert.deepEqual(await follow({ lastSynced: 2 }), []);
+  // Listed again, then gone: closed since.
+  assert.deepEqual(await follow({ lastSynced: 3 }, [22, 23]), []);
+  assert.deepEqual(await follow({ lastSynced: 4 }), [["api/thread/pr/state", "R1"]]);
+});
+
+test("a thread read after the Hub's list is checked against it too", async (t) => {
+  const pullRequest = { url: "https://github.com/o/r/pull/22", state: "open", isDraft: false };
+  const { posts } = fakeServer(t, { threads: { R1: { pullRequest } } });
+  const { store } = quietStore();
+  const repos = [{ path: "/r", selected: true, lastSynced: 1 }];
+  store.followPullRequests({ repos, items: [] }, "/r");
+  store.thread("R1");
+  await settle();
+
+  assert.deepEqual(
+    posts.map(({ url: route, body }) => [route, body.thread]),
+    [["api/thread/pr/state", "R1"]],
+  );
 });
 
 test("answers and stops are posted for their run, and a refusal is reported", async (t) => {
