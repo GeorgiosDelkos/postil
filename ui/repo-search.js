@@ -6,6 +6,9 @@ import { el, errorText, plainButton } from "./dom.js";
 // How long the box must be left alone before its text is searched for.
 const SEARCH_DELAY = 180;
 
+// The most characters shown before a match: the rail is narrow, and cuts what is past its edge.
+const LEAD = 16;
+
 // `onChange()` is called at each change of what `current()` gives: `{ query, busy, error,
 // matches }`, a new object each time.
 export function repoSearch(onChange) {
@@ -63,7 +66,7 @@ export function searchResults({ query, busy, error, matches }, openHit) {
   for (const [path, hits] of byPath) {
     const group = el("div", "search-group");
     group.append(el("div", "search-group-path", `${path} (${hits.length})`));
-    for (const hit of hits) group.append(hitButton(hit, openHit));
+    for (const hit of hits) group.append(hitButton(hit, query, openHit));
     groups.append(group);
   }
 
@@ -78,12 +81,21 @@ function whyNoMatches({ query, busy, error, matches }) {
   return error || (matches.length === 0 ? "No matches." : null);
 }
 
-function hitButton({ path, line, text }, openHit) {
+// The matched line `text` from shortly before `query` on, so that the row shows the match.
+export function hitText(text, query) {
+  const whole = text.trim();
+  const at = whole.toLowerCase().indexOf(query.trim().toLowerCase());
+
+  return at > LEAD ? `…${whole.slice(at - LEAD).trimStart()}` : whole;
+}
+
+function hitButton({ path, line, text }, query, openHit) {
   const button = plainButton("search-hit");
   button.append(
     el("span", "search-hit-line", String(line)),
-    el("span", "search-hit-text", text.trim()),
+    el("span", "search-hit-text", hitText(text, query)),
   );
+  button.title = text.trim();
   button.addEventListener("click", () => openHit(path, line));
 
   return button;

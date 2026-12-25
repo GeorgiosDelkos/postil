@@ -358,11 +358,15 @@ export function hubHome({
     // A pull request its issue speaks for has no lane, and is found by its own name.
     const held = new Set(lanes.map((lane) => lane.id));
     for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
+    // With more than one repository, "#7" alone may be of any.
+    const tagOf = manyRepos()
+      ? (lane) => [lane.repoName, laneTag(lane)].filter(Boolean).join(" ")
+      : laneTag;
     const work = lanes.map((lane, index) => ({
       id: lane.id,
       icon: icons[lane.kind] ?? "issue",
       label: lane.title,
-      tag: laneTag(lane),
+      tag: tagOf(lane),
       words: searchWords(lane),
       quiet: index >= 4,
       run: run(() => openLane(lane)),

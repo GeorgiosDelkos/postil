@@ -835,6 +835,8 @@ fn build_window(
         .with_theme(window_theme(theme))
         .with_title("Postil")
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
+        // Half of a 1440 pt screen; below it the top bar and the dock have no room.
+        .with_min_inner_size(LogicalSize::new(720.0, 480.0))
         .with_maximized(maximized);
 
     // No title bar: the page draws up to the top edge and the window buttons sit centered in the

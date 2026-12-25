@@ -2597,6 +2597,13 @@ button.sheet-row:hover {
   }
 }
 
+/* The agents' rings would reach the views; Usage, beside them, tells the same. */
+@media (max-width: 760px) {
+  .top-bar .quota-strip {
+    display: none;
+  }
+}
+
 /* ---- Code and Map ---------------------------------------------------------------------- */
 
 body {

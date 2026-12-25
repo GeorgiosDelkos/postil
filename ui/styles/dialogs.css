@@ -682,6 +682,11 @@ a.icon-button {
   background: var(--added);
 }
 
+/* Installed is not in use: the mark of an agent that is off keeps its glyph, not the green. */
+.agent-tile .tile[aria-checked="false"] ~ .agent-mark.installed {
+  background: var(--text-muted);
+}
+
 .agent-mark.missing {
   background: var(--note);
 }
