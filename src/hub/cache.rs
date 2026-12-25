@@ -13,7 +13,7 @@ use super::{
     re_score_item,
 };
 use crate::analysis;
-use crate::files::{Stored, load_versioned, load_versioned_migrating, save_json_relaxed};
+use crate::files::{Stored, load_versioned, save_json_relaxed};
 use crate::lane::WorkKind;
 use crate::memory::HubMemoryHit;
 use crate::repo::Repo;
@@ -253,16 +253,7 @@ pub(super) fn cache_path(repo: &Repo) -> PathBuf {
 }
 
 pub(super) fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
-    // Version 3 is version 4 with no full fetch recorded.
-    let migrate = |stored: u32, mut raw: serde_json::Value| {
-        if stored != 3 {
-            return None;
-        }
-        raw.as_object_mut()?
-            .insert("version".to_owned(), CACHE_VERSION.into());
-        serde_json::from_value::<RepoCacheFile>(raw).ok()
-    };
-    match load_versioned_migrating::<RepoCacheFile, _>(&cache_path(repo), CACHE_VERSION, migrate) {
+    match load_versioned::<RepoCacheFile>(&cache_path(repo), CACHE_VERSION) {
         Stored::Current(mut cache) => {
             let components = repo_components(repo);
             cache.items = cache

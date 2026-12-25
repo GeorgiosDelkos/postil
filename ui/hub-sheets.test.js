@@ -34,12 +34,8 @@ test("an agent that ran a gated call without asking is an alert, read or not", (
 });
 
 test("a repository with more open items than one read gives says that there are more", () => {
-  const items = (count) =>
-    Array.from({ length: count }, (_, at) => ({ kind: "issue", number: at + 1 }));
-  const repo = { selected: true };
+  const items = Array.from({ length: 100 }, (_, at) => ({ kind: "issue", number: at + 1 }));
 
-  assert.equal(repoSays(repo, items(100)), "100");
-  assert.equal(repoSays(repo, items(101)), "101+");
-  // One created here since is not of GitHub's list.
-  assert.equal(repoSays(repo, [...items(100), { kind: "issue", createdHere: true }]), "101");
+  assert.equal(repoSays({ selected: true, cutLists: [] }, items), "100");
+  assert.equal(repoSays({ selected: true, cutLists: ["issue"] }, items), "100+");
 });

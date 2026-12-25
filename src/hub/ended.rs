@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::hub::HubItem;
 use crate::hub::blocked::RepoId;
+use crate::hub::cache::SyncFetch;
 use crate::hub::events::{HubEvent, HubEventKind, ListCut};
 use crate::lane::WorkKind;
 use crate::thread::PullState;
@@ -65,6 +66,21 @@ pub(super) fn settle_gone(
     }
 
     ends
+}
+
+/// As [`settle_gone`], for `adopted`, another window's fetch taken from the cache, which does not
+/// say how one ended.
+pub(super) fn settle_adopted(
+    prev: &HashMap<(WorkKind, u64), HubItem>,
+    adopted: &mut SyncFetch,
+    ask: impl FnOnce(&str, &str) -> Option<Value>,
+) {
+    if let SyncFetch::Updated {
+        items, cut, ended, ..
+    } = adopted
+    {
+        *ended = settle_gone(prev, items, cut, ask);
+    }
 }
 
 /// Says in each event of `events` that tells of a pull request gone how it ended, for those in

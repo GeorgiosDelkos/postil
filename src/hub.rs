@@ -55,13 +55,12 @@ use crate::usage::{now_secs, parse_rfc3339_secs};
 
 const HUB_VERSION: u32 = 1;
 /// The version of a repository's cache, and the only one read: lists of up to 101 (one past
-/// [`github::LIST_LIMIT`], to tell a whole list from a cut one), and checks that settle before
-/// they fail. A cache of another version is let go, so the first sync after it, as any first
-/// sync, makes no events: diffed against one of another shape, items would open anew, and
-/// checks would fail or recover anew. Version 4 adds when the last full fetch started and
-/// landed, which other windows read to take it rather than fetch again; version 3 is the same
-/// with neither, and is read as it is.
-const CACHE_VERSION: u32 = 4;
+/// [`github::LIST_LIMIT`], to tell a whole list from a cut one) and where they were cut, checks
+/// that settle before they fail, and when the last full fetch started and landed, which other
+/// windows read to take it rather than fetch again. A cache of another version is let go, so the
+/// first sync after it, as any first sync, makes no events: diffed against one of another shape,
+/// items would open anew, and checks would fail or recover anew.
+const CACHE_VERSION: u32 = 5;
 
 /// Priority tier assigned to a Hub item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -109,7 +108,6 @@ struct RepoCacheFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     full_fetch_at: Option<u64>,
     /// Where the lists the items are of were cut ([`RepoSyncState::list_cut`]).
-    #[serde(default)]
     list_cut: events::ListCut,
 }
 
@@ -213,8 +211,8 @@ pub(crate) struct HubItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) settled_checks: Option<SettledChecks>,
     /// An issue created here that `gh` has not listed yet ([`merge_created`]): not part of the
-    /// list `gh` gave, so the page does not count it as such, and its first listing is no
-    /// update ([`events::diff_items`]). Kept in the cache, for a restart before `gh` lists it.
+    /// list `gh` gave, so its first listing there is no update ([`events::diff_items`]).
+    /// Kept in the cache, for a restart before `gh` lists it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) created_here: bool,
     /// What holds this issue back, as the last full fetch found it ([`blocked::mark_blocked`]):
@@ -393,6 +391,8 @@ pub(crate) struct HubRepoView {
     pub(crate) memory_repo: Option<String>,
     pub(crate) open_issues: usize,
     pub(crate) open_prs: usize,
+    /// The kinds whose list GitHub cut: more are open than those here.
+    pub(crate) cut_lists: Vec<WorkKind>,
     pub(crate) syncing: bool,
     pub(crate) last_synced: Option<u64>,
     pub(crate) error: Option<String>,
@@ -956,6 +956,14 @@ impl RepoSyncState {
                             && !untouched_for(item, STALE_PENDING_SECS, now)))
             })
     }
+}
+
+/// The name of the folder at `path`, or the whole of a path that ends in none.
+fn folder_name(path: &str) -> String {
+    Path::new(path).file_name().map_or_else(
+        || path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// Sorts `items` highest priority score first, then P0 to P3, then the newest updated, then
@@ -2519,7 +2527,8 @@ impl HubManager {
         })
     }
 
-    /// Returns the set of currently cached open issue numbers for `repo_path`, if synced.
+    /// The numbers of the open issues of `repo_path`; `None` while it was never synced, or when
+    /// GitHub's list of them was cut, and so may lack an open one.
     pub(crate) fn open_issue_numbers(
         &self,
         repo_path: &Path,
@@ -2527,7 +2536,7 @@ impl HubManager {
         let inner = lock(&self.inner);
         let key = Self::resolve_state_key(&inner.by_path, repo_path)?;
         let state = inner.by_path.get(&key)?;
-        if !state.has_synced_once {
+        if !state.has_synced_once || !state.list_cut.is_whole(WorkKind::Issue) {
             return None;
         }
 
@@ -2544,15 +2553,8 @@ impl HubManager {
     /// Whether issue `number` of `repo_path` is known to be closed: its open issues were read, all
     /// of them, and it is not among them.
     pub(crate) fn is_issue_closed(&self, repo_path: &Path, number: u64) -> bool {
-        let inner = lock(&self.inner);
-        let state = Self::resolve_state_key(&inner.by_path, repo_path)
-            .and_then(|key| inner.by_path.get(&key));
-
-        state.is_some_and(|state| {
-            state.has_synced_once
-                && state.list_cut.is_whole(WorkKind::Issue)
-                && !state.items.iter().any(|i| i.is(WorkKind::Issue, number))
-        })
+        self.open_issue_numbers(repo_path)
+            .is_some_and(|open| !open.contains(&number))
     }
 
     /// Immediately removes a merged pull request (and, when it `closes_issues`, those linked to
@@ -2871,9 +2873,14 @@ impl HubManager {
     }
 
     /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
-    /// out, as it may be still open past its end ([`events::ListCut::may_hide`]).
+    /// out, as it may be still open past its end ([`events::ListCut::may_hide`]). Not one just
+    /// closed or merged here.
     pub(crate) fn may_be_past_the_end(&self, repo_path: &str, item: &HubItem) -> bool {
-        let past = |state: &RepoSyncState| state.list_cut.may_hide(item);
+        let past = |state: &RepoSyncState| {
+            let closed_here = |&(kind, number, _): &(WorkKind, u64, u64)| item.is(kind, number);
+
+            state.list_cut.may_hide(item) && !state.pending_closed.iter().any(closed_here)
+        };
         self.read_state(repo_path, past) == Some(true)
     }
 
@@ -2886,6 +2893,7 @@ impl HubManager {
             error: Option<String>,
             open_issues: usize,
             open_prs: usize,
+            cut_lists: Vec<WorkKind>,
             /// A selected repository's items; none for another, which shows only its counts.
             items: Vec<HubItem>,
         }
@@ -2916,6 +2924,7 @@ impl HubManager {
                         error: sync.and_then(|s| s.error.clone()),
                         open_issues: count(WorkKind::Issue),
                         open_prs: count(WorkKind::PullRequest),
+                        cut_lists: sync.map_or_default(|s| s.list_cut.cut_kinds()),
                         items: if entry.selected {
                             sync.map_or_default(|s| s.shown_items(now_secs()))
                         } else {
@@ -2937,21 +2946,16 @@ impl HubManager {
             error,
             open_issues,
             open_prs,
-            items: repo_items,
+            cut_lists,
+            items: mut repo_items,
         } in snapshot
         {
             let folder = Path::new(&entry.path);
             let opened = self.cached_repo(&entry.path);
             let exists = opened.is_some() || folder.is_dir();
-            let name = opened.as_deref().map_or_else(
-                || {
-                    folder
-                        .file_name()
-                        .map_or_else(|| entry.path.clone(), |n| n.to_string_lossy().into_owned())
-                },
-                Repo::name,
-            );
-
+            let name = opened
+                .as_deref()
+                .map_or_else(|| folder_name(&entry.path), Repo::name);
             let branch = opened.as_deref().and_then(|r| r.branch().ok());
             let memory_repo = opened.as_deref().and_then(Repo::memory_name);
 
@@ -2966,12 +2970,12 @@ impl HubManager {
                 memory_repo,
                 open_issues,
                 open_prs,
+                cut_lists,
                 syncing,
                 last_synced,
                 error,
             });
 
-            let mut repo_items = repo_items;
             stamp_linked_prs(&mut repo_items);
             items.extend(repo_items);
         }
@@ -3255,12 +3259,7 @@ impl HubManager {
         if let Some((held, full_refresh_secs)) = adoptable
             && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
         {
-            if let SyncFetch::Updated {
-                items, cut, ended, ..
-            } = &mut adopted
-            {
-                *ended = ended::settle_gone(&prev_by_key, items, cut, ask_ends);
-            }
+            ended::settle_adopted(&prev_by_key, &mut adopted, ask_ends);
 
             return Ok(adopted);
         }

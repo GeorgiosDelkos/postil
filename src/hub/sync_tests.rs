@@ -1225,37 +1225,6 @@ fn an_older_postil_s_repository_cache_is_let_go() {
     assert_eq!((saved.version, saved.synced_at), (CACHE_VERSION, 9));
 }
 
-/// A version 3 cache, version 4 with no full fetch recorded, is read as it is.
-#[test]
-fn a_version_3_repository_cache_is_read_with_no_full_fetch() {
-    let fake = Fake::new("hub-cache-v3");
-    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-    fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
-    fs::write(
-        cache_path(&repo),
-        r#"{"version": 3, "syncedAt": 5, "items": [], "eventsEtag": "W/\"3\""}"#,
-    )
-    .unwrap();
-
-    let read = load_repo_cache(&repo).unwrap();
-    assert_eq!(
-        (read.version, read.synced_at, read.events_etag.as_deref()),
-        (CACHE_VERSION, 5, Some("W/\"3\""))
-    );
-    assert_eq!(
-        (read.full_fetch_started_at, read.full_fetch_at),
-        (None, None)
-    );
-
-    // Nor is any other older version than 3.
-    fs::write(
-        cache_path(&repo),
-        r#"{"version": 1, "syncedAt": 5, "items": []}"#,
-    )
-    .unwrap();
-    assert!(load_repo_cache(&repo).is_none());
-}
-
 #[test]
 fn evaluating_an_item_scores_it_again_and_caches_it() {
     let fake = Fake::new("hub-evaluate");
@@ -3596,8 +3565,8 @@ fn a_merge_made_here_says_nothing_of_old_pull_requests_past_a_cut_list() {
     list(&(49..=149).rev().collect::<Vec<_>>());
     assert_eq!(said(), [0u64; 0]);
 
-    // #151 opens as #149 is merged here, and GitHub's list still has #149: #49 and #50 are pushed
-    // past its end, and are not gone.
+    // #151 opens as #149 is merged here, and GitHub's list still has #149: #49 is pushed past
+    // its end, and is not gone.
     merge(149);
     list(
         &std::iter::once(151)
@@ -3607,10 +3576,29 @@ fn a_merge_made_here_says_nothing_of_old_pull_requests_past_a_cut_list() {
     );
     assert_eq!(said(), [151]);
 
-    // Where the list was cut is in the cache too, for a restart or another window.
-    let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-    assert_eq!(cached.items.len(), 100);
-    assert!(!cached.list_cut.is_whole(WorkKind::PullRequest));
+    // The page is told the list is cut, though it holds 100.
+    let shown = &fake.hub.view().repos[0];
+    assert_eq!(
+        (shown.open_prs, shown.cut_lists.as_slice()),
+        (100, [WorkKind::PullRequest].as_slice())
+    );
+
+    // A restart, or another window, reads from the cache where the list was cut.
+    let cached = || load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+    assert_eq!(cached().items.len(), 100);
+    {
+        let mut inner = lock(&fake.hub.inner);
+        let state = inner.by_path.values_mut().next().unwrap();
+        let cut = std::mem::take(&mut state.list_cut);
+        *state = RepoSyncState::from_cache(cached(), true);
+        assert_eq!(state.list_cut, cut);
+    }
+    let Some(SyncFetch::Updated { cut, .. }) =
+        adopt_cache(&Repo::open(Path::new(&fake.repo)).unwrap(), None, 3600)
+    else {
+        panic!("the fetch just made is fresh");
+    };
+    assert!(!cut.is_whole(WorkKind::PullRequest));
 }
 
 #[test]
@@ -3634,6 +3622,16 @@ fn an_issue_missing_from_a_cut_list_is_not_known_closed_after_others_close_here(
         state.record_closed(WorkKind::Issue, number);
     }
     assert!(!hub.is_issue_closed(Path::new("/r"), 5));
+
+    // The issues share one creation time, so any missing may be past the end; one closed here
+    // is gone all the same.
+    let issue = |number| {
+        let issue = super::tests::sample_issue(number, "t", &[]);
+
+        evaluate_issue("/r", "r", issue, Vec::new(), &[])
+    };
+    assert!(hub.may_be_past_the_end("/r", &issue(5)));
+    assert!(!hub.may_be_past_the_end("/r", &issue(1001)));
 
     hub.seed_snapshot("/r", issues(limit));
     assert!(hub.is_issue_closed(Path::new("/r"), 5), "a whole list");

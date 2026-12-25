@@ -432,6 +432,14 @@ impl ListCut {
         self.oldest(kind).is_none()
     }
 
+    /// The kinds whose list was cut.
+    pub(crate) fn cut_kinds(&self) -> Vec<WorkKind> {
+        let mut kinds = vec![WorkKind::Issue, WorkKind::PullRequest];
+        kinds.retain(|kind| !self.is_whole(*kind));
+
+        kinds
+    }
+
     /// Whether `item`, missing from the lists, may still be open past the end of a cut one, as
     /// it is no newer than its oldest: then its absence says nothing about it being closed.
     pub(crate) fn may_hide(&self, item: &HubItem) -> bool {

@@ -2673,7 +2673,8 @@ engineer turns on one by one.
   nor opened by it. Where a list was cut is kept beside the snapshot (`ListCut`,
   src/hub/events.rs), as GitHub gave it: one merged or closed here leaves the snapshot, which
   does not make a cut list whole. A repository with exactly 100 has a whole list, and an item
-  that leaves it is closed. An issue created here and not listed yet is no part of GitHub's list.
+  that leaves it is closed. The page is told which lists were cut (`cutLists`). An issue
+  created here and not listed yet is no part of GitHub's list.
   The repositories' sheet says "+" after the count of a list cut short, and its tooltip why.
   An item a pipeline here works on that a whole list, read since the pipeline began, lacks is
   said to be closed on GitHub, on its lane and in its triage (`closedSince`, ui/hub-model.js):
