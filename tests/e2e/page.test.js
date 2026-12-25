@@ -5626,9 +5626,9 @@ test("two threads run side by side, and each stops from its own dialog", async (
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 });
 
-test("Usage button opens the usage report, switches filters, and Refresh settles", async (t) => {
+test("Usage opens the usage report, switches filters, and Refresh settles", async (t) => {
   const { page } = await openProject(t);
-  await page.locator("#open-usage").click();
+  await page.evaluate(() => window.postil.menu("usage"));
   const dialog = page.locator("#usage");
   await dialog.waitFor();
 
@@ -5665,7 +5665,7 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
 
 test("a usage range that cannot be read leaves the range of the numbers shown chosen", async (t) => {
   const { page } = await openProject(t);
-  await page.locator("#open-usage").click();
+  await page.evaluate(() => window.postil.menu("usage"));
   const dialog = page.locator("#usage");
   await dialog.locator(".usage-summary").waitFor();
   const chosen = () =>
@@ -5683,7 +5683,7 @@ test("a usage range that cannot be read leaves the range of the numbers shown ch
 
 test("a usage range's request that fails after a newer one answered shows no error", async (t) => {
   const { page } = await openProject(t);
-  await page.locator("#open-usage").click();
+  await page.evaluate(() => window.postil.menu("usage"));
   const dialog = page.locator("#usage");
   await dialog.locator(".usage-summary").waitFor();
   let release;
@@ -5702,16 +5702,6 @@ test("a usage range's request that fails after a newer one answered shows no err
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
   assert.equal(await dialog.getByText("the 24h read failed").count(), 0);
   await dialog.getByRole("radio", { name: "30d", checked: true }).waitFor();
-});
-
-test("the Usage button's warning dot stays a dot beside the label", async (t) => {
-  const { page } = await openProject(t);
-  // Wait for startup's `liveQuotas.start()` fetch to settle so it cannot re-hide the dot mid-check.
-  await page.waitForFunction(() => sessionStorage.getItem("postil.usageBarCache") !== null);
-  // The dot shows only when a quota is near its limit, which the fake agents never report.
-  await page.locator("#usage-warn-dot").evaluate((dot) => (dot.hidden = false));
-  const dot = await page.locator("#usage-warn-dot").boundingBox();
-  assert.deepEqual([dot.width, dot.height], [8, 8]);
 });
 
 test("the quota strip shows one bar per agent, the bars in one column", async (t) => {
@@ -5760,6 +5750,15 @@ test("the quota strip shows one bar per agent, the bars in one column", async (t
   assert.deepEqual(used.map(Math.round), [93, 58, 19]);
   const boxes = await Promise.all((await rings.all()).map((ring) => ring.boundingBox()));
   for (const box of boxes) assert.deepEqual([box.y, box.width], [boxes[0].y, 32]);
+
+  // In the narrowest window the rings stay, clear of the views, as they are what opens Usage.
+  await page.setViewportSize({ width: 720, height: 480 });
+  const views = await page.locator("#primary-nav").boundingBox();
+  assert.ok(views.x + views.width < (await strip.boundingBox()).x);
+  const settings = await page.locator("#open-settings").boundingBox();
+  assert.ok(settings.x + settings.width <= 720);
+  await strip.click();
+  await page.locator("#usage .usage-summary").waitFor();
 });
 
 test("an agent whose quota check failed keeps its ring, and the page asks again when the check is retried", async (t) => {
@@ -5972,7 +5971,7 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
   await page.keyboard.press("Escape");
 
   // The Usage dialog's cards.
-  await page.locator("#open-usage").click();
+  await page.evaluate(() => window.postil.menu("usage"));
   const usage = page.locator("#usage .usage-card");
   await usage.filter({ hasText: "OpenCode" }).locator(logo).waitFor({ state: "attached" });
   const fake = usage.filter({ hasText: "Fake" });
@@ -6519,7 +6518,7 @@ test("the memories tied to a file show on their lines and in its header, and ope
   const onLine = (line) => page.locator(`.ln[data-line="${line}"] .memory-mark`);
   await onLine(1).waitFor();
 
-  // The top bar says how long they took.
+  // The top bar's ring says how long they took under the pointer.
   const ring = page.locator("#memory-strip");
   await ring.locator(".quota-ring.tone-work").waitFor();
   assert.match(await ring.getAttribute("title"), /4 memories for a\.rs, loaded in \d+ ms/);
@@ -6575,6 +6574,14 @@ test("the memories tied to a file show on their lines and in its header, and ope
   await items.filter({ hasText: "about the file" }).click();
   await dialog.locator(".memory-body").waitFor();
   await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  // The whole file's has a tick too, at the top, which opens it.
+  const ofFile = page.locator(".memory-tick:not([data-line])");
+  assert.match(await ofFile.getAttribute("title"), /^Whole file\n/);
+  await ofFile.click();
+  await dialog.locator(".memory-body").waitFor();
+  await page.keyboard.press("Escape");
 
   // Another file has none of them, once its own answer is in.
   const answered = page.waitForResponse(async (response) => {
@@ -6585,6 +6592,13 @@ test("the memories tied to a file show on their lines and in its header, and ope
   await openFile(page, "src/b.rs");
   await answered;
   assert.equal(await page.locator(".memory-mark, .memory-tick").count(), 0);
+});
+
+test("hippius-mem is connected to as a project opens, with no file open and no click", async (t) => {
+  const { page } = await openProject(t, "plain", "new-memory-server");
+  const ring = page.locator('#memory-strip[title="hippius-mem · connected"]');
+  await ring.locator(".quota-ring.tone-work").waitFor();
+  assert.equal(await ring.textContent(), "", "the ring alone, with no time beside it");
 });
 
 test("in a file longer than the pane, ticks stand where their lines are in it and go there", async (t) => {
@@ -7182,7 +7196,7 @@ test("the bar offers no project switch or views on the welcome screen until a pr
   await page.locator("#welcome").waitFor();
   await pill.waitFor({ state: "hidden" });
   await views.waitFor({ state: "hidden" });
-  assert.ok(await page.locator("#open-usage").isVisible());
+  assert.ok(await page.locator("#open-settings").isVisible());
 
   // With a project open, the same screen leaves both where they are.
   const { page: opened } = await openProject(t, "plain");
@@ -9339,13 +9353,7 @@ test("Code in Code swaps the rail's file list for the inbox and Go to File bring
   assert.equal(await toggleFiles.getAttribute("aria-pressed"), "true", "still in Code");
   assert.deepEqual(await page.locator(".left-rail").boundingBox(), before);
   assert.ok(await divider.isVisible(), "the rail can still be resized");
-  for (const id of [
-    "#toggle-hub",
-    "#toggle-files",
-    "#toggle-map",
-    "#open-usage",
-    "#open-settings",
-  ]) {
+  for (const id of ["#toggle-hub", "#toggle-files", "#toggle-map", "#open-settings"]) {
     assert.ok(await page.locator(id).isVisible(), id);
   }
 

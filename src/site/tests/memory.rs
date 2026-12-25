@@ -206,7 +206,7 @@ fn doctor_runs_in_the_open_project_and_again_when_another_opens() {
         site.memory.status().state.is_some(),
         "opening a project keeps the last known state visible instead of flashing Checking"
     );
-    site.memory.wait();
+    assert_eq!(settled(&site)["pending"], false);
     assert_eq!(
         ran_in(),
         root(&repo),
@@ -1145,6 +1145,48 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
     // The check found what it found before: the server goes on serving.
     ready("b.rs");
     assert_eq!(servers(&bin).len(), 1, "started again");
+}
+
+#[test]
+fn connecting_starts_the_server_once_and_an_opened_project_s_check_is_pending() {
+    const CONNECT: &str = "postil://localhost/api/memory/connect";
+
+    let repo = TempRepo::new("memory-connect");
+    let bin = TempDir::new("memory-connect-bin");
+    let gate = bin.path().join("gate");
+    fs::write(&gate, "").unwrap();
+
+    // `doctor` waits for the gate, as a production vault's takes minutes.
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) {}; exit 0 ;;",
+            wait_while_in_stub(&format!("[ ! -f {} ]", gate.display()))
+        ),
+    );
+    program(&bin, &script);
+
+    // Checked first with no project open, where there is nothing to connect to.
+    let site = memory_site(&repo, &bin, |memory| memory);
+    assert_eq!(settled(&site)["state"]["kind"], "ready");
+    assert_ne!(post(&site, CONNECT, "").0, StatusCode::OK);
+    fs::remove_file(&gate).unwrap();
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+
+    // The page is told a check runs, though the last state still shows.
+    let view = get_json(&site, SETTINGS)["memory"].clone();
+    assert_eq!(view["state"]["kind"], "ready");
+    assert_eq!(view["pending"], true);
+
+    // It need not wait for the check, and asked again it starts no other server.
+    let connected = serde_json::json!({ "state": "ready" });
+    assert_eq!(settle(&site, &Method::POST, CONNECT), connected);
+    assert_eq!(settle(&site, &Method::POST, CONNECT), connected);
+    assert_eq!(servers(&bin).len(), 1);
+
+    fs::write(&gate, "").unwrap();
+    assert_eq!(settled(&site)["pending"], false);
 }
 
 #[test]

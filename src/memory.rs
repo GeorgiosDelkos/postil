@@ -361,10 +361,12 @@ impl fmt::Debug for UpgradeS3Request {
 }
 
 /// What is known: the state (`None` while a check runs, or before the first check), the
-/// last set up (`None` before the first), and the detected storage backend.
+/// last set up (`None` before the first), and the detected storage backend. `checking` is
+/// whether a check runs, the state it may change known or not ([`Inner::checking`]).
 #[derive(Debug)]
 pub(crate) struct Status {
     pub(crate) state: Option<State>,
+    pub(crate) checking: bool,
     pub(crate) setup: Option<Setup>,
     pub(crate) backend: BackendInfo,
 }
@@ -510,9 +512,11 @@ impl Memory {
     /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
-        let (state, setup) = self.state_with(|inner| inner.setup.clone());
+        let (state, (setup, checking)) =
+            self.state_with(|inner| (inner.setup.clone(), inner.checking()));
         Status {
             state,
+            checking,
             setup,
             backend,
         }
@@ -1088,6 +1092,25 @@ impl Memory {
             text: cut(text),
             file: None,
         })
+    }
+
+    /// Starts the memory server in the open project, unless it runs, and has it answer a small
+    /// recall, for the repository's name: the first file opened then does not wait out its
+    /// warmup. Ready once it answered. Never waits for the call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memory::recall_file`].
+    pub(crate) fn connect(&self) -> Result<Reply<()>> {
+        let name = {
+            let inner = self.lock();
+            let project = inner.project.as_ref().ok_or(Error::NoProject)?;
+
+            project.repo.clone()
+        };
+        let reply = self.recall_run(name.unwrap_or_else(|| PROGRAM.to_owned()))?;
+
+        Ok(reply.map(drop))
     }
 
     fn recall(&self, query: Query) -> Result<Reply<Recall>> {

@@ -106,10 +106,11 @@ export function memoryButton(mark) {
 // of the Tab order, as the marks on the lines are: the keyboard has the header's list.
 export function memoryTick({ lines, top, mark }) {
   const numbers = lines.map((line) => line + 1).join(", ");
-  const where = `${lines.length === 1 ? "Line" : "Lines"} ${numbers}`;
+  const place = `${lines.length === 1 ? "Line" : "Lines"} ${numbers}`;
+  const where = lines.length === 0 ? "Whole file" : place;
   const tick = markButton(`memory-tick ${mark.look.tone}`, "", `${where}\n${mark.label}`);
   tick.setAttribute("aria-label", `Team memory. ${where}. ${mark.label}`);
-  tick.dataset.line = String(lines[0]);
+  if (lines.length > 0) tick.dataset.line = String(lines[0]);
   tick.style.top = `${top}px`;
 
   return tick;

@@ -31,7 +31,7 @@ import { uiIcon } from "./ui-icons.js";
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
 // How tall a tick on the code's right edge is, in px (app.css, `.memory-tick`).
-const TICK_HEIGHT = 10;
+const TICK_HEIGHT = 14;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
 const OVERSCAN = 40;
@@ -476,17 +476,23 @@ export function codeView({
   }
 
   // Draws a tick on the code's right edge for each line with a memory, where the line is in the
-  // whole file, or in a file shorter than the pane beside the line itself.
+  // whole file, or in a file shorter than the pane beside the line itself. Those of the whole
+  // file share one at the top, above the others.
   function drawMemoryRail() {
     const pane = viewportHeight || codeEl.clientHeight;
     const whole = Math.max(2 * ROWS_PADDING + lineCount() * lineHeight, overhang, pane);
     const half = TICK_HEIGHT / 2;
+    const ofFile = memoriesInOrder(state.memories, lineCount()).filter(({ line }) => !line);
+    const first = ofFile.length > 0 ? half + TICK_HEIGHT : half;
     const topOf = (line) => {
       const top = Math.round(((lineTop(line) + lineHeight / 2) / whole) * pane);
 
-      return Math.max(half, Math.min(pane - half, top));
+      return Math.max(first, Math.min(pane - half, top));
     };
     railTicks = isRendered() ? [] : memoryTicks(state.memoryMarkByLine, topOf, TICK_HEIGHT);
+    if (!isRendered() && ofFile.length > 0) {
+      railTicks.unshift({ lines: [], top: half, mark: memoryMark(ofFile) });
+    }
 
     const key = JSON.stringify(railTicks.map(({ lines, top, mark }) => [lines, top, mark.key]));
     if (railEl.dataset.key === key) return;
@@ -506,7 +512,8 @@ export function codeView({
     const tick = railTicks[[...railEl.children].indexOf(event.target)];
     if (!tick) return;
 
-    // Several memories of one line are one place to go to: its mark lists them.
+    // Several memories of one line are one place to go to: its mark lists them. Those of the whole
+    // file, on no line, are listed here.
     const { memories } = tick.mark;
     const listed = tick.lines.length === 1 ? memories.slice(0, 1) : memories;
     goToOneOf(listed, event.clientX, event.clientY);

@@ -1337,32 +1337,34 @@ body.tray-collapsed > #divider-tray {
   background: color-mix(in srgb, var(--tone) 24%, var(--surface));
 }
 
-/* The ticks on the code's right edge: where in the file its memories are. Between them the
-   pointer reaches the scrollbar. */
+/* The ticks on the code's right edge: where in the file its memories are, on a track that shows
+   there are some. Between them the pointer reaches the scrollbar. */
 .memory-rail {
   position: absolute;
   inset: 0 0 0 auto;
-  width: 14px;
+  width: 16px;
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
   pointer-events: none;
 }
 
+/* What shows is less high than what takes the click. */
 .memory-tick {
   position: absolute;
   right: 0;
-  width: 14px;
-  height: 10px;
-  padding: 3px 2px;
+  width: 15px;
+  height: 14px;
+  padding: 3px 1px;
   border: 0;
+  border-radius: 5px;
   background: var(--tone) content-box;
-  opacity: 0.75;
   transform: translateY(-50%);
   cursor: pointer;
   pointer-events: auto;
 }
 
 .memory-tick:hover {
-  padding: 2px 0;
-  opacity: 1;
+  padding: 1px 0;
 }
 
 /* A code column under 520 px has no room for chips; the stripes stay. `.code` is the

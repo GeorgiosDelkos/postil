@@ -1,6 +1,6 @@
 // The team's memory in the top bar, beside the agents' quotas and drawn as they are: its logo in
-// a ring, and how long the open file's memories took to load. Green works, orange is slow, red
-// cannot be asked; the ring turns while memories load. A click opens its page in Settings.
+// a ring. Green works, orange is slow, red cannot be asked; the ring turns while Postil connects
+// to it and while memories load. A click opens its page in Settings.
 
 import { el } from "./dom.js";
 import { loadTime } from "./memory.js";
@@ -32,14 +32,22 @@ function foundWords({ path, count, tookMs }) {
   return `${memories} for ${file}, loaded in ${loadTime(tookMs)}${slow}`;
 }
 
-// What the ring shows, or null for none: `{ tone, isBusy, isUnknown, text, says }`, `tone` the
-// name of a `tone-` class and `text` what stands beside the ring. `memory` is the `memory` of
-// api/settings, `isOn` whether agents get team memory, `load` the open file's load, and
-// `wasShown` whether the ring shows now, which a new check does not take away.
-export function memoryRing({ memory, isOn, load, wasShown }) {
+// Whether hippius-mem has a configuration: it was set up here, so it is worth connecting to
+// before its check ends.
+export function isConfigured(memory) {
+  const kind = memory?.backend?.kind;
+
+  return kind !== undefined && kind !== "unknown";
+}
+
+// What the ring shows, or null for none: `{ tone, isBusy, isUnknown, says }`, `tone` the name of
+// a `tone-` class. `memory` is the `memory` of api/settings, `isOn` whether agents get team
+// memory, `link` how connecting went (`memoryBar`), `load` the open file's load, and `wasShown`
+// whether the ring shows now, which a new check does not take away.
+export function memoryRing({ memory, isOn, link, load, wasShown }) {
   if (!memory) return null;
 
-  const ring = { tone: "work", isBusy: false, isUnknown: false, text: "" };
+  const ring = { tone: "work", isBusy: false, isUnknown: false };
   const { kind, label } = memoryState(memory, isOn);
   const isChecking = memory.state === null;
   if (kind === "missing") {
@@ -50,8 +58,9 @@ export function memoryRing({ memory, isOn, load, wasShown }) {
 
   // Not installed, or never set up: there is no memory to show.
   if (kind !== "installed" && !isChecking) return null;
-  // The first check can take minutes, and hippius-mem may answer before it ends.
-  if (isChecking && !wasShown && load?.state !== "ready") return null;
+  // The first check can take minutes: what was set up shows during it, and what answers.
+  const isThere = isConfigured(memory) || link?.state === "ready";
+  if (isChecking && !wasShown && !isThere) return null;
 
   if (load?.state === "failed") return { ...ring, tone: "fail", says: load.problem };
 
@@ -59,28 +68,33 @@ export function memoryRing({ memory, isOn, load, wasShown }) {
     const isSlow = load.waitedMs >= SLOW_LOAD_MS;
     const says = isSlow ? "loading memories, slow to answer" : "loading memories";
 
-    return { ...ring, tone: isSlow ? "you" : "work", isBusy: true, text: "loading…", says };
+    return { ...ring, tone: isSlow ? "you" : "work", isBusy: true, says };
   }
 
   if (load?.state === "ready") {
     const { tookMs } = load;
     const tone = tookMs >= SLOW_LOAD_MS ? "you" : "work";
-    const text = tookMs === null ? "" : loadTime(tookMs);
 
-    return { ...ring, tone, text, says: foundWords(load) };
+    return { ...ring, tone, says: foundWords(load) };
   }
+
+  if (link?.state === "failed") return { ...ring, tone: "fail", says: link.problem };
+  if (link?.state === "connecting") return { ...ring, isBusy: true, says: "connecting…" };
+  if (link?.state === "ready") return { ...ring, says: "connected" };
 
   return { ...ring, isUnknown: isChecking, says: isChecking ? "checking…" : "ready" };
 }
 
 // `buttonEl` holds the ring. `setMemory(memory, isOn)` takes the settings' view of hippius-mem,
-// and `setLoad(load)` the open file's load.
+// `setLoad(load)` the open file's load, and `setLink(link)` how connecting to it goes:
+// `{ state: "connecting" | "ready" }` or `{ state: "failed", problem }`. A load that ends says as
+// much, and takes its place.
 export function memoryBar({ buttonEl, openSettings }) {
-  const ui = { memory: null, isOn: false, load: null, key: "" };
+  const ui = { memory: null, isOn: false, link: null, load: null, key: "" };
 
   function draw() {
-    const { memory, isOn, load } = ui;
-    const ring = memoryRing({ memory, isOn, load, wasShown: !buttonEl.hidden });
+    const { memory, isOn, link, load } = ui;
+    const ring = memoryRing({ memory, isOn, link, load, wasShown: !buttonEl.hidden });
     const key = JSON.stringify(ring);
     if (key === ui.key) return;
 
@@ -88,7 +102,7 @@ export function memoryBar({ buttonEl, openSettings }) {
     buttonEl.hidden = ring === null;
     if (!ring) return;
 
-    const { tone, isBusy, isUnknown, text, says } = ring;
+    const { tone, isBusy, isUnknown, says } = ring;
     const state = `${isBusy ? " is-busy" : ""}${isUnknown ? " is-unknown" : ""}`;
     const ringEl = el("span", `quota-ring tone-${tone}${state}`);
     const logo = icon("memory-hippius");
@@ -96,7 +110,6 @@ export function memoryBar({ buttonEl, openSettings }) {
     // A turning ring needs a gap to be seen turning.
     ringEl.append(ringSvg(isUnknown ? 0 : isBusy ? 30 : 100), logo);
     buttonEl.replaceChildren(ringEl);
-    if (text) buttonEl.append(el("span", "memory-strip-time", text));
     // hippius-mem's own errors name it already.
     buttonEl.title = says.startsWith(NAME) ? says : `${NAME} · ${says}`;
     buttonEl.setAttribute("aria-label", `Team memory. ${buttonEl.title}`);
@@ -115,6 +128,12 @@ export function memoryBar({ buttonEl, openSettings }) {
       if (load?.state === "loading" && !showsLoading(load)) return;
 
       ui.load = load;
+      if (load?.state === "ready") ui.link = { state: "ready" };
+      if (load?.state === "failed") ui.link = { state: "failed", problem: load.problem };
+      draw();
+    },
+    setLink(link) {
+      ui.link = link;
       draw();
     },
   };

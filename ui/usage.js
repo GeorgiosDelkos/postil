@@ -123,23 +123,6 @@ export function hasQuotaData(quota) {
   return (Array.isArray(quota.windows) && quota.windows.length > 0) || Boolean(quota.credits);
 }
 
-// Highest alert tone across cached quota windows for the sidebar indicator:
-// "critical" (>= 95%), "warn" (>= 90%), or null.
-export function highestQuotaTone(agents) {
-  if (!Array.isArray(agents)) return null;
-
-  let tone = null;
-  for (const agent of agents) {
-    if (!hasQuotaData(agent.quota)) continue;
-    for (const win of agent.quota.windows ?? []) {
-      if (win.usedPercent >= 95) return "critical";
-      if (win.usedPercent >= 90) tone = "warn";
-    }
-  }
-
-  return tone;
-}
-
 // What the runs of a range used, for the Usage sheet.
 export function summaryItems(summary) {
   const items = [

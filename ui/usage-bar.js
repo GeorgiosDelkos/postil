@@ -10,7 +10,6 @@ import { agentLogoIcon } from "./ui-icons.js";
 import { isReading, usagePoll } from "./usage-poll.js";
 import { ringSvg, ringTone } from "./usage-ring.js";
 import {
-  highestQuotaTone,
   mergeUsageView,
   nextQuotaRetry,
   quotaUnknown,
@@ -59,7 +58,7 @@ function unknownSays({ quota }) {
   return `quota unknown: ${quota?.message ?? "the last check failed"}`;
 }
 
-export function usageBar({ stripEl, warnDotEl, openUsage }) {
+export function usageBar({ stripEl, openUsage }) {
   const cached = readCachedUsage();
   const ui = {
     view: cached?.view ?? null,
@@ -138,14 +137,6 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
   // ---- The rings in the top bar -----------------------------------------------------------------
 
   function draw() {
-    const tone = highestQuotaTone(ui.view?.agents);
-    warnDotEl.hidden = tone === null;
-    warnDotEl.classList.toggle("is-critical", tone === "critical");
-    warnDotEl.classList.toggle("is-warn", tone === "warn");
-    drawStrip();
-  }
-
-  function drawStrip() {
     const agents = visibleQuotaAgents(ui.view?.agents, ui.enabled).filter(
       (agent) => tightestQuotaText(agent.quota) !== "" || quotaUnknown(agent, ui.shown),
     );
@@ -243,7 +234,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     },
     setSettings(settings) {
       ui.enabled = settings?.enabledAgents ?? [];
-      drawStrip();
+      draw();
       if (poll.isWaiting()) return;
 
       const isMissing = ui.enabled.some(

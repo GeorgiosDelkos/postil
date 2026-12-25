@@ -11,7 +11,6 @@ import {
   formatRetry,
   formatTokens,
   hasQuotaData,
-  highestQuotaTone,
   mergeUsageView,
   nextQuotaRetry,
   quotaTone,
@@ -68,25 +67,6 @@ test("formatCredits handles unlimited, spent/limit, and remaining balances", () 
   assert.equal(formatCredits({ unlimited: true }), "Unlimited");
   assert.equal(formatCredits({ used: 4.2, limit: 50, currency: "USD" }), "$4.20 / $50.00");
   assert.equal(formatCredits({ remaining: 12.5 }), "12.5 left");
-});
-
-test("highestQuotaTone flags >=90% as warn and >=95% as critical", () => {
-  assert.equal(highestQuotaTone([]), null);
-  assert.equal(
-    highestQuotaTone([{ quota: { status: "ok", windows: [{ usedPercent: 70 }] } }]),
-    null,
-  );
-  assert.equal(
-    highestQuotaTone([{ quota: { status: "ok", windows: [{ usedPercent: 91 }] } }]),
-    "warn",
-  );
-  assert.equal(
-    highestQuotaTone([
-      { quota: { status: "ok", windows: [{ usedPercent: 91 }] } },
-      { quota: { status: "ok", windows: [{ usedPercent: 96 }] } },
-    ]),
-    "critical",
-  );
 });
 
 test("summaryItems, usageUrl, and tokenBreakdownTitle format view metadata", () => {
@@ -158,10 +138,6 @@ test("cached quota data stays displayable during loading and transient errors", 
   assert.equal(tightestQuotaText(loadingCached), "5h 92%");
   assert.equal(tightestQuotaText(errorCached), "5h 92%");
   assert.equal(tightestQuotaText(unavailable), "");
-
-  assert.equal(highestQuotaTone([{ quota: loadingCached }]), "warn");
-  assert.equal(highestQuotaTone([{ quota: errorCached }]), "warn");
-  assert.equal(highestQuotaTone([{ quota: unavailable }]), null);
 });
 
 test("mergeUsageView preserves agents across rescans, refreshes, and transient errors", () => {

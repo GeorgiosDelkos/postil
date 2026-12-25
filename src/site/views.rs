@@ -108,7 +108,8 @@ pub(super) struct SettingsView<'a> {
 /// Team memory as the settings dialog shows it.
 #[derive(Debug, Serialize)]
 pub(super) struct MemoryView {
-    /// Whether a check or a set up runs, so the page asks again shortly.
+    /// Whether a check or a set up runs, so the page asks again shortly. A check that another
+    /// project's opening started counts too, though the state stays the last one's meanwhile.
     pub(super) pending: bool,
     /// `None` while a check runs.
     pub(super) state: Option<MemoryStateView>,
@@ -144,7 +145,7 @@ impl From<memory::Status> for MemoryView {
             memory::State::Ready { path } => MemoryStateView::Ready { path: text(&path) },
         });
         Self {
-            pending: state.is_none() || status.setup == Some(memory::Setup::Running),
+            pending: status.checking || status.setup == Some(memory::Setup::Running),
             state,
             setup: status.setup,
             backend: status.backend,
