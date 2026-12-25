@@ -870,21 +870,14 @@ impl Runner {
             .max_by_key(|thread| thread.last_run))
     }
 
-    /// The latest turn of thread `thread_id`, which a follow-up follows: its newest run that
-    /// is a turn of it, a pipeline's stage or a follow-up, and no review or draft beside it.
+    /// The latest turn of thread `thread_id`, which a follow-up follows: the last of those that
+    /// follow its first run, or the work of the pipeline it is of ([`PipelineRun::tail_run`]).
     fn latest_turn(&self, thread_id: &str) -> Result<String> {
-        for id in self.ids()? {
-            let is_turn = self
-                .header_by_id(&id)
-                .is_ok_and(|header| !header.is_side_run());
-            if is_turn && self.root_run_id(&id).ok().as_deref() == Some(thread_id) {
-                return Ok(id);
-            }
-        }
+        let tail = self
+            .pipeline_or_on_disk(thread_id)
+            .map(|pipeline| pipeline.tail_run().to_owned());
 
-        Err(Error::BadRequest(format!(
-            "{thread_id} has no run to follow up"
-        )))
+        self.last_follower(tail.as_deref().unwrap_or(thread_id))
     }
 
     /// The remote and the branch there that thread `thread`'s pull request merges into, as a

@@ -26,7 +26,15 @@ import {
 } from "./review-standing.js";
 
 // `ui` is the view's own state: what is open, picked or busy for each thread is kept there.
-export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError }) {
+export function threadWork({
+  ui,
+  runs,
+  pipelineGate,
+  hubPrOf,
+  redrawDetail,
+  latestAfter,
+  onError,
+}) {
   // What the Hub last read of the pull request `pr` of a thread.
   const hubItemOf = (pr) => hubPrOf(Number(prNumberOf(pr.url)));
 
@@ -158,7 +166,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     return busyWhile(
       threadId,
       async () => {
-        await runs.post(route, payload);
+        await runs.post(route, typeof payload === "function" ? await payload() : payload);
         sent?.();
         if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
           runs.markListStale?.();
@@ -261,7 +269,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
   // reviews nothing, and while what one found is open nothing leads.
   function threadParts(
     root,
-    latest,
+    latestId,
     record,
     busy,
     {
@@ -331,7 +339,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         ...options,
       });
 
-    if (merging) sections.push(mergeUnderWayBanner(root, latest, record, disabled));
+    if (merging) sections.push(mergeUnderWayBanner(root, latestId, record, disabled));
 
     if (actionable && isReadOnly) {
       more.push(cleanup("Clean up"));
@@ -454,11 +462,11 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
 
     sections.push(...workNotes(record, pipeline, !actionable));
     if (pr?.state === "open" && extras.checks.open) {
-      sections.push(checksBox(root, latest, extras, disabled));
+      sections.push(checksBox(root, latestId, extras, disabled));
     }
 
     if (pr?.state === "open" && extras.comments.open) {
-      sections.push(commentsBox(root, latest, extras, disabled));
+      sections.push(commentsBox(root, latestId, extras, disabled));
     }
 
     return parts;
@@ -478,7 +486,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
 
   // A merge of the base branch that Postil started and a turn left unfinished: the thread
   // is not pushed, applied or discarded half merged, so the ways on are here.
-  function mergeUnderWayBanner(root, latest, record, disabled) {
+  function mergeUnderWayBanner(root, latestId, record, disabled) {
     const left = record.mergeUnderWay;
     const why =
       left.length === 0
@@ -486,7 +494,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         : `Conflicts are left in ${left.join(", ")}.`;
     const ways = [];
     if (record.pullRequest?.state === "open") {
-      const body = { thread: root.id, latestRun: latest.id };
+      const body = async () => ({ thread: root.id, latestRun: await latestAfter(latestId) });
       ways.push(
         pill(
           "Resolve conflicts",
@@ -590,7 +598,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
   const CHECK_MARK = { done: "✓", failed: "✗" };
 
   // The checks of the pull request of thread `root`, and a way to have what fails fixed.
-  function checksBox(root, latest, extras, disabled) {
+  function checksBox(root, latestId, extras, disabled) {
     const rows = (checks) => {
       const shown = checks.map((check) => {
         const tone = checkTone(check);
@@ -605,7 +613,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
       });
       if (!checks.some((check) => checkTone(check) === "failed")) return shown;
 
-      const body = { thread: root.id, latestRun: latest.id };
+      const body = async () => ({ thread: root.id, latestRun: await latestAfter(latestId) });
       const fix = pill(
         "Fix with an agent",
         () => void runThreadPrAction(root.id, "api/thread/fix-ci", body),
@@ -633,7 +641,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
   }
 
   // The review comments on the pull request of thread `root`, to tick for an agent to address.
-  function commentsBox(root, latest, extras, disabled) {
+  function commentsBox(root, latestId, extras, disabled) {
     const { selectedComments: picked } = extras;
     const chosen = () => extras.comments.list.filter((comment) => picked.has(comment.id));
     const address = pill(
@@ -642,7 +650,7 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
         const comments = chosen();
         if (comments.length === 0) return;
 
-        const body = { latestRun: latest.id, comments };
+        const body = async () => ({ latestRun: await latestAfter(latestId), comments });
         const route = "api/thread/address-comments";
         void runThreadPrAction(root.id, route, body, () => extras.selectedComments.clear());
       },

@@ -319,7 +319,7 @@ export function runsView({
     mergeThreadPr,
     threadStanding,
     threadParts,
-  } = threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onError });
+  } = threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, latestAfter, onError });
 
   const summary = workSummary({ repoRoot, showChanges, onRead: redrawDetail });
 
@@ -727,15 +727,21 @@ export function runsView({
   const busyReasonOf = (pipeline) =>
     runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
 
-  // Sends `text` to the thread that goes on from run `from`, and resolves to the run it answers:
-  // the last of those that follow it, which may not be drawn yet, as the server refuses to follow
-  // a run that another follows.
-  async function followUp(from, text) {
+  // Resolves to the run that a follow-up of the thread that goes on from run `from` answers: the
+  // last of those that follow it, which may not be drawn yet, as the server refuses to follow a
+  // run that another follows.
+  async function latestAfter(from) {
     if (runs.ids().length === 0) await runs.sync();
 
     const { knownViews, liveRuns, runIndex } = gatherData();
     const summaries = summarizeRuns({ runIndex, knownViews, liveRuns, failure: runs.failure });
-    const of = threadEnd(from, [...summaries.values()]);
+
+    return threadEnd(from, [...summaries.values()]);
+  }
+
+  // Sends `text` to the thread that goes on from run `from`, and resolves to the run it answers.
+  async function followUp(from, text) {
+    const of = await latestAfter(from);
     await runs.post("api/run/follow", { of, text });
 
     return of;
@@ -1205,7 +1211,7 @@ export function runsView({
 
       // On Hard Lane pipelines Stage 0 (`Plan`) is read-only even though the thread itself is
       // writable (`record.mode === "work"`), so pass the thread's own mode.
-      thread = threadParts({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
+      thread = threadParts({ ...root, readOnly: record.mode === "read" }, newestId, record, busy, {
         reviewControl,
         standing: threadStanding(record, postFixReview, pipeline, [
           ...followUpTurns.map((turn) => turn.id),
@@ -1867,7 +1873,7 @@ export function runsView({
       }
 
       if (record) {
-        parts = threadParts(root, latest, record, Boolean(busy), {
+        parts = threadParts(root, latest.id, record, Boolean(busy), {
           reviewControl,
           standing: threadStanding(record, review, null, [latest?.id]),
         });

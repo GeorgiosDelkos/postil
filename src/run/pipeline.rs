@@ -677,6 +677,16 @@ impl PipelineRun {
             .chain(stages)
     }
 
+    /// The run a follow-up of the pipeline follows, while none does yet: its implementation,
+    /// before any later review stage. The page goes by the same rule (`pipelineTailId`,
+    /// ui/work-tree-pipeline.js): two follow-ups of two stages would fork the thread.
+    pub(super) fn tail_run(&self) -> &str {
+        self.implement_run_id
+            .as_deref()
+            .or_else(|| self.stages.iter().rev().find_map(|st| st.run_id.as_deref()))
+            .unwrap_or(&self.id)
+    }
+
     /// The run of the stage that did the pipeline's work, never a planner's.
     fn implementer_run(&self) -> Option<&str> {
         self.implement_run_id.as_deref().or_else(|| {

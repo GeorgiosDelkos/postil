@@ -2172,6 +2172,50 @@ fn parents(dir: &Path, commit: &str) -> Vec<String> {
         .collect()
 }
 
+/// A judge that ran after the implementer is no turn to follow: the page sends its messages after
+/// the implementer's run, and a conflict turn after the judge's would fork the thread.
+#[test]
+fn resolving_a_lane_s_conflicts_and_a_message_after_it_stay_in_one_thread() {
+    let (repo, site, nudges, _gh, _bare) = published("pull-conflicts-judged");
+    set_agents(&site, &[("Fake", &fake_agent("pipeline-finds"))], "Fake");
+    let id = pipeline::start(&site, &pipeline::issue("middle", 53, false));
+    let done = pipeline::wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let stages = done["stages"].as_array().unwrap();
+    let judged = stages
+        .iter()
+        .any(|stage| stage["kind"] == "reviewJudge" && stage["runId"].is_string());
+    assert!(judged, "{done}");
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    let opened = settled(&site, &nudges, &id);
+    assert_eq!(opened["pullRequest"]["state"], "open", "{opened}");
+    repo.write("implemented.txt", "trunk\n");
+    repo.commit();
+    repo.git(&["push", "--quiet", "origin", "trunk"]);
+
+    let request = serde_json::json!({
+        "lane": "hard", "kind": "pullRequest", "number": 7, "title": "Fix the parser",
+    });
+    let resolve = || {
+        let (status, body) = post(&site, RESOLVE, &request.to_string());
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["followUp"].clone()
+    };
+    assert_eq!(
+        resolve(),
+        serde_json::json!({ "thread": id, "latestRun": implement })
+    );
+    settled(&site, &nudges, &id);
+
+    // The run that resolves them is the thread's latest now, for whoever follows up next.
+    let runs = get_json(&site, RUNS);
+    let latest = runs["runs"][0].as_str().unwrap().to_owned();
+    let turn = run_done(&site, &nudges, &latest);
+    assert_eq!(turn["followUp"]["of"], implement, "{turn}");
+    assert_eq!(resolve()["latestRun"], latest.as_str());
+}
+
 #[test]
 fn resolving_conflicts_follows_up_in_the_thread_and_the_turn_s_commit_concludes_the_merge() {
     let (repo, site, nudges, opened, trunk) =
