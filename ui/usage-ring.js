@@ -29,11 +29,18 @@ export function ringSvg(left) {
 
     if (name === "ring-left") {
       circle.setAttribute("stroke-dasharray", "100 100");
-      circle.setAttribute("stroke-dashoffset", String(100 - Math.max(0, Math.min(100, left))));
     }
 
     box.append(circle);
   }
 
+  setRingLeft(box, left);
+
   return box;
+}
+
+// Fills the ring in `box` to `left` percent, from where it was.
+export function setRingLeft(box, left) {
+  const offset = String(100 - Math.max(0, Math.min(100, left)));
+  box.querySelector(".ring-left").setAttribute("stroke-dashoffset", offset);
 }
