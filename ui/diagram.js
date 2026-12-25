@@ -26,6 +26,48 @@ export function cutAt(text, n) {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff && end < text.length ? end - 1 : end);
 }
 
+// Characters about as wide as they are tall: CJK, Hangul, full-width forms, emoji and flags.
+const WIDE =
+  /[MW@\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\u{20000}-\u{3ffff}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
+
+// How much of a line `char` takes in the page's font, in lowercase letters, as measured there.
+function charRoom(char) {
+  if (WIDE.test(char)) return 2;
+  if (!/\p{Lu}/u.test(char)) return 1;
+
+  return char <= "Z" ? 1.1 : 1.3;
+}
+
+// The room `text` takes on one line, in lowercase letters.
+export const roomOf = (text) => [...text].reduce((sum, char) => sum + charRoom(char), 0);
+
+// `text` cut to `room` lowercase letters' width, with "…" when it does not fit: one of capitals
+// or wide characters is cut sooner, so that it stays in its box. The capitals of a few words
+// ("User Settings Store") are within the slack a box has.
+export function fitLabel(text, room) {
+  const most = room + 0.5;
+  if (roomOf(text) <= most) return text;
+
+  let taken = 0;
+  let kept = "";
+  for (const char of text) {
+    taken += charRoom(char);
+    if (taken > most - 1) break;
+
+    kept += char;
+  }
+
+  return `${kept}…`;
+}
+
+// An edge's label as its pill shows it, and the pill's width: the layout keeps room for what is
+// drawn.
+export function edgeLabel(label) {
+  const text = fitLabel(label.trim(), 26);
+
+  return { text, width: Math.max(28, roomOf(text) * 6 + 16) };
+}
+
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
 // spaces when possible and ellipsising the final line when text overflows, and a word cut to
 // fit a line.

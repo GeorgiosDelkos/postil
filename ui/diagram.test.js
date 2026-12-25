@@ -18,6 +18,8 @@ import {
   clampTransform,
   diagramCounts,
   droppedText,
+  edgeLabel,
+  fitLabel,
   fitTransform,
   nearestNode,
   nodeState,
@@ -986,4 +988,20 @@ test("the nodes a run changes are looked for in the diagram given, not the one d
   });
   const next = { nodes: [nodeOf("a", "src/new.rs"), nodeOf("b", "src/other.rs")] };
   assert.deepEqual([...liveNodes(next)], ["a"]);
+});
+
+test("a map label is cut by the room its letters take, not by their number", () => {
+  assert.equal(fitLabel("settings persistence", 20), "settings persistence");
+  assert.equal(fitLabel("settings persistence", 19), "settings persisten…");
+  assert.equal(fitLabel("User Settings Store", 19), "User Settings Store");
+  assert.equal(fitLabel("SETTINGS PERSISTENCE", 19), "SETTINGS PERSIST…");
+  assert.equal(fitLabel("W".repeat(18), 19), `${"W".repeat(9)}…`);
+  assert.equal(fitLabel("設定".repeat(8), 19), `${"設定".repeat(4)}設…`);
+  assert.equal(fitLabel("𠀀".repeat(18), 19), `${"𠀀".repeat(9)}…`);
+});
+
+test("an edge's pill is as wide as its label's letters", () => {
+  assert.deepEqual(edgeLabel(" calls "), { text: "calls", width: 46 });
+  assert.equal(edgeLabel("設定を読む").width, 76);
+  assert.ok(edgeLabel("ЧИТАЕТ И ПИШЕТ НАСТРОЙКИ").width > edgeLabel("читает и пишет").width);
 });

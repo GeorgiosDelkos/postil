@@ -74,7 +74,9 @@ export function triageParts({
     const about = el("div", "about");
     const facts = el("div", "about-facts");
     facts.append(el("span", "hub-label-chip", item.priority));
-    for (const label of (item.labels ?? []).slice(0, 4)) {
+    // A label that names the priority ("p1") would say it twice.
+    const isPriority = (label) => label.toLowerCase() === item.priority?.toLowerCase();
+    for (const label of (item.labels ?? []).filter((each) => !isPriority(each)).slice(0, 4)) {
       facts.append(el("span", "hub-label-chip", label));
     }
 
