@@ -204,8 +204,10 @@ pub(crate) type PrMergedCallback = Arc<dyn Fn(&Path, &MergedPull<'_>) + Send + S
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MergedPull<'a> {
     pub(crate) number: Option<u64>,
-    /// Whether GitHub closed the issues it names ([`crate::github::merged_into_default`]).
+    /// Whether GitHub closed the issues it names ([`crate::github::MergeLanding`]).
     pub(crate) closes_issues: bool,
+    /// Whether Postil merged it though it had just been closed on GitHub.
+    pub(crate) was_closed: bool,
     /// The issues its own work was for: closed with it, or none when it closes none.
     pub(crate) issues: &'a [u64],
     /// The work item to keep all the same.

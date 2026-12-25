@@ -226,13 +226,16 @@ export function buildPlanBridgeStage(
     return planElsewhereCard(item, waits, { onSwitchRepo, onReviewGate, onStop });
   }
 
+  const closed = Boolean(item.hubItem?.closedOnGitHub);
+  let hint = "A planner and a judge can write one before the work starts.";
+  if (hasOpenPr) hint = "A pull request is open for this issue, so a plan comes too late.";
+  else if (closed) hint = "The issue is closed on GitHub: reopen it there to plan it.";
+
   return buildStageFallbackCard({
     icon: "plan",
     title: "No plan",
-    hint: hasOpenPr
-      ? "A pull request is open for this issue, so a plan comes too late."
-      : "A planner and a judge can write one before the work starts.",
-    primaryLabel: hasOpenPr ? null : "Make a plan",
+    hint,
+    primaryLabel: hasOpenPr || closed ? null : "Make a plan",
     onPrimary: () => onPlanIssue(item.hubItem),
   });
 }

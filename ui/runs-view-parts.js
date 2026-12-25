@@ -81,6 +81,7 @@ export function readyState(
     if (standing === "failing") return at("Checks are failing", "fail", "alertCircle");
     if (standing === "action") return at("A check waits for someone", "you", "alertCircle");
     if (standing === "running") return at("Waiting for its checks", "work", "activity");
+    if (standing === "empty") return at("Changes no file: nothing to merge", "rest", "gitMerge");
     if (standing === "held") return at("GitHub does not merge it yet", "rest", "gitMerge");
 
     return standing === "clear"

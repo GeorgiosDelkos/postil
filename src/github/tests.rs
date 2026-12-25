@@ -593,13 +593,17 @@ fn state_reads_json_or_a_bare_word_and_refuses_one_it_does_not_know() {
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
     }
 
-    gh.answer("pr-view", r#"{"state":"MERGED","isDraft":false}"#, "", 0);
+    let merged = r#"{"state":"MERGED","isDraft":false,"headRefOid":"abc"}"#;
+    gh.answer("pr-view", merged, "", 0);
     let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
-    assert_eq!(read, (PullState::Merged, Some(false)));
+    assert_eq!(
+        (read.state, read.is_draft, read.head.as_deref()),
+        (PullState::Merged, Some(false), Some("abc"))
+    );
 
     gh.answer("pr-view", "CLOSED\n", "", 0);
     let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
-    assert_eq!(read, (PullState::Closed, None));
+    assert_eq!((read.state, read.is_draft), (PullState::Closed, None));
 
     gh.answer("pr-view", "REOPENED\n", "", 0);
     assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
@@ -616,7 +620,7 @@ fn state_reads_json_or_a_bare_word_and_refuses_one_it_does_not_know() {
     );
     assert!(
         gh.calls()
-            .contains(&"pr view 7 --json state,isDraft".to_owned())
+            .contains(&"pr view 7 --json state,isDraft,headRefOid".to_owned())
     );
 }
 
@@ -814,6 +818,35 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
     );
     assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
     assert_eq!(gh.calls().len(), calls + 1, "only the repository view ran");
+}
+
+/// A merge closes the pull request in the same second or just after; one closed before was not
+/// open when it was merged.
+#[test]
+fn landing_tells_a_merge_into_the_default_branch_and_one_of_a_closed_pull_request() {
+    let gh = FakeGh::new("gh-landing");
+    let read = |view: &str| {
+        gh.answer("pr-view", view, "", 0);
+        gh.answer("repo-view", "trunk\n", "", 0);
+        let landed = merge_landing(&gh.program(), gh.dir(), search(), "12");
+
+        (landed.closes_issues, landed.was_closed)
+    };
+    let at = "2026-12-25T15:09:37Z";
+    assert_eq!(read(&format!("trunk\t{at}\t{at}\n")), (true, false));
+    assert_eq!(
+        read(&format!("release\t2026-12-25T15:09:38Z\t{at}\n")),
+        (false, false)
+    );
+    assert_eq!(
+        read(&format!("trunk\t2026-12-25T15:09:28Z\t{at}\n")),
+        (true, true)
+    );
+    assert_eq!(read("trunk\t\t\n"), (true, false));
+
+    gh.answer("pr-view", "", "gone", 1);
+    let landed = merge_landing(&gh.program(), gh.dir(), search(), "12");
+    assert_eq!(landed, MergeLanding::default());
 }
 
 #[test]

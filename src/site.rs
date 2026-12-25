@@ -640,8 +640,14 @@ impl Site {
     /// immediately prunes the PR and linked closing issues from the Hub cache, retires linked
     /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues
     /// (honoring `skip_id` when `cleanup == false` or local cleanup failed). Issues it did not
-    /// close, as it went into another branch than the default one, stay as they are.
+    /// close, as it went into another branch than the default one, stay as they are. One that had
+    /// just been closed on GitHub is told of in the Activity bell.
     fn on_pr_merged(&self, repo_root: &Path, merged: &crate::run::MergedPull<'_>) {
+        // While the Hub still holds it, which an event is made of.
+        if let Some(number) = merged.number.filter(|_| merged.was_closed) {
+            self.hub.raise_merged_closed(repo_root, number);
+        }
+
         let all_closed_issues = self.hub.prune_merged_pr(
             repo_root,
             merged.number,

@@ -91,7 +91,17 @@ fn last_url_line(text: &str, part: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The state and draft flag of the pull request at `url`, read with `gh` as [`create`] runs it.
+/// What GitHub says of a pull request ([`state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PullRead {
+    pub(crate) state: PullState,
+    pub(crate) is_draft: Option<bool>,
+    /// The commit its branch ends at, or ended at when it was merged or closed.
+    pub(crate) head: Option<String>,
+}
+
+/// The state, draft flag and head of the pull request at `url`, read with `gh` as [`create`]
+/// runs it.
 ///
 /// # Errors
 ///
@@ -103,9 +113,9 @@ pub(crate) fn state(
     dir: &Path,
     search_path: &OsStr,
     url: &str,
-) -> Result<(PullState, Option<bool>)> {
+) -> Result<PullRead> {
     let target = pr_target_here(program, dir, search_path, url)?;
-    let args = ["pr", "view", &target, "--json", "state,isDraft"];
+    let args = ["pr", "view", &target, "--json", "state,isDraft,headRefOid"];
     let printed = run(program, dir, search_path, &args, None)?;
     let trimmed = printed.trim();
     if trimmed.starts_with('{') {
@@ -115,18 +125,27 @@ pub(crate) fn state(
             state: String,
             #[serde(default)]
             is_draft: Option<bool>,
+            #[serde(default)]
+            head_ref_oid: Option<String>,
         }
 
         let parsed: RawState = serde_json::from_str(trimmed).map_err(|source| Error::GitHub {
             command: "gh pr view".to_owned(),
             message: format!("invalid JSON: {source}"),
         })?;
-        let pull_state = parse_pull_state(&parsed.state)?;
 
-        return Ok((pull_state, parsed.is_draft));
+        return Ok(PullRead {
+            state: parse_pull_state(&parsed.state)?,
+            is_draft: parsed.is_draft,
+            head: parsed.head_ref_oid,
+        });
     }
 
-    Ok((parse_pull_state(trimmed)?, None))
+    Ok(PullRead {
+        state: parse_pull_state(trimmed)?,
+        is_draft: None,
+        head: None,
+    })
 }
 
 fn parse_pull_state(raw: &str) -> Result<PullState> {
@@ -1098,22 +1117,40 @@ const MERGE_READS: [Duration; 3] = [
     Duration::from_secs(1),
 ];
 
-/// Whether merged pull request `url` went into its repository's default branch: GitHub closes
-/// the issues a pull request names only then. False when that cannot be read, as an issue
-/// wrongly taken for closed loses its work, and the Hub's next read tells one that is.
-pub(crate) fn merged_into_default(
+/// How a pull request landed, as GitHub says once it is merged. What cannot be read is false.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MergeLanding {
+    /// It went into its repository's default branch: GitHub closes the issues a pull request
+    /// names only then. An issue wrongly taken for closed loses its work, and the Hub's next
+    /// read tells one that is.
+    pub(crate) closes_issues: bool,
+    /// It was closed when it was merged. GitHub merges a closed one all the same, by each of its
+    /// ways to, so one closed right after [`pr_merge`] read its state can only be told of.
+    pub(crate) was_closed: bool,
+}
+
+/// How merged pull request `url` landed.
+pub(crate) fn merge_landing(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     url: &str,
-) -> bool {
+) -> MergeLanding {
     let read = |args: &[&str]| run(program, dir, search_path, args, None).ok();
-    let base = pr_target_here(program, dir, search_path, url)
+    let Some(printed) = pr_target_here(program, dir, search_path, url)
         .ok()
         .and_then(|target| {
-            let args = ["pr", "view", &target, "--json", "baseRefName"];
-            read(&[&args[..], &["--jq", ".baseRefName"]].concat())
-        });
+            let fields = ["--json", "baseRefName,closedAt,mergedAt"];
+            let jq = ["--jq", "[.baseRefName, .closedAt, .mergedAt] | @tsv"];
+
+            read(&[&["pr", "view", &target][..], &fields, &jq].concat())
+        })
+    else {
+        return MergeLanding::default();
+    };
+
+    let mut fields = printed.trim_end().split('\t');
+    let base = fields.next().unwrap_or_default().trim();
     let default = read(&[
         "repo",
         "view",
@@ -1123,8 +1160,17 @@ pub(crate) fn merged_into_default(
         ".defaultBranchRef.name",
     ]);
 
-    base.zip(default)
-        .is_some_and(|(base, default)| !base.trim().is_empty() && base.trim() == default.trim())
+    // A merge closes it in the same second or just after: closed before, it was not open. Both
+    // times are in UTC and of one form, so they compare as text.
+    let was_closed = fields
+        .next()
+        .zip(fields.next())
+        .is_some_and(|(closed, merged)| !closed.is_empty() && closed < merged);
+
+    MergeLanding {
+        closes_issues: !base.is_empty() && default.is_some_and(|default| default.trim() == base),
+        was_closed,
+    }
 }
 
 /// Fetches the structured CI checks for PR `target` (positive PR number or `https://` URL).
