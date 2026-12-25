@@ -6790,6 +6790,50 @@ test("Remember waits for the thread's run, saves a note's text, and the note ope
     .waitFor();
 });
 
+test("a memory saved from a note is tied to its file, and marks the open file at once", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new-memory-server");
+  await addNote(api, "Keep src/a.rs to three lines.");
+
+  // The sample repository has no origin remote, which would name it in team memory.
+  await page.route("**/api/repo", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), memoryRepo: "sample" } });
+  });
+  let saved = null;
+  await page.route("**/api/memory/remember", (route) => {
+    saved = route.request().postDataJSON();
+
+    return route.fulfill({ json: { state: "ready", id: "mem_01SAVED", repo: "sample" } });
+  });
+  await page.route("**/api/memory/marks?path=src%2Fa.rs", (route) => {
+    const memory = { id: "mem_01SAVED", noteType: "gotcha", line: 1, summary: "three lines" };
+
+    return route.fulfill({ json: { state: "ready", memories: saved ? [memory] : [] } });
+  });
+  await page.reload();
+  await openFile(page, "src/a.rs");
+
+  await page.locator("#notes .note").click();
+  await page.locator("#note-dialog .note-dialog-remember").click();
+  const dialog = page.locator("#remember-dialog");
+  const tie = dialog.getByLabel("Show beside the code of src/a.rs");
+  await tie.waitFor();
+  assert.equal(await tie.isChecked(), true);
+
+  // The whole team's memory is tied to no file.
+  const scope = dialog.locator(".remember-scope select");
+  await scope.selectOption("global");
+  await tie.waitFor({ state: "hidden" });
+  await scope.selectOption("repo");
+  await tie.waitFor();
+
+  await dialog.locator(".remember-summary").fill("three lines");
+  await dialog.locator(".remember-save").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(saved.path, "src/a.rs");
+  await page.locator('.ln[data-line="0"] .memory-mark').waitFor();
+});
+
 // The longest name a custom agent may have (MAX_NAME in src/settings.rs).
 const LONG_NAME = "An agent whose name runs to forty chars!";
 

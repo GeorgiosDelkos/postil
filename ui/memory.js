@@ -26,6 +26,20 @@ export function utf8Length(text) {
   return new TextEncoder().encode(text).length;
 }
 
+// The longest path a memory can be tied to: hippius-mem takes tags of at most 128 characters,
+// and the tag is `path:` and the path (src/memory.rs, `path_tag`).
+const TIED_PATH_LIMIT = 128 - "path:".length;
+
+// The file a memory drafted from `note` can show beside in the code, or null: a folder shows no
+// code, nor does a file gone since. `repo` is `/api/repo`'s reply, whose `files` hold a deleted
+// file until its deletion is committed; its `fileStatus` tells it.
+export function tiedPath(note, { files, fileStatus = {} }) {
+  const { target, path } = note;
+  const shows = target !== "folder" && files.includes(path) && fileStatus[path] !== "D";
+
+  return shows && path.length <= TIED_PATH_LIMIT ? path : null;
+}
+
 // Why the Remember dialog's text cannot be saved as it is, or null when it can: a blank
 // summary or body, one over its limit, or the repository's scope when the repository has no
 // name in team memory (`memoryRepo` null: no origin remote).

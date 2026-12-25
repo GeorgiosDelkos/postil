@@ -42,7 +42,7 @@ impl Site {
                 method,
                 &Method::POST,
                 "POST {\"note\": \"N1\", \"noteType\": ..., \"summary\": ..., \"body\": ..., \
-                     \"scope\": \"repo\" or \"global\"}",
+                     \"scope\": \"repo\" or \"global\", \"path\": <a file, or none>}",
                 || self.memory_remember(request.body(), again(request)),
             ),
             "/api/memory/refresh" => on(method, &Method::POST, "POST with no body", || {

@@ -164,9 +164,10 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
 
-    /// The line `summary` goes on in the file `path` holding `source`.
+    /// The line `summary` goes on in the file `path` holding `source`. The folder is named after
+    /// `path`, so each test gives its own: they run in parallel.
     fn placed(path: &str, source: &str, summary: &str) -> Option<u32> {
-        let dir = TempDir::new("marks");
+        let dir = TempDir::new(&format!("marks-{}", path.replace('/', "-")));
         let full = dir.path().join("source");
         std::fs::write(&full, source).unwrap();
 
