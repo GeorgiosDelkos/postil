@@ -2,12 +2,16 @@
 // (`git grep`, `GET api/search`), and the matches by file.
 
 import { el, errorText, plainButton } from "./dom.js";
+import { lowerAligned } from "./fuzzy.js";
 
 // How long the box must be left alone before its text is searched for.
 const SEARCH_DELAY = 180;
 
 // The most characters shown before a match: the rail is narrow, and cuts what is past its edge.
-const LEAD = 16;
+const LEAD = 6;
+
+// The fewest characters worth cutting off a line.
+const CUT = 5;
 
 // `onChange()` is called at each change of what `current()` gives: `{ query, busy, error,
 // matches }`, a new object each time.
@@ -84,9 +88,13 @@ function whyNoMatches({ query, busy, error, matches }) {
 // The matched line `text` from shortly before `query` on, so that the row shows the match.
 export function hitText(text, query) {
   const whole = text.trim();
-  const at = whole.toLowerCase().indexOf(query.trim().toLowerCase());
+  const at = lowerAligned(whole).indexOf(lowerAligned(query.trim()));
+  if (at < LEAD + CUT) return whole;
 
-  return at > LEAD ? `…${whole.slice(at - LEAD).trimStart()}` : whole;
+  // Never from the second half of a character of two units.
+  const from = whole.codePointAt(at - LEAD - 1) > 0xffff ? at - LEAD + 1 : at - LEAD;
+
+  return `…${whole.slice(from).trimStart()}`;
 }
 
 function hitButton({ path, line, text }, query, openHit) {

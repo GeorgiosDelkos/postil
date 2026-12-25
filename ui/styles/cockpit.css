@@ -1605,6 +1605,17 @@ button.sheet-row:hover {
   white-space: nowrap;
 }
 
+/* The repository of a row's work: cut before the title is, its number never. */
+.palette-place {
+  flex: 0 1 auto;
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .palette-tag,
 .palette-row kbd {
   flex: none;
@@ -2597,8 +2608,8 @@ button.sheet-row:hover {
   }
 }
 
-/* The agents' rings would reach the views; Usage, beside them, tells the same. */
-@media (max-width: 760px) {
+/* The rings of four agents would reach the views; Usage, beside them, tells the same. */
+@media (max-width: 800px) {
   .top-bar .quota-strip {
     display: none;
   }

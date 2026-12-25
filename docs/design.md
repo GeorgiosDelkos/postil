@@ -131,7 +131,9 @@ Rules for this app:
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
-  ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
+  ring per agent with what is left of its quota (none in a window of 800 px or less, where they
+  would reach the views; the window is never under 720 x 480), the activity bell, Usage and
+  Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
   its head, and by the repository when there are more; Up, Down, Home and End move the focus

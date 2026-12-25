@@ -661,8 +661,9 @@ a.icon-button {
 }
 
 /* Where a row's agent stands (agentState in ui/settings.js), drawn as the run list draws a
-   run's status: installed in the green of Done, on but missing in the notes' amber, not yet
-   checked a muted dash, not installed a hollow circle with the row dimmed. */
+   run's status: installed in the green of Done, or grey while it is off, on but missing in the
+   notes' amber, not yet checked a muted dash, not installed a hollow circle with the row
+   dimmed. */
 .agent-mark {
   flex: none;
   width: 14px;
