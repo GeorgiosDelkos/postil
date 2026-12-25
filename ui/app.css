@@ -59,6 +59,8 @@
   --removed-wash: rgb(217 140 140 / 9%);
   --removed-border: rgb(217 140 140 / 34%);
   --info: #7ab8e8;
+  /* Hippius's own blue, a step lighter than on its light pages. */
+  --hippius: #5d87e5;
   --info-wash: rgb(122 184 232 / 10%);
   --info-border: rgb(122 184 232 / 34%);
   --cyan: #6ed0dc;
@@ -187,6 +189,7 @@
     --removed-wash: rgb(163 51 58 / 8%);
     --removed-border: rgb(163 51 58 / 30%);
     --info: #1d5b99;
+    --hippius: #3167dd;
     --info-wash: rgb(29 91 153 / 8%);
     --info-border: rgb(29 91 153 / 28%);
     --cyan: #0d626e;

@@ -195,14 +195,30 @@
   stroke-dasharray: 4 4;
 }
 
-/* The team's memory (memory-bar.js): the same ring, whole while it works, which turns while
-   Postil connects to it and while memories load. */
+/* The team's memory (memory-bar.js): the same ring, whole and in Hippius's blue while it works,
+   which turns while Postil connects to it and while memories load. */
 .top-bar .memory-strip:not([hidden]) {
   align-items: center;
 }
 
+.memory-strip .tone-work {
+  --c: var(--hippius);
+}
+
 .quota-ring.is-busy svg.ring {
-  animation: spin 1.2s linear infinite;
+  animation: ring-turn 1.2s linear infinite;
+}
+
+/* From where the ring starts (`.quota-ring svg.ring`) once around: `spin` would end a quarter
+   turn off, and jump back at each. */
+@keyframes ring-turn {
+  from {
+    transform: rotate(-90deg);
+  }
+
+  to {
+    transform: rotate(270deg);
+  }
 }
 
 /* ---- Buttons --------------------------------------------------------------------------- */
