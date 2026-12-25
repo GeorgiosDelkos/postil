@@ -1,5 +1,6 @@
 //! Whether each pull request gone from GitHub's list of open ones was merged or closed, which the
 //! list does not tell. One GraphQL query for them all, and none while no pull request went.
+//! One that is open after all, which the list left out for a moment, stays.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -17,11 +18,12 @@ use crate::thread::PullState;
 const MAX_ENDED: usize = 100;
 
 /// How each pull request of `prev`, a repository's items before, that `items` no longer lists
-/// ended, by its number. `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or
-/// `None`. One GitHub did not tell of, or calls open, is not in it.
-pub(super) fn read_ends(
+/// ended, by its number; one GitHub calls open is put back in `items` as it was. `ask(host,
+/// query)` runs a GraphQL query and gives GitHub's reply, or `None`. One GitHub did not tell of
+/// is in neither.
+pub(super) fn settle_gone(
     prev: &HashMap<(WorkKind, u64), HubItem>,
-    items: &[HubItem],
+    items: &mut Vec<HubItem>,
     ask: impl FnOnce(&str, &str) -> Option<Value>,
 ) -> HashMap<u64, PullState> {
     let mut gone: Vec<&HubItem> = prev
@@ -51,17 +53,21 @@ pub(super) fn read_ends(
     };
 
     let repository = &reply["data"]["repository"];
-    let end_of = |old: &HubItem| match repository[format!("p{}", old.number)]["state"].as_str()? {
-        "MERGED" => Some((old.number, PullState::Merged)),
-        "CLOSED" => Some((old.number, PullState::Closed)),
-        _ => None,
-    };
+    let mut ends = HashMap::new();
+    for old in gone {
+        match repository[format!("p{}", old.number)]["state"].as_str() {
+            Some("MERGED") => drop(ends.insert(old.number, PullState::Merged)),
+            Some("CLOSED") => drop(ends.insert(old.number, PullState::Closed)),
+            Some("OPEN") => items.push(old.clone()),
+            _ => {}
+        }
+    }
 
-    gone.into_iter().filter_map(end_of).collect()
+    ends
 }
 
 /// Says in each event of `events` that tells of a pull request gone how it ended, for those in
-/// `ends` ([`read_ends`]).
+/// `ends` ([`settle_gone`]).
 pub(super) fn say_ends(events: &mut [HubEvent], ends: &HashMap<u64, PullState>) {
     for event in events {
         if event.event_kind != HubEventKind::PrClosedOrMerged {

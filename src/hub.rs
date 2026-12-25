@@ -3192,8 +3192,9 @@ impl HubManager {
             return Err(GH_MISSING.to_owned());
         };
 
-        let (prev_by_key, prev_etag, shortcut, adoptable) = {
+        let (prev_by_key, prev_etag, shortcut, adoptable, watched) = {
             let mut inner = lock(&self.inner);
+            let selected = inner.repos.iter().any(|r| r.path == path && r.selected);
             let full_refresh_secs = inner.full_refresh_secs();
             let Some(state) = inner.state_of_sync(path, generation) else {
                 return Ok(SyncFetch::Stale);
@@ -3217,11 +3218,22 @@ impl HubManager {
             // itself; another is the scheduler's, which another window's may stand in for.
             let asked = force || wanted || state.is_following(now);
             let adoptable = (!asked).then_some((state.heads_read_at, full_refresh_secs));
-            (prev_map, etag, shortcut, adoptable)
+            let watched = selected && !state.unwatched;
+            (prev_map, etag, shortcut, adoptable, watched)
         };
+
+        let ask = |host: &str, query: &str| {
+            github::graphql(&gh, repo.root(), &search_path, host, query).ok()
+        };
+        // How one gone ended is only for its event, which some repositories raise none of now.
+        let ask_ends = |host: &str, query: &str| watched.then(|| ask(host, query)).flatten();
         if let Some((held, full_refresh_secs)) = adoptable
-            && let Some(adopted) = adopt_cache(&repo, held, full_refresh_secs)
+            && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
         {
+            if let SyncFetch::Updated { items, ended, .. } = &mut adopted {
+                *ended = ended::settle_gone(&prev_by_key, items, ask_ends);
+            }
+
             return Ok(adopted);
         }
 
@@ -3254,29 +3266,18 @@ impl HubManager {
 
         // Pre-evaluate deterministically so on cold sync we can cap hippius-mem recalls to the
         // highest-priority items instead of spawning 50+ CLI subprocesses at once.
-        let mut items = Vec::with_capacity(issues.len() + prs.len());
-        for issue in issues {
-            items.push(evaluate_issue(
-                path,
-                &repo_name,
-                issue,
-                Vec::new(),
-                &components,
-            ));
-        }
-
         // A pull request's CI excerpt is given back as the items land (`carry_sync_state`).
-        for pr in prs {
-            items.push(evaluate_pr(path, &repo_name, pr, Vec::new(), &components));
-        }
+        let issues = issues
+            .into_iter()
+            .map(|issue| evaluate_issue(path, &repo_name, issue, Vec::new(), &components));
+        let prs = prs
+            .into_iter()
+            .map(|pr| evaluate_pr(path, &repo_name, pr, Vec::new(), &components));
+        let mut items: Vec<HubItem> = issues.chain(prs).collect();
 
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
-        merging::mark_merging(&mut items, &prev_by_key, |host, query| {
-            github::graphql(&gh, repo.root(), &search_path, host, query).ok()
-        });
-        let ended = ended::read_ends(&prev_by_key, &items, |host, query| {
-            github::graphql(&gh, repo.root(), &search_path, host, query).ok()
-        });
+        merging::mark_merging(&mut items, &prev_by_key, ask);
+        let ended = ended::settle_gone(&prev_by_key, &mut items, ask_ends);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.

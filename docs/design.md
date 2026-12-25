@@ -2484,7 +2484,8 @@ engineer turns on one by one.
   repositories are listed, adds one and opens one in Code; the Autopilot sheet turns it on and
   lists what it did; the bell in the top bar opens the events. One for a pull request gone from
   GitHub's open list says whether it was merged or closed: a full fetch that finds some gone asks
-  for them all in one query (`src/hub/ended.rs`). Not told, it says "PR closed or merged".
+  for them all in one query (`src/hub/ended.rs`), and keeps one that is open after all. Not told,
+  it says "PR closed or merged".
 - **Another repository's pipeline is summed up, kinds and all.** The Hub sends each stage's
   kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
   stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at

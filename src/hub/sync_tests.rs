@@ -3465,7 +3465,8 @@ fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
 }
 
 /// GitHub's open list only drops a pull request that ended: how it ended is asked for once, for
-/// all that went, and said in the bell. Not told, the event says that it may be either.
+/// all that went, and said in the bell. Not told, the event says that it may be either. One that is
+/// open after all stays.
 #[test]
 fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() {
     let fake = Fake::new("hub-ended");
@@ -3480,7 +3481,7 @@ fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() 
     fake.answer("issues", "[]", "", 0);
     fake.answer(
         "prs",
-        &format!("[{},{},{}]", pull(5), pull(6), pull(7)),
+        &format!("[{}]", [5, 6, 7, 8].map(pull).join(",")),
         "",
         0,
     );
@@ -3494,11 +3495,12 @@ fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() 
     };
     assert_eq!(asked(&fake), 0, "none went");
 
-    let reply = r#"{"data":{"repository":{"p5":{"state":"MERGED"},"p6":{"state":"CLOSED"},"p7":null}},"errors":[{}]}"#;
+    let reply = r#"{"data":{"repository":{"p5":{"state":"MERGED"},"p6":{"state":"CLOSED"},"p7":null,"p8":{"state":"OPEN"}}},"errors":[{}]}"#;
     fake.answer("graphql", reply, "", 1);
     fake.answer("prs", "[]", "", 0);
-    fake.sync(true);
+    let left = fake.sync(true).items;
     assert_eq!(asked(&fake), 1);
+    assert_eq!(left.iter().map(|item| item.number).collect::<Vec<_>>(), [8]);
 
     let mut said: Vec<(u64, String)> = lock(&fake.hub.inner)
         .events
@@ -3515,4 +3517,34 @@ fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() 
             (7, "PR closed or merged".to_owned()),
         ]
     );
+
+    // Another window's fetch, taken from the cache, does not say how one ended: asked here too.
+    fake.answer(
+        "graphql",
+        r#"{"data":{"repository":{"p8":{"state":"MERGED"}}}}"#,
+        "",
+        0,
+    );
+    autopilot_at_a_minute(&fake, 120);
+    other_window_fetched(&fake, &[], 5);
+    let lists = count_calls(&fake, "pr list");
+    fake.sync(false);
+    assert_eq!(count_calls(&fake, "pr list"), lists, "taken from the cache");
+    assert!(
+        lock(&fake.hub.inner)
+            .events
+            .all()
+            .iter()
+            .any(|event| (event.number, event.summary.as_str()) == (8, "PR merged"))
+    );
+}
+
+#[test]
+fn how_a_pull_request_ended_is_not_asked_for_a_repository_that_raises_no_events() {
+    let fake = watching_a_draft("hub-ended-unselected");
+    lock(&fake.hub.inner).repos[0].selected = false;
+    fake.answer("prs", "[]", "", 0);
+
+    assert_eq!(fake.sync(true).items.len(), 0);
+    assert_eq!(count_calls(&fake, "api graphql"), 1, "the first sync's own");
 }

@@ -25,7 +25,8 @@ pub(super) enum SyncFetch {
     Updated {
         items: Vec<HubItem>,
         etag: Option<String>,
-        /// How the pull requests gone from GitHub's open list ended ([`super::ended::read_ends`]).
+        /// How the pull requests gone from GitHub's open list ended, by number
+        /// ([`super::ended::settle_gone`]).
         ended: HashMap<u64, PullState>,
         /// When the full fetch started and landed, when it is another window's taken from the
         /// cache (`adopt_cache`) rather than made now.
