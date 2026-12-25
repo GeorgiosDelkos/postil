@@ -910,7 +910,8 @@ export function runsView({
     ];
   }
 
-  function retryButton(pipeline) {
+  // Runs `pipeline` again from where it ended. It leads the dock unless something else does.
+  function retryButton(pipeline, main = true) {
     const button = pill(
       "Retry",
       async () => {
@@ -924,10 +925,10 @@ export function runsView({
           button.disabled = false;
         }
       },
-      { main: true, tone: "magenta", icon: "refresh", key: `retry:${pipeline.id}` },
+      { main, tone: main ? "magenta" : null, icon: "refresh", key: `retry:${pipeline.id}` },
     );
 
-    return leads(button);
+    return main ? leads(button) : button;
   }
 
   // Leads to the lane picker of the item whose pipeline `pipeline` can no longer run: a new lane
@@ -966,6 +967,7 @@ export function runsView({
     ui.activePermissionRunId = liveRun?.id ?? null;
     const busy = Boolean(busyReasonOf(pipeline));
     const step = draftReviewStepOf(pipeline.number);
+    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     // The Hub draws the draft ready at once, but not this view while the Hub is hidden.
     const ready = step && {
       ...step,
@@ -973,6 +975,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      failed?.error ?? null,
       // A thread discarded since takes Retry away.
       runs.thread(pipeline.id)?.state ?? null,
       ready && [ready.standing, ready.next, ready.checksRan],
@@ -984,9 +987,7 @@ export function runsView({
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
-    if (canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null)) {
-      acts.push(retryButton(pipeline));
-    }
+    const canRetry = canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
 
     const tools = [];
     if (!busy) {
@@ -995,7 +996,6 @@ export function runsView({
 
     const auditSections = [];
     if (isAuditTab) {
-      const failed = pipeline.stages?.find((stage) => stage.status === "failed");
       if (liveRun) appendAttentionCards(auditSections, liveRun);
       if (failed?.error) auditSections.push(banner(failed.error, "error"));
       auditSections.push(buildStageCards(pipeline, pipeline.stages ?? [], failed));
@@ -1004,6 +1004,8 @@ export function runsView({
     const built = prReview.build(pipeline, {
       activeTab,
       ready,
+      canRetry,
+      live: Boolean(liveRun),
       onTabChange: (tab) => {
         ui.prViewTab.set(pipeline.id, tab);
         redrawDetail();
@@ -1012,9 +1014,21 @@ export function runsView({
     });
     const sections = [];
     if (activeTab === "review" && liveRun) appendAttentionCards(sections, liveRun);
+    // Why it failed, before what Retry would run again; that it was stopped the head says.
+    if (activeTab === "review" && pipeline.status === "failed" && failed?.error) {
+      sections.push(banner(failed.error, "error"));
+    }
+
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
+    if (built.retry) {
+      const isMain = built.retry === "main";
+      const retry = retryButton(pipeline, isMain);
+      // What leads stands last.
+      if (isMain) allActs.push(retry);
+      else allActs.unshift(retry);
+    }
     drawFrame(built.head, {
       tools: [...built.tools, ...tools],
       acts: allActs,
