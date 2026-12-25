@@ -1,7 +1,7 @@
 // What the stage shown of an item draws when neither the Work nor the Plan view is mounted in it:
 // its cards, and the dock under them with what can be done there.
 
-import { iconButton, peekRow } from "./cockpit-parts.js";
+import { iconButton, mainPill, peekRow } from "./cockpit-parts.js";
 import {
   availableEmbeddedKeyForStage,
   endedBeforeElsewhere,
@@ -17,6 +17,7 @@ import {
   buildEndedBeforeCard,
   buildEndedElsewhereCard,
   buildWaitsElsewhereCard,
+  decisionBanner,
   stopElsewhereActs,
 } from "./hub-stage-cards.js";
 import { buildPrReadiness, buildReviewStage } from "./hub-review-stage.js";
@@ -247,6 +248,7 @@ export function stagePages({
       primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
       onPrimary: pipe ? switchRepo : () => jump("review_ci"),
     });
+    card.nodes.push(...decisionBanner(pipe));
     // What runs there is stopped in place, as an issue's Implement stage does (issue #340).
     card.acts.unshift(...stopElsewhereActs(work, stop));
 
@@ -358,17 +360,47 @@ export function stagePages({
     const lead = readiness.acts.find(
       (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
     );
-    if (lead) {
+    const there = active || lead || ui.prMode === "fix" ? null : reviewThere(at);
+    if (lead || there) {
       for (const act of starts) act.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
     return {
       nodes: [
         ...readiness.nodes,
+        // A fix asks on its own stage, and the open project's review on its page.
+        ...(selected.isActiveRepo || pipe?.writablePr ? [] : decisionBanner(pipe)),
         ...buildLaunchWorkbenchSections(prHub, pipe, active, lane, settingsView, options),
       ],
-      acts: [...readiness.acts.filter((act) => act !== lead), ...starts, ...(lead ? [lead] : [])],
+      acts: [
+        ...readiness.acts.filter((act) => act !== lead),
+        ...starts,
+        ...[lead ?? there].filter(Boolean),
+      ],
     };
+  }
+
+  // What leads the Review stage of another repository's pull request while its own pipeline waits
+  // for the engineer: only that repository's page has what a review found and posts it. Null when
+  // nothing there waits.
+  function reviewThere({ selected, stage, pipe }) {
+    const why = {
+      submit: "read what the review found and post it",
+      respond: "answer it",
+      push: "push its commits",
+    }[stage.next];
+    if (selected.isActiveRepo || !pipe?.id || !why) return null;
+
+    const { repoPath, repoName } = selected;
+    const go = mainPill(
+      `Switch to ${repoName}`,
+      "arrowRight",
+      () => goToPipeline(repoPath, pipe.id, null),
+      "cyan",
+    );
+    go.title = `Pipeline ${pipe.id} is there. Switch to that repository to ${why}.`;
+
+    return go;
   }
 
   // The Merge stage: what is still to do before the merge, and the merge.

@@ -101,8 +101,20 @@ export function buildRunsElsewhereCard(item, { onSwitchRepo, onStop, onTriage })
     secondaryLabel: "Triage",
     onSecondary: onTriage,
   });
+  card.nodes.push(...decisionBanner(pipe));
 
   return withStop(card, item, onStop);
+}
+
+// What pipeline `pipe` waits for the engineer to decide, in the agent's words: its questions,
+// else why it stopped. Nothing when it waits for no decision.
+export function decisionBanner(pipe) {
+  if (pipe?.status !== "needsDecision") return [];
+
+  const questions = (pipe.decision?.questions ?? []).filter(Boolean);
+  const asked = questions.length > 0 ? questions.join(" ") : pipe.decision?.reason;
+
+  return asked ? [el("div", "hub-banner decision-asked", asked)] : [];
 }
 
 // What a stage of an issue's lane is called on its spine.

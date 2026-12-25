@@ -4,7 +4,7 @@ import { countText } from "./dom.js";
 import { checksRanOn, isConflictingPr, summarizePrReadiness, unpushedState } from "./hub.js";
 import { isLive } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
-import { reviewStanding, evaluatePostedPrReview } from "./review-standing.js";
+import { evaluatePostedPrReview, findingsCountOf, reviewStanding } from "./review-standing.js";
 import { effectivePullRequest, pullRequestFacts } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 
@@ -227,7 +227,7 @@ export function buildReviewAndCiStage({
       next = "fix";
       headline = `Final review found ${countText(postFix.findings, "issue")}`;
     } else if (prReviewUnposted && !olderReadOnlyReview && !checksLead) {
-      const n = prPipeline.findings?.length ?? 0;
+      const n = findingsCountOf(prPipeline);
       state = "attention";
       next = "submit";
       headline =

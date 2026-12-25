@@ -962,3 +962,76 @@ test("what could not be read again is named, with each reason once", () => {
     /read Autopilot, your projects and the open project's pipelines, .*\(Load failed; busy\)$/,
   );
 });
+
+// The review of a pull request of a repository that is not open is known by its summary, which
+// says how many findings it left: it read as clean, whatever it had found.
+test("another repository's review with findings is not said to be clean", () => {
+  const stageWith = (findingsCount, prReviewSubmitted) => {
+    const model = buildUnifiedHubModel({
+      hubView: {
+        repos: [
+          { path: "/repo", name: "repo", selected: true },
+          { path: "/web", name: "web", selected: true },
+        ],
+        items: [
+          {
+            repoPath: "/web",
+            repoName: "web",
+            kind: "pullRequest",
+            number: 7,
+            title: "Say 0 copies",
+            checks: [],
+            pipeline: {
+              id: "R11",
+              lane: "easy",
+              status: "completed",
+              currentStage: 0,
+              stages: [],
+              prReviewSubmitted,
+              writablePr: false,
+              threadState: "discarded",
+              findingsCount,
+            },
+          },
+        ],
+      },
+      activeRepoPath: "/repo",
+    });
+
+    return model.byId.get("pr:/web::7").timeline.stages.find((stage) => stage.id === "review_ci");
+  };
+
+  const found = stageWith(3);
+  assert.deepEqual([found.next, found.headline], ["submit", "PR review ready · 3 findings"]);
+  assert.deepEqual([found.review.state, found.review.findings], ["open", 3]);
+  assert.equal(stageWith(0).headline, "PR review clean · ready to submit");
+
+  // Posted, what it said on GitHub counts, not that it was posted.
+  const posted = stageWith(3, { verdict: "comment", commentsCount: 2, submittedAt: 1 });
+  assert.equal(posted.next, "fix");
+  assert.match(posted.headline, /2 findings/);
+});
+
+test("a failed pipeline whose item is closed shows until its thread has ended", () => {
+  const failed = {
+    id: "R18",
+    kind: "issue",
+    number: 17,
+    lane: "easy",
+    status: "failed",
+    title: "Closed since",
+    currentStage: 0,
+    stages: [{ kind: "implement", label: "Implementer", status: "failed", runId: "R18" }],
+  };
+  const shows = (state) =>
+    buildUnifiedHubModel({
+      hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
+      pipelines: [failed],
+      threads: state ? { R18: { id: "R18", mode: "work", fork: "a", tip: "a", state } } : {},
+      activeRepoPath: "/repo",
+    }).byId.has("issue:/repo::17");
+
+  // With no commit of its own a thread may still hold edits that could not be committed.
+  assert.deepEqual(["open", "evicted", null].map(shows), [true, true, true]);
+  assert.deepEqual(["discarded", "applied"].map(shows), [false, false]);
+});

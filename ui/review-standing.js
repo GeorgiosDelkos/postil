@@ -8,6 +8,10 @@ const runAt = (id) => (typeof id === "string" ? Number(id.slice(1)) || 0 : 0);
 
 const lastRunAt = (ids) => Math.max(0, ...ids.map(runAt));
 
+// How many findings `review` has: a pipeline or a thread's review read in full holds them, and
+// one known by its summary, as of another repository, only their number.
+export const findingsCountOf = (review) => review?.findings?.length ?? review?.findingsCount ?? 0;
+
 // What became of a thread's review by the settings' reviewers. `done` is a review that ran to
 // its end and was read, with findings or without: one known only by its runs' summaries, whose
 // findings were not read yet, is not. `at` is the number of its last run.
@@ -32,7 +36,7 @@ export function summarizePostFixReview(postFixReview) {
     failed,
     stopped,
     done: Boolean(outcome) && !failed && !stopped,
-    findings: review.findings?.length ?? review.findingsCount ?? 0,
+    findings: findingsCountOf(review),
     label: outcome?.label ?? "",
     at: lastRunAt(stages.map((stage) => stage?.id)),
   };
@@ -109,7 +113,7 @@ export function reviewStanding({
       posted?.fixedAfterReview || readStale ? "stale" : found > 0 || asked ? "open" : "done";
     mark("posted", state, found, found > 0 ? "findings" : "changes");
   } else if (read?.status === "completed") {
-    const found = read.findings?.length ?? 0;
+    const found = findingsCountOf(read);
     mark("pr", readStale ? "stale" : found > 0 ? "open" : "done", found, "findings");
   }
 
@@ -185,7 +189,6 @@ export function evaluatePostedPrReview({
     reviewSubmitted?.verdict === "requestChanges" ||
     (reviewSubmitted?.verdict === "comment" && reviewSubmitted.requested === "requestChanges");
   const reviewClearedWithoutFix = Boolean(
-    reviewSubmitted === true ||
     reviewSubmitted?.verdict === "approve" ||
     (reviewSubmitted?.verdict === "comment" &&
       !askedChanges &&
