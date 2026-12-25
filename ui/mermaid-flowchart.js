@@ -89,20 +89,25 @@ function lineOf(arrow) {
   return { style, arrow: arrow.endsWith(">") ? "end" : "none" };
 }
 
-// Splits a statement of chained edges into its `segments` and the `connectors` between them.
-// Quotes and brackets are passed over, so an arrow inside a label is kept, and an edge
-// without spaces, `A-->B` or `A-->|ok|B`, is split too.
+// Splits a statement of chained edges into its `segments` and the `connectors` between them, a
+// segment the nodes that `&` joins there. Quotes and brackets are passed over, so an arrow or
+// an `&` inside a label is kept, and an edge without spaces, `A-->B` or `A-->|ok|B`, is split
+// too. Read once from end to end: a pattern for `&` and its blanks reads a long run of them
+// again from each, which grows as its square.
 function splitFlowChain(line) {
-  const segments = [];
+  const segments = [[]];
   const connectors = [];
   // How many of each bracket are open.
   const open = { "(": 0, "[": 0, "{": 0 };
   const opening = { ")": "(", "]": "[", "}": "{" };
   let segStart = 0;
+  let nodeStart = 0;
   let inQuote = false;
 
   for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+    // A `>` right after a name opens a label as `[` does, `A>Label]`: a link's is read with it.
+    const flag = line[i] === ">" && i > segStart && /\w/.test(line[i - 1]);
+    const ch = flag ? "[" : line[i];
     if (ch === '"') inQuote = !inQuote;
     if (ch === '"' || inQuote) continue;
 
@@ -121,17 +126,25 @@ function splitFlowChain(line) {
     // run whole: tried at each, a long run is read again from each, which grows as its square.
     if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
 
+    if (ch === "&" && /\s/.test(line[i - 1]) && /\s/.test(line[i + 1] ?? "")) {
+      segments.at(-1).push(line.slice(nodeStart, i));
+      nodeStart = i + 1;
+      continue;
+    }
+
     const found = connectorAt(line, i);
     if (!found) continue;
 
     const { length, ...connector } = found;
-    segments.push(line.slice(segStart, i));
+    segments.at(-1).push(line.slice(nodeStart, i));
+    segments.push([]);
     connectors.push(connector);
     segStart = i + length;
+    nodeStart = segStart;
     i = segStart - 1;
   }
 
-  segments.push(line.slice(segStart));
+  segments.at(-1).push(line.slice(nodeStart));
 
   return { segments, connectors };
 }
@@ -225,14 +238,7 @@ export function parseFlowchart(lines, headDirection) {
       continue;
     }
 
-    // Parted at the `&` alone, its blanks left to `nodeOf`: with them in the pattern, a long run
-    // of blanks is read again from each, which grows as its square.
-    const groups = segments.map((segment) =>
-      segment
-        .split(/(?<=\s)&(?=\s)/)
-        .map(nodeOf)
-        .filter(Boolean),
-    );
+    const groups = segments.map((tokens) => tokens.map(nodeOf).filter(Boolean));
     connectors.forEach((connector, i) => {
       for (const from of groups[i]) {
         for (const to of groups[i + 1]) edges.push({ from, to, ...connector });

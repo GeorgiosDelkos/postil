@@ -433,3 +433,43 @@ test("a message to oneself keeps its line breaks", () => {
     globalThis.document = previous;
   }
 });
+
+test("an & inside a node's label does not part the node", () => {
+  const labels = {
+    'A["R & D"]': "R & D",
+    "A[R & D]": "R & D",
+    "A(R & D)": "R & D",
+    "A{R & D}": "R & D",
+    "A([R & D])": "R & D",
+    "A>R & D]": "R & D",
+    'A["R ] & D"]': "R ] & D",
+  };
+  for (const [node, label] of Object.entries(labels)) {
+    const { nodes, edges } = parseMermaid(`graph TB\n${node} & C --> B & ${node}`);
+    assert.deepEqual([...nodes.keys()], ["A", "C", "B"], node);
+    assert.equal(nodes.get("A").label, label);
+    assert.equal(edges.length, 4);
+  }
+
+  const started = performance.now();
+  parseMermaid(`graph TB\nA${" ".repeat(100_000)}x & C${" & D".repeat(20_000)} --> B`);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+});
+
+test("the text of the last participant's message to itself is inside the drawing", () => {
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const said = "a message far longer than the column";
+    const drawn = (text) => renderMermaidSvg(parseMermaid(`sequenceDiagram\nA->>B: hi\n${text}`));
+    const svg = drawn(`B->>B: ${said}<br>short`);
+    const text = svg.children.find(({ textContent }) => textContent === said);
+    assert.ok(Number(svg.attrs.width) > Number(text.attrs.x) + said.length * 6.5);
+
+    // One with room for its text is as wide as its columns.
+    assert.equal(drawn("A->>A: ok").attrs.width, drawn("B->>A: ok").attrs.width);
+  } finally {
+    globalThis.document = previous;
+  }
+});
