@@ -282,7 +282,7 @@ test("a pull request an issue's pipeline opened is merged from that pipeline, ne
   assert.equal(availableEmbeddedKeyForStage(working, merge), "thread:R61");
 });
 
-test("the Merge stage leads with one way to merge: the work's, or GitHub's when none is at hand", () => {
+test("the Merge stage leads with one way to merge, and links to GitHub beside it", () => {
   const hubItem = {
     kind: "pullRequest",
     number: 23,
@@ -307,7 +307,7 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       canOpenEmbedded: true,
       onOpenEmbeddedControls: () => {},
     });
-    assert.deepEqual(dockOf(merging.acts), ["Merge…!"]);
+    assert.deepEqual(dockOf(merging.acts), ["View on GitHub", "Merge…!"]);
 
     // With the work's merge at hand, Merge merges from here: no way to the work first.
     const direct = buildMergeChecklistStage(pr, {
@@ -315,11 +315,40 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       merge: { id: "R57", record: null, failure: "", run: () => {} },
       onOpenEmbeddedControls: () => {},
     });
-    assert.deepEqual(dockOf(direct.acts), ["Merge!"]);
+    assert.deepEqual(dockOf(direct.acts), ["View on GitHub", "Merge!"]);
 
-    // The work cannot be shown here: GitHub's merge leads, not a Merge… that goes nowhere.
-    const nowhere = buildMergeChecklistStage(pr, { canOpenEmbedded: false });
-    assert.deepEqual(dockOf(nowhere.acts), ["Merge on GitHub!"]);
+    // No work of Postil's at hand: it is merged from here all the same, by its number.
+    const byNumber = { id: "#23", head: "b", record: null, failure: "", run: () => {} };
+    const alone = { ...pr, prThread: null };
+    const listed = (item, extra) =>
+      buildMergeChecklistStage(item, {
+        canOpenEmbedded: false,
+        merge: byNumber,
+        onFixConflicts: () => {},
+        ...extra,
+      });
+    assert.deepEqual(dockOf(listed(alone).acts), ["View on GitHub", "Merge!"]);
+
+    // Conflicts are fixed first, and commits of a thread that is not at hand are not left out.
+    const conflicting = { ...alone, hubItem: { ...hubItem, mergeable: "CONFLICTING" } };
+    assert.deepEqual(dockOf(listed(conflicting).acts), ["View on GitHub", "Fix conflicts"]);
+    const unpushed = { ...pr, prThread: { ...pr.prThread, tip: "c" } };
+    assert.deepEqual(dockOf(listed(unpushed).acts), []);
+
+    // Merged, as its thread knows before the Hub's list does: no Merge, and no way to one.
+    const pullRequest = { ...pr.prThread.pullRequest, state: "merged" };
+    const merged = { ...pr, prThread: { ...pr.prThread, pullRequest } };
+    assert.deepEqual(dockOf(listed(merged).acts), []);
+    assert.deepEqual(dockOf(listed(merged, { canOpenEmbedded: true }).acts), [
+      "View on GitHub",
+      "Open the work…",
+    ]);
+
+    // Nothing to merge it with: the link is under the lights, and never the main action.
+    const unlisted = buildMergeChecklistStage(alone, { canOpenEmbedded: false });
+    assert.deepEqual(dockOf(unlisted.acts), []);
+    const link = unlisted.nodes.flatMap((node) => withClass(node, "pill"));
+    assert.deepEqual(dockOf(link), ["View on GitHub"]);
   });
 });
 
@@ -381,22 +410,36 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     // Failing checks: at hand, not leading, as the thread's Merge while its checks fail.
     const failing = { name: "unit", status: "COMPLETED", conclusion: "FAILURE" };
     const red = build(pr({ ...hubItem, checks: [failing] }));
-    assert.deepEqual(dockOf(red.acts), ["Merge"]);
+    assert.deepEqual(dockOf(red.acts), ["View on GitHub", "Merge"]);
     assert.equal(mergeOf(red).disabled, false);
 
     // Checks still running: the same.
     const running = { name: "unit", status: "IN_PROGRESS", conclusion: null };
-    assert.deepEqual(dockOf(build(pr({ ...hubItem, checks: [running] })).acts), ["Merge"]);
+    assert.deepEqual(dockOf(build(pr({ ...hubItem, checks: [running] })).acts), [
+      "View on GitHub",
+      "Merge",
+    ]);
 
     // A draft is marked ready first: Merge waits, disabled, and Mark ready stands by it.
     const draft = build(pr({ ...hubItem, isDraft: true, reviewDecision: "APPROVED" }));
-    assert.deepEqual(dockOf(draft.acts), ["Merge", "Mark ready!"]);
+    assert.deepEqual(dockOf(draft.acts), ["View on GitHub", "Merge", "Mark ready!"]);
     assert.equal(mergeOf(draft).disabled, true);
+    assert.match(mergeOf(draft).title, /marked ready before it is merged/);
+
+    // Not reviewed either, its three actions leave the dock no room: the link is on the page.
+    const unread = build(pr({ ...hubItem, isDraft: true }));
+    assert.deepEqual(dockOf(unread.acts), ["Merge", "Mark ready", "Review!"]);
+    const links = unread.nodes.flatMap((node) => withClass(node, "pill"));
+    assert.deepEqual(dockOf(links), ["View on GitHub"]);
 
     // Commits to push, or conflicts: the work's dock deals with them, as before.
     const conflicting = build(pr({ ...hubItem, mergeable: "CONFLICTING" }));
     assert.equal(mergeOf(conflicting), undefined);
-    assert.deepEqual(dockOf(conflicting.acts), ["Fix conflicts", "Merge or push!"]);
+    assert.deepEqual(dockOf(conflicting.acts), [
+      "View on GitHub",
+      "Fix conflicts",
+      "Merge or push!",
+    ]);
 
     // A refusal from here, and a merge GitHub refused, are said in the stage itself.
     const refused = build(
@@ -1296,7 +1339,7 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
     assert.deepEqual(merge(approved), ["Mark ready (starts CI)!"]);
     assert.deepEqual(merge(prItem(draft9)), ["Mark ready (starts CI)", "Review!"]);
     const stale = issue9({ postFixReview: chainOf(reviewerRun("R2")), workAt: 3 });
-    assert.deepEqual(merge(stale), ["Mark ready (starts CI)", "Review!"]);
+    assert.deepEqual(merge(stale), ["View on GitHub", "Mark ready (starts CI)", "Review!"]);
 
     // Checks that ran on the draft: neither side says marking it ready starts CI.
     const checks = [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }];
@@ -1951,7 +1994,7 @@ test("another repository's pull request is merged from its Merge stage, never by
   const mergeOf = (stage) => stage.acts.find((act) => act.textContent.endsWith("Merge"));
   const button = withPage(() => {
     const stage = build(issue(summary()));
-    assert.deepEqual(dockOf(stage.acts), ["Merge!"]);
+    assert.deepEqual(dockOf(stage.acts), ["View on GitHub", "Merge!"]);
     return mergeOf(stage);
   });
   // As the open project's: armed at the first click, merged at a second one not too soon.
@@ -1978,7 +2021,7 @@ test("another repository's pull request is merged from its Merge stage, never by
       merge: { id: "R7", record: null, failure: "", run: () => {} },
       onSwitchRepo: () => {},
     });
-    assert.deepEqual(dockOf(pushFirst.acts), ["Switch to api"]);
+    assert.deepEqual(dockOf(pushFirst.acts), ["View on GitHub", "Switch to api"]);
   });
 });
 

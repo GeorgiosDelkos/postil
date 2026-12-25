@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { stageMerges } from "./hub-merge.js";
+
+const PULL = {
+  number: 23,
+  url: "https://github.com/o/r/pull/23",
+  headOid: "abc",
+  isDraft: false,
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
+const pullItem = (extra = {}) => ({
+  id: "pr:/repo::23",
+  kind: "pr",
+  repoPath: "/repo",
+  isActiveRepo: true,
+  hubItem: PULL,
+  ...extra,
+});
+
+// The Merge stage's merges over `threads`, each request answered by `answer`; `log` holds what
+// was asked of the server and which loads of the Hub it led to.
+function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {}) {
+  const log = [];
+  const ui = { mergeRefusedByItem: new Map(), elsewhereThreads: new Map() };
+  t.mock.method(globalThis, "fetch", (route, init) => {
+    log.push([route, JSON.parse(init.body)]);
+
+    return Promise.resolve(answer());
+  });
+  const { stageMerge } = stageMerges({
+    ui,
+    getActiveRepoPath: () => "/repo",
+    getThreads: () => threads,
+    getRunsMain: () => ({ mergeThread: (id) => log.push(["thread", id]) }),
+    load: (how) => {
+      log.push(["load", how]);
+
+      return Promise.resolve();
+    },
+    refreshInBackground: () => {},
+    render: () => {},
+  });
+
+  return { stageMerge, log };
+}
+
+test("a pull request no thread merges is merged once by its number, at the head drawn, in its own repository", async (t) => {
+  const { stageMerge, log } = mergesOver(t);
+  const item = pullItem({ repoPath: "/other", isActiveRepo: false });
+  const merge = stageMerge(item, null);
+  const first = merge.run();
+
+  // Under way, on whatever is drawn of it since: another click asks for nothing.
+  assert.equal(stageMerge(item, null).record.pullRequestWork.kind, "updating");
+  await stageMerge(item, null).run();
+  await first;
+
+  assert.deepEqual(log, [
+    ["api/pr/merge?repo=%2Fother", { number: 23, head: "abc", method: "merge" }],
+    ["load", { background: true }],
+  ]);
+  assert.equal(stageMerge(item, null).record, null);
+});
+
+test("a merge by number that is refused says why until the pull request moves on, and can be asked again", async (t) => {
+  const answer = () => new Response("the base branch policy prohibits the merge", { status: 502 });
+  const { stageMerge, log } = mergesOver(t, { answer });
+  await stageMerge(pullItem(), null).run();
+  const refused = stageMerge(pullItem(), null);
+  assert.equal(refused.failure, "the base branch policy prohibits the merge");
+  assert.equal(refused.record, null);
+
+  // GitHub is read again: it may hold other commits, or have merged it all the same.
+  assert.deepEqual(log.at(-1), ["load", { sync: true }]);
+
+  const moved = pullItem({ hubItem: { ...PULL, headOid: "def" } });
+  assert.equal(stageMerge(moved, null).failure, "");
+  assert.equal(stageMerge(moved, null).head, "def");
+});
+
+test("the thread that opened the pull request merges it, never one that holds another or none", async (t) => {
+  const pullOf = (number) => ({ url: `https://github.com/o/r/pull/${number}`, state: "open" });
+  const threads = {
+    R1: { id: "R1", state: "open", pullRequest: pullOf(23) },
+    R2: { id: "R2", state: "open", pullRequest: pullOf(24) },
+    R3: { id: "R3", state: "discarded", pullRequest: null },
+  };
+  const { stageMerge, log } = mergesOver(t, { threads });
+  const issue = pullItem({ kind: "issue", hubItem: { number: 5 }, linkedPrItem: PULL });
+  assert.equal(stageMerge(issue, "pipeline:R1").id, "R1");
+  await stageMerge(issue, "pipeline:R1").run();
+  assert.deepEqual(log, [["thread", "R1"]]);
+
+  assert.equal(stageMerge(issue, "pipeline:R2").id, "#23");
+  assert.equal(stageMerge(issue, "thread:R3").id, "#23");
+});
+
+test("a pull request the Hub does not list, or with no head known, has no merge by its number", (t) => {
+  const { stageMerge } = mergesOver(t);
+  assert.equal(stageMerge(pullItem({ hubItem: null }), null), null);
+  assert.equal(stageMerge(pullItem({ hubItem: { ...PULL, headOid: null } }), null), null);
+});

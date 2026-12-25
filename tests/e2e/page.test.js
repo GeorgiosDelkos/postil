@@ -12178,7 +12178,7 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   const mergeBtn = dock.locator("button.dock-main", { hasText: "Merge" });
   await mergeBtn.waitFor();
   assert.equal(await dock.locator(".dock-main").count(), 1);
-  assert.equal(await dock.getByText("Merge on GitHub").count(), 0);
+  assert.equal(await dock.getByRole("link", { name: "View on GitHub" }).count(), 1);
   assert.equal(await dock.getByText("Merge…").count(), 0);
   const twice = async () => {
     await mergeBtn.click();
@@ -12200,6 +12200,125 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   while (merged.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
   assert.deepEqual(merged, ["R95"]);
   await refusal.waitFor({ state: "detached" });
+});
+
+test("a pull request no thread of Postil's opened is merged from its Merge stage at the head shown, once, and says there why GitHub refused", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+
+  // Somebody else's: ready, approved, its checks green.
+  const pull = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 41,
+    title: "Close the reader",
+    url: "https://github.com/o/r/pull/41",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "kim",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    headRef: "close-reader",
+    headOid: "abc123",
+    baseRef: "main",
+    linkedIssues: [],
+    isDraft: false,
+    reviewDecision: "APPROVED",
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  let items = [pull];
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+
+  // GitHub refuses the first merge, and takes its time over the second.
+  const asked = [];
+  let taken = null;
+  await page.route("**/api/pr/merge?*", (route) => {
+    const url = new URL(route.request().url());
+    asked.push([url.searchParams.get("repo"), JSON.parse(route.request().postData())]);
+    if (asked.length === 1) {
+      return route.fulfill({ status: 502, body: "the base branch policy prohibits the merge" });
+    }
+
+    return new Promise((resolve) => {
+      taken = () => {
+        items = [];
+        resolve(route.fulfill({ json: { ok: true } }));
+      };
+    });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, `pr:${repo.root}::41`);
+  await stageOf(page, "merge").click();
+  await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
+
+  // Merge leads; GitHub is the button beside it. Both fit the smallest window.
+  const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
+  const mergeBtn = dock.locator("button.dock-main", { hasText: "erge" });
+  const view = dock.getByRole("link", { name: "View on GitHub" });
+  await mergeBtn.waitFor();
+  assert.equal(await view.getAttribute("href"), pull.url);
+  assert.equal(await dock.locator(".dock-main").count(), 1);
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 720, height: 480 });
+  const bar = await hub.locator(".hub-stage-workbench > .dock").boundingBox();
+  const [left, right] = [await view.boundingBox(), await mergeBtn.boundingBox()];
+  assert.ok(left.x >= bar.x && left.x + left.width <= right.x, "side by side");
+  assert.ok(right.x + right.width <= bar.x + bar.width, "in the dock");
+  await page.setViewportSize(size);
+
+  const twice = async () => {
+    await mergeBtn.click();
+    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    await page.waitForTimeout(450);
+    await mergeBtn.click();
+  };
+  await twice();
+  const refusal = hub.locator(".merge-failed", { hasText: "base branch policy" });
+  await refusal.waitFor();
+  const merge = [repo.root, { number: 41, head: "abc123", method: "merge" }];
+  assert.deepEqual(asked, [merge]);
+
+  // Under way, it says so and takes no other click; done, the item is gone.
+  await twice();
+  await hub.locator(".hub-banner", { hasText: "Updating the pull request on GitHub" }).waitFor();
+  assert.equal(await mergeBtn.isDisabled(), true);
+  assert.equal(await refusal.count(), 0);
+  taken();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+  await laneOf(page, "pr:").waitFor({ state: "detached" });
+  assert.deepEqual(asked, [merge, merge]);
 });
 
 test("a draft its thread opened, marked ready elsewhere than in the thread, is merged from the thread's work once the Hub reads it ready", async (t) => {

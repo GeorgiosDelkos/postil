@@ -1089,9 +1089,9 @@ test("a pull request merged on passing checks alone does not show its review as 
   assert.match(asked.headline, /^Changes requested · /);
 });
 
-// #247: a pull request's own Merge stage says Postil merges it where its dock offers Merge,
-// from the issue's pipeline that opened it, and GitHub where nothing here can.
-test("a pull request's Merge stage says who merges it as its dock does", () => {
+// #247: a pull request's own Merge stage says what its dock's Merge does: by the work that opened
+// it, which is retired with it, or by its number, with no work here to clean up.
+test("a pull request's Merge stage says what its merge does as its dock does it", () => {
   const pr = (extra = {}) => ({
     id: "pr:/repo::32",
     kind: "pr",
@@ -1111,14 +1111,16 @@ test("a pull request's Merge stage says who merges it as its dock does", () => {
   });
   const subline = (item) => buildItemTimeline(item).stages.find((s) => s.id === "merge").subline;
   const postil = "Regular merge commit · deletes the local branch & retires item";
+  const byNumber = "Regular merge commit";
   assert.equal(subline(pr({ openedBy: { id: "R57", status: "completed" } })), postil);
   assert.equal(
     subline(pr({ pipeline: { id: "R60", status: "completed", writablePr: true } })),
     postil,
   );
   assert.equal(subline(pr({ thread: { id: "R61", mode: "work", state: "open" } })), postil);
-  assert.equal(subline(pr()), "Merge it on GitHub");
-  // A read-only review's thread, or another repository, merges nothing here.
+  assert.equal(subline(pr()), byNumber);
+  // A read-only review's thread, or a pipeline of another repository not known to have opened
+  // it, is no work to merge it by.
   assert.equal(
     subline(
       pr({
@@ -1126,11 +1128,11 @@ test("a pull request's Merge stage says who merges it as its dock does", () => {
         thread: { id: "R58", mode: "read" },
       }),
     ),
-    "Merge it on GitHub",
+    byNumber,
   );
   assert.equal(
     subline(pr({ isActiveRepo: false, openedBy: { id: "R57", status: "completed" } })),
-    "Merge it on GitHub",
+    byNumber,
   );
 
   // Unless the thread there that opened it merges it in place (#311), as its dock offers (#341).
@@ -1145,11 +1147,11 @@ test("a pull request's Merge stage says who merges it as its dock does", () => {
     ...opened,
     pullRequest: { ...opened.pullRequest, url: "https://github.com/o/r/pull/33" },
   };
-  assert.equal(subline(pr({ isActiveRepo: false, openedBy: another })), "Merge it on GitHub");
+  assert.equal(subline(pr({ isActiveRepo: false, openedBy: another })), byNumber);
   // Not while it runs in another process either.
   assert.equal(
     subline(pr({ openedBy: { id: "R57", status: "running", runsElsewhere: true } })),
-    "Merge it on GitHub",
+    byNumber,
   );
 });
 

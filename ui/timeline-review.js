@@ -372,8 +372,9 @@ function unreviewedSays(standing) {
   return `${countText(standing.findings, "finding")} open`;
 }
 
-// `mergesHere`: Postil's Merge is offered, as the work that opened the pull request can merge
-// it; else it is merged on GitHub. An issue's own thread is that work when it holds the record.
+// `mergesHere`: the work that opened the pull request merges it, and is retired with it; else
+// Postil merges it by its number, while the Hub lists it. An issue's own thread is that work
+// when it holds the record.
 export function buildMergeStage({
   prItem,
   ownerPipeline,
@@ -412,12 +413,13 @@ export function buildMergeStage({
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;
 
-    // Postil merges only what a thread of its own opened (docs/design.md, "A pull request is
-    // merged from the work that opened it"): the words follow the dock's Merge.
-    subline =
-      (mergesHere ?? Boolean(pr))
-        ? "Regular merge commit · deletes the local branch & retires item"
-        : "Merge it on GitHub";
+    // The words follow the dock's Merge (docs/design.md, "A pull request is merged from the work
+    // that opened it").
+    if (mergesHere ?? Boolean(pr)) {
+      subline = "Regular merge commit · deletes the local branch & retires item";
+    } else if (prItem) {
+      subline = "Regular merge commit";
+    }
   }
 
   return {
