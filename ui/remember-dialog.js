@@ -173,7 +173,11 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const summaryRow = el("div", "dictation-field");
     summaryRow.append(form.summaryEl, attachDictation(form.summaryEl).button);
     const bodyLabel = el("div", "note-dialog-label");
-    bodyLabel.append(el("span", "", "Memory"), attachDictation(form.bodyEl).button, form.countEl);
+    bodyLabel.append(el("span", "", "Memory"), form.countEl);
+    const bodyRow = el("div", "dictation-field");
+    bodyRow.append(form.bodyEl, attachDictation(form.bodyEl).button);
+    const memory = el("section", "note-dialog-section");
+    memory.append(bodyLabel, bodyRow);
     const fields = el("div", "remember-fields");
     fields.append(form.typeEl.label, form.scopeEl.label);
     main.append(
@@ -181,8 +185,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       fields,
       ...(form.tie ? [form.tie.label] : []),
       dialogSection("Summary", summaryRow),
-      bodyLabel,
-      form.bodyEl,
+      memory,
       el("div", "note-dialog-said muted", "Sent as shown above."),
     );
     const cancel = plainButton("button", "Cancel");
