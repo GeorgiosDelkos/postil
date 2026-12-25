@@ -118,6 +118,7 @@ export function buildTurnSection({
 }) {
   const sec = el("section", `runs-detail-section runs-turn-section${bare ? " is-bare" : ""}`);
   sec.dataset.run = turn.id;
+  sec.dataset.read = turn.id;
   const head = el("div", "runs-turn-head");
   head.append(
     statusIcon(iconKind(turn)),

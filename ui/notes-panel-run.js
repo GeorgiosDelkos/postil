@@ -35,6 +35,7 @@ export function runSection(
 ) {
   const { said, reply, stats, filesChanged, history, snapshot } = shown;
   const section = el("section", "runs-detail-section runs-turn-section");
+  section.dataset.read = run.id;
   const info = el("div", "runs-detail-title-group");
   info.append(
     statusIcon(statusKind),
@@ -94,6 +95,7 @@ function filesRow(files, openFileAtLine) {
 
 function stepsList(steps) {
   const list = el("div", "runs-tool-list");
+  list.dataset.read = "steps";
   for (const step of steps) {
     const row = el("div", "runs-check-row");
     if (step.kind === "tool") {

@@ -189,8 +189,8 @@ export function runsView({
     // scrolled to, else null. A review's findings may stand over that turn, and what is read later
     // may push it down: it is held in view until the engineer scrolls, clicks or types there.
     followSent: null,
-    // Where the detail was last scrolled to for the turn being read to stay in place, and by how
-    // much of a pixel that missed (`holdTurn`).
+    // Where the detail was last scrolled to for what is read to stay in place, and by how much
+    // of a pixel that missed (`holdPart`).
     held: { scroll: 0, off: 0 },
     forceAtByRun: new Map(),
     gateState: new Map(),
@@ -511,67 +511,65 @@ export function runsView({
     if (moved) forgetArmed();
     const sentAt = ui.followSent?.at ?? null;
     if (sentAt !== null && ui.dom.detailBody.scrollTop !== sentAt) ui.followSent = null;
-    const reading = moved ? null : turnBeingRead();
+    const reading = moved ? null : partBeingRead();
     keepFocus(ui.embeddedHost, () =>
       renderDetailPane(tree, pipelines, liveRuns, knownViews, notes),
     );
     if (moved) ui.dom.detailBody.scrollTop = 0;
-    if (reading) holdTurn(reading);
+    if (reading) holdPart(reading);
     showSentTurn();
     syncClock(liveRuns.length > 0);
   }
 
   const turnSections = () => [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")];
 
-  // What a thread's page is read by, each found again after a draw: its turns by their run, and a
-  // lane's findings, which have none.
-  const readSections = () => [
-    ...ui.dom.detailBody.querySelectorAll(".runs-turn-section, .work-findings-section"),
-  ];
+  // The parts of the page that are held in place as they are read, each found again after a draw by
+  // its name there: a turn, the findings, a review's comments, the steps under an answer.
+  const readParts = () => [...ui.dom.detailBody.querySelectorAll("[data-read]")];
 
-  // How far `section` stands under the top of what shows of the detail.
-  const underTop = (section) =>
-    section.getBoundingClientRect().top - ui.dom.detailBody.getBoundingClientRect().top;
+  // How far `part` stands under the top of what shows of the detail.
+  const underTop = (part) =>
+    part.getBoundingClientRect().top - ui.dom.detailBody.getBoundingClientRect().top;
 
-  // The turn, or the findings, at the top of the detail once scrolled to, `{ run, at }`, or null: a
-  // newer turn, or more of a reply, is drawn over it, and would push it down as it is read.
-  function turnBeingRead() {
+  // The part at the top of the detail once scrolled to, `{ name, at }`, or null: a newer turn, or
+  // more of a reply, is drawn over it, and would push it down as it is read.
+  function partBeingRead() {
     if (ui.dom.detailBody.scrollTop === 0) return null;
 
-    const sections = readSections();
-    if (sections.length === 0 || underTop(sections[0]) >= 1) return null;
-
-    const read = sections.find((section) => underTop(section) + section.offsetHeight > 0);
+    const parts = readParts().filter((part) => underTop(part) + part.offsetHeight > 0);
+    // The innermost across the top, else the next under it: over the first of all, nothing is held.
+    const read = parts.findLast((part) => underTop(part) < 1) ?? parts[0];
+    if (!read || underTop(readParts()[0]) >= 1) return null;
 
     // What the last hold missed by is made up for, or a long reply's many draws would add it up.
     const { scroll, off } = ui.held;
     const missed = scroll === ui.dom.detailBody.scrollTop ? off : 0;
 
-    return read ? { run: read.dataset.run, at: underTop(read) - missed } : null;
+    return { name: read.dataset.read, at: underTop(read) - missed };
   }
 
   // Has `draw` write more of a reply, outside a render, with what is read held in its place. The
   // message just sent stays the one in view (`showSentTurn`).
   function drawHeld(draw) {
-    const reading = turnBeingRead();
+    const reading = partBeingRead();
     const sent = ui.followSent;
     const isSentInView = sent !== null && sent.at === ui.dom.detailBody.scrollTop;
     draw();
-    if (reading) holdTurn(reading);
+    if (reading) holdPart(reading);
     if (isSentInView) sent.at = ui.dom.detailBody.scrollTop;
   }
 
-  // Scrolls the detail so that the turn `run` stands `at` under its top again, within the pixel a
+  // Scrolls the detail so that the part `name` stands `at` under its top again, within the pixel a
   // scroll is rounded to.
-  function holdTurn({ run, at }) {
-    const section = readSections().find(({ dataset }) => dataset.run === run);
-    if (!section) return;
+  function holdPart({ name, at }) {
+    const part = readParts().find(({ dataset }) => dataset.read === name);
+    if (!part) return;
 
     const { detailBody } = ui.dom;
-    const moved = underTop(section) - at;
+    const moved = underTop(part) - at;
     if (Math.abs(moved) >= 1) detailBody.scrollTop += moved;
     // Missed by more, the detail ended before there: what is read now is where it stands.
-    const off = underTop(section) - at;
+    const off = underTop(part) - at;
     ui.held = { scroll: detailBody.scrollTop, off: Math.abs(off) < 1 ? off : 0 };
   }
 
