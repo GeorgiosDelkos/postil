@@ -895,8 +895,9 @@ const hub = hubView({
   showSelf: () => showHub(),
   clearDone: (id, label) => runsMain.deleteWorkItem(id, label),
   onBadgeChange: updateHubBadge,
-  // A pull request marked ready, or back to draft, elsewhere than in its thread.
-  onItems: (hub) => runs.followPullRequests(hub),
+  // A pull request marked ready, back to draft, closed or merged elsewhere than in its thread.
+  onItems: (hub) =>
+    runs.followPullRequests(hub, state.projectOpen ? (state.repo?.root ?? null) : null),
   onHiddenChange: () => dock.draw(),
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),

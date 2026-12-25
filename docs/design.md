@@ -1960,8 +1960,11 @@ Three things end a thread, each one of the engineer's clicks:
     threads of the open project are followed too when it is another clone of the Hub's
     repository. A page that read the thread before reads it again when the Hub's items say
     otherwise (`followPullRequests`, ui/run-store.js), at most once for each sync of the
-    repository. Merged and closed are left to the thread's own read above: the Hub lists only
-    open pull requests. A pull request is matched by its URL alone, so one of a repository
+    repository. Merged and closed are left to the thread's own read above, as the Hub lists only
+    open pull requests; the page also asks for that read, once for each sync, when the Hub's
+    list of the open project lacks a pull request its thread says is open: it was closed while
+    the project was not open, and would otherwise wait under You until the window next got the
+    focus. A pull request is matched by its URL alone, so one of a repository
     renamed or transferred since the thread recorded it, and a fork's pull request the Hub
     does not list as the thread's URL, are not followed.
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the

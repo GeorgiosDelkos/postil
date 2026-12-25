@@ -598,17 +598,23 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   function checkPullRequests() {
     for (const [id, record] of threads) {
       const state = record?.pullRequest?.state;
-      if (!state || state === "merged") continue;
-      post("api/thread/pr/state", { thread: id }).then(
-        () => refreshThread(id),
-        // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
-        () => {},
-      );
+      if (state && state !== "merged") askPullRequest(id);
     }
+  }
+
+  // Asks GitHub for the state of thread `id`'s pull request, which its record then holds.
+  function askPullRequest(id) {
+    post("api/thread/pr/state", { thread: id }).then(
+      () => refreshThread(id),
+      // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
+      () => {},
+    );
   }
 
   // The Hub sync each thread was last read again for, by id (`followPullRequests`).
   const followed = new Map();
+  // The sync GitHub was last asked at for a pull request the Hub's list lacks, by thread.
+  const missed = new Map();
   // Forgets each thread read whose open pull request `hub`, the Hub as the page draws it, says
   // is a draft, or ready, where the record read says otherwise: the server records in the
   // thread what a Hub read of GitHub found (a pull request marked ready from the Hub or on
@@ -616,7 +622,12 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // allows. At most once for each sync of the pull request's repository (`lastSynced`): a
   // record the server did not change (another project's pull request, a read of GitHub older
   // than the thread's, no full fetch yet) is not read over and over.
-  function followPullRequests(hub) {
+  //
+  // A pull request the record says is open, and the Hub's list of the open project (`openPath`)
+  // lacks, was closed or merged elsewhere: GitHub is asked, once for each sync as well. The
+  // server tells threads of a close it sees happen, not of one from while the project was not
+  // open.
+  function followPullRequests(hub, openPath = null) {
     const address = (url) => String(url).trim().replace(/\/+$/, "").toLowerCase();
     const syncedAt = new Map((hub?.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
     const drafts = new Map();
@@ -627,14 +638,19 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       }
     }
 
-    if (drafts.size === 0) return;
-
+    const open = (hub?.repos ?? []).find((repo) => repo.path === openPath);
+    const listed = open?.selected && open.lastSynced && !open.error;
     let forgot = false;
     for (const [id, record] of threads) {
       const pr = record?.pullRequest;
       if (!pr?.url || pr.state !== "open") continue;
 
       const read = drafts.get(address(pr.url));
+      if (!read && listed && missed.get(id) !== open.lastSynced) {
+        missed.set(id, open.lastSynced);
+        askPullRequest(id);
+      }
+
       if (!read || read.draft === (pr.isDraft !== false)) continue;
       if (followed.get(id) === read.sync) continue;
 

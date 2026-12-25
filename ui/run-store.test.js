@@ -921,6 +921,38 @@ test("a thread read is read again when the Hub reads its pull request's draft st
   assert.deepEqual(forgotten(), ["R1", "R2", "R4"]);
 });
 
+test("GitHub is asked once a sync for an open pull request the open project's list lacks", async (t) => {
+  const url = (n) => `https://github.com/o/r/pull/${n}`;
+  const { posts } = fakeServer(t, {
+    threads: {
+      R1: { pullRequest: { url: url(22), state: "open", isDraft: false } },
+      R2: { pullRequest: { url: url(23), state: "open", isDraft: false } },
+      R3: { pullRequest: { url: url(24), state: "closed" } },
+    },
+  });
+  const { store } = quietStore();
+  const follow = async (repo) => {
+    for (const id of ["R1", "R2", "R3"]) store.thread(id);
+    await settle();
+    posts.length = 0;
+    const repos = [{ path: "/r", selected: true, lastSynced: 1, ...repo }];
+    const items = [{ kind: "pullRequest", repoPath: "/r", url: url(23), isDraft: false }];
+    store.followPullRequests({ repos, items }, "/r");
+    await settle();
+
+    return posts.map(({ url: route, body }) => [route, body.thread]);
+  };
+
+  // A list not read, or read with an error, says nothing of what it lacks; nor does another's.
+  assert.deepEqual(await follow({ lastSynced: null }), []);
+  assert.deepEqual(await follow({ error: "no network" }), []);
+  assert.deepEqual(await follow({ path: "/other" }), []);
+
+  assert.deepEqual(await follow({}), [["api/thread/pr/state", "R1"]]);
+  assert.deepEqual(await follow({}), []);
+  assert.deepEqual(await follow({ lastSynced: 2 }), [["api/thread/pr/state", "R1"]]);
+});
+
 test("answers and stops are posted for their run, and a refusal is reported", async (t) => {
   const { posts } = fakeServer(t, { failing: new Set(["api/run/question"]) });
   const { store, errors } = quietStore();
