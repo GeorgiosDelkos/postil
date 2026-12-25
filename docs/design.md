@@ -254,6 +254,42 @@ Rules for this app:
   drops the pull request and the issues it closes at once, as after a thread's merge. A second
   merge meanwhile is refused (409), and a failure shows in the stage until the pull request
   moves on. A pull request the Hub does not list, or already merged or closed, has no Merge.
+- **"Ready to merge" is GitHub's to say** (owner, 2026-12-25). No conflicts and passing checks do
+  not mean that GitHub takes a merge, so `mergeHold` (ui/hub.js) names what still holds one back,
+  and the timeline, the Review and Merge stages and the work's dock all read it there: a merge
+  queue it is in, an approving review a rule requires, a base branch it is behind, checks that
+  ended with no result (cancelled, stale) or that GitHub alone says do not pass, changes asked
+  for, auto-merge that is on, another branch rule, or GitHub still working out whether it merges,
+  which is said as such and never as "No conflicts". They are told in that order: auto-merge
+  waits for ever for what someone must do, and a rule that waits for checks still running or
+  failing is not named, as the checks are. Merge
+  does not lead then, though it stays at hand: an owner may be let past a rule. What GitHub or
+  someone else goes on with waits; the rest is under You. A check that waits for a deployment to
+  be approved is one for someone to act on, not a running one. The Checks light counts only the
+  checks that passed as passed.
+  - The full fetch reads this from `gh pr list` (`mergeStateStatus`, `autoMergeRequest`), and
+    from one GraphQL query what `gh` does not tell: the default branch's merge queue, and whether
+    the repository allows merge commits (`src/hub/merging.rs`). Where it allows none, Postil
+    squashes, else rebases (`methodOf`), and says so.
+  - Where no review is required GitHub gives no decision, and the last word of each reviewer who
+    can write to the repository counts, never a stranger's (`latestOpinionatedReviews`, in the
+    same query): changes asked for until that reviewer says otherwise, whatever they comment
+    after, and an approval only of the commit the pull request is at.
+  - A check run again on one commit by the same event counts as it last went (`latest_checks`,
+    src/github/check_runs.rs). A push and the pull request each start a workflow of their own, and
+    both results count. `gh` does not tell the event, so it is asked for where a check that
+    did not pass has a later run that stands differently. Unread, the checks are pending: a failure
+    made of a doubt would be told as news, and Autopilot would fix it. Two jobs of one name in one
+    run are two checks.
+  - A read-only review, posted or not, is of the head it read: once the pull request is at
+    another, whoever pushed, it is of before (`reviewStanding`).
+  - The same query gives the issues GitHub links each pull request to (`github_links`): one
+    linked by hand in the sidebar is in no word of it, and merging closes it all the same. They
+    count beside those its title and body name (`pr_closing_issues`, src/hub/links.rs).
+  - Of several open pull requests that close one issue, the issue shows the one its own work
+    opened, else the one the server names (`keep_best`): ready before draft, then the newest.
+  - GitHub forgets whether a pull request merges at every push to its base: `known_mergeable`
+    keeps its last answer, so a conflict told again raises no second event.
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
   (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
   leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the
@@ -2618,6 +2654,10 @@ engineer turns on one by one.
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
   nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it
   is closed. An issue created here and not listed yet does not count toward a list's length.
+  The repositories' sheet says "+" after the count of a list cut short, and its tooltip why.
+  An item a pipeline here works on that a whole list, read since the pipeline began, lacks is
+  said to be closed on GitHub, on its lane and in its triage (`closedSince`, ui/hub-model.js):
+  the work goes on until the engineer ends it.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try, which fetches in full when the fetch that failed was one asked for (Mark
   ready, Sync all): it is still owed. A clock moved back counts the repository as due rather than
@@ -2774,7 +2814,8 @@ engineer turns on one by one.
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
-  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote
+  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote,
+  and the issue rules one the user wrote that is assigned to others alone
   (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
   not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
   often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is

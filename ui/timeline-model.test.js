@@ -773,6 +773,63 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(summarizePostFixReview(null).done, false);
 });
 
+test("a pull request GitHub holds is not said to be ready to merge", () => {
+  const checks = [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }];
+  const stagesOf = (more, reader = {}) => {
+    const linkedPrItem = { kind: "pullRequest", number: 7, isDraft: false, checks, ...more };
+    const prReviewPipeline = {
+      id: "R3",
+      kind: "pullRequest",
+      status: "completed",
+      stages: [],
+      findings: [],
+      headOid: "a",
+      prReviewSubmitted: { verdict: "approve", commentsCount: 0, submittedAt: 1 },
+      ...reader,
+    };
+    const { stages } = buildItemTimeline(issueItem({ linkedPrItem, prReviewPipeline }));
+
+    return Object.fromEntries(stages.map((stage) => [stage.id, stage]));
+  };
+  const says = (more) => {
+    const { review_ci: review, merge } = stagesOf(more);
+
+    return [review.next, review.state, merge.state];
+  };
+  assert.deepEqual(says({ headOid: "a" }), ["merge", "done", "attention"]);
+  assert.deepEqual(says({ headOid: "a", mergeState: "BLOCKED" }), [
+    "hold",
+    "attention",
+    "upcoming",
+  ]);
+  assert.deepEqual(says({ headOid: "a", inMergeQueue: true }), ["wait", "active", "upcoming"]);
+  const queued = stagesOf({ headOid: "a", inMergeQueue: true }).merge;
+  assert.equal(queued.headline, "In GitHub's merge queue");
+  const approval = { headOid: "a", reviewDecision: "REVIEW_REQUIRED" };
+  assert.deepEqual(says(approval), ["wait", "upcoming", "upcoming"]);
+
+  // Someone pushed after the review was posted: it is of before, and another may approve.
+  const moved = stagesOf({ headOid: "b" }).review_ci;
+  assert.equal(moved.review.state, "stale");
+  assert.match(moved.headline, /^Reviewed before the last commits/);
+  assert.equal(stagesOf({ ...approval, headOid: "b" }).review_ci.next, "review");
+
+  // So are findings posted: the new commits may deal with them, and are to be reviewed.
+  const found = { prReviewSubmitted: { verdict: "comment", commentsCount: 3, submittedAt: 1 } };
+  assert.equal(stagesOf({ headOid: "a" }, found).review_ci.next, "fix");
+  const after = stagesOf({ headOid: "b" }, found).review_ci;
+  assert.deepEqual(
+    [after.next, after.headline],
+    ["review", "3 findings posted before the last commits"],
+  );
+  const cleared = stagesOf({ headOid: "b", reviewDecision: "APPROVED" }, found).review_ci;
+  assert.equal(cleared.next, "merge", "someone approved the new commits");
+  assert.equal(stagesOf({ headOid: "b", settling: true }).review_ci.review.state, "done");
+
+  const rebased = stagesOf({ headOid: "a", mergeMethod: "rebase" }).merge;
+  assert.equal(rebased.subline, "Rebased onto the base branch");
+});
+
 test("the Review stage says what it waits for, and never Mark ready over an open review", () => {
   const draft = { kind: "pullRequest", number: 7, isDraft: true, checks: [], reviewDecision: null };
   const pr = {

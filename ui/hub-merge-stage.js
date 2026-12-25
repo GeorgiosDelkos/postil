@@ -4,7 +4,7 @@ import { confirmPill, lamps, pill, mainPill } from "./cockpit-parts.js";
 import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
-import { checkBucket, checksRanOn, isConflictingPr, openPrInfo } from "./hub.js";
+import { checkBucket, checksRanOn, isConflictingPr, mergeHold, openPrInfo } from "./hub.js";
 import { isFailingCheck, prNumberOf, pullWorkText } from "./runs-overview.js";
 import { evaluatePostedPrReview } from "./review-standing.js";
 import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
@@ -13,10 +13,11 @@ import { buildStageFallbackCard, switchPill } from "./hub-stage-cards.js";
 import { reviewPill } from "./hub-review-stage.js";
 
 // The Review light of the Merge stage, as `evaluatePostedPrReview` judges the review: one posted
-// from here is green only when it was clean or a completed fix, pushed, followed it.
+// from here is green only when it was clean or a completed fix, pushed, followed it, and is
+// `standing` (review-standing.js, `reviewStanding`) of the commits there are now.
 export function summarizeMergeCodeReview(
   item,
-  { prHub = null, prThread = null, unpushed = false } = {},
+  { prHub = null, prThread = null, unpushed = false, standing = null } = {},
 ) {
   const { pipeline, prReviewPipeline } = item;
   const decision = prHub?.reviewDecision ?? null;
@@ -42,6 +43,10 @@ export function summarizeMergeCodeReview(
   }
 
   if (posted.fixedAfterReview) return { value: "Review posted & fixes pushed", tone: "done" };
+  if (submitted && standing?.state === "stale") {
+    return { value: "Before the last commits", tone: "attention" };
+  }
+
   if (posted.reviewClearedWithoutFix) return { value: "Review posted", tone: "done" };
   if (posted.changesRequestedLocally) return { value: "Changes requested", tone: "attention" };
 
@@ -93,7 +98,6 @@ export function buildMergeChecklistStage(
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
   const checks = checksLamp(prHub);
-  const lights = mergeLamps(item, { prHub, prThread, isDraft, conflicts, commits, checks });
 
   const acts = [];
   if (conflicts) {
@@ -109,10 +113,13 @@ export function buildMergeChecklistStage(
   // The Review stage says what is next for a draft: until that is to mark it ready, the way
   // there leads, and Mark ready stands by, asking once more.
   const reviewStage = reviewStageOf(item);
+  const hold = mergeHold(prHub, { answered: reviewStage?.next === "merge" });
   const standing = reviewStage?.review ?? null;
+  const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing };
+  const lights = mergeLamps(item, facts);
   const readyNext = reviewStage?.next === "ready";
   const reviewFirst = isDraft && !readyNext;
-  const clear = !isDraft && !conflicts && ["done", "neutral"].includes(checks.tone);
+  const clear = !isDraft && !conflicts && !hold && ["done", "neutral"].includes(checks.tone);
 
   // The thread knows it merged or closed, and the Hub's list does not yet: nothing to merge.
   const over =
@@ -225,17 +232,27 @@ function checksLamp(prHub) {
   const failing = checks.filter(isFailingCheck).length;
   if (failing > 0) return { value: `${failing} failing`, tone: "failed" };
 
-  const running = checks.filter((check) => checkBucket(check) === "running").length;
+  const count = (bucket) => checks.filter((check) => checkBucket(check) === bucket).length;
+  const [action, running, passed] = ["action", "running", "passed"].map(count);
+  if (action > 0) return { value: `${action} to approve`, tone: "attention" };
   if (running > 0) return { value: `${running} running`, tone: "live" };
-  if (checks.length > 0) return { value: `${checks.length} pass`, tone: "done" };
+
+  // Neither passed nor failed: skipped, or ended with no result (`mergeHold`).
+  const rest = checks.length - passed;
+  if (passed > 0) {
+    return { value: `${passed} pass${rest > 0 ? ` · ${rest} not run` : ""}`, tone: "done" };
+  }
+
+  if (rest > 0) return { value: `${rest} not run`, tone: "neutral" };
 
   return { value: "None", tone: "neutral" };
 }
 
 // The lights of the Merge stage: one for each thing that must be right before the merge.
-function mergeLamps(item, { prHub, prThread, isDraft, conflicts, commits, checks }) {
+function mergeLamps(item, facts) {
+  const { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing } = facts;
   const unpushed = commits === "push";
-  const review = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
+  const review = summarizeMergeCodeReview(item, { prHub, prThread, unpushed, standing });
   const lights = [
     isDraft
       ? {
@@ -262,6 +279,9 @@ function mergeLamps(item, { prHub, prThread, isDraft, conflicts, commits, checks
   } else if (conflicts) {
     const title = "conflicts with the base branch";
     lights.push({ ...merge, value: "Conflicts", tone: "failed", title });
+  } else if (hold) {
+    const tone = hold.waits ? "live" : "attention";
+    lights.push({ ...merge, value: hold.value, tone, title: hold.says });
   } else {
     lights.push({ ...merge, value: "No conflicts", tone: "done" });
   }

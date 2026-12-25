@@ -324,6 +324,11 @@ pub(crate) struct GhPr {
     #[serde(default)]
     pub(crate) mergeable: String,
     #[serde(default)]
+    pub(crate) merge_state: String,
+    #[serde(default)]
+    pub(crate) auto_merge: bool,
+    /// GitHub's decision, empty where no review is required.
+    #[serde(default)]
     pub(crate) review_decision: String,
     #[serde(default)]
     pub(crate) checks_state: String,
@@ -763,14 +768,19 @@ pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Resul
         "--limit",
         &limit,
         "--json",
-        "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
+        "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
 
-    parse_prs_json(&stdout).map_err(|message| Error::GitHub {
+    let mut raw: Vec<Value> = serde_json::from_str(&stdout).map_err(|e| Error::GitHub {
         command: "gh pr list".to_owned(),
-        message,
-    })
+        message: format!("invalid JSON: {e}"),
+    })?;
+    check_runs::name_sources(&mut raw, |host, query| {
+        graphql(program, dir, search_path, host, query).ok()
+    });
+
+    Ok(raw.iter().filter_map(parse_pr_value).collect())
 }
 
 /// Runs GraphQL `query` on `host` (`gh api graphql`) from `dir`, and gives GitHub's reply: its
@@ -1433,6 +1443,8 @@ pub(crate) fn pr_detail(
     })
 }
 
+mod check_runs;
+use check_runs::latest_checks;
 pub(crate) mod closing;
 mod reviews;
 use reviews::resolve_repo;
@@ -1465,11 +1477,6 @@ fn parse_issues_json(stdout: &str) -> std::result::Result<Vec<GhIssue>, String> 
     Ok(raw.iter().filter_map(parse_issue_value).collect())
 }
 
-fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
-    let raw: Vec<Value> = serde_json::from_str(stdout).map_err(|e| format!("invalid JSON: {e}"))?;
-    Ok(raw.iter().filter_map(parse_pr_value).collect())
-}
-
 fn parse_pr_value(item: &Value) -> Option<GhPr> {
     let count = |key: &str| item.get(key).and_then(Value::as_u64).unwrap_or(0);
     let rollup = item.get("statusCheckRollup");
@@ -1487,6 +1494,10 @@ fn parse_pr_value(item: &Value) -> Option<GhPr> {
         is_draft: flag(item, "isDraft"),
         is_cross_repository: flag(item, "isCrossRepository"),
         mergeable: text(item, "mergeable"),
+        merge_state: text(item, "mergeStateStatus"),
+        auto_merge: item
+            .get("autoMergeRequest")
+            .is_some_and(|request| !request.is_null()),
         review_decision: text(item, "reviewDecision"),
         checks_state: summarize_checks(rollup),
         checks: parse_checks(rollup),
@@ -1499,9 +1510,7 @@ fn parse_pr_value(item: &Value) -> Option<GhPr> {
 }
 
 fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
-    let Some(items) = rollup.and_then(Value::as_array) else {
-        return Vec::new();
-    };
+    let items = latest_checks(rollup);
     let mut out = Vec::with_capacity(items.len());
     for entry in items {
         // A check run's field, else a commit status's name for the same thing.
@@ -1530,9 +1539,7 @@ fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
 }
 
 fn summarize_checks(rollup: Option<&Value>) -> String {
-    let Some(items) = rollup.and_then(Value::as_array) else {
-        return String::new();
-    };
+    let items = latest_checks(rollup);
     if items.is_empty() {
         return String::new();
     }
@@ -1541,7 +1548,13 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
     // Pending on someone's approval (a deployment's protection rule): it may wait for days,
     // and hides no failure meanwhile.
     let mut saw_waiting = false;
-    for entry in items {
+    for entry in &items {
+        // A pass or a failure made of a doubt would be told as news, and the fix rule act on it.
+        if check_runs::awaits_source(entry, &items) {
+            saw_pending = true;
+            continue;
+        }
+
         let non_empty = |key: &str| {
             entry
                 .get(key)

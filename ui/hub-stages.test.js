@@ -317,6 +317,13 @@ test("the Merge stage leads with one way to merge, and links to GitHub beside it
     });
     assert.deepEqual(dockOf(direct.acts), ["View on GitHub", "Merge!"]);
 
+    // Held by GitHub, the merge stays at hand and leads no more.
+    const blocked = { ...pr, hubItem: { ...hubItem, mergeState: "BLOCKED" } };
+    const held = buildMergeChecklistStage(blocked, {
+      merge: { id: "R57", record: null, failure: "", run: () => {} },
+    });
+    assert.deepEqual(dockOf(held.acts), ["View on GitHub", "Merge"]);
+
     // No work of Postil's at hand: it is merged from here all the same, by its number.
     const byNumber = { id: "#23", head: "b", record: null, failure: "", run: () => {} };
     const alone = { ...pr, prThread: null };

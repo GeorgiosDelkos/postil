@@ -4,6 +4,7 @@
 // it. Kept free of DOM globals so `node --test` tests it directly.
 
 import { blockerOf } from "./blocked.js";
+import { closedWords } from "./hub.js";
 import { planTag } from "./plan-helpers.js";
 import { isLive } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
@@ -75,6 +76,7 @@ const REVIEW_ASK = {
   submit: "Submit",
   "fix-ci": "Fix",
   checks: "Look",
+  hold: "Look",
   ready: "Mark ready",
 };
 
@@ -263,11 +265,12 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const checksFail =
     group === "you" && stages.some((each) => each.id === "review_ci" && each.checksFailing);
   const said = stage.headline ?? "";
-  const why = !checksFail
+  const stands = !checksFail
     ? said
     : said.startsWith("CI failing")
       ? said.replace(/^CI failing/, "Checks failing")
       : `Checks failing · ${said}`;
+  const why = item.hubItem?.closedOnGitHub ? `${closedWords(item.hubItem)} · ${stands}` : stands;
   const past = pastOf(item, runById);
   const live = past.findLast((span) => span.live) ?? null;
   const born =

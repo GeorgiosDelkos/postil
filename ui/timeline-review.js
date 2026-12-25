@@ -1,9 +1,15 @@
 // The last two stages of an issue's and of a pull request's timeline: Review & CI, and Merge.
 
 import { countText } from "./dom.js";
-import { checksRanOn, isConflictingPr, summarizePrReadiness, unpushedState } from "./hub.js";
+import {
+  checksRanOn,
+  isConflictingPr,
+  mergeHold,
+  summarizePrReadiness,
+  unpushedState,
+} from "./hub.js";
 import { isLive } from "./run.js";
-import { isFailingCheck, prNumberOf } from "./runs-overview.js";
+import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 import { evaluatePostedPrReview, findingsCountOf, reviewStanding } from "./review-standing.js";
 import { effectivePullRequest, pullRequestFacts } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
@@ -55,6 +61,7 @@ export function buildReviewAndCiStage({
   const hasFailingCi =
     !settling && (prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck));
   const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
+  const approvalOf = readiness?.sortedChecks.find((check) => checkState(check) === "WAITING");
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
 
@@ -106,6 +113,7 @@ export function buildReviewAndCiStage({
     reviewClearedWithoutFix,
     postedUnfixedFindingsCount,
   } = posted;
+  const hold = mergeHold(prItem, { answered: fixSuppressesChangesRequested });
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
   );
@@ -251,24 +259,45 @@ export function buildReviewAndCiStage({
     } else if (hasActionCi) {
       state = "attention";
       next = "checks";
-      headline = `CI requires action (${readiness?.failures.detail || "approval needed"})`;
+      headline =
+        approvalOf && readiness.counts.action === 1
+          ? `Waits for a deployment to be approved (${approvalOf.name})`
+          : `CI requires action (${readiness?.failures.detail || "approval needed"})`;
     } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
       state = "attention";
       next = "fix";
       headline = "Changes requested on GitHub";
-    } else if (postedUnfixedFindingsCount > 0) {
+    } else if (postedUnfixedFindingsCount > 0 && standing.state === "stale" && !prDraft) {
+      // Whether the new commits deal with them is for another review to say.
+      state = "attention";
+      next = "review";
+      headline = `${countText(postedUnfixedFindingsCount, "finding")} posted before the last commits`;
+    } else if (postedUnfixedFindingsCount > 0 && standing.state === "open") {
       state = "attention";
       next = "fix";
       headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;
     } else if (prDraft) {
       state = "attention";
       ({ next, headline, subline } = draftSays(standing.state, checksRanOn(prItem)));
+    } else if (prOpen && ["queue", "auto"].includes(hold?.id)) {
+      state = "active";
+      next = "wait";
+      headline = hold.says;
     } else if (hasRunningCi) {
       state = "active";
       next = "wait";
       headline = settling
         ? "Waiting for its CI checks"
         : `CI checks running (${readiness?.failures.detail || "in progress"})`;
+    } else if (prOpen && hold?.id === "review") {
+      // One more review, posted from here, may be the approval it needs.
+      state = "upcoming";
+      next = standing.state === "done" ? "wait" : "review";
+      headline = hold.says;
+    } else if (prOpen && hold) {
+      state = hold.waits ? "active" : "attention";
+      next = hold.waits ? "wait" : "hold";
+      headline = hold.says;
     } else if (
       prOpen &&
       ((readiness?.counts.passed ?? 0) > 0 ||
@@ -372,6 +401,9 @@ function unreviewedSays(standing) {
   return `${countText(standing.findings, "finding")} open`;
 }
 
+// How a pull request is merged where its repository allows no merge commit.
+const MERGE_SAYS = { squash: "Squashed into one commit", rebase: "Rebased onto the base branch" };
+
 // `mergesHere`: the work that opened the pull request merges it, and is retired with it; else
 // Postil merges it by its number, while the Hub lists it. An issue's own thread is that work
 // when it holds the record.
@@ -393,6 +425,8 @@ export function buildMergeStage({
     closed: prClosed,
   } = pullRequestFacts(prItem, pr);
 
+  const hold = mergeHold(prItem, { answered: reviewCiNext === "merge" });
+
   let state = "upcoming";
   let headline = "Auto-retires once merged";
   let subline = "";
@@ -409,16 +443,19 @@ export function buildMergeStage({
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
+  } else if (hasPr && prOpen && hold) {
+    headline = hold.says;
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;
 
     // The words follow the dock's Merge (docs/design.md, "A pull request is merged from the work
     // that opened it").
+    const how = MERGE_SAYS[prItem?.mergeMethod] ?? "Regular merge commit";
     if (mergesHere ?? Boolean(pr)) {
-      subline = "Regular merge commit · deletes the local branch & retires item";
+      subline = `${how} · deletes the local branch & retires item`;
     } else if (prItem) {
-      subline = "Regular merge commit";
+      subline = how;
     }
   }
 

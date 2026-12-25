@@ -1,5 +1,6 @@
 //! Which pull request closes which issue: the closing keywords (`Fixes #12`) in the pull
-//! requests' titles and bodies, read as GitHub reads them.
+//! requests' titles and bodies, read as GitHub reads them, and the issues GitHub says it is
+//! linked to, which one linked by hand in the sidebar is only told by.
 
 use std::collections::HashMap;
 
@@ -21,11 +22,13 @@ pub(crate) struct HubLinkedPr {
     pub(crate) is_draft: bool,
 }
 
-/// Extracts unique issue numbers closed by a pull request's body or title in the same repository.
+/// The issues of its repository that a pull request closes, each once: those its body or title
+/// names, then those GitHub links it to.
 pub(super) fn pr_closing_issues(pr: &HubItem) -> Vec<u64> {
     let repo = pr_repo_identity(&pr.url);
     let mut issues = closing_issue_numbers(&pr.body, repo);
-    for num in closing_issue_numbers(&pr.title, repo) {
+    let titled = closing_issue_numbers(&pr.title, repo);
+    for num in titled.into_iter().chain(pr.github_links.iter().copied()) {
         if !issues.contains(&num) {
             issues.push(num);
         }
@@ -83,7 +86,7 @@ pub(super) fn stamp_link(item: &mut HubItem, prs: &[HubItem]) {
 }
 
 /// Maps open issue numbers in one repository's item list to the best open pull request that
-/// references them with a GitHub closing keyword ([`keep_best`]).
+/// closes them ([`pr_closing_issues`], [`keep_best`]).
 pub(super) fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
     let mut by_issue = HashMap::new();
     for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {

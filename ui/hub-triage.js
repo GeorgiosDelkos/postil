@@ -6,7 +6,14 @@ import { lastRunSummary } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
-import { filesLabel, duplicateNote, formatAge, issueHasReadyPr, itemKey } from "./hub.js";
+import {
+  closedWords,
+  filesLabel,
+  duplicateNote,
+  formatAge,
+  issueHasReadyPr,
+  itemKey,
+} from "./hub.js";
 import { canRetryPipeline } from "./runs-overview.js";
 import { prStageOfPipeline } from "./pipeline-rules.js";
 
@@ -73,6 +80,7 @@ export function triageParts({
   function buildAbout(item) {
     const about = el("div", "about");
     const facts = el("div", "about-facts");
+    if (item.closedOnGitHub) facts.append(el("span", "hub-label-chip", closedWords(item)));
     facts.append(el("span", "hub-label-chip", item.priority));
     // A label that names the priority ("p1") would say it twice.
     const isPriority = (label) => label.toLowerCase() === item.priority?.toLowerCase();
@@ -94,7 +102,12 @@ export function triageParts({
       facts.append(el("span", "num", size), el("code", "", branches));
     }
 
-    const by = [item.author ? `@${item.author}` : "", formatAge(item.updatedAt)];
+    const assigned = (item.assignees ?? []).map((login) => `@${login}`).join(", ");
+    const by = [
+      item.author ? `@${item.author}` : "",
+      assigned ? `assigned to ${assigned}` : "",
+      formatAge(item.updatedAt),
+    ];
     facts.append(el("span", "about-by", by.filter(Boolean).join(" · ")));
     const body = el("div", "hub-insp-desc hub-prose");
     if (item.body?.trim()) {

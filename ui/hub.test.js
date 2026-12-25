@@ -25,6 +25,7 @@ import {
   filesLabel,
   unpushedState,
   prQuickFixAction,
+  mergeHold,
   prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
@@ -849,8 +850,61 @@ test("a pull request is clear to merge only once the checks of its last push pas
   assert.equal(prStanding(pr([check("ACTION_REQUIRED")])), "action");
   assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "CONFLICTING" })), "conflicts");
   assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "UNKNOWN" })), "unknown");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeState: "BLOCKED" })), "held");
+  assert.equal(prStanding(pr([check(null, "WAITING")])), "action", "a deployment to approve");
   // Just pushed to: what the Hub holds says nothing of the new commit.
   assert.equal(prStanding(pr([check("FAILURE")], { settling: true })), "running");
+});
+
+test("what GitHub holds a pull request back for is named, and nothing where it may be merged", () => {
+  const checks = [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }];
+  const cancelled = [...checks, { name: "e2e", status: "COMPLETED", conclusion: "CANCELLED" }];
+  const held = (more) => {
+    const hold = mergeHold({ kind: "pullRequest", mergeable: "MERGEABLE", checks, ...more });
+
+    return hold && [hold.id, hold.waits];
+  };
+  assert.equal(held({}), null, "GitHub gave no verdict");
+  for (const mergeState of ["CLEAN", "HAS_HOOKS"]) assert.equal(held({ mergeState }), null);
+
+  assert.deepEqual(held({ mergeState: "BLOCKED" }), ["blocked", false]);
+  assert.deepEqual(held({ mergeState: "BEHIND" }), ["behind", false]);
+  const review = { mergeState: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" };
+  assert.deepEqual(held(review), ["review", true]);
+  assert.deepEqual(held({ ...review, autoMerge: true }), ["review", true]);
+  assert.deepEqual(held({ mergeState: "BLOCKED", inMergeQueue: true }), ["queue", true]);
+  assert.deepEqual(held({ mergeable: "UNKNOWN", mergeState: "UNKNOWN" }), ["checking", true]);
+  assert.deepEqual(held({ mergeState: "UNSTABLE", checks: cancelled }), ["checks", false]);
+  assert.equal(held({ mergeState: "CLEAN", checks: cancelled }), null);
+  assert.deepEqual(held({ mergeState: "UNKNOWN" }), ["checking", true]);
+  assert.deepEqual(held({ mergeState: "UNSTABLE" }), ["checks", false], "one Postil does not see");
+
+  // Auto-merge waits by itself for what nobody has to do, and for ever for the rest.
+  assert.deepEqual(held({ mergeState: "BLOCKED", autoMerge: true }), ["auto", true]);
+  assert.deepEqual(held({ mergeState: "BEHIND", autoMerge: true }), ["behind", false]);
+  const rerun = { mergeState: "BLOCKED", autoMerge: true, checks: cancelled };
+  assert.deepEqual(held(rerun), ["checks", false]);
+
+  // A rule that waits for checks, or for the changes asked for, is not named as another one.
+  for (const [status, conclusion] of [
+    ["COMPLETED", "FAILURE"],
+    ["IN_PROGRESS", ""],
+  ]) {
+    const unsettled = [{ name: "unit", status, conclusion }];
+    assert.equal(held({ mergeState: "BLOCKED", checks: unsettled }), null);
+    assert.equal(held({ mergeState: "UNSTABLE", checks: unsettled }), null);
+  }
+  const asked = { mergeState: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" };
+  assert.deepEqual(held(asked), ["changes", false]);
+  assert.deepEqual(held({ ...asked, autoMerge: true }), ["changes", false]);
+  const unruled = { kind: "pullRequest", reviewDecision: "CHANGES_REQUESTED", mergeState: "CLEAN" };
+  assert.equal(mergeHold(unruled).id, "changes");
+  assert.equal(mergeHold(unruled, { answered: true }), null, "a fix pushed from here");
+
+  // Told of otherwise, and first: a draft, conflicts, a push GitHub has yet to look at.
+  assert.equal(held({ mergeState: "BLOCKED", isDraft: true }), null);
+  assert.equal(held({ mergeState: "BLOCKED", settling: true }), null);
+  assert.equal(held({ mergeState: "DIRTY", mergeable: "CONFLICTING" }), null);
 });
 
 test("one file is no plural", () => {

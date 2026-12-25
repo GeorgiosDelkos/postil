@@ -185,6 +185,7 @@ const STAGE_LEADS = {
   ready: "ready",
   merge: "merge",
   checks: null,
+  hold: null,
 };
 
 const WORK_SAYS = {
