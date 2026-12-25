@@ -1447,6 +1447,7 @@ async function inView(page, id) {
 // what was sent, null before.
 async function sendToLane(t, { late = () => false, afterSent = async () => {} } = {}) {
   const { page } = await openProject(t, "plain");
+  const live = [];
   let read;
   const held = new Promise((resolve) => (read = resolve));
   let asked = null;
@@ -1475,7 +1476,7 @@ async function sendToLane(t, { late = () => false, afterSent = async () => {} } 
   const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
   await page.route(/\/api\/runs$/, (route) =>
-    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live: [], index: [] } }),
+    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live, index: [] } }),
   );
   await page.route(/\/api\/run(\?|$)/, (route) => {
     const query = new URL(route.request().url()).searchParams;
@@ -1512,7 +1513,7 @@ async function sendToLane(t, { late = () => false, afterSent = async () => {} } 
   await afterSent(page);
   read();
 
-  return { page, asked };
+  return { page, asked, runs, run, live };
 }
 
 // A lane draws its findings first and the messages after them in turn: the one sent was below
@@ -1543,11 +1544,39 @@ test("a message brought into view stays there as more is drawn over it, until a 
   // Scrolled away, it is left there by the draws to come.
   const body = page.locator("#hub .runs-detail-body");
   await body.evaluate((node) => (node.scrollTop = 40));
+  await readRunsAgain(page);
+  assert.equal(await body.evaluate((node) => node.scrollTop), 40);
+});
+
+// Has the page read its runs again, and waits until they are drawn.
+async function readRunsAgain(page) {
   const read = page.waitForResponse("**/api/run/contexts");
   await page.evaluate(() => window.postil.runChanged());
   await read;
   await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
-  assert.equal(await body.evaluate((node) => node.scrollTop), 40);
+}
+
+test("a review started since does not take the place of the message in view, nor does a click", async (t) => {
+  const { page, runs, run, live } = await sendToLane(t);
+  await inView(page, "R3");
+
+  // The reviewer's run is drawn over the messages, and is newer than the one sent.
+  runs.R4 = run("R4", { status: "running", endedAt: null, entries: [], total: 0 });
+  live.push({ id: "R4", thread: "R1" });
+  await readRunsAgain(page);
+  await page.locator('#hub .runs-turn-section[data-run="R4"]').waitFor({ state: "attached" });
+  await inView(page, "R3");
+
+  // At work in the page, the engineer has what is drawn over it push it down.
+  const top = () =>
+    page
+      .locator('#hub .runs-turn-section[data-run="R3"]')
+      .evaluate((node) => node.getBoundingClientRect().top);
+  await page.locator('#hub .runs-turn-section[data-run="R3"]').click();
+  await page.addStyleTag({ content: '[data-run="R2"] { min-height: 1900px !important; }' });
+  const pushed = await top();
+  await readRunsAgain(page);
+  assert.equal(await top(), pushed);
 });
 
 test("a running item's clock goes on without drawing the Hub again", async (t) => {

@@ -184,10 +184,10 @@ export function runsView({
     stepPick: new Map(),
     followDrafts: new Map(),
     followSending: new Set(),
-    // The message just sent, `{ key, after, at }`: the item it is of, the turn it answers, and
-    // where the detail was scrolled to once its own turn was brought into view, else null. A
-    // review's findings may stand over that turn, and what is read later may push it down: it is
-    // held in view until the engineer scrolls.
+    // The message just sent, `{ key, after, turn, at }`: the item it is of, the turn it answers,
+    // and once its own turn was brought into view, that one's run and where the detail was
+    // scrolled to, else null. A review's findings may stand over that turn, and what is read later
+    // may push it down: it is held in view until the engineer scrolls, clicks or types there.
     followSent: null,
     forceAtByRun: new Map(),
     gateState: new Map(),
@@ -327,6 +327,13 @@ export function runsView({
     if (ui.dom) return;
 
     ui.dom = itemFrame(hostEl, { findButton });
+
+    // At work in the detail, the engineer would have it move under the pointer.
+    for (const act of ["pointerdown", "keydown"]) {
+      ui.dom.detailBody.addEventListener(act, () => {
+        if (ui.followSent?.turn) ui.followSent = null;
+      });
+    }
   }
 
   // Draws what leads the detail and its dock. `head` is the card on top (cockpit-parts.js,
@@ -521,11 +528,14 @@ export function runsView({
 
     // By its number: a thread draws its newest turn first, and a lane its own last.
     const numberOf = (id) => Number(id.slice(1));
+    // Once found it is that one: a review started since draws its run over it.
     const turn = [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")].find(
-      (section) => numberOf(section.dataset.run) > numberOf(sent.after),
+      ({ dataset: { run } }) =>
+        sent.turn ? run === sent.turn : numberOf(run) > numberOf(sent.after),
     );
     if (!turn) return;
 
+    sent.turn = turn.dataset.run;
     turn.scrollIntoView({ block: "start" });
     sent.at = ui.dom.detailBody.scrollTop;
   }
@@ -718,8 +728,8 @@ export function runsView({
     runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
 
   // Sends `text` to the thread that goes on from run `from`, and resolves to the run it answers:
-  // the thread's latest, which may not be drawn yet, as the server refuses to follow an earlier
-  // one.
+  // the last of those that follow it, which may not be drawn yet, as the server refuses to follow
+  // a run that another follows.
   async function followUp(from, text) {
     if (runs.ids().length === 0) await runs.sync();
 
@@ -2093,7 +2103,7 @@ export function runsView({
           try {
             const after = await followUp(latestId, text);
             ui.followDrafts.delete(root.id);
-            ui.followSent = { key, after, at: null };
+            ui.followSent = { key, after, turn: null, at: null };
           } catch (error) {
             onError(errorText(error));
           } finally {
