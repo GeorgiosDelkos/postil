@@ -6,6 +6,7 @@ import {
   clockText,
   doneLaneOf,
   laneOf,
+  laneOfRuns,
   plainTitle,
   laneTag,
   lanesOf,
@@ -528,6 +529,25 @@ test("a decision a stopped review asks for says Answer but waits no more than a 
   assert.equal(decision.ask, "Answer");
   const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
   assert.deepEqual(nextLanes([decision, broken]).map(laneTag), ["#4", "#3"]);
+});
+
+test("the runs whose changes are read lead to their own lane, never one that waits more", () => {
+  const lane = (id, item) => ({ id, item, node: null });
+  const waits = lane("a", { threadId: "R1", isActiveRepo: true });
+  const other = lane("b", { pipeline: { id: "R5", stages: [] }, isActiveRepo: false });
+  const notes = { ...lane("c", { threadId: "R5" }), source: true };
+  const hard = lane("d", {
+    isActiveRepo: true,
+    pipeline: { id: "R3", implementRunId: "R5", stages: [{ runId: "R7" }, { runId: null }] },
+  });
+  const done = { id: "e", item: null, node: { key: "thread:R9" } };
+  const lanes = [waits, other, notes, hard, done];
+
+  // Another repository has an R5 of its own.
+  assert.equal(laneOfRuns(lanes, ["R5"]), hard);
+  assert.equal(laneOfRuns(lanes, ["R7"]), hard);
+  assert.equal(laneOfRuns(lanes, ["R12", "R9"]), done);
+  assert.equal(laneOfRuns(lanes, ["R12"]), null);
 });
 
 // #341: "Answer #13" is ambiguous when api#13 and web#13 both wait.

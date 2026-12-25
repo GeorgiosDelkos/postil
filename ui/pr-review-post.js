@@ -193,6 +193,15 @@ export function reviewPoster({ drafts, onPrSubmitted, onPostAndFixPr, onRedraw }
     takeJustPosted: ({ id }) => justPosted.delete(id),
     // The reviews that are being posted or fixed.
     underWay: () => [...doing.values()].map(({ pr }) => pr),
+    // Lets go of how posting the reviews `ids`, which run again, went: what they find is new.
+    forgetPosts(ids) {
+      for (const id of ids) {
+        errors.delete(id);
+        unrecorded.delete(id);
+        justPosted.delete(id);
+        pendingFixes.delete(id);
+      }
+    },
     forgetGone(prPipelines) {
       const ids = new Set(prPipelines.map((pr) => pr.id));
       pruneStale(errors, ids);

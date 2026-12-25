@@ -542,6 +542,99 @@ impl PipelineRun {
         }
     }
 
+    /// The pipeline's stages with those from `from` on that did not complete given to agents
+    /// `settings` has turned on: a stage's own while it is, started with the command it has
+    /// there now, or else the one a new start of the lane takes for that stage, with its model
+    /// and effort. `authors` and `installed` are as for [`lane::resolve_review_stages`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Settings::choice`] and [`lane::resolve_review_stages`]: [`Error::BadRequest`]
+    /// when a stage needs another agent and none is turned on.
+    fn restaff(
+        &self,
+        from: usize,
+        settings: &Settings,
+        authors: &[AgentChoice],
+        installed: lane::Installed<'_>,
+    ) -> Result<Vec<PipelineStageRecord>> {
+        let mut stages = self.stages.clone();
+        let mut lane_stages = None;
+        for index in from..stages.len() {
+            let stage = &mut stages[index];
+            if stage.status == StageStatus::Completed {
+                continue;
+            }
+
+            if settings.is_enabled(&stage.agent) {
+                stage.command = settings.choice(&stage.agent, stage.model.clone())?.command;
+                continue;
+            }
+
+            if lane_stages.is_none() {
+                lane_stages = Some(self.lane_stages(settings, authors, installed)?);
+            }
+
+            // A lane has two reviewers at most, told apart by their labels.
+            let same_kind = || {
+                let resolved = lane_stages.iter().flatten();
+                resolved.filter(|resolved| resolved.kind == stage.kind)
+            };
+            let chosen = same_kind()
+                .find(|resolved| resolved.label == stage.label)
+                .or_else(|| same_kind().next());
+            let (choice, tier) = if let Some(resolved) = chosen {
+                (resolved.choice.clone(), resolved.tier)
+            } else {
+                let choice = settings.default_agent()?;
+                let tier = lane::tier_of(settings, &choice, stage.tier);
+                (settings.for_job(choice, stage.kind.effort_job()), tier)
+            };
+            stage.agent = choice.name;
+            stage.model = choice.model;
+            stage.command = choice.command;
+            stage.effort = choice.effort;
+            stage.tier = tier;
+
+            for later in index.max(1)..stages.len().min(index + 2) {
+                let (before, after) = (&stages[later - 1], &stages[later]);
+                stages[later].diverse = before.agent != after.agent || before.model != after.model;
+            }
+        }
+
+        Ok(stages)
+    }
+
+    /// The stages a new start of the pipeline's lane has under `settings`. A custom lane does not
+    /// say which one it was based on, but its stages do.
+    fn lane_stages(
+        &self,
+        settings: &Settings,
+        authors: &[AgentChoice],
+        installed: lane::Installed<'_>,
+    ) -> Result<Vec<ResolvedStage>> {
+        let template = match self.lane {
+            Lane::Custom
+                if self
+                    .stages
+                    .iter()
+                    .any(|stage| stage.kind == StageKind::Plan) =>
+            {
+                Lane::Hard
+            }
+            Lane::Custom if self.stages.len() == 1 => Lane::Easy,
+            Lane::Custom => Lane::Middle,
+            lane => lane,
+        };
+        let kind = if self.writable_pr {
+            WorkKind::Issue
+        } else {
+            self.kind
+        };
+
+        lane::resolve_review_stages(settings, template, kind, authors, installed)
+    }
+
     /// Every run id the pipeline holds: its own (its thread's first run), those of its
     /// history, and its stages'.
     pub(super) fn run_ids(&self) -> impl Iterator<Item = &str> {
@@ -3009,23 +3102,37 @@ impl Runner {
     }
 
     /// Retries a `Failed` or `Stopped` pipeline from its failed/current stage without losing
-    /// prior completed stages or the thread's worktree.
+    /// prior completed stages or the thread's worktree. The stages still to run go to agents
+    /// `settings` has turned on ([`PipelineRun::restaff`]), and a review posted before counts as
+    /// not posted: what it finds now is new.
     ///
     /// # Errors
     ///
     /// [`Error::NoSuchPipeline`] when the pipeline does not exist, and
     /// [`Error::PipelineConflict`] when it is not failed or stopped, its thread ended (a
-    /// pipeline discarded at its gate), or another pipeline is active for the same item.
-    pub(crate) fn retry_pipeline(self: &Arc<Self>, pipeline_id: &str) -> Result<PipelineRun> {
+    /// pipeline discarded at its gate), or another pipeline is active for the same item; and
+    /// those of [`PipelineRun::restaff`].
+    pub(crate) fn retry_pipeline(
+        self: &Arc<Self>,
+        pipeline_id: &str,
+        settings: &Settings,
+    ) -> Result<PipelineRun> {
         let refreshed = self.load_pipeline_from_file(pipeline_id);
-        let key = lock(&self.pipelines)
+        let known = lock(&self.pipelines)
             .get(pipeline_id)
-            .map(PipelineRun::item)
-            .or_else(|| refreshed.as_ref().map(|(p, _, _)| p.item()));
-        if let Some(key) = key {
-            self.refuse_if_thread_ended(pipeline_id, key)?;
-            self.refuse_if_active_in_file(key, Some(pipeline_id))?;
+            .cloned()
+            .or_else(|| refreshed.as_ref().map(|(p, _, _)| p.clone()));
+        let mut authors = Vec::new();
+        if let Some(known) = known {
+            self.refuse_if_thread_ended(pipeline_id, known.item())?;
+            self.refuse_if_active_in_file(known.item(), Some(pipeline_id))?;
+            if known.is_review() {
+                authors = self.pr_authors(known.number, &known.url);
+            }
         }
+
+        let search_path = self.agents.wait();
+        let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
 
         let (prior, retry_index) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
@@ -3040,13 +3147,16 @@ impl Runner {
             let pipeline = map
                 .get_mut(pipeline_id)
                 .expect("taken up above, under the same lock");
-            let prior = self.claim(pipeline)?;
             let stage_idx = pipeline
                 .stages
                 .iter()
                 .position(|s| s.status == StageStatus::Failed)
                 .unwrap_or(pipeline.current_stage)
                 .min(pipeline.stages.len().saturating_sub(1));
+            let staffed = pipeline.restaff(stage_idx, settings, &authors, &installed)?;
+            let prior = self.claim(pipeline)?;
+            pipeline.stages = staffed;
+            pipeline.pr_review_submitted = None;
             pipeline.set_aside_run(stage_idx, prior.status == PipelineStatus::Failed);
             pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);

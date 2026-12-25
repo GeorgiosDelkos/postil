@@ -67,7 +67,7 @@ import { foldRun } from "./run-fold.js";
 import { isOpen, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
-import { followTip, threadTip } from "./run-threads.js";
+import { followTip, threadOf, threadTip } from "./run-threads.js";
 import { reportOf } from "./run-reply.js";
 import { reviewOf } from "./run-review.js";
 import { buildTree } from "./tree.js";
@@ -335,6 +335,15 @@ function showChangesAt(from, to, match) {
   const range = changes.range();
   if (range?.from === from && range.to === to)
     changesThread = threadTip(from, to, runs.knownViews());
+  dock.draw();
+}
+
+// The runs whose changes show, by the ids a lane of the Hub may know them by, or null: the run
+// they begin with and the one its thread started from.
+function runsOnScreen() {
+  const range = changes.range();
+
+  return range && [range.from, threadOf(range.from, runs.knownViews())[0]?.id ?? range.from];
 }
 
 // The thread the changes view shows up to its latest turn (run-threads.js, `threadTip`), or null:
@@ -472,6 +481,7 @@ const changes = changesView({
   onClose: () => {
     restoreHeader();
     tray.render();
+    dock.draw();
   },
   openMemory: (id) => memoryDetail.open(id),
 });
@@ -982,8 +992,8 @@ const dock = codeDock({
     beside: () => setMapBeside(!mapMode.beside),
   },
   findButton: () => hub.findButton(),
-  nextButton: () => hub.nextButton(),
-  nextKey: () => hub.nextKey(),
+  nextButton: () => hub.nextButton({ showing: runsOnScreen() }),
+  nextKey: () => hub.nextKey({ showing: runsOnScreen() }),
 });
 
 // Find or do anything (Cmd-K): the Hub's work and actions, the views, and the open project's
@@ -1063,9 +1073,9 @@ const runsMain = runsView({
   openMemory: (id) => memoryDetail.open(id),
   reviewers: reviewerNames,
   reviewerChoices,
-  showChanges: (from, to) => {
+  showChanges: (from, to, match = null) => {
     hideHub();
-    showChangesAt(from, to, null);
+    showChangesAt(from, to, match);
   },
   changeMapState: () => map.changeMapState(),
   showChangeMap: (from, to) => {

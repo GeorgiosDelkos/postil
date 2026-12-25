@@ -71,6 +71,21 @@ export function prReviewPanel({
     ]);
   }
 
+  // How many runs a retry has taken off each review, by its id, as last seen.
+  const triesOf = new Map();
+
+  // The ids of those of `prPipelines` that ran again since last asked.
+  function rerun(prPipelines) {
+    const again = [];
+    for (const { id, earlierTries } of prPipelines) {
+      const tries = earlierTries?.length ?? 0;
+      if (tries > (triesOf.get(id) ?? tries)) again.push(id);
+      triesOf.set(id, tries);
+    }
+
+    return again;
+  }
+
   // `ready` is what the Review stage says of the pull request while it is an open draft, and
   // the way to mark it ready (hub-item-actions.js, `draftReviewStep`); null otherwise.
   // `canRetry` is whether the caller has a Retry for it, which goes where `retry` says, and
@@ -321,6 +336,9 @@ export function prReviewPanel({
     forgetGonePrs(prPipelines) {
       // One that is being posted is held until it is.
       const held = [...prPipelines, ...poster.underWay()];
+      const again = rerun(prPipelines);
+      drafts.forgetFindings(again);
+      poster.forgetPosts(again);
       drafts.forgetGone(held);
       poster.forgetGone(held);
     },

@@ -93,6 +93,16 @@ export function replyText(run) {
   return text;
 }
 
+// What the run's agent said last, without its report: what it did, where the whole reply also
+// tells how it went about it. "" when it said nothing.
+export function closingText(run) {
+  const last = foldRun(run.entries).items.findLast(
+    (item) => item.type === "message" && item.text.trim() !== "",
+  );
+
+  return withoutReport(last?.text.trim() ?? "", reportOf(run)?.report?.block);
+}
+
 // What the run's author's report entries say (src/report.rs), logged with its end when its
 // turn ended well: `{report, problem}`, one of them null; null for a run with neither entry.
 export function reportOf(run) {

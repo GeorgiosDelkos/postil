@@ -250,6 +250,15 @@ export function reviewDrafts({ onRedraw }) {
 
   // ---- What the engineer has not sent --------------------------------------------------------
 
+  // Drops which findings of the reviews `ids` stay out and how they were edited: a review that ran
+  // again gives its new findings the ids of the old.
+  function forgetFindings(ids) {
+    for (const id of ids) {
+      const draft = drafts.get(id);
+      if (draft) Object.assign(draft, { excluded: new Set(), edits: new Map(), editing: null });
+    }
+  }
+
   // Drops what is held of the reviews that are not among `prPipelines` any more, but for a
   // summary or a comment that is written and not posted, and a diff that is being read.
   function forgetGone(prPipelines) {
@@ -305,6 +314,7 @@ export function reviewDrafts({ onRedraw }) {
     }),
     snapshotOf,
     clearPosted,
+    forgetFindings,
     forgetGone,
     holder,
   };
