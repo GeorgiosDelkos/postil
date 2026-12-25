@@ -167,6 +167,18 @@ fn open_pull(thread: &Thread) -> Result<&PullRequest> {
     Ok(pull)
 }
 
+/// A pull request's place in `Runner::merging_pulls`, given up when its merge ends.
+struct MergeReservation<'a> {
+    runner: &'a Runner,
+    number: u64,
+}
+
+impl Drop for MergeReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.runner.merging_pulls).remove(&self.number);
+    }
+}
+
 /// Where `gh` is on `search_path`.
 fn gh(search_path: &OsStr) -> Result<PathBuf> {
     find_program("gh", search_path).ok_or(Error::NoGh)
@@ -867,20 +879,7 @@ impl Runner {
             // Cleaning up deletes the worktree and the branch: commits the pull request does
             // not have yet would be lost with them, so they are pushed first.
             let tip = if cleanup && !thread.state.ended() {
-                let home = self.home.as_deref().ok_or(Error::NoHome)?;
-                let end = thread::check(&self.repo, home, &thread)?;
-
-                // With no push recorded (a pull request attached with no head), the commit the
-                // pull request was opened with is the tip's.
-                let pushed = pull.last_pushed.as_deref().unwrap_or(&thread.tip);
-                if pushed != end {
-                    return Err(Error::BadRequest(format!(
-                        "{id} has commits its pull request does not have yet: push them \
-                         before merging"
-                    )));
-                }
-
-                end
+                self.pushed_end(&thread, &pull)?
             } else {
                 thread.tip
             };
@@ -963,6 +962,112 @@ impl Runner {
         );
 
         Ok(())
+    }
+
+    /// The commit `thread` ends at ([`thread::check`]), which its pull request `pull` has.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `pull` lacks commits of the thread, [`Error::NoHome`], and as
+    /// [`thread::check`].
+    fn pushed_end(&self, thread: &Thread, pull: &PullRequest) -> Result<String> {
+        let home = self.home.as_deref().ok_or(Error::NoHome)?;
+        let end = thread::check(&self.repo, home, thread)?;
+
+        // With no push recorded (a pull request attached with no head), the commit the pull
+        // request was opened with is the tip's.
+        let pushed = pull.last_pushed.as_deref().unwrap_or(&thread.tip);
+        if pushed != end {
+            return Err(Error::BadRequest(format!(
+                "{} has commits its pull request does not have yet: push them before merging",
+                thread.id
+            )));
+        }
+
+        Ok(end)
+    }
+
+    /// Merges pull request `number` as the Hub lists it, for one that no thread here merges
+    /// itself ([`Runner::merge_pull_request`]), and returns once GitHub took it. What follows
+    /// the merge (the Hub's list, the work to retire) is the caller's.
+    ///
+    /// A thread that holds the pull request open all the same (its page does not offer its
+    /// merge, or another window runs it) is not gone around: it must be idle, with nothing the
+    /// pull request lacks, and its lock is held until the merge is recorded in it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] while this window merges it already; [`Error::BadRequest`],
+    /// [`Error::TurnRunning`], [`Error::RunElsewhere`] and as [`thread::check`] for such a
+    /// thread; [`Error::NoGh`] and as [`github::pr_merge`].
+    pub(crate) fn merge_listed_pull_request(
+        &self,
+        number: u64,
+        merge: &github::PrMerge<'_>,
+    ) -> Result<()> {
+        if !lock(&self.merging_pulls).insert(number) {
+            return Err(Error::PipelineConflict(format!(
+                "PR #{number} is being merged already: wait for it"
+            )));
+        }
+
+        let _merging = MergeReservation {
+            runner: self,
+            number,
+        };
+        let held = self.hold_threads_of_pull(number)?;
+
+        let search_path = self.agents.wait();
+        let program = gh(&search_path)?;
+        github::pr_merge(&program, self.repo.root(), &search_path, merge)?;
+
+        for (id, thread_lock) in held {
+            // Merged on GitHub: a record that cannot be written now is put right by the
+            // thread's own read of its pull request, and is no failure of the merge.
+            drop(thread::update(&self.repo, &id, |stored| {
+                if let Some(pr) = &mut stored.pull_request {
+                    pr.state = PullState::Merged;
+                    pr.is_draft = Some(false);
+                    pr.is_draft_at = Some(now_secs());
+                }
+            }));
+            drop(thread_lock);
+        }
+
+        Ok(())
+    }
+
+    /// Holds the lock of each thread that has not ended and whose open pull request is
+    /// `number`, by the thread's id: refused as [`Runner::merge_listed_pull_request`] says.
+    fn hold_threads_of_pull(&self, number: u64) -> Result<Vec<(String, File)>> {
+        let open_pull_of = |thread: &Thread| {
+            thread
+                .pull_request
+                .clone()
+                .filter(|pr| pr.state == PullState::Open && !thread.state.ended())
+                .filter(|pr| github::pr_number_from_url(&pr.url) == Some(number))
+        };
+
+        let mut held = Vec::new();
+        for listed in thread::all(&self.repo)? {
+            if open_pull_of(&listed).is_none() {
+                continue;
+            }
+
+            self.refuse_during_pull_work(&listed.id)?;
+            let thread_lock = self.hold_idle_thread(&listed.id)?;
+
+            // Read again under its lock: it may have moved on, or ended, since.
+            let Some(thread) = thread::find(&self.repo, &listed.id)? else {
+                continue;
+            };
+            if let Some(pull) = open_pull_of(&thread) {
+                self.pushed_end(&thread, &pull)?;
+                held.push((thread.id, thread_lock));
+            }
+        }
+
+        Ok(held)
     }
 
     /// As [`thread::refuse_only_here`], and nothing refused without Postil's home, where no

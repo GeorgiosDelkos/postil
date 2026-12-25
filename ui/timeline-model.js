@@ -476,7 +476,7 @@ function buildPrTimeline(item, nowMs) {
     reviewCiNext: reviewCi.next,
     hasPr: true,
     skippedByLocalEnd: false,
-    // As the Merge stage's dock offers Merge (hub-stages.js, `availableEmbeddedKeyForStage`).
+    // As the Merge stage's dock merges by the work (hub-stages.js, `availableEmbeddedKeyForStage`).
     mergesHere: Boolean((item.isActiveRepo && prMergeKey(item)) || elsewhereMergeId(item)),
   });
   stages.push(reviewCi, merge);

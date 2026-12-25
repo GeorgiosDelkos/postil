@@ -1,5 +1,5 @@
 //! The routes of a pull request on GitHub, under `/api/pr/`: its diff, checks and comments, marking
-//! it ready, submitting its review, and the engineer's own draft comments on it.
+//! it ready, merging it, submitting its review, and the engineer's own draft comments on it.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,12 @@ impl Site {
                 &Method::POST,
                 "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
                 || self.pr_mark_ready(body),
+            ),
+            "/api/pr/merge" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"head\": \"<commit>\", \"method\": \"merge\"}, with ?repo=<path>",
+                || self.pr_merge(query, body),
             ),
             "/api/pr/diff" => on(method, &Method::GET, "GET ?number=<n>", || {
                 self.pr_diff_detail(query)
@@ -189,6 +195,59 @@ impl Site {
         if let Some(url) = url {
             drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
         }
+
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// Replies to `POST /api/pr/merge[?repo=<path>]`: merges a pull request the Hub lists, of
+    /// the open project or of the followed repository named, at the commit the engineer saw,
+    /// once GitHub took it. It is for one that no thread of Postil's merges (`POST
+    /// /api/thread/pr/merge`, which also cleans up its worktree); a thread that holds it all
+    /// the same is asked first ([`crate::run::Runner::merge_listed_pull_request`]).
+    fn pr_merge(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PrMergeBody {
+            number: u64,
+            head: String,
+            method: crate::github::MergeMethod,
+        }
+
+        let request: PrMergeBody = parse_body(body, Error::BadRequest)?;
+        let number = request.number;
+        let head = request.head.trim();
+        if head.is_empty() {
+            return Err(Error::BadRequest(
+                "head must be the commit to merge".to_owned(),
+            ));
+        }
+
+        let root = match query_param(query, "repo")? {
+            Some(path) => self.watched_repo(&path)?.root().to_path_buf(),
+            None => self.repo()?.root().to_path_buf(),
+        };
+        let item = self
+            .hub
+            .find_item(&root.to_string_lossy(), WorkKind::PullRequest, number)
+            .ok_or_else(|| {
+                Error::BadRequest(format!(
+                    "PR #{number} is not among the open pull requests the Hub lists"
+                ))
+            })?;
+        if item.head_oid.as_deref() != Some(head) {
+            return Err(Error::BadRequest(format!(
+                "PR #{number} has other commits than those shown: look at it again before merging"
+            )));
+        }
+
+        let merge = crate::github::PrMerge {
+            url: &item.url,
+            method: request.method,
+            head: Some(head),
+        };
+        self.runner_in(query, true)?
+            .merge_listed_pull_request(number, &merge)?;
+        self.on_pr_merged(&root, Some(number), &[], None);
 
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
