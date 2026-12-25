@@ -1581,6 +1581,40 @@ async function readRunsAgain(page) {
   await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
 }
 
+test("a message being read stays where it is as a review starts over it and its reply grows", async (t) => {
+  const { page, runs, run, live } = await openWorkedLane(t);
+  const message = page.locator('#hub .runs-turn-section[data-run="R2"]');
+  const top = () => message.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  // Drawn for good: a draw under way would replace what is scrolled to.
+  await message.waitFor({ state: "attached" });
+  await readRunsAgain(page);
+  const under = await page
+    .locator("#hub .runs-detail-body")
+    .evaluate((body) => body.getBoundingClientRect().top);
+  await page
+    .locator("#hub .runs-detail-body")
+    .evaluate((body, by) => (body.scrollTop += by), (await top()) - under + 100);
+  const read = await top();
+
+  runs.R3 = run("R3", {
+    status: "running",
+    endedAt: null,
+    entries: [{ kind: "message", text: "One line." }],
+  });
+  live.push({ id: "R3", thread: "R1" });
+  await readRunsAgain(page);
+  const review = page.locator('#hub .runs-turn-section[data-run="R3"]');
+  await review.waitFor({ state: "attached" });
+  assert.equal(await top(), read);
+
+  const height = await review.evaluate((node) => node.offsetHeight);
+  runs.R3.entries.push({ kind: "message", text: "One more line.\n\n".repeat(80) });
+  runs.R3.total = 2;
+  await readRunsAgain(page);
+  assert.ok((await review.evaluate((node) => node.offsetHeight)) > height, "the reply grew");
+  assert.equal(await top(), read);
+});
+
 test("a review started since does not take the place of the message in view, nor does a click", async (t) => {
   const { page, runs, run, live } = await sendToLane(t);
   await inView(page, "R3");
