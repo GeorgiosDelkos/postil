@@ -101,6 +101,14 @@ Rules for this app:
   `--map`, a muted orchid: `#d9a0c9` in Dusk and `#a0457f` in the light theme, with a wash of
   the same color at 10% and 8% for the lines a node stands for (`docs/review-assist.md`, "The
   link shown in the code").
+- **A colour names a kind of thing** (asked for by the owner on 2026-12-25). Where icons stand
+  side by side to be told apart (the three views, the tabs of the side panes, what waits behind
+  an item's icons, the dock, the finder, the menus), each takes the colour of what it stands
+  for: cyan for the timeline, issues and runs, violet (`--code`) for code and pull requests,
+  orchid for the map, amber for notes, green for changes, Hippius's blue for memory, blue for
+  plans and search. The one that is open has a wash of its colour. An icon of an action stays
+  grey, and a state keeps its own colour (`ICON_KIND` in `ui/ui-icons.js`, `--kind` in
+  `ui/styles/cockpit.css`).
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
 - **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28, set again on

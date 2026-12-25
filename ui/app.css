@@ -64,6 +64,8 @@
   --info-wash: rgb(122 184 232 / 10%);
   --info-border: rgb(122 184 232 / 34%);
   --cyan: #6ed0dc;
+  /* The Code view and pull requests: a violet of its own, bluer than a keyword's. */
+  --code: #9b8cf0;
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
   --map-border: rgb(217 160 201 / 34%);
@@ -193,6 +195,7 @@
     --info-wash: rgb(29 91 153 / 8%);
     --info-border: rgb(29 91 153 / 28%);
     --cyan: #0d626e;
+    --code: #5b3fc4;
     --map: #8f3770;
     --map-wash: rgb(143 55 112 / 8%);
     --map-border: rgb(143 55 112 / 28%);

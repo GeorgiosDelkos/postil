@@ -1041,9 +1041,16 @@ const finder = palette({
   onError: showError,
   entries() {
     const go = [
-      { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: goToTimeline },
+      {
+        id: "timeline",
+        icon: "activity",
+        kind: "timeline",
+        label: "Timeline",
+        key: "⌘1",
+        run: goToTimeline,
+      },
       { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
-      { id: "map", icon: "layers", label: "Map", key: "⌘3", run: () => goToMap() },
+      { id: "map", icon: "layers", kind: "map", label: "Map", key: "⌘3", run: () => goToMap() },
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },

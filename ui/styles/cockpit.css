@@ -121,6 +121,61 @@
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* A colour names a kind of thing wherever icons stand side by side to be told apart: the views,
+   the panes' tabs, what waits behind an item's icons, the finder and the menus. An action's icon
+   has no kind and stays grey, and a state's colour is never set here. */
+[data-kind="timeline"],
+[data-kind="issue"],
+[data-kind="run"] {
+  --kind: var(--cyan);
+}
+
+[data-kind="code"],
+[data-kind="pr"] {
+  --kind: var(--code);
+}
+
+[data-kind="map"] {
+  --kind: var(--map);
+}
+
+[data-kind="note"] {
+  --kind: var(--note);
+}
+
+[data-kind="change"] {
+  --kind: var(--added);
+}
+
+[data-kind="memory"] {
+  --kind: var(--hippius);
+}
+
+[data-kind="plan"],
+[data-kind="search"] {
+  --kind: var(--info);
+}
+
+:is(.top-views, .sidebar-modes, .tray-tabs, .sheet-middle, .peeks, .detail-tabs, .palette-row)
+  :is([data-kind] > .ui-icon, .ui-icon[data-kind]),
+.dock .icon-button[data-kind] > .ui-icon,
+.menu-item:not(:focus, :disabled) > .ui-icon[data-kind]:not(.memory-icon) {
+  color: var(--kind);
+}
+
+/* The open one: a wash of its colour. */
+:is(.top-views, .sidebar-modes, .tray-tabs, .sheet-middle, .peeks, .detail-tabs, .dock)
+  :is(.icon-button, .detail-tab)[data-kind]:is(
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-expanded="true"],
+    [aria-current="page"],
+    .active
+  ) {
+  background: color-mix(in srgb, var(--kind) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kind) 40%, transparent);
+}
+
 .top-dot {
   --c: var(--attention);
   position: absolute;
