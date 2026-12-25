@@ -1034,7 +1034,7 @@ fn a_server_that_exits_before_its_handshake_is_a_death_and_not_a_missing_configu
         serde_json::json!({
             "state": "failed",
             "error": "hippius-mem exited twice within 60 s, and is not started again until \
-                      Rescan in Settings: Error: vault locked",
+                      Check in Settings: Error: vault locked",
         })
     );
     assert_eq!(servers(&bin).len(), 2, "one restart");
@@ -1295,7 +1295,8 @@ fn a_call_over_the_time_limit_is_reported_kills_the_hung_server_and_the_queue_mo
     });
 
     let slow = format!("{RECALL}?path=slow.rs");
-    let fast = format!("{RECALL}?path=fast.rs");
+    // No file: opening another would drop slow.rs's recall while it is queued.
+    let fast = format!("{RECALL}?text=fast.rs");
 
     assert_eq!(get_json(&site, &slow)["state"], "pending");
     assert_eq!(get_json(&site, &fast)["state"], "pending");
@@ -1415,8 +1416,9 @@ fn a_recall_without_a_usable_hippius_mem_says_why_until_a_new_check() {
 }
 
 #[test]
-fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_file() {
+fn opening_a_file_drops_the_recalls_queued_for_others_and_a_full_queue_keeps_its_own() {
     let repo = TempRepo::new("memory-full");
+    repo.git(&["remote", "add", "origin", "git@github.com:Owner/postil.git"]);
     let bin = TempDir::new("memory-full-bin");
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
@@ -1440,30 +1442,32 @@ fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_fil
     ask(format!("{RECALL}?path=first.rs"));
     read_fifo(&entered, WAIT);
 
-    // The engineer opens open.rs, then 31 more files, which fills the queue; then comes back
-    // to open.rs, whose recall is the oldest queued.
-    ask(format!("{RECALL}?path=open.rs"));
-    for number in 1..=31 {
-        ask(format!("{RECALL}?path=f{number}.rs"));
+    // The engineer passes two files on the way to open.rs, each with its recall and its marks.
+    for path in ["passed1.rs", "passed2.rs", "open.rs"] {
+        ask(format!("{RECALL}?path={path}"));
+        ask(format!("{MARKS}?path={path}"));
     }
 
+    // The queue holds open.rs's two: 31 reads are one over, and the oldest read goes.
+    for number in 10..=40 {
+        ask(format!("{MEMORY}?id=mem_{number}"));
+    }
     ask(format!("{RECALL}?path=open.rs"));
 
-    // One more task: the oldest recall for a file that is not open goes.
-    ask(format!("{MEMORY}?id=mem_01A"));
     fs::write(&gate, "go").unwrap();
     site.memory.wait_idle();
 
     let sent = calls(&bin);
-    assert!(!sent.contains(r#""text":"f1.rs""#), "f1.rs was dropped");
-    for kept in ["open.rs", "f2.rs", "f31.rs"] {
+    assert!(!sent.contains("passed"), "{sent}");
+    assert!(sent.contains(r#""tags":["path:open.rs"]"#), "{sent}");
+    assert!(!sent.contains(r#""id":"mem_10""#), "{sent}");
+    for kept in ["mem_11", "mem_40"] {
         assert!(
-            sent.contains(&format!(r#""text":"{kept}""#)),
+            sent.contains(&format!(r#""id":"{kept}""#)),
             "{kept}: {sent}"
         );
     }
 
-    assert!(sent.contains(r#""name":"get""#));
     assert_eq!(
         sent.matches(r#""text":"open.rs""#).count(),
         1,
@@ -2858,9 +2862,9 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
     pending(REMEMBER, &write("slow one"));
     pending(REMEMBER, &write("queued behind it"));
 
-    // 32 files opened fill the queue; each recall over it drops a recall, never the write.
-    for number in 1..=32 {
-        let (status, body) = get(&site, &format!("{RECALL}?path=f{number}.rs"));
+    // 32 reads fill the queue; each over it drops a read, never the write.
+    for number in 10..=41 {
+        let (status, body) = get(&site, &format!("{MEMORY}?id=mem_{number}"));
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 

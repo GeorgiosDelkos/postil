@@ -7374,6 +7374,28 @@ async function openFile(page, path) {
     .waitFor();
 }
 
+test("in a narrow window a file's folders are cut in the header before its name is", async (t) => {
+  const path = "a-long-folder/and-another/name.txt";
+  const { page } = await openProject(t, "flood", "new", { files: { [path]: "one\n" } });
+  await openFile(page, path);
+  assert.equal(
+    await page.locator("#crumbs").textContent(),
+    "a-long-folder / and-another / name.txt",
+  );
+
+  await page.setViewportSize({ width: 720, height: 480 });
+  const isCut = (selector) =>
+    page.locator(selector).evaluate((node) => node.scrollWidth > node.clientWidth);
+  assert.equal(await isCut("#crumbs .crumb-folders"), true);
+  assert.equal(await isCut("#crumbs b"), false);
+  const right = await page.locator("#toggle-tray").evaluate((button) => {
+    const pane = document.querySelector("#code-pane").getBoundingClientRect();
+
+    return pane.right - button.getBoundingClientRect().right;
+  });
+  assert.ok(right > 0, `the pane's button is ${-right} px past its edge`);
+});
+
 // The token `text` on 0-based line `line` of the open file.
 const token = (page, line, text) =>
   page.locator(`#code-rows .ln[data-line="${line}"] .c`).getByText(text, { exact: true });

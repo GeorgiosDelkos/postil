@@ -39,8 +39,8 @@
   white-space: nowrap;
 }
 
-/* A narrow code column keeps the changes view's title and controls whole: the counts give way
-   first, then the title takes an ellipsis. */
+/* A narrow code column keeps its title and controls whole: the counts give way first, then a
+   file's history and the words beside an icon, then the title takes an ellipsis. */
 .crumbs:has(> .back-button) > b {
   min-width: 0;
   overflow: hidden;
@@ -50,6 +50,13 @@
 
 @container code (width < 640px) {
   .meta-counts {
+    display: none;
+  }
+}
+
+@container code (width < 360px) {
+  .file-history,
+  .memory-loading-words {
     display: none;
   }
 }
