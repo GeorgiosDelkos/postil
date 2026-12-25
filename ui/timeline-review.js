@@ -3,6 +3,7 @@
 import { countText } from "./dom.js";
 import {
   checksRanOn,
+  closedWords,
   isConflictingPr,
   mergeHold,
   summarizePrReadiness,
@@ -40,6 +41,7 @@ export function buildReviewAndCiStage({
     open: prOpen,
     merged: prMerged,
     closed: prClosed,
+    gone: prGone,
   } = pullRequestFacts(prItem, pr);
   const threadMatchesPr =
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
@@ -164,7 +166,7 @@ export function buildReviewAndCiStage({
       headline = "Reviewed & checks passed";
     } else if (prClosed) {
       state = "done";
-      headline = "PR closed on GitHub";
+      headline = prGone ? closedWords(prItem) : "PR closed on GitHub";
     } else if (permOrQuestion) {
       state = "attention";
       next = "respond";
@@ -423,6 +425,7 @@ export function buildMergeStage({
     open: prOpen,
     merged: prMerged,
     closed: prClosed,
+    gone: prGone,
   } = pullRequestFacts(prItem, pr);
 
   const hold = mergeHold(prItem, { answered: reviewCiNext === "merge" });
@@ -438,8 +441,9 @@ export function buildMergeStage({
     state = "done";
     headline = "Merged — lifecycle complete";
   } else if (prClosed) {
-    state = "failed";
-    headline = "Closed without merging";
+    // Merged or not is not known of one only gone from GitHub's list: nothing failed.
+    state = prGone ? "upcoming" : "failed";
+    headline = prGone ? closedWords(prItem) : "Closed without merging";
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";

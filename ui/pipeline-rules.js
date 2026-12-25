@@ -41,16 +41,18 @@ export function effectivePullRequest(thread, pipeline) {
 }
 
 // What the stages say of the pull request, from the Hub's record of it (`prItem`), else from what
-// Postil keeps of the one its thread opened (`pr`). The Hub holds only open ones.
+// Postil keeps of the one its thread opened (`pr`). The Hub holds only open ones, and the item made
+// up for one it lost says how that ended (`endedAs`, hub-model.js): `gone` when that is not known.
 export function pullRequestFacts(prItem, pr) {
-  const kept = prItem ? null : pr;
+  const ended = prItem ? prItem.endedAs : pr?.state;
 
   return {
     number: prItem?.number ?? (Number(prNumberOf(pr?.url)) || null),
     draft: prItem ? Boolean(prItem.isDraft) : Boolean(pr) && pr.isDraft !== false,
-    open: Boolean(prItem) || pr?.state === "open",
-    merged: kept?.state === "merged",
-    closed: kept?.state === "closed",
+    open: prItem ? !ended : ended === "open",
+    merged: ended === "merged",
+    closed: ended === "closed" || ended === "gone",
+    gone: ended === "gone",
   };
 }
 

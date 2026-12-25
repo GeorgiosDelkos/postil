@@ -4,7 +4,14 @@ import { confirmPill, lamps, pill, mainPill } from "./cockpit-parts.js";
 import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
-import { checkBucket, checksRanOn, isConflictingPr, mergeHold, openPrInfo } from "./hub.js";
+import {
+  checkBucket,
+  checksRanOn,
+  closedWords,
+  isConflictingPr,
+  mergeHold,
+  openPrInfo,
+} from "./hub.js";
 import { isFailingCheck, prNumberOf, pullWorkText } from "./runs-overview.js";
 import { evaluatePostedPrReview } from "./review-standing.js";
 import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
@@ -94,7 +101,8 @@ export function buildMergeChecklistStage(
     });
   }
 
-  const isDraft = Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
+  const isDraft =
+    !prHub?.endedAs && Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
   const checks = checksLamp(prHub);
@@ -123,8 +131,9 @@ export function buildMergeChecklistStage(
 
   // The thread knows it merged or closed, and the Hub's list does not yet: nothing to merge.
   const over =
-    ["merged", "closed"].includes(prThread?.state) &&
-    (!prHub || Number(prNumberOf(prThread.url)) === prHub.number);
+    Boolean(prHub?.endedAs) ||
+    (["merged", "closed"].includes(prThread?.state) &&
+      (!prHub || Number(prNumberOf(prThread.url)) === prHub.number));
 
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
@@ -248,10 +257,32 @@ function checksLamp(prHub) {
   return { value: "None", tone: "neutral" };
 }
 
+// The lights of a pull request that is open no more: how it ended, and what never reached it.
+function endedLamps(prHub, unpushed) {
+  const says = { merged: "Merged", closed: "Closed", gone: "Not open" }[prHub.endedAs];
+  const lights = [
+    { label: "Pull request", icon: "pr", value: says, tone: "neutral", title: closedWords(prHub) },
+  ];
+  if (unpushed) {
+    const title = "commits in the worktree were not pushed before the pull request ended";
+    lights.push({
+      label: "Commits",
+      icon: "cloud",
+      value: "Not pushed",
+      tone: "attention",
+      title,
+    });
+  }
+
+  return lamps(lights);
+}
+
 // The lights of the Merge stage: one for each thing that must be right before the merge.
 function mergeLamps(item, facts) {
   const { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing } = facts;
   const unpushed = commits === "push";
+  if (prHub?.endedAs) return endedLamps(prHub, unpushed);
+
   const review = summarizeMergeCodeReview(item, { prHub, prThread, unpushed, standing });
   const lights = [
     isDraft

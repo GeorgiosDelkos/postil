@@ -4,7 +4,7 @@
 // Free of the DOM, so `node --test` tests every state directly.
 
 import { countText } from "./dom.js";
-import { formatAge, laneLabel } from "./hub.js";
+import { closedWords, formatAge, laneLabel } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
@@ -424,11 +424,16 @@ function buildPrTimeline(item, nowMs) {
 
   const branches =
     prItem?.headRef && prItem?.baseRef ? `${prItem.headRef} → ${prItem.baseRef}` : "";
+  const name = `PR #${item.number}`;
   const triageStage = {
     id: "triage",
     title: "PR Context",
     state: "done",
-    headline: prItem?.isDraft ? `Draft PR #${item.number} open` : `PR #${item.number} open`,
+    headline: prItem?.endedAs
+      ? `${name} · ${closedWords(prItem)}`
+      : prItem?.isDraft
+        ? `Draft ${name} open`
+        : `${name} open`,
     subline: [branches, prItem?.author ? `by @${prItem.author}` : ""].filter(Boolean).join(" · "),
     preview: truncateText(prItem?.aiEvaluation?.summary || prItem?.priorityReason || "", 140),
   };

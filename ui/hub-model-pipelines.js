@@ -72,6 +72,15 @@ export function pickBestPipeline(list) {
 // The states of a thread that has ended.
 const ENDED = ["applied", "discarded"];
 
+// Whether `thread`, whose pull request merged or closed, still holds commits that were never
+// pushed: they are nowhere else, and Postil retires no such thread by itself (src/run/ending.rs,
+// `retire_if_safe`).
+export function keepsUnpushed(thread) {
+  const pushed = thread?.pullRequest?.lastPushed;
+
+  return Boolean(pushed && thread.tip && thread.tip !== pushed && !ENDED.includes(thread.state));
+}
+
 // Whether local pipeline `pipe`, whose thread is `thread`, shows though GitHub's list lacks its
 // item: one at work or that needs the engineer, or whose page is open (`pinnedIds`), never one
 // finished long ago. One that failed is done with once its thread was discarded or applied: it
@@ -80,7 +89,7 @@ export function showsWithoutItem(pipe, thread, pinnedIds) {
   if (pinnedIds.has(pipe.id)) return true;
 
   const prState = thread?.pullRequest?.state ?? null;
-  if (prState === "merged" || prState === "closed") return false;
+  if (prState === "merged" || prState === "closed") return keepsUnpushed(thread);
   if (isPipelineActive(pipe) || waitsForEngineer(pipe)) return true;
   if (pipe.status === "failed" && !ENDED.includes(thread?.state)) return true;
   if (prState === "open") return true;

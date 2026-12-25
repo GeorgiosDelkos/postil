@@ -80,7 +80,8 @@ export function triageParts({
   function buildAbout(item) {
     const about = el("div", "about");
     const facts = el("div", "about-facts");
-    if (item.closedOnGitHub) facts.append(el("span", "hub-label-chip", closedWords(item)));
+    if (item.closedOnGitHub || item.endedAs)
+      facts.append(el("span", "hub-label-chip", closedWords(item)));
     facts.append(el("span", "hub-label-chip", item.priority));
     // A label that names the priority ("p1") would say it twice.
     const isPriority = (label) => label.toLowerCase() === item.priority?.toLowerCase();
@@ -97,9 +98,12 @@ export function triageParts({
         facts.append(open);
       }
 
-      const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
-      const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
-      facts.append(el("span", "num", size), el("code", "", branches));
+      // One GitHub's list lacks is made up of its pipeline, which knows neither.
+      if (!item.synthetic) {
+        const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
+        const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
+        facts.append(el("span", "num", size), el("code", "", branches));
+      }
     }
 
     const assigned = (item.assignees ?? []).map((login) => `@${login}`).join(", ");

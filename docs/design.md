@@ -2657,7 +2657,11 @@ engineer turns on one by one.
   The repositories' sheet says "+" after the count of a list cut short, and its tooltip why.
   An item a pipeline here works on that a whole list, read since the pipeline began, lacks is
   said to be closed on GitHub, on its lane and in its triage (`closedSince`, ui/hub-model.js):
-  the work goes on until the engineer ends it.
+  the work goes on until the engineer ends it. Work whose pull request merged or closed leaves the
+  timeline, unless its thread holds commits that were never pushed (`keepsUnpushed`,
+  ui/hub-model-pipelines.js): GitHub closes a pull request whose head branch is deleted or renamed,
+  and the commits are nowhere else. Its stages then say how the pull request ended (`endedAs`) and
+  offer nothing on it: the work itself is applied or cleaned up.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try, which fetches in full when the fetch that failed was one asked for (Mark
   ready, Sync all): it is still owed. A clock moved back counts the repository as due rather than

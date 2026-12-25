@@ -7,6 +7,7 @@
 import { buildRepoHubTree } from "./hub.js";
 import { countItems, itemFilter } from "./hub-model-filter.js";
 import {
+  keepsUnpushed,
   opensHere,
   pickBestPipeline,
   pickReadOnlyReview,
@@ -137,6 +138,17 @@ function closedSince(pipe, repo) {
   return listsAll(repo.rawItems, pipe.kind);
 }
 
+// How the pull request pipeline `pipe` works on ended, as its thread's record says ("merged" or
+// "closed"), or "gone" when only GitHub's list tells that it is open no more; else null.
+function endedAs(pipe, thread, repo) {
+  if (pipe.kind !== "pullRequest") return null;
+
+  const state = thread?.pullRequest?.state;
+  if (state === "merged" || state === "closed") return state;
+
+  return closedSince(pipe, repo) ? "gone" : null;
+}
+
 // The item of a local pipeline GitHub's list lacks, as `api/hub` would give it.
 function syntheticItem(pipe, thread, repo) {
   return {
@@ -155,6 +167,7 @@ function syntheticItem(pipe, thread, repo) {
     checks: [],
     synthetic: true,
     closedOnGitHub: closedSince(pipe, repo),
+    endedAs: endedAs(pipe, thread, repo),
   };
 }
 
@@ -330,10 +343,11 @@ function threadRoots(runIndex, pipelines) {
     .sort((a, b) => runNumber(b.id) - runNumber(a.id));
 }
 
-// Whether the thread of run `root` is over: its pull request merged or closed, its changes
-// applied or discarded, or it only answered a question. A failed answer is not.
+// Whether the thread of run `root` is over: its pull request merged or closed with nothing left
+// to push, its changes applied or discarded, or it only answered a question. A failed answer is
+// not.
 function threadIsOver(root, thread, latestRun) {
-  if (["merged", "closed"].includes(thread?.pullRequest?.state)) return true;
+  if (["merged", "closed"].includes(thread?.pullRequest?.state)) return !keepsUnpushed(thread);
   if (["applied", "discarded"].includes(thread?.state)) return true;
 
   return Boolean(root.readOnly || thread?.mode === "read") && latestRun.status !== "failed";

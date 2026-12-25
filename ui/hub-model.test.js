@@ -1088,3 +1088,44 @@ test("of two pull requests that close an issue, the page shows the one the serve
 
   assert.equal(model.byId.get("issue:/r::1").linkedPrItem.number, 8);
 });
+
+// GitHub closes a pull request whose head branch is deleted or renamed: a fix not pushed yet is
+// then nowhere else, and Postil keeps its thread until the engineer ends it.
+test("work whose pull request ended shows while it holds commits never pushed, and as ended", () => {
+  const url = "https://github.com/o/r/pull/69";
+  const pipe = {
+    id: "R33",
+    kind: "pullRequest",
+    number: 69,
+    status: "completed",
+    writablePr: true,
+    createdAt: 1000,
+    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R33" }],
+  };
+  const itemOf = ({ tip = "b", state = "open", pullState = "closed", over = {} } = {}) => {
+    const pullRequest = { url, state: pullState, lastPushed: "a" };
+    const model = buildUnifiedHubModel({
+      hubView: { repos: [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }], items: [] },
+      pipelines: [{ ...pipe, ...over }],
+      threads: { R33: { id: "R33", mode: "work", fork: "a", tip, state, pullRequest } },
+      activeRepoPath: "/r",
+    });
+
+    return model.byId.get("pr:/r::69");
+  };
+  const headlines = (item) =>
+    Object.fromEntries(item.timeline.stages.map((stage) => [stage.id, stage.headline]));
+
+  const closed = itemOf();
+  assert.equal(closed.hubItem.endedAs, "closed");
+  assert.equal(headlines(closed).triage, "PR #69 · Closed on GitHub");
+  assert.equal(headlines(closed).merge, "Closed without merging");
+  assert.equal(itemOf({ tip: "a" }), undefined, "nothing left that was not pushed");
+  assert.equal(itemOf({ state: "discarded" }), undefined);
+
+  // Running still, before its thread read how the pull request ended.
+  const gone = itemOf({ pullState: "open", over: { status: "running" } });
+  assert.equal(gone.hubItem.endedAs, "gone");
+  assert.equal(headlines(gone).merge, "No longer open on GitHub");
+  assert.equal(laneOf(gone).group, "work");
+});

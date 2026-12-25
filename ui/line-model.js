@@ -270,7 +270,10 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     : said.startsWith("CI failing")
       ? said.replace(/^CI failing/, "Checks failing")
       : `Checks failing · ${said}`;
-  const why = item.hubItem?.closedOnGitHub ? `${closedWords(item.hubItem)} · ${stands}` : stands;
+  const why =
+    item.hubItem?.closedOnGitHub || item.hubItem?.endedAs
+      ? `${closedWords(item.hubItem)} · ${stands}`
+      : stands;
   const past = pastOf(item, runById);
   const live = past.findLast((span) => span.live) ?? null;
   const born =
