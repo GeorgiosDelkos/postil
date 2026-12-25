@@ -2002,8 +2002,9 @@ Three things end a thread, each one of the engineer's clicks:
   (push, ready, merge, Fix CI, addressing review comments) is refused, 400, rather than wait
   for the thread's lock and blame another window. Postil reads the state (`gh pr view <number> --json state,isDraft,headRefOid`,
   once the URL is found to name this repository, below) when the window regains focus, for every pull request not merged of the threads the page has read
-  (a closed one may be reopened), never on a timer. One that ended has the thread's record take
-  the commits made in its worktree from a terminal, and as pushed when it ended at the last. Merged or closed, the dialog says so and
+  (a closed one may be reopened), never on a timer. One that ended at the last commit of
+  the thread's worktree has the record take that commit as its tip, and as pushed, though it was
+  made and pushed from a terminal. Merged or closed, the dialog says so and
   that Discard ends the thread: its changes reach the working tree through the base branch,
   not through Apply. Only a line of gh's output naming a pull request (`/pull/`) is kept as
   the URL, and its link opens in the default browser (`open`): the page itself never

@@ -621,14 +621,15 @@ impl Runner {
                 let closes_issues = state == PullState::Merged
                     && github::merge_landing(&program, root, search_path, &held.url).closes_issues;
 
-                // Where the work ends, commits made in its worktree from a terminal included.
-                // Not told while something there is in no commit: the record then stays.
-                let end = (state != PullState::Open)
-                    .then(|| runner.thread_end(&thread_id))
-                    .flatten();
+                // The commits made in its worktree from a terminal count as the thread's once the
+                // pull request ended with them all. Else its tip stays where Postil left it: a
+                // branch past the tip is kept when the work is deleted.
+                let ended_whole = (state != PullState::Open)
+                    .then(|| runner.idle_thread_end(&thread_id))
+                    .flatten()
+                    .filter(|(_, end)| head.as_ref() == Some(end));
 
                 thread::update(&runner.repo, &thread_id, |stored| {
-                    let known = stored.tip.clone();
                     // A merge or a ready recorded while `gh` was asked is newer than its answer:
                     // only a record still as this read found it takes it. A ready can start while
                     // this read runs, beside a failure (above).
@@ -643,17 +644,10 @@ impl Runner {
                             pull.is_draft_at = Some(learned);
                         }
 
-                        // A run may have moved the thread on since: its own record is newer.
-                        if let Some((from, end)) = end.filter(|(from, _)| *from == known) {
-                            // The pull request ended with all of it, pushed from elsewhere.
-                            if head.as_ref() == Some(&end) {
-                                pull.last_pushed = head;
-                                pull.last_pushed_at = Some(asked);
-                            }
-
-                            if from != end {
-                                stored.tip = end;
-                            }
+                        if let Some((_, end)) = &ended_whole {
+                            pull.last_pushed = Some(end.clone());
+                            pull.last_pushed_at = Some(asked);
+                            stored.tip.clone_from(end);
                         }
                     }
                 })?;
@@ -1016,10 +1010,12 @@ impl Runner {
         Ok(())
     }
 
-    /// The tip thread `id` is recorded at, and the commit it ends at ([`thread::check`]); `None`
-    /// when that cannot be told, or it ended.
-    fn thread_end(&self, id: &str) -> Option<(String, String)> {
+    /// The commit thread `id` ends at ([`thread::check`]), with the thread's lock, under which it
+    /// stays there; `None` when that cannot be told: a run works in it, it ended, or something
+    /// in its worktree is in no commit.
+    fn idle_thread_end(&self, id: &str) -> Option<(File, String)> {
         let home = self.home.as_deref()?;
+        let held = self.hold_idle_thread(id).ok()?;
         let thread = thread::find(&self.repo, id).ok().flatten()?;
         if thread.state.ended() {
             return None;
@@ -1027,7 +1023,7 @@ impl Runner {
 
         let end = thread::check(&self.repo, home, &thread).ok()?;
 
-        Some((thread.tip, end))
+        Some((held, end))
     }
 
     /// The commit `thread` ends at ([`thread::check`]), which its pull request `pull` has.

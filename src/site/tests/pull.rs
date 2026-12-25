@@ -1066,7 +1066,7 @@ fn a_merge_of_a_pull_request_just_closed_is_told_in_the_activity_bell() {
 
 /// Commits the engineer made and pushed from a terminal are not held for unpushed once the pull
 /// request merged with them: the work is retired as after Postil's own push. Merged without the
-/// last of them, it stays, and its record tells of them.
+/// last of them, it stays, its tip where Postil left it: deleting it later keeps the branch.
 #[test]
 fn a_merge_with_commits_pushed_from_a_terminal_retires_the_work() {
     for all_merged in [true, false] {
@@ -1092,7 +1092,7 @@ fn a_merge_with_commits_pushed_from_a_terminal_retires_the_work() {
             let record = settled(&site, &nudges, "R1");
             assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
             assert_eq!(record["pullRequest"]["lastPushed"], pushed);
-            assert_eq!(record["tip"], end.trim());
+            assert_eq!(record["tip"], pushed);
         }
         assert_eq!(worktree.exists(), !all_merged);
     }
