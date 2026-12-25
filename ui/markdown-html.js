@@ -145,7 +145,7 @@ function tableBlocks(inner) {
 
   const width = Math.max(...rows.map((row) => row.length));
   const columns = Array.from({ length: width }, (_, column) => column);
-  const filled = (row) => columns.map((column) => inline(row[column]?.inner ?? ""));
+  const filled = (row) => columns.map((column) => (row[column] ? inline(row[column].inner) : []));
   const [first] = rows;
   const headed = first.some((cell) => cell.isHeader);
 

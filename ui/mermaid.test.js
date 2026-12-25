@@ -473,3 +473,49 @@ test("the text of the last participant's message to itself is inside the drawing
     globalThis.document = previous;
   }
 });
+
+// The nodes and edges of a flowchart of `lines`, in short.
+function graphOf(lines) {
+  const { nodes, edges } = parseMermaid(`graph TB\n${lines}`);
+
+  return {
+    labels: [...nodes.values()].map(({ id, label }) => `${id}=${label}`),
+    edges: edges.map(({ from, to, label }) => [from, label, to].filter(Boolean).join(" ")),
+  };
+}
+
+test("a > inside a label with no quotes is its text", () => {
+  for (const [line, labels, edges] of [
+    ["A[first<br>second] --> B", ["A=first\nsecond", "B=B"], ["A B"]],
+    ["A --> B[one<br>two] --> C", ["A=A", "B=one\ntwo", "C=C"], ["A B", "B C"]],
+    ["A[Vec<String>] --> B --> C", ["A=Vec<String>", "B=B", "C=C"], ["A B", "B C"]],
+    ["A{n>5} -->|yes| B", ["A=n>5", "B=B"], ["A yes B"]],
+    ["A--> B[x>=3]-->C", ["A=A", "B=x>=3", "C=C"], ["A B", "B C"]],
+    ["A -- first<br>second --> B", ["A=A", "B=B"], ["A B"]],
+    ["A -- a>b --> C[d]", ["A=A", "C=d"], ["A C"]],
+    ["A>x --> C", ["A=A", "C=C"], ["A C"]],
+    // Right after a node's name it opens the label.
+    ["A>a --> b] --> B", ["A=a --> b", "B=B"], ["A B"]],
+  ]) {
+    assert.deepEqual(graphOf(line), { labels, edges }, line);
+  }
+});
+
+test("an x or an o that a link or an & follows is a node", () => {
+  assert.deepEqual(graphOf("A---x --> B").edges, ["A x", "x B"]);
+  assert.deepEqual(graphOf("A---o & C").edges, ["A o", "A C"]);
+  assert.deepEqual(graphOf("foo-.-o --> B").edges, ["foo o", "o B"]);
+  assert.deepEqual(graphOf("A--x--> B").edges, ["A--x B"]);
+  assert.deepEqual(graphOf("A ---x B").edges, ["A B"]);
+});
+
+test("a subgraph joined to itself, or to what it holds, stays a node of its own", () => {
+  const inside = "subgraph S\nA-->B\nend\n";
+  assert.deepEqual(graphOf(`${inside}A-->S`).edges, ["A B", "A S"]);
+  assert.deepEqual(graphOf(`${inside}S-->S`).edges, ["A B", "S S"]);
+  assert.deepEqual(graphOf(`${inside}S-->B`).edges, ["A B", "S B"]);
+
+  // Two that share a node have no room between them either.
+  const shared = graphOf(`${inside}subgraph T\nB-->C\nend\nS-->T`);
+  assert.deepEqual(shared.edges, ["A B", "B C", "S T"]);
+});

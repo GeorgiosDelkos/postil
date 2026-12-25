@@ -31,6 +31,10 @@ function parseNodeToken(token) {
   return { id, label: null, shape: null };
 }
 
+// What follows a node, and so shows that the `x` or `o` before it is one: `A---x --> B` is a line
+// to `x`, not one that ends in a cross.
+const AFTER_NODE = /\s*(?:&|<?(?:--|-\.|==)|[ox]--)/.source;
+
 // The connectors of a chain, tried where one may start (sticky, `/y`): with its label between
 // its two halves, as ` -- yes --> `, or as one arrow with its label after it, `-->|yes|`.
 // A label between halves is at most about 500 characters: unbounded, a line of many ` -- ` with
@@ -40,12 +44,13 @@ function parseNodeToken(token) {
 // and end in a cross or a circle, `--x`.
 const LABELED = new RegExp(
   [
-    /\s+--\s+(?:((?!--)\S(?:[^>]{0,500}?[^>\s])??)\s+)?(-{2,20}(?:>{1,2}|[xo])|-{3,20})\s+/,
-    /\s+-\.\s+(?:((?!\.-)\S(?:[^.]{0,500}?[^.\s])??)\s+)?(\.{1,20}-[>xo]?)\s+/,
-    /\s+==\s+(?:((?!==)\S(?:[^=]{0,500}?[^=\s])??)\s+)?(={2,20}[>xo]|={3,20})\s+/,
+    /\s+--\s+(?:((?!--)\S(?:[^>]{0,500}?[^>\s])??)\s+)?(-{2,20}(?:>{1,2}|[xo](?!NEXT))|-{3,20})\s+/,
+    /\s+-\.\s+(?:((?!\.-)\S(?:[^.]{0,500}?[^.\s])??)\s+)?(\.{1,20}-(?:>|[xo](?!NEXT))?)\s+/,
+    /\s+==\s+(?:((?!==)\S(?:[^=]{0,500}?[^=\s])??)\s+)?(={2,20}(?:>|[xo](?!NEXT))|={3,20})\s+/,
   ]
     .map((pattern) => pattern.source)
-    .join("|"),
+    .join("|")
+    .replaceAll("NEXT", AFTER_NODE),
   "y",
 );
 // Of a cross or a circle after a line that is one without it, `---x`, a blank follows: `A---ok`
@@ -56,14 +61,15 @@ const PLAIN = new RegExp(
     /<?-\.+->/,
     /<?={2,}>/,
     /(?<!\w)[ox]-{2,}[ox]/,
-    /--[ox]/,
-    /(?:-{3,}|-\.+-|={2,})[ox](?=[\s|])/,
+    /--[ox](?!NEXT)/,
+    /(?:-{3,}|-\.+-|={2,})[ox](?=[\s|])(?!NEXT)/,
     /-{3,}/,
     /-\.+-/,
     /={3,}/,
   ]
     .map((pattern) => pattern.source)
-    .join("|")})(?:\\|([^|]*)\\|)?\\s*`,
+    .join("|")
+    .replaceAll("NEXT", AFTER_NODE)})(?:\\|([^|]*)\\|)?\\s*`,
   "y",
 );
 
@@ -104,10 +110,21 @@ function splitFlowChain(line) {
   let nodeStart = 0;
   let inQuote = false;
 
+  const inLabel = () => open["("] > 0 || open["["] > 0 || open["{"] > 0;
+  // Whether the `>` at `i` opens a label as `[` does, `A>Label]`: right after a node's name, and
+  // with a `]` to come. Any other is text (`n>5`, `<br>`), a link's being read with the link.
+  // Only a node's first `>` can.
+  const lastClose = line.lastIndexOf("]");
+  let flagTried = -1;
+  const opensFlag = (i) => {
+    if (i > lastClose || inLabel() || flagTried === nodeStart) return false;
+    flagTried = nodeStart;
+
+    return /^\s*[A-Za-z0-9_.-]+$/.test(line.slice(nodeStart, i));
+  };
+
   for (let i = 0; i < line.length; i += 1) {
-    // A `>` right after a name opens a label as `[` does, `A>Label]`: a link's is read with it.
-    const flag = line[i] === ">" && i > segStart && /\w/.test(line[i - 1]);
-    const ch = flag ? "[" : line[i];
+    const ch = line[i] === ">" && !inQuote && opensFlag(i) ? "[" : line[i];
     if (ch === '"') inQuote = !inQuote;
     if (ch === '"' || inQuote) continue;
 
@@ -121,7 +138,7 @@ function splitFlowChain(line) {
       continue;
     }
 
-    if (i === segStart || open["("] > 0 || open["["] > 0 || open["{"] > 0) continue;
+    if (i === segStart || inLabel()) continue;
     // Within a run of blanks only its first can start a connector, every pattern taking the
     // run whole: tried at each, a long run is read again from each, which grows as its square.
     if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
@@ -255,20 +272,27 @@ export function parseFlowchart(lines, headDirection) {
 
 // Has each edge from or to the id of a subgraph join one of the nodes inside it, as only nodes
 // are laid out, and name the subgraph in `fromGroup` or `toGroup`, at whose frame it is drawn to
-// end (mermaid-flowchart-view.js). The node its id made goes. A subgraph that holds a node of
-// its own id, or no other node, is not one an edge can join: the id stays that node's.
+// end (mermaid-flowchart-view.js). The node its id made goes. The id stays a node's when its
+// subgraph holds a node of that id, or no other node, or when an edge joins it to what it holds
+// itself, which leaves no room between the two for the edge.
 function joinSubgraphs(nodes, edges, subgraphs) {
-  const named = subgraphs.filter(({ id, nodes: inside }) => nodes.has(id) && !inside.has(id));
-  const ids = new Set(named.map((group) => group.id));
-  const joined = new Map();
-  for (const group of named) {
-    const inside = [...group.nodes].filter((id) => !ids.has(id));
-    if (inside.length > 0 && !joined.has(group.id)) joined.set(group.id, { group, inside });
+  const named = new Map();
+  for (const group of subgraphs) {
+    const { id, nodes: inside } = group;
+    if (nodes.has(id) && !inside.has(id) && !named.has(id)) named.set(id, group);
   }
 
-  for (const id of joined.keys()) {
-    nodes.delete(id);
-    for (const group of subgraphs) group.nodes.delete(id);
+  for (const id of overlapping(edges, named)) named.delete(id);
+
+  const joined = new Map();
+  for (const [id, group] of named) {
+    const inside = [...group.nodes].filter((node) => !named.has(node));
+    if (inside.length > 0) joined.set(id, { group, inside });
+  }
+
+  for (const id of joined.keys()) nodes.delete(id);
+  for (const group of subgraphs) {
+    for (const id of group.nodes) if (joined.has(id)) group.nodes.delete(id);
   }
 
   for (const edge of edges) {
@@ -277,6 +301,28 @@ function joinSubgraphs(nodes, edges, subgraphs) {
     if (from) Object.assign(edge, { from: from.inside.at(-1), fromGroup: from.group });
     if (to) Object.assign(edge, { to: to.inside[0], toGroup: to.group });
   }
+}
+
+// The ids of the subgraphs `named` that one of `edges` joins to themselves, to a node they hold,
+// or to a subgraph that holds one of theirs.
+function overlapping(edges, named) {
+  const found = new Set();
+  for (const { from, to } of edges) {
+    const start = named.get(from)?.nodes ?? new Set([from]);
+    const end = named.get(to)?.nodes ?? new Set([to]);
+    if (from === to || start.has(to) || end.has(from) || haveShared(start, end)) {
+      found.add(from).add(to);
+    }
+  }
+
+  return found;
+}
+
+function haveShared(one, other) {
+  const [few, many] = one.size < other.size ? [one, other] : [other, one];
+  for (const id of few) if (many.has(id)) return true;
+
+  return false;
 }
 
 export function parseStateDiagram(lines) {
