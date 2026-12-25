@@ -203,16 +203,16 @@ Rules for this app:
   it offers no Push, Mark ready or Merge (which would refuse its commits), only to be read
   or dropped. Another repository's pipeline is read the same way (`thread::unpushed`).
 - **A review of a draft leads on to Mark ready.** The dock of a read-only review of a pull
-  request (an issue's Review stage, or the pull request's own) offers Mark ready while the
-  pull request is an open draft, as its Checks side does, reading the Review stage
-  (`draftReviewStep`): it leads where the stage says it is next and nothing written waits to
-  be posted, asks first where the review is not done, and is not offered while the work has
-  a run to answer, commits to push or work to see. Once the review is posted, posting it
-  again is in the drawer, never the main action; when nothing else leads, the dock's Next
-  does. A review that failed or was stopped says so in its head, and its Retry leads where
-  nothing else does: with nothing found or written, Post stands by. The head says what the review went to GitHub as, and why when GitHub took it as a
-  comment: the server keeps the verdict asked for (`PrSubmitted.requested`) beside the one
-  GitHub took.
+  request (an issue's Review stage, or the pull request's own) offers Mark ready while the pull
+  request is an open draft, as its Checks side does, reading the Review stage
+  (`draftReviewStep`): it leads where the stage says it is next and nothing written waits to be
+  posted, asks first where the review is not done, and is not offered while the work has a run
+  to answer, commits to push or work to see. Once the review is posted, posting it again is in
+  the drawer, never the main action; when nothing else leads, the dock's Next does. A review
+  that failed or was stopped says so in its head, and its Retry leads where nothing else does:
+  with nothing found or written, Post stands by. The head says what the review went to GitHub
+  as, and why when GitHub took it as a comment: the server keeps the verdict asked for
+  (`PrSubmitted.requested`) beside the one GitHub took.
 - **A pull request is merged from the work that opened it.** Its Merge stage's work side is a
   writable pipeline of its own, else the issue's pipeline whose thread opened it, while that
   thread is open or evicted (`openedBy`, `opensHere`, `prMergeKey`), else a thread of its own

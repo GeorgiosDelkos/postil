@@ -1004,6 +1004,7 @@ export function runsView({
       activeTab,
       ready,
       canRetry,
+      live: Boolean(liveRun),
       onTabChange: (tab) => {
         ui.prViewTab.set(pipeline.id, tab);
         redrawDetail();
@@ -1015,9 +1016,16 @@ export function runsView({
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
-    // What leads stands last. The Audit side has nothing else to lead.
-    if (canRetry && built.retry === "aside") allActs.unshift(retryButton(pipeline, false));
-    else if (canRetry) allActs.push(retryButton(pipeline));
+    if (built.retry) {
+      const isMain = built.retry === "main";
+      const retry = retryButton(pipeline, isMain);
+      // Comments still read may make Post lead: no click meant for it starts the review again.
+      retry.disabled = Boolean(built.isLoading);
+
+      // What leads stands last.
+      if (isMain) allActs.push(retry);
+      else allActs.unshift(retry);
+    }
     drawFrame(built.head, {
       tools: [...built.tools, ...tools],
       acts: allActs,

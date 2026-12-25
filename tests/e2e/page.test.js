@@ -9561,6 +9561,66 @@ test("a review given only a part of a long diff says so, and which files", async
   );
 });
 
+test("a review stopped before its end says so, and one button leads its dock", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const stopped = { ...PR_REVIEW, status: "stopped", findings: [] };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [stopped] }));
+  // A stopped review is on the timeline while the Hub lists its pull request.
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const real = await (await route.fetch()).json();
+    const pull = {
+      repoName: repo.name,
+      repoPath: repo.root,
+      kind: "pullRequest",
+      number: 7,
+      title: "Make a say b",
+      url: "https://github.com/o/r/pull/7",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-02T00:00:00Z",
+      isDraft: false,
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+    };
+
+    await route.fulfill({
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [pull],
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".hero", { hasText: "Review stopped" }).waitFor();
+  await view.getByText("The review was stopped before it reported any findings.").waitFor();
+  const leads = page.locator("#hub .dock-main:visible");
+  const isLed = async (label) => {
+    await leads.filter({ hasText: label }).waitFor();
+    assert.equal(await leads.count(), 1);
+  };
+  await isLed("Retry");
+
+  // Something to post: Post leads, the words typed keep their focus, and Retry stands by.
+  const summary = page.locator('#hub [data-focus-key="pr-summary:7"]');
+  await summary.fill("Half read.");
+  await isLed("Post");
+  assert.equal(await summary.evaluate((field) => field === document.activeElement), true);
+  await page.locator("#hub button", { hasText: "Retry" }).filter({ visible: true }).waitFor();
+  await summary.fill("");
+  await isLed("Retry");
+
+  await page.locator("#hub").getByRole("button", { name: "Reviewers" }).click();
+  await isLed("Retry");
+  await view.locator(".hero", { hasText: "Review stopped" }).waitFor();
+});
+
 test("a review the server posted but could not record is not offered to be posted again", async (t) => {
   const { page } = await openProject(t, "plain");
   const posts = [];

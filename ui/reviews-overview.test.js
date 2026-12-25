@@ -250,6 +250,17 @@ test("prReviewDock has one lead for a review that did not run to its end", () =>
     retry: "aside",
     next: false,
   });
+  // Posted, though the server could not record it: Post says so, off, and does not lead.
+  assert.equal(lead({ unrecorded: true, drafted: true }).retry, "main");
+  // A run of it still being stopped: its Stop leads, and Retry waits for its end.
+  assert.deepEqual(lead({ empty: true, live: true, ready: { next: "ready" } }), {
+    post: "aside",
+    ready: "aside",
+    retry: null,
+    next: false,
+  });
+  // It cannot run again: nothing leads, so the way on is to what waits.
+  assert.equal(prReviewDock({ empty: true }).next, true);
   // A fix still to start leads whatever else there is.
   assert.equal(lead({ posted: true, pendingFix: true, empty: true }).retry, "aside");
 });

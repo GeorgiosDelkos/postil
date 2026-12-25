@@ -170,9 +170,10 @@ export function endedEarly(prStatus) {
 // leads where the stage says it is next and nothing written waits to be posted; while the
 // work has a run to answer, commits to push or work to see, it is not offered, as in the
 // Review stage's own dock (`reviewStageActs`). `canRetry` is whether the review, failed or
-// stopped, can run again: its Retry leads where nothing else does, `empty` (nothing to post
-// yet) included. `next` is whether nothing here leads, so the dock's Next, to what waits, goes
-// last.
+// stopped, can run again: its Retry leads where nothing else does. A Post that would be off
+// never leads: with `empty`, nothing to post yet, or `unrecorded` where Retry can. `live` is
+// whether a run of it still works, or is being stopped: its Stop leads, and Retry waits for its
+// end. `next` is whether nothing leads, so the dock's Next, to what waits, goes last.
 export function prReviewDock({
   posted = false,
   unrecorded = false,
@@ -182,6 +183,7 @@ export function prReviewDock({
   ready = null,
   canRetry = false,
   empty = false,
+  live = false,
 } = {}) {
   const offered = ready && !["respond", "work", "push"].includes(ready.next) ? ready : null;
   const repost = posted && !unrecorded && !pendingFix && !canFix;
@@ -190,11 +192,12 @@ export function prReviewDock({
     offered.next === "ready" &&
     !pendingFix &&
     (posted || unrecorded || !drafted);
-  const waits = readyLeads || (canRetry && empty);
-  const post = pendingFix ? "main" : repost ? "more" : waits ? "aside" : "main";
-  const readyAt = offered ? (readyLeads ? "main" : "aside") : null;
-  const isLed = post === "main" || readyAt === "main";
-  const retry = canRetry ? (isLed ? "aside" : "main") : null;
+  const isOff = !pendingFix && (empty || (unrecorded && canRetry));
+  const postLeads = !live && !readyLeads && !isOff;
+  const post = repost ? "more" : postLeads ? "main" : "aside";
+  const readyAt = offered ? (readyLeads && !live ? "main" : "aside") : null;
+  const isLed = live || post === "main" || readyAt === "main";
+  const retry = canRetry && !live ? (isLed ? "aside" : "main") : null;
 
   return { post, ready: readyAt, retry, next: !isLed && retry !== "main" };
 }

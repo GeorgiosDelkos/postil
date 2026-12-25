@@ -73,8 +73,9 @@ export function prReviewPanel({
 
   // `ready` is what the Review stage says of the pull request while it is an open draft, and
   // the way to mark it ready (hub-item-actions.js, `draftReviewStep`); null otherwise.
-  // `canRetry` is whether the caller has a Retry for it, which goes where `retry` says.
-  function build(pr, { activeTab, onTabChange, auditSections, ready, canRetry }) {
+  // `canRetry` is whether the caller has a Retry for it, which goes where `retry` says, and
+  // `live` whether a run of it is live, which the caller's Stop then leads with.
+  function build(pr, { activeTab, onTabChange, auditSections, ready, canRetry, live }) {
     // Read at once, so that no count leaves out the comments saved in an earlier session.
     if (drafts.isMissing(pr)) queueMicrotask(() => void drafts.load(pr));
 
@@ -86,7 +87,9 @@ export function prReviewPanel({
       }),
     ];
     if (isAudit) {
-      return { head: auditHead(pr), tools, acts: [], more: [], sections: auditSections };
+      const retry = canRetry && !live ? "main" : null;
+
+      return { head: auditHead(pr), tools, acts: [], more: [], retry, sections: auditSections };
     }
 
     tools.push(
@@ -113,7 +116,7 @@ export function prReviewPanel({
     return {
       head: headOf(pr, standing, counts.total),
       tools,
-      ...dockOf(pr, standing, ready, canRetry),
+      ...dockOf(pr, standing, { ready, canRetry, live }),
       say: {
         key: `pr-summary:${pr.id}`,
         focusKey: `pr-summary:${pr.number}`,
@@ -133,7 +136,7 @@ export function prReviewPanel({
 
   function auditHead({ status, stages }) {
     const busy = status === "running";
-    let title = "Stopped";
+    let title = endedEarly(status) ?? "Stopped";
     if (busy) title = "Reviewing";
     else if (status === "completed") title = "Reviewed";
 
@@ -229,10 +232,11 @@ export function prReviewPanel({
     return sections;
   }
 
-  // The dock of review `pr`: `acts` in it, `more` in its drawer, `retry` where its Retry goes
-  // when it `canRetry`, `next` whether nothing here leads, so its Next goes last, and
-  // `focusMain` whether what leads takes the focus.
-  function dockOf(pr, { doing, unrecorded, pendingFix }, ready, canRetry) {
+  // The dock of review `pr`: `acts` in it, `more` in its drawer, `retry` where its Retry goes,
+  // null for none, `isLoading` while what may lead instead of it is still read, `next` whether
+  // nothing here leads, so its Next goes last, and `focusMain` whether what leads takes the
+  // focus.
+  function dockOf(pr, { doing, unrecorded, pendingFix }, { ready, canRetry, live }) {
     const { refs, canFix } = branchesOf(pr);
     const { isAnyKept, isSummaryWritten } = drafts.draftedOf(pr);
     const posted = Boolean(pr.prReviewSubmitted);
@@ -248,6 +252,7 @@ export function prReviewPanel({
       ready,
       canRetry,
       empty: isEmpty,
+      live,
     });
 
     let label = "Post";
@@ -306,6 +311,7 @@ export function prReviewPanel({
       acts,
       more: dock.post === "more" ? [post] : [],
       retry: dock.retry,
+      isLoading,
       next: dock.next,
       focusMain: (posted || unrecorded) && poster.takeJustPosted(pr),
     };
