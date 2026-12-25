@@ -1442,10 +1442,15 @@ async function inView(page, id) {
   });
 }
 
-// A lane draws its findings first and the messages after them in turn: the one sent was below
-// what is in view, and nothing showed that it was.
-test("a message to a lane's thread is brought into view, under its findings", async (t) => {
+// Sends "Two." to the thread of a lane that built (R1) and took a message (R2), which starts R3.
+// A request `late(path, asked)` is true for is answered only once `afterSent` is over: `asked` is
+// what was sent, null before.
+async function sendToLane(t, { late = () => false, afterSent = async () => {} } = {}) {
   const { page } = await openProject(t, "plain");
+  const live = [];
+  let read;
+  const held = new Promise((resolve) => (read = resolve));
+  let asked = null;
   const done = {
     ...GATE,
     id: "R1",
@@ -1471,7 +1476,7 @@ test("a message to a lane's thread is brought into view, under its findings", as
   const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
   await page.route(/\/api\/runs$/, (route) =>
-    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live: [], index: [] } }),
+    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live, index: [] } }),
   );
   await page.route(/\/api\/run(\?|$)/, (route) => {
     const query = new URL(route.request().url()).searchParams;
@@ -1484,8 +1489,15 @@ test("a message to a lane's thread is brought into view, under its findings", as
     route.fulfill({ json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc" } }),
   );
   await page.route("**/api/run/follow", (route) => {
+    asked = route.request().postDataJSON();
     runs.R3 = run("R3", { followUp: { of: "R2", text: "Two." } });
     return route.fulfill({ json: {} });
+  });
+  const isLate = (url) => late(url.pathname + url.search, asked);
+  await page.route(isLate, async (route) => {
+    await held;
+
+    return route.fallback();
   });
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -1498,7 +1510,73 @@ test("a message to a lane's thread is brought into view, under its findings", as
   await page.keyboard.press("Meta+Enter");
   await sent;
   await page.evaluate(() => window.postil.runChanged());
+  await afterSent(page);
+  read();
+
+  return { page, asked, runs, run, live };
+}
+
+// A lane draws its findings first and the messages after them in turn: the one sent was below
+// what is in view, and nothing showed that it was.
+test("a message to a lane's thread is brought into view, under its findings", async (t) => {
+  const { page, asked } = await sendToLane(t);
   await inView(page, "R3");
+  assert.deepEqual(asked, { of: "R2", text: "Two." });
+});
+
+test("a message sent before the lane's first run is read answers its latest, in view", async (t) => {
+  const { page, asked } = await sendToLane(t, {
+    late: (path) => path.includes("/api/run?id=R1"),
+  });
+  await inView(page, "R3");
+  assert.deepEqual(asked, { of: "R2", text: "Two." });
+});
+
+// The thread's record, read again after a send, draws more over the turn and pushed it down.
+test("a message brought into view stays there as more is drawn over it, until a scroll", async (t) => {
+  const { page } = await sendToLane(t, {
+    late: (path, asked) => asked && path.includes("/api/thread?id=R1"),
+    afterSent: (sentOn) => inView(sentOn, "R3"),
+  });
+  await page.locator("#hub .runs-followup-input:enabled").waitFor();
+  await inView(page, "R3");
+
+  // Scrolled away, it is left there by the draws to come.
+  const body = page.locator("#hub .runs-detail-body");
+  await body.evaluate((node) => (node.scrollTop = 40));
+  await readRunsAgain(page);
+  assert.equal(await body.evaluate((node) => node.scrollTop), 40);
+});
+
+// Has the page read its runs again, and waits until they are drawn.
+async function readRunsAgain(page) {
+  const read = page.waitForResponse("**/api/run/contexts");
+  await page.evaluate(() => window.postil.runChanged());
+  await read;
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+}
+
+test("a review started since does not take the place of the message in view, nor does a click", async (t) => {
+  const { page, runs, run, live } = await sendToLane(t);
+  await inView(page, "R3");
+
+  // The reviewer's run is drawn over the messages, and is newer than the one sent.
+  runs.R4 = run("R4", { status: "running", endedAt: null, entries: [], total: 0 });
+  live.push({ id: "R4", thread: "R1" });
+  await readRunsAgain(page);
+  await page.locator('#hub .runs-turn-section[data-run="R4"]').waitFor({ state: "attached" });
+  await inView(page, "R3");
+
+  // At work in the page, the engineer has what is drawn over it push it down.
+  const top = () =>
+    page
+      .locator('#hub .runs-turn-section[data-run="R3"]')
+      .evaluate((node) => node.getBoundingClientRect().top);
+  await page.locator('#hub .runs-turn-section[data-run="R3"]').click();
+  await page.addStyleTag({ content: '[data-run="R2"] { min-height: 1900px !important; }' });
+  const pushed = await top();
+  await readRunsAgain(page);
+  assert.equal(await top(), pushed);
 });
 
 test("a running item's clock goes on without drawing the Hub again", async (t) => {
