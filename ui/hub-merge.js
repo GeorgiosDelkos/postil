@@ -12,6 +12,10 @@ import { methodOf, repoRoute } from "./hub.js";
 const ELSEWHERE_POLL_MS = 400;
 const ELSEWHERE_FOLLOW_MS = 120_000;
 
+// How long after a refused merge its pull request may leave the Hub because of what refused it:
+// later, it closed or merged for a reason of its own.
+const REFUSAL_FRESH_MS = 60_000;
+
 // Where the record of thread `id` of the repository at `repoPath` is kept in
 // `ui.elsewhereThreads`: ids are each repository's own.
 function elsewhereAt(repoPath, id) {
@@ -76,20 +80,22 @@ export function stageMerges({
   // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
   // `pull` is the pull request, when only the Hub's list holds it.
   function refuse(selected, message, at, pull = null) {
-    ui.mergeRefusedByItem.set(selected.id, { message, at, pull });
+    ui.mergeRefusedByItem.set(selected.id, { message, at, pull, refusedAt: Date.now() });
     render();
   }
 
   // Says what became of a refused merge whose pull request `hub`, just read, lists no more (closed
   // or merged on GitHub meanwhile): its page leaves with it, as after a merge that went through.
   function tellEnded(hub) {
-    for (const [id, { message, pull }] of ui.mergeRefusedByItem) {
+    for (const [id, { message, pull, refusedAt }] of ui.mergeRefusedByItem) {
+      if (Date.now() - refusedAt > REFUSAL_FRESH_MS) continue;
+
       const repo = pull && hub.repos?.find(({ path }) => path === pull.repoPath);
       if (!repo || repo.selected === false || hub.items?.some(({ url }) => url === pull.url))
         continue;
 
       ui.mergeRefusedByItem.delete(id);
-      say(`PR #${pull.number} is no longer open. Its merge failed: ${message}`, "you");
+      say(`PR #${pull.number} is no longer open. The merge asked for here: ${message}`, "you");
     }
   }
 
@@ -220,6 +226,11 @@ export function stageMerges({
           void load({ sync: true });
 
           return;
+        }
+
+        // Refused before from another item that shows it, it is merged now all the same.
+        for (const [id, kept] of ui.mergeRefusedByItem) {
+          if (kept.pull?.url === pull.url) ui.mergeRefusedByItem.delete(id);
         }
 
         // Under way until the Hub, which lists it no more, is read again.

@@ -96,7 +96,33 @@ test("a refused merge whose pull request left the Hub meanwhile is told, once", 
 
   tellEnded({ repos: [{ path: "/repo", selected: true }], items: [] });
   tellEnded({ repos: [{ path: "/repo", selected: true }], items: [] });
-  assert.deepEqual(told(), ["PR #23 is no longer open. Its merge failed: Pull request is closed"]);
+  assert.deepEqual(told(), [
+    "PR #23 is no longer open. The merge asked for here: Pull request is closed",
+  ]);
+});
+
+test("a refusal is not told of a pull request merged since, from any item that shows it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let status = 502;
+  const answer = () => new Response("refused", { status });
+  const { stageMerge, tellEnded, log } = mergesOver(t, { answer });
+  const pull = { ...PULL, repoPath: "/repo" };
+  const issue = pullItem({ id: "issue:/repo::5", kind: "issue", linkedPrItem: pull });
+  const left = { repos: [{ path: "/repo", selected: true }], items: [] };
+  await stageMerge(issue, null).run();
+  status = 200;
+  await stageMerge(pullItem({ hubItem: pull }), null).run();
+  tellEnded(left);
+
+  // Refused long ago, it was merged or closed by someone else.
+  status = 502;
+  await stageMerge(issue, null).run();
+  t.mock.timers.tick(61_000);
+  tellEnded(left);
+  assert.deepEqual(
+    log.filter(([what]) => what === "say"),
+    [],
+  );
 });
 
 test("the thread that opened the pull request merges it, never one that holds another or none", async (t) => {

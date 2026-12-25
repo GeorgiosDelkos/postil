@@ -1167,6 +1167,24 @@ test("commits never pushed show behind a newer review of the pull request that e
   }
 });
 
+test("work kept from a pull request that ended never hides newer work on an open issue", () => {
+  const issuePipe = (id, createdAt) =>
+    pipeOn69(id, { kind: "issue", writablePr: false, createdAt });
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }],
+      items: [{ repoPath: "/r", kind: "issue", number: 69, title: "Again" }],
+    },
+    pipelines: [issuePipe("R1", 1000), issuePipe("R9", 1500)],
+    threads: {
+      R1: threadOn69({ id: "R1" }),
+      R9: { id: "R9", mode: "work", fork: "a", tip: "c", state: "open" },
+    },
+    activeRepoPath: "/r",
+  });
+  assert.equal(model.byId.get("issue:/r::69").pipeline.id, "R9");
+});
+
 test("what runs or waits on a pull request that left GitHub's list still says so", () => {
   const review = { writablePr: false };
   const laneWith = (over, threads = []) =>

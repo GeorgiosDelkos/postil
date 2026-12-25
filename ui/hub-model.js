@@ -206,7 +206,8 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
 function githubItem(hubItem, { repo, parentIssueId, isActiveRepo, byItem, threads, runIndex }) {
   const kind = hubItem.kind === "pullRequest" ? "pr" : "issue";
   const localList = isActiveRepo ? byItem.get(`${hubItem.kind}::${hubItem.number}`) : null;
-  const localPipeline = pickBestPipeline(localList, threads);
+  // On an item GitHub lists, work kept from a pull request that ended never hides newer work.
+  const localPipeline = pickBestPipeline(localList, hubItem.synthetic ? threads : {});
   const review = kind === "pr" && localPipeline?.writablePr ? pickReadOnlyReview(localList) : null;
   const pipeline = localPipeline ?? hubItem.pipeline ?? null;
   const work = isActiveRepo

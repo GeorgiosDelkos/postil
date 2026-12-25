@@ -101,10 +101,12 @@ export function buildMergeChecklistStage(
     });
   }
 
-  // How it ended, if it did. The thread may know that before the Hub's list does.
+  // How it ended, if it did. While the Hub lists it as open and the thread says that it ended,
+  // either may be of before (it was reopened): the lights go by the list, and nothing merges.
   const threadsOwn = !prHub || Number(prNumberOf(prThread?.url)) === prHub.number;
   const threadSays = threadsOwn && prThread?.state !== "open" ? prThread?.state : null;
-  const ended = prHub?.endedAs ?? threadSays ?? null;
+  const ended = (prHub ? prHub.endedAs : threadSays) ?? null;
+  const over = Boolean(ended ?? threadSays);
 
   const isDraft = !ended && Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
@@ -135,7 +137,7 @@ export function buildMergeChecklistStage(
 
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
-  const direct = merge && !ended && !conflicts && commits === "none";
+  const direct = merge && !over && !conflicts && commits === "none";
   if (direct) {
     // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
     // Review stage says the merge is next; else it stays at hand, asking once more all the
@@ -160,13 +162,13 @@ export function buildMergeChecklistStage(
   } else if (canOpenEmbedded) {
     // The work's own dock merges or pushes: this one says which is next there.
     let next = conflicts ? "Merge or push" : "Merge…";
-    if (ended || commits === "outdated") next = "Open the work…";
+    if (over || commits === "outdated") next = "Open the work…";
     else if (commits === "push") next = "Push…";
 
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
     // A draft is reviewed or marked ready first. Out of date or ended, the work's dock has
     // nothing to merge or push: it leads nothing.
-    if (ended || reviewFirst || (isDraft && prHub) || commits === "outdated") {
+    if (over || reviewFirst || (isDraft && prHub) || commits === "outdated") {
       open.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
