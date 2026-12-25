@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fileMemories, memoryMarks } from "./memory-marks.js";
+import { RETRY_AFTER_MS, fileMemories, memoryMarks } from "./memory-marks.js";
 
 const memory = (id, noteType, line) => ({ id, noteType, line, summary: `about ${id}` });
 
@@ -38,11 +38,11 @@ test("a kind this Postil does not know still shows, behind the ones it does", ()
 });
 
 test("the memories known stay while the file is read again, and go with another file", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: RETRY_AFTER_MS });
   const replies = [];
   t.mock.method(globalThis, "fetch", (url) => {
     const { promise, resolve } = Promise.withResolvers();
-    const answer = (body) => resolve({ ok: true, json: async () => body });
-    replies.push({ url, answer });
+    replies.push({ url, answer: (body) => resolve({ ok: true, json: async () => body }) });
 
     return promise;
   });
@@ -50,34 +50,45 @@ test("the memories known stay while the file is read again, and go with another 
 
   let changes = 0;
   const memories = fileMemories({ onChange: () => (changes += 1) });
+  const lines = () => memories.of("a.rs").map(({ line }) => line);
   const found = { state: "ready", memories: [memory("a", "gotcha", 1)] };
 
   memories.ask("a.rs");
   replies[0].answer(found);
   await settle();
-  assert.equal(memories.of("a.rs").length, 1);
+  assert.deepEqual(lines(), [1]);
   assert.equal(changes, 1);
 
-  // Read again: the same answer draws nothing anew, and a failed one takes nothing away.
+  // Read again: kept meanwhile, and the same answer draws nothing anew.
   memories.ask("a.rs");
-  assert.equal(memories.of("a.rs").length, 1, "kept while asked again");
+  assert.deepEqual(lines(), [1]);
   replies[1].answer(found);
   await settle();
+  assert.equal(changes, 1);
+
+  // No answer: the text may have moved, so the memory leaves its line, and stays known.
   memories.ask("a.rs");
   replies[2].answer({ state: "failed", error: "no answer" });
   await settle();
-  assert.equal(memories.of("a.rs").length, 1);
-  assert.equal(changes, 1);
+  assert.deepEqual(lines(), [null]);
+  assert.equal(changes, 2);
+
+  // Not asked again at once, unless the engineer pulled anew, or once the wait is over.
+  memories.ask("a.rs");
+  assert.equal(replies.length, 3);
+  memories.ask("a.rs", { now: true });
+  replies[3].answer({ state: "failed", error: "no answer" });
+  await settle();
+  t.mock.timers.tick(RETRY_AFTER_MS);
 
   // An answer for a file left meanwhile is not the new file's.
   memories.ask("a.rs");
   memories.ask("src/b c.rs");
-  replies[3].answer({ state: "ready", memories: [] });
+  replies[4].answer(found);
   await settle();
   assert.deepEqual(memories.of("src/b c.rs"), []);
   assert.deepEqual(memories.of("a.rs"), []);
-  assert.equal(changes, 1);
-  assert.equal(replies[4].url, "api/memory/marks?path=src%2Fb%20c.rs");
+  assert.equal(replies[5].url, "api/memory/marks?path=src%2Fb%20c.rs");
 
   memories.ask(null);
 });

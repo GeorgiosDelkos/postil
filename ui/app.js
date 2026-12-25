@@ -423,7 +423,7 @@ const memory = memoryTab({
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open("memory"),
-  onRefreshed: () => tied.ask(state.file?.path ?? null),
+  onRefreshed: () => tied.ask(state.file?.path ?? null, { now: true }),
 });
 
 // The Remember dialog: a team memory drafted from a note, edited and saved by the engineer.

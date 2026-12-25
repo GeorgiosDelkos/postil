@@ -6545,8 +6545,14 @@ test("the memories tied to a file show on their lines and in its header, and ope
   await dialog.locator(".run-message").waitFor();
   await page.keyboard.press("Escape");
 
-  // Another file has none of them.
+  // Another file has none of them, once its own answer is in.
+  const answered = page.waitForResponse(async (response) => {
+    if (!response.url().endsWith("marks?path=src%2Fb.rs")) return false;
+
+    return (await response.json()).state !== "pending";
+  });
   await openFile(page, "src/b.rs");
+  await answered;
   assert.equal(await page.locator(".memory-mark").count(), 0);
 });
 

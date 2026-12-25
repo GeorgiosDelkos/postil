@@ -710,13 +710,18 @@ server's own limits (`ui/memory.js`, `pollMemory`).
 - **Marks in the code** (2026-12-25, asked for by the owner): the memories tied to the open file
   show as small icons, a warning triangle for a gotcha, an exclamation mark for a decision and an
   "i" for the rest. A click opens the memory, or a menu when a line has several. The file's
-  header has one icon with the count of them all.
+  header has one icon for all that were found, with their count when there are several.
   - A memory is tied to a file by hippius-mem's `path:<file>` tag, asked for with `recall`'s
     `tags` (`Memory::tied_to`, `GET /api/memory/marks`). The tab's recall by likeness is not used:
     a guess drawn on a line reads as a fact about it. A `path:` tag on a folder marks nothing.
+    hippius-mem still drops a tagged memory far from the query's text, and has no call that lists
+    a tag whole (0.15.0), so the query is the repository's name, the path and the names the file
+    defines (`tied_query`). A memory near none of them can be missing, most likely in a file
+    whose language has no definitions.
   - hippius-mem ties no memory to a line. `src/memory/marks.rs` finds the first name written as
     code in its summary that the file defines exactly once, and the mark goes on that definition,
-    read from the file at each ask. A memory that names none is in the header alone, and so is
+    read from the file at each ask. `child::run` counts only where `child` is the file, or a name
+    it defines or implements. A memory that names none is in the header alone, and so is
     every one in a file whose language has no definitions.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
     starts its server. When it cannot be asked, the code shows no marks and no error: the tab

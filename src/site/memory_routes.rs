@@ -7,7 +7,7 @@ use super::http::{
     Reply, again, given, not_found, on, parse_body, query_param, query_value, to_json,
 };
 use super::views::{DraftReply, DraftRequest, JoinBundleBody};
-use crate::definitions;
+use crate::definitions::FileDefinitions;
 use crate::error::{Error, Result};
 use crate::memory::{Marks, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::notes;
@@ -112,11 +112,10 @@ impl Site {
         repo.check_path(&path)?;
 
         let reply = self.memory.tied_to(&path)?.map(|recall| {
-            let defined = repo
-                .inside(&path)
-                .map_or_default(|full| definitions::lines_by_name(&path, &full));
-
-            Marks::new(recall, &defined)
+            Marks::new(recall, || {
+                repo.inside(&path)
+                    .map_or_default(|full| FileDefinitions::read(&path, &full))
+            })
         });
 
         Ok(to_json(&reply))

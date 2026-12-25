@@ -6,12 +6,10 @@
 //! name. One that names none, or only names the file defines more than once, has no line: a mark
 //! on the wrong line is worse than none.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use serde::Serialize;
 
 use super::client::{Pointer, Recall};
+use crate::definitions::FileDefinitions;
 
 /// The memories tied to a file, as the page gets them.
 #[derive(Debug, Serialize)]
@@ -29,13 +27,21 @@ struct Mark {
 }
 
 impl Marks {
-    /// Places the memories of `recall` in a file whose definitions are on the lines `defined`.
-    pub(crate) fn new(recall: Recall, defined: &HashMap<Arc<str>, Vec<u32>>) -> Self {
+    /// Places the memories of `recall` in the file that `read` reads, which is not called for
+    /// none.
+    pub(crate) fn new(recall: Recall, read: impl FnOnce() -> FileDefinitions) -> Self {
+        if recall.pointers.is_empty() {
+            return Self {
+                memories: Vec::new(),
+            };
+        }
+
+        let file = read();
         let memories = recall
             .pointers
             .into_iter()
             .map(|pointer| Mark {
-                line: line_of(&pointer.summary, defined),
+                line: line_of(&pointer.summary, &file),
                 pointer,
             })
             .collect();
@@ -44,9 +50,10 @@ impl Marks {
     }
 }
 
-/// The line of the first name in `summary` that is defined once in the file. `Runner::send` is
-/// about `send`: a qualifier counts only when no other name is found.
-fn line_of(summary: &str, defined: &HashMap<Arc<str>, Vec<u32>>) -> Option<u32> {
+/// The line of the first name in `summary` that `file` defines once. `Runner::send` is about
+/// `send`, and only in a file `Runner` can be in: `child::run` is no other file's `run`. A name
+/// others are qualified by counts only when nothing else is found.
+fn line_of(summary: &str, file: &FileDefinitions) -> Option<u32> {
     let (qualifiers, names): (Vec<_>, Vec<_>) = code_names(summary)
         .into_iter()
         .partition(|name| name.qualifier);
@@ -54,7 +61,12 @@ fn line_of(summary: &str, defined: &HashMap<Arc<str>, Vec<u32>>) -> Option<u32> 
     names
         .iter()
         .chain(&qualifiers)
-        .find_map(|name| match defined.get(name.text)?.as_slice() {
+        .filter(|name| match name.owner {
+            Owner::None => true,
+            Owner::Named(owner) => file.owns(owner),
+            Owner::Unread => false,
+        })
+        .find_map(|name| match file.lines.get(name.text)?.as_slice() {
             [line] => Some(*line),
             _ => None,
         })
@@ -63,33 +75,63 @@ fn line_of(summary: &str, defined: &HashMap<Arc<str>, Vec<u32>>) -> Option<u32> 
 /// A name of code in a memory's summary.
 struct CodeName<'a> {
     text: &'a str,
+    owner: Owner<'a>,
     /// Whether another name follows it after `::`.
     qualifier: bool,
+}
+
+/// What a name is qualified by.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    None,
+    Named(&'a str),
+    /// Something that is no plain name, as in `Vec<T>::new`.
+    Unread,
 }
 
 /// The names in `summary` that are written as code. A plain word is left out, since a file may
 /// define `new` or `open` and the summary mean the English word; so is a part of a path.
 fn code_names(summary: &str) -> Vec<CodeName<'_>> {
     let mut names = Vec::new();
+    let mut last: &str = "";
     let mut at = 0;
     while let Some(found) = summary[at..].find(is_name_part) {
         let start = at + found;
         let end = summary[start..]
             .find(|part| !is_name_part(part))
             .map_or(summary.len(), |length| start + length);
+        let (before, text, after) = (&summary[..start], &summary[start..end], &summary[end..]);
+        let between = &summary[at..start];
+        let previous = std::mem::replace(&mut last, text);
         at = end;
 
-        let (before, text, after) = (&summary[..start], &summary[start..end], &summary[end..]);
         let in_path = before.ends_with('/') || after.starts_with('/') || is_dotted(after);
         if in_path {
             continue;
         }
 
-        let quoted = before.matches('`').count() % 2 == 1;
+        let owner = if !before.ends_with("::") {
+            // `keys` of `Object.keys()` is a member too, of what its dot follows.
+            match between {
+                "." if !is_code_shaped(text) => Owner::Named(previous),
+                _ => Owner::None,
+            }
+        } else if between == "::" && !previous.is_empty() {
+            Owner::Named(previous)
+        } else {
+            Owner::Unread
+        };
+
+        // Alone between backticks: in `git stash`, neither word is a name.
+        let quoted = before.ends_with('`') && after.starts_with('`');
         let called = after.starts_with('(') && !after.starts_with("(s)");
         let qualifier = after.starts_with("::");
         if quoted || called || qualifier || before.ends_with("::") || is_code_shaped(text) {
-            names.push(CodeName { text, qualifier });
+            names.push(CodeName {
+                text,
+                owner,
+                qualifier,
+            });
         }
     }
 
@@ -120,63 +162,61 @@ fn is_code_shaped(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    /// The line `summary` goes on in a file with the definitions `defined`.
-    fn placed(summary: &str, defined: &[(&str, &[u32])]) -> Option<u32> {
-        let defined = defined
-            .iter()
-            .map(|(name, lines)| (Arc::from(*name), lines.to_vec()))
-            .collect();
+    /// The line `summary` goes on in the file `path` holding `source`.
+    fn placed(path: &str, source: &str, summary: &str) -> Option<u32> {
+        let dir = TempDir::new("marks");
+        let full = dir.path().join("source");
+        std::fs::write(&full, source).unwrap();
 
-        line_of(summary, &defined)
+        line_of(summary, &FileDefinitions::read(path, &full))
     }
 
     #[test]
     fn a_memory_goes_on_the_definition_it_names() {
-        let defined: &[(&str, &[u32])] = &[
-            ("Runner", &[3]),
-            ("has_pipeline_at_gate", &[40]),
-            ("collectHtmlTag", &[7]),
-            ("defuse", &[9]),
-        ];
+        let source = "struct Runner;\nfn defuse() {}\nimpl Runner {\n    fn at_gate(&self) {}\n}\n\
+                      impl fmt::Debug for Other {\n    fn close(&self) {}\n}\nfn read_all() {}\n";
 
         for (summary, line) in [
-            ("Runner::has_pipeline_at_gate refreshes first", Some(40)),
-            // `start_plan_run` is in another file: what it belongs to is the next best.
-            ("Runner::start_plan_run is no stage", Some(3)),
-            ("collectHtmlTag (ui/markdown-html.js) is quadratic", Some(7)),
-            ("text goes through `defuse` first", Some(9)),
-            ("text goes through defuse() first", Some(9)),
-            ("closing::defuse is per line", Some(9)),
+            ("Runner::at_gate refreshes first", Some(4)),
+            // `start_plan` is in another file: what it belongs to is the next best.
+            ("Runner::start_plan is no stage", Some(1)),
+            ("read_all (src/closing.rs) is quadratic", Some(9)),
+            ("text goes through `defuse` first", Some(2)),
+            ("text goes through defuse() first", Some(2)),
+            // The file is the module `closing`, and implements `Other`, which it does not define.
+            ("closing::defuse is per line", Some(2)),
+            ("Other::close ends it", Some(7)),
+            ("é→read_all… ends", Some(9)),
             ("nothing here is named", None),
         ] {
-            assert_eq!(placed(summary, defined), line, "{summary}");
+            assert_eq!(placed("src/closing.rs", source, summary), line, "{summary}");
         }
+
+        assert_eq!(
+            placed("src/closing/mod.rs", source, "closing::defuse"),
+            Some(2)
+        );
     }
 
     #[test]
-    fn a_plain_word_a_path_and_a_name_defined_twice_place_nothing() {
-        let defined: &[(&str, &[u32])] = &[
-            ("new", &[5]),
-            ("memory_routes", &[6]),
-            ("file", &[7]),
-            ("run_dialog", &[8]),
-            ("from_str", &[10, 20]),
-        ];
+    fn a_name_that_is_not_the_file_s_own_places_nothing() {
+        let source = "fn new() {}\nfn run() {}\nfn stash() {}\nfn keys() {}\nfn memory_routes() {}\n\
+                      fn file() {}\nmod a { fn from_str() {} }\nmod b { fn from_str() {} }\n";
 
         for summary in [
             "a new reader must refresh",
+            "src/child.rs child::run gives a second",
+            "Vec::new and Vec<T>::new allocate nothing",
+            "a separate `git stash` is not seen",
+            "Object.keys() keeps the order",
             "src/site/memory_routes.rs answers at once",
-            "run_dialog.js draws it",
+            "memory_routes.js draws it",
             "the file(s) it changed",
             "from_str takes no blank",
         ] {
-            assert_eq!(placed(summary, defined), None, "{summary}");
+            assert_eq!(placed("src/a.rs", source, summary), None, "{summary}");
         }
-    }
-
-    #[test]
-    fn a_name_beside_text_outside_ascii_is_read_whole() {
-        assert_eq!(placed("é→read_all… ends", &[("read_all", &[4])]), Some(4));
     }
 }

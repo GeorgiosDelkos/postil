@@ -808,7 +808,8 @@ fn a_file_s_marks_are_the_memories_tied_to_it_on_the_lines_they_name() {
     server(
         &bin,
         "hippius-mem 0.7.1",
-        &format!(r#"  *'"path:src/a.rs"'*) text "$id" '{found}' ;;"#),
+        // Found only by a query that has what the file defines (memory.rs, `tied_query`).
+        &format!(r#"  *'"path:src/a.rs"'*'postil src/a.rs A read_all"'*) text "$id" '{found}' ;;"#),
     );
 
     let site = server_site(&repo, &bin, |memory| memory);

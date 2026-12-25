@@ -51,8 +51,8 @@ pub(crate) const MAX_LISTED: usize = 50;
 /// How long one file's parse may take on the index's own thread.
 const INDEX_BUDGET: Duration = Duration::from_secs(15);
 
-/// How long it may take on a page worker, which other requests wait for. Arbitrary: a file at
-/// the size limit takes a fraction of it.
+/// How long it may take on a page worker or the memory thread, which others wait for. Arbitrary:
+/// a file at the size limit takes a fraction of it.
 const PAGE_BUDGET: Duration = Duration::from_secs(2);
 
 /// The index of one open project, built and refreshed on its own thread. Cloning gives
@@ -743,23 +743,80 @@ impl<'a> Indexer<'a> {
     }
 }
 
-/// The lines (1-based) that define each name in the file `path`, which is at `full`, read now:
-/// not from the index, which may still hold the file as it was. Empty for a language without
-/// definitions, and for a file [`parse_symbols`] reads none of.
-pub(crate) fn lines_by_name(path: &str, full: &std::path::Path) -> HashMap<Arc<str>, Vec<u32>> {
-    let symbols = highlight::tags_grammar(path)
-        .and_then(|grammar| {
-            let mut context = TagsContext::new();
-            parse_symbols(&mut context, &mut Vec::new(), full, grammar, PAGE_BUDGET)
-        })
-        .unwrap_or_default();
+/// What one file defines, read now and not from the index, which may still hold the file as it
+/// was.
+#[derive(Debug, Default)]
+pub(crate) struct FileDefinitions {
+    /// The lines (1-based) that define each name.
+    pub(crate) lines: HashMap<Arc<str>, Vec<u32>>,
+    /// The words of the file's `impl` lines: a Rust type's methods are often in another file than
+    /// the type.
+    implemented: HashSet<String>,
+    /// The file's own name as a module: `run` for `src/run.rs`, `src/run/mod.rs` and `run.js`.
+    module: String,
+}
 
-    let mut lines: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
-    for symbol in symbols {
-        lines.entry(symbol.name).or_default().push(symbol.line);
+impl FileDefinitions {
+    /// Reads the file `path`, which is at `full`. Names nothing in a language without
+    /// definitions, and in a file [`parse_symbols`] reads none of.
+    pub(crate) fn read(path: &str, full: &std::path::Path) -> Self {
+        let mut source = Vec::new();
+        let symbols = highlight::tags_grammar(path)
+            .and_then(|grammar| {
+                let mut context = TagsContext::new();
+                parse_symbols(&mut context, &mut source, full, grammar, PAGE_BUDGET)
+            })
+            .unwrap_or_default();
+        if symbols.is_empty() {
+            return Self::default();
+        }
+
+        let mut lines: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
+        for symbol in symbols {
+            lines.entry(symbol.name).or_default().push(symbol.line);
+        }
+
+        let implemented = String::from_utf8_lossy(&source)
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("impl"))
+            .flat_map(|line| line.split(|part: char| !part.is_alphanumeric() && part != '_'))
+            .map(str::to_owned)
+            .collect();
+
+        Self {
+            lines,
+            implemented,
+            module: module_of(path).to_owned(),
+        }
     }
 
-    lines
+    /// Whether what is named `owner::name` can be this file's own: `owner` is a name it defines or
+    /// implements, or the file itself.
+    pub(crate) fn owns(&self, owner: &str) -> bool {
+        self.lines.contains_key(owner) || self.implemented.contains(owner) || self.module == owner
+    }
+
+    /// The names it defines, in the order of their first lines.
+    pub(crate) fn names(&self) -> Vec<&str> {
+        let mut names: Vec<_> = self
+            .lines
+            .iter()
+            .map(|(name, lines)| (lines.first(), name.as_ref()))
+            .collect();
+        names.sort_unstable();
+
+        names.into_iter().map(|(_, name)| name).collect()
+    }
+}
+
+/// The module the file `path` is, as Rust names them: a `mod.rs` is its folder's.
+fn module_of(path: &str) -> &str {
+    let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+    match file.split('.').next() {
+        Some("mod") => folder.rsplit('/').next().unwrap_or(folder),
+        stem => stem.unwrap_or(file),
+    }
 }
 
 /// The definitions in the file at `full`, parsed with the caller's reusable `context` and

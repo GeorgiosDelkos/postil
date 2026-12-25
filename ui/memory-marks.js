@@ -57,26 +57,47 @@ export function memoryMarks(memories, lineCount) {
 
 // The memories tied to the open file. `ask(path)` asks for them when the file is shown, or read
 // again since its lines may have moved; those known stay until the answer is in. `of(path)` are
-// those known, none for another file. `onChange()` is called when they change. An answer that
-// is not ready changes nothing: a file without marks is the normal case, and the Memory tab says
-// why hippius-mem cannot be asked.
+// those known, none for another file. `onChange()` is called when they change. With no answer,
+// those known leave their lines, which may have moved, for the header alone; nothing says so, since
+// a file without marks is the normal case and the Memory tab says why hippius-mem cannot be asked.
+//
+// Nobody clicked for these: after a failure, which may have held the memory thread for its whole
+// time limit, nothing is asked for RETRY_AFTER_MS, unless `now` says the engineer pulled anew.
+export const RETRY_AFTER_MS = 60_000;
+
 export function fileMemories({ onChange }) {
   let held = { path: null, memories: [] };
   let stop = null;
+  let failedAt = -Infinity;
 
-  function ask(path) {
+  function hold(memories) {
+    if (JSON.stringify(memories) === JSON.stringify(held.memories)) return;
+
+    held = { ...held, memories };
+    onChange();
+  }
+
+  const unplace = () => hold(held.memories.map((memory) => ({ ...memory, line: null })));
+
+  function ask(path, { now = false } = {}) {
     stop?.();
     stop = null;
     if (path !== held.path) held = { path, memories: [] };
     if (path === null) return;
 
+    if (!now && Date.now() - failedAt < RETRY_AFTER_MS) {
+      unplace();
+
+      return;
+    }
+
     stop = pollMemory(`api/memory/marks?path=${encodeURIComponent(path)}`, {
       onReply(reply) {
-        if (reply.state !== "ready") return;
-        if (JSON.stringify(reply.memories) === JSON.stringify(held.memories)) return;
+        if (reply.state === "pending") return;
 
-        held = { path, memories: reply.memories };
-        onChange();
+        failedAt = reply.state === "failed" ? Date.now() : -Infinity;
+        if (reply.state === "ready") hold(reply.memories);
+        else unplace();
       },
     });
   }

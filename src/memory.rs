@@ -151,6 +151,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::acp::McpServer;
 use crate::agents::{self, Scanner};
 use crate::child;
+use crate::definitions::FileDefinitions;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::client::{CallError, Note, RawRemembered, Server, StartError};
 pub(crate) use crate::memory::client::{Detail, Recall, Refreshed};
@@ -1050,9 +1051,9 @@ impl Memory {
     }
 
     /// The memories the team tied to the file `path`, by hippius-mem's `path:` tag, in the open
-    /// project's repository: an exact match, unlike [`Memory::recall_file`]. None in a
-    /// repository without a name there, which no memory can be written for. Never waits for the
-    /// call.
+    /// project's repository. Every one found has the tag, unlike [`Memory::recall_file`]'s, but
+    /// not every one with the tag is found ([`tied_query`]). None in a repository without a name
+    /// there, which no memory can be written for. Never waits for the call.
     ///
     /// # Errors
     ///
@@ -1627,8 +1628,14 @@ impl Memory {
                 });
             }
             Task::Tied(path) => {
+                let file = next
+                    .project
+                    .handle
+                    .inside(path)
+                    .map_or_default(|full| FileDefinitions::read(path, &full));
+                let text = tied_query(repo, path, &file);
                 let arguments = TiedArguments {
-                    text: path,
+                    text: &text,
                     repo,
                     tags: [format!("path:{path}")],
                     k: TIED_LIMIT,
@@ -2978,10 +2985,20 @@ struct RecallArguments<'a> {
     repo: Option<&'a str>,
 }
 
+/// What is recalled for the memories tied to the file `path`, which defines `file`. hippius-mem
+/// leaves out a memory far from the query though its tag matches, and has no call that lists a tag
+/// whole (0.15.0), so the query is near them all: the repository's name, the path, and every name
+/// the file defines. Measured on 2026-12-25 for `src/run.rs`: the path alone found 11 memories, and
+/// this 26, the most any query did.
+fn tied_query(repo: Option<&str>, path: &str, file: &FileDefinitions) -> String {
+    let words: Vec<_> = repo.into_iter().chain([path]).chain(file.names()).collect();
+
+    cut(words.join(" "))
+}
+
 /// `recall`'s arguments for the memories tied to a file ([`Memory::tied_to`]).
 #[derive(Serialize)]
 struct TiedArguments<'a> {
-    /// Only ranks them: the tag alone says which are found.
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     repo: Option<&'a str>,
