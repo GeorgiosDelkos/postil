@@ -309,7 +309,13 @@ Rules for this app:
   leads on to the next lane, another item's. A stage picked in the stage row always shows
   that stage's own view, never a run opened under it before (`mountEmbedded`'s `atRoot`):
   every stage of an issue's pipeline is the same runs key, so the runs view would otherwise
-  keep the run (#268).
+  keep the run (#268). In Code, while the changes of a run are read, the dock's main action is
+  that work's own (`laneOfRuns`): what it waits for, or the way back to it, never another item.
+- **Finished work says what it did where it is judged.** The work of an issue's lane, or of a
+  fix, that completed shows a Summary, the title and text its pull request is opened with, or
+  the last message of the agent that did it, and its Changed files with their lines added and
+  removed; a file opens in the changes view (`ui/work-summary.js`, reading
+  `GET /api/run/changes`). Open PR is thus never pressed on "Ready for you" alone.
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;
@@ -510,7 +516,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-dock.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
-| `ui/work-tree.js`, `ui/work-tree-nav.js`, `ui/work-tree-node.js`, `ui/work-tree-pipeline.js`, `ui/work-tree-review.js`, `ui/work-tree-runs.js`, `ui/work-tree-thread.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-gate.js`, `ui/runs-view-parts.js`, `ui/runs-view-thread.js`, `ui/runs-view-turns.js`, `ui/pr-review-cards.js`, `ui/pr-review-diff.js`, `ui/pr-review-drafts.js`, `ui/pr-review-editor.js`, `ui/pr-review-panel.js`, `ui/pr-review-post.js`, `ui/notes-panel.js`, `ui/notes-panel-{edit,list,run}.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
+| `ui/work-tree.js`, `ui/work-tree-nav.js`, `ui/work-tree-node.js`, `ui/work-tree-pipeline.js`, `ui/work-tree-review.js`, `ui/work-tree-runs.js`, `ui/work-tree-thread.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-gate.js`, `ui/runs-view-parts.js`, `ui/runs-view-thread.js`, `ui/runs-view-turns.js`, `ui/work-summary.js`, `ui/pr-review-cards.js`, `ui/pr-review-diff.js`, `ui/pr-review-drafts.js`, `ui/pr-review-editor.js`, `ui/pr-review-panel.js`, `ui/pr-review-post.js`, `ui/notes-panel.js`, `ui/notes-panel-{edit,list,run}.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-only-here.js`, `ui/run-tab.js`, `ui/run-dialog.js`, `ui/run-dialog-actions.js`, `ui/run-dialog-follow.js`, `ui/run-dialog-parts.js`, `ui/run-dialog-review.js`, `ui/run-dialog-steps.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The work in the rail in place of the files: the runs and pipelines as You, Agents and Done. |
@@ -3446,7 +3452,13 @@ engineer turns on one by one.
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
   refused while another pipeline for the same issue or pull request is active, as a start is,
   in this window or in the pipelines file (one another window started); two windows starting
-  one in the same instant can still both pass. Approve, Revise, Retry and Discard first read
+  one in the same instant can still both pass. A Retry starts only agents that are turned on
+  (`PipelineRun::restaff`): a stage still to run whose agent was turned off since goes to the
+  one a new start of the lane takes for it, chosen beside those that stay so that no agent
+  checks its own work while another is on, and one whose agent is on starts with the command
+  the settings have now. A review posted before its Retry counts as not posted, as what it finds
+  then is new; what it had found is `settled`, left out of the next post unless ticked again. A
+  review that is being posted is not retried. Approve, Revise, Retry and Discard first read
   the pipeline's copy in the file when this window does not own it and another changed it
   since: a gate another window approved and finished is not approved again here, nor written
   back over the file. A stage that fails says why in the run's own words when it has them:

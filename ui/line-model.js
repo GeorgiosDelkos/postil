@@ -400,6 +400,32 @@ export function nextLanes(lanes) {
   return lanes.filter((lane) => lane.group === "you").toSorted((a, b) => tier(a) - tier(b));
 }
 
+// The lane whose work made one of the open project's runs `ids`, or null: of an issue and the
+// pull request its work opened, the one that waits for the engineer. The lane of the notes behind
+// a pull request opens the same item, which speaks for itself.
+export function laneOfRuns(lanes, ids) {
+  const wanted = new Set(ids);
+  const isOf = ({ item, node, source }) => {
+    if (source) return false;
+    if (!item) return wanted.has(node?.key.split(":")[1]);
+    // Another repository's runs go by the same ids.
+    if (item.isActiveRepo === false) return false;
+
+    const held = [item.threadId, item.latestRun?.id, item.liveRun?.id];
+    held.push(item.thread?.id, item.prThread?.id);
+    for (const pipeline of [item.pipeline, item.prReviewPipeline, item.openedBy]) {
+      held.push(pipeline?.id, pipeline?.implementRunId, ...(pipeline?.historyRunIds ?? []));
+      held.push(...(pipeline?.stages ?? []).map((stage) => stage.runId));
+    }
+
+    return held.some((id) => wanted.has(id));
+  };
+
+  const found = lanes.filter(isOf);
+
+  return found.find(({ group }) => group === "you") ?? found[0] ?? null;
+}
+
 // A lane for where another's work came from, which the Hub's model folds into that other: the
 // notes a pull request was opened for, the plan an issue was published from. It ended when
 // what it led to began, and opens the same item.

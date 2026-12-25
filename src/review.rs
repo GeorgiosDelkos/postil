@@ -71,6 +71,10 @@ pub(crate) struct Finding {
     /// about it, and in a review of a run, whose page reads the judge's own log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verdict: Option<Verdict>,
+    /// Whether its review was posted before it ran again: the engineer sent it or left it out
+    /// then, so the page leaves it out of the next post unless told otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) settled: bool,
 }
 
 /// A judge's ruling on a [`Finding`].
@@ -738,6 +742,7 @@ fn numbered(entries: &[Value], first: usize, memories: &MemoryBlock) -> Vec<Find
             fix: text(entry, "fix"),
             memory: text(entry, "memory").filter(|id| memories.contains(id)),
             verdict: None,
+            settled: false,
         })
         .collect()
 }
@@ -795,6 +800,7 @@ mod tests {
             fix: Some("one\n\ntwo".to_owned()),
             memory: Some("mem_1\nF6: x".to_owned()),
             verdict: None,
+            settled: false,
         };
         let prompt = judge_prompt(&work, &[finding]);
         assert!(
@@ -1137,6 +1143,7 @@ mod tests {
             fix: None,
             memory: None,
             verdict: None,
+            settled: false,
         }];
         let prompt = judge_prompt(&Work { diffs, ..work() }, &findings);
         assert!(prompt.len() < 16 * 1024, "{} bytes", prompt.len());

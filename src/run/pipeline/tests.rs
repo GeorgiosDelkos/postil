@@ -239,6 +239,23 @@ fn release(held: fs::File, file: &Path, pid: u32) {
     }
 }
 
+/// Settings with the custom agents `names` turned on, the first the default one, and Codex known
+/// but off.
+fn enabled(names: &[&str]) -> Settings {
+    let custom: Vec<_> = names
+        .iter()
+        .map(|name| serde_json::json!({ "name": name, "command": format!("/new/{name}") }))
+        .collect();
+    let raw: crate::settings::RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": names,
+        "agent": names.first().map(|name| serde_json::json!({ "name": name, "model": null })),
+        "customAgents": custom,
+    }))
+    .unwrap();
+
+    Settings::try_from(raw).unwrap()
+}
+
 fn insert(runner: &Runner, pipeline: PipelineRun) {
     lock(&runner.pipelines).insert(pipeline.id.clone(), pipeline);
 }
@@ -890,7 +907,9 @@ fn a_pipeline_another_live_process_owns_is_acted_on_there_only() {
                 feedback: "more".to_owned(),
             })
             .unwrap_err(),
-        runner.retry_pipeline("R2").unwrap_err(),
+        runner
+            .retry_pipeline("R2", &enabled(&["Fake"]))
+            .unwrap_err(),
         runner.discard_pipeline("R1").unwrap_err(),
         // Refused before anything goes to GitHub: that window keeps the review's record.
         runner
@@ -1102,7 +1121,9 @@ fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
                 feedback: "more".to_owned(),
             })
             .unwrap_err(),
-        runner.retry_pipeline("R2").unwrap_err(),
+        runner
+            .retry_pipeline("R2", &enabled(&["Fake"]))
+            .unwrap_err(),
     ];
     for error in errors {
         assert!(matches!(error, Error::PipelineConflict(_)), "{error}");
@@ -1392,9 +1413,15 @@ fn gate_and_retry_requests_for_a_missing_or_misplaced_pipeline_are_refused() {
         runner
             .revise_pipeline_gate(&revise("R2", "more"))
             .unwrap_err(),
-        runner.retry_pipeline("R9").unwrap_err(),
-        runner.retry_pipeline("R1").unwrap_err(),
-        runner.retry_pipeline("R3").unwrap_err(),
+        runner
+            .retry_pipeline("R9", &enabled(&["Fake"]))
+            .unwrap_err(),
+        runner
+            .retry_pipeline("R1", &enabled(&["Fake"]))
+            .unwrap_err(),
+        runner
+            .retry_pipeline("R3", &enabled(&["Fake"]))
+            .unwrap_err(),
     ];
     for error in errors {
         let unknown = error.to_string().contains("\"R9\"");
@@ -1475,7 +1502,9 @@ fn a_gate_or_failure_whose_next_stage_cannot_start_is_put_back_as_it_was() {
         })
         .unwrap_err();
     assert_eq!(before("R1"), gate);
-    runner.retry_pipeline("R2").unwrap_err();
+    runner
+        .retry_pipeline("R2", &enabled(&["Fake"]))
+        .unwrap_err();
     assert_eq!(before("R2"), retried);
 
     let saved = read_pipelines_summary(&runner.repo.pipelines_file());
@@ -1557,14 +1586,18 @@ fn retry_is_refused_while_another_pipeline_holds_the_same_issue() {
     insert(&runner, old);
     insert(&runner, gated("R5"));
 
-    let error = runner.retry_pipeline("R1").unwrap_err();
+    let error = runner
+        .retry_pipeline("R1", &enabled(&["Fake"]))
+        .unwrap_err();
     assert!(error.to_string().contains("R5"), "{error}");
 
     // One for the same number of the other kind holds nothing; one starting does.
     lock(&runner.pipelines).get_mut("R5").unwrap().kind = WorkKind::PullRequest;
     lock(&runner.starting_pipelines).insert((WorkKind::Issue, 7));
 
-    let error = runner.retry_pipeline("R1").unwrap_err();
+    let error = runner
+        .retry_pipeline("R1", &enabled(&["Fake"]))
+        .unwrap_err();
     assert!(error.to_string().contains("already starting"), "{error}");
     assert_eq!(
         runner.pipeline("R1").unwrap().status,
@@ -1590,7 +1623,9 @@ fn a_pipeline_another_window_started_for_the_issue_refuses_a_retry_here() {
     held.try_lock().unwrap();
     write_file(&runner.repo.pipelines_file(), &[old, running("R5", alive)]);
 
-    let error = runner.retry_pipeline("R1").unwrap_err();
+    let error = runner
+        .retry_pipeline("R1", &enabled(&["Fake"]))
+        .unwrap_err();
     assert!(
         matches!(&error, Error::PipelineActive(why) if why.contains("R5")),
         "{error}"
@@ -1614,7 +1649,9 @@ fn a_pipeline_whose_thread_ended_is_not_retried() {
         insert(&runner, old);
         seed_test_thread(&runner.repo, &dir.path().join("wt"), "R1", state, false);
 
-        let error = runner.retry_pipeline("R1").unwrap_err();
+        let error = runner
+            .retry_pipeline("R1", &enabled(&["Fake"]))
+            .unwrap_err();
         assert!(
             matches!(&error, Error::PipelineConflict(why)
                 if why.contains(word) && why.contains("new lane") && why.contains("#7")),
@@ -1681,6 +1718,83 @@ fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
 }
 
 #[test]
+fn a_retry_gives_the_stages_still_to_run_to_agents_that_are_turned_on() {
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD);
+    for stage in &mut pipeline.stages {
+        stage.agent = "Codex".to_owned();
+        stage.model = Some("o3-pro".to_owned());
+        stage.command = "codex".to_owned();
+    }
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stages[1].status = StageStatus::Completed;
+    pipeline.stages[2].status = StageStatus::Failed;
+    pipeline.stages[3].agent = "Second".to_owned();
+    pipeline.stages[3].model = None;
+    pipeline.stages[3].command = "/old/Second".to_owned();
+
+    let settings = enabled(&["Second", "First"]);
+    let staffed = pipeline.restaff(2, &settings, &[], &|_| true).unwrap();
+
+    // What completed keeps who did it.
+    assert!(staffed[..2].iter().all(|stage| stage.agent == "Codex"));
+
+    // Codex is off: another takes its place, without its model, and not the one that checks it,
+    // though that is the default agent.
+    assert_eq!(staffed[2].agent, "First");
+    assert_eq!(staffed[2].model, None);
+    assert_eq!(staffed[2].command, "/new/First");
+
+    // One still on stays, started as the settings say now.
+    assert_eq!(staffed[3].agent, "Second");
+    assert_eq!(staffed[3].command, "/new/Second");
+    assert!(staffed[3].diverse);
+    assert!(staffed[4..].iter().all(|stage| stage.agent != "Codex"));
+
+    let error = pipeline
+        .restaff(2, &enabled(&[]), &[], &|_| true)
+        .unwrap_err();
+    assert!(matches!(error, Error::BadRequest(_)), "{error}");
+}
+
+/// A custom lane based on Hard whose plan is approved has no planner left to tell it by.
+#[test]
+fn a_retry_gives_two_reviewers_of_a_custom_lane_two_agents() {
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD[2..]);
+    pipeline.lane = Lane::Custom;
+    for (stage, label) in pipeline.stages.iter_mut().zip([
+        "Implementer",
+        "Reviewer 1",
+        "Reviewer 2",
+        "Final Judge & Fixer",
+    ]) {
+        stage.agent = "Codex".to_owned();
+        stage.label = label.to_owned();
+    }
+
+    let settings = enabled(&["First", "Second", "Third"]);
+    let staffed = pipeline.restaff(0, &settings, &[], &|_| true).unwrap();
+    let agents: Vec<_> = staffed.iter().map(|stage| stage.agent.as_str()).collect();
+    assert_eq!(agents, ["First", "Second", "Third", "First"]);
+}
+
+#[test]
+fn a_review_that_is_being_posted_is_not_run_again() {
+    let dir = TempDir::new("pipeline-retry-posting");
+    let runner = runner(&dir);
+    let mut review = running("R1", std::process::id());
+    review.kind = WorkKind::PullRequest;
+    review.status = PipelineStatus::Failed;
+    review.owner_pid = None;
+    lock(&runner.submitting_reviews).insert(review.number);
+    insert(&runner, review);
+
+    let error = runner
+        .retry_pipeline("R1", &enabled(&["Fake"]))
+        .unwrap_err();
+    assert!(error.to_string().contains("being posted"), "{error}");
+}
+
+#[test]
 fn retry_is_not_held_up_by_a_pipeline_of_another_issue() {
     let dir = TempDir::new("pipeline-retry-other");
     let runner = runner(&dir);
@@ -1695,7 +1809,7 @@ fn retry_is_not_held_up_by_a_pipeline_of_another_issue() {
 
     // It gets as far as launching, which fails here (the fixture's run has no thread) and
     // is undone.
-    let retried = runner.retry_pipeline("R1");
+    let retried = runner.retry_pipeline("R1", &enabled(&["Fake"]));
     assert!(
         matches!(&retried, Err(Error::BadRequest(why)) if why.contains("send its notes again")),
         "{retried:?}"
@@ -3930,6 +4044,7 @@ fn findings_are_listed_by_id_with_their_ruling_one_line_each() {
             word,
             text: String::new(),
         }),
+        settled: false,
     };
 
     let mut text = String::new();
@@ -5003,6 +5118,7 @@ fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
         fix: None,
         memory: None,
         verdict: None,
+        settled: false,
     }];
     insert(&runner, judged);
 

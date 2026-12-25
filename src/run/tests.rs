@@ -36,6 +36,7 @@ fn a_chain_s_debug_output_counts_its_findings_and_never_shows_their_text() {
             fix: Some("secret fix".to_owned()),
             memory: Some("mem_01A".to_owned()),
             verdict: None,
+            settled: false,
         }],
         memory: TeamMemory::Off,
     };

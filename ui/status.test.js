@@ -4,6 +4,7 @@ import test from "node:test";
 import { latestOfThreads, threadOf, threadTip, followTip } from "./run-threads.js";
 import {
   agentSaid,
+  closingText,
   pullTextOf,
   replyShown,
   reportNotice,
@@ -692,6 +693,15 @@ test("the pull request an agent wrote is drawn once, as its title and text, not 
   // A block the reply holds only inside a line is not the one read.
   const inline = streaming("R1", "ended", [said(`See ${block} there.`), pull]);
   assert.equal(replyShown(inline), `See ${block} there.`);
+});
+
+test("a run's closing words are its last message, without its report", () => {
+  const report = fenced('{"steps": [], "checks": []}');
+  const call = { kind: "tool", id: "t1", tool: "edit", title: "Edit", status: "completed" };
+  const entries = [said("Let me look."), call, said(`Capped the fee.\n\n${report}`)];
+  const found = reportEntry({ steps: [], checks: [], cut: 0, block: report });
+  assert.equal(closingText(streaming("R1", "ended", [...entries, found])), "Capped the fee.");
+  assert.equal(closingText(streaming("R1", "ended", [call])), "");
 });
 
 test("the run dialog says when the report is missing or partly left out", () => {

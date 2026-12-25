@@ -797,7 +797,7 @@ impl Site {
             )?;
         }
 
-        let pipeline = runner.retry_pipeline(&request.pipeline)?;
+        let pipeline = runner.retry_pipeline(&request.pipeline, &self.current_settings())?;
 
         Ok(to_json(&pipeline))
     }

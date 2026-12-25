@@ -861,6 +861,41 @@ fn the_diff_shown_is_the_one_the_review_read(site: &Site, gh: &Path, id: &str, h
 }
 
 #[test]
+fn a_posted_review_that_runs_again_is_to_be_posted_again() {
+    let repo = TempRepo::new("lane-pr-review-again");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    // The agent only repeats its prompt, so the review fails, with a summary to post.
+    let (site, nudges) = site_with(&repo, "echo", std::slice::from_ref(&gh));
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "headOid": git_out(&repo.root, &["rev-parse", "HEAD"]),
+    });
+    let id = start(&site, &request);
+    wait_for_pipeline(&site, &nudges, &id, "failed");
+
+    let review = serde_json::json!({
+        "pipeline": id,
+        "number": 12,
+        "verdict": "comment",
+        "body": "Read by hand.",
+        "comments": [],
+    });
+    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!pipeline(&site, &id)["prReviewSubmitted"].is_null());
+
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(pipeline(&site, &id)["prReviewSubmitted"].is_null());
+    site.shutdown();
+}
+
+#[test]
 fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     let repo = TempRepo::new("lane-pr-review");
     repo.write("a.txt", "a\n");

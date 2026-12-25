@@ -183,6 +183,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/work-tree.js", "text/javascript"),
     page_file!("/work-tree-nav.js", "text/javascript"),
     page_file!("/work-tree-node.js", "text/javascript"),
+    page_file!("/work-summary.js", "text/javascript"),
     page_file!("/work-tree-pipeline.js", "text/javascript"),
     page_file!("/work-tree-review.js", "text/javascript"),
     page_file!("/work-tree-runs.js", "text/javascript"),

@@ -40,7 +40,8 @@ export function textOf(finding) {
 // `pr` is the pipeline of a review throughout: its `id`, the `number` of its pull request, its
 // `findings`. `onRedraw` draws the review again.
 export function reviewDrafts({ onRedraw }) {
-  // By the id of the pipeline. A finding goes with the review unless it is `excluded`.
+  // By the id of the pipeline. A finding goes with the review unless it is `excluded`, as one is
+  // from the start when its review was posted before it ran again (`settled`).
   const drafts = new Map();
   // By the number of the pull request: its comments, and a view of the diff per pipeline.
   const pulls = new Map();
@@ -49,10 +50,24 @@ export function reviewDrafts({ onRedraw }) {
   function draftOf(pr) {
     if (!drafts.has(pr.id)) {
       // `edits` are the changed texts by finding, `editing` the one open: `{ id, text }`.
-      drafts.set(pr.id, { excluded: new Set(), edits: new Map(), editing: null, summary: "" });
+      drafts.set(pr.id, {
+        excluded: new Set(),
+        settled: new Set(),
+        edits: new Map(),
+        editing: null,
+        summary: "",
+      });
     }
 
-    return drafts.get(pr.id);
+    const draft = drafts.get(pr.id);
+    for (const { id, settled } of pr.findings ?? []) {
+      if (!settled || draft.settled.has(id)) continue;
+
+      draft.settled.add(id);
+      draft.excluded.add(id);
+    }
+
+    return draft;
   }
 
   function pullOf(number) {
