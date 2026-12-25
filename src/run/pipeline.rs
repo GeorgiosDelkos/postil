@@ -3633,6 +3633,15 @@ impl Runner {
         map.get(id).cloned()
     }
 
+    /// Pipeline `id` as the window that moved it on last left it. This window's copy stays as it
+    /// is, unlike in [`Runner::refreshed_pipeline`]: [`Runner::pipeline_followed_up`] compares it
+    /// with the file to tell that a question was answered in another window.
+    pub(super) fn latest_pipeline(&self, id: &str) -> Option<PipelineRun> {
+        self.load_pipeline_from_file(id)
+            .map(|(theirs, ..)| theirs)
+            .or_else(|| self.pipeline(id))
+    }
+
     /// The pipeline of thread `id`, if it has one, for a follow-up of the engineer's.
     ///
     /// # Errors

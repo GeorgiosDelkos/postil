@@ -872,9 +872,9 @@ impl Runner {
 
     /// The latest turn of thread `thread_id`, which a follow-up follows: the last of those that
     /// follow its first run, or the work of the pipeline it is of ([`PipelineRun::tail_run`]).
-    fn latest_turn(&self, thread_id: &str) -> Result<String> {
+    pub(super) fn latest_turn(&self, thread_id: &str) -> Result<String> {
         let tail = self
-            .pipeline_or_on_disk(thread_id)
+            .latest_pipeline(thread_id)
             .map(|pipeline| pipeline.tail_run().to_owned());
 
         self.last_follower(tail.as_deref().unwrap_or(thread_id))
