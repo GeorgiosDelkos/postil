@@ -564,7 +564,20 @@ impl Site {
     /// ([`crate::thread::follow_drafts`]): marked ready, or back to draft, elsewhere than in the
     /// thread, its Work view offers what GitHub allows. A record that cannot be read or written
     /// keeps what it held, until the next fetch.
+    ///
+    /// The threads there whose open pull request the list lacks read how it ended
+    /// ([`Runner::follow_unlisted_pulls`]).
     pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[HubItem], read_at: u64) {
+        let pulls = items
+            .iter()
+            .filter(|item| item.kind == crate::lane::WorkKind::PullRequest);
+        let listed: Vec<u64> = pulls.map(|item| item.number).collect();
+        if listed.len() < crate::github::LIST_LIMIT
+            && let Some(runner) = self.live_runner_at(Path::new(repo_path))
+        {
+            runner.follow_unlisted_pulls(&listed);
+        }
+
         let drafts: Vec<(&str, bool)> = items
             .iter()
             .filter(|item| item.kind == crate::lane::WorkKind::PullRequest)
@@ -609,7 +622,7 @@ impl Site {
 
             if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
                 for pr_num in &prs {
-                    runner.retire_for_closed_pr_or_issues(Some(*pr_num), &[]);
+                    runner.follow_closed_pull(*pr_num);
                 }
 
                 if !issues.is_empty() {
@@ -626,19 +639,21 @@ impl Site {
     /// Called after a pull request merges inside Postil (or is confirmed merged via `gh pr view`):
     /// immediately prunes the PR and linked closing issues from the Hub cache, retires linked
     /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues
-    /// (honoring `skip_id` when `cleanup == false` or local cleanup failed).
-    fn on_pr_merged(
-        &self,
-        repo_root: &Path,
-        pr_number: Option<u64>,
-        issue_numbers: &[u64],
-        skip_id: Option<&str>,
-    ) {
-        let all_closed_issues = self
-            .hub
-            .prune_merged_pr(repo_root, pr_number, issue_numbers);
+    /// (honoring `skip_id` when `cleanup == false` or local cleanup failed). Issues it did not
+    /// close, as it went into another branch than the default one, stay as they are.
+    fn on_pr_merged(&self, repo_root: &Path, merged: &crate::run::MergedPull<'_>) {
+        let all_closed_issues = self.hub.prune_merged_pr(
+            repo_root,
+            merged.number,
+            merged.issues,
+            merged.closes_issues,
+        );
         if let Some(runner) = self.live_runner_at(repo_root) {
-            runner.retire_for_closed_pr_or_issues_except(pr_number, &all_closed_issues, skip_id);
+            runner.retire_for_closed_pr_or_issues_except(
+                merged.number,
+                &all_closed_issues,
+                merged.skip_id.as_slice(),
+            );
         }
 
         if self.retire_plans(repo_root, &all_closed_issues) > 0 {

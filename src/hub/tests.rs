@@ -891,7 +891,7 @@ fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() 
         );
     }
 
-    let closed_issues = mgr.prune_merged_pr(dir.path(), Some(90), &[]);
+    let closed_issues = mgr.prune_merged_pr(dir.path(), Some(90), &[], true);
     assert_eq!(closed_issues, vec![42]);
 
     let inner = lock(&mgr.inner);

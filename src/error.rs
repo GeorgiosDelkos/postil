@@ -323,6 +323,9 @@ pub enum Error {
     /// running, another pipeline active for the same item, or stopped meanwhile. The text says
     /// which.
     PipelineConflict(String),
+    /// GitHub took the merge of the pull request the text names, and has not merged it: it waits
+    /// in its base branch's merge queue.
+    MergeWaits(String),
     /// A pipeline is already active for the item a start or retry names, in this window or in
     /// the pipelines file (another window's). The text names it. Autopilot reads this as a
     /// launch to skip, not a failure.
@@ -806,6 +809,11 @@ impl fmt::Display for Error {
                  record it applied, so it stays open: do not apply it again; Discard frees its \
                  worktree"
             ),
+            Self::MergeWaits(pull) => write!(
+                f,
+                "GitHub has not merged PR {pull} yet: it waits in its base branch's merge queue. \
+                 Its work stays here until it is merged"
+            ),
             Self::PipelineConflict(text) | Self::PipelineActive(text) => f.write_str(text),
             Self::PipelineOwnerBusy => f.write_str(
                 "another Postil window was checking this repository's pipelines: try again",
@@ -1063,6 +1071,7 @@ impl std::error::Error for Error {
             | Self::NoCommit
             | Self::NoSuchCommit { .. }
             | Self::NoSuchPipeline { .. }
+            | Self::MergeWaits(_)
             | Self::PipelineConflict(_)
             | Self::PipelineActive(_)
             | Self::PipelineOwnerBusy

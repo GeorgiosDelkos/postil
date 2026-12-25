@@ -2487,16 +2487,24 @@ impl HubManager {
         )
     }
 
-    /// Immediately removes a merged pull request (and any linked closing issues) from the cached
-    /// Hub list for `repo_path`, records them in `pending_closed` so an in-flight sync cannot
-    /// resurrect them, saves the cache, and notifies listeners. Returns all closed issue numbers
-    /// discovered for that PR (union of `extra_issues`, the PR's closing/linked issues, and any
-    /// cached issue whose `linked_pr` pointed to `pr_number`).
+    /// Whether issue `number` of `repo_path` is known to be closed: its open issues were read, all
+    /// of them, and it is not among them.
+    pub(crate) fn is_issue_closed(&self, repo_path: &Path, number: u64) -> bool {
+        self.open_issue_numbers(repo_path)
+            .is_some_and(|open| open.len() < github::LIST_LIMIT && !open.contains(&number))
+    }
+
+    /// Immediately removes a merged pull request (and, when it `closes_issues`, those linked to
+    /// it) from the cached Hub list for `repo_path`, records them in `pending_closed` so an
+    /// in-flight sync cannot resurrect them, saves the cache, and notifies listeners. Returns
+    /// all closed issue numbers discovered for that PR (union of `extra_issues`, the PR's
+    /// closing/linked issues, and any cached issue whose `linked_pr` pointed to `pr_number`).
     pub(crate) fn prune_merged_pr(
         &self,
         repo_path: &Path,
         pr_number: Option<u64>,
         extra_issues: &[u64],
+        closes_issues: bool,
     ) -> Vec<u64> {
         if pr_number.is_none() && extra_issues.is_empty() {
             return Vec::new();
@@ -2511,7 +2519,8 @@ impl HubManager {
             let key = Self::resolve_state_key(&inner.by_path, repo_path);
             if let Some(state) = key.and_then(|key| inner.by_path.get_mut(&key)) {
                 found = true;
-                for issue in pr_number.map_or_default(|pr| state.issues_closed_by(pr)) {
+                let named = pr_number.filter(|_| closes_issues);
+                for issue in named.map_or_default(|pr| state.issues_closed_by(pr)) {
                     if !closed_issues.contains(&issue) {
                         closed_issues.push(issue);
                     }

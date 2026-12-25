@@ -42,7 +42,7 @@ use crate::review::one_line;
 use crate::run::conflicts::{self, Prepared};
 use crate::run::evidence::{self, Check, Evidence};
 use crate::run::log::{hold_thread_lock, log_file, read_header, run_number, run_numbers};
-use crate::run::{FollowEffort, PrChange, Runner};
+use crate::run::{FollowEffort, MergedPull, PrChange, Runner};
 use crate::settings::{Settings, TeamMemory};
 use crate::standards;
 use crate::sync::lock;
@@ -613,6 +613,13 @@ impl Runner {
                 let asked = now_secs();
                 let (state, is_draft) =
                     github::state(&program, runner.repo.root(), search_path, &pull.url)?;
+                let closes_issues = state == PullState::Merged
+                    && github::merged_into_default(
+                        &program,
+                        runner.repo.root(),
+                        search_path,
+                        &pull.url,
+                    );
 
                 thread::update(&runner.repo, &thread_id, |stored| {
                     // A merge or a ready recorded while `gh` was asked is newer than its answer:
@@ -631,23 +638,43 @@ impl Runner {
                     }
                 })?;
 
-                Ok(state)
+                Ok((state, closes_issues))
             },
-            move |state| {
-                // Only auto-retire on confirmed merge: an unmerged closed PR stays visible until
-                // the engineer explicitly cleans it up (it may be reopened or hold branch history).
-                if state != Some(PullState::Merged) {
-                    return;
+            move |read| {
+                // One closed without a merge may be reopened, or hold branch history: it stays
+                // until the engineer cleans it up, or its issue is closed as well.
+                let closes_issues = match read {
+                    Some((PullState::Merged, closes_issues)) => closes_issues,
+                    Some((PullState::Closed, _)) => {
+                        let issues = after_runner.issues_ended_by(&after_id, true);
+                        if issues
+                            .iter()
+                            .any(|issue| after_runner.is_issue_closed(*issue))
+                        {
+                            let _ = after_runner.retire_if_safe(&after_id, false);
+                        }
+
+                        return;
+                    }
+                    Some((PullState::Open, _)) | None => return,
+                };
+
+                // Why an earlier merge or push failed is of no use once it is merged.
+                let failure = lock(&after_runner.pull_work)
+                    .extract_if(|id, work| *id == after_id && !work.under_way())
+                    .next();
+                if failure.is_some() {
+                    (after_runner.notify)();
                 }
 
-                let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
-                let pr_num = github::pr_number_from_url(&pull_url);
+                let linked_issues = after_runner.issues_ended_by(&after_id, closes_issues);
                 let _ = after_runner.retire_if_safe(&after_id, false);
-                let handled = (pr_num.is_some() || !linked_issues.is_empty())
-                    && after_runner.notify_pr_merged(pr_num, &linked_issues, None);
-                if !handled {
-                    after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
-                }
+                after_runner.follow_merge(&MergedPull {
+                    number: github::pr_number_from_url(&pull_url),
+                    closes_issues,
+                    issues: &linked_issues,
+                    skip_id: None,
+                });
             },
         );
 
@@ -894,6 +921,8 @@ impl Runner {
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
         let merged_on_github = Arc::new(AtomicBool::new(false));
+        let closed_issues = Arc::new(AtomicBool::new(false));
+        let closed_writer = Arc::clone(&closed_issues);
         let merged_writer = Arc::clone(&merged_on_github);
         self.spawn_job(
             id,
@@ -910,6 +939,15 @@ impl Runner {
                 };
                 github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
                 merged_writer.store(true, Ordering::Release);
+                closed_writer.store(
+                    github::merged_into_default(
+                        &program,
+                        runner.repo.root(),
+                        search_path,
+                        &pull.url,
+                    ),
+                    Ordering::Release,
+                );
                 thread::update(&runner.repo, &thread_id, |stored| {
                     if let Some(pr) = &mut stored.pull_request {
                         pr.state = PullState::Merged;
@@ -952,10 +990,13 @@ impl Runner {
             },
             move |done| {
                 if merged_on_github.load(Ordering::Acquire) {
+                    let closes_issues = closed_issues.load(Ordering::Acquire);
+                    let retire_self = cleanup && done.is_some();
                     after_runner.retire_after_merge(
                         &after_id,
                         &pull_url,
-                        cleanup && done.is_some(),
+                        closes_issues,
+                        retire_self,
                     );
                 }
             },
@@ -988,8 +1029,9 @@ impl Runner {
     }
 
     /// Merges pull request `number` as the Hub lists it, for one that no thread here merges
-    /// itself ([`Runner::merge_pull_request`]), and returns once GitHub took it. What follows
-    /// the merge (the Hub's list, the work to retire) is the caller's.
+    /// itself ([`Runner::merge_pull_request`]), and returns once GitHub merged it, with whether
+    /// it closed the issues it names ([`github::merged_into_default`]). What follows the merge
+    /// (the Hub's list, the work to retire) is the caller's.
     ///
     /// A thread that holds the pull request open all the same (its page does not offer its
     /// merge, or another window runs it) is not gone around: it must be idle, with nothing the
@@ -1004,7 +1046,7 @@ impl Runner {
         &self,
         number: u64,
         merge: &github::PrMerge<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !lock(&self.merging_pulls).insert(number) {
             return Err(Error::PipelineConflict(format!(
                 "PR #{number} is being merged already: wait for it"
@@ -1034,7 +1076,12 @@ impl Runner {
             drop(thread_lock);
         }
 
-        Ok(())
+        Ok(github::merged_into_default(
+            &program,
+            self.repo.root(),
+            &search_path,
+            merge.url,
+        ))
     }
 
     /// Holds the lock of each thread that has not ended and whose open pull request is
@@ -1079,18 +1126,80 @@ impl Runner {
     }
 
     /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines
-    /// directly when no callback is registered) after a pull request merges on GitHub.
-    fn retire_after_merge(&self, id: &str, pull_url: &str, retire_self: bool) {
-        let linked_issues = self.linked_issue_numbers_for(id);
-        let pr_num = github::pr_number_from_url(pull_url);
-
+    /// directly when no callback is registered) after a pull request merges on GitHub, which
+    /// closed its issues when `closes_issues`.
+    fn retire_after_merge(&self, id: &str, pull_url: &str, closes_issues: bool, retire_self: bool) {
+        let linked_issues = self.issues_ended_by(id, closes_issues);
         if retire_self {
             let _ = self.retire_if_safe(id, true);
         }
 
-        let skip = (!retire_self).then_some(id);
-        if !self.notify_pr_merged(pr_num, &linked_issues, skip) {
-            self.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
+        self.follow_merge(&MergedPull {
+            number: github::pr_number_from_url(pull_url),
+            closes_issues,
+            issues: &linked_issues,
+            skip_id: (!retire_self).then_some(id),
+        });
+    }
+
+    /// Tells the site of `merged`, or with none wired retires what goes with it here.
+    fn follow_merge(&self, merged: &MergedPull<'_>) {
+        if merged.number.is_none() && merged.issues.is_empty() {
+            return;
+        }
+
+        if !self.notify_pr_merged(merged) {
+            self.retire_for_closed_pr_or_issues_except(
+                merged.number,
+                merged.issues,
+                merged.skip_id.as_slice(),
+            );
+        }
+    }
+
+    /// Follows pull request `number`, which GitHub lists as open no more. The threads that hold
+    /// it read how it ended ([`Runner::check_pull_request`]): one merged retires its work, and one
+    /// closed keeps it, as it may be reopened, unless its issue is closed too. What else was done
+    /// on it (its reviews) is retired.
+    pub(crate) fn follow_closed_pull(self: &Arc<Self>, number: u64) {
+        let holding =
+            self.threads_with_pull(|state, held| state != PullState::Merged && held == number);
+        let skip: Vec<&str> = holding.iter().map(String::as_str).collect();
+        self.retire_for_closed_pr_or_issues_except(Some(number), &[], &skip);
+        self.check_pull_requests(&holding);
+    }
+
+    /// Reads how the open pull requests of threads here ended that are not among those GitHub
+    /// `listed` as open: the read after one closed may have failed, or been left out as other
+    /// work on it was under way ([`Runner::follow_closed_pull`] comes once).
+    pub(crate) fn follow_unlisted_pulls(self: &Arc<Self>, listed: &[u64]) {
+        let missing = self
+            .threads_with_pull(|state, held| state == PullState::Open && !listed.contains(&held));
+        self.check_pull_requests(&missing);
+    }
+
+    /// The threads whose pull request, by its state as recorded and its number, `is_wanted`.
+    fn threads_with_pull(&self, is_wanted: impl Fn(PullState, u64) -> bool) -> Vec<String> {
+        let holds = |thread: &Thread| {
+            thread.pull_request.as_ref().is_some_and(|pr| {
+                github::pr_number_from_url(&pr.url)
+                    .is_some_and(|number| is_wanted(pr.state, number))
+            })
+        };
+        let threads = thread::all(&self.repo).unwrap_or_default();
+
+        threads
+            .into_iter()
+            .filter(holds)
+            .map(|thread| thread.id)
+            .collect()
+    }
+
+    /// Reads the pull request of each thread `ids` again.
+    fn check_pull_requests(self: &Arc<Self>, ids: &[String]) {
+        for id in ids {
+            // Refused only for a thread gone since, which has nothing left to follow.
+            drop(self.check_pull_request(id));
         }
     }
 
@@ -1581,9 +1690,18 @@ impl Runner {
         });
     }
 
-    /// The issue number of pipeline `id`, if it is an issue's; none otherwise.
-    fn linked_issue_numbers_for(&self, id: &str) -> Vec<u64> {
+    /// Whether issue `number` is known to be closed on GitHub ([`Runner::set_issue_closed_check`]).
+    pub(super) fn is_issue_closed(&self, number: u64) -> bool {
+        let check = lock(&self.issue_closed).clone();
+
+        check.is_some_and(|closed| closed(number))
+    }
+
+    /// The issue number of pipeline `id`, if it is an issue's, that the merge of its pull request
+    /// ended: none when that `closes_issues` not.
+    fn issues_ended_by(&self, id: &str, closes_issues: bool) -> Vec<u64> {
         self.pipeline_or_on_disk(id)
+            .filter(|_| closes_issues)
             .filter(|p| p.kind == crate::lane::WorkKind::Issue)
             .map_or_default(|p| vec![p.number])
     }

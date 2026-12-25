@@ -381,6 +381,9 @@ impl Site {
             }
         }));
 
+        let (hub, root) = (self.hub.clone(), runner.repo().root().to_path_buf());
+        runner.set_issue_closed_check(Arc::new(move |number| hub.is_issue_closed(&root, number)));
+
         let (history, hub_changed) = (self.autopilot.clone(), Arc::clone(&self.signals.hub));
         runner.set_autopilot_ended_callback(Arc::new(move |repo_root, pipeline| {
             if let Some((outcome, detail)) = autopilot::step_outcome(pipeline)
@@ -456,9 +459,9 @@ impl Site {
         }));
 
         let weak = Weak::clone(site);
-        runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
+        runner.set_pr_merged_callback(Arc::new(move |repo_root, merged| {
             if let Some(site) = weak.upgrade() {
-                site.on_pr_merged(repo_root, pr_num, issues, skip_id);
+                site.on_pr_merged(repo_root, merged);
             }
         }));
 

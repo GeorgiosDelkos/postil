@@ -972,16 +972,16 @@ impl Runner {
         pr_number: Option<u64>,
         issue_numbers: &[u64],
     ) -> usize {
-        self.retire_for_closed_pr_or_issues_except(pr_number, issue_numbers, None)
+        self.retire_for_closed_pr_or_issues_except(pr_number, issue_numbers, &[])
     }
 
-    /// As [`Runner::retire_for_closed_pr_or_issues`], optionally skipping `skip_id` (used when
-    /// merging a pull request with `cleanup: false` so the merged thread itself stays recorded).
+    /// As [`Runner::retire_for_closed_pr_or_issues`], without the items `skip`: a merged
+    /// thread that stays recorded (`cleanup: false`), or one whose pull request is read first.
     pub(crate) fn retire_for_closed_pr_or_issues_except(
         &self,
         pr_number: Option<u64>,
         issue_numbers: &[u64],
-        skip_id: Option<&str>,
+        skip: &[&str],
     ) -> usize {
         if pr_number.is_none() && issue_numbers.is_empty() {
             return 0;
@@ -995,7 +995,7 @@ impl Runner {
         {
             let map = lock(&self.pipelines);
             for p in map.values() {
-                if p.status.is_active() || skip_id == Some(p.id.as_str()) {
+                if p.status.is_active() || skip.contains(&p.id.as_str()) {
                     continue;
                 }
 
@@ -1030,7 +1030,7 @@ impl Runner {
                     .pull_request
                     .as_ref()
                     .and_then(|pr| crate::github::pr_number_from_url(&pr.url));
-                if number == pr_number && skip_id != Some(t.id.as_str()) && !ids.contains(&t.id) {
+                if number == pr_number && !skip.contains(&t.id.as_str()) && !ids.contains(&t.id) {
                     ids.push(t.id.clone());
                 }
             }

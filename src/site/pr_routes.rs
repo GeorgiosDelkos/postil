@@ -245,9 +245,16 @@ impl Site {
             method: request.method,
             head: Some(head),
         };
-        self.runner_in(query, true)?
+        let closes_issues = self
+            .runner_in(query, true)?
             .merge_listed_pull_request(number, &merge)?;
-        self.on_pr_merged(&root, Some(number), &[], None);
+        let merged = crate::run::MergedPull {
+            number: Some(number),
+            closes_issues,
+            issues: &[],
+            skip_id: None,
+        };
+        self.on_pr_merged(&root, &merged);
 
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }

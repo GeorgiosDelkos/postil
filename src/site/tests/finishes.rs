@@ -23,6 +23,10 @@ if [ -f "$dir/fail" ]; then
   echo "gh: not logged in to github.com" >&2
   exit 1
 fi
+if [ "$1 $2" = "pr view" ] && [ -f "$dir/state" ]; then
+  cat "$dir/state"
+  exit 0
+fi
 case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7" ;;
 "pr diff") printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
@@ -154,6 +158,67 @@ fn built_with_check(
     site.process_autopilot_events(&[event], &[item]);
 
     done
+}
+
+/// An issue closed on GitHub while Autopilot built it gets no pull request: the work is left to
+/// the engineer, saying why.
+#[test]
+fn autopilot_opens_no_pull_request_for_an_issue_closed_meanwhile() {
+    let (repo, site, _nudges, gh, _bare) = published("finish-issue-closed", "pipeline-pr");
+    enable_autopilot(&site, &[]);
+    set_check(&site, &repo, "test -f a.txt");
+    let path = repo.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&path, 5, "Fix the typo");
+    site.hub.seed_snapshot(&path, Vec::new());
+
+    let event = sample_opened_event("ev-closed", &item);
+    site.process_autopilot_events(&[event], &[item]);
+    let done = stepped(&site, 5);
+    assert_eq!(done["autopilotEnd"]["state"], "left", "{done}");
+    assert_eq!(
+        done["autopilotEnd"]["why"],
+        "issue #5 was closed on GitHub while it was worked on"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+}
+
+/// A pull request closed without a merge keeps the work that opened it, not the reviews of it;
+/// once its issue is closed too, whichever GitHub tells first, that work goes as well.
+#[test]
+fn a_closed_pull_request_keeps_its_work_until_its_issue_is_closed() {
+    let (repo, site, nudges, gh, _bare) = published("finish-pull-closed", "pipeline-pr");
+    let path = repo.root.to_string_lossy().into_owned();
+    let id = start(&site, &issue("easy", 5, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+
+    let review = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 7,
+        "title": "Its review",
+        "headOid": git_out(&repo.root, &["rev-parse", "HEAD"]),
+    });
+    let review = start(&site, &review);
+    wait_for_pipeline(&site, &nudges, &review, "completed");
+
+    let runner = site.runner().unwrap();
+    fs::write(gh.join("state"), "CLOSED\n").unwrap();
+    site.hub
+        .seed_snapshot(&path, vec![sample_auto_issue(&path, 5, "Still open")]);
+    runner.follow_closed_pull(7);
+    let record = settled(&site, &nudges, &id);
+    assert_eq!(record["pullRequest"]["state"], "closed", "{record}");
+    assert!(runner.pipeline(&review).is_none());
+    assert!(runner.pipeline(&id).is_some());
+
+    site.hub.seed_snapshot(&path, Vec::new());
+    runner.follow_closed_pull(7);
+    let deadline = Instant::now() + 3 * WAIT;
+    while runner.pipeline(&id).is_some() {
+        nudged(&nudges, deadline, || format!("{id} was not retired"));
+    }
 }
 
 /// The implementer ends its reply with the pull request between marks and its report after

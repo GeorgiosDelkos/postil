@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::child::{self, Keep};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, error_chain};
 use crate::thread::PullState;
 
 /// Hard bound on any `gh` CLI subprocess so stalled network calls cannot wedge worker threads.
@@ -1015,9 +1015,13 @@ pub(crate) struct PrMerge<'a> {
 /// moved). Local/worktree cleanup is handled separately by Postil so `gh` never fails trying
 /// to delete a branch currently checked out in a worktree.
 ///
+/// `gh` ends well too when it only put the pull request in its base branch's merge queue, so
+/// GitHub is asked whether it is merged: nothing is to be cleaned up before it is.
+///
 /// # Errors
 ///
-/// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, [`Error::MergeWaits`] when it is
+/// not merged yet, or [`Error::GitHub`] when `gh` fails, or says nothing of how the merge went.
 pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
@@ -1033,7 +1037,68 @@ pub(crate) fn pr_merge(
 
     drop(run(program, dir, search_path, &args, None)?);
 
-    Ok(())
+    // One read that fails says nothing of the merge: the next may tell.
+    let mut unread = None;
+    for wait in MERGE_READS {
+        std::thread::sleep(wait);
+        let args = ["pr", "view", &target, "--json", "state", "--jq", ".state"];
+        let state = run(program, dir, search_path, &args, None)
+            .and_then(|state| parse_pull_state(state.trim()));
+        match state {
+            Ok(PullState::Merged) => return Ok(()),
+            Ok(_) => unread = None,
+            Err(error) => unread = Some(error),
+        }
+    }
+
+    Err(unread.map_or_else(
+        || Error::MergeWaits(format!("#{target}")),
+        |error| Error::GitHub {
+            command: "gh pr view".to_owned(),
+            message: format!(
+                "the merge of #{target} was sent, but whether GitHub merged it could not be \
+                 read: {}",
+                error_chain(&error)
+            ),
+        },
+    ))
+}
+
+/// How long [`pr_merge`] waits before each time it asks whether the pull request is merged: a
+/// read right after the merge may still answer from before it.
+const MERGE_READS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+];
+
+/// Whether merged pull request `url` went into its repository's default branch: GitHub closes
+/// the issues a pull request names only then. False when that cannot be read, as an issue
+/// wrongly taken for closed loses its work, and the Hub's next read tells one that is.
+pub(crate) fn merged_into_default(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    url: &str,
+) -> bool {
+    let read = |args: &[&str]| run(program, dir, search_path, args, None).ok();
+    let base = pr_target_here(program, dir, search_path, url)
+        .ok()
+        .and_then(|target| {
+            let args = ["pr", "view", &target, "--json", "baseRefName"];
+            read(&[&args[..], &["--jq", ".baseRefName"]].concat())
+        });
+    let default = read(&[
+        "repo",
+        "view",
+        "--json",
+        "defaultBranchRef",
+        "--jq",
+        ".defaultBranchRef.name",
+    ]);
+
+    base.zip(default)
+        .is_some_and(|(base, default)| !base.trim().is_empty() && base.trim() == default.trim())
 }
 
 /// Fetches the structured CI checks for PR `target` (positive PR number or `https://` URL).
