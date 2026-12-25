@@ -7,7 +7,7 @@ import { actOnSecondClick } from "./second-click.js";
 
 // `leave(action, go)` closes the dialog and goes on with `go()`, unless an edit holds it;
 // `holdDraft(action)` is whether one does. `isShown(id)` says whether the dialog shows note `id`,
-// `close()` closes it and `draw()` draws it again. The others are the dialog's.
+// `close()` closes it and `redraw()` draws it again. The others are the dialog's.
 export function noteFooter({
   canSend,
   agent,
@@ -23,13 +23,13 @@ export function noteFooter({
   holdDraft,
   isShown,
   close,
-  draw,
+  redraw,
 }) {
   // The footer drawn last, `{ key, node }`.
   let drawn = null;
 
-  // The note an issue is being written from, by its id: kept across redraws.
-  let creatingIssue = null;
+  // The notes an issue is being written from, by their ids: kept across redraws.
+  const creatingIssue = new Set();
 
   // The footer for `note` and its `run`, or null for none: the same node while what its buttons
   // show and act on stays the same. A reply that streams a line about the note changes the body
@@ -44,7 +44,7 @@ export function noteFooter({
       isLive(run),
       threadLive(note),
       workDeletedWith(note),
-      creatingIssue === note.id,
+      creatingIssue.has(note.id),
     ]);
     if (drawn?.key !== key) {
       const node = el("footer", "note-dialog-footer");
@@ -114,27 +114,27 @@ export function noteFooter({
   }
 
   function issueButton(note) {
-    const isBusy = creatingIssue === note.id;
+    const isBusy = creatingIssue.has(note.id);
     const button = plainButton("button note-dialog-issue", isBusy ? "Creating…" : "Create Issue");
     button.disabled = isBusy;
     button.title = "Have an agent write a GitHub issue from this note";
     button.addEventListener("click", async () => {
-      if (creatingIssue === note.id) return;
+      if (creatingIssue.has(note.id)) return;
       if (holdDraft("making an issue of it")) return;
 
-      creatingIssue = note.id;
+      creatingIssue.add(note.id);
       button.disabled = true;
       button.textContent = "Creating…";
       try {
         const isCreated = await createIssue(note);
         if (isCreated && isShown(note.id)) close();
       } finally {
-        if (creatingIssue === note.id) creatingIssue = null;
+        creatingIssue.delete(note.id);
         if (button.isConnected) {
           button.disabled = false;
           button.textContent = "Create Issue";
         }
-        if (isShown(note.id)) draw();
+        if (isShown(note.id)) redraw();
       }
     });
 

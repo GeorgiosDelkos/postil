@@ -3423,8 +3423,11 @@ impl Runner {
             .count()
     }
 
-    /// Whether a pipeline this runner holds waits at its Plan Gate for the engineer.
+    /// Whether a pipeline of the repository waits at its Plan Gate for the engineer, as the file
+    /// has them now: another window may have answered it.
     pub(crate) fn has_pipeline_at_gate(&self) -> bool {
+        self.refresh_pipelines();
+
         lock(&self.pipelines)
             .values()
             .any(|pipeline| pipeline.status == pipeline::PipelineStatus::AwaitingGate)

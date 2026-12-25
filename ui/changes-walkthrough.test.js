@@ -6,7 +6,7 @@ import { findingsByLine, parsePatch, walkthrough } from "./patch.js";
 
 // What `walkthroughParts` draws of `patch` under `steps`, each part as the texts in it. A hunk is
 // drawn as its header, and a finding as its text.
-function drawnParts(patch, steps, findings) {
+function drawnParts(patch, steps, findings, { eyesFirst = false } = {}) {
   const node = () => ({
     dataset: {},
     children: [],
@@ -22,7 +22,7 @@ function drawnParts(patch, steps, findings) {
   globalThis.document = { createElement: node };
   try {
     const { walkthroughParts } = changesWalkthrough({
-      view: { eyesFirst: false, shown: { run: { findings } } },
+      view: { eyesFirst, shown: { run: { findings } } },
       lineLimits: () => () => 400,
       riskLabel: named,
       findingCards: (cards) => named(cards.map(({ text }) => text).join(", ")),
@@ -68,4 +68,9 @@ index 7898192..4d1c4fb 100644
   assert.equal(unchanged[0], "Step 1 of 2");
   assert.ok(unchanged.includes("Names no changed lines."));
   assert.ok(unchanged.includes("Unused."));
+
+  // Eyes first, the step that holds the finding leads.
+  const [first] = drawnParts(patch, steps, findings, { eyesFirst: true });
+  assert.equal(first[0], "Step 1 of 2");
+  assert.ok(first.includes("Unused."));
 });

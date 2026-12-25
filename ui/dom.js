@@ -298,11 +298,34 @@ export function latestOnly(send) {
 // How far, in CSS pixels, a release may land from its press and still be the same click.
 const CLICK_SLOP = 4;
 
-// What a redraw puts back in a node's place looks the same: its tag, its classes, and the key
-// of the row it is in.
+const FOCUS_KEYED = "[data-focus-key]";
+
+// What a redraw puts back in a node's place looks the same: its tag, its classes, and the keys
+// of the row and the control it is in.
 function looks(node) {
-  const key = node.closest("[data-key]")?.dataset.key ?? "";
-  return `${node.tagName}|${node.getAttribute("class") ?? ""}|${key}`;
+  const row = node.closest("[data-key]")?.dataset.key ?? "";
+  const control = node.closest(FOCUS_KEYED)?.dataset.focusKey ?? "";
+
+  return `${node.tagName}|${node.getAttribute("class") ?? ""}|${row}|${control}`;
+}
+
+// What `control` says, for telling whether it still does the same: its numbers count or age.
+const wordsOf = (control) => (control?.textContent ?? "").replace(/\d+/g, "#");
+
+// Where a redraw moved the control that was pressed: the one shown in `dialog`, or outside every
+// dialog without one, with its key and its words; null when there is not exactly one.
+function movedControl({ control, words }, dialog) {
+  if (!control) return null;
+
+  const same = [...(dialog ?? document).querySelectorAll(FOCUS_KEYED)].filter(
+    (node) =>
+      node.dataset.focusKey === control &&
+      wordsOf(node) === words &&
+      node.getClientRects().length > 0 &&
+      (dialog || !node.closest("dialog")),
+  );
+
+  return same.length === 1 ? same[0] : null;
 }
 
 // Gives a click lost to a redraw to what the redraw put under the pointer. WebKit fires no
@@ -310,8 +333,9 @@ function looks(node) {
 // pressed (a run's, as the run streams) replaces every node in it: the click would reach
 // nothing. A press and release at one point whose pressed node left the page is clicked again
 // on the node now there (shifted with the dialog if a taller redraw recentered it), if it looks
-// the same (`looks`) and is in the same dialog, still open: a redraw that closed the dialog, or
-// drew something else there, takes the click with it, as it must not land on what lay behind. A
+// the same (`looks`) and is in the same dialog, still open, or on the pressed control where the
+// redraw moved it (`movedControl`): a redraw that closed the dialog, or drew something else in
+// place of the control, takes the click with it, as it must not land on what lay behind. A
 // pressed node still on the page gets its own click, so nothing is clicked twice; a drag,
 // released elsewhere, or a disabled control gets none.
 export function keepClicksAcrossRedraws(root = document) {
@@ -322,6 +346,9 @@ export function keepClicksAcrossRedraws(root = document) {
       const node = event.target;
       const dialog = node instanceof Element ? node.closest("dialog") : null;
       const box = dialog?.getBoundingClientRect();
+      const button = node instanceof Element ? node.closest("button, a") : null;
+      // A button with no key of its own, in a row that has one, is not the row.
+      const control = button?.matches(FOCUS_KEYED) ? button : null;
       press =
         event.button === 0 && node instanceof Element
           ? {
@@ -329,6 +356,8 @@ export function keepClicksAcrossRedraws(root = document) {
               y: event.clientY,
               node,
               looks: looks(node),
+              control: control?.dataset.focusKey ?? null,
+              words: wordsOf(control),
               dialog,
               dialogLeft: box?.left ?? 0,
               dialogTop: box?.top ?? 0,
@@ -358,8 +387,13 @@ export function keepClicksAcrossRedraws(root = document) {
         atY += box.top - pressed.dialogTop;
       }
 
-      const at = document.elementFromPoint(atX, atY);
-      if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
+      const under = document.elementFromPoint(atX, atY);
+      const isSame =
+        under !== null &&
+        looks(under) === pressed.looks &&
+        (!pressed.control || wordsOf(under.closest(FOCUS_KEYED)) === pressed.words);
+      const at = isSame ? under : movedControl(pressed, dialog);
+      if (!at || at.closest(":disabled")) return;
       if (dialog && !dialog.contains(at)) return;
       if (!dialog && at.closest("dialog")) return;
 

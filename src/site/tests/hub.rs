@@ -10,6 +10,7 @@ const HUB_ISSUES: &str = "postil://localhost/api/hub/issues";
 const LANES_PREVIEW: &str = "postil://localhost/api/lanes/preview";
 const LANE_START: &str = "postil://localhost/api/lane/start";
 const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
+const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
 const PIPELINES: &str = "postil://localhost/api/pipelines";
 
 pub(super) fn wait_for_pipeline_status(
@@ -2455,6 +2456,60 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
         .unwrap()
         .to_owned();
     wait_for_pipeline_status(&site, &nudges, &next, "awaitingGate");
+}
+
+/// After a restart a plan waits at its gate still, though nothing opened its repository yet:
+/// Autopilot starts no second one there.
+#[test]
+fn a_plan_that_waited_before_a_restart_holds_the_next_one() {
+    let repo = TempRepo::new("autopilot-gate-restart");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 2, true);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let first = sample_urgent_issue(&path, 301, "Crash on start");
+    let view = autopilot_sees(&site, &first);
+    let gated = view["entries"][0]["pipelineId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_pipeline_status(&site, &nudges, &gated, "awaitingGate");
+    drop(site);
+
+    // The plan of a process that is gone: this one would take it for its own.
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(stored["pipelines"][0]["ownerPid"].is_u64(), "{stored}");
+    stored["pipelines"][0]["ownerPid"] = 999_999.into();
+    fs::write(&file, stored.to_string()).unwrap();
+
+    let restarted = window_with_nothing_open(&repo);
+    let second = sample_urgent_issue(&path, 302, "Data lost on save");
+    restarted
+        .hub
+        .seed_snapshot(&path, vec![first, second.clone()]);
+    let view = autopilot_sees(&restarted, &second);
+    assert_eq!(view["entries"][0]["number"], 302, "{view}");
+    assert_eq!(
+        view["entries"][0]["detail"], "Deferred: a plan in this repository waits for your approval",
+        "{view}"
+    );
+    assert_eq!(launches_of(&restarted, 302), 0);
+
+    // Discarded in another window, it holds nothing here any more.
+    let gate = serde_json::json!({ "repo": path, "pipeline": gated }).to_string();
+    let (status, body) = post(&another_window(&repo), LANE_DISCARD, &gate);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    restarted.drain_pending_autopilot();
+    assert_eq!(
+        launches_of(&restarted, 302),
+        1,
+        "{}",
+        get_json(&restarted, AUTOPILOT)
+    );
 }
 
 /// A plan the engineer approves starts building beside a pipeline Autopilot launched in its
@@ -5459,6 +5514,15 @@ fn a_paused_autopilot_catches_up_once_resumed() {
 
 /// A second window, on the same configuration and repository, as another Postil process is.
 fn another_window(repo: &TempRepo) -> Site {
+    let site = window_with_nothing_open(repo);
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+
+    site
+}
+
+/// A window on the configuration of `repo`, as it starts: no project open, no runner made.
+fn window_with_nothing_open(repo: &TempRepo) -> Site {
     let path = std::env::var_os("PATH").expect("PATH is set");
     let site = Site::new(
         Some(&repo.config()),
@@ -5467,8 +5531,6 @@ fn another_window(repo: &TempRepo) -> Site {
         Scanner::new(move || path.clone()),
         Signals::runs(Arc::new(|| {})),
     );
-    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
-        .unwrap();
     site.autopilot.set_gh_user("github.com", Some("alice"));
 
     site

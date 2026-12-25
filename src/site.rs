@@ -714,9 +714,7 @@ impl Site {
         };
         let repo = self.watched_repo(&named)?;
         let open = self.repo()?;
-        let same = repo.root() == open.root()
-            || repo.root().canonicalize().ok() == open.root().canonicalize().ok();
-        if same {
+        if projects::same_folder(repo.root(), open.root()) {
             return Ok(());
         }
 

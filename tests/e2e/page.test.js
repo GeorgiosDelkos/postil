@@ -1593,6 +1593,48 @@ test("Stop of a planner's turn asks once more before it stops it (#364)", async 
   await sent;
 });
 
+test("a click goes to the control pressed when a redraw moves it before the release", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.style.cssText = "position: fixed; inset: 0 auto auto 0; z-index: 99; width: 120px;";
+    document.body.append(host);
+    window.clicked = [];
+    window.drawPills = (lead, words = ["Middle", "Hard"]) => {
+      host.replaceChildren(
+        ...words.map((word, index) => {
+          const button = document.createElement("button");
+          button.className = "pill";
+          button.dataset.focusKey = `test:${index}`;
+          button.textContent = word;
+          button.style.cssText = `display: block; height: 30px; margin-top: ${index ? 0 : lead}px;`;
+          button.addEventListener("click", () => window.clicked.push(word));
+
+          return button;
+        }),
+      );
+    };
+    window.drawPills(0);
+  });
+  const press = async (redraw) => {
+    await page.mouse.move(20, 45);
+    await page.mouse.down();
+    await page.evaluate(redraw);
+    await page.mouse.up();
+
+    return page.evaluate(() => window.clicked.splice(0));
+  };
+
+  // Moved down by a button's height, the one before it is under the pointer now.
+  assert.deepEqual(await press(() => window.drawPills(30)), ["Hard"]);
+
+  // One that does something else by now takes no click.
+  await page.evaluate(() => window.drawPills(0));
+  assert.deepEqual(await press(() => window.drawPills(30, ["Middle", "Stop"])), []);
+  await page.evaluate(() => window.drawPills(0));
+  assert.deepEqual(await press(() => window.drawPills(0, ["Middle", "Stop"])), [], "in its place");
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
@@ -2353,13 +2395,20 @@ test("with two repositories, the one not open starts its lane and is answered in
     ],
   });
   const reads = [];
+  let isDown = false;
   await page.route(/\/api\/run\?id=R9/, (route) => {
     reads.push(new URL(route.request().url()).searchParams.get("repo"));
-    return route.fulfill({ json: run() });
+
+    return isDown
+      ? route.fulfill({ status: 500, body: "cannot read it" })
+      : route.fulfill({ json: run() });
   });
   await page.route(/\/api\/run\/permission/, (route) => {
     keep(route);
+    if (isDown) return route.fulfill({ status: 500, body: "not taken" });
+
     answered = true;
+
     return route.fulfill({ json: {} });
   });
   const until = async (what, check) => {
@@ -2413,6 +2462,26 @@ test("with two repositories, the one not open starts its lane and is answered in
     document.activeElement?.matches("#hub .hub-stage-workbench > .dock .dock-main"),
   );
   assert.ok(await hub.isVisible(), "still on the Hub");
+
+  // Its answer refused and the request not read again, no key answers what is not shown.
+  isDown = true;
+  await page.keyboard.press("Enter");
+  await sheet.locator(".hub-answer-note", { hasText: "cannot read it" }).waitFor();
+  isDown = false;
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+  await page.keyboard.press("Enter");
+  await sheet.locator(".permission-title", { hasText: "Edit src/a.rs" }).waitFor();
+  isDown = true;
+  await page.keyboard.press("a");
+  await sheet.locator(".hub-answer-note", { hasText: "cannot read it" }).waitFor();
+  await page.keyboard.press("a");
+  await page.waitForTimeout(200);
+  assert.equal(sent.filter((call) => call.path === "/api/run/permission").length, 1);
+  isDown = false;
+  sent.length = 0;
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
 
   // Opened again, its key answers: `a` allows once.
   await page.keyboard.press("Enter");
@@ -5089,6 +5158,11 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await card.click();
   const dialog = page.locator("#note-dialog");
   await dialog.locator(".run-message").filter({ hasText: "Why one?" }).waitFor();
+
+  // A request that gets no answer says so, and leaves the button to be tried again.
+  await page.route(/\/api\/notes$/, (route) => route.abort(), { times: 1 });
+  await dialog.getByRole("button", { name: "Make it a note" }).click();
+  await dialog.locator(".note-dialog-why.failed").filter({ hasText: /\S/ }).waitFor();
   await dialog.getByRole("button", { name: "Make it a note" }).click();
   await dialog.locator(".note-dialog-why").filter({ hasText: "Made a note" }).waitFor();
   const made = (await api("api/notes")).notes.find((note) => note.id === "N2");
@@ -5117,6 +5191,31 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await dialog.getByRole("button", { name: "Open R1" }).click();
   await detail.locator(".run-thread-line").filter({ hasText: "Ended" }).waitFor();
   assert.equal(await detail.getByRole("button", { name: "Discard" }).count(), 0);
+});
+
+test("Create Issue can be tried again once refused, though its dialog was drawn meanwhile", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  await addNote(api, "Handle the empty case");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  let refuse;
+  const asked = new Promise((resolve) => {
+    void page.route(/\/api\/hub\/issues$/, (route) => {
+      refuse = () => route.fulfill({ status: 500, body: "no agent" });
+      resolve();
+    });
+  });
+
+  const card = page.locator("#notes .note").first();
+  await card.click();
+  const button = page.locator("#note-dialog .note-dialog-issue");
+  await button.click();
+  await within(asked, "the issue is asked for");
+  await page.keyboard.press("Escape");
+  await card.click();
+  await button.filter({ hasText: "Creating…" }).waitFor();
+  await refuse();
+  await button.filter({ hasText: "Create Issue" }).waitFor();
+  assert.ok(await button.isEnabled());
 });
 
 // Asks `body` on line 1 of `a.rs` with q, and opens its run's dialog once it is answered.
@@ -9902,6 +10001,13 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
   await inline.getByText("Save or discard this note before folding its file.").waitFor();
   assert.equal(await bigViewed.isChecked(), false);
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+
+  // Emptied, its box goes with the file's lines, and the keyboard stays on the tick.
+  await inline.locator("textarea").fill("");
+  await bigViewed.click();
+  await inline.waitFor({ state: "detached" });
+  assert.ok(await bigViewed.isChecked());
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.viewed), "big.txt");
 });
 
 test("a note being written outlives more of its file shown", async (t) => {
@@ -9910,9 +10016,14 @@ test("a note being written outlives more of its file shown", async (t) => {
   const { root } = await api("api/repo");
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
+  const far = { start: 700, end: 700 };
+  const note = { path: "big.txt", lines: far, snippet: "b700", body: "Look here." };
+  await api("api/notes", { method: "POST", body: JSON.stringify(note) });
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
+  // What waits past the lines drawn at first says that a note is there.
+  await changes.locator(".changes-more", { hasText: /· 1 note$/ }).waitFor();
   await changes.locator('.changes-number.new[data-line="10"]').click();
   const inline = changes.locator(".changes-inline-composer");
   await inline.locator("textarea").fill("Keep this.");

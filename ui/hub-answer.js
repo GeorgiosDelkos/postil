@@ -69,8 +69,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   let permission = null;
   let asking = null;
 
-  // Set while an answer is on its way: a second press must not send another.
-  let sending = false;
+  // What an answer is on its way to, by its key (`keyOf`): a second press must not send another
+  // there, and what waits elsewhere can be answered meanwhile.
+  const sending = new Set();
+  const keyOf = ({ kind, repoPath, pipelineId, runId }) =>
+    JSON.stringify([kind, repoPath, pipelineId, runId]);
+  const isSending = () => target !== null && sending.has(keyOf(target));
 
   // What the Hub last said waits there (`waitMark`), to read it again once that changes.
   let seen = null;
@@ -107,7 +111,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       return;
     }
 
-    if (!permission || sending || isComposing(event)) return;
+    if (!permission || isSending() || isComposing(event)) return;
     // As the open project's pages: no key answers while the engineer types, the question's
     // fields included.
     if (event.target?.matches?.("input, textarea, select, [contenteditable]")) return;
@@ -154,10 +158,15 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // Sends an answer once; on success the sheet closes and the Hub is told, on failure the
   // reason is said and what waits is read again. Resolves to whether it was taken.
   async function send(route, body, done, options = {}) {
-    if (sending || !target) return false;
+    if (!target || isSending()) return false;
 
-    sending = true;
     const shown = target;
+    const key = keyOf(shown);
+    // Closed and opened again on the same meanwhile, the sheet may show what was just answered.
+    const readAgain = () => {
+      if (target && target !== shown && keyOf(target) === key) void reload();
+    };
+    sending.add(key);
     try {
       await post(route, body, options);
       if (target === shown) panel.close();
@@ -170,7 +179,8 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
 
       return false;
     } finally {
-      sending = false;
+      sending.delete(key);
+      readAgain();
     }
   }
 
@@ -212,8 +222,9 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     if (asked || lost) (node ?? dialogEl.querySelector(".sheet-head button"))?.focus();
   }
 
-  // Says `text` in place of what waited, over `buttons`.
+  // Says `text` in place of what waited, over `buttons`: no key answers what is not shown.
   function sayOnly(text, { tone = null, buttons = [], focus }) {
+    permission = null;
     say(text, tone);
     foot(buttons);
     focusOn(null, focus);
@@ -296,7 +307,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // offers what no longer waits. A plan still at its gate is left as it is, with what was
   // typed for it.
   function sync(items) {
-    if (!target || sending) return;
+    if (!target || isSending()) return;
 
     const now = waitMark(target, items);
     if (!now || now.mark === seen?.mark) return;

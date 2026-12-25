@@ -3,6 +3,7 @@
 
 import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus, plainButton } from "./dom.js";
+import { elsewhereStandOf } from "./hub-merge.js";
 import { duplicateNote } from "./hub.js";
 import {
   availableEmbeddedKeyForStage,
@@ -16,6 +17,7 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { laneOf, laneTag, plainTitle } from "./line-model.js";
+import { elsewhereMergeId } from "./pipeline-rules.js";
 import { summarizePostFixReview } from "./review-standing.js";
 import { inspectedStage } from "./timeline-model.js";
 import { uiIcon } from "./ui-icons.js";
@@ -231,6 +233,9 @@ export function itemPage({
       pipelineSays(selected.pipeline),
       selected.pipeline?.waiting,
       pipelineSays(selected.prReviewPipeline),
+      elsewhereMergeId(selected),
+      elsewhereStandOf(selected),
+      ui.data?.repos?.find((repo) => repo.path === selected.repoPath)?.exists,
       thread && [thread.state, thread.tip, thread.pullRequest],
       stage && [stage.headline, stage.state, stage.review, stage.next, stage.prState],
       reviewStandingOf(selected),

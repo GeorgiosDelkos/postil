@@ -146,7 +146,8 @@ struct Check {
 Built in step 7.5 (`ui/changes-view.js`, `walkthrough` in `ui/patch.js`). The changes view has
 an order: Walkthrough (the default when the run's report names a step) or Files (the diff's
 order). A hunk two steps overlap belongs to the first, and the later one says "shown in step
-N"; a step that names no changed line is listed last.
+N"; a step that names no changed line is listed last, unless Eyes first is on and a
+finding shows in it.
 
 - **A step covers the hunks its lines overlap.** `n` and `p` move between steps; the step's
   `why` shows above its hunks.

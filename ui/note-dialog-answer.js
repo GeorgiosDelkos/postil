@@ -2,7 +2,7 @@
 // and the run, where the follow-ups go.
 
 import { dialogSection } from "./dialog-parts.js";
-import { el, plainButton } from "./dom.js";
+import { el, errorText, plainButton } from "./dom.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isLive } from "./run.js";
 import { replyText, runFailure } from "./run-reply.js";
@@ -64,7 +64,7 @@ export function noteAnswer({ makeNote, openRun, leave, redraw }) {
     const mine = { id: note.id, busy: true, said: "", failed: false };
     making = mine;
     redraw();
-    const failure = await makeNote(note);
+    const failure = await makeNote(note).catch(errorText);
     mine.busy = false;
     mine.said = failure ?? "Made a note: it is in the tray, to send when you choose.";
     mine.failed = failure !== null;

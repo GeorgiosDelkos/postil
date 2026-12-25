@@ -87,7 +87,7 @@ export function noteDialog(
     holdDraft,
     isShown: (id) => dialogEl.open && shownId === id,
     close: () => dialogEl.close(),
-    draw,
+    redraw,
   });
 
   dialogEl.addEventListener("close", () => {

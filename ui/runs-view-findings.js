@@ -1,6 +1,6 @@
 // Review findings list & fix-selection helper shared by Work view (ui/runs-view.js).
 
-import { el, plainButton, postilCheckbox } from "./dom.js";
+import { el, errorText, plainButton, postilCheckbox } from "./dom.js";
 import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
 import { findingPlace } from "./runs-overview.js";
 
@@ -245,7 +245,7 @@ export function buildFindingsSectionView(
       noteBtn.addEventListener("click", async () => {
         noteBtn.disabled = true;
         noteBtn.textContent = "Creating…";
-        const err = await createNoteFromFinding(f);
+        const err = await createNoteFromFinding(f).catch(errorText);
         if (err) {
           onError(err);
           noteBtn.disabled = false;

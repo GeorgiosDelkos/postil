@@ -54,6 +54,14 @@ pub(super) fn evict_idle_when_full(bg: &mut HashMap<PathBuf, Project>) -> Option
     )
 }
 
+/// Whether `a` and `b` lead to the same folder; not when they differ and either cannot be
+/// resolved.
+pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
 /// [`evict_idle_when_full`] over any pool: once the pool holds [`BACKGROUND_POOL`] or more,
 /// takes out the entry `used` says was used longest ago of those `idle` accepts. `idle` is
 /// asked in that order and no further than its first yes, as it may seal what it accepts.
@@ -165,12 +173,11 @@ impl Site {
     pub(crate) fn watched_repo(&self, path: &str) -> Result<Repo> {
         let given = Path::new(path);
         let open_root = self.repo().ok().map(|repo| repo.root().to_path_buf());
-        let same = |a: &Path, b: &Path| {
-            a == b
-                || a.canonicalize()
-                    .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+        let is_open = |root: &Path| {
+            open_root
+                .as_deref()
+                .is_some_and(|open| same_folder(open, root))
         };
-        let is_open = |root: &Path| open_root.as_deref().is_some_and(|open| same(open, root));
         if !is_open(given) && !self.hub.is_monitored(path) {
             return Err(Error::NotWatched {
                 path: given.to_path_buf(),
@@ -235,16 +242,6 @@ impl Site {
         }
 
         (total, running_repos)
-    }
-
-    /// The repositories, open or kept in the background, with a pipeline that waits at its
-    /// Plan Gate.
-    pub(super) fn repos_with_a_gate_waiting(&self) -> HashSet<PathBuf> {
-        self.live_runners()
-            .into_iter()
-            .filter(|(_, runner)| runner.has_pipeline_at_gate())
-            .map(|(root, _)| root)
-            .collect()
     }
 
     /// The runner of the window's project at `root`, open or in the background pool. Acquires

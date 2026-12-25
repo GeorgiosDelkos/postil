@@ -16,6 +16,7 @@ export function changesWalkthrough({
   aim,
   redraw,
   noHunks,
+  hiddenMarks,
   moreButton,
   hunkView,
   riskLabel,
@@ -31,12 +32,15 @@ export function changesWalkthrough({
         ({ file, hunk }) => hunkRisk(step.risk, hunk, marks.get(file).findings.placed) === "eyes",
       );
     const namesChanges = (group) => group.entries.length > 0 || group.shownIn.length > 0;
-    let named = groups.filter(namesChanges);
-    // Eyes first reorders the steps and hides none.
-    if (view.eyesFirst) {
-      const first = named.filter((group) => byGroup.has(group) || isEyes(group));
-      named = [...first, ...named.filter((group) => !first.includes(group))];
-    }
+    // Eyes first reorders the steps and hides none. One that names no changed line comes first
+    // too when a finding shows in it.
+    const first = view.eyesFirst
+      ? groups.filter((group) => byGroup.has(group) || (namesChanges(group) && isEyes(group)))
+      : [];
+    const named = [
+      ...first,
+      ...groups.filter((group) => namesChanges(group) && !first.includes(group)),
+    ];
 
     const limitOf = lineLimits(marks);
     const total = groups.length;
@@ -55,7 +59,7 @@ export function changesWalkthrough({
 
     // A step that names no changed line is listed last, so a wrong report is visible.
     for (const group of groups) {
-      if (namesChanges(group)) continue;
+      if (named.includes(group)) continue;
       parts.push(stepView(group, total, marks, byGroup.get(group) ?? [], LINES_SHOWN));
     }
 
@@ -70,8 +74,10 @@ export function changesWalkthrough({
     for (const finding of view.shown.run.findings ?? []) {
       if (!finding.path) continue;
 
-      const file = files.find(({ path }) => path === finding.path);
-      if (file && marks.get(file).findings.placed.has(finding.line)) continue;
+      const isPlaced = files.some(
+        (file) => file.path === finding.path && marks.get(file).findings.placed.has(finding.line),
+      );
+      if (isPlaced) continue;
 
       const group = groups.find(({ step }) => step.path === finding.path);
       if (!group) others.push(finding);
@@ -188,7 +194,10 @@ export function changesWalkthrough({
       rows.append(shown.node);
     }
 
-    if (left > 0) nodes.push(moreButton(left, more, { collapsed: drawn === 0 }));
+    if (left > 0) {
+      const hidden = hiddenMarks(entries, marks, nodes);
+      nodes.push(moreButton(left, more, { collapsed: drawn === 0, hidden }));
+    }
 
     return nodes;
   }

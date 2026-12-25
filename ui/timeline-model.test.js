@@ -113,7 +113,7 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   );
   assert.equal(gated.defaultStageId, "plan");
   assert.equal(gated.stages[1].headline, "Plan Gate waiting for your approval");
-  assert.match(gated.stages[1].subline, /judge proposals ready to review/);
+  assert.match(gated.stages[1].subline, /^1 judge proposal ready to review$/);
 
   const stoppedInPlanJudge = buildItemTimeline(
     issueItem({
