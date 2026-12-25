@@ -967,6 +967,7 @@ export function runsView({
     ui.activePermissionRunId = liveRun?.id ?? null;
     const busy = Boolean(busyReasonOf(pipeline));
     const step = draftReviewStepOf(pipeline.number);
+    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     // The Hub draws the draft ready at once, but not this view while the Hub is hidden.
     const ready = step && {
       ...step,
@@ -974,6 +975,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      failed?.error ?? null,
       // A thread discarded since takes Retry away.
       runs.thread(pipeline.id)?.state ?? null,
       ready && [ready.standing, ready.next, ready.checksRan],
@@ -994,7 +996,6 @@ export function runsView({
 
     const auditSections = [];
     if (isAuditTab) {
-      const failed = pipeline.stages?.find((stage) => stage.status === "failed");
       if (liveRun) appendAttentionCards(auditSections, liveRun);
       if (failed?.error) auditSections.push(banner(failed.error, "error"));
       auditSections.push(buildStageCards(pipeline, pipeline.stages ?? [], failed));
@@ -1013,6 +1014,11 @@ export function runsView({
     });
     const sections = [];
     if (activeTab === "review" && liveRun) appendAttentionCards(sections, liveRun);
+    // Why it failed, before what Retry would run again; that it was stopped the head says.
+    if (activeTab === "review" && pipeline.status === "failed" && failed?.error) {
+      sections.push(banner(failed.error, "error"));
+    }
+
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];

@@ -9652,6 +9652,26 @@ test("a review stopped before its end says so, and one button leads its dock", a
   await view.locator(".hero", { hasText: "Review stopped" }).waitFor();
 });
 
+test("a review that failed says why above its findings", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const stage = { kind: "review", label: "Reviewer", agent: "claude" };
+  const failed = {
+    ...PR_REVIEW,
+    status: "failed",
+    stages: [{ ...stage, status: "failed", error: "the agent exited: no such file" }],
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [failed] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.getByText("Needs a test.").waitFor();
+  await view.getByText("the agent exited: no such file").waitFor();
+  assert.equal(await view.getByText("the agent exited: no such file").count(), 1);
+});
+
 test("a review the server posted but could not record is not offered to be posted again", async (t) => {
   const { page } = await openProject(t, "plain");
   const posts = [];
