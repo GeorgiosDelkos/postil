@@ -7411,6 +7411,40 @@ test("in a narrow window a file's folders are cut in the header before its name 
   assert.ok(right > 0, `the pane's button is ${-right} px past its edge`);
 });
 
+test("in a narrow window a Markdown file's header keeps its name and one button to switch the view", async (t) => {
+  const { page } = await openProject(t, "flood", "new", { files: { "notes.md": "# Notes\n" } });
+  await openFile(page, "notes.md");
+  const both = page.getByRole("radiogroup", { name: "Markdown view" });
+  const toSource = page.getByRole("button", { name: "Show source" });
+  const toRendered = page.getByRole("button", { name: "Show rendered" });
+  await both.waitFor();
+  assert.equal(await toSource.isVisible(), false);
+
+  await page.setViewportSize({ width: 720, height: 480 });
+  await toSource.waitFor();
+  assert.equal(await both.isVisible(), false);
+
+  const name = await page
+    .locator("#crumbs")
+    .evaluate((node) => ({ shown: node.clientWidth, whole: node.scrollWidth }));
+  assert.ok(name.shown > 0 && name.shown >= name.whole, JSON.stringify(name));
+  const past = await page.locator("#toggle-tray").evaluate((button) => {
+    const pane = document.querySelector("#code-pane").getBoundingClientRect();
+
+    return button.getBoundingClientRect().right - pane.right;
+  });
+  assert.ok(past < 0, `the pane's button is ${past} px past its edge`);
+
+  // Pressed with the keyboard it switches, and keeps the focus to switch back.
+  await toSource.focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#code-rows .ln").first().waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator("#code-rows").waitFor({ state: "hidden" });
+  assert.equal(await toSource.isVisible(), true);
+  assert.equal(await toRendered.count(), 0);
+});
+
 // The token `text` on 0-based line `line` of the open file.
 const token = (page, line, text) =>
   page.locator(`#code-rows .ln[data-line="${line}"] .c`).getByText(text, { exact: true });
@@ -13745,7 +13779,7 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
   const markdown = page.locator("#code-markdown");
   await markdown.locator("h1").filter({ hasText: "Guide" }).waitFor();
   const lines = guide.split("\n").length;
-  assert.equal(await page.locator("#file-meta").textContent(), `RenderedSource${lines} lines`);
+  assert.equal(await page.locator("#file-meta .meta-counts").textContent(), `${lines} lines`);
 
   // Front matter: a table over the document, and neither a rule nor a heading.
   assert.deepEqual(await markdown.locator(".md-frontmatter tr").allTextContents(), [

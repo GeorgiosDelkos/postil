@@ -475,8 +475,9 @@ fn write_hub_issue_cache(repo: &TempRepo, repo_path: &str, name: &str, number: u
     let dir = repo.root.join(".git/postil");
     fs::create_dir_all(&dir).unwrap();
     let cache = serde_json::json!({
-        "version": 4,
+        "version": 5,
         "syncedAt": 2_000_000_000u64,
+        "listCut": {},
         "items": [{
             "kind": "issue",
             "repoPath": repo_path,

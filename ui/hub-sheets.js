@@ -8,7 +8,7 @@ import { actOnSecondClick } from "./second-click.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
-import { LIST_READ, listedCount } from "./hub-model-plans.js";
+import { listsAll } from "./hub-model-plans.js";
 import { sheetDot, sheetRow } from "./sheet.js";
 import { toggleSwitch } from "./settings-controls.js";
 
@@ -19,15 +19,15 @@ export function repoSays(repo, items) {
   if (repo.syncing) return "syncing";
   if (!repo.selected) return "";
 
-  return `${items.length}${cutKinds(items).length > 0 ? "+" : ""}`;
+  return `${items.length}${cutKinds(repo).length > 0 ? "+" : ""}`;
 }
 
-// The kinds of `items` GitHub has more open ones of than are read, in words.
-function cutKinds(items) {
+// The kinds of item GitHub has more open ones of in `repo` than are read, in words.
+function cutKinds(repo) {
   const kinds = { issue: "issues", pullRequest: "pull requests" };
 
   return Object.keys(kinds)
-    .filter((kind) => listedCount(items, kind) > LIST_READ)
+    .filter((kind) => !listsAll(repo, kind))
     .map((kind) => kinds[kind]);
 }
 
@@ -63,7 +63,7 @@ function repoRow(repo, { items, openRepo, mutate }) {
     `sheet-row-say num${repo.error ? " tone-fail" : ""}`,
     repoSays(repo, items),
   );
-  const cut = repo.selected ? cutKinds(items) : [];
+  const cut = repo.selected ? cutKinds(repo) : [];
   const newest = cut.length > 0 ? `Only the newest open ${cut.join(" and ")} are shown` : null;
   const branch = repo.branch || (repo.exists ? "detached" : "missing");
 
