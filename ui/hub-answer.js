@@ -162,6 +162,10 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
 
     const shown = target;
     const key = keyOf(shown);
+    // Closed and opened again on the same meanwhile, the sheet may show what was just answered.
+    const readAgain = () => {
+      if (target && target !== shown && keyOf(target) === key) void reload();
+    };
     sending.add(key);
     try {
       await post(route, body, options);
@@ -176,6 +180,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       return false;
     } finally {
       sending.delete(key);
+      readAgain();
     }
   }
 

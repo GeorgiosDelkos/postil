@@ -179,11 +179,25 @@ export function attachDictation(input, { onError = showError } = {}) {
   // Whether the caret is elsewhere than at the end of `range`, where writing leaves it.
   const caretMoved = () => input.selectionStart !== range.end || input.selectionEnd !== range.end;
 
+  // The text of `at` as it was before the words of this utterance committed inside it.
+  function withoutCommitted(at) {
+    let text = seen.slice(at.start, at.end);
+    const inside = committed.filter(
+      (words) => words.start >= at.start && words.start + words.text.length <= at.end,
+    );
+    for (const words of inside.toSorted((a, b) => b.start - a.start)) {
+      const start = words.start - at.start;
+      text = text.slice(0, start) + words.replaced + text.slice(start + words.text.length);
+    }
+
+    return text;
+  }
+
   // The next words go to the caret, over what is selected there.
   function aimAtCaret() {
     range = caret();
     seen = input.value;
-    replaced = seen.slice(range.start, range.end);
+    replaced = withoutCommitted(range);
     hasPartial = false;
   }
 

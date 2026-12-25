@@ -1631,6 +1631,8 @@ test("a click goes to the control pressed when a redraw moves it before the rele
   // One that does something else by now takes no click.
   await page.evaluate(() => window.drawPills(0));
   assert.deepEqual(await press(() => window.drawPills(30, ["Middle", "Stop"])), []);
+  await page.evaluate(() => window.drawPills(0));
+  assert.deepEqual(await press(() => window.drawPills(0, ["Middle", "Stop"])), [], "in its place");
 });
 
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {

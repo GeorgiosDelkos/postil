@@ -154,6 +154,16 @@ test("a spoken save leaves the note though one typed or moved the caret while it
   });
   assert.deepEqual(typedBefore.held, ["Please fix it. "]);
 
+  // The heard word selected, and replaced by the next ones heard.
+  const selected = savedBySaying(({ box, say }) => {
+    say("sa", false);
+    box.setSelectionRange(8, 10);
+    box.tell("select");
+    say("save", false);
+    say("save", true);
+  });
+  assert.deepEqual(selected.held, ["fix it. "]);
+
   // Words the engineer changed are the engineer's.
   const changed = savedBySaying(({ box, say }) => {
     say("save", false);

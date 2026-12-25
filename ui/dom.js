@@ -309,6 +309,9 @@ function looks(node) {
   return `${node.tagName}|${node.getAttribute("class") ?? ""}|${row}|${control}`;
 }
 
+// What `control` says, for telling whether it still does the same: its numbers count or age.
+const wordsOf = (control) => (control?.textContent ?? "").replace(/\d+/g, "#");
+
 // Where a redraw moved the control that was pressed: the one shown in `dialog`, or outside every
 // dialog without one, with its key and its words; null when there is not exactly one.
 function movedControl({ control, words }, dialog) {
@@ -317,7 +320,7 @@ function movedControl({ control, words }, dialog) {
   const same = [...(dialog ?? document).querySelectorAll(FOCUS_KEYED)].filter(
     (node) =>
       node.dataset.focusKey === control &&
-      node.textContent === words &&
+      wordsOf(node) === words &&
       node.getClientRects().length > 0 &&
       (dialog || !node.closest("dialog")),
   );
@@ -343,7 +346,9 @@ export function keepClicksAcrossRedraws(root = document) {
       const node = event.target;
       const dialog = node instanceof Element ? node.closest("dialog") : null;
       const box = dialog?.getBoundingClientRect();
-      const control = node instanceof Element ? node.closest(FOCUS_KEYED) : null;
+      const button = node instanceof Element ? node.closest("button, a") : null;
+      // A button with no key of its own, in a row that has one, is not the row.
+      const control = button?.matches(FOCUS_KEYED) ? button : null;
       press =
         event.button === 0 && node instanceof Element
           ? {
@@ -352,7 +357,7 @@ export function keepClicksAcrossRedraws(root = document) {
               node,
               looks: looks(node),
               control: control?.dataset.focusKey ?? null,
-              words: control?.textContent ?? "",
+              words: wordsOf(control),
               dialog,
               dialogLeft: box?.left ?? 0,
               dialogTop: box?.top ?? 0,
@@ -383,7 +388,10 @@ export function keepClicksAcrossRedraws(root = document) {
       }
 
       const under = document.elementFromPoint(atX, atY);
-      const isSame = under !== null && looks(under) === pressed.looks;
+      const isSame =
+        under !== null &&
+        looks(under) === pressed.looks &&
+        (!pressed.control || wordsOf(under.closest(FOCUS_KEYED)) === pressed.words);
       const at = isSame ? under : movedControl(pressed, dialog);
       if (!at || at.closest(":disabled")) return;
       if (dialog && !dialog.contains(at)) return;

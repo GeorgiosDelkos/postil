@@ -10,6 +10,7 @@ const HUB_ISSUES: &str = "postil://localhost/api/hub/issues";
 const LANES_PREVIEW: &str = "postil://localhost/api/lanes/preview";
 const LANE_START: &str = "postil://localhost/api/lane/start";
 const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
+const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
 const PIPELINES: &str = "postil://localhost/api/pipelines";
 
 pub(super) fn wait_for_pipeline_status(
@@ -2477,6 +2478,14 @@ fn a_plan_that_waited_before_a_restart_holds_the_next_one() {
     wait_for_pipeline_status(&site, &nudges, &gated, "awaitingGate");
     drop(site);
 
+    // The plan of a process that is gone: this one would take it for its own.
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(stored["pipelines"][0]["ownerPid"].is_u64(), "{stored}");
+    stored["pipelines"][0]["ownerPid"] = 999_999.into();
+    fs::write(&file, stored.to_string()).unwrap();
+
     let restarted = window_with_nothing_open(&repo);
     let second = sample_urgent_issue(&path, 302, "Data lost on save");
     restarted
@@ -2489,6 +2498,18 @@ fn a_plan_that_waited_before_a_restart_holds_the_next_one() {
         "{view}"
     );
     assert_eq!(launches_of(&restarted, 302), 0);
+
+    // Discarded in another window, it holds nothing here any more.
+    let gate = serde_json::json!({ "repo": path, "pipeline": gated }).to_string();
+    let (status, body) = post(&another_window(&repo), LANE_DISCARD, &gate);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    restarted.drain_pending_autopilot();
+    assert_eq!(
+        launches_of(&restarted, 302),
+        1,
+        "{}",
+        get_json(&restarted, AUTOPILOT)
+    );
 }
 
 /// A plan the engineer approves starts building beside a pipeline Autopilot launched in its
