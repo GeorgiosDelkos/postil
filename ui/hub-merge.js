@@ -5,7 +5,7 @@ import { fetchJson, postText } from "./hub-load.js";
 import { elsewhereMergeId } from "./pipeline-rules.js";
 import { prNumberOf } from "./runs-overview.js";
 import { errorText } from "./dom.js";
-import { repoRoute } from "./hub.js";
+import { methodOf, repoRoute } from "./hub.js";
 
 // How often, and for how long at most, the record of a thread of a repository not open is
 // read while the merge asked from its Merge stage is under way.
@@ -153,7 +153,7 @@ export function stageMerges({
         try {
           await postText(repoRoute("api/thread/pr/merge", repoPath), {
             thread: id,
-            method: "merge",
+            method: methodOf(pullItemOf(selected)),
             cleanup: true,
           });
         } catch (error) {
@@ -195,7 +195,7 @@ export function stageMerges({
           await postText(repoRoute("api/pr/merge", repoPath), {
             number: pull.number,
             head: pull.headOid,
-            method: "merge",
+            method: methodOf(pull),
           });
         } catch (error) {
           ui.elsewhereThreads.delete(at);

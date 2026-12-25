@@ -2,6 +2,7 @@
 // summaries, PR readiness signals, and hippius-mem backend labels), tested directly with
 // `node --test`.
 
+import { countText } from "./dom.js";
 import { carriedEffort, effortView } from "./effort.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
@@ -342,6 +343,12 @@ export function switchPrMode(state, nextMode, recommendedLane) {
   };
 }
 
+// What is said of `hubItem`, which closed on GitHub while Postil works on it. A pull request that
+// left the list of open ones may as well have been merged.
+export function closedWords(hubItem) {
+  return hubItem.kind === "pullRequest" ? "No longer open on GitHub" : "Issue closed on GitHub";
+}
+
 // Returns the open/merged PR info attached to an issue (either linked from open PRs in the same
 // repo or attached to its local Postil pipeline), or `null` when none exists.
 export function openPrInfo(item) {
@@ -414,23 +421,17 @@ export function classifyCheck(check) {
   return null;
 }
 
-const RUNNING_CHECK_STATES = new Set([
-  "PENDING",
-  "IN_PROGRESS",
-  "QUEUED",
-  "WAITING",
-  "REQUESTED",
-  "EXPECTED",
-]);
+const RUNNING_CHECK_STATES = new Set(["PENDING", "IN_PROGRESS", "QUEUED", "REQUESTED", "EXPECTED"]);
 
 // Buckets a CI check into "failed", "action", "running", "passed", or "skipped" for sorting and
 // counts. Completed checks without a conclusion (e.g. STALE or null conclusion) fall into
-// "skipped" rather than appearing perpetually running, while ACTION_REQUIRED stays surfaced.
+// "skipped" rather than appearing perpetually running, while ACTION_REQUIRED stays surfaced, and so
+// does WAITING: a deployment that starts only once someone approves it.
 export function checkBucket(check) {
   if (isFailingCheck(check)) return "failed";
 
   const state = checkState(check);
-  if (state === "ACTION_REQUIRED") return "action";
+  if (state === "ACTION_REQUIRED" || state === "WAITING") return "action";
   if (RUNNING_CHECK_STATES.has(state)) return "running";
   if (state === "SUCCESS") return "passed";
 
@@ -831,10 +832,83 @@ export function unpushedState(pr, tip, item) {
   return readSince && head && head !== pushed ? "outdated" : "push";
 }
 
+// How Hub item `pull` is merged: with a merge commit, unless its repository allows none.
+export const methodOf = (pull) => pull?.mergeMethod ?? "merge";
+
+// Checks that ended with no result: they are run again before a merge.
+const NO_RESULT = new Set(["CANCELLED", "STALE"]);
+
+// What GitHub holds a pull request back for though its checks neither fail nor run and it does
+// not conflict, from the Hub's `item` of it: `{ id, value, says, waits }`, or null when it can be
+// merged, or when that is not known. `value` is its light's word, `says` the headline, and
+// `waits` whether GitHub or someone else goes on with it, rather than the engineer. The ids:
+// "queue", "review", "behind", "checks", "changes", "auto", "blocked" and "checking". What
+// someone must do comes before auto-merge, which waits for it without a word. `answered` is
+// whether a fix pushed from here dealt with the changes asked for: then only a rule holds it.
+export function mergeHold(item, { answered = false } = {}) {
+  if (!item || item.isDraft || item.settling || isConflictingPr(item)) return null;
+
+  const hold = (id, value, says, waits) => ({ id, value, says, waits });
+  if (item.inMergeQueue) {
+    return hold("queue", "Queued", "In GitHub's merge queue", true);
+  }
+
+  if (item.reviewDecision === "REVIEW_REQUIRED") {
+    const then = item.autoMerge ? ", then GitHub merges it" : "";
+
+    return hold("review", "Needs approval", `Needs an approving review on GitHub${then}`, true);
+  }
+
+  const verdict = item.mergeState ?? "";
+  if (verdict === "BEHIND") {
+    const says = "Behind its base branch: update it on GitHub before the merge";
+
+    return hold("behind", "Behind", says, false);
+  }
+
+  const ended = (item.checks ?? []).filter((check) => NO_RESULT.has(checkState(check))).length;
+  if (ended > 0 && verdict !== "CLEAN") {
+    const says = `${countText(ended, "check")} ended with no result: run again on GitHub`;
+
+    return hold("checks", "Checks to run", says, false);
+  }
+
+  // Checks that fail, run or wait for someone say so themselves, and are what a rule waits for.
+  const unsettled = (item.checks ?? []).some((check) =>
+    ["failed", "action", "running"].includes(checkBucket(check)),
+  );
+  if (verdict === "UNSTABLE" && !unsettled) {
+    return hold(
+      "checks",
+      "Check not passing",
+      "A check does not pass on GitHub: look there",
+      false,
+    );
+  }
+
+  if (item.reviewDecision === "CHANGES_REQUESTED" && (verdict === "BLOCKED" || !answered)) {
+    return hold("changes", "Changes requested", "Changes requested on GitHub", false);
+  }
+
+  if (item.autoMerge) {
+    return hold("auto", "Auto-merge", "GitHub merges it once its rules allow it", true);
+  }
+
+  if (verdict === "BLOCKED" && !unsettled) {
+    return hold("blocked", "Blocked", "A branch rule on GitHub holds the merge", false);
+  }
+
+  if ([item.mergeable, verdict].some((said) => String(said ?? "").toUpperCase() === "UNKNOWN")) {
+    return hold("checking", "Checking", "GitHub is checking whether it merges", true);
+  }
+
+  return null;
+}
+
 // What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",
 // "action" (a check waits for someone), "running" (so does one Postil just changed count, whose
 // checks are still to be told: `settling`), "unknown" while GitHub works out whether it merges,
-// "clear", or null when the Hub has no copy.
+// "held" for another reason of GitHub's (`mergeHold`), "clear", or null when the Hub has no copy.
 export function prStanding(item) {
   if (!item) return null;
   if (item.settling) return "running";
@@ -845,7 +919,10 @@ export function prStanding(item) {
   if (buckets.has("action")) return "action";
   if (buckets.has("running")) return "running";
 
-  return String(item.mergeable ?? "").toUpperCase() === "UNKNOWN" ? "unknown" : "clear";
+  const hold = mergeHold(item);
+  if (!hold) return "clear";
+
+  return hold.id === "checking" ? "unknown" : "held";
 }
 
 // Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts

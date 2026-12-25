@@ -70,7 +70,8 @@ export function laneReviewed(pipeline) {
 // a review stage of one of `lane`'s pipelines. A review is tied to no commit, so it is told
 // stale by the runs: `workAt` is the number of the last run that could change the work, and a
 // review whose own last run is before it reviewed something older; so did a read-only review
-// that a fix came after (`fixNewer`).
+// that a fix came after (`fixNewer`), and one that read another head than the pull request is at
+// now, whoever pushed since.
 //
 // Marking a draft ready reviews nothing, and starts its CI only where none ran on the draft:
 // it leads only at "done", and asks once more at every other state. What a review found
@@ -105,7 +106,9 @@ export function reviewStanding({
   const readAt = read
     ? lastRunAt([read.id, ...(read.stages ?? []).map((stage) => stage.runId)])
     : 0;
-  const readStale = fixNewer || (readAt > 0 && workAt > readAt);
+  const head = prItem?.settling ? null : prItem?.headOid;
+  const movedOn = Boolean(read?.headOid && head && read.headOid !== head);
+  const readStale = fixNewer || movedOn || (readAt > 0 && workAt > readAt);
   if (submitted) {
     const found = posted?.postedUnfixedFindingsCount ?? 0;
     const asked = Boolean(posted?.changesRequestedLocally);

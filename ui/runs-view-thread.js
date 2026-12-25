@@ -16,7 +16,7 @@ import {
   ownCheckNote,
   pullWorkText,
 } from "./runs-overview.js";
-import { checksRanOn, prStanding, unpushedState } from "./hub.js";
+import { checksRanOn, methodOf, prStanding, unpushedState } from "./hub.js";
 import { markReadyPill } from "./mark-ready.js";
 import {
   evaluatePostedPrReview,
@@ -171,10 +171,13 @@ export function threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, onEr
     );
   }
 
-  // Merges the pull request of thread `threadId` with a merge commit and cleans the thread up:
+  // Merges the pull request of thread `threadId` (`methodOf`) and cleans the thread up:
   // its own Merge, and the Merge of the Hub item's Merge stage. A refusal goes to `fail`.
   function mergeThreadPr(threadId, fail = onError) {
-    const payload = { thread: threadId, method: "merge", cleanup: true };
+    const pr = runs.thread(threadId)?.pullRequest;
+    const method = methodOf(pr && hubPrOf(pr));
+    const payload = { thread: threadId, method, cleanup: true };
+
     return runThreadPrAction(threadId, "api/thread/pr/merge", payload, null, fail);
   }
 

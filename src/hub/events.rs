@@ -375,7 +375,7 @@ fn diff_pr_transition(
     let became = |before: &Option<String>, after: &Option<String>, state: &str| {
         before.as_deref() != Some(state) && after.as_deref() == Some(state)
     };
-    if became(&prev.mergeable, &next.mergeable, "CONFLICTING") {
+    if became(&prev.known_mergeable, &next.known_mergeable, "CONFLICTING") {
         out.push(make_event(next, HubEventKind::PrConflicting, now, seq));
     }
 
@@ -487,7 +487,7 @@ pub(crate) fn diff_items(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::github::{GhIssue, GhPr};
     use crate::hub::{evaluate_issue, evaluate_pr};
@@ -512,7 +512,7 @@ mod tests {
         )
     }
 
-    fn make_pr(number: u64, head_oid: &str) -> HubItem {
+    pub(crate) fn make_pr(number: u64, head_oid: &str) -> HubItem {
         evaluate_pr(
             "/tmp/repo",
             "postil",
@@ -530,6 +530,8 @@ mod tests {
                 is_draft: true,
                 is_cross_repository: false,
                 mergeable: "MERGEABLE".to_owned(),
+                merge_state: String::new(),
+                auto_merge: false,
                 review_decision: String::new(),
                 checks_state: "passing".to_owned(),
                 checks: Vec::new(),
@@ -616,7 +618,7 @@ mod tests {
         let mut updated = make_pr(10, "sha2");
         updated.is_draft = false;
         let mut updated = checks(updated, "failing", None);
-        updated.mergeable = Some("CONFLICTING".to_owned());
+        updated.known_mergeable = Some("CONFLICTING".to_owned());
         updated.review_decision = Some("CHANGES_REQUESTED".to_owned());
 
         let events = diff_items(&prev, &[updated], 200, &mut seq);
@@ -631,6 +633,28 @@ mod tests {
                 HubEventKind::PrUpdated,
             ]
         );
+    }
+
+    /// GitHub works out again whether a pull request merges after each push to its base: one that
+    /// conflicted before and after conflicts all along.
+    #[test]
+    fn a_conflict_told_again_after_github_checked_is_no_new_one() {
+        let said = |answer: &str| {
+            let mut pr = make_pr(10, "sha1");
+            pr.mergeable = Some(answer.to_owned());
+            pr.known_mergeable = (answer != "UNKNOWN").then(|| answer.to_owned());
+
+            pr
+        };
+        let mut seq = 0;
+        let before = vec![said("CONFLICTING")];
+        let mut checking = vec![said("UNKNOWN")];
+        crate::hub::cache::carry_sync_state(&before, &mut checking, false);
+        assert_eq!(diff_items(&before, &checking, 200, &mut seq), []);
+        assert_eq!(diff_items(&checking, &before, 200, &mut seq), []);
+
+        let clear = vec![said("MERGEABLE")];
+        assert_eq!(diff_items(&clear, &before, 200, &mut seq).len(), 1);
     }
 
     /// A list cut at `LIST_LIMIT` holds the newest: the oldest falling off it is not closed,

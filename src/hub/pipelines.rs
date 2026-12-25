@@ -80,6 +80,10 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) decision: Option<DecisionRequest>,
     #[serde(default)]
     pub(crate) writable_pr: bool,
+    /// The head of the pull request it was started on, which a review read; `None` for an
+    /// issue's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_oid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) thread_state: Option<crate::thread::State>,
     /// Another live Postil process runs it: nothing in this one hears of its changes, so the
@@ -132,6 +136,7 @@ pub(crate) struct PipelineBrief {
     findings_count: usize,
     decision: Option<DecisionRequest>,
     writable_pr: bool,
+    head_oid: Option<String>,
     owner: PipelineOwner,
     waiting: Option<HubPipelineWaiting>,
 }
@@ -181,6 +186,7 @@ impl PipelineBrief {
                 .clone()
                 .filter(|_| p.status == PipelineStatus::NeedsDecision),
             writable_pr: p.writable_pr,
+            head_oid: p.head_oid.clone(),
             owner,
             waiting: None,
         }
@@ -566,6 +572,7 @@ fn summarize_pipeline(
         findings_count: best.findings_count,
         decision: best.decision.clone(),
         writable_pr: best.writable_pr,
+        head_oid: best.head_oid.clone(),
         thread_state: thread.map(|t| t.state.clone()),
         runs_elsewhere: best.owner == PipelineOwner::RunningElsewhere,
         waiting: best.waiting.clone(),

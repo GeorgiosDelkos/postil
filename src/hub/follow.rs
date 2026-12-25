@@ -71,6 +71,7 @@ impl RepoSyncState {
                         self.is_settling(item, now)
                             || item.checks_state.as_deref() == Some("pending")
                             || item.mergeable.as_deref() == Some("UNKNOWN")
+                            || item.merge_state.as_deref() == Some("UNKNOWN")
                     })
             })
     }

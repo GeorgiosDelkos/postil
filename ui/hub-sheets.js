@@ -8,15 +8,27 @@ import { actOnSecondClick } from "./second-click.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
+import { LIST_READ, listedCount } from "./hub-model-plans.js";
 import { sheetDot, sheetRow } from "./sheet.js";
 import { toggleSwitch } from "./settings-controls.js";
 
-// What the end of a repository's row says, `count` being its open items.
-function repoSays(repo, count) {
+// What the end of a repository's row says, `items` being its open ones: more than the count when
+// GitHub has more than one read gives.
+export function repoSays(repo, items) {
   if (repo.error) return "error";
   if (repo.syncing) return "syncing";
+  if (!repo.selected) return "";
 
-  return repo.selected ? String(count) : "";
+  return `${items.length}${cutKinds(items).length > 0 ? "+" : ""}`;
+}
+
+// The kinds of `items` GitHub has more open ones of than are read, in words.
+function cutKinds(items) {
+  const kinds = { issue: "issues", pullRequest: "pull requests" };
+
+  return Object.keys(kinds)
+    .filter((kind) => listedCount(items, kind) > LIST_READ)
+    .map((kind) => kinds[kind]);
 }
 
 // Its name is what is read out: the armed one says what the next click does.
@@ -39,7 +51,7 @@ function removeButton(repo, mutate) {
   return remove;
 }
 
-function repoRow(repo, { count, openRepo, mutate }) {
+function repoRow(repo, { items, openRepo, mutate }) {
   const toggle = toggleSwitch(
     `repo-select:${repo.path}`,
     repo.selected,
@@ -49,14 +61,16 @@ function repoRow(repo, { count, openRepo, mutate }) {
   const state = el(
     "span",
     `sheet-row-say num${repo.error ? " tone-fail" : ""}`,
-    repoSays(repo, count),
+    repoSays(repo, items),
   );
+  const cut = repo.selected ? cutKinds(items) : [];
+  const newest = cut.length > 0 ? `Only the newest open ${cut.join(" and ")} are shown` : null;
   const branch = repo.branch || (repo.exists ? "detached" : "missing");
 
   return sheetRow({
     lead: toggle,
     title: repo.name,
-    detail: [repo.error, `${repo.path} (${branch})`].filter(Boolean).join("\n"),
+    detail: [repo.error, newest, `${repo.path} (${branch})`].filter(Boolean).join("\n"),
     end: [
       state,
       iconButton("code", `Open ${repo.name} in Code`, () => openRepo(repo.path), {
@@ -73,7 +87,7 @@ function repoRow(repo, { count, openRepo, mutate }) {
 export function fillRepos(sheet, { repos, recent, items, openRepo, mutate, chooseFolder }) {
   const rows = repos.map((repo) =>
     repoRow(repo, {
-      count: items.filter((item) => item.repoPath === repo.path).length,
+      items: items.filter((item) => item.repoPath === repo.path),
       openRepo: (path) => {
         sheet.close();
         openRepo(path);

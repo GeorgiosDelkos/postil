@@ -366,6 +366,7 @@ export function hubHome({
       ...(item?.hubItem?.labels ?? []),
     ];
     words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
+    words.push(...(item?.hubItem?.assignees ?? []));
     for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
 
     return words.filter((word) => typeof word === "string").join(" ");

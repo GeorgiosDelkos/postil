@@ -5,8 +5,21 @@ import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 
 // How long after a plan's last change GitHub's list may still lack the issue it became.
 const PUBLISHED_GRACE_SECS = 60;
-// The most issues one read of a repository gives (src/github.rs, `LIST_LIMIT`).
-const ISSUES_READ = 100;
+// The most issues, and the most pull requests, one read of a repository gives whole
+// (src/github.rs, `LIST_LIMIT`): a longer list was cut.
+export const LIST_READ = 100;
+
+// How many of `items`, a repository's on the Hub, are of `kind` and in GitHub's list: not one made
+// up for a pipeline, or created here since.
+export function listedCount(items, kind) {
+  return items.filter((item) => item.kind === kind && !item.synthetic && !item.createdHere).length;
+}
+
+// Whether `items` surely has every open item of `kind`: one that closed here since may have made
+// a list that was cut as short as a whole one.
+export function listsAll(items, kind) {
+  return listedCount(items, kind) < LIST_READ;
+}
 
 // The numbers of the issues `plan` may stand on: the one it was made for, then those it was
 // published as, a parent or a lone issue before sub-issues (as `primaryPublishedIssue`).
@@ -28,7 +41,7 @@ export function planIssueNumbers(plan) {
 // yet just after.
 export function planIsOver(plan, repo) {
   const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
-  const listed = () => repo.rawItems.filter((item) => item.kind === "issue").length < ISSUES_READ;
+  const listed = () => listsAll(repo.rawItems, "issue");
   // Its issue was open before the plan was made: not listed by a read since, it closed
   // (#297). A read from before the plan may predate the issue itself.
   if (plan.sourceIssue?.number != null) return read > (plan.createdAt ?? Infinity) && listed();
