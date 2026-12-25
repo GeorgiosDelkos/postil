@@ -442,7 +442,7 @@ struct Content {
 // ---- The tools' results, as the page gets them --------------------------------------------
 
 /// What `recall` found: hippius-mem's pointers, best first.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub(crate) struct Recall {
     pub(super) pointers: Vec<Pointer>,
 }
@@ -454,8 +454,16 @@ pub(crate) struct Pointer {
     /// uses it.
     pub(super) id: String,
     pub(super) summary: String,
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    /// What kind of fact it is (`gotcha`, `decision`, ...).
+    #[serde(
+        default,
+        rename(serialize = "noteType", deserialize = "note_type"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) kind: Option<String>,
+    /// The repository it was written for, or `global`.
+    #[serde(default, skip_serializing)]
+    pub(super) repo: Option<String>,
     /// A low-confidence guess (hippius-mem 0.7.1 leaves the field out otherwise).
     #[serde(default)]
     pub(super) weak: bool,

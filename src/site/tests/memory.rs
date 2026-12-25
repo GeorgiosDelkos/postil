@@ -555,6 +555,7 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
 // ---- The memory server ----------------------------------------------------------------------
 
 const RECALL: &str = "postil://localhost/api/memory/recall";
+const MARKS: &str = "postil://localhost/api/memory/marks";
 const MEMORY: &str = "postil://localhost/api/memory";
 const REFRESH: &str = "postil://localhost/api/memory/refresh";
 
@@ -782,6 +783,84 @@ fn a_file_s_recall_is_pending_then_kept_and_names_the_repository_as_hippius_mem_
     assert_eq!(get_json(&site, &uri)["state"], "ready");
     assert_eq!(calls(&bin).matches(r#""name":"recall""#).count(), 1);
     assert_eq!(servers(&bin).len(), 1);
+}
+
+/// The memories tied to a file come with the line that defines what each names, which follows
+/// an edit without asking hippius-mem again; another repository's are left out.
+#[test]
+fn a_file_s_marks_are_the_memories_tied_to_it_on_the_lines_they_name() {
+    let repo = TempRepo::new("memory-marks");
+    repo.git(&["remote", "add", "origin", "git@github.com:Owner/postil.git"]);
+    repo.write("src/a.rs", "struct A;\n\nfn read_all() {}\n");
+
+    let bin = TempDir::new("memory-marks-bin");
+    let pointer = |id: &str, repo: &str, summary: &str| {
+        serde_json::json!({
+            "id": id, "summary": summary, "score": 0.1, "weak": true, "repo": repo,
+            "note_type": "gotcha", "author": "5CrAuthor", "updated": 1,
+        })
+    };
+    let found = tool_text(&serde_json::json!({ "pointers": [
+        pointer("mem_01A", "postil", "read_all drops blanks"),
+        pointer("mem_01B", "postil", "nothing is named"),
+        pointer("mem_01C", "global", "read_all of another repository"),
+    ] }));
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        // Found only by a query that has what the file defines (memory.rs, `tied_query`).
+        &format!(r#"  *'"path:src/a.rs"'*'postil src/a.rs A read_all"'*) text "$id" '{found}' ;;"#),
+    );
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    let marks = || {
+        let reply = settle(&site, &Method::GET, &format!("{MARKS}?path=src%2Fa.rs"));
+        let memories = reply["memories"].as_array().expect("memories").clone();
+        assert!(memories.iter().all(|each| each["noteType"] == "gotcha"));
+
+        memories
+            .iter()
+            .map(|each| {
+                (
+                    each["id"].as_str().unwrap().to_owned(),
+                    each["line"].as_u64(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let on = |line| {
+        vec![
+            ("mem_01A".to_owned(), Some(line)),
+            ("mem_01B".to_owned(), None),
+        ]
+    };
+    assert_eq!(marks(), on(3));
+
+    repo.write("src/a.rs", "fn read_all() {}\n");
+    assert_eq!(marks(), on(1));
+    assert_eq!(calls(&bin).matches(r#""name":"recall""#).count(), 1);
+
+    let (status, body) = get(&site, &format!("{MARKS}?path=..%2Fsecret"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// hippius-mem answers a recall that names no repository with the whole team's memories, whose
+/// paths are other repositories': without a name, it is not asked.
+#[test]
+fn a_repository_without_a_name_in_team_memory_has_no_marks() {
+    let repo = TempRepo::new("memory-marks-unnamed");
+    repo.write("a.rs", "fn a() {}\n");
+    let bin = TempDir::new("memory-marks-unnamed-bin");
+    server(&bin, "hippius-mem 0.7.1", "");
+
+    let site = server_site(&repo, &bin, |memory| memory);
+
+    assert_eq!(
+        get_json(&site, &format!("{MARKS}?path=a.rs")),
+        serde_json::json!({ "state": "ready", "memories": [] })
+    );
+    assert!(servers(&bin).is_empty(), "no server started");
 }
 
 #[test]

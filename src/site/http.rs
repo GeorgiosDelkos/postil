@@ -138,6 +138,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/repo-search.js", "text/javascript"),
     page_file!("/memory.js", "text/javascript"),
     page_file!("/memory-tab.js", "text/javascript"),
+    page_file!("/memory-marks.js", "text/javascript"),
     page_file!("/memory-dialog.js", "text/javascript"),
     page_file!("/remember-dialog.js", "text/javascript"),
     page_file!("/remember-draft.js", "text/javascript"),

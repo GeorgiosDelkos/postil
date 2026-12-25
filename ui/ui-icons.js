@@ -176,6 +176,16 @@ const UI_ICON_PATHS = {
     '<circle cx="8" cy="8" r="2.25"/>',
     '<path d="M8 1.25v2.5M8 12.25v2.5M1.25 8h2.5M12.25 8h2.5"/>',
   ],
+  alertTriangle: [
+    '<path d="M8 2.5 14 13H2L8 2.5Z"/>',
+    '<path d="M8 6.5v3"/>',
+    '<circle cx="8" cy="11.25" r="0.75" fill="currentColor" stroke="none"/>',
+  ],
+  infoCircle: [
+    '<circle cx="8" cy="8" r="5.5"/>',
+    '<path d="M8 7.5v3.25"/>',
+    '<circle cx="8" cy="5.25" r="0.85" fill="currentColor" stroke="none"/>',
+  ],
   alertCircle: [
     '<circle cx="8" cy="8" r="5.5"/>',
     '<path d="M8 5.25v3.25"/>',

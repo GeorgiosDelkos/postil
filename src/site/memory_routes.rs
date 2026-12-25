@@ -7,8 +7,9 @@ use super::http::{
     Reply, again, given, not_found, on, parse_body, query_param, query_value, to_json,
 };
 use super::views::{DraftReply, DraftRequest, JoinBundleBody};
+use crate::definitions::FileDefinitions;
 use crate::error::{Error, Result};
-use crate::memory::{MemoryId, RememberRequest, UpgradeS3Request};
+use crate::memory::{Marks, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::notes;
 
 impl Site {
@@ -31,6 +32,9 @@ impl Site {
                 "GET ?path=<path>&node=<node label>, ?run=R1, or ?text=<query>",
                 || self.memory_recall(query),
             ),
+            "/api/memory/marks" => on(method, &Method::GET, "GET ?path=<path>", || {
+                self.memory_marks(query)
+            }),
             "/api/memory/draft" => on(method, &Method::POST, "POST {\"note\": \"N1\"}", || {
                 self.memory_draft(request.body())
             }),
@@ -97,6 +101,24 @@ impl Site {
         let node = query_param(query, "node")?.filter(|label| !label.is_empty());
 
         Ok(to_json(&self.memory.recall_file(&path, node.as_deref())?))
+    }
+
+    /// The memories tied to the file `?path=`, each with the line that defines what it names
+    /// (docs/review-assist.md, "Marks in the code"). The lines are read from the file at each
+    /// ask, so they follow an edit while the memories are kept.
+    fn memory_marks(&self, query: &str) -> Result<Vec<u8>> {
+        let path = given(query, "path", "<percent-encoded path>")?;
+        let repo = self.repo()?;
+        repo.check_path(&path)?;
+
+        let reply = self.memory.tied_to(&path)?.map(|recall| {
+            Marks::new(recall, || {
+                repo.inside(&path)
+                    .map_or_default(|full| FileDefinitions::read(&path, &full))
+            })
+        });
+
+        Ok(to_json(&reply))
     }
 
     /// Memory `?id=` whole, with its history.

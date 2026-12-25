@@ -63,12 +63,13 @@
 //! (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds
 //! [`QUEUE_CAP`] tasks at most, each once; a full queue drops the oldest recall for a file that is
 //! no longer open, then the oldest other recall or read, and never a refresh or a remember. Answers
-//! are kept for the session, the latest 256 recalls and 256 reads, a failure only until it is read
-//! once, so asking again runs the call again. A refresh or a remember that succeeds, a new check, a
-//! set up, a Rescan and another project drop them. A remember's own answer, and a refresh's ending,
-//! is read once, failed or not ([`Memory::remember`]): a new click reads it only within
-//! [`UNREAD_LIMIT`], so a click long after cannot be answered with an older one's ending, and the
-//! page still waiting for it reads it however old, so a hidden window never runs it twice.
+//! are kept for the session, the latest 256 recalls, 256 files' tied memories and 256 reads, a
+//! failure only until it is read once, so asking again runs the call again. A refresh or a
+//! remember that succeeds, a new check, a set up, a Rescan and another project drop them. A
+//! remember's own answer, and a refresh's ending, is read once, failed or not
+//! ([`Memory::remember`]): a new click reads it only within [`UNREAD_LIMIT`], so a click long
+//! after cannot be answered with an older one's ending, and the page still waiting for it reads it
+//! however old, so a hidden window never runs it twice.
 //!
 //! - The first call on a server that just started has [`FIRST_CALL_TIMEOUT`], its start
 //!   included, and every later one [`CALL_TIMEOUT`]. A call that runs out of its limit is
@@ -131,6 +132,7 @@
 //! the app's exit would not reach, and any that starts after it.
 
 mod client;
+mod marks;
 
 use std::collections::{HashSet, VecDeque};
 #[cfg(test)]
@@ -149,9 +151,11 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::acp::McpServer;
 use crate::agents::{self, Scanner};
 use crate::child;
+use crate::definitions::FileDefinitions;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::client::{CallError, Note, RawRemembered, Server, StartError};
 pub(crate) use crate::memory::client::{Detail, Recall, Refreshed};
+pub(crate) use crate::memory::marks::Marks;
 use crate::notes;
 use crate::repo::Repo;
 use crate::review::{self, MemoryNote};
@@ -231,6 +235,10 @@ const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memo
 /// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
 /// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
 const QUEUE_CAP: usize = 32;
+
+/// The most memories tied to one file that are asked for. Arbitrary: more marks than a file's
+/// code can be read beside, and far above the 12 a recall gives of itself.
+const TIED_LIMIT: u32 = 50;
 
 /// The longest recall text sent, in bytes. Arbitrary: a query that long is no sharper, and it
 /// keeps a request below a pipe's 16 KiB buffer (`client.rs`, module docs) even escaped as JSON,
@@ -1042,6 +1050,33 @@ impl Memory {
         self.recall(query)
     }
 
+    /// The memories the team tied to the file `path`, by hippius-mem's `path:` tag, in the open
+    /// project's repository. Every one found has the tag, unlike [`Memory::recall_file`]'s, but
+    /// not every one with the tag is found ([`tied_query`]). None in a repository without a name
+    /// there, which no memory can be written for. Never waits for the call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memory::recall_file`].
+    pub(crate) fn tied_to(&self, path: &str) -> Result<Reply<Recall>> {
+        {
+            let mut inner = self.lock();
+            let unnamed = inner
+                .project
+                .as_ref()
+                .is_some_and(|project| project.repo.is_none());
+            if unnamed {
+                return Ok(Reply::Ready(Recall::default()));
+            }
+
+            inner.calls.open_file = Some(path.to_owned());
+        }
+
+        let path = path.to_owned();
+
+        self.ask(Task::Tied(path.clone()), |calls| calls.tied.settled(&path))
+    }
+
     /// The recall for `text`, a run's prompt and changed paths, cut at [`RECALL_TEXT_LIMIT`].
     ///
     /// # Errors
@@ -1561,6 +1596,7 @@ impl Memory {
                 Task::Recall(query) => {
                     calls.recalls.insert(query.text.clone(), Err(failed));
                 }
+                Task::Tied(path) => calls.tied.insert(path.clone(), Err(failed)),
                 Task::Detail(id) => {
                     calls.details.insert(id.clone(), Err(failed));
                 }
@@ -1589,6 +1625,32 @@ impl Memory {
                 });
                 self.store(next, done, |calls, answer| {
                     calls.recalls.insert(query.text.clone(), answer);
+                });
+            }
+            Task::Tied(path) => {
+                let file = next
+                    .project
+                    .handle
+                    .inside(path)
+                    .map_or_default(|full| FileDefinitions::read(path, &full));
+                let text = tied_query(repo, path, &file);
+                let arguments = TiedArguments {
+                    text: &text,
+                    repo,
+                    tags: [format!("path:{path}")],
+                    k: TIED_LIMIT,
+                };
+                let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
+                    let mut recall: Recall = server.call_tool("recall", &arguments, deadline)?;
+                    // A recall finds the whole team's memories too, and the same path in one of
+                    // those is another repository's file.
+                    recall
+                        .pointers
+                        .retain(|pointer| pointer.repo.as_deref() == repo);
+                    Ok(recall)
+                });
+                self.store(next, done, |calls, answer| {
+                    calls.tied.insert(path.clone(), answer);
                 });
             }
             Task::Detail(id) => {
@@ -2458,6 +2520,27 @@ pub(crate) enum Reply<T> {
     },
 }
 
+impl<T> Reply<T> {
+    /// The reply with what was found changed by `change`.
+    pub(crate) fn map<U>(self, change: impl FnOnce(T) -> U) -> Reply<U> {
+        match self {
+            Self::Pending => Reply::Pending,
+            Self::Ready(found) => Reply::Ready(change(found)),
+            Self::Unavailable { reason, message } => Reply::Unavailable { reason, message },
+            Self::Incompatible {
+                server_version,
+                postil_version,
+                missing,
+            } => Reply::Incompatible {
+                server_version,
+                postil_version,
+                missing,
+            },
+            Self::Failed { error } => Reply::Failed { error },
+        }
+    }
+}
+
 /// Why the memory server cannot be asked, for the page to say what to do:
 /// `Missing` when it is not installed on PATH, `Unconfigured` when it is but is not set up.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -2493,6 +2576,8 @@ struct Project {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Task {
     Recall(Query),
+    /// The memories tied to the file at this path ([`Memory::tied_to`]).
+    Tied(String),
     Detail(MemoryId),
     Refresh,
     Remember(RememberJob),
@@ -2508,7 +2593,11 @@ impl Task {
             Self::Review(review) => Some(review.asker.id),
             Self::HubRecall(hub) => Some(hub.asker.id),
             Self::Taste(taste) => Some(taste.asker.id),
-            Self::Recall(_) | Self::Detail(_) | Self::Refresh | Self::Remember(_) => None,
+            Self::Recall(_)
+            | Self::Tied(_)
+            | Self::Detail(_)
+            | Self::Refresh
+            | Self::Remember(_) => None,
         }
     }
 }
@@ -2632,6 +2721,8 @@ struct Calls {
     queue: VecDeque<Task>,
     running: Option<Task>,
     recalls: Kept<String, Answer<Recall>, ANSWERS_CAP>,
+    /// The memories tied to a file, by its path.
+    tied: Kept<String, Answer<Recall>, ANSWERS_CAP>,
     details: Kept<MemoryId, Answer<Detail>, ANSWERS_CAP>,
     /// The last refresh's ending and when it ended, until read, or until [`UNREAD_LIMIT`]
     /// passed.
@@ -2655,6 +2746,7 @@ struct Calls {
 impl Calls {
     fn clear_caches(&mut self) {
         self.recalls.clear();
+        self.tied.clear();
         self.details.clear();
         self.taste = None;
     }
@@ -2713,11 +2805,19 @@ impl Calls {
         if self.queue.len() == QUEUE_CAP {
             let open = self.open_file.as_deref();
             let closed_file = self.queue.iter().position(|queued| {
-                matches!(queued, Task::Recall(query)
-                    if query.file.is_some() && query.file.as_deref() != open)
+                let file = match queued {
+                    Task::Recall(query) => query.file.as_deref(),
+                    Task::Tied(path) => Some(path.as_str()),
+                    _ => None,
+                };
+                file.is_some() && file != open
             });
             let droppable = |queued: &Task| match queued {
-                Task::Recall(_) | Task::Detail(_) | Task::HubRecall(_) | Task::Taste(_) => true,
+                Task::Recall(_)
+                | Task::Tied(_)
+                | Task::Detail(_)
+                | Task::HubRecall(_)
+                | Task::Taste(_) => true,
                 Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
             };
             let Some(index) = closed_file.or_else(|| self.queue.iter().position(droppable)) else {
@@ -2883,6 +2983,27 @@ struct RecallArguments<'a> {
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     repo: Option<&'a str>,
+}
+
+/// What is recalled for the memories tied to the file `path`, which defines `file`. hippius-mem
+/// leaves out a memory far from the query though its tag matches, and has no call that lists a tag
+/// whole (0.15.0), so the query is near them all: the repository's name, the path, and every name
+/// the file defines. Measured on 2026-12-25 for `src/run.rs`: the path alone found 11 memories, and
+/// this 26, the most any query did.
+fn tied_query(repo: Option<&str>, path: &str, file: &FileDefinitions) -> String {
+    let words: Vec<_> = repo.into_iter().chain([path]).chain(file.names()).collect();
+
+    cut(words.join(" "))
+}
+
+/// `recall`'s arguments for the memories tied to a file ([`Memory::tied_to`]).
+#[derive(Serialize)]
+struct TiedArguments<'a> {
+    text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<&'a str>,
+    tags: [String; 1],
+    k: u32,
 }
 
 /// `taste`'s arguments for the team's coding taste of one language, told by a file's name.

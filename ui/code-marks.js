@@ -1,6 +1,8 @@
-// The marks beside a line of the code: the map's stripe and chip, and the notes'.
+// The marks beside a line of the code: the map's stripe and chip, the notes', and the team's
+// memories' icon, which the file's header has too.
 
 import { el, plainButton } from "./dom.js";
+import { uiIcon } from "./ui-icons.js";
 
 // A button beside a line, out of the Tab order.
 function markButton(className, text, title) {
@@ -85,4 +87,33 @@ export function drawNoteMark(row, mark) {
   chip.classList.toggle("resolved", resolved);
   row.append(chip);
   if (others.length > 0) row.append(moreNode("note-chip-more", others.length, "note"));
+}
+
+// The icon of `mark` (memory-marks.js, `memoryMark`) as a button, with a count when it stands
+// for several memories.
+export function memoryButton(mark) {
+  const { look, label, memories } = mark;
+  const button = plainButton(`memory-mark ${look.tone}`);
+  button.title = label;
+  button.setAttribute("aria-label", `Team memory. ${label}`);
+  button.append(uiIcon(look.icon));
+  if (memories.length > 1) button.append(el("span", "", String(memories.length)));
+
+  return button;
+}
+
+// Draws `mark` (app.js, `memoryMarkByLine`) on `row`, or nothing for null: its icon right after
+// the code, before any chip.
+export function drawMemoryMark(row, mark) {
+  clear(row, ".memory-mark");
+  if (mark === null) {
+    delete row.dataset.memoryKey;
+
+    return;
+  }
+
+  row.dataset.memoryKey = mark.key;
+  const button = memoryButton(mark);
+  button.tabIndex = -1;
+  row.querySelector(".c").after(button);
 }

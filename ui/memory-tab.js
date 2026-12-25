@@ -64,7 +64,15 @@ function memoryCard(pointer, openMemory, now) {
 // or null), or null with none; `openMemory(id)` opens a memory's dialog; `openSettings()` the
 // settings. No recall runs while the tab is hidden; one runs when it shows and when a file
 // opens while it shows, and its answer is kept per file for the session (`show`, `fileOpened`).
-export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSettings }) {
+// `onRefreshed()` is told a Refresh ended, for what else shows memories to ask again.
+export function memoryTab({
+  panelEl,
+  headerEl,
+  currentFile,
+  openMemory,
+  openSettings,
+  onRefreshed = () => {},
+}) {
   // The answers kept, by file and node, bounded so long sessions stay light.
   const MAX_KEPT = 100;
   const kept = new Map();
@@ -75,8 +83,9 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
 
   // The recall being asked: `{ key, stop }`.
   let asking = null;
-  // Stops following the Refresh under way; null when none is.
-  let stopRefresh = null;
+  // Whether a Refresh is under way. It is followed to its end even while the tab is hidden: the
+  // marks in the code show what it pulled too.
+  let refreshing = false;
   let shown = false;
 
   const status = el("span", "meta memory-status");
@@ -147,11 +156,14 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
 
   // Refresh: pulls the team's latest notes, then asks again.
   function startRefresh() {
-    if (stopRefresh) return;
+    if (refresh.disabled) return;
 
     refresh.disabled = true;
     status.textContent = "Refreshing…";
-    stopRefresh = pollMemory("api/memory/refresh", {
+    if (refreshing) return;
+
+    refreshing = true;
+    pollMemory("api/memory/refresh", {
       method: "POST",
       onReply(reply) {
         if (reply.state !== "pending") endRefresh(replyProblem(reply) ?? "");
@@ -160,10 +172,11 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
   }
 
   function endRefresh(says) {
-    stopRefresh = null;
+    refreshing = false;
     refresh.disabled = false;
     status.textContent = says;
     recallAnew();
+    onRefreshed();
   }
 
   return {
@@ -174,12 +187,13 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
     hide() {
       shown = false;
       stopAsking();
-      if (!stopRefresh) return;
+      if (!refreshing) return;
 
-      // Nothing follows the pull any more, though the process ends it all the same: the
-      // header stops saying it runs, and what was kept, which may be older than it, goes.
-      stopRefresh();
-      endRefresh("");
+      // Shown again, the tab starts afresh: the header does not say the pull runs, and what
+      // was kept, which may be older than it, goes.
+      refresh.disabled = false;
+      status.textContent = "";
+      kept.clear();
     },
     fileOpened: recall,
     // A memory was saved: what was kept may lack it, as the server's recalls did (src/memory.rs,

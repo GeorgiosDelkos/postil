@@ -579,6 +579,39 @@ test("a tab hidden while Refresh runs stops saying so, and recalls anew when sho
     },
   ));
 
+test("a Refresh whose tab was hidden still tells the marks in the code when it ends", () => {
+  let ended = false;
+  return withPage(
+    (url) => {
+      if (url !== "api/memory/refresh") return { state: "ready", pointers: [] };
+
+      return ended ? { state: "ready", indexed: 3 } : { state: "pending" };
+    },
+    async () => {
+      let told = 0;
+      const headerEl = new FakeElement("div");
+      const tab = memoryTab({
+        panelEl: new FakeElement("div"),
+        headerEl,
+        currentFile: () => ({ path: "a.rs", node: null }),
+        openMemory: () => {},
+        openSettings: () => {},
+        onRefreshed: () => (told += 1),
+      });
+      tab.show();
+      headerEl.find("memory-refresh")[0].click();
+      await settle();
+      tab.hide();
+      assert.equal(told, 0, "the pull still runs");
+
+      ended = true;
+      mock.timers.tick(MEMORY_POLL_MS);
+      await settle();
+      assert.equal(told, 1);
+    },
+  );
+});
+
 test("a recall of guesses only says nothing is recorded, with the guesses dimmed below", () =>
   withPage(
     () => ({ state: "ready", pointers: [weak] }),
