@@ -131,9 +131,9 @@ Rules for this app:
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
-  ring for the team's memory, a ring per agent with what is left of its quota (none in a window
-  of 800 px or less, or 900 beside the memory's, where they would reach the views; the window is never under 720 x 480), the
-  activity bell, Usage and Settings. The
+  ring for the team's memory, a ring per agent with what is left of its quota, which opens
+  Usage, the activity bell and Settings. In a narrow window the views move left to leave the
+  rings their room; the window is never under 720 x 480. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
   its head, and by the repository when there are more; Up, Down, Home and End move the focus
@@ -3633,8 +3633,8 @@ from Settings.
 ### Usage
 
 The Usage view — the quota rings in the top bar (`ui/usage-bar.js`),
-the mini quota bars inside the agent picker, and the full Usage dialog (the Usage button beside
-Settings, View > Usage, `Shift-Cmd-U`) — shows, per agent, the provider account's live quota and
+the mini quota bars inside the agent picker, and the full Usage dialog (a click on the rings,
+View > Usage, `Shift-Cmd-U`) — shows, per agent, the provider account's live quota and
 combined Postil + local CLI session activity. The strip shows a ring per
 agent with what is left of its tightest window, the picker a bar; a click on the rings
 opens the dialog, which has a ring per agent, and every window of the one clicked.

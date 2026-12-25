@@ -713,7 +713,8 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   several. The file's header has one icon for all that were found, with their count when there
   are several: it lists them down the file, each with its line, and choosing one goes there
   (Cmd-[ goes back), or opens it when it is on no line. A tick on the code's right edge shows
-  where each marked line is in the whole file, and goes to it.
+  where each marked line is in the whole file, and goes to it; those on no line share one at the
+  top, which opens them.
   - A memory is tied to a file by hippius-mem's `path:<file>` tag, asked for with `recall`'s
     `tags` (`Memory::tied_to`, `GET /api/memory/marks`). The tab's recall by likeness is not used:
     a guess drawn on a line reads as a fact about it. A `path:` tag on a folder marks nothing.
@@ -727,15 +728,22 @@ server's own limits (`ui/memory.js`, `pollMemory`).
     it defines or implements. When the file defines none of its names, the mark goes on the line
     that declares one, a constant, or else on the first line of code that uses one, no import or
     comment: a field, another file's function, or any name in a file whose language has no
-    definitions. A memory that names nothing in the file is in the header alone.
+    definitions. A memory that names nothing in the file is
+    in the header and the tick at the top alone.
   - The ask is made when a file opens or is read again, so with hippius-mem ready, opening a file
     starts its server. When it cannot be asked, the code shows no marks and no error: the top
     bar's ring turns red and says why, as the tab does.
 - **The top bar's ring** (2026-12-25, asked for by the owner): left of the agents' quota rings and
-  drawn as they are, Hippius's logo with how long the open file's memories took to load. Green
-  works, orange took 2 s or more, red failed, and it turns while a load of 100 ms or more goes on,
-  when the file's header says "Loading memories…" too. A click opens Team memory in Settings.
-  There is no ring while hippius-mem is not installed or never set up.
+  drawn as they are, Hippius's logo in a ring. Green works, orange took 2 s or more to load the
+  open file's memories, red failed, and it turns while Postil connects and while a load of 100 ms
+  or more goes on, when the file's header says "Loading memories…" too. The time a load took is
+  in its tooltip. A click opens Team memory in Settings. There is no ring while hippius-mem is not
+  installed or never set up.
+  - As a project opens, Postil connects to a hippius-mem that has a configuration, without waiting
+    for `doctor`, which can take minutes, and to any other once `doctor` finds it ready
+    (`connectMemory` in `ui/app.js`, `POST /api/memory/connect`): its server starts and answers a
+    small recall, so the first file opened does not wait out the warmup. It connects again after each
+    check and set up. The Hub's recalls ask a `hippius-mem serve` daemon first during the warmup.
   - The time is what the engineer waits, measured on the page (`fileMemories`): from asking until
     the memories show, the server's start and the pause between asks included. That pause starts at
     50 ms for this ask and stays under 250 ms. A file read again keeps the time of its load, and a

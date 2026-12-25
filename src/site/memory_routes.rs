@@ -14,9 +14,9 @@ use crate::notes;
 
 impl Site {
     /// The replies to `/api/memory` and the routes under it, as [`Site::respond`] gives them: a
-    /// memory, a recall, Refresh, a draft and a remember, a new check of hippius-mem and a trial
-    /// vault's set up. Each answers at once with what is known, and the work runs in the
-    /// background (`memory.rs`, and the draft run, `run.rs`).
+    /// memory, a recall, Refresh, a draft and a remember, a connection to hippius-mem, a new
+    /// check of it and a trial vault's set up. Each answers at once with what is known, and the
+    /// work runs in the background (`memory.rs`, and the draft run, `run.rs`).
     /// Takes the whole request so that dispatch stays one line: `respond` is at clippy's
     /// length limit.
     pub(super) fn respond_memory(&self, request: &Request<Vec<u8>>) -> Reply {
@@ -47,6 +47,9 @@ impl Site {
             ),
             "/api/memory/refresh" => on(method, &Method::POST, "POST with no body", || {
                 self.memory_refresh(again(request))
+            }),
+            "/api/memory/connect" => on(method, &Method::POST, "POST with no body", || {
+                self.memory.connect().map(|reply| to_json(&reply))
             }),
             "/api/memory/check" => on(method, &Method::POST, "POST with no body", || {
                 self.memory.check().map(|()| self.settings())

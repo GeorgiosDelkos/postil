@@ -11,7 +11,7 @@ import {
   formatRetry,
   formatTokens,
   hasQuotaData,
-  highestQuotaTone,
+  hiddenQuotaWarning,
   mergeUsageView,
   nextQuotaRetry,
   quotaTone,
@@ -70,25 +70,6 @@ test("formatCredits handles unlimited, spent/limit, and remaining balances", () 
   assert.equal(formatCredits({ remaining: 12.5 }), "12.5 left");
 });
 
-test("highestQuotaTone flags >=90% as warn and >=95% as critical", () => {
-  assert.equal(highestQuotaTone([]), null);
-  assert.equal(
-    highestQuotaTone([{ quota: { status: "ok", windows: [{ usedPercent: 70 }] } }]),
-    null,
-  );
-  assert.equal(
-    highestQuotaTone([{ quota: { status: "ok", windows: [{ usedPercent: 91 }] } }]),
-    "warn",
-  );
-  assert.equal(
-    highestQuotaTone([
-      { quota: { status: "ok", windows: [{ usedPercent: 91 }] } },
-      { quota: { status: "ok", windows: [{ usedPercent: 96 }] } },
-    ]),
-    "critical",
-  );
-});
-
 test("summaryItems, usageUrl, and tokenBreakdownTitle format view metadata", () => {
   const items = summaryItems({
     runs: 1,
@@ -144,6 +125,23 @@ test("compactQuotaWindows, tightestQuotaWindow, tightestQuotaText, and visibleQu
   );
 });
 
+test("a limit the ring leaves out warns once it is nearly used up", () => {
+  const quota = (used) => ({
+    status: "ok",
+    windows: [
+      { label: "Gemini models (5h)", shortLabel: "5h", usedPercent: 96 },
+      { label: "Claude & GPT (5h)", usedPercent: used },
+    ],
+  });
+
+  assert.equal(hiddenQuotaWarning(quota(89)), null);
+  assert.deepEqual(hiddenQuotaWarning(quota(97)), {
+    text: "Claude & GPT (5h) 97%",
+    tone: "critical",
+  });
+  assert.equal(hiddenQuotaWarning({ ...quota(97), status: "unavailable" }), null);
+});
+
 test("cached quota data stays displayable during loading and transient errors", () => {
   const cachedWindows = [{ label: "5-hour session", shortLabel: "5h", usedPercent: 92 }];
   const loadingCached = { status: "loading", windows: cachedWindows };
@@ -158,10 +156,6 @@ test("cached quota data stays displayable during loading and transient errors", 
   assert.equal(tightestQuotaText(loadingCached), "5h 92%");
   assert.equal(tightestQuotaText(errorCached), "5h 92%");
   assert.equal(tightestQuotaText(unavailable), "");
-
-  assert.equal(highestQuotaTone([{ quota: loadingCached }]), "warn");
-  assert.equal(highestQuotaTone([{ quota: errorCached }]), "warn");
-  assert.equal(highestQuotaTone([{ quota: unavailable }]), null);
 });
 
 test("mergeUsageView preserves agents across rescans, refreshes, and transient errors", () => {

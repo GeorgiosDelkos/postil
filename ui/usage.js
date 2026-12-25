@@ -123,23 +123,6 @@ export function hasQuotaData(quota) {
   return (Array.isArray(quota.windows) && quota.windows.length > 0) || Boolean(quota.credits);
 }
 
-// Highest alert tone across cached quota windows for the sidebar indicator:
-// "critical" (>= 95%), "warn" (>= 90%), or null.
-export function highestQuotaTone(agents) {
-  if (!Array.isArray(agents)) return null;
-
-  let tone = null;
-  for (const agent of agents) {
-    if (!hasQuotaData(agent.quota)) continue;
-    for (const win of agent.quota.windows ?? []) {
-      if (win.usedPercent >= 95) return "critical";
-      if (win.usedPercent >= 90) tone = "warn";
-    }
-  }
-
-  return tone;
-}
-
 // What the runs of a range used, for the Usage sheet.
 export function summaryItems(summary) {
   const items = [
@@ -240,6 +223,22 @@ export function tightestQuotaText(quota) {
   }
 
   return "";
+}
+
+// The most used window the ring leaves out (a model's own limit, beside the account's) when it is
+// nearly used up, or null: `{ text, tone }`.
+export function hiddenQuotaWarning(quota) {
+  if (!hasQuotaData(quota)) return null;
+
+  const shown = new Set(compactQuotaWindows(quota).map(({ fullLabel }) => fullLabel));
+  const [win] = (quota.windows ?? [])
+    .filter(({ label, usedPercent }) => !shown.has(label) && usedPercent >= 90)
+    .toSorted((a, b) => b.usedPercent - a.usedPercent);
+  if (!win) return null;
+
+  const { label, usedPercent } = win;
+
+  return { text: `${label} ${formatPercent(usedPercent)}`, tone: quotaTone(usedPercent) };
 }
 
 // Merges a newly fetched usage view with the previous one so agents and their last-known-good

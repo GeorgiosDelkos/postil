@@ -206,7 +206,7 @@ fn doctor_runs_in_the_open_project_and_again_when_another_opens() {
         site.memory.status().state.is_some(),
         "opening a project keeps the last known state visible instead of flashing Checking"
     );
-    site.memory.wait();
+    assert_eq!(settled(&site)["pending"], false);
     assert_eq!(
         ran_in(),
         root(&repo),
@@ -1145,6 +1145,48 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
     // The check found what it found before: the server goes on serving.
     ready("b.rs");
     assert_eq!(servers(&bin).len(), 1, "started again");
+}
+
+#[test]
+fn connecting_starts_the_server_once_and_an_opened_project_s_check_is_pending() {
+    const CONNECT: &str = "postil://localhost/api/memory/connect";
+
+    let repo = TempRepo::new("memory-connect");
+    let bin = TempDir::new("memory-connect-bin");
+    let gate = bin.path().join("gate");
+    fs::write(&gate, "").unwrap();
+
+    // `doctor` waits for the gate, as a production vault's takes minutes.
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) {}; exit 0 ;;",
+            wait_while_in_stub(&format!("[ ! -f {} ]", gate.display()))
+        ),
+    );
+    program(&bin, &script);
+
+    // Checked first with no project open, where there is nothing to connect to.
+    let site = memory_site(&repo, &bin, |memory| memory);
+    assert_eq!(settled(&site)["state"]["kind"], "ready");
+    assert_ne!(post(&site, CONNECT, "").0, StatusCode::OK);
+    fs::remove_file(&gate).unwrap();
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+
+    // The page is told a check runs, though the last state still shows.
+    let view = get_json(&site, SETTINGS)["memory"].clone();
+    assert_eq!(view["state"]["kind"], "ready");
+    assert_eq!(view["pending"], true);
+
+    // It need not wait for the check, and asked again it starts no other server.
+    let connected = serde_json::json!({ "state": "ready" });
+    assert_eq!(settle(&site, &Method::POST, CONNECT), connected);
+    assert_eq!(settle(&site, &Method::POST, CONNECT), connected);
+    assert_eq!(servers(&bin).len(), 1);
+
+    fs::write(&gate, "").unwrap();
+    assert_eq!(settled(&site)["pending"], false);
 }
 
 #[test]
@@ -3962,6 +4004,58 @@ esac"#
         "recall|--k|10|--repo|postil|--|-rf the cache|\nrecall|--k|1|--|flaky|\n",
         "the limit kept to 1 to 10, and the query after `--`"
     );
+}
+
+#[test]
+fn a_hub_recall_asks_the_daemon_while_the_server_warms_up_and_the_server_after() {
+    let repo = TempRepo::new("memory-hub-warmup");
+    let bin = TempDir::new("memory-hub-warmup-bin");
+    let gate = bin.path().join("gate");
+    let daemon = bin.path().join("daemon");
+    fs::write(&daemon, "").unwrap();
+
+    // The server's recalls wait for the gate, as one does out its warmup.
+    let hit = r#"{"pointers":[{"id":"mem_01DAEMON","summary":"From the daemon"}]}"#;
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", &held_arms(&gate)).replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) exit 0 ;;\nrecall*) [ -f {} ] || exit 1; echo '{hit}'; exit 0 ;;",
+            daemon.display()
+        ),
+    );
+    program(&bin, &script);
+
+    let site = server_site(&repo, &bin, |memory| memory);
+    let root = fs::canonicalize(&repo.root).unwrap();
+    let recall = || {
+        let hits = site
+            .memory
+            .recall_for_hub_repo(&memory::HubRecallRequest {
+                repo_dir: &root,
+                repo_name: Some("postil"),
+                query: "flaky",
+                limit: 3,
+                wait_for_check: true,
+            })
+            .unwrap();
+        hits[0].id.clone()
+    };
+    let connect = "postil://localhost/api/memory/connect";
+    assert_eq!(post(&site, connect, "").1, r#"{"state":"pending"}"#);
+    assert_eq!(recall(), "mem_01DAEMON");
+
+    // With no daemon, the server is waited for.
+    fs::remove_file(&daemon).unwrap();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(recall);
+        site.memory.wait_queued(1);
+        fs::write(&gate, "").unwrap();
+        assert_ne!(waits.join().unwrap(), "mem_01DAEMON");
+    });
+
+    // Warm, it is asked first.
+    fs::write(&daemon, "").unwrap();
+    assert_ne!(recall(), "mem_01DAEMON");
 }
 
 /// A review that stops waiting takes its own recall out of the queue, and only that: a recall

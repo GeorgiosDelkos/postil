@@ -52,11 +52,11 @@ import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown-targets.js";
-import { memoryBar, showsLoading } from "./memory-bar.js";
+import { isConfigured, memoryBar, showsLoading } from "./memory-bar.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
-import { tiedPath } from "./memory.js";
+import { pollMemory, replyProblem, tiedPath } from "./memory.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
 import { pageNotes } from "./page-notes.js";
@@ -2057,20 +2057,48 @@ function applySettings(settings) {
 
 const liveQuotas = usageBar({
   stripEl: $("quota-strip"),
-  warnDotEl: $("usage-warn-dot"),
   openUsage: () => usage.open(),
 });
 
-// Whether hippius-mem was ready when `showMemoryState` last looked.
+// Whether hippius-mem was ready, with no check or set up under way, when `showMemoryState` last
+// looked.
 let wasMemoryReady = false;
+// Whether an answer to `connectMemory` is awaited.
+let isMemoryAsked = false;
+
+// Has hippius-mem start and answer in the open project, so its memories load at once when a file
+// opens, and shows how that goes. Not in a benchmark, which measures the window and asks no one
+// anything.
+function connectMemory() {
+  if (!state.projectOpen || state.repo?.bench || isMemoryAsked) return;
+
+  isMemoryAsked = true;
+  memoryRing.setLink({ state: "connecting" });
+  pollMemory("api/memory/connect", {
+    method: "POST",
+    onReply(reply) {
+      if (reply.state === "pending") return;
+
+      isMemoryAsked = false;
+      const problem = replyProblem(reply);
+      memoryRing.setLink(problem === null ? { state: "ready" } : { state: "failed", problem });
+    },
+  });
+}
 
 // Shows where team memory stands in the top bar, and lights the settings button while it is set
 // up and cannot work. Once it is found ready, it is asked again for what it could not answer
 // before; not at every change of the settings, as each ask may hold it for its whole time limit.
 function showMemoryState(memoryView = settings?.view?.()?.memory) {
   memoryRing.setMemory(memoryView, state.settings?.agentMemory ?? false);
-  const isReady = memoryView?.state?.kind === "ready";
-  if (isReady && !wasMemoryReady) tied.askIfFailed();
+  // Each check and set up that ends has hippius-mem asked again, the state the same or not: its
+  // server may be another one, and what failed before may work.
+  const isReady = memoryView?.state?.kind === "ready" && !memoryView.pending;
+  if (isReady && !wasMemoryReady) {
+    connectMemory();
+    tied.askIfFailed();
+  }
+
   wasMemoryReady = isReady;
   const mem = memoryBackendSummary(memoryView);
   const isBroken = mem.kind === "missing";
@@ -2119,9 +2147,6 @@ $("usage").addEventListener("close", () => liveQuotas.refresh());
 const updates = updateDialog($("update-sheet"), {
   blocked: () => guardDraft("relaunching"),
   quit: () => window.ipc.postMessage("quit"),
-});
-$("open-usage").addEventListener("click", () => {
-  usage.open();
 });
 
 // The view the Hub asked for, only in the repository it was asked for: a key left by an open
@@ -2196,7 +2221,7 @@ async function start() {
     loadLayout().catch(() => {}),
     fetch("api/repo"),
   ]);
-  showMemoryState(settingsView?.memory);
+  showMemoryState();
   if (!response.ok) {
     // In the part for it: the pane's hints stay for the file list to come.
     $("code-empty").classList.add("has-problem");
@@ -2235,6 +2260,13 @@ async function start() {
   state.projectOpen = true;
   setTrayOpen(isTrayOpen(), { animate: false, persist: false });
   showRepo(repo);
+
+  // One that was set up is connected to at once: its check may take minutes.
+  // As it is now: a poll may have told of its end since `settingsView`.
+  const memoryView = settings.view()?.memory;
+  if (memoryView?.state?.kind === "ready" || (!memoryView?.state && isConfigured(memoryView))) {
+    connectMemory();
+  }
 
   // Load open folders, notes, analysis, latest run, and pipeline gate in parallel, then render
   // `#files` once.

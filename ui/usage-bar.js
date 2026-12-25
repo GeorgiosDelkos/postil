@@ -10,7 +10,7 @@ import { agentLogoIcon } from "./ui-icons.js";
 import { isReading, usagePoll } from "./usage-poll.js";
 import { ringSvg, ringTone } from "./usage-ring.js";
 import {
-  highestQuotaTone,
+  hiddenQuotaWarning,
   mergeUsageView,
   nextQuotaRetry,
   quotaUnknown,
@@ -59,7 +59,7 @@ function unknownSays({ quota }) {
   return `quota unknown: ${quota?.message ?? "the last check failed"}`;
 }
 
-export function usageBar({ stripEl, warnDotEl, openUsage }) {
+export function usageBar({ stripEl, openUsage }) {
   const cached = readCachedUsage();
   const ui = {
     view: cached?.view ?? null,
@@ -138,14 +138,6 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
   // ---- The rings in the top bar -----------------------------------------------------------------
 
   function draw() {
-    const tone = highestQuotaTone(ui.view?.agents);
-    warnDotEl.hidden = tone === null;
-    warnDotEl.classList.toggle("is-critical", tone === "critical");
-    warnDotEl.classList.toggle("is-warn", tone === "warn");
-    drawStrip();
-  }
-
-  function drawStrip() {
     const agents = visibleQuotaAgents(ui.view?.agents, ui.enabled).filter(
       (agent) => tightestQuotaText(agent.quota) !== "" || quotaUnknown(agent, ui.shown),
     );
@@ -154,14 +146,16 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     const rings = agents.map((agent) => {
       const text = tightestQuotaText(agent.quota);
       const win = tightestQuotaWindow(agent.quota);
+      const hidden = hiddenQuotaWarning(agent.quota);
+      const tones = [win?.tone, hidden?.tone];
 
       return {
         name: agent.name,
         // Null for a quota of credits alone, which has no ring.
         left: win ? 100 - win.usedPercent : text ? null : 0,
-        tone: ringTone(win?.tone),
+        tone: ringTone(tones.includes("critical") ? "critical" : (hidden?.tone ?? win?.tone)),
         isUnknown: !text,
-        says: text || unknownSays(agent),
+        says: [text || unknownSays(agent), hidden?.text].filter(Boolean).join(" · "),
       };
     });
     const key = JSON.stringify(rings);
@@ -243,7 +237,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     },
     setSettings(settings) {
       ui.enabled = settings?.enabledAgents ?? [];
-      drawStrip();
+      draw();
       if (poll.isWaiting()) return;
 
       const isMissing = ui.enabled.some(

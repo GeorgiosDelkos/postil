@@ -361,10 +361,12 @@ impl fmt::Debug for UpgradeS3Request {
 }
 
 /// What is known: the state (`None` while a check runs, or before the first check), the
-/// last set up (`None` before the first), and the detected storage backend.
+/// last set up (`None` before the first), and the detected storage backend. `checking` is
+/// whether a check runs, the state it may change known or not ([`Inner::checking`]).
 #[derive(Debug)]
 pub(crate) struct Status {
     pub(crate) state: Option<State>,
+    pub(crate) checking: bool,
     pub(crate) setup: Option<Setup>,
     pub(crate) backend: BackendInfo,
 }
@@ -510,9 +512,11 @@ impl Memory {
     /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
-        let (state, setup) = self.state_with(|inner| inner.setup.clone());
+        let (state, (setup, checking)) =
+            self.state_with(|inner| (inner.setup.clone(), inner.checking()));
         Status {
             state,
+            checking,
             setup,
             backend,
         }
@@ -1090,6 +1094,25 @@ impl Memory {
         })
     }
 
+    /// Starts the memory server in the open project, unless it runs, and has it answer a small
+    /// recall, for the repository's name: the first file opened then does not wait out its
+    /// warmup. Ready once it answered. Never waits for the call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memory::recall_file`].
+    pub(crate) fn connect(&self) -> Result<Reply<()>> {
+        let name = {
+            let inner = self.lock();
+            let project = inner.project.as_ref().ok_or(Error::NoProject)?;
+
+            project.repo.clone()
+        };
+        let reply = self.recall_run(name.unwrap_or_else(|| PROGRAM.to_owned()))?;
+
+        Ok(reply.map(drop))
+    }
+
     fn recall(&self, query: Query) -> Result<Reply<Recall>> {
         let text = query.text.clone();
         self.ask(Task::Recall(query), |calls| calls.recalls.settled(&text))
@@ -1280,21 +1303,40 @@ impl Memory {
         // Prefer Postil's persistent stdio MCP server when we either have an explicit `repo`
         // name or the Hub request targets the currently open project, avoiding a per-item CLI
         // subprocess and eliminating the need for a separate `hippius-mem serve` daemon.
-        if let Some(mcp_result) =
-            self.try_mcp_hub_recall(&cut_query, safe_repo, req.repo_dir, limit)
-        {
-            return mcp_result;
+        let ask_server = || self.try_mcp_hub_recall(&cut_query, safe_repo, req.repo_dir, limit);
+        let is_warm = self.lock().calls.is_warm();
+        if is_warm && let Some(found) = ask_server() {
+            return found;
         }
 
+        let found = self.cli_hub_recall(&path, &cut_query, safe_repo, req);
+
+        // A server still warming up may take longer than this waits, so a daemon is asked before
+        // it. With no daemon, it is the one left to ask.
+        match found {
+            Err(why) if !is_warm => ask_server().unwrap_or(Err(why)),
+            found => found,
+        }
+    }
+
+    /// [`Memory::recall_for_hub_repo`]'s recall by `hippius-mem recall`, the program at `path`, for
+    /// `query` in `repo`: `req`'s own, made safe to pass.
+    fn cli_hub_recall(
+        &self,
+        path: &Path,
+        query: &str,
+        repo: Option<&str>,
+        req: &HubRecallRequest<'_>,
+    ) -> std::result::Result<Vec<HubMemoryHit>, String> {
         let search_path = self.agents.wait();
         let at = Place {
             search_path: &search_path,
             dir: req.repo_dir,
         };
 
-        let k_str = limit.to_string();
+        let k_str = req.limit.clamp(1, 10).to_string();
         let mut args: Vec<&str> = vec!["recall", "--k", &k_str];
-        if let Some(repo) = safe_repo {
+        if let Some(repo) = repo {
             args.push("--repo");
             args.push(repo);
         }
@@ -1302,8 +1344,8 @@ impl Memory {
         // End-of-options separator so untrusted external GitHub issue/PR titles beginning with
         // `-` are never parsed as CLI flags by `hippius-mem`.
         args.push("--");
-        args.push(&cut_query);
-        let command = self.command(&path, &at, &args)?;
+        args.push(query);
+        let command = self.command(path, &at, &args)?;
 
         match run(command, self.call_timeout, &self.shared.children) {
             Outcome::Exited {
@@ -2110,7 +2152,12 @@ impl Memory {
 
         let running = server.as_mut().expect("a server was started above");
 
-        call(&mut running.server, deadline).map_err(|error| match error {
+        let found = call(&mut running.server, deadline);
+        if found.is_ok() {
+            self.lock().calls.answered = true;
+        }
+
+        found.map_err(|error| match error {
             // Told apart from an exit or a timeout before the call: the request may have
             // reached the server.
             CallError::Exited { stderr } => Failure::CallExited(stderr),
@@ -2167,6 +2214,7 @@ impl Memory {
         }
 
         inner.calls.server = Some(server.pid());
+        inner.calls.answered = false;
 
         Ok(Running {
             server,
@@ -2761,9 +2809,16 @@ struct Calls {
     cold_timeouts: u32,
     /// The running server's pid, while the memory thread has not reaped it.
     server: Option<u32>,
+    /// Whether the last server started has answered a call, its warmup over.
+    answered: bool,
 }
 
 impl Calls {
+    /// Whether a server runs that need not warm up first.
+    fn is_warm(&self) -> bool {
+        self.server.is_some() && self.answered
+    }
+
     fn clear_caches(&mut self) {
         self.recalls.clear();
         self.tied.clear();
