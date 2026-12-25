@@ -189,7 +189,6 @@ export function evaluatePostedPrReview({
     reviewSubmitted?.verdict === "requestChanges" ||
     (reviewSubmitted?.verdict === "comment" && reviewSubmitted.requested === "requestChanges");
   const reviewClearedWithoutFix = Boolean(
-    reviewSubmitted === true ||
     reviewSubmitted?.verdict === "approve" ||
     (reviewSubmitted?.verdict === "comment" &&
       !askedChanges &&

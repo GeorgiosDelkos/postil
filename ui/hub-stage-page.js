@@ -17,6 +17,7 @@ import {
   buildEndedBeforeCard,
   buildEndedElsewhereCard,
   buildWaitsElsewhereCard,
+  decisionBanner,
   stopElsewhereActs,
 } from "./hub-stage-cards.js";
 import { buildPrReadiness, buildReviewStage } from "./hub-review-stage.js";
@@ -247,6 +248,7 @@ export function stagePages({
       primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
       onPrimary: pipe ? switchRepo : () => jump("review_ci"),
     });
+    card.nodes.push(...decisionBanner(pipe));
     // What runs there is stopped in place, as an issue's Implement stage does (issue #340).
     card.acts.unshift(...stopElsewhereActs(work, stop));
 
@@ -358,7 +360,7 @@ export function stagePages({
     const lead = readiness.acts.find(
       (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
     );
-    const there = active || lead ? null : reviewThere(at);
+    const there = active || lead || ui.prMode === "fix" ? null : reviewThere(at);
     if (lead || there) {
       for (const act of starts) act.classList.remove("is-main", "dock-main", "tone-cyan");
     }
@@ -366,6 +368,8 @@ export function stagePages({
     return {
       nodes: [
         ...readiness.nodes,
+        // A fix asks on its own stage, and the open project's review on its page.
+        ...(selected.isActiveRepo || pipe?.writablePr ? [] : decisionBanner(pipe)),
         ...buildLaunchWorkbenchSections(prHub, pipe, active, lane, settingsView, options),
       ],
       acts: [

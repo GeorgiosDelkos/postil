@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::hub::HubItem;
 use crate::lane::{DecisionRequest, Lane, StageKind, WorkKind};
 use crate::repo::{FileStamp, Repo};
-use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
+use crate::run::pipeline::{self, PipelineRun, PipelineStatus, PrSubmitted, StageStatus};
 use crate::sync::lock;
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
@@ -67,8 +67,10 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pull_request: Option<HubPipelinePrSummary>,
-    #[serde(default)]
-    pub(crate) pr_review_submitted: bool,
+    /// The review posted from it, as the open repository's page reads it: what it said decides
+    /// whether its findings are still to be addressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pr_review_submitted: Option<PrSubmitted>,
     /// How many findings its reviews left, which only its own repository's page reads in full:
     /// without it a review of another repository would read as clean.
     #[serde(default)]
@@ -126,7 +128,7 @@ pub(crate) struct PipelineBrief {
     stages: Vec<HubPipelineStageSummary>,
     active_run_id: Option<String>,
     created_at: u64,
-    pr_review_submitted: bool,
+    pr_review_submitted: Option<PrSubmitted>,
     findings_count: usize,
     decision: Option<DecisionRequest>,
     writable_pr: bool,
@@ -172,7 +174,7 @@ impl PipelineBrief {
                 .collect(),
             active_run_id,
             created_at: p.created_at,
-            pr_review_submitted: p.pr_review_submitted.is_some(),
+            pr_review_submitted: p.pr_review_submitted.clone(),
             findings_count: p.findings.len(),
             decision: p
                 .decision
@@ -560,7 +562,7 @@ fn summarize_pipeline(
         active_run_id: best.active_run_id.clone(),
         created_at: best.created_at,
         pull_request,
-        pr_review_submitted: best.pr_review_submitted,
+        pr_review_submitted: best.pr_review_submitted.clone(),
         findings_count: best.findings_count,
         decision: best.decision.clone(),
         writable_pr: best.writable_pr,

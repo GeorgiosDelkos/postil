@@ -3084,6 +3084,38 @@ test("with two repositories, a review and a decision of the one not open say wha
       createdAt: 2,
     },
   };
+  const posted = {
+    ...review,
+    number: 20,
+    title: "Name the fee cap",
+    url: "https://github.com/o/api/pull/20",
+    pipeline: {
+      ...review.pipeline,
+      id: "R15",
+      number: 20,
+      prReviewSubmitted: { verdict: "comment", commentsCount: 2, submittedAt: 4 },
+    },
+  };
+  const deciding = {
+    ...review,
+    number: 22,
+    title: "Say which fee",
+    url: "https://github.com/o/api/pull/22",
+    pipeline: {
+      ...review.pipeline,
+      id: "R17",
+      number: 22,
+      status: "needsDecision",
+      decision: { reason: "Which of the two fees?", questions: [] },
+    },
+  };
+  const fixing = {
+    ...review,
+    number: 21,
+    title: "Cap the fee",
+    url: "https://github.com/o/api/pull/21",
+    pipeline: { ...asking.pipeline, id: "R16", kind: "pullRequest", number: 21, writablePr: true },
+  };
   await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -3094,7 +3126,7 @@ test("with two repositories, a review and a decision of the one not open say wha
           { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
           { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
         ],
-        items: [review, asking],
+        items: [review, posted, deciding, asking, fixing],
         events: [],
         unreadEvents: 0,
       },
@@ -3108,6 +3140,27 @@ test("with two repositories, a review and a decision of the one not open say wha
   const hub = page.locator("#hub");
   await openLane(page, "issue:/api::18");
   await hub.locator(".decision-asked", { hasText: "By year or by member?" }).waitFor();
+
+  await openLane(page, "pr:/api::21");
+  await hub.getByText("The fix needs your decision in api").waitFor();
+  await hub.locator(".decision-asked", { hasText: "By year or by member?" }).waitFor();
+
+  // One that was posted with findings is not all clear: they are to be fixed, from here.
+  await openLane(page, "pr:/api::20");
+  await hub
+    .getByText(/2 findings/)
+    .first()
+    .waitFor();
+  assert.equal(await hub.locator(".pill", { hasText: "Switch to api" }).count(), 0);
+
+  // One that asks for a decision says it, and is answered there.
+  await openLane(page, "pr:/api::22");
+  await hub.locator(".decision-asked", { hasText: "Which of the two fees?" }).waitFor();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
+
+  // Fix, once picked, leads: it starts from here.
+  await hub.getByRole("button", { name: "Fix", exact: true }).click();
+  await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
 
   await openLane(page, "pr:/api::19");
   await hub.getByText("PR review ready · 2 findings").first().waitFor();

@@ -3265,8 +3265,8 @@ engineer turns on one by one.
   offers a new lane in Triage instead. A review of another repository's pull request that is
   to submit says how many findings it holds, and its main button is "Switch to api", as it is
   submitted from there; a decision asked there says its question above the switch. A failed
-  pipeline of an item GitHub's whole list lacks, so a closed one, no longer shows, unless its
-  thread holds commits. A Hard lane that ended while it planned says so on its
+  pipeline of an item GitHub's list lacks, a closed one, shows until its thread is discarded or
+  applied. A Hard lane that ended while it planned says so on its
   Plan stage over a Planning Mode plan attached to the issue, which the Lane / Plan toggle
   still shows, until its thread ends (its plan discarded at the gate): the attached plan is
   then the stage again. A pull request's fix that stopped or failed there, a Hard fix while it

@@ -966,7 +966,7 @@ test("what could not be read again is named, with each reason once", () => {
 // The review of a pull request of a repository that is not open is known by its summary, which
 // says how many findings it left: it read as clean, whatever it had found.
 test("another repository's review with findings is not said to be clean", () => {
-  const stageWith = (findingsCount) => {
+  const stageWith = (findingsCount, prReviewSubmitted) => {
     const model = buildUnifiedHubModel({
       hubView: {
         repos: [
@@ -987,7 +987,7 @@ test("another repository's review with findings is not said to be clean", () => 
               status: "completed",
               currentStage: 0,
               stages: [],
-              prReviewSubmitted: false,
+              prReviewSubmitted,
               writablePr: false,
               threadState: "discarded",
               findingsCount,
@@ -1005,9 +1005,14 @@ test("another repository's review with findings is not said to be clean", () => 
   assert.deepEqual([found.next, found.headline], ["submit", "PR review ready · 3 findings"]);
   assert.deepEqual([found.review.state, found.review.findings], ["open", 3]);
   assert.equal(stageWith(0).headline, "PR review clean · ready to submit");
+
+  // Posted, what it said on GitHub counts, not that it was posted.
+  const posted = stageWith(3, { verdict: "comment", commentsCount: 2, submittedAt: 1 });
+  assert.equal(posted.next, "fix");
+  assert.match(posted.headline, /2 findings/);
 });
 
-test("a failed pipeline whose item is closed shows only while its thread holds commits", () => {
+test("a failed pipeline whose item is closed shows until its thread has ended", () => {
   const failed = {
     id: "R18",
     kind: "issue",
@@ -1018,28 +1023,15 @@ test("a failed pipeline whose item is closed shows only while its thread holds c
     currentStage: 0,
     stages: [{ kind: "implement", label: "Implementer", status: "failed", runId: "R18" }],
   };
-  const shows = (repo, thread = { state: "open", fork: "aaa", tip: "aaa" }, items = []) =>
+  const shows = (state) =>
     buildUnifiedHubModel({
-      hubView: { repos: [{ path: "/repo", name: "repo", selected: true, ...repo }], items },
+      hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
       pipelines: [failed],
-      threads: { R18: { id: "R18", mode: "work", ...thread } },
+      threads: state ? { R18: { id: "R18", mode: "work", fork: "a", tip: "a", state } } : {},
       activeRepoPath: "/repo",
     }).byId.has("issue:/repo::17");
 
-  assert.equal(shows({ lastSynced: 100 }), false);
-  assert.equal(shows({ lastSynced: 100 }, { state: "open", fork: "aaa", tip: "bbb" }), true);
-  assert.equal(shows({ lastSynced: 100 }, { state: "discarded", fork: "aaa", tip: "bbb" }), false);
-
-  // A list not read, read with an error or cut at the server's limit says nothing of an item
-  // it lacks.
-  assert.equal(shows({ lastSynced: null }), true);
-  assert.equal(shows({ lastSynced: 100, error: "gh: no network" }), true);
-  const many = Array.from({ length: 100 }, (_, at) => ({
-    repoPath: "/repo",
-    kind: "issue",
-    number: 100 + at,
-    title: "Open",
-  }));
-  assert.equal(shows({ lastSynced: 100 }, undefined, many), true);
-  assert.equal(shows({ lastSynced: 100 }, undefined, many.slice(1)), false);
+  // With no commit of its own a thread may still hold edits that could not be committed.
+  assert.deepEqual(["open", "evicted", null].map(shows), [true, true, true]);
+  assert.deepEqual(["discarded", "applied"].map(shows), [false, false]);
 });

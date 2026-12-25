@@ -69,21 +69,20 @@ export function pickBestPipeline(list) {
   return ranked[0] ?? null;
 }
 
-// Whether `thread` still has commits of its own, which nothing else may hold.
-const holdsCommits = (thread) =>
-  ["open", "evicted"].includes(thread?.state) && Boolean(thread.tip) && thread.tip !== thread.fork;
+// The states of a thread that has ended.
+const ENDED = ["applied", "discarded"];
 
 // Whether local pipeline `pipe`, whose thread is `thread`, shows though GitHub's list lacks its
 // item: one at work or that needs the engineer, or whose page is open (`pinnedIds`), never one
-// finished long ago. `listed`: GitHub's list is whole, so an item it lacks is closed. What failed
-// on a closed one is not to be tried again, and shows only for the commits its thread holds.
-export function showsWithoutItem(pipe, thread, pinnedIds, listed = false) {
+// finished long ago. One that failed is done with once its thread was discarded or applied: it
+// cannot be tried again, and holds no work.
+export function showsWithoutItem(pipe, thread, pinnedIds) {
   if (pinnedIds.has(pipe.id)) return true;
 
   const prState = thread?.pullRequest?.state ?? null;
   if (prState === "merged" || prState === "closed") return false;
   if (isPipelineActive(pipe) || waitsForEngineer(pipe)) return true;
-  if (pipe.status === "failed" && (!listed || holdsCommits(thread))) return true;
+  if (pipe.status === "failed" && !ENDED.includes(thread?.state)) return true;
   if (prState === "open") return true;
   if (pipe.status !== "completed") return false;
 

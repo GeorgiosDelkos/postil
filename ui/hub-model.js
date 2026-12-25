@@ -149,23 +149,11 @@ function syntheticItem(pipe, thread, repo) {
   };
 }
 
-// The most open issues, and pull requests, the server reads of a repository (`LIST_LIMIT` in
-// src/github.rs).
-const LIST_LIMIT = 100;
-
-// Whether the Hub has every open item of `kind` in `repo`: read without an error, and not cut.
-function listIsWhole(repo, kind) {
-  if (!repo.lastSynced || repo.error) return false;
-
-  return repo.rawItems.filter((item) => item.kind === kind).length < LIST_LIMIT;
-}
-
 // The repositories by path, each with GitHub's items of it (`rawItems`): those `api/hub` lists,
 // and the open project's while work of it is to show before the Hub first read it.
 function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pinned }) {
   const repos = new Map((hubView?.repos ?? []).map((repo) => [repo.path, repoEntry(repo)]));
-  const shows = (pipe, whole = false) =>
-    showsWithoutItem(pipe, threads[pipe.id] ?? null, pinned.pipeline, whole);
+  const shows = (pipe) => showsWithoutItem(pipe, threads[pipe.id] ?? null, pinned.pipeline);
   if (activeRepoPath && !repos.has(activeRepoPath) && pipelines.some((p) => p && shows(p))) {
     repos.set(activeRepoPath, repoEntry({ path: activeRepoPath }));
   }
@@ -181,10 +169,9 @@ function collectRepos({ hubView, pipelines, threads, activeRepoPath, byItem, pin
   if (!active?.selected) return repos;
 
   const listed = new Set(active.rawItems.map((item) => `${item.kind}::${item.number}`));
-  const whole = (kind) => listIsWhole(active, kind);
   for (const [key, list] of byItem) {
     const pipe = pickBestPipeline(list);
-    if (listed.has(key) || !shows(pipe, whole(pipe.kind))) continue;
+    if (listed.has(key) || !shows(pipe)) continue;
 
     active.rawItems.push(syntheticItem(pipe, threads[pipe.id] ?? null, active));
   }
