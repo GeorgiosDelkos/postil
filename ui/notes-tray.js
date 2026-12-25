@@ -181,7 +181,7 @@ export function notesTray({
         ? []
         : [groupHeader(left, right), ...notes.map((note) => noteItem(note, cardById.get(note.id)))];
     const parts = [
-      ...(live.length > 0 ? group(inRun, ...runWords(inRun, live)) : []),
+      ...group(inRun, ...runWords(inRun, live)),
       ...group(open, `Open · ${open.length}`),
       ...group(done, `Done · ${done.length}`, "Newest first"),
       ...group(resolved, `Resolved · ${resolved.length}`),
@@ -190,11 +190,12 @@ export function notesTray({
   }
 
   // The header of the notes in the runs under way, `live`: one run says how far it is; several,
-  // side by side, name themselves.
+  // side by side, name themselves. With none live, the notes' runs were read before they ended.
   function runWords(notes, live) {
     const theirs = notes.map((note) => live.find((run) => run.notes?.includes(note.id)));
     const named = [...new Set(theirs.filter(Boolean))];
     const shown = named.length > 0 ? named : live;
+    if (shown.length === 0) return ["In a run"];
     if (shown.length > 1) return [`In ${shown.map((run) => run.id).join(", ")}`];
 
     const [run] = shown;

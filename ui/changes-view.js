@@ -104,14 +104,15 @@ export function changesView({
       },
       close,
     });
-  const { cited, noHunks, moreButton, hunkView, riskLabel, findingCards } = changesHunks({
-    view,
-    viewEl,
-    noteCard,
-    openMemory,
-    aim,
-    redraw,
-  });
+  const { cited, noHunks, hiddenMarks, moreButton, hunkView, riskLabel, findingCards } =
+    changesHunks({
+      view,
+      viewEl,
+      noteCard,
+      openMemory,
+      aim,
+      redraw,
+    });
   const { walkthroughParts } = changesWalkthrough({
     view,
     fileHead,
@@ -120,6 +121,7 @@ export function changesView({
     aim,
     redraw,
     noHunks,
+    hiddenMarks,
     moreButton,
     hunkView,
     riskLabel,
@@ -261,11 +263,12 @@ export function changesView({
     const step = scrollTarget.closest(".changes-step");
     if (step) {
       current = steps().indexOf(step);
-      markCurrent();
     } else {
       const block = scrollTarget.closest(".changes-hunk-block");
       if (block) current = hunks().indexOf(block);
     }
+
+    markCurrent();
 
     requestAnimationFrame(() => {
       if (!scrollTarget.isConnected) return;
@@ -470,12 +473,17 @@ export function changesView({
       return known.value;
     }
 
+    // A file that changed type is two, one deleted and one added: its findings show once, with
+    // the file as it is now.
+    const isReplaced = (file) =>
+      file.status === "deleted" &&
+      files.some((other) => other !== file && other.path === file.path);
     const value = new Map(
       files.map((file) => [
         file,
         {
           notes: notesByLine(file, all, view.shown.side),
-          findings: findingsByLine(file, findings),
+          findings: findingsByLine(file, isReplaced(file) ? [] : findings),
         },
       ]),
     );
@@ -559,7 +567,9 @@ export function changesView({
         grow(fileKey(file));
         redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN));
       };
-      part.append(moreButton(left, more, { collapsed: drawn === 0 }));
+      const entries = file.hunks.map((hunk) => ({ file, hunk }));
+      const hidden = hiddenMarks(entries, marks, [rows]);
+      part.append(moreButton(left, more, { collapsed: drawn === 0, hidden }));
     }
 
     return part;
@@ -574,6 +584,9 @@ export function changesView({
 
     return head;
   }
+
+  const tickBoxOf = (path) =>
+    [...viewEl.querySelectorAll("input[data-viewed]")].find((box) => box.dataset.viewed === path);
 
   // The box that ticks `file` Viewed, which folds it; `onToggle()` draws the file again.
   function viewedBox(file, onToggle) {
@@ -590,9 +603,15 @@ export function changesView({
         return;
       }
 
+      const drops = checkbox.checked && view.composer?.path === file.path;
       if (checkbox.checked) viewedFiles.add(file.path);
       else viewedFiles.delete(file.path);
       onToggle();
+      // Its empty box is let go of, and the view follows what it held back.
+      if (drops) {
+        discardComposer();
+        tickBoxOf(file.path)?.focus({ preventScroll: true });
+      }
     });
     label.append(checkbox, el("span", "", "Viewed"));
 

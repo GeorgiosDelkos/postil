@@ -31,7 +31,7 @@ function mergeStandOf(record) {
 
 // The same for item `selected` of a repository not open: its pull request as the pipelines'
 // summaries say it.
-function elsewhereStandOf(selected) {
+export function elsewhereStandOf(selected) {
   return JSON.stringify(
     [selected.pipeline, selected.openedBy, selected.prReviewPipeline].map(
       (pipe) => pipe?.pullRequest ?? null,

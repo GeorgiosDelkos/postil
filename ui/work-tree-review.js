@@ -38,7 +38,8 @@ export function peerReviewOf(id, runs) {
 // How a review stands by the summaries of its stages alone; run-review.js, `reviewOutcome`,
 // says it from their logs.
 function outcomeOf(stages, findingsCount) {
-  const found = (word) => (findingsCount > 0 ? `${findingsCount} findings · ${word}` : word);
+  const found = (word) =>
+    findingsCount > 0 ? `${countText(findingsCount, "finding")} · ${word}` : word;
   if (stages.some(isLive)) return { icon: "working", tone: "live", label: "Reviewing…" };
 
   if (stages.some((stage) => stage.status === "failed")) {

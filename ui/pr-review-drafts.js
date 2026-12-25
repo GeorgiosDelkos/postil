@@ -201,7 +201,8 @@ export function reviewDrafts({ onRedraw }) {
 
   function retryComments(pr) {
     pullOf(pr.number).error = null;
-    void load(pr);
+    if (isMissing(pr)) void load(pr);
+    else onRedraw();
   }
 
   // ---- What would be posted ------------------------------------------------------------------

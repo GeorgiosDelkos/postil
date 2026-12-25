@@ -408,6 +408,7 @@ function sourceLaneOf(lane, { id, kind, tag, title, past = [], born, ended }) {
     kind,
     tag,
     source: true,
+    blocked: null,
     title: plainTitle(title),
     tone: "done",
     why:

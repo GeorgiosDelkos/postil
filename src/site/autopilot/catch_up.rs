@@ -551,7 +551,7 @@ impl Site {
             return Taken::NoRoom;
         }
 
-        if plan.human_gate && room.gated_repos.contains(&repo_root) {
+        if self.waits_for_a_gate(item, &plan) {
             return Taken::Waits;
         }
 

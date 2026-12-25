@@ -55,6 +55,24 @@ export function sliceDelta(transcript, committed) {
   return tWords.slice(matched).join(" ");
 }
 
+// What was changed in a box between `before` and `after`, which left the caret at `caret`: from
+// `start`, `removed` characters gave way to `added`.
+export function editBetween(before, after, caret) {
+  const shorter = Math.min(before.length, after.length);
+  const most = Math.min(shorter, after.length - caret);
+  let tail = 0;
+  while (tail < most && before.at(-1 - tail) === after.at(-1 - tail)) tail += 1;
+
+  let start = 0;
+  while (start < shorter - tail && before[start] === after[start]) start += 1;
+
+  return {
+    start,
+    removed: before.length - tail - start,
+    added: after.length - tail - start,
+  };
+}
+
 // Optional callback set by `ui/app.js` returning contextual vocabulary strings (open file name,
 // diagram node labels) for `SFSpeechRecognitionRequest.contextualStrings`.
 let contextProvider = () => [];
@@ -125,11 +143,17 @@ export function attachDictation(input, { onError = showError } = {}) {
   let hasPartial = false;
   let lastTranscript = "";
   let committedPrefix = "";
+  // The words of this utterance the engineer typed after or moved on from, `{ start, text,
+  // replaced }` each, taken back when the whole utterance turns out to be a command; and the
+  // box's text as they are placed in it.
+  let committed = [];
+  let seen = "";
   let writing = false;
   let composing = false;
   let pendingEvent = null;
 
-  // Preserved across `cleanup()` if `isFinal` + `state: "idle"` arrive during IME composition.
+  // The last words, kept across `cleanup()`, as is the utterance they end, if `isFinal` and
+  // `state: "idle"` arrive during IME composition.
   let deferredFinal = null;
   let finalInterceptor = null;
 
@@ -158,7 +182,8 @@ export function attachDictation(input, { onError = showError } = {}) {
   // The next words go to the caret, over what is selected there.
   function aimAtCaret() {
     range = caret();
-    replaced = input.value.slice(range.start, range.end);
+    seen = input.value;
+    replaced = seen.slice(range.start, range.end);
     hasPartial = false;
   }
 
@@ -168,17 +193,40 @@ export function attachDictation(input, { onError = showError } = {}) {
     hasPartial = false;
     lastTranscript = "";
     committedPrefix = "";
+    committed = [];
+  }
+
+  // Moves the committed words with a change of the box (`editBetween`); one that changes them
+  // makes them the engineer's own.
+  function moveCommitted({ start, removed, added }) {
+    if (removed === 0 && added === 0) return;
+
+    committed = committed.flatMap((words) => {
+      if (words.start + words.text.length <= start) return [words];
+      if (words.start < start + removed) return [];
+
+      return [{ ...words, start: words.start + added - removed }];
+    });
   }
 
   function commitAtCurrentCaret() {
     if (!range || composing) return;
 
+    if (hasPartial) {
+      const { start, end } = range;
+      committed.push({ start, text: seen.slice(start, end), replaced });
+    }
+
+    moveCommitted(editBetween(seen, input.value, caret().end));
     committedPrefix = lastTranscript;
     aimAtCaret();
   }
 
   function writeInsertion(targetRange, insertText) {
     const next = insertion(input.value, targetRange, insertText);
+    const { start, end } = targetRange;
+    moveCommitted({ start, removed: end - start, added: next.range.end - start });
+    seen = next.text;
     writing = true;
     input.value = next.text;
     if (input.isConnected) input.setSelectionRange(next.range.end, next.range.end);
@@ -193,6 +241,16 @@ export function attachDictation(input, { onError = showError } = {}) {
     if (range && hasPartial && range.end > range.start) writeInsertion(range, replaced);
   }
 
+  // Takes back every word of the utterance that is still in the box as it was heard.
+  function dropUtterance() {
+    dropPartial();
+    while (committed.length > 0) {
+      const { start, text, replaced: before } = committed.pop();
+      const end = start + text.length;
+      if (input.value.slice(start, end) === text) writeInsertion({ start, end }, before);
+    }
+  }
+
   function applyTranscript(text, isFinal) {
     if (!input.isConnected) {
       cancel();
@@ -201,22 +259,22 @@ export function attachDictation(input, { onError = showError } = {}) {
     }
 
     if (composing) {
-      pendingEvent = { text, isFinal, committed: committedPrefix };
-
-      return;
-    }
-
-    const instead = isFinal ? finalInterceptor?.(text) : null;
-    if (instead) {
-      dropPartial();
-      forgetUtterance();
-      instead();
+      pendingEvent = { text, isFinal };
 
       return;
     }
 
     // Detect caret movement mid-drag or during key repeat before overwriting the old range.
     if (range && hasPartial && caretMoved()) commitAtCurrentCaret();
+
+    const instead = isFinal ? finalInterceptor?.(text) : null;
+    if (instead) {
+      dropUtterance();
+      forgetUtterance();
+      instead();
+
+      return;
+    }
 
     lastTranscript = text;
     const delta = sliceDelta(text, committedPrefix);
@@ -254,11 +312,14 @@ export function attachDictation(input, { onError = showError } = {}) {
     }
 
     for (const release of releases.splice(0)) release();
-    if (composing && pendingEvent?.isFinal) deferredFinal = pendingEvent;
+    if (composing && pendingEvent?.isFinal) {
+      deferredFinal = { text: pendingEvent.text, onFinal: finalInterceptor };
+    } else {
+      forgetUtterance();
+    }
 
     const wasActive = active === controller;
     if (wasActive) active = null;
-    forgetUtterance();
     pendingEvent = null;
     finalInterceptor = null;
     setVisual("idle");
@@ -387,10 +448,12 @@ export function attachDictation(input, { onError = showError } = {}) {
   input.addEventListener("compositionend", () => {
     composing = false;
     if (deferredFinal) {
-      const saved = deferredFinal;
+      const { text, onFinal } = deferredFinal;
       deferredFinal = null;
-      const delta = sliceDelta(saved.text, saved.committed);
-      if (delta && input.isConnected) writeInsertion(caret(), delta);
+      finalInterceptor = onFinal;
+      commitAtCurrentCaret();
+      applyTranscript(text, true);
+      finalInterceptor = null;
 
       return;
     }

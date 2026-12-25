@@ -137,7 +137,9 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
     state = "attention";
     headline = "Plan Gate waiting for your approval";
     subline =
-      proposalCount > 0 ? `${proposalCount} judge proposals ready to review` : "Approve or revise";
+      proposalCount > 0
+        ? `${countText(proposalCount, "judge proposal")} ready to review`
+        : "Approve or revise";
   } else if (permOrQuestion) {
     state = "attention";
     headline = permOrQuestion;

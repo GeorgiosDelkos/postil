@@ -1120,12 +1120,14 @@ fn closing_the_window_stops_a_server_whose_handshake_hangs() {
     let repo = TempRepo::new("memory-hung-start");
     let bin = TempDir::new("memory-hung-start-bin");
     let entered = bin.path().join("entered");
+    let sleeper = bin.path().join("sleeper");
     make_fifo(&entered);
     server(
         &bin,
         "hippius-mem 0.7.1",
         &format!(
-            "  *'\"method\":\"initialize\"'*) {}; /bin/sleep 60 & wait ;;",
+            "  *'\"method\":\"initialize\"'*) /bin/sleep 60 & echo $! > {}; {}; wait ;;",
+            sleeper.display(),
             signal_in_stub(&entered, "in")
         ),
     );
@@ -1140,7 +1142,9 @@ fn closing_the_window_stops_a_server_whose_handshake_hangs() {
 
     let started = Instant::now();
     drop(site);
-    wait_gone(&servers(&bin)[0]);
+    // What the server started, in its group: the server itself is reaped only once its output ends,
+    // which a process another test starts meanwhile can hold open (`PIPE_GRACE`, src/child.rs).
+    wait_gone(fs::read_to_string(&sleeper).unwrap().trim());
 
     // Far below the start's limit of 120 s: the close stopped it, not the limit.
     assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());

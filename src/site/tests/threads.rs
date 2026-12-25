@@ -371,7 +371,13 @@ fn a_thread_at_work_keeps_its_first_log_when_its_note_is_deleted() {
 
     // As while a follow-up runs, in this window or another: the thread's lock is held.
     let held = fs::File::create(repo.root.join(".git/postil/threads/R1.lock")).unwrap();
-    held.try_lock().unwrap();
+    // The run that ended lets go of it a moment after its end is told.
+    let deadline = Instant::now() + WAIT;
+    while held.try_lock().is_err() {
+        assert!(Instant::now() < deadline, "the thread's lock stays held");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     let log = repo.root.join(".git/postil/runs/R1.jsonl");
     let (status, body) = delete(&site, "postil://localhost/api/notes?id=N1");
     assert_eq!(status, StatusCode::OK, "{body}");

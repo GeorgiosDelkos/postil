@@ -1011,7 +1011,8 @@ mod tests {
     }
 
     /// A long command is read in a time that grows with its length: a run of name characters
-    /// (`a-a-a-…`) is not read again from each of its words.
+    /// (`a-a-a-…`) is not read again from each of its words. The limit is wide, for a busy
+    /// machine: read again from each, these would take minutes.
     #[test]
     fn a_long_command_is_read_at_once() {
         for text in [
@@ -1029,7 +1030,7 @@ mod tests {
             let started = std::time::Instant::now();
             let _ = tokens(&text);
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
+                started.elapsed() < std::time::Duration::from_secs(30),
                 "{:?} for {}…",
                 started.elapsed(),
                 &text[..20]

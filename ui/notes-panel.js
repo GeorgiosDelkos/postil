@@ -4,7 +4,7 @@
 
 import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
-import { el } from "./dom.js";
+import { el, errorText } from "./dom.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
@@ -233,16 +233,28 @@ export function notesPanel({
       : holdButton("trash", "Delete", act, options);
   }
 
+  // The asks a change note is being made from, by id, each with the button drawn last for it: a
+  // redraw meanwhile must not offer it again.
+  const making = new Map();
+
   function makeNotePill(note) {
     const button = pill("Make a change note", async () => {
+      making.set(note.id, button);
       button.disabled = true;
       try {
         const problem = await makeNoteFromAsk(note);
         if (problem) onError(problem);
+      } catch (error) {
+        onError(errorText(error));
       } finally {
-        button.disabled = false;
+        making.get(note.id).disabled = false;
+        making.delete(note.id);
       }
     });
+    if (making.has(note.id)) {
+      making.set(note.id, button);
+      button.disabled = true;
+    }
 
     return button;
   }

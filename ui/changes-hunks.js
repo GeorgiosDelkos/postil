@@ -42,14 +42,39 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
     return el("div", "changes-notice changes-no-hunks", text);
   }
 
+  // What `entries` have beside their lines that `nodes`, what is drawn of them, do not show yet:
+  // the findings and the notes, counted in words.
+  function hiddenMarks(entries, marks, nodes) {
+    const countOf = (of) =>
+      entries.reduce((sum, { file, hunk }) => {
+        const placed = of(marks.get(file));
+        const each = (hunk?.lines ?? []).map((line) =>
+          line.new === null ? 0 : (placed.get(line.new)?.length ?? 0),
+        );
+
+        return sum + each.reduce((all, count) => all + count, 0);
+      }, 0);
+    const drawn = (selector) =>
+      nodes.reduce((sum, node) => sum + node.querySelectorAll(selector).length, 0);
+    const findings =
+      countOf((mark) => mark.findings.placed) - drawn(".changes-notes > .changes-finding");
+    const notes = countOf((mark) => mark.notes) - drawn(".changes-notes > :not(.changes-finding)");
+
+    return [
+      findings > 0 ? countText(findings, "finding") : null,
+      notes > 0 ? countText(notes, "note") : null,
+    ].filter(Boolean);
+  }
+
   // A button that draws more of a part, of which `count` lines are not drawn yet; `collapsed`
-  // when that is every line of it.
-  function moreButton(count, more, { collapsed }) {
+  // when that is every line of it, and `hidden` says what is beside them (`hiddenMarks`).
+  function moreButton(count, more, { collapsed, hidden }) {
     const next =
       count > LINES_SHOWN
         ? `${LINES_SHOWN} ${collapsed ? "" : "more "}of ${count} lines`
         : `${collapsed ? "" : "the other "}${countText(count, "line")}`;
-    const button = plainButton("button changes-more", `Show ${next}`);
+    const words = [`Show ${next}`, ...hidden].join(" · ");
+    const button = plainButton("button changes-more", words);
     button.addEventListener("click", more);
 
     return button;
@@ -238,5 +263,5 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
     return button;
   }
 
-  return { cited, noHunks, moreButton, hunkView, riskLabel, findingCards };
+  return { cited, noHunks, hiddenMarks, moreButton, hunkView, riskLabel, findingCards };
 }

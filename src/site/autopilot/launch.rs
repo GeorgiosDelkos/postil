@@ -24,11 +24,6 @@ pub(super) struct LaunchRoom {
     pub(super) running: usize,
     /// The repositories with one running, which take no second.
     pub(super) running_repos: HashSet<PathBuf>,
-    /// The repositories with a plan that waits at its Plan Gate, which take no second plan
-    /// that would stop there: the engineer reads one at a time, and a repository with twenty
-    /// urgent issues would otherwise be planned twenty times over before the first is read.
-    /// Anything else launches there.
-    pub(super) gated_repos: HashSet<PathBuf>,
 }
 
 impl LaunchRoom {
@@ -145,8 +140,19 @@ impl Site {
             max: ap.max_pipelines(),
             running,
             running_repos,
-            gated_repos: self.repos_with_a_gate_waiting(),
         }
+    }
+
+    /// Whether `plan` would stop at its Plan Gate while another plan of `item`'s repository waits
+    /// at its own: the engineer reads one at a time, and a repository with twenty urgent issues
+    /// would otherwise be planned twenty times over before the first is read. Anything else
+    /// launches there. The repository's runner is asked, made when none is live, as after a
+    /// restart: a plan that waits outlasts the window that started it.
+    pub(super) fn waits_for_a_gate(&self, item: &HubItem, plan: &AutopilotPlan) -> bool {
+        plan.human_gate
+            && self
+                .runner_for_repo(Path::new(&item.repo_path))
+                .is_ok_and(|runner| runner.has_pipeline_at_gate())
     }
 
     /// Returns a duplicate-skip reason when `plan` should not launch because `item` already
@@ -399,7 +405,7 @@ impl Site {
             return Some((AutopilotOutcome::DeferredConcurrency, why));
         }
 
-        if plan.human_gate && room.gated_repos.contains(&repo_root) {
+        if self.waits_for_a_gate(item, plan) {
             let why = "Deferred: a plan in this repository waits for your approval".to_owned();
 
             return Some((AutopilotOutcome::DeferredConcurrency, why));

@@ -1483,6 +1483,12 @@ holdToTalk({
         if (normalizeVoice(text) !== "save") return null;
 
         return () => {
+          if (!state.composer?.text.trim()) {
+            showToast("Nothing to save.");
+
+            return;
+          }
+
           showToast("Save");
           code.closeComposer({ save: true });
         };

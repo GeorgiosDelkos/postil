@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { attachDictation, insertion, sliceDelta, startDictationFor } from "./dictation.js";
+import {
+  attachDictation,
+  editBetween,
+  insertion,
+  sliceDelta,
+  startDictationFor,
+} from "./dictation.js";
 
 test("insertion preserves text before and after the caret", () => {
   const first = insertion("before  after", { start: 7, end: 7 }, "spoken");
@@ -48,6 +54,13 @@ test("sliceDelta handles case changes, punctuation revisions, and word boundarie
   assert.equal(sliceDelta("hello", "hello"), "");
 });
 
+test("editBetween finds what was typed or deleted at the caret, also beside the same letters", () => {
+  assert.deepEqual(editBetween("save", "ssave", 1), { start: 0, removed: 0, added: 1 });
+  assert.deepEqual(editBetween("save", "savee", 5), { start: 4, removed: 0, added: 1 });
+  assert.deepEqual(editBetween("a save b", "a b", 2), { start: 2, removed: 5, added: 0 });
+  assert.deepEqual(editBetween("save", "save", 2), { start: 2, removed: 0, added: 0 });
+});
+
 // A page with just what `attachDictation` touches: text boxes, and the bridge's calls.
 function fakePage() {
   const node = () => ({
@@ -87,6 +100,84 @@ function fakePage() {
 
   return { document: { createElement: node, createElementNS: node }, bridge, box, emit };
 }
+
+// Runs `act(page, box)` on a page with a box that dictates, whose spoken "save" saves it: resolves
+// to what the box held at each save.
+function savedBySaying(act) {
+  const saved = { document: globalThis.document, window: globalThis.window };
+  const page = fakePage();
+  globalThis.document = page.document;
+  globalThis.window = { postil: { dictation: page.bridge } };
+  try {
+    const listeners = new Map();
+    const box = page.box();
+    box.addEventListener = (type, listener) => listeners.set(type, listener);
+    box.tell = (type) => listeners.get(type)?.({ type });
+    // As typed or picked by the engineer: the text and the caret after it.
+    box.edit = (value, caret) => {
+      box.value = value;
+      box.setSelectionRange(caret, caret);
+      box.tell("input");
+    };
+    attachDictation(box);
+    box.value = "fix it. ";
+    box.setSelectionRange(8, 8);
+    const held = [];
+    startDictationFor(box, {
+      onFinal: (text) => (text.toLowerCase() === "save" ? () => held.push(box.value) : null),
+    });
+    const say = (text, isFinal) => page.emit({ type: "transcript", text, isFinal });
+    act({ box, say, idle: () => page.emit({ type: "state", state: "idle" }) });
+
+    return { held, value: box.value };
+  } finally {
+    page.emit({ type: "state", state: "idle" });
+    globalThis.document = saved.document;
+    globalThis.window = saved.window;
+  }
+}
+
+test("a spoken save leaves the note though one typed or moved the caret while it was heard", () => {
+  const typedAfter = savedBySaying(({ box, say }) => {
+    say("save", false);
+    box.edit("fix it. save now", 16);
+    say("save", true);
+  });
+  assert.deepEqual(typedAfter.held, ["fix it.  now"]);
+
+  const typedBefore = savedBySaying(({ box, say }) => {
+    say("save", false);
+    box.setSelectionRange(0, 0);
+    box.tell("keyup");
+    box.edit("Please fix it. save", 7);
+    say("Save", true);
+  });
+  assert.deepEqual(typedBefore.held, ["Please fix it. "]);
+
+  // Words the engineer changed are the engineer's.
+  const changed = savedBySaying(({ box, say }) => {
+    say("save", false);
+    box.edit("fix it. saves", 13);
+    box.edit("fix it. sves", 9);
+    say("save", true);
+  });
+  assert.deepEqual(changed.held, ["fix it. sves"]);
+});
+
+test("a spoken save heard while an input method composes is not written, and saves after", () => {
+  const { held, value } = savedBySaying(({ box, say, idle }) => {
+    say("save", false);
+    box.tell("compositionstart");
+    say("save", true);
+    idle();
+    assert.equal(box.value, "fix it. save", "nothing is changed under the input method");
+    box.value = "fix it. save漢";
+    box.setSelectionRange(13, 13);
+    box.tell("compositionend");
+  });
+  assert.deepEqual(held, ["fix it. 漢"]);
+  assert.equal(value, "fix it. 漢");
+});
 
 test("a box started while another records keeps its options once the other is idle", () => {
   const saved = { document: globalThis.document, window: globalThis.window };
