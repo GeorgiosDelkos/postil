@@ -9,7 +9,8 @@ import { onLines } from "./note-place.js";
 // "added", "deleted" or "modified"; a hunk is `{ header, oldStart,
 // oldCount, newStart, newCount, lines }`, with its header's ranges, and a line is `{ kind, old,
 // new, text }` with `kind` "context", "add" or "del" and the line numbers it has on each side
-// (null on the side it is not on). A side with no lines (a new file's old side, a deleted or
+// (null on the side it is not on). A binary file has `contents` too, git's names of what it
+// held before and holds after. A side with no lines (a new file's old side, a deleted or
 // emptied file's new side) has count 0.
 //
 // `tooLarge` lists the files the server sent without their hunks, the diff being over what a
@@ -21,6 +22,7 @@ export function parsePatch(patch, tooLarge = []) {
   let hunk = null;
   let old = 0;
   let next = 0;
+  let contents = "";
   for (const line of patch.split("\n")) {
     if (line.startsWith("diff --git ")) {
       file = {
@@ -43,9 +45,10 @@ export function parsePatch(patch, tooLarge = []) {
 
     if (hunk === null) {
       // The lines between `diff --git` and the first hunk say what kind of change it is.
-      if (line.startsWith("new file mode")) file.status = "added";
+      if (line.startsWith("index ")) contents = line.slice("index ".length);
+      else if (line.startsWith("new file mode")) file.status = "added";
       else if (line.startsWith("deleted file mode")) file.status = "deleted";
-      else if (line.startsWith("Binary files ")) file.binary = true;
+      else if (line.startsWith("Binary files ")) Object.assign(file, { binary: true, contents });
       else if (line.startsWith("old mode ")) file.modes = [line.slice("old mode ".length), ""];
       else if (line.startsWith("new mode ") && file.modes)
         file.modes[1] = line.slice("new mode ".length);

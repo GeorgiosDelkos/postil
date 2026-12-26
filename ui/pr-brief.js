@@ -11,6 +11,7 @@ import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdow
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
 import { ownReviews } from "./pr-own-review.js";
+import { viewedFiles } from "./pr-viewed.js";
 import { uiIcon } from "./ui-icons.js";
 
 // A change of this many lines at most is shown whole at once; of a longer one, each file opens
@@ -79,6 +80,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const words = new Map();
   // What draws the lines of a file's row once it is open.
   const drawing = new WeakMap();
+  // By pull request, where the engineer is in its changes, through the pushes to it: the files
+  // `open` with how many of their entries are drawn, those `asked` for, and the control that had
+  // the focus (`held`) when they began to be read again.
+  const places = new Map();
+  const viewed = viewedFiles();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talkOf } = conversations;
   const { ownReviewSection, numberButton, writtenOn, isCommented } = ownReviews({
@@ -95,6 +101,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // The commit whose changes are shown of `item`: GitHub may have a newer one than the Hub.
   function headOf(item) {
     return diffs.get(diffKey(item))?.head ?? item.headOid;
+  }
+
+  function placeIn(pull) {
+    if (!places.has(pull)) places.set(pull, { open: new Map(), asked: new Set(), held: null });
+
+    return places.get(pull);
   }
 
   function dropOldest(kept) {
@@ -116,7 +128,6 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       section: null,
       drawnFor: null,
       wanted: null,
-      asked: new Set(),
     };
     diffs.set(key, read);
     dropOldest(diffs);
@@ -234,9 +245,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     read.wanted = file ? null : { path, place };
     if (!file) {
       // One of a change of many files has no row until it is asked for.
-      const isLeftOut = read.files?.some((each) => each.path === path) && !read.asked.has(path);
+      const { asked } = placeIn(read.pull);
+      const isLeftOut = read.files?.some((each) => each.path === path) && !asked.has(path);
       if (isLeftOut) {
-        read.asked.add(path);
+        asked.add(path);
         redraw();
       }
 
@@ -282,7 +294,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   function changesSection(item) {
     const read = diffOf(item);
     const lookAt = briefOf(item)?.lookAt ?? [];
-    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, read.asked.size]);
+    const place = placeIn(read.pull);
+    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, place.asked.size]);
     if (read.section && read.drawnFor === drawnFor) {
       // Lines whose colours came while another item was open have none yet.
       requestAnimationFrame(() => void highlightDiffContainer(read.section));
@@ -290,11 +303,26 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       return read.section;
     }
 
-    const wasOpen = new Set(
-      [...(read.section?.querySelectorAll(".brief-file[open]") ?? [])].map((f) => f.dataset.path),
-    );
+    // Pushed to while it is read, what was open stays open, and the page keeps its height until
+    // the new changes are here.
+    const others = [...diffs.values()].filter((each) => each !== read && each.pull === read.pull);
+    const last = read.section ?? others.find((each) => each.section)?.section;
+    if (last?.querySelector(".brief-file")) {
+      const open = [...last.querySelectorAll(".brief-file[open]")];
+      place.open = new Map(open.map((file) => [file.dataset.path, drawnIn(file)]));
+    }
+
     const section = el("section", "brief-changes");
-    section.append(changesHead(item));
+    const count = el("span", "brief-quiet");
+    // How many files it has, and how many the engineer is done with.
+    const showCount = () => {
+      const all = read.files ?? [];
+      const done = all.filter((file) => viewed.standingOf(read.pull, file) === "viewed").length;
+      const says = done > 0 ? ` · ${done === all.length + read.cut ? "all" : done} viewed` : "";
+      count.textContent = `${filesLabel(item.changedFiles ?? 0)}${says}`;
+    };
+    showCount();
+    section.append(changesHead(item, count));
     if (read.error) {
       const retry = pill(
         "Try again",
@@ -309,12 +337,20 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       section.append(line);
     } else if (!read.files) {
       section.append(el("div", "brief-says", "Reading the changes…"));
+      if (last) section.style.minHeight = `${last.offsetHeight}px`;
+      const { activeElement } = document;
+      if (last?.contains(activeElement)) {
+        const keyed = activeElement.closest("[data-focus-key]") ?? activeElement;
+        const row = activeElement.closest(".brief-file")?.querySelector("summary");
+        place.held = keyed.dataset.focusKey ?? row?.dataset.focusKey ?? null;
+      }
     } else {
-      section.append(...fileRows(item, read, lookAt, wasOpen));
+      section.append(...fileRows(item, read, { lookAt, place, onViewed: showCount }));
+      if (place.held) requestAnimationFrame(() => giveBackFocus(section, place));
     }
 
     // The boxes of its comments are in this one now.
-    for (const each of diffs.values()) if (each.pull === read.pull) each.section = null;
+    for (const each of others) each.section = null;
 
     Object.assign(read, { section, drawnFor });
     if (read.files && read.wanted) {
@@ -328,18 +364,27 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return section;
   }
 
-  function changesHead(item) {
+  // How many entries of its diff the row `file` shows.
+  const drawnIn = (file) => file.querySelectorAll(".changes-line, .changes-hunk").length;
+
+  // The focus goes back to what had it before the changes were read again, unless the engineer
+  // went on elsewhere.
+  function giveBackFocus(section, place) {
+    const { held } = place;
+    place.held = null;
+    if (document.activeElement !== document.body) return;
+
+    const node = section.querySelector(`[data-focus-key="${CSS.escape(held)}"]`);
+    node?.focus({ preventScroll: true });
+  }
+
+  function changesHead(item, count) {
     const head = el("header", "brief-section-head");
     const added = item.additions ?? 0;
     const removed = item.deletions ?? 0;
     const size = el("span", "brief-size num");
     size.append(el("span", "is-added", `+${added}`), el("span", "is-removed", `−${removed}`));
-    head.append(
-      uiIcon("diff"),
-      el("strong", "", "Changes"),
-      el("span", "brief-quiet", filesLabel(item.changedFiles ?? 0)),
-      size,
-    );
+    head.append(uiIcon("diff"), el("strong", "", "Changes"), count, size);
     if (added + removed > 0) {
       const bar = el("span", "brief-bar");
       bar.setAttribute("aria-hidden", "true");
@@ -352,17 +397,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return head;
   }
 
-  function fileRows(item, { files, cut, asked }, lookAt, wasOpen) {
+  function fileRows(item, { pull, files, cut }, { lookAt, place, onViewed }) {
     const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
-    const looked = new Set([...asked, ...lookAt.map(({ path }) => path)]);
+    const looked = new Set([...place.asked, ...lookAt.map(({ path }) => path)]);
     const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
     const rows = shown.map((file) =>
-      fileRow(
-        item,
-        file,
-        lookAt.filter(({ path }) => path === file.path).map(({ note }) => note),
-        lines <= OPEN_LINES || wasOpen.has(file.path),
-      ),
+      fileRow(item, file, {
+        notes: lookAt.filter(({ path }) => path === file.path).map(({ note }) => note),
+        isOpen:
+          place.open.has(file.path) ||
+          (lines <= OPEN_LINES && viewed.standingOf(pull, file) !== "viewed"),
+        drawn: place.open.get(file.path) ?? 0,
+        onViewed,
+      }),
     );
     const more = cut + files.length - shown.length;
     if (more > 0) {
@@ -375,8 +422,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // File `file` of the diff of `item`, `notes` what to look at in it; its lines are drawn when it
-  // opens.
-  function fileRow(item, file, notes, isOpen) {
+  // opens, `drawn` of them at least. `onViewed()` runs once it was ticked Viewed, or no longer is.
+  function fileRow(item, file, { notes, isOpen, drawn, onViewed }) {
     const [icon, tone, word] = STATUS[file.status] ?? STATUS.modified;
     const row = el("details", "brief-file");
     row.dataset.path = file.path;
@@ -386,7 +433,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     head.title = [`${word}: ${file.path}`, moved].filter(Boolean).join("\n");
     const cut = file.path.lastIndexOf("/") + 1;
     const path = el("span", "brief-file-path");
-    path.append(el("span", "brief-quiet", file.path.slice(0, cut)), file.path.slice(cut));
+    path.append(
+      el("span", "brief-quiet", file.path.slice(0, cut)),
+      el("span", "", file.path.slice(cut)),
+    );
     const size = el("span", "brief-size num");
     size.append(
       el("span", "is-added", `+${file.added}`),
@@ -400,7 +450,24 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       head.append(flag);
     }
 
-    head.append(size, uiIcon("chevronDown", "brief-chevron"));
+    // Folded from far down in it, what follows would pass by: its row stays in sight.
+    const fold = () => {
+      row.open = false;
+      row.scrollIntoView({ block: "nearest" });
+    };
+    head.addEventListener("click", (event) => {
+      if (!row.open || event.defaultPrevented) return;
+
+      event.preventDefault();
+      fold();
+    });
+    const [news, button] = viewedTick(pullOf(item), file, (isViewed) => {
+      if (isViewed) fold();
+      else row.open = true;
+
+      onViewed();
+    });
+    head.append(news, size, button, uiIcon("chevronDown", "brief-chevron"));
     row.append(head);
 
     let isDrawn = false;
@@ -423,7 +490,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       const last = entriesOf(file).findLastIndex(
         (entry) => entry.header === undefined && isCommented(item, file.path, entry),
       );
-      drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1));
+      drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1, drawn));
     };
     drawing.set(row, draw);
     row.addEventListener("toggle", draw);
@@ -431,6 +498,33 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     draw();
 
     return row;
+  }
+
+  // The button that ticks `file` of `pull` Viewed, or takes that back, and before it, when the
+  // file has other changes than those viewed, a word of that. `onTick(isViewed)` runs after.
+  function viewedTick(pull, file, onTick) {
+    const news = el("span", "brief-flag");
+    news.append(uiIcon("refresh"), el("span", "", "Changed since you viewed it"));
+    const button = plainButton("brief-viewed");
+    button.append(uiIcon("check"), el("span", "", "Viewed"));
+    button.dataset.focusKey = `brief-viewed:${file.path}`;
+    const show = () => {
+      const standing = viewed.standingOf(pull, file);
+      news.hidden = standing !== "changed";
+      button.setAttribute("aria-pressed", String(standing === "viewed"));
+    };
+    button.addEventListener("click", (event) => {
+      // The row it is in would open or fold.
+      event.preventDefault();
+      // As it is shown: another window may have ticked it since.
+      const isViewed = button.getAttribute("aria-pressed") !== "true";
+      viewed.mark(pull, file, isViewed);
+      show();
+      onTick(isViewed);
+    });
+    show();
+
+    return [news, button];
   }
 
   // A hunk's header is an entry of `file`, as each of its lines is.

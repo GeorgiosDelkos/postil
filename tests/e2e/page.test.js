@@ -15968,6 +15968,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const asked = [];
   // The commit GitHub's diff is of, which the Hub may not know yet.
   let shownHead = head;
+  let longLines = 600;
   const file = (name, lines) =>
     `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1,${lines} @@\n-old\n` +
     "+new\n".repeat(lines);
@@ -15976,7 +15977,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     asked.push(number);
 
     const many = Array.from({ length: 100 }, (_, at) => file(`many/${at}.txt`, 1)).join("");
-    const diff = file("ci.yml", 1) + file("long.txt", 600) + many;
+    const diff = file("ci.yml", 1) + file("long.txt", longLines) + many;
 
     return route.fulfill({ json: { diff, cut: 1, head: shownHead } });
   });
@@ -16283,11 +16284,43 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await dock.locator(".is-main", { hasText: "Merge" }).waitFor();
   assert.match(await hub.locator(".brief.tone-done").innerText(), /Trivial, no review needed/);
 
-  // Pushed to since, the brief is of an older commit: grey, and the review leads again.
+  // Far down in a file its row is still there, to tick it Viewed: it folds, and stays in sight.
+  const row = (path) => hub.locator(`.brief-file[data-path="${path}"]`);
+  const viewed = (path) => row(path).locator(".brief-viewed");
+  await viewed("ci.yml").click();
+  assert.equal(await row("ci.yml").getAttribute("open"), null, "a tick opens no file");
+  await row("long.txt").locator(".brief-file-path").click();
+  await row("long.txt")
+    .locator('.changes-line[data-new="300"]')
+    .evaluate((line) => line.scrollIntoView({ block: "center" }));
+  await viewed("long.txt").click();
+  assert.equal(await row("long.txt").getAttribute("open"), null);
+  const isInSight = await row("long.txt").evaluate((node) => {
+    const { top, bottom } = node.closest(".hub-stage-wb-body").getBoundingClientRect();
+    const at = node.getBoundingClientRect();
+
+    return at.top >= top && at.bottom <= bottom;
+  });
+  assert.equal(isInSight, true);
+  assert.match(await hub.locator(".brief-changes").innerText(), /2 files · 2 viewed/);
+
+  // Pushed to since, the brief is of an older commit: grey, and the review leads again. Of the
+  // files viewed, the one with other changes now says so, and what was open is open again.
+  longLines = 601;
+  await row("long.txt").locator(".brief-file-path").click();
+  await row("long.txt").locator(".brief-more").click();
+  await viewed("many/0.txt").focus();
   items = items.map((each) => ({ ...each, headOid: "b".repeat(40), revision: "2" }));
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".brief.tone-rest", { hasText: "Not evaluated yet" }).waitFor();
   await hub.locator(".spine-stage.tone-rest", { hasText: "Review" }).waitFor();
+  await row("long.txt").getByText("Changed since you viewed it").waitFor();
+  assert.equal(await viewed("long.txt").getAttribute("aria-pressed"), "false");
+  assert.equal(await viewed("ci.yml").getAttribute("aria-pressed"), "true");
+  await row("long.txt").locator('.changes-line[data-new="600"]').waitFor();
+  await page.waitForFunction(
+    () => document.activeElement.dataset.focusKey === "brief-viewed:many/0.txt",
+  );
 });
 
 test("a failed check's log is read when asked for, and shown under it", async (t) => {
