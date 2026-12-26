@@ -772,6 +772,39 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(summarizePostFixReview(null).done, false);
 });
 
+test("the engineer's own review of a pull request counts for the commit it is of", () => {
+  const checks = [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }];
+  const says = (own, more = {}, reader = null) => {
+    const ownReview = { headOid: "a", at: 100, ...own };
+    const pull = { kind: "pullRequest", number: 7, isDraft: false, headOid: "a", checks };
+    const linkedPrItem = { ...pull, ownReview, ...more };
+    const { stages } = buildItemTimeline(issueItem({ linkedPrItem, prReviewPipeline: reader }));
+    const stage = stages.find((each) => each.id === "review_ci");
+
+    return [stage.next, stage.state];
+  };
+  const approve = { verdict: "approve" };
+  assert.deepEqual(says(approve), ["merge", "done"]);
+  assert.deepEqual(says(approve, { headOid: "b" }), ["review", "attention"]);
+  assert.deepEqual(says({ verdict: "requestChanges" }), ["fix", "attention"]);
+  // Another's request for changes stands beside an approval.
+  assert.deepEqual(says(approve, { reviewDecision: "CHANGES_REQUESTED" }), ["fix", "attention"]);
+
+  // An agent's findings the engineer had before them when they approved are settled; later ones
+  // are not.
+  const reader = (createdAt) => ({
+    id: "R3",
+    kind: "pullRequest",
+    status: "completed",
+    stages: [],
+    findings: [{ id: "F1", text: "Leaks" }],
+    headOid: "a",
+    createdAt,
+  });
+  assert.deepEqual(says(approve, {}, reader(50)), ["merge", "done"]);
+  assert.deepEqual(says(approve, {}, reader(150)), ["submit", "attention"]);
+});
+
 test("a pull request GitHub holds is not said to be ready to merge", () => {
   const checks = [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }];
   const stagesOf = (more, reader = {}) => {

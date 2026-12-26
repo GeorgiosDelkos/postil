@@ -839,6 +839,57 @@ fn a_pull_request_of_no_thread_is_merged_at_the_commit_shown_and_leaves_the_hub(
     );
 }
 
+/// The engineer's own review goes to GitHub for a pull request of any followed repository, on the
+/// commit they saw; an approval is kept with it, and a comment changes nothing.
+#[test]
+fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull_request() {
+    const PR_REVIEW: &str = "postil://localhost/api/pr/review";
+    let (repo, site, _nudges, gh, _bare) = published("pull-own-review");
+    let other = TempRepo::new("pull-own-review-other");
+    other.write("b.txt", "b\n");
+    other.commit();
+    hub_lists_pull(&site, &other.root, 9, "def");
+    let kept = || {
+        let root = site_root(&other.root);
+        let item = site.hub.find_item(&root, WorkKind::PullRequest, 9).unwrap();
+
+        item.own_review.map(|own| (own.head_oid, own.verdict))
+    };
+    let route = in_repo(PR_REVIEW, &other.root);
+    let ask = |head: &str, verdict: &str, body: &str| {
+        let request = serde_json::json!({
+            "number": 9, "head": head, "verdict": verdict, "body": body,
+        });
+
+        post(&site, &route, &request.to_string())
+    };
+
+    // Pushed to since, or of another repository: nothing is posted.
+    let (status, body) = ask("old", "approve", "");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("other commits"), "{body}");
+    let here = r#"{"number": 9, "head": "def", "verdict": "approve", "body": ""}"#;
+    assert_eq!(post(&site, PR_REVIEW, here).0, StatusCode::BAD_REQUEST);
+
+    let (status, body) = ask("def", "comment", "Nice");
+    assert_eq!((status, kept()), (StatusCode::OK, None), "{body}");
+
+    fs::write(gh.join("fail"), "").unwrap();
+    assert_ne!(ask("def", "approve", "").0, StatusCode::OK);
+    assert_eq!(kept(), None);
+    fs::remove_file(gh.join("fail")).unwrap();
+
+    let approve = crate::github::PrReviewVerdict::Approve;
+    let (status, body) = ask("def", "approve", "");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(kept(), Some(("def".to_owned(), approve)));
+
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    let posts = calls.lines().filter(|call| call.contains("POST")).count();
+    assert_eq!(posts, 3, "the one that failed among them: {calls}");
+    drop(repo);
+}
+
 /// `gh pr merge` ends well when it only queued the pull request: nothing is recorded as merged
 /// or cleaned up, by a thread's merge or by number, until GitHub merges it.
 #[test]

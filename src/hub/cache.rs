@@ -158,6 +158,9 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             {
                 item.brief.clone_from(&old.brief);
             }
+            if item.own_review.is_none() && old.head_oid == item.head_oid {
+                item.own_review.clone_from(&old.own_review);
+            }
             if item.settled_checks.is_none() {
                 item.settled_checks.clone_from(&old.settled_checks);
             }

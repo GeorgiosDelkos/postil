@@ -3346,17 +3346,7 @@ impl Runner {
             return Err(Error::BadRequest("there is no PR #0".to_owned()));
         }
 
-        if !lock(&self.submitting_reviews).insert(request.number) {
-            return Err(Error::PipelineConflict(format!(
-                "a review of PR #{} is being posted already: wait for it",
-                request.number
-            )));
-        }
-
-        let _posting = SubmitReservation {
-            runner: self,
-            number: request.number,
-        };
+        let _posting = self.reserve_review(request.number)?;
 
         // The pipeline's head commit and diff place the inline comments: another PR's would
         // pin the review to a commit that is not this PR's, or fold comments wrongly.
@@ -3417,6 +3407,50 @@ impl Runner {
         self.pipeline_changed();
 
         Ok(outcome)
+    }
+
+    /// Posts the engineer's own review of pull request `number`, of commit `head`, the one they
+    /// read ([`github::post_own_review`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] while a review of it is being posted from this window already;
+    /// [`Error::NoGh`] and as [`github::post_own_review`].
+    pub(crate) fn post_own_review(
+        &self,
+        number: u64,
+        verdict: PrReviewVerdict,
+        head: &str,
+        body: &str,
+    ) -> Result<()> {
+        let _posting = self.reserve_review(number)?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+
+        github::post_own_review(
+            &gh,
+            self.repo.root(),
+            &search_path,
+            number,
+            verdict,
+            head,
+            body,
+        )
+    }
+
+    /// Keeps any other review of pull request `number` from being posted from this window until
+    /// what it returns is dropped.
+    fn reserve_review(&self, number: u64) -> Result<SubmitReservation<'_>> {
+        if !lock(&self.submitting_reviews).insert(number) {
+            return Err(Error::PipelineConflict(format!(
+                "a review of PR #{number} is being posted already: wait for it"
+            )));
+        }
+
+        Ok(SubmitReservation {
+            runner: self,
+            number,
+        })
     }
 
     /// The head commit and the diff of pipeline `pid`, whose review `request` posts.

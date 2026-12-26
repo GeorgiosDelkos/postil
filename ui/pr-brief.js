@@ -10,6 +10,7 @@ import { fetchJson } from "./hub-load.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
+import { ownReviews } from "./pr-own-review.js";
 import { uiIcon } from "./ui-icons.js";
 
 // A change of this many lines at most is shown whole at once; of a longer one, each file opens
@@ -77,7 +78,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const words = new Map();
   // What draws the lines of a file's row once it is open.
   const drawing = new WeakMap();
-  const { conversationSection } = prConversations({ filesOf: diffOf, showFile, redraw });
+  const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
+  const { conversationSection, talkOf } = conversations;
+  const { ownReviewSection } = ownReviews({ redraw, onPosted: conversations.readNow });
 
   const diffKey = (item) =>
     [item.repoPath, item.number, item.headOid ?? "", item.baseRef ?? ""].join("\n");
@@ -118,7 +121,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
-  // look at, and `rest`, the issues it is for, what was said of it, its changes and its words.
+  // look at, and `rest`, the issues it is for, what was said of it, its changes, its words
+  // and the engineer's own review.
   // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
   // `within` the item whose page this is, an issue's for the pull request it is built in.
   function briefParts(item, { reviewed = false, isBusy = false, within = null } = {}) {
@@ -131,8 +135,16 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         ...issuesSection(item, within),
         ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
         aboutSection(item),
+        ...(isOpen ? ownReviewOnceKnown(item) : []),
       ],
     };
+  }
+
+  // The engineer's own review, once it is known whether they opened the pull request.
+  function ownReviewOnceKnown(item) {
+    const { talk, error } = talkOf(item);
+
+    return talk || error ? [ownReviewSection(item, { isOwn: talk?.isOwn })] : [];
   }
 
   function verdictCard(item, reviewed, isBusy) {

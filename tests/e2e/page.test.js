@@ -16147,6 +16147,48 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     ]);
   assert.ok(widest <= view + 1, `${widest} is past the window's ${view}`);
 
+  // The engineer's own review: words for a comment, none needed to approve, two clicks for that.
+  // One refused keeps the words; one taken turns the stage green.
+  const posts = [];
+  let refusal = "gh is offline";
+  await page.route(/\/api\/pr\/review/, (route) => {
+    posts.push([
+      new URL(route.request().url()).searchParams.get("repo"),
+      route.request().postDataJSON(),
+    ]);
+    if (refusal) return route.fulfill({ status: 502, body: refusal });
+
+    items = items.map((each) =>
+      each.number === 55
+        ? { ...each, ownReview: { headOid: head, verdict: "approve", at: Date.now() / 1000 } }
+        : each,
+    );
+
+    return route.fulfill({ json: { ok: true } });
+  });
+  const own = hub.locator(".brief-own");
+  const act = (name) => own.locator("button", { hasText: name });
+  assert.equal(await act("Comment").isDisabled(), true);
+  assert.equal(await act("Ask for changes").isDisabled(), true);
+  await own.locator("textarea").fill("Reads well");
+  assert.equal(await act("Comment").isEnabled(), true);
+  await act("Approve").click();
+  assert.deepEqual(posts, []);
+  await act("Confirm approve").click();
+  await own.getByText("Not posted: gh is offline").waitFor();
+  assert.equal(await own.locator("textarea").inputValue(), "Reads well");
+  refusal = null;
+  await act("Approve").click();
+  await act("Confirm approve").click();
+  await own.getByText("You approved it").waitFor();
+  assert.equal(await own.locator("textarea").inputValue(), "");
+  assert.deepEqual(posts[1], [
+    repo.root,
+    { number: 55, head, verdict: "approve", body: "Reads well" },
+  ]);
+  await page.evaluate(() => window.postil.hubChanged());
+  await hub.locator(".spine-stage.tone-done", { hasText: "Review" }).waitFor();
+
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("button", { hasText: "Open issue #12" }).click();
   await hub.locator(".spine-stage", { hasText: "Build" }).waitFor();

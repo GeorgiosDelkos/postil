@@ -237,6 +237,9 @@ pub(crate) struct HubItem {
     /// What an evaluation of a pull request tells its reviewer, of the commit it names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) brief: Option<brief::PrBrief>,
+    /// What the engineer said of this pull request from here, of the commit it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) own_review: Option<OwnReview>,
     /// True while a background AI evaluation is currently running for this item (never persisted).
     #[serde(
         skip_deserializing,
@@ -260,6 +263,19 @@ pub(crate) struct HubItem {
     /// `settling`, and before a full fetch in this process. Never persisted.
     #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_as_of: Option<u64>,
+}
+
+/// The engineer's own approval of a pull request, or request for changes to it, posted from its
+/// page. GitHub's word on it comes at the next read, and says nothing of an approval where the
+/// repository asks for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OwnReview {
+    /// The commit it is of.
+    pub(crate) head_oid: String,
+    pub(crate) verdict: crate::github::PrReviewVerdict,
+    /// When it was posted, in seconds since the epoch.
+    pub(crate) at: u64,
 }
 
 impl HubItem {
@@ -2258,6 +2274,19 @@ impl HubManager {
                     && item.base_ref == read.base_ref
             },
             |slot| slot.brief = Some(brief.clone()),
+        );
+    }
+
+    /// Stores what the engineer said of pull request `number` of `repo_path`, unless it is at
+    /// another commit by now.
+    pub(crate) fn set_own_review(&self, repo_path: &str, number: u64, review: &OwnReview) {
+        self.change_item(
+            repo_path,
+            |item| {
+                item.is(WorkKind::PullRequest, number)
+                    && item.head_oid.as_deref() == Some(&review.head_oid)
+            },
+            |slot| slot.own_review = Some(review.clone()),
         );
     }
 

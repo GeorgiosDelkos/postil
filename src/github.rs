@@ -358,6 +358,10 @@ pub(crate) struct GhPrTalk {
     /// How many more are: teams, and those GitHub does not name to this reader.
     #[serde(rename = "awaitedOthers")]
     pub(crate) awaited_others: usize,
+    /// Whether the engineer opened it: GitHub takes no approval of one's own pull request, and no
+    /// request for changes to it.
+    #[serde(rename = "isOwn")]
+    pub(crate) is_own: bool,
 }
 
 /// An approval of a pull request, or a request for changes to it.
@@ -1484,7 +1488,7 @@ fn fetch_standing(
     for _ in 0..MAX_THREAD_PAGES {
         let query = format!(
             "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ \
-             headRefOid reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
+             headRefOid viewerDidAuthor reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
              nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
              latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
              authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
@@ -1562,6 +1566,7 @@ fn reviews_of(pull: &Value) -> GhPrTalk {
         reviews,
         awaited,
         awaited_others,
+        is_own: flag(pull, "viewerDidAuthor"),
     }
 }
 
@@ -1823,7 +1828,8 @@ use reviews::{
     settle, timed_out, unquote_c_style,
 };
 pub(crate) use reviews::{
-    PrReviewSubmission, diff_header_path, remote_url_host, submit_pr_review, url_host,
+    PrReviewSubmission, diff_header_path, post_own_review, remote_url_host, submit_pr_review,
+    url_host,
 };
 
 fn parse_issue_value(item: &Value) -> Option<GhIssue> {

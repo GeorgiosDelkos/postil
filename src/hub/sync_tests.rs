@@ -2204,6 +2204,12 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         look_at: Vec::new(),
     });
 
+    prev_pr.own_review = Some(OwnReview {
+        head_oid: prev_pr.head_oid.clone().unwrap(),
+        verdict: crate::github::PrReviewVerdict::Approve,
+        at: 2_000,
+    });
+
     // Same revision + same status carries the PR evaluation forward.
     let mut unchanged = vec![make_pr("passing", "MERGEABLE")];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut unchanged, false);
@@ -2226,6 +2232,7 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
 
     // The brief is of the commit, whatever its checks say, and of the base it was read against.
     assert_eq!(synced[0].brief, prev_pr.brief);
+    assert_eq!(synced[0].own_review, prev_pr.own_review);
 
     let mut pushed = failing_fresh.clone();
     pushed.head_oid = Some("another".to_owned());
@@ -2234,6 +2241,7 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
     let mut moved_on = vec![pushed];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut moved_on, false);
     assert_eq!(moved_on[0].brief, None);
+    assert_eq!(moved_on[0].own_review, None);
 
     let mut moved_on = vec![retargeted];
     cache::carry_sync_state(&[prev_pr], &mut moved_on, false);

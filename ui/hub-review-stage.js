@@ -552,6 +552,7 @@ function reviewBy(standing, item, nowMs) {
   if (standing.source === "lane") return (standing.by ?? []).join(", ");
   if (standing.source === "posted") return "posted to GitHub";
   if (standing.source === "github") return "on GitHub";
+  if (standing.source === "you") return "by you";
   if (standing.source === "pr") return "of the pull request, not posted";
 
   return "";

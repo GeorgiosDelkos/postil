@@ -174,6 +174,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"number\": ..., \"verdict\": ..., ...}",
     ),
     (
+        "/api/pr/review",
+        &[Method::POST],
+        "POST {\"number\": ..., \"head\": \"<commit>\", \"verdict\": ..., \"body\": ...}, with ?repo=<path>",
+    ),
+    (
         "/api/pr/ready",
         &[Method::POST],
         "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
