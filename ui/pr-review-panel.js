@@ -6,8 +6,14 @@ import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
 import { countText, el, plainButton } from "./dom.js";
 import { markReadyPill } from "./mark-ready.js";
-import { commentsSection, findingsSection, holdsEdit } from "./pr-review-cards.js";
-import { diffSection, holdsComment, showInDiff } from "./pr-review-diff.js";
+import {
+  commentCards,
+  commentsSection,
+  findingCards,
+  findingsSection,
+  holdsEdit,
+} from "./pr-review-cards.js";
+import { diffSection, holdsComment, placeCards, showInDiff } from "./pr-review-diff.js";
 import { reviewDrafts } from "./pr-review-drafts.js";
 import { reviewPoster } from "./pr-review-post.js";
 import {
@@ -232,20 +238,25 @@ export function prReviewPanel({
       sections.push(banner);
     }
 
-    const diff = drafts.viewOf(pr).open ? diffSection(pr, drafts) : null;
-    if (diff) sections.push(diff);
+    const diff = drafts.viewOf(pr).open ? diffSection(pr, drafts, onRedraw) : null;
     const showPlace = (path, line) => {
       if (!diff || !showInDiff(diff, path, line)) openFileAtLine(path, line);
     };
-    sections.push(findingsSection(pr, drafts, { controls, busy, onKept, showPlace, onRedraw }));
+    // Each under its line in the diff, and before it those that are not on a line of it, or all
+    // while it is closed: nothing is posted that is not seen.
+    const found = findingCards(pr, drafts, { busy, onKept, showPlace, onRedraw });
+    const written = commentCards(pr, drafts, { busy, onRedraw });
+    const placed = diff ? placeCards(pr, drafts, [...found, ...written]) : new Set();
+    sections.push(findingsSection(pr, found, { placed, controls, showPlace }));
 
-    // Outside the diff, which may be closed: no comment is posted that is not seen.
     const onRetry = () => {
       poster.clearError(pr);
       drafts.retryComments(pr);
     };
-    const comments = commentsSection(pr, drafts, { busy, error, onRetry, onRedraw });
+    const elsewhere = written.filter((each) => !placed.has(each));
+    const comments = commentsSection(pr, drafts, elsewhere, { error, onRetry });
     if (comments) sections.push(comments);
+    if (diff) sections.push(diff);
 
     return sections;
   }

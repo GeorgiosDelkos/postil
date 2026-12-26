@@ -10982,6 +10982,74 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
+test("a review's findings and comments stand under their lines in the diff", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const finding = (id, line, path = "src/a.rs") => ({
+    id,
+    severity: "medium",
+    text: `What ${id} says.`,
+    path,
+    line,
+  });
+  // F1 is on a line shown, F2 on one past those drawn at first, F3 on none of the diff.
+  const review = {
+    ...PR_REVIEW,
+    findings: [finding("F1", 2), finding("F2", 390), finding("F3", 999)],
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [review] }));
+  const lines = Array.from({ length: 400 }, (_, at) => `+line ${at + 1}\n`).join("");
+  const diff = `diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,400 @@\n${lines}`;
+  await page.route(/api\/pr\/diff/, (route) =>
+    route.fulfill({ json: { ...PR_DIFF, diff, headOid: "new" } }),
+  );
+  const older = { path: "src/a.rs", line: 5, side: "RIGHT", body: "Of before.", commit: "old" };
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [older] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Make a say b" });
+
+  const number = (line) => page.locator(`[title="Add PR comment on src/a.rs:${line} (RIGHT)"]`);
+  const under = (line) =>
+    view
+      .locator(".changes-line")
+      .filter({ has: number(line) })
+      .locator("+ .work-diff-cards");
+  await under(2).getByText("What F1 says.").waitFor();
+  await under(390).getByText("What F2 says.").waitFor();
+  const listed = view.locator(".work-findings-list");
+  assert.equal(await listed.locator(".work-finding-row").count(), 2);
+  assert.match(await listed.locator(".work-pr-finding-card").innerText(), /What F3 says\./);
+
+  // One written on another commit is not put on a line that may hold other code now.
+  await listed.locator(".work-pr-comment-card", { hasText: "Of before." }).waitFor();
+  assert.equal(await under(5).count(), 0);
+
+  // Its row goes there, and says when the finding is left out.
+  const row = listed.locator(".work-finding-row", { hasText: "F2" });
+  await row.click();
+  await number(390).and(page.locator(":focus")).waitFor();
+  await under(390).getByLabel("Include finding F2").uncheck();
+  await listed.locator(".work-finding-row.is-excluded", { hasText: "F2" }).waitFor();
+
+  // A comment stands under its line as soon as it is added, after what is there.
+  await number(2).click();
+  await view.locator(".reviews-pr-diff-composer textarea").fill("Mine.");
+  await view.getByRole("button", { name: "Add Comment" }).click();
+  await under(2).locator(".work-pr-comment-card", { hasText: "Mine." }).waitFor();
+  assert.equal(await under(2).locator("article").count(), 2);
+  await under(2).locator(".work-pr-finding-card").getByRole("button", { name: "Edit" }).click();
+  await under(2).locator("textarea").fill("Said better.");
+  await under(2).getByRole("button", { name: "Save" }).click();
+  await listed.locator(".work-finding-row", { hasText: "Said better." }).waitFor();
+
+  // With the diff closed, all of it is in the list.
+  await view.getByRole("button", { name: "The diff" }).click();
+  await listed.locator(".work-pr-comment-card", { hasText: "Mine." }).waitFor();
+  assert.equal(await listed.locator(".work-pr-finding-card").count(), 3);
+});
+
 test("PR diff stays highlighted without flashing while a PR review streams and finishes", async (t) => {
   const { page } = await openProject(t, "plain");
   let running = true;

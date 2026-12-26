@@ -1,4 +1,5 @@
-// The diff of a pull request under review: a click on a line's number writes a comment there.
+// The diff of a pull request under review: a click on a line's number writes a comment there, and
+// the agents' findings and the comments written stand under their lines.
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, plainButton } from "./dom.js";
@@ -9,8 +10,11 @@ import { showToast } from "./toast.js";
 // How many lines are drawn at first: of all files together, and of one.
 const FIRST_LINES = 800;
 const FIRST_LINES_OF_FILE = 300;
+// A file of up to this many lines is drawn whole for a card on a line of it not drawn at first.
+const LINES_FOR_CARD = 2000;
 
 const SIGNS = { add: "+", del: "-" };
+const CARDS = ".work-diff-cards";
 const NOT_COLORED = '.changes-text[data-lang]:not([data-highlighted="1"])';
 
 export function sideLabel(side) {
@@ -19,8 +23,9 @@ export function sideLabel(side) {
 
 // The section of the diff of review `pr`: the one drawn before while what it shows is the same,
 // so it keeps its place and its colors. `drafts` is what the page holds of the reviews
-// (pr-review-drafts.js, `reviewDrafts`).
-export function diffSection(pr, drafts) {
+// (pr-review-drafts.js, `reviewDrafts`), and `onRedraw` draws the review again once more of a file
+// is shown, for the cards on its lines.
+export function diffSection(pr, drafts, onRedraw) {
   const view = drafts.viewOf(pr);
   const { composer } = drafts.pullOf(pr.number);
   const writing = composer?.pipeline === pr.id ? composerKey(composer) : null;
@@ -39,8 +44,11 @@ export function diffSection(pr, drafts) {
 
   const { loading, error, detail } = view;
   const section = el("section", "runs-detail-section work-diff-section");
+  section.dataset.read = "diff";
   // `colored` is whether every line is, and `coloring` how many requests for it are under way.
-  view.drawn = { section, loading, error, detail, colored: false, coloring: 0 };
+  // `showRest` has what draws the rest of a file, by the path of each not drawn whole.
+  const showRest = new Map();
+  view.drawn = { section, loading, error, detail, colored: false, coloring: 0, showRest };
   const head = el("div", "hub-roster-head");
   head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
   if (detail?.baseRef && detail.headRef) {
@@ -63,7 +71,7 @@ export function diffSection(pr, drafts) {
       section.append(
         hint("Click any diff line number to attach a manual inline comment to this GitHub review."),
       );
-      drawFiles(section, files, pr, drafts);
+      drawFiles(section, files, { pr, drafts, onRedraw });
     }
   }
 
@@ -95,7 +103,7 @@ function color(drawn, part, view) {
   });
 }
 
-function drawFiles(section, files, pr, drafts) {
+function drawFiles(section, files, { pr, drafts, onRedraw }) {
   const view = drafts.viewOf(pr);
   const { drawn } = view;
   const pull = drafts.pullOf(pr.number);
@@ -134,7 +142,8 @@ function drawFiles(section, files, pr, drafts) {
         if (!holdsComment(pull)) closeComposer();
       },
     });
-    row.after(box);
+    const cards = row.nextElementSibling;
+    (cards?.matches(CARDS) ? cards : row).after(box);
   }
 
   section.addEventListener("click", ({ target }) => {
@@ -212,12 +221,18 @@ function drawFiles(section, files, pr, drafts) {
   // Draws the rest of `file`, from entry `start` on.
   function moreButton(fileBox, file, start, label) {
     const button = plainButton("button changes-more", label);
-    button.addEventListener("click", () => {
+    const showRest = () => {
+      drawn.showRest.delete(file.path);
       view.expandedFiles.add(file.path);
       button.remove();
       drawLines(fileBox, file, start, Number.POSITIVE_INFINITY);
       drawn.colored = false;
       color(drawn, fileBox, view);
+    };
+    drawn.showRest.set(file.path, showRest);
+    button.addEventListener("click", () => {
+      showRest();
+      onRedraw();
     });
 
     return button;
@@ -226,6 +241,7 @@ function drawFiles(section, files, pr, drafts) {
   let left = FIRST_LINES;
   for (const file of files) {
     const fileBox = el("div", "changes-file");
+    fileBox.dataset.read = `diff:${file.path}`;
     const head = el("header", "changes-file-head");
     head.append(
       el("span", "changes-path", file.path),
@@ -244,6 +260,68 @@ function drawFiles(section, files, pr, drafts) {
 
     section.append(fileBox);
   }
+}
+
+// Puts each of `cards`, `{ path, line, side, commit, node }`, under its line in the diff of review `pr` as
+// `diffSection` drew it, in place of those put there before; the set of the ones whose line is in
+// the diff. The others are to be shown elsewhere, one written on another `commit` than the diff's
+// among them: its line may hold other code now.
+export function placeCards(pr, drafts, cards) {
+  const { drawn, detail } = drafts.viewOf(pr);
+  const placed = new Set();
+  if (!drawn) return placed;
+
+  for (const old of drawn.section.querySelectorAll(CARDS)) old.remove();
+  if (!detail) return placed;
+
+  const files = new Map(drafts.filesOf(detail).map((file) => [file.path, file]));
+  const keyOf = (path, line, side) => JSON.stringify([path, Number(line), side]);
+  const drawnRows = () =>
+    new Map(
+      [...drawn.section.querySelectorAll("button[data-comment-path]")].map((button) => {
+        const { commentPath, commentLine, commentSide } = button.dataset;
+
+        return [keyOf(commentPath, commentLine, commentSide), button.closest(".changes-line")];
+      }),
+    );
+  const shown = shownCommit(detail);
+  const here = cards.filter(({ commit }) => !commit || !shown || commit === shown);
+  let rows = drawnRows();
+  const isAway = ({ path, line, side }) =>
+    !rows.has(keyOf(path, line, side)) && isShortWith(files.get(path), { line, side });
+  const away = new Set(here.filter(isAway).map(({ path }) => path));
+  for (const path of away) drawn.showRest.get(path)?.();
+  if (away.size > 0) rows = drawnRows();
+
+  const boxes = new Map();
+  for (const card of here) {
+    const row = rows.get(keyOf(card.path, card.line, card.side));
+    if (!row) continue;
+
+    if (!boxes.has(row)) {
+      boxes.set(row, el("div", "changes-notes work-diff-cards"));
+      row.after(boxes.get(row));
+    }
+
+    boxes.get(row).append(card.node);
+    placed.add(card);
+  }
+
+  return placed;
+}
+
+// Whether `file` of the diff has the line `at` and is short enough to be drawn whole for it.
+function isShortWith(file, at) {
+  const lines = file?.hunks.flatMap((hunk) => hunk.lines) ?? [];
+
+  return (
+    lines.length <= LINES_FOR_CARD &&
+    lines.some((each) => {
+      const { line, side } = placeOf(each);
+
+      return line === at.line && side === at.side;
+    })
+  );
 }
 
 // Whether a comment is being written on the diff of `pull`, which is said: it is to be added or
