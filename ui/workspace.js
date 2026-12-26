@@ -29,7 +29,13 @@ export function workspacePanes({
   let filesOpen = true;
   let trayOpen = readChoice(TRAY_OPEN_KEY) !== "false";
 
-  const layout = dividers({ onNarrow: drawMapMode, mapBeside: mapMode.beside });
+  // Whether the window last had the room for the open map beside the code.
+  let together = false;
+
+  // Whether the code shows only because something was being written when the window narrowed.
+  let codeKept = false;
+
+  const layout = dividers({ onNarrow: drawNarrow, mapBeside: mapMode.beside });
   const { isNarrow } = layout;
 
   // Focus mode (docs/design.md, "Look and feel"): Cmd-\ hides the file list and the tray, and
@@ -185,7 +191,26 @@ export function workspacePanes({
     mapMode.beside = beside;
     mapMode.shows = "map";
     saveChoice(MAP_BESIDE_KEY, String(beside));
+    // The map alone is what was asked for, not a window grown too narrow for both.
+    together = false;
     layout.setMapBeside(beside);
+  }
+
+  // The window has, or no longer has, the room for the map beside the code. Side by side until
+  // now, the code stays where something is being written on it or its notes are being sent: the
+  // map would cover the note, and close the send step.
+  function drawNarrow(narrow) {
+    const writing = state.composer || state.send || views().changes.hasDraft();
+    if (narrow && together && writing) {
+      mapMode.shows = "code";
+      codeKept = true;
+    } else if (!narrow && codeKept) {
+      // Wide again, both show: the next time it narrows with nothing written, the map does.
+      mapMode.shows = "map";
+      codeKept = false;
+    }
+
+    drawMapMode(narrow);
   }
 
   // Shows the map beside the code, or, in a narrow window, the one of them `mapMode.shows`.
@@ -195,6 +220,8 @@ export function workspacePanes({
     if (state.send && isMapAlone()) views().tray.closeSend();
     const open = mapMode.open && !inFocus();
     const shown = open && (!narrow || mapMode.shows === "map");
+    // In focus mode too, which hides the map only until it ends.
+    together = mapMode.open && !narrow;
     $("map").hidden = !shown;
     $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
     document.body.classList.toggle("map-alone", isMapAlone());

@@ -289,7 +289,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       nav.append(link);
     }
 
-    const close = asCloseButton(controlButton("", "close", () => dialogEl.close(), "icon-button"));
+    const close = asCloseButton(controlButton("", "close", closeUnlessWriting, "icon-button"));
     header.append(title, nav, close);
 
     const body = el("div", "settings-body");
@@ -427,8 +427,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ];
     if (openWizard) {
       const launch = controlButton("Start", "run-wizard", () => {
-        dialogEl.close();
-        openWizard();
+        if (closeUnlessWriting()) openWizard();
       });
       launch.disabled = locked();
       rows.push(
@@ -503,7 +502,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   // Opens the custom agent form below the list, scrolled into view, on its name field.
   function openForm(form) {
-    ui.form = { ...form, error: null };
+    ui.form = { ...form, error: null, begun: { name: form.name, command: form.command } };
     ui.error = null;
     render();
     const name = dialogEl.querySelector('[data-key="form-name"]');
@@ -732,11 +731,42 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       node.append(rescanButton("rescan", rescanAgents, { scanning: ui.scanning }));
     }
 
-    node.append(controlButton("Done", "done", () => dialogEl.close(), "button primary"));
+    node.append(controlButton("Done", "done", closeUnlessWriting, "button primary"));
 
     return node;
   }
 
+  // Whether an agent half written keeps the dialog open: its page comes back, and its form says
+  // what to do with it. One being saved does not, as its save goes on.
+  function holdForm() {
+    const { form } = ui;
+    if (!form || form.submitting) return false;
+
+    const typed = ["name", "command"].some((key) => form[key].trim() !== form.begun[key].trim());
+    if (!typed) return false;
+
+    form.error = `${form.previous === null ? "Add" : "Save"} this agent, or cancel it, before closing.`;
+    goToSection("agents");
+    render();
+    const input = dialogEl.querySelector('[data-key="form-name"]');
+    input.closest("form").scrollIntoView({ block: "nearest" });
+    input.focus();
+
+    return true;
+  }
+
+  // Closes the dialog and returns whether it did.
+  function closeUnlessWriting() {
+    if (holdForm()) return false;
+
+    dialogEl.close();
+
+    return true;
+  }
+
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdForm()) event.preventDefault();
+  });
   dialogEl.addEventListener("close", () => {
     // A check or set up of hippius-mem is followed to its end with the dialog closed too
     // (`show`): the page shows its state, and a set up started here turns team memory on.
@@ -755,7 +785,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   });
   // A click on the backdrop lands on the dialog element itself, outside its panel.
   dialogEl.addEventListener("mousedown", (event) => {
-    if (event.target === dialogEl) dialogEl.close();
+    if (event.target === dialogEl) closeUnlessWriting();
   });
 
   return {
@@ -794,8 +824,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       dialogEl.focus();
       await refresh().catch(fail);
     },
-    close() {
-      if (dialogEl.open) dialogEl.close();
-    },
+    // Closes the dialog, if it is open, and returns whether nothing written keeps it.
+    close: () => !dialogEl.open || closeUnlessWriting(),
   };
 }
