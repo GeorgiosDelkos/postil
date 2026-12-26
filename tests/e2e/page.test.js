@@ -12129,6 +12129,17 @@ test("an agent refused is not under the Saved of the change before it", async (t
   await add("Mine");
   await settings.getByText("There is already an agent called Mine.").waitFor();
   assert.equal(await settings.locator(".settings-status").innerText(), "");
+
+  // Nor of one saved while the form stands there refused.
+  const saved = page.waitForResponse(
+    (reply) => reply.url().endsWith("api/settings") && reply.request().method() === "PUT",
+  );
+  await settings.getByRole("switch", { name: "Mine", exact: true }).click();
+  await saved;
+  await page.waitForTimeout(100);
+  assert.equal(await settings.locator(".settings-status").innerText(), "");
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await settings.locator(".settings-status", { hasText: "Saved" }).waitFor();
 });
 
 test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {
