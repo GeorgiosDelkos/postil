@@ -501,7 +501,10 @@ export function buildMergeStage({
 
   const hold = mergeHold(prItem, { answered: reviewCiNext === "merge" });
 
-  const inTheWay = IN_THE_WAY[prStanding(prItem)];
+  const standing = prStanding(prItem);
+  const inTheWay = prItem?.settling ? "Waiting for its CI checks" : IN_THE_WAY[standing];
+  // Failing checks are the engineer's to fix, whatever else GitHub waits for.
+  const isHeld = hold && (standing !== "failing" || hold.id === "queue");
 
   let state = "upcoming";
   let headline = "Auto-retires once merged";
@@ -529,7 +532,7 @@ export function buildMergeStage({
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
-  } else if (hasPr && prOpen && hold) {
+  } else if (hasPr && prOpen && isHeld) {
     headline = hold.says;
   } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {
     headline = inTheWay;

@@ -4,7 +4,7 @@
 import { onLines } from "./note-place.js";
 
 // The files of `patch`, in its order. Each is `{ path, from, modes, status, binary, tooLarge,
-// added, removed, hunks }`: `from` is the path of a renamed or copied file before, else null;
+// added, removed, hunks }`: `from` is the path of a renamed file before, else null;
 // `modes` is `[old, new]` as git spells them when the file's mode changed, else null; `status` is
 // "added", "deleted" or "modified"; a hunk is `{ header, oldStart,
 // oldCount, newStart, newCount, lines }`, with its header's ranges, and a line is `{ kind, old,
@@ -51,7 +51,6 @@ export function parsePatch(patch, tooLarge = []) {
         file.modes[1] = line.slice("new mode ".length);
       else if (line.startsWith("rename from "))
         file.from = unquote(line.slice("rename from ".length));
-      else if (line.startsWith("copy from ")) file.from = unquote(line.slice("copy from ".length));
       else if (line.startsWith("rename to ")) file.path = unquote(line.slice("rename to ".length));
       else if (line.startsWith("copy to ")) file.path = unquote(line.slice("copy to ".length));
       else if (line.startsWith("+++ ") && line !== "+++ /dev/null")

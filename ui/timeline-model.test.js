@@ -1183,6 +1183,10 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   assert.equal(mergeSays({ checks: failing }), "Checks fail");
   assert.equal(mergeSays({ checks: running }), "Checks are still running");
   assert.equal(mergeSays({ mergeable: "CONFLICTING" }), "Conflicts with the base branch");
+  assert.equal(mergeSays({ settling: true }), "Waiting for its CI checks");
+  const autoMerged = { autoMerge: true, mergeState: "BLOCKED" };
+  assert.equal(mergeSays({ ...autoMerged, checks: failing }), "Checks fail");
+  assert.equal(mergeSays(autoMerged), "GitHub merges it once its rules allow it");
   assert.deepEqual(says(evaluated(true, { reviewDecision: "APPROVED" })), [
     "done",
     null,
