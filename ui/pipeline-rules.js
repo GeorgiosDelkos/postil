@@ -1,6 +1,7 @@
 // What a pipeline is to the item it works on: the stage it is at, what merges its pull request,
 // and whether anything of it is left.
 
+import { isLive } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 
 // Both a full `PipelineStage` and the Hub's `HubPipelineStageSummary` carry `kind`; labels are
@@ -11,6 +12,13 @@ export function isPlanStageEntry(stage) {
 
 export function isPlanJudgeStageEntry(stage) {
   return stage?.kind === "planJudge";
+}
+
+// Whether `liveRun`, the live run of `pipeline`'s own work, carries out the engineer's answer to
+// the decision it waited for: its status says it waits until that turn ends. An item's `liveRun`
+// can be another pipeline's or thread's (hub-model.js joins them): ask its `isAnswered` instead.
+export function isDecisionAnswered(pipeline, liveRun) {
+  return pipeline?.status === "needsDecision" && isLive(liveRun);
 }
 
 export function isPlanningPhase(pipeline) {

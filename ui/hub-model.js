@@ -27,7 +27,7 @@ import {
 import { waitsToSend } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
-import { keepsUnpushed, mergesElsewhere } from "./pipeline-rules.js";
+import { isDecisionAnswered, keepsUnpushed, mergesElsewhere } from "./pipeline-rules.js";
 
 // The id of the Hub's item that is GitHub's `item`, an issue or a pull request.
 export function hubItemId({ kind, repoPath, number }) {
@@ -236,6 +236,8 @@ function githubItem(hubItem, { repo, parentIssueId, isActiveRepo, byItem, thread
         : null,
     plan: null,
     ...work,
+    // Told before a linked pull request's run, or another thread's, is joined to it.
+    isAnswered: isDecisionAnswered(pipeline, work.liveRun),
     timeline: null,
   };
 }
@@ -257,6 +259,7 @@ function localItem(repoPath, fields) {
     liveRun: null,
     latestRun: null,
     postFixReview: null,
+    isAnswered: false,
     timeline: null,
     ...fields,
   };

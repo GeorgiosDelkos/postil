@@ -198,13 +198,16 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
   };
 }
 
-function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, nowMs) {
+// The stage that writes, of the lane of `item`: an issue's Build, or a pull request's Fix.
+function buildIssueImplementStage(item, hasPr, postFix, nowMs) {
+  const { pipeline = null, thread = null, liveRun = null, isAnswered = false } = item;
   const stages = pipeline?.stages ?? [];
   const currentStage = stages[pipeline?.currentStage ?? 0] ?? null;
   const inPlanPhase = isPlanningPhase(pipeline);
   const threadState = effectiveThreadState(thread, pipeline);
   const isFollowUpLive =
     Boolean(liveRun && isLive(liveRun)) && !postFix.live && pipeline?.status !== "running";
+  const isAtWork = pipeline?.status === "running" || isAnswered;
   const permOrQuestion = runAttentionReason(liveRun);
 
   let state = "upcoming";
@@ -230,15 +233,15 @@ function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, now
     state = "failed";
     headline = `${failed?.label ?? "Implementation"} failed`;
     preview = truncateText(failed?.error ?? "Stage did not complete cleanly", 140);
-  } else if (pipeline.status === "needsDecision") {
+  } else if (pipeline.status === "needsDecision" && !isAnswered) {
     state = "attention";
     headline = "Agent needs your decision";
     preview = truncateText(pipeline.decision?.reason ?? "Answer question to continue", 140);
-  } else if (permOrQuestion && (pipeline.status === "running" || !hasPr)) {
+  } else if (permOrQuestion && (isAtWork || !hasPr)) {
     state = "attention";
     headline = permOrQuestion;
     subline = runAgentSubline(liveRun, currentStage, nowMs);
-  } else if (pipeline.status === "running" || (isFollowUpLive && !hasPr)) {
+  } else if (isAtWork || (isFollowUpLive && !hasPr)) {
     state = "active";
     headline = isFollowUpLive
       ? "Running follow-up turn…"
@@ -365,7 +368,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     plan.headline = `Plan discarded ${what}`;
   }
 
-  const implement = buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, nowMs);
+  const implement = buildIssueImplementStage(item, hasPr, postFix, nowMs);
   if (discarded && !isPlanningPhase(discarded) && implement.state === "upcoming") {
     implement.headline = `Build discarded ${what}`;
   }
@@ -446,7 +449,7 @@ function buildPrTimeline(item, nowMs) {
   const stages = [triageStage];
 
   if (isWritableFix) {
-    const fixStage = buildIssueImplementStage(pipeline, thread, liveRun, true, postFix, nowMs);
+    const fixStage = buildIssueImplementStage(item, true, postFix, nowMs);
     fixStage.id = "fix";
     fixStage.title = "Fix PR";
     // A Hard fix that stopped or failed while it planned ended on this stage, the pull

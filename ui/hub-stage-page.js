@@ -318,11 +318,11 @@ export function stagePages({
   }
 
   // How ready the pull request `item` is; `more` says where its review stands.
-  function readinessOf(item, { pipe, lane }, more) {
+  function readinessOf(item, { selected, pipe, lane }, more) {
     if (item.endedAs) return { nodes: [], acts: [] };
 
     return buildPrReadiness(item, {
-      activePipe: isPipelineActive(pipe),
+      activePipe: isPipelineActive(pipe) || selected.isAnswered,
       lane,
       launching: ui.launching,
       // In Fix mode the main button is that fix already.
@@ -353,7 +353,7 @@ export function stagePages({
       });
     }
 
-    const active = isPipelineActive(pipe);
+    const active = isPipelineActive(pipe) || selected.isAnswered;
     const readiness = readinessOf(prHub, at, { standing: stage.review, next: stage.next });
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const starts = launchActs(prHub, pipe, active, lane, options);
@@ -427,7 +427,7 @@ export function stagePages({
   // Triage: how much care it needs, then what there is to know, behind an icon each.
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
-    const active = isPipelineActive(pipe);
+    const active = isPipelineActive(pipe) || selected.isAnswered;
     const { tone } = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const readiness = readinessOf(item, at, { standing: reviewStandingOf(selected) });

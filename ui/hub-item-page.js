@@ -231,6 +231,7 @@ export function itemPage({
         plan.lastError,
       ],
       pipelineSays(selected.pipeline),
+      selected.isAnswered,
       selected.pipeline?.waiting,
       pipelineSays(selected.prReviewPipeline),
       elsewhereMergeId(selected),
