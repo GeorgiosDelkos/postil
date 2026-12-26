@@ -13,6 +13,7 @@ use super::http::{Reply, filled, not_found, on, parse_body, query_value, to_json
 use super::pr_routes::parse_pr_number_query;
 use crate::error::{Error, Result};
 use crate::github::NewRepo;
+use crate::hub::CheckedOut;
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::run::pipeline::{
@@ -59,6 +60,8 @@ struct HubPublishRequest {
     root: PathBuf,
     name: String,
     public: bool,
+    /// What the page said is pushed.
+    shown: CheckedOut,
 }
 
 /// The reply of `POST /api/hub/publish`.
@@ -309,7 +312,7 @@ impl Site {
             "/api/hub/publish" => on(
                 method,
                 &Method::POST,
-                "POST {\"root\": ..., \"name\": ..., \"public\": ...}",
+                "POST {\"root\": ..., \"name\": ..., \"public\": ..., \"shown\": ...}",
                 || self.hub_publish(body),
             ),
             "/api/hub/sync" => on(method, &Method::POST, "POST with no body", || {
@@ -435,10 +438,11 @@ impl Site {
             name: request.name.trim(),
             public: request.public,
         };
-        let outcome = self
-            .hub
-            .publish_repo(&repo, &new, self.triages_with_memory())?;
+        // Before anything is made: a list that cannot be saved is no reason to stop after.
         self.add_project(repo.root())?;
+        let outcome =
+            self.hub
+                .publish_repo(&repo, &new, &request.shown, self.triages_with_memory())?;
 
         Ok(to_json(&HubPublishReply {
             url: outcome.url,

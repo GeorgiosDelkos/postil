@@ -17,7 +17,7 @@ export function repoNameFor(name) {
 
 // What goes to GitHub with the repository, and what does not, for `repo` (`api/repo`'s reply).
 export function pushedText(repo) {
-  if (!repo.localOnly?.hasCommits) {
+  if (!repo.localOnly?.head) {
     return "Nothing is committed yet, so it starts empty. Your files stay on this Mac until you commit and push them.";
   }
   if (!repo.branch) return "No branch is checked out, so it starts empty.";
@@ -28,7 +28,8 @@ export function pushedText(repo) {
   return `Branch ${repo.branch} is pushed to it, with its commits.${left}`;
 }
 
-// `publish({ root, name, public })` makes the repository, and rejects with why it was not made.
+// `publish({ root, name, public, shown })` makes the repository, and rejects with why it was not
+// made. `shown` is what the sheet says is pushed: the server refuses to push anything else.
 export function openPublishSheet({ dialog, repo, publish }) {
   const name = formField("input", {
     label: "Repository name",
@@ -37,6 +38,7 @@ export function openPublishSheet({ dialog, repo, publish }) {
   });
   name.spellcheck = false;
   const seen = el("p", "sheet-hint");
+  const shown = { branch: repo.branch, head: repo.localOnly?.head ?? null };
   let isPublic = false;
 
   const choices = VISIBILITIES.map(([value, icon, label, says]) => {
@@ -75,7 +77,7 @@ export function openPublishSheet({ dialog, repo, publish }) {
       const typed = name.value.trim();
       if (!typed) return "Give the repository a name.";
 
-      return publish({ root: repo.root, name: typed, public: isPublic });
+      return publish({ root: repo.root, name: typed, public: isPublic, shown });
     },
     focus: name,
   });

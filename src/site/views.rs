@@ -37,8 +37,8 @@ pub(super) struct RepoInfo<'a> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalOnly {
-    /// Whether there is a commit to push.
-    pub(super) has_commits: bool,
+    /// The commit checked out, to push; `None` before the first one.
+    pub(super) head: Option<String>,
 }
 
 /// The body of `POST /api/open-editor`.

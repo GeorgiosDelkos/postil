@@ -83,8 +83,9 @@ pub(crate) struct NewRepo<'a> {
 }
 
 /// Makes `new` on GitHub, empty, and sets it as the `origin` of the repository at `dir`, which
-/// has none. Returns its URL, when `gh` printed one. Pushing is the caller's: a push that fails
-/// must not read as a repository that was not made.
+/// has none: its main checkout, as `gh` takes no linked worktree. Returns its URL, when `gh`
+/// printed one. Pushing is the caller's: a push that fails must not read as a repository that
+/// was not made.
 ///
 /// # Errors
 ///
@@ -108,7 +109,17 @@ pub(crate) fn create_repo(
     let args = [
         "repo", "create", new.name, visibility, "--source", ".", "--remote", "origin",
     ];
-    let printed = run(program, dir, search_path, &args, None)?;
+    let printed = run(program, dir, search_path, &args, None).map_err(|error| match error {
+        // Ended by the limit, `gh` may have been past the making.
+        Error::GitHub { command, message } if message.starts_with("timed out") => Error::GitHub {
+            command,
+            message: format!(
+                "{message}. GitHub may have made {} all the same: look there before you try again",
+                new.name
+            ),
+        },
+        error => error,
+    })?;
 
     Ok(last_url_line(&printed, "/"))
 }

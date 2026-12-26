@@ -1056,7 +1056,10 @@ async function publishProject(asked) {
   state.repo.localOnly = null;
   hub.changed();
   if (pushError) {
-    showError(`${asked.name} is on GitHub, but its commits could not be pushed: ${pushError}`);
+    const push = asked.shown.branch
+      ? ` Push it with: git push -u origin ${asked.shown.branch}`
+      : "";
+    showError(`${asked.name} is on GitHub, but its commits are not: ${pushError.trim()}.${push}`);
   } else {
     showToast(`${url ?? asked.name} is on GitHub, and on the Hub.`);
   }
@@ -1065,12 +1068,14 @@ async function publishProject(asked) {
 }
 
 // Asks about a GitHub repository as a project without one opens, once for each project: the
-// Hub's banner offers it from then on. Not over another dialog or the projects screen, where
-// it waits for the next open, nor in a page a test drives, whose projects have none.
+// Hub's banner offers it from then on. Not over another dialog, a note begun meanwhile or the
+// projects screen, nor as another project opens: it waits for the next open. Nor in a page a
+// test drives, whose projects have none.
 function offerToPublishOnce() {
   const key = `postil.publishAsked:${state.repo.root}`;
   if (!state.repo.localOnly || navigator.webdriver || readChoice(key)) return;
-  if (welcome.isShown() || document.querySelector("dialog[open]")) return;
+  if (state.composer || state.switching || welcome.isShown()) return;
+  if (document.querySelector("dialog[open]")) return;
 
   saveChoice(key, "true");
   offerToPublish();

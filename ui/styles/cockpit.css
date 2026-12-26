@@ -3013,11 +3013,32 @@ body.welcome-mode {
   position: static;
   grid-row: 3;
   grid-column: 2;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
   align-self: end;
   width: auto;
   margin-bottom: 4px;
   transform: none;
+}
+
+/* A long label is cut before it pushes its button out of the dock. */
+.code-dock .dock-acts,
+.code-dock .send-bar,
+.code-dock #code-dock-next {
+  min-width: 0;
+}
+
+.code-dock .dock-main {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.code-dock .dock-main > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.code-dock .dock-main > :not(span) {
+  flex: none;
 }
 
 /* With no room for the files, the notes and the code each at its least (panes.js), the code

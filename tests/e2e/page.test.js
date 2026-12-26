@@ -1142,7 +1142,7 @@ const uiIconMarkup = (page, name) =>
   }, name);
 
 test("the dock in Code has the edges of the code, whatever stands beside it", async (t) => {
-  const { page } = await openProject(t);
+  const { page, api } = await openProject(t);
   const lined = () => {
     const [dock, code] = ["code-dock", "code-pane"].map((id) => document.getElementById(id));
     const [ours, its] = [dock, code].map((node) => node.getBoundingClientRect());
@@ -1160,6 +1160,35 @@ test("the dock in Code has the edges of the code, whatever stands beside it", as
   await page.waitForFunction(lined);
   await page.setViewportSize({ width: 1440, height: 800 });
   await page.waitForFunction(lined);
+
+  // In the narrowest code column of a wide window, a long label is cut inside the dock, that of
+  // Next as well as that of Send.
+  await page.setViewportSize({ width: 920, height: 800 });
+  const holds = (label) =>
+    page.waitForFunction((label) => {
+      const words = [...document.querySelectorAll(label)].find((node) => node.offsetWidth);
+      if (!words) return false;
+
+      words.textContent = "Answer a-repository-with-a-very-long-name-indeed #12345 for Antigravity";
+      const dock = document.getElementById("code-dock").getBoundingClientRect();
+      const field = document.getElementById("code-dock-field").getBoundingClientRect();
+      const button = words.closest(".dock-acts").getBoundingClientRect();
+
+      return (
+        button.right < dock.right &&
+        words.closest("button").offsetLeft >= 0 &&
+        words.getBoundingClientRect().right < dock.right &&
+        field.left > dock.left
+      );
+    }, label);
+  await holds("#code-dock-next .dock-main > span");
+  await addNote(api, "Count them.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("Count them.").waitFor();
+  await page.keyboard.press("Shift+Meta+Enter");
+  await holds("#send-button > .send-words");
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 800 });
 
   const width = () => page.locator("#code-pane").evaluate((node) => node.clientWidth);
   const beside = await width();
@@ -1182,6 +1211,14 @@ test("the dock in Code has the edges of the code, whatever stands beside it", as
 test("a project with no GitHub repository is offered one as it opens, once", async (t) => {
   const { page } = await openProject(t);
   const sheet = page.locator("#form-sheet");
+  // The page's last act as it starts, just before it would offer: the offer needs no reply.
+  const reloaded = async () => {
+    const started = page.waitForResponse((response) => response.url().includes("update/check"));
+    await page.reload();
+    await started;
+    await page.evaluate(() => new Promise((done) => setTimeout(done)));
+  };
+  await reloaded();
   assert.equal(await sheet.isVisible(), false, "not in a page a test drives");
 
   // As in the app, whose window no test drives.
@@ -1205,13 +1242,14 @@ test("a project with no GitHub repository is offered one as it opens, once", asy
   await sheet.getByRole("button", { name: "Create repository" }).click();
   await sheet.getByText("name already exists").waitFor();
   assert.deepEqual([asked.name, asked.public], ["tool", false]);
+  assert.ok(asked.shown.branch, "what the sheet said is pushed");
 
   await sheet.getByRole("button", { name: "Close" }).click();
-  await page.reload();
+  await reloaded();
+  assert.equal(await sheet.isVisible(), false, "asked once");
   await page.locator("#toggle-hub").click();
   const offer = page.locator("#hub").getByRole("button", { name: "Create repository…" });
   await offer.waitFor();
-  assert.equal(await sheet.isVisible(), false, "asked once");
   await offer.click();
   await sheet.getByLabel("Repository name").waitFor();
 });

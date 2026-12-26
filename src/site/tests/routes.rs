@@ -89,7 +89,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
     (
         "/api/hub/publish",
         &[Method::POST],
-        "POST {\"root\": ..., \"name\": ..., \"public\": ...}",
+        "POST {\"root\": ..., \"name\": ..., \"public\": ..., \"shown\": ...}",
     ),
     ("/api/hub/sync", &[Method::POST], "POST with no body"),
     (

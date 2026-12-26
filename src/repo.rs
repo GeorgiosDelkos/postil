@@ -86,6 +86,10 @@ impl DiffLimits {
 /// How many of a file's commits the page shows above its code.
 const FILE_COMMITS: usize = 24;
 
+/// How long the first push to a new repository may take ([`Repo::push_first`]): a long history
+/// over a slow line, and the engineer's `pre-push` hook. Arbitrary.
+const FIRST_PUSH_TIMEOUT: Duration = Duration::from_mins(15);
+
 /// How long [`Repo::newest_base`] waits for the remote: without its answer a run only starts
 /// from older code.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
@@ -763,6 +767,14 @@ impl Repo {
         }
 
         Ok(git(self.place(), &["remote"])?.trim().is_empty())
+    }
+
+    /// The main checkout of this repository, itself unless this is a linked worktree. `None`
+    /// when it has none whose `.git` folder is its git directory (a bare repository's worktree,
+    /// a submodule, `--separate-git-dir`): `gh repo create --source` takes no other folder.
+    pub(crate) fn main_checkout(&self) -> Option<PathBuf> {
+        let git_dir = self.shared_git_dir()?;
+        (git_dir.file_name()? == ".git").then(|| git_dir.parent().map(Path::to_path_buf))?
     }
 
     /// The git directory every worktree of this repository shares, as the file system names
@@ -1807,6 +1819,28 @@ impl Repo {
         command.args(&args).env("PATH", search_path);
 
         output_of(command, &args, None).map(drop)
+    }
+
+    /// Pushes `commit` as `branch` to `remote`, which is empty: as [`Repo::push_commit_to`],
+    /// with [`FIRST_PUSH_TIMEOUT`] for it, as it brings the whole history.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::push_commit_to`].
+    pub(crate) fn push_first(
+        &self,
+        remote: &str,
+        commit: &str,
+        branch: &str,
+        search_path: &OsStr,
+    ) -> Result<()> {
+        let refspec = format!("{commit}:refs/heads/{branch}");
+        let args = ["push", "--quiet", remote, &refspec].map(OsStr::new);
+
+        let mut command = git_command(self.place(), Search::Here);
+        command.args(args).env("PATH", search_path);
+
+        output_within(command, &args, None, FIRST_PUSH_TIMEOUT).map(drop)
     }
 
     /// Makes local branch `branch` track the branch of its name on `remote`, pushed already, as

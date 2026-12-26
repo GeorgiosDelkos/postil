@@ -11,10 +11,10 @@ test("a folder's name is offered as one GitHub takes", () => {
 });
 
 test("the sheet says what is pushed, and that uncommitted work is not", () => {
-  const repo = { branch: "main", localOnly: { hasCommits: true }, fileStatus: {} };
+  const repo = { branch: "main", localOnly: { head: "a1" }, fileStatus: {} };
   assert.match(pushedText(repo), /^Branch main is pushed/);
   assert.doesNotMatch(pushedText(repo), /not committed/);
   assert.match(pushedText({ ...repo, fileStatus: { "a.rs": "M" } }), /not committed stay/);
   assert.match(pushedText({ ...repo, branch: "" }), /starts empty/);
-  assert.match(pushedText({ ...repo, localOnly: { hasCommits: false } }), /Nothing is committed/);
+  assert.match(pushedText({ ...repo, localOnly: { head: null } }), /Nothing is committed/);
 });
