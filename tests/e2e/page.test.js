@@ -14659,6 +14659,42 @@ test("a click on a line leaves the cursor there: c writes on it, again once put 
   assert.equal(await page.locator("#code-rows .ln.selected").count(), 1);
 });
 
+test("with no line selected, c and q write on the open file, but not from a tray tab", async (t) => {
+  const { page } = await openProject(t);
+  await page.keyboard.press("Meta+k");
+  await page.locator("#palette input").fill("src/a.rs");
+  await page.locator("#palette").getByText("src/a.rs", { exact: true }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  await page.waitForFunction(() => document.activeElement.id === "code");
+
+  const dialog = page.locator("dialog[open]");
+  await page.keyboard.press("c");
+  await dialog.getByText("Note on a file").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("q");
+  await dialog.getByText("Ask about a file").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+
+  await page.locator("#tab-notes").focus();
+  await page.keyboard.press("c");
+  assert.equal(await dialog.count(), 0);
+
+  // A line asked for by number is what they write on, not the whole file.
+  await page.keyboard.press("Meta+k");
+  await page.locator("#palette input").fill("src/a.rs:2");
+  await page.locator("#palette").getByText("src/a.rs:2", { exact: true }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement.id === "code");
+  await page.keyboard.press("c");
+  await page
+    .locator("#composer-host .composer-label")
+    .filter({ hasText: "Note on line 2" })
+    .waitFor();
+});
+
 test("each way of the file list keeps what was typed in its own filter", async (t) => {
   const { page } = await openProject(t);
   const filter = page.locator("#filter");

@@ -233,9 +233,9 @@ export function pageKeys({ state, codeEl, views, go }) {
       pathNote.open(row.path, row.target, options);
     } else if (!changes.isOpen()) {
       event.preventDefault();
-      if (code.isRendered() && state.file) pathNote.open(state.file.path, "file", options);
-      else if (intent === "ask") code.askOnSelection();
-      else code.openComposer();
+      const onFile = (path) => pathNote.open(path, "file", options);
+      if (code.isRendered() && state.file) onFile(state.file.path);
+      else code.noteHere(intent === "ask" ? "ask" : "change", onFile, { keys: true });
     }
   }
 }
