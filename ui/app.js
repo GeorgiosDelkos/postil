@@ -1089,7 +1089,8 @@ const finder = palette({
           hideHub();
           welcome.hide();
           showCode();
-          await code.openFile(path);
+          // As after "Go to File": the arrows and `c` are the code's from here on.
+          if (await code.openFile(path)) codeEl.focus();
         },
         async atLine(line) {
           hideHub();

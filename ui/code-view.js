@@ -1275,11 +1275,6 @@ export function codeView({
     return line === null ? null : { start: line, end: line };
   }
 
-  // Asks a question about the selected lines, as `q` does.
-  function askOnSelection() {
-    openComposer(undefined, { intent: "ask" });
-  }
-
   // Saves the composer's text, and resolves to whether it was. When it was not, the composer
   // stays open with the reason in its label.
   async function saveComposer(composer) {
@@ -1330,10 +1325,13 @@ export function codeView({
   }
 
   // A note on the selected lines or the cursor's, or, with neither, what `otherwise` offers.
-  function noteHere(intent, otherwise) {
-    const range = selectedRange() ?? cursorRange();
+  // With `keys`, `c` or `q` asked for it: it offers nothing from the Run tab or the notes.
+  function noteHere(intent, otherwise, { keys = false } = {}) {
+    const range = selectedRange() ?? cursorRange(keys);
+    const focused = document.activeElement;
+    const elsewhere = keys && focused !== document.body && !codeEl.contains(focused);
     if (range) openComposer(range, { intent });
-    else if (state.file) otherwise(state.file.path);
+    else if (state.file && !state.composer && !elsewhere) otherwise(state.file.path);
   }
 
   // ---- Scrolling --------------------------------------------------------------------------
@@ -1394,7 +1392,6 @@ export function codeView({
     clearSelection,
     copyLines,
     openComposer,
-    askOnSelection,
     closeComposer,
     cancelJump,
     jumpToName,

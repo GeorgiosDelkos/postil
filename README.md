@@ -208,7 +208,7 @@ own: if a run fails at start, run the agent's command in a terminal once.
 | `Cmd-\`              | Focus mode: the code alone, centered                                           |
 | `Cmd-click`, `Cmd-[` / `]` | Go to definition and navigate jump/file history                          |
 | `j` / `k`, `v`, `gg` / `G` | Keyboard line cursor, visual line-range selection, top / bottom of file  |
-| `c` / `q`            | Write a change note / Ask a read-only question on selected lines or tree row   |
+| `c` / `q`            | Write a change note / Ask a read-only question on selected lines, a tree row or the file |
 | `n` / `p`            | Next / previous step or hunk in Changes view                                   |
 | `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit                             |
 | `Cmd-Shift-Enter`    | Open the send step; press again to send                                        |

@@ -58,7 +58,8 @@ edits in isolated worktrees.
    reference. `Cmd-E` opens the MRU recent-files switcher; `Cmd-F` supports case-sensitive (`Aa`)
    and regex (`.*`) search with inline match highlights in both Code and Changes views.
    A note can also be on a whole file or folder: right-click its row in the file list and
-   choose Add Note (or press `c` on a focused row). A dialog takes the text and saves the note to
+   choose Add Note (or press `c` on a focused row, or in the open file with no line selected). A
+   dialog takes the text and saves the note to
    the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the composer in the code, so
    the engineer decides when and how to send it from the tray or its detail dialog.
    Asked for by the owner on 2026-11-24, as a modal over the window rather than the
