@@ -68,18 +68,25 @@ export function conversationsOf(comments) {
   return { open: grouped(open), resolved: grouped(resolved) };
 }
 
-// What the page says of a review, an approval or a request for changes: `{ tone, icon, says }`. An
-// approval of an earlier commit (`outdated`) is not one of what is there now.
-export function reviewSays({ state, outdated }) {
+// What the page says of a review, an approval or a request for changes: `{ tone, icon, says,
+// notes }`, `notes` what makes it count for less. Only an approval that counts for what is there
+// now is green. `isAwaited` for one whose author is asked to review again.
+export function reviewSays({ state, outdated, canWrite }, isAwaited = false) {
+  const notes = [
+    outdated ? "on an earlier commit" : "",
+    canWrite ? "" : "no write access",
+    isAwaited ? "asked to review again" : "",
+  ].filter(Boolean);
+
   return state === "APPROVED"
-    ? { tone: outdated ? "rest" : "done", icon: "check", says: "approved" }
-    : { tone: "attention", icon: "pencil", says: "asked for changes" };
+    ? { tone: notes.length > 0 ? "rest" : "done", icon: "check", says: "approved", notes }
+    : { tone: "attention", icon: "pencil", says: "asked for changes", notes };
 }
 
 // Whose review is awaited, in words: the `people` GitHub names, and how many `others`.
 export function awaitedNames(people, others) {
   const names = people.map((name) => `@${name}`);
-  if (others > 0) names.push(countText(others, names.length > 0 ? "other" : "team"));
+  if (others > 0) names.push(countText(others, names.length > 0 ? "other" : "reviewer"));
 
   return names.join(", ");
 }
@@ -248,29 +255,33 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   // Who approved the pull request or asked for changes, and whose review is awaited.
   function reviewRows({ reviews, awaited, awaitedOthers }) {
-    const rows = reviews.map((review) => {
-      const { tone, icon, says } = reviewSays(review);
+    const rows = reviews.map((review, at) => {
+      // GitHub's own name for an account that was deleted.
+      const author = review.author || "ghost";
+      const { tone, icon, says, notes } = reviewSays(review, awaited.includes(author));
       const row = el("div", `brief-review tone-${tone}`);
       row.append(
         uiIcon(icon),
-        el("strong", "", `@${review.author || "reviewer"}`),
+        el("strong", "", `@${author}`),
         el("span", "brief-review-says", says),
       );
       const time = ageOf(review);
       if (time) row.append(time);
-      if (review.outdated) row.append(el("span", "tone-attention", "on an earlier commit"));
+      row.append(...notes.map((note) => el("span", "tone-attention", note)));
 
       const link = commentLink(review);
       if (link) {
         link.title = "Open the review on GitHub";
-        link.setAttribute("aria-label", `Open the review by ${review.author} on GitHub`);
-        link.dataset.focusKey = `brief-review:${review.author}`;
+        link.setAttribute("aria-label", `Open the review by ${author} on GitHub`);
+        link.dataset.focusKey = `brief-review:${at}`;
         row.append(link);
       }
 
       return row;
     });
-    const names = awaitedNames(awaited, awaitedOthers);
+    const reviewed = new Set(reviews.map(({ author }) => author));
+    const first = awaited.filter((name) => !reviewed.has(name));
+    const names = awaitedNames(first, awaitedOthers);
     if (names) {
       const row = el("div", "brief-review tone-rest");
       row.append(uiIcon("eye"), el("span", "", `Review asked of ${names}`));

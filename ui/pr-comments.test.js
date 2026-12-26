@@ -26,16 +26,22 @@ test("comments are read by conversation, the last written in first", () => {
   assert.deepEqual(ids(resolved), [["done", "done2"]]);
 });
 
-test("an approval of an earlier commit is told apart from one of what is there now", () => {
-  const tone = (state, outdated) => reviewSays({ state, outdated }).tone;
+test("only an approval that counts for what is there now is green", () => {
+  const says = (extra, isAwaited) => {
+    const review = { state: "APPROVED", outdated: false, canWrite: true, ...extra };
+    const { tone, notes } = reviewSays(review, isAwaited);
 
-  assert.equal(tone("APPROVED", false), "done");
-  assert.equal(tone("APPROVED", true), "rest");
-  assert.equal(tone("CHANGES_REQUESTED", true), "attention");
+    return [tone, ...notes];
+  };
+  assert.deepEqual(says({}), ["done"]);
+  assert.deepEqual(says({ outdated: true }), ["rest", "on an earlier commit"]);
+  assert.deepEqual(says({ canWrite: false }), ["rest", "no write access"]);
+  assert.deepEqual(says({}, true), ["rest", "asked to review again"]);
+  assert.deepEqual(says({ state: "CHANGES_REQUESTED" }), ["attention"]);
 });
 
 test("those whose review is awaited are named, the rest counted", () => {
   assert.equal(awaitedNames([], 0), "");
   assert.equal(awaitedNames(["ann", "leo"], 1), "@ann, @leo, 1 other");
-  assert.equal(awaitedNames([], 2), "2 teams");
+  assert.equal(awaitedNames([], 2), "2 reviewers");
 });

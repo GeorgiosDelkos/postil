@@ -1713,18 +1713,26 @@ fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
 
 #[test]
 fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
-    let review = |state: &str, login: &str, commit: Option<&str>| {
-        serde_json::json!({ "state": state, "author": { "login": login }, "url": "u",
-            "authorAssociation": "MEMBER", "submittedAt": "s", "commit": commit.map(|oid| serde_json::json!({ "oid": oid })) })
+    let gh = FakeGh::new("gh-standing");
+    gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+    gh.answer("pr-view", r#"{"comments":[],"reviews":[]}"#, "", 0);
+    gh.answer("api---paginate", "[]", "", 0);
+    let review = |state: &str, login: &str, can_write: bool, commit: serde_json::Value| {
+        serde_json::json!({
+            "state": state, "author": { "login": login }, "commit": commit, "url": "u",
+            "submittedAt": "s", "authorCanPushToRepository": can_write,
+        })
     };
-    let talk = reviews_of(&serde_json::json!({
+    let head = serde_json::json!({ "oid": "new" });
+    let pull = serde_json::json!({
         "headRefOid": "new",
+        "reviewThreads": { "nodes": [], "pageInfo": { "hasNextPage": false } },
         "latestOpinionatedReviews": { "nodes": [
-            review("APPROVED", "ann", Some("old")),
-            review("DISMISSED", "bob", Some("new")),
-            review("CHANGES_REQUESTED", "leo", Some("new")),
-            // Its commit is gone from GitHub: not said to be an earlier one.
-            review("APPROVED", "zoe", None),
+            review("APPROVED", "ann", true, serde_json::json!({ "oid": "old" })),
+            review("DISMISSED", "bob", true, head.clone()),
+            review("CHANGES_REQUESTED", "leo", false, head),
+            // A force push took its commit away.
+            review("APPROVED", "zoe", true, serde_json::Value::Null),
         ] },
         // A team's name is not read: gh may lack the right to.
         "reviewRequests": { "nodes": [
@@ -1732,25 +1740,47 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
             { "requestedReviewer": {} },
             { "requestedReviewer": null },
         ] },
-    }));
+    });
+    let reply = serde_json::json!({ "data": { "repository": { "pullRequest": pull } } });
+    gh.answer("api-graphql", &reply.to_string(), "", 0);
 
-    let stand: Vec<_> = talk
-        .reviews
-        .iter()
-        .map(|each| (each.author.as_str(), each.state.as_str(), each.outdated))
-        .collect();
+    let talk = pr_talk(&gh.program(), gh.dir(), search(), 9).unwrap();
+
+    let told = |each: &GhPrReview| {
+        let (author, state) = (each.author.clone(), each.state.clone());
+
+        (author, state, each.can_write, each.outdated)
+    };
+    let stand: Vec<_> = talk.reviews.iter().map(told).collect();
+    let want = |author: &str, state: &str, can_write, outdated| {
+        (author.to_owned(), state.to_owned(), can_write, outdated)
+    };
     assert_eq!(
         stand,
         [
-            ("ann", "APPROVED", true),
-            ("leo", "CHANGES_REQUESTED", false),
-            ("zoe", "APPROVED", false)
+            want("ann", "APPROVED", true, true),
+            want("leo", "CHANGES_REQUESTED", false, false),
+            want("zoe", "APPROVED", true, true),
         ]
     );
     assert_eq!(
         (talk.awaited, talk.awaited_others),
         (vec!["mira".to_owned()], 2)
     );
+
+    // What is read of the reply is asked for.
+    let asked = gh.calls().join("\n");
+    for field in [
+        "headRefOid",
+        "latestOpinionatedReviews(first: 100)",
+        "authorCanPushToRepository",
+        "submittedAt",
+        "commit { oid }",
+        "reviewRequests(first: 100)",
+        "... on Bot { login }",
+    ] {
+        assert!(asked.contains(field), "{field} in {asked}");
+    }
 }
 
 #[test]

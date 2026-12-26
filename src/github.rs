@@ -365,8 +365,8 @@ pub(crate) struct GhPrTalk {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GhPrReview {
     pub(crate) author: String,
-    /// As [`GhPrComment::association`].
-    pub(crate) association: String,
+    /// Whether they may write to the repository: GitHub counts no other approval.
+    pub(crate) can_write: bool,
     /// `APPROVED` or `CHANGES_REQUESTED`.
     pub(crate) state: String,
     pub(crate) created_at: String,
@@ -1448,9 +1448,10 @@ fn fetch_standing(
              headRefOid reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
              nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
              latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
-             authorAssociation author {{ login }} commit {{ oid }} }} }} \
+             authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
              reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
-             ... on User {{ login }} }} }} }} }} }} }}",
+             ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} \
+             }} }} }} }} }} }}",
             Value::from(owner),
             Value::from(name),
         );
@@ -1503,13 +1504,12 @@ fn reviews_of(pull: &Value) -> GhPrTalk {
         })
         .map(|review| GhPrReview {
             author: login(review, "author"),
-            association: text(review, "authorAssociation"),
+            can_write: flag(review, "authorCanPushToRepository"),
             state: text(review, "state"),
             created_at: text(review, "submittedAt"),
             url: text(review, "url"),
-            outdated: review["commit"]["oid"]
-                .as_str()
-                .is_some_and(|commit| Some(commit) != pull["headRefOid"].as_str()),
+            // The commit of some is null once a force push took it away: it is no head either.
+            outdated: review["commit"]["oid"].as_str() != pull["headRefOid"].as_str(),
         })
         .collect();
     let awaited: Vec<String> = nodes("reviewRequests")
