@@ -8877,6 +8877,33 @@ const onlyNode = (page, state, id) =>
     [state, id],
   );
 
+test("a node opened from the code is in the middle of a map last shown at another size", async (t) => {
+  const { page } = await openMarked(t);
+  await page.locator("#toggle-map").click();
+  await card(page, "D1.1").waitFor();
+  const width = () => page.locator("#map .map-body").evaluate((pane) => pane.clientWidth);
+  const beside = await width();
+  await page.locator("#toggle-map").click();
+  await card(page, "D1.1").waitFor({ state: "hidden" });
+
+  // Too narrow for both: the map comes back alone, and wider than it was beside the code.
+  await page.setViewportSize({ width: 860, height: 700 });
+  await row(page, 1).locator(".map-stripe").click();
+  await onlyNode(page, "selected", "D1.1");
+  assert.ok((await width()) > beside + 100);
+  const off = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const box = document.querySelector('#map [data-node-id="D1.1"]').getBoundingClientRect();
+      const x = (box.left + box.right - pane.left - pane.right) / 2;
+      const y = (box.top + box.bottom - pane.top - pane.bottom) / 2;
+
+      return Math.hypot(x, y);
+    });
+  for (let i = 0; i < 40 && (await off()) > 2; i++) await page.waitForTimeout(50);
+  assert.ok((await off()) <= 2, `${await off()} px off`);
+});
+
 test("stripes and chips show before the map opens, and a chip opens the map at its node", async (t) => {
   const { page, dagre } = await openMarked(t);
   assert.deepEqual(dagre, [], "the stripes need no layout");
