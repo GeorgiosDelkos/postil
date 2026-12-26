@@ -1334,7 +1334,11 @@ export function runsView({
     // What the review found and nothing has answered yet. A message sent since may have had it
     // fixed, which the findings do not say.
     const open = (pipeline.findings ?? []).filter(isOpenFinding).length;
-    const isLeft = open > 0 && pipeline.status === "completed" && !gone;
+    const isOver =
+      gone ||
+      record?.state === "applied" ||
+      ["merged", "closed"].includes(record?.pullRequest?.state);
+    const isLeft = open > 0 && pipeline.status === "completed" && !isOver;
     const openFindings = isLeft && followUpTurns.length === 0 && countText(open, "open finding");
     const head = pipelineHero(pipeline, {
       record,

@@ -94,6 +94,30 @@ test("the engineer's text of a finding the judge rejects becomes a comment of th
   );
 });
 
+test("a text posted with its finding is no comment to post again once the judge rejects it", (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("{}"));
+  const drafts = reviewDrafts({ onRedraw() {}, say() {} });
+  const finding = (id) => ({ id, text: `text of ${id}`, path: "a.rs", line: 3 });
+  const before = { id: "R1", number: 7, findings: [finding("F1"), finding("F2")] };
+  const gone = { ...before, findings: [] };
+  const { edits } = drafts.draftOf(before);
+  const pull = drafts.pullOf(7);
+  pull.loaded = true;
+  edits.set("F1", "my F1").set("F2", "my F2");
+  const { findings } = drafts.snapshotOf(before);
+
+  // Rejected while it is posted: what is sent is not known as posted yet.
+  drafts.forgetGone([gone], new Set(["R1"]));
+  assert.equal(pull.comments.length, 0);
+  drafts.clearPosted(before, [], findings);
+  edits.set("F2", "my F2, changed since");
+  drafts.forgetGone([gone]);
+  assert.deepEqual(
+    pull.comments.map(({ body }) => body),
+    ["my F2, changed since"],
+  );
+});
+
 test("an edit of a comment that a post left behind goes on at its new place", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response("{}"));
   const drafts = reviewDrafts({ onRedraw() {} });
@@ -102,10 +126,10 @@ test("an edit of a comment that a post left behind goes on at its new place", as
   const [sent, left] = [{ body: "sent" }, { body: "left" }];
   pull.comments = [sent, left];
   pull.editing = { index: 1, text: "left, and more", was: "left" };
-  drafts.clearPosted(pr, [sent]);
+  drafts.clearPosted(pr, [sent], []);
   assert.deepEqual(pull.comments, [left]);
   assert.deepEqual(pull.editing, { index: 0, text: "left, and more", was: "left" });
 
-  drafts.clearPosted(pr, [left]);
+  drafts.clearPosted(pr, [left], []);
   assert.equal(pull.editing, null);
 });

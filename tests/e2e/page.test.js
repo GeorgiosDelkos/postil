@@ -1847,7 +1847,7 @@ test("a finished lane says on top how many findings nothing answered, and its Re
   ];
   const { page, runs, run } = await openWorkedLane(t, { findings, judge: { agent: "Judge" } });
   // R2 is a message sent since, which may have had it fixed.
-  const head = page.locator("#hub .hero").first();
+  const head = page.locator("#hub .hero").filter({ visible: true });
   await head.getByText("Ready for you").waitFor();
   assert.equal(await head.getByText("1 open finding").count(), 0);
 
@@ -1861,7 +1861,10 @@ test("a finished lane says on top how many findings nothing answered, and its Re
 
   await stageOf(page, "review_ci").click();
   await page.locator("#hub").getByText("Nothing to review yet").waitFor();
-  await page.locator("#hub .dock-main").filter({ hasText: "Open PR" }).click();
+  await page
+    .locator("#hub .hub-stage-workbench > .dock .dock-main")
+    .filter({ hasText: "Open PR" })
+    .click();
   await head.getByText("Ready for you").waitFor();
 });
 
@@ -1879,8 +1882,8 @@ test("a finding being edited as the judge rejects it goes on as the engineer's c
   await view.locator(".hero").getByText("Reviewing", { exact: true }).waitFor();
   const cards = view.locator(".work-diff-cards");
   await cards.getByRole("button", { name: "Edit" }).click();
-  await cards.locator("textarea").press("End");
-  await page.keyboard.type(" Of the");
+  await cards.locator("textarea").evaluate((area) => area.setSelectionRange(5, 5));
+  await page.keyboard.type(" at");
 
   const saved = page.waitForRequest(
     (request) => request.method() === "POST" && request.url().includes("api/pr/draft-comments"),
@@ -1888,10 +1891,61 @@ test("a finding being edited as the judge rejects it goes on as the engineer's c
   review.findings = [];
   await page.evaluate(() => window.postil.runChanged());
   const [comment] = (await saved).postDataJSON().comments;
-  assert.equal(comment.body, "Needs a test. Of the");
+  assert.equal(comment.body, "Needs at a test.");
   await cards.locator(".work-pr-comment-card textarea").waitFor();
-  await page.keyboard.type(" empty case.");
-  assert.equal(await cards.locator("textarea").inputValue(), "Needs a test. Of the empty case.");
+  await page.keyboard.type(" last");
+  assert.equal(await cards.locator("textarea").inputValue(), "Needs at last a test.");
+});
+
+test("the text of a rejected finding is shown before it is posted, and typing goes on in the summary", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const [onLine] = PR_REVIEW.findings;
+  const onNone = { ...onLine, id: "F2", text: "No changelog.", path: null, line: null };
+  const review = { ...PR_REVIEW, findings: [onLine, onNone] };
+  let isBroken = true;
+  let posts = 0;
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [review] }));
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  await page.route(/api\/pr\/draft-comments/, (route) =>
+    isBroken
+      ? route.fulfill({ status: 500, contentType: "text/plain", body: "disk on fire" })
+      : route.fulfill({ json: [] }),
+  );
+  await page.route("**/api/pr/submit-review", (route) => {
+    posts += 1;
+
+    return route.fulfill({ json: { inlinePosted: 0, foldedIntoBody: 0 } });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  const cards = view.locator(".work-diff-cards");
+  await cards.getByRole("button", { name: "Edit" }).click();
+  await cards.locator("textarea").fill("Needs two tests.");
+  await cards.getByRole("button", { name: "Save" }).click();
+
+  // Its comments could not be read, so the text is nowhere yet, and Post would approve.
+  review.findings = [];
+  await page.evaluate(() => window.postil.runChanged());
+  await view.getByText("The reviewers found nothing to raise.").waitFor();
+  isBroken = false;
+  await view.locator("button", { hasText: /^Approve$/ }).click();
+  await view.getByText("Not posted: the judge rejected a finding you edited").waitFor();
+  await cards.getByText("Needs two tests.").waitFor();
+  assert.equal(posts, 0);
+
+  review.findings = [onNone];
+  await page.evaluate(() => window.postil.runChanged());
+  await view.locator(".work-pr-finding-card").getByRole("button", { name: "Edit" }).click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.type(" Add");
+  review.findings = [];
+  await page.evaluate(() => window.postil.runChanged());
+  await view.locator(".work-pr-finding-card").waitFor({ state: "detached" });
+  await page.keyboard.type(" one.");
+  assert.equal(await view.locator(".dock-say textarea").inputValue(), "No changelog. Add one.");
 });
 
 test("a review started since does not take the place of the message in view, nor does a click", async (t) => {

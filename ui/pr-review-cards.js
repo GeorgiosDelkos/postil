@@ -4,7 +4,7 @@
 import { el, plainButton, postilCheckbox } from "./dom.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { sideLabel } from "./pr-review-diff.js";
-import { textOf } from "./pr-review-drafts.js";
+import { findingEditKey, textOf } from "./pr-review-drafts.js";
 import { reviewEditor } from "./pr-review-editor.js";
 import { noFindingsText } from "./reviews-overview.js";
 import { firstLine } from "./runs-view-parts.js";
@@ -120,7 +120,7 @@ export function findingCards(pr, drafts, options) {
     const commit = pr.headOid;
     const each = { finding, text, path, line, side: "RIGHT", commit, row: null };
     each.isKept = () => !draft.excluded.has(id);
-    each.node = findingCard(pr, finding, draft, {
+    each.node = findingCard(pr, finding, drafts, {
       ...options,
       onKept() {
         each.row?.classList.toggle("is-excluded", !each.isKept());
@@ -175,8 +175,9 @@ function findingRow(each, showPlace) {
   return row;
 }
 
-function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) {
+function findingCard(pr, finding, drafts, { busy, onKept, showPlace, onRedraw }) {
   const { id, path, line, memory } = finding;
+  const draft = drafts.draftOf(pr);
   const written = textOf(finding);
   const text = draft.edits.get(id) ?? written;
   const isEdited = draft.edits.has(id);
@@ -208,8 +209,11 @@ function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) 
   if (isEdited) meta.push(tag("Edited", "accent"));
 
   const edit = () => {
-    if (holdsEdit(draft)) return;
+    const pull = drafts.pullOf(pr.number);
+    if (holdsEdit(draft) || holdsEdit(pull)) return;
 
+    // One box at a time: the words typed in it may have to go on in a comment's.
+    pull.editing = null;
     draft.editing = { id, text, was: text };
     onRedraw();
   };
@@ -224,7 +228,7 @@ function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) 
 
     return cardEditor(draft, {
       rows: 4,
-      focusKey: `finding-edit:${pr.id}:${id}`,
+      focusKey: findingEditKey(pr.id, id),
       before: isEdited ? [resetButton] : [],
       busy,
       onSave(changed) {
@@ -282,8 +286,10 @@ export function commentsSection(pr, drafts, cards, { error, onRetry }) {
 function commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }) {
   const isEditing = pull.editing?.index === index;
   const edit = () => {
-    if (holdsEdit(pull)) return;
+    const draft = drafts.draftOf(pr);
+    if (holdsEdit(pull) || holdsEdit(draft)) return;
 
+    draft.editing = null;
     pull.editing = { index, text: comment.body, was: comment.body };
     onRedraw();
   };
@@ -299,7 +305,7 @@ function commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }) {
   const editor = () =>
     cardEditor(pull, {
       rows: 3,
-      focusKey: `manual-comment-edit:${pr.number}:${index}`,
+      focusKey: pull.editing.focusKey ?? `manual-comment-edit:${pr.number}:${index}`,
       busy,
       onSave(text) {
         drafts.saveComments(

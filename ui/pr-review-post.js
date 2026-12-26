@@ -75,6 +75,13 @@ export function reviewPoster({ drafts, onPrSubmitted, onPostAndFixPr, onRedraw }
   // Posts review `pr`; what it posted.
   async function send(pr) {
     await drafts.readComments(pr.number);
+    // Only now read, they take what the engineer wrote of a finding rejected since: it was not
+    // on the page as Post was pressed, which might even have approved.
+    if (drafts.keepEditsOfGone(pr)) {
+      throw new Error(
+        "Not posted: the judge rejected a finding you edited, and your text of it is now in the review. Read it, and post again.",
+      );
+    }
 
     const snapshot = drafts.snapshotOf(pr);
     const { findings, manualComments: sent, summary } = snapshot;
@@ -112,6 +119,7 @@ export function reviewPoster({ drafts, onPrSubmitted, onPostAndFixPr, onRedraw }
     drafts.clearPosted(
       pr,
       sent.filter((comment) => !kept.includes(comment)),
+      findings,
     );
     if (outcome?.notRecorded) {
       unrecorded.add(pr.id);
