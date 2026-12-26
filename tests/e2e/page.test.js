@@ -15966,6 +15966,8 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     return route.fulfill({ json: items.find((each) => each.number === number) });
   });
   const asked = [];
+  // The commit GitHub's diff is of, which the Hub may not know yet.
+  let shownHead = head;
   const file = (name, lines) =>
     `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1,${lines} @@\n-old\n` +
     "+new\n".repeat(lines);
@@ -15976,7 +15978,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     const many = Array.from({ length: 100 }, (_, at) => file(`many/${at}.txt`, 1)).join("");
     const diff = file("ci.yml", 1) + file("long.txt", 600) + many;
 
-    return route.fulfill({ json: { diff, cut: 1 } });
+    return route.fulfill({ json: { diff, cut: 1, head: shownHead } });
   });
   const comment = (id, body, more = {}) => ({
     id,
@@ -16212,6 +16214,60 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   ]);
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".spine-stage.tone-done", { hasText: "Review" }).waitFor();
+
+  // Another window's comment on the same pull request is kept beside this one's.
+  await ci.locator(".changes-line.del button.changes-number").click();
+  const theirs = { path: "long.txt", line: 3, side: "RIGHT", body: "Theirs", commit: head };
+  await page.evaluate(
+    ([key, comment]) =>
+      localStorage.setItem(
+        "postil.own-reviews",
+        JSON.stringify([[key, { text: "", comments: [comment] }]]),
+      ),
+    [`${repo.root}\n55`, theirs],
+  );
+  await page.keyboard.type("Mine");
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("postil.own-reviews")));
+  assert.deepEqual(kept[0][1].comments, [theirs, { ...line, body: "Mine" }]);
+
+  // Pushed to while it is typed: it is of an earlier commit, and is typed on in the review. The
+  // changes read are of a commit newer still, which what is written next is of.
+  shownHead = "d".repeat(40);
+  items = items.map((each) =>
+    each.number === 55 ? { ...each, headOid: "c".repeat(40), revision: "c" } : each,
+  );
+  await page.evaluate(() => window.postil.hubChanged());
+  await own.getByText("on an earlier commit").waitFor();
+  await page.keyboard.type(" too");
+  const past = own.locator(".brief-own-comment textarea");
+  assert.equal(await past.inputValue(), "Mine too");
+  await hub.locator('.brief-file[data-path="ci.yml"]').evaluate((each) => (each.open = true));
+  await ci.locator(".changes-line.add button.changes-number").click();
+  await page.keyboard.type("Newer");
+  await act("Comment").click();
+  await past.waitFor({ state: "detached" });
+  assert.deepEqual(
+    [posts.at(-1)[1].head, posts.at(-1)[1].comments.map(({ body, commit }) => [body, commit])],
+    [
+      shownHead,
+      [
+        ["Mine too", head],
+        ["Newer", shownHead],
+      ],
+    ],
+  );
+
+  // One removed leaves the keyboard on its line.
+  await ci.locator(".changes-line.add button.changes-number").click();
+  await page.keyboard.type("Never mind");
+  const bin = ci.locator(".brief-own-comment button");
+  await bin.press("Enter");
+  await bin.press("Enter");
+  await bin.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement.getAttribute("aria-label")),
+    "Comment on line 1",
+  );
 
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("summary").click();

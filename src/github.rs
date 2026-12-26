@@ -992,6 +992,36 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
+/// The unified diff of pull request `number`, last known at commit `known`, and the commit it is
+/// of. The diff itself does not name it: it is the one the pull request was at both before the
+/// diff was read and after.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails, or when the pull request moves on at every try.
+pub(crate) fn pr_diff_and_head(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    (number, known): (u64, Option<String>),
+) -> Result<(String, Option<String>)> {
+    let mut before = known;
+    for _ in 0..3 {
+        let diff = pr_diff(program, dir, search_path, number)?;
+        let after = pr_head(program, dir, search_path, number)?.oid;
+        if after == before {
+            return Ok((diff, after));
+        }
+
+        before = after;
+    }
+
+    Err(Error::GitHub {
+        command: "gh pr diff".to_owned(),
+        message: format!("commits were pushed to #{number} while its diff was read"),
+    })
+}
+
 /// Whether [`pr_diff`] failed with `error` because the pull request changes more than GitHub
 /// gives a diff of.
 pub(crate) fn is_diff_too_large(error: &Error) -> bool {

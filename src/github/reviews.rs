@@ -115,7 +115,8 @@ pub(crate) fn post_own_review(
     let (body, left_out) = append_folded_comments(own, &folded, review.commit_id);
     if own.chars().count() > MAX_REVIEW_WORDS || left_out > 0 {
         return Err(Error::BadRequest(format!(
-            "a review takes at most {MAX_REVIEW_WORDS} characters"
+            "a review takes at most {MAX_REVIEW_WORDS} characters, with your comments on \
+             earlier commits, which are posted in it"
         )));
     }
 

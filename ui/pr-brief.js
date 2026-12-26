@@ -72,7 +72,8 @@ export function verdictOf(item, reviewed = false) {
 }
 
 export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw }) {
-  // By pull request, commit and base: `{ files, cut, error }`, empty while it is read.
+  // By pull request, commit and base: `{ files, cut, head, error }`, empty while it is read;
+  // `head` is the commit they are of.
   const diffs = new Map();
   // By pull request or issue: its description as it was last drawn, `{ body, isLong, node }`.
   const words = new Map();
@@ -80,14 +81,21 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const drawing = new WeakMap();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talkOf } = conversations;
-  const { ownReviewSection, numberButton, writtenOn } = ownReviews({
+  const { ownReviewSection, numberButton, writtenOn, isCommented } = ownReviews({
     redraw,
+    headOf,
     showFile,
     onPosted: conversations.readNow,
   });
 
-  const diffKey = (item) =>
-    [item.repoPath, item.number, item.headOid ?? "", item.baseRef ?? ""].join("\n");
+  const pullOf = (item) => `${item.repoPath}\n${item.number}`;
+
+  const diffKey = (item) => [pullOf(item), item.headOid ?? "", item.baseRef ?? ""].join("\n");
+
+  // The commit whose changes are shown of `item`: GitHub may have a newer one than the Hub.
+  function headOf(item) {
+    return diffs.get(diffKey(item))?.head ?? item.headOid;
+  }
 
   function dropOldest(kept) {
     if (kept.size > DIFFS_KEPT) kept.delete(kept.keys().next().value);
@@ -100,8 +108,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (known) return known;
 
     const read = {
+      pull: pullOf(item),
       files: null,
       cut: 0,
+      head: null,
       error: null,
       section: null,
       drawnFor: null,
@@ -113,8 +123,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
     fetchJson(`api/hub/pull/diff?${query}`)
-      .then(({ diff, cut }) =>
-        Object.assign(read, { files: parsePatch(diff ?? ""), cut: cut ?? 0 }),
+      .then(({ diff, cut, head }) =>
+        Object.assign(read, { files: parsePatch(diff ?? ""), cut: cut ?? 0, head: head ?? null }),
       )
       .catch((error) => {
         read.error = errorText(error);
@@ -303,6 +313,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       section.append(...fileRows(item, read, lookAt, wasOpen));
     }
 
+    // The boxes of its comments are in this one now.
+    for (const each of diffs.values()) if (each.pull === read.pull) each.section = null;
+
     Object.assign(read, { section, drawnFor });
     if (read.files && read.wanted) {
       requestAnimationFrame(() => {
@@ -406,7 +419,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
       const box = el("div", "brief-diff");
       row.append(box);
-      drawLines(item, box, file, 0, FILE_LINES);
+      // As far as the last comment written on it, whose box may be typed in.
+      const last = entriesOf(file).findLastIndex(
+        (entry) => entry.header === undefined && isCommented(item, file.path, entry),
+      );
+      drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1));
     };
     drawing.set(row, draw);
     row.addEventListener("toggle", draw);
@@ -416,10 +433,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return row;
   }
 
-  // Draws up to `most` entries of `file` of `item`'s diff into `box`, from entry `start` on: a
-  // hunk's header is an entry, as each of its lines is.
+  // A hunk's header is an entry of `file`, as each of its lines is.
+  const entriesOf = (file) => file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
+
+  // Draws up to `most` entries of `file` of `item`'s diff into `box`, from entry `start` on.
   function drawLines(item, box, file, start, most) {
-    const entries = file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
+    const entries = entriesOf(file);
     if (entries.length === 0) {
       box.append(el("div", "brief-says", noLinesSays(file)));
 

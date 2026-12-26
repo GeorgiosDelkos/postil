@@ -500,18 +500,26 @@ impl Site {
     /// Replies to `GET /api/hub/pull/diff?repo=<path>&number=<n>`: the diff of an open pull
     /// request of any repository the Hub lists, as GitHub has it now, for the page to show what
     /// the pull request changes. Of a long one its start, up to a whole file, with `cut` how
-    /// many files are left out.
+    /// many files are left out. `head` is the commit it is of, which the Hub may not know yet.
     fn hub_pull_diff(&self, query: &str) -> Result<Vec<u8>> {
         #[derive(Serialize)]
         struct PullDiff<'a> {
             diff: &'a str,
             cut: usize,
+            head: Option<&'a str>,
         }
 
         let item = self.asked_pull(query)?;
         let (gh, search_path) = self.gh()?;
         let root = Path::new(&item.repo_path);
-        let diff = crate::github::pr_diff(&gh, root, &search_path, item.number)?;
+        let known = item.head_oid.clone();
+        let (diff, head) =
+            crate::github::pr_diff_and_head(&gh, root, &search_path, (item.number, known))?;
+        // A review of commits the Hub does not know yet is refused: it reads GitHub now.
+        if head != item.head_oid {
+            self.hub
+                .sync_repo(&item.repo_path, self.triages_with_memory());
+        }
 
         let parts = crate::lane::sections(&diff);
         let mut shown = 0;
@@ -529,6 +537,7 @@ impl Site {
         Ok(to_json(&PullDiff {
             diff: &diff[start..start + end],
             cut: parts.len() - whole,
+            head: head.as_deref(),
         }))
     }
 

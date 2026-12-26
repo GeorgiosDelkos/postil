@@ -2684,8 +2684,14 @@ button.sheet-row:hover {
 .brief-own-comment .field {
   flex: 1;
   min-width: 0;
+  margin: 0;
   padding: 8px 12px;
   resize: vertical;
+}
+
+/* In the review itself it leaves the card's outline to be seen. */
+.brief-own-rows .brief-own-comment {
+  background: none;
 }
 
 .brief-own-rows:not(:empty) {

@@ -35,13 +35,19 @@ const keyOf = (item) => `${item.repoPath}\n${item.number}`;
 
 const isWritten = ({ body }) => Boolean(body.trim());
 
+const isSamePlace = (one, other) =>
+  ["path", "line", "side", "commit"].every((part) => one[part] === other[part]);
+
+const nameOf = ({ path, line, side, commit }) => `${path}:${line}:${side}:${commit}`;
+
 // Where GitHub puts a comment on `entry` of a diff: a removed line is of the old side.
 const placeOf = (entry) =>
   entry.kind === "del" ? { line: entry.old, side: "LEFT" } : { line: entry.new, side: "RIGHT" };
 
-// `showFile(item, path, place)` opens a file of the changes at a line, and `onPosted(item)` runs
-// once GitHub took a review of `item`.
-export function ownReviews({ redraw, showFile, onPosted }) {
+// `headOf(item)` is the commit whose changes the page shows, which the Hub may not know yet: what
+// is written is of that one. `showFile(item, path, place)` opens a file of the changes at a line,
+// and `onPosted(item)` runs once GitHub took a review of `item`.
+export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   // By pull request, as this window has it.
   const drafts = new Map();
   // By pull request: `verdict`, the one being posted, `posted`, the one that last was, why it was
@@ -72,23 +78,56 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     return drafts.get(key);
   }
 
-  function keep(key) {
-    const { text, comments } = draftOf(key);
-    const written = comments.filter(isWritten);
-    // Read again: another window may have written of another pull request since.
+  // Makes `change` to the draft of `key`, here and in what is kept, read again for it: another
+  // window may have written since, of the same pull request too.
+  function keep(key, change) {
+    change(draftOf(key));
+
     const kept = keptDrafts();
+    const draft = kept.get(key) ?? { text: "", comments: [] };
+    change(draft);
     kept.delete(key);
-    if (text.trim() || written.length > 0) kept.set(key, { text, comments: written });
+    if (draft.text.trim() || draft.comments.length > 0) kept.set(key, draft);
     if (kept.size > DRAFTS_KEPT) kept.delete(kept.keys().next().value);
     saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
   }
 
+  // Keeps what `comment`, one of this window's draft, says now.
+  function keepComment(key, comment) {
+    keep(key, (draft) => {
+      const at = draft.comments.findIndex((each) => isSamePlace(each, comment));
+      if (at >= 0 && draft.comments[at] === comment) return;
+
+      const written = isWritten(comment) ? [{ ...comment }] : [];
+      if (at >= 0) draft.comments.splice(at, 1, ...written);
+      else draft.comments.push(...written);
+    });
+  }
+
   function remove(key, comment) {
-    const draft = draftOf(key);
-    draft.comments = draft.comments.filter((each) => each !== comment);
+    // The keyboard goes on from the comment's line, or from the review without one.
+    const row = boxes.get(comment)?.previousElementSibling;
+    const line = row?.querySelector("button.changes-number");
     boxes.get(comment)?.remove();
-    keep(key);
-    stateOf(key).refresh?.();
+    keep(key, (draft) => {
+      draft.comments = draft.comments.filter((each) => !isSamePlace(each, comment));
+    });
+    const { section, refresh } = stateOf(key);
+    const isListed = Boolean(section?.contains(document.activeElement));
+    refresh?.();
+    const next = (!isListed && line) || section?.querySelector('[data-focus-key="own-review"]');
+    next?.focus({ preventScroll: true });
+  }
+
+  // Whether what is written of `key` can be changed: not while it is being posted.
+  function holdBoxes(key, isHeld) {
+    for (const comment of draftOf(key).comments) {
+      const box = boxes.get(comment);
+      if (!box) continue;
+
+      box.querySelector("textarea").readOnly = isHeld;
+      box.querySelector("button").disabled = isHeld;
+    }
   }
 
   // The comment written on `at` of file `path` of `item`, at the commit it is at now.
@@ -98,8 +137,10 @@ export function ownReviews({ redraw, showFile, onPosted }) {
         each.path === path &&
         each.line === at.line &&
         each.side === at.side &&
-        each.commit === item.headOid,
+        each.commit === headOf(item),
     );
+
+  const isCommented = (item, path, entry) => Boolean(commentAt(item, path, placeOf(entry)));
 
   // The number of line `entry` of file `path`, which a click comments on, in the box under `row`.
   function numberButton(item, path, entry, row) {
@@ -110,7 +151,7 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     button.addEventListener("click", () => {
       let comment = commentAt(item, path, at);
       if (!comment) {
-        comment = { path, ...at, body: "", commit: item.headOid };
+        comment = { path, ...at, body: "", commit: headOf(item) };
         draftOf(keyOf(item)).comments.push(comment);
         row.after(commentBox(item, comment));
       }
@@ -128,19 +169,24 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     return comment ? commentBox(item, comment) : null;
   }
 
+  // The same box wherever it is shown, so what is being typed goes on when the page is drawn
+  // again.
   function commentBox(item, comment) {
+    if (boxes.has(comment)) return boxes.get(comment);
+
     const key = keyOf(item);
-    const name = `${comment.path}:${comment.line}:${comment.side}`;
+    const name = nameOf(comment);
     const box = el("div", "brief-own-comment");
     const area = el("textarea", "field");
     area.rows = 2;
     area.value = comment.body;
+    area.readOnly = Boolean(stateOf(key).verdict);
     area.placeholder = "Your comment, posted with your review";
     area.setAttribute("aria-label", `Your comment on line ${comment.line}`);
     area.dataset.focusKey = `own-comment:${name}`;
     area.addEventListener("input", () => {
       comment.body = area.value;
-      keep(key);
+      keepComment(key, comment);
       stateOf(key).refresh?.();
     });
     box.append(area, removeButton(key, comment, `own-comment-remove:${name}`));
@@ -150,36 +196,58 @@ export function ownReviews({ redraw, showFile, onPosted }) {
   }
 
   const removeButton = (key, comment, focusKey) =>
-    holdButton("trash", "Remove the comment", () => remove(key, comment), { key: focusKey });
+    holdButton("trash", "Remove the comment", () => remove(key, comment), {
+      key: focusKey,
+      disabled: Boolean(stateOf(key).verdict),
+    });
 
-  // The comments written on lines, a row each: a click goes to one in the changes. One written
-  // on an earlier commit has no line there any more, and is posted in the review's own words.
-  function commentRows(item, key) {
-    return draftOf(key)
-      .comments.filter(isWritten)
-      .map((comment, at) => {
-        const { path, line, side, body, commit } = comment;
-        const isPast = commit !== item.headOid;
-        const name = `${path}:${line}`;
-        const place = isPast
-          ? el("span", "brief-path is-missing", name)
-          : plainButton("brief-path", name);
-        if (!isPast) {
-          place.dataset.focusKey = `own-review-comment:${at}`;
-          place.addEventListener("click", () =>
-            showFile(item, path, { line, before: side === "LEFT" }),
-          );
-        }
+  // The row of a comment in the review's list, `{ row, says }`: a click goes to its line in the
+  // changes. One written on an earlier commit has no line there any more: its box is in the row,
+  // and it is posted in the review's own words.
+  function commentRow(item, key, comment) {
+    const { path, line, side, commit } = comment;
+    const name = `${path}:${line}`;
+    if (commit !== headOf(item)) {
+      const about = el("div", "brief-own-row");
+      about.append(
+        el("span", "brief-path is-missing", name),
+        el("span", "tone-attention", "on an earlier commit"),
+      );
+      const row = el("div");
+      row.append(about, commentBox(item, comment));
 
-        const says = el("span", "brief-own-words", body.trim());
-        says.title = body.trim();
-        const row = el("div", "brief-own-row");
-        row.append(place, says);
-        if (isPast) row.append(el("span", "tone-attention", "on an earlier commit"));
-        row.append(removeButton(key, comment, `own-review-remove:${at}`));
+      return { row, says: null };
+    }
 
-        return row;
-      });
+    const place = plainButton("brief-path", name);
+    place.dataset.focusKey = `own-review-comment:${nameOf(comment)}`;
+    place.addEventListener("click", () => showFile(item, path, { line, before: side === "LEFT" }));
+    const says = el("span", "brief-own-words");
+    const row = el("div", "brief-own-row");
+    row.append(place, says, removeButton(key, comment, `own-review-remove:${nameOf(comment)}`));
+
+    return { row, says };
+  }
+
+  // Shows in `list` the comments written on lines, `rows` those it has by comment, and leaves in
+  // place what stays: one of them may be typed in, and is listed until it is removed.
+  function listComments(item, key, list, rows) {
+    const { comments } = draftOf(key);
+    const head = headOf(item);
+    const listed = comments.filter(
+      (each) => isWritten(each) || (each.commit !== head && rows.has(each)),
+    );
+    for (const comment of listed) {
+      if (!rows.has(comment)) rows.set(comment, commentRow(item, key, comment));
+      const { says } = rows.get(comment);
+      if (says) says.textContent = says.title = comment.body.trim();
+    }
+
+    const nodes = listed.map((comment) => rows.get(comment).row);
+    const isSame =
+      nodes.length === list.children.length &&
+      nodes.every((node, at) => node === list.children[at]);
+    if (!isSame) list.replaceChildren(...nodes);
   }
 
   async function post(item, key, verdict) {
@@ -187,29 +255,37 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     if (state.verdict) return;
 
     const draft = draftOf(key);
-    const sent = draft.comments
-      .filter(isWritten)
-      .map((comment) => ({ comment, was: comment.body }));
+    const head = headOf(item);
+    const { text } = draft;
+    const begun = [...draft.comments];
+    const sent = begun.filter(isWritten).map((comment) => ({ ...comment }));
     Object.assign(state, { verdict, error: null, posted: null });
+    holdBoxes(key, true);
     redraw();
     try {
       await postText(`api/pr/review?repo=${encodeURIComponent(item.repoPath)}`, {
         number: item.number,
-        head: item.headOid ?? "",
+        head: head ?? "",
         verdict,
-        body: draft.text,
-        comments: sent.map(({ comment }) => comment),
+        body: text,
+        comments: sent,
       });
-      draft.text = "";
-      // One written further meanwhile is not all on GitHub.
-      for (const { comment, was } of sent) if (comment.body === was) remove(key, comment);
-      keep(key);
-      state.posted = { verdict, head: item.headOid };
+      for (const comment of begun) boxes.get(comment)?.remove();
+      // What another window wrote meanwhile is not on GitHub.
+      const isPosted = (each) =>
+        begun.includes(each) ||
+        sent.some((one) => isSamePlace(one, each) && one.body === each.body);
+      keep(key, (each) => {
+        if (each.text === text) each.text = "";
+        each.comments = each.comments.filter((comment) => !isPosted(comment));
+      });
+      state.posted = { verdict, head };
       onPosted(item);
     } catch (error) {
       state.error = errorText(error);
     } finally {
       state.verdict = null;
+      holdBoxes(key, false);
       redraw();
     }
   }
@@ -220,7 +296,8 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     const key = keyOf(item);
     const state = stateOf(key);
     const { verdict, error } = state;
-    const drawnFor = JSON.stringify([item.headOid, isOwn, verdict, error]);
+    const shown = headOf(item);
+    const drawnFor = JSON.stringify([shown, isOwn, verdict, error]);
     if (state.section && state.drawnFor === drawnFor) {
       state.says.textContent = saysOf(item, state);
 
@@ -258,7 +335,7 @@ export function ownReviews({ redraw, showFile, onPosted }) {
       approve = confirmPill("Approve", act("approve"), {
         icon: "check",
         tone: "done",
-        armKey: `own-review:${key}:${item.headOid}`,
+        armKey: `own-review:${key}:${shown}`,
         ...options("approve"),
       });
     }
@@ -266,19 +343,22 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     acts.append(goes, ...worded, ...(approve ? [approve] : []));
 
     const written = el("div", "brief-own-rows");
+    const rows = new Map();
     const refresh = () => {
-      const rows = commentRows(item, key);
-      written.replaceChildren(...rows);
-      const isBlank = !area.value.trim() && rows.length === 0;
+      listComments(item, key, written, rows);
+      const count = draftOf(key).comments.filter(isWritten).length;
+      const isBlank = !area.value.trim() && count === 0;
       for (const button of worded) button.disabled = Boolean(verdict) || isBlank;
-      const count = rows.length > 0 ? ` with ${countText(rows.length, "comment")} on lines` : "";
+      const more = count > 0 ? ` with ${countText(count, "comment")} on lines` : "";
       goes.textContent = isOwn
         ? "GitHub lets no one approve their own pull request"
-        : `Goes to GitHub under your name${count}`;
+        : `Goes to GitHub under your name${more}`;
     };
     area.addEventListener("input", () => {
-      draftOf(key).text = area.value;
-      keep(key);
+      const text = area.value;
+      keep(key, (draft) => {
+        draft.text = text;
+      });
       refresh();
     });
     refresh();
@@ -295,7 +375,7 @@ export function ownReviews({ redraw, showFile, onPosted }) {
   function saysOf(item, { verdict, posted }) {
     if (verdict) return "Posting…";
 
-    const isPosted = posted && posted.head === item.headOid;
+    const isPosted = posted && posted.head === headOf(item);
     const own = ownReviewOf(item);
     if (own && !(isPosted && posted.verdict === "comment")) {
       return `${POSTED[own.verdict]} · ${formatAge(own.at)}`;
@@ -304,5 +384,5 @@ export function ownReviews({ redraw, showFile, onPosted }) {
     return isPosted ? POSTED[posted.verdict] : "";
   }
 
-  return { ownReviewSection, numberButton, writtenOn };
+  return { ownReviewSection, numberButton, writtenOn, isCommented };
 }
