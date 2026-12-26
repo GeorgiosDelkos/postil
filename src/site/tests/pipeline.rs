@@ -1968,6 +1968,27 @@ fn a_final_review_parks_no_reviewer_told_to_change_nothing() {
     );
 }
 
+/// A lane's later stage is a run of its own, and a review of it reached the lane's worktree while
+/// the lane waited for the engineer.
+#[test]
+fn no_run_of_an_unfinished_lane_takes_a_final_review() {
+    let repo = TempRepo::new("lane-review-unfinished");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("hard", 53, false));
+    let waits = wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    let implement = waits["implementRunId"].as_str().unwrap();
+    assert_ne!(implement, id, "the plan ran first: {waits}");
+
+    super::runs::set_reviewers(&site, "pipeline", &[("First", "reviewer")]);
+    for of in [&id, implement] {
+        let body = serde_json::json!({ "of": of }).to_string();
+        let (status, reply) = post(&site, &format!("{RUN}/review"), &body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{of}: {reply}");
+        assert!(reply.contains("finish it before"), "{of}: {reply}");
+    }
+}
+
 /// The page follows a pipeline's implementation run, not its last stage's
 /// (`ui/work-tree-pipeline.js`, `pipelineTailId`): with a later stage's agent in the thread's
 /// slot, that follow-up starts a fresh agent. It was told the implementer's prompt and reply

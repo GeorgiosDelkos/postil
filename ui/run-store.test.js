@@ -921,6 +921,20 @@ test("a thread read is read again when the Hub reads its pull request's draft st
   assert.deepEqual(forgotten(), ["R1", "R2", "R4"]);
 });
 
+// The Hub draws between the two, and showed a discarded lane as one to retry.
+test("a thread that ended is known as ended while it is read again", async (t) => {
+  fakeServer(t, { threads: { R1: { state: "discarded" }, R2: { state: "open" } } });
+  const { store } = quietStore();
+  for (const id of ["R1", "R2"]) store.thread(id);
+  await settle();
+
+  store.refreshThread("R1");
+  store.refreshThread("R2");
+  assert.equal(store.thread("R1"), undefined, "read again");
+  assert.equal(store.knownThreads().R1?.state, "discarded");
+  assert.equal(store.knownThreads().R2, undefined);
+});
+
 test("GitHub is asked once for an open pull request the open project's list lacks", async (t) => {
   const url = (n) => `https://github.com/o/r/pull/${n}`;
   const { posts } = fakeServer(t, {

@@ -1009,28 +1009,29 @@ test("another repository's review with findings is not said to be clean", () => 
   assert.match(posted.headline, /2 findings/);
 });
 
-test("a failed pipeline whose item is closed shows until its thread has ended", () => {
-  const failed = {
+test("a pipeline that failed or was stopped, its item closed, shows until its thread has ended", () => {
+  const ended = {
     id: "R18",
     kind: "issue",
     number: 17,
     lane: "easy",
-    status: "failed",
     title: "Closed since",
     currentStage: 0,
     stages: [{ kind: "implement", label: "Implementer", status: "failed", runId: "R18" }],
   };
-  const shows = (state) =>
+  const shows = (status, state) =>
     buildUnifiedHubModel({
       hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
-      pipelines: [failed],
+      pipelines: [{ ...ended, status }],
       threads: state ? { R18: { id: "R18", mode: "work", fork: "a", tip: "a", state } } : {},
       activeRepoPath: "/repo",
     }).byId.has("issue:/repo::17");
 
   // With no commit of its own a thread may still hold edits that could not be committed.
-  assert.deepEqual(["open", "evicted", null].map(shows), [true, true, true]);
-  assert.deepEqual(["discarded", "applied"].map(shows), [false, false]);
+  for (const status of ["failed", "stopped"]) {
+    for (const state of ["open", "evicted", null]) assert.ok(shows(status, state), status);
+    for (const state of ["discarded", "applied"]) assert.ok(!shows(status, state), status);
+  }
 });
 
 // The work goes on, as nobody here ended it: its lane says that its issue is closed.

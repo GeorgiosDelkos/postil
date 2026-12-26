@@ -17,6 +17,7 @@ export function threadActions({
   pick,
   reviewerChoices,
   busyThread,
+  isLaneUnfinished,
   onlyHereOf,
   leaveFor,
   drawDetail,
@@ -45,9 +46,10 @@ export function threadActions({
     }
 
     const reads = readsOnly(view, record);
-    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`), and
-    // one applied or discarded takes no more runs.
-    if (!view.review && !reads && !view.analysis && !ended(record)) {
+    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`), one
+    // applied or discarded takes no more runs, and a lane is reviewed once it is done.
+    const isOver = ended(record) || isLaneUnfinished(view.id);
+    if (!view.review && !reads && !view.analysis && !isOver) {
       const options = pickOptions(pick, view.id, reviewerChoices(), drawDetail);
       const { button, picker } = reviewControls(options, {
         reviewed: Boolean(review),

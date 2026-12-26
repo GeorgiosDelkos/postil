@@ -30,7 +30,7 @@ import { followUpForm } from "./run-dialog-follow.js";
 import { detailNav, ended, notice, runSpan, section, stepsOf } from "./run-dialog-parts.js";
 import { reviewViews } from "./run-dialog-review.js";
 import { stepViews } from "./run-dialog-steps.js";
-import { turnBehindStage } from "./work-tree-pipeline.js";
+import { runIdsOf, turnBehindStage } from "./work-tree-pipeline.js";
 
 // The memories a review's findings name, each once; none without a review.
 const citedIds = (review) => [
@@ -170,6 +170,7 @@ export function runDialog({
     pick,
     reviewerChoices,
     busyThread,
+    isLaneUnfinished,
     onlyHereOf,
     leaveFor,
     drawDetail,
@@ -177,6 +178,14 @@ export function runDialog({
     changeMapState,
     showChangeMap,
   });
+
+  // Whether run `id` is of a lane, any stage or try of it, that is not done: stopped, failed, or
+  // waiting for the engineer.
+  function isLaneUnfinished(id) {
+    const lane = (pipelines() ?? []).find((pipeline) => runIdsOf(pipeline).includes(id));
+
+    return Boolean(lane) && lane.status !== "completed";
+  }
 
   function wantRelatedRuns(id) {
     const index = store.index?.() ?? [];
@@ -361,6 +370,7 @@ export function runDialog({
       JSON.stringify(shown),
       liveKey,
       busyThread(root.id),
+      isLaneUnfinished(root.id),
       behind ? `${behind.turn.id}:${behind.turn.agent}:${busyThread(behind.thread)}` : "",
       memoryKey,
       citedKey,

@@ -1250,7 +1250,8 @@ export function runsView({
     const dropped =
       pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
     const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
-    if (ended && !gone) acts.push(retryButton(pipeline));
+    // Not beside a turn at work in its thread: the server refuses a retry until that ends.
+    if (ended && !gone && !liveRun) acts.push(retryButton(pipeline));
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if (writes && pipeline.implementRunId) {
       tools.push(changesTool(pipeline.implementRunId, changesTo, `diff:${pipeline.id}`));
