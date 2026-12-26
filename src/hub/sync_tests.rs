@@ -3662,3 +3662,33 @@ fn an_issue_missing_from_a_cut_list_is_not_known_closed_after_others_close_here(
     assert!(hub.is_issue_closed(Path::new("/r"), 5), "a whole list");
     assert!(!hub.is_issue_closed(Path::new("/r"), 1001), "listed");
 }
+
+#[test]
+fn the_engineers_own_review_stands_until_github_is_read_after_it() {
+    use crate::github::PrReviewVerdict::{self, Approve, RequestChanges};
+
+    let pull = |said: Option<(PrReviewVerdict, u64)>, head: &str| {
+        let mut item = events::tests::make_pr(7, head);
+        item.own_review = said.map(|(verdict, at)| OwnReview {
+            head_oid: head.to_owned(),
+            verdict,
+            at,
+        });
+
+        item
+    };
+    let kept = |prev: HubItem, fetched: HubItem, read_at| {
+        let mut items = [fetched];
+        cache::keep_own_reviews(&[prev], &mut items, read_at);
+
+        items[0].own_review.as_ref().map(|own| own.verdict)
+    };
+    let approved = || pull(Some((Approve, 100)), "a");
+    assert_eq!(kept(approved(), pull(None, "a"), 90), Some(Approve));
+    assert_eq!(kept(approved(), pull(None, "a"), 101), None);
+    assert_eq!(kept(approved(), pull(None, "b"), 90), None);
+
+    // Taken from another window's cache, the older word gives way to the newer.
+    let asked = pull(Some((RequestChanges, 110)), "a");
+    assert_eq!(kept(asked, approved(), 90), Some(RequestChanges));
+}

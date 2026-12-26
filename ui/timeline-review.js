@@ -154,6 +154,9 @@ export function buildReviewAndCiStage({
   const isReviewed =
     standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
 
+  // "done" or "open" once the engineer's own word on it, from its page, is what stands.
+  const engineerSays = standing.source === "you" ? standing.state : null;
+
   // What the review found counts until the work is changed: after that it is of before.
   const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
 
@@ -255,7 +258,7 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "fix";
       headline = `Final review found ${countText(postFix.findings, "issue")}`;
-    } else if (prReviewUnposted && !olderReadOnlyReview && !checksLead) {
+    } else if (prReviewUnposted && !olderReadOnlyReview && !checksLead && !engineerSays) {
       const n = findingsCountOf(prPipeline);
       state = "attention";
       next = "submit";
@@ -288,6 +291,10 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "fix";
       headline = "Changes requested on GitHub";
+    } else if (engineerSays === "open") {
+      state = "attention";
+      next = "fix";
+      headline = "You asked for changes";
     } else if (postedUnfixedFindingsCount > 0 && standing.state === "stale" && !prDraft) {
       // Whether the new commits deal with them is for another review to say.
       state = "attention";

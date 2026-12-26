@@ -400,5 +400,11 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return unfold;
   }
 
-  return { conversationSection };
+  // What was read of `item` at last, `{ talk, error }`, both null until then.
+  const talkOf = (item) => commentsOf(item);
+
+  // What was just posted is in no read under way.
+  const readNow = (item) => void readAgain(item, commentsOf(item));
+
+  return { conversationSection, talkOf, readNow };
 }

@@ -119,6 +119,7 @@ fn unscored_item(repo_path: &str, repo_name: &str, kind: WorkKind, listed: GhIss
         linked_issues: Vec::new(),
         ai_evaluation: None,
         brief: None,
+        own_review: None,
         ai_evaluating: false,
         ai_eval_error: None,
         settling: false,

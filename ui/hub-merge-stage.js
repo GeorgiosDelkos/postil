@@ -44,11 +44,16 @@ export function summarizeMergeCodeReview(
   });
   const findings = posted.postedUnfixedFindingsCount;
 
+  const own = standing?.source === "you" ? standing.state : null;
+  if (own === "open") return { value: "Changes requested", tone: "attention", title: "By you" };
+
   if (decision === "APPROVED") return { value: "Approved", tone: "done" };
 
   if (decision === "CHANGES_REQUESTED" && !posted.fixSuppressesChangesRequested) {
     return { value: "Changes requested", tone: "attention" };
   }
+
+  if (own === "done") return { value: "Approved", tone: "done", title: "By you" };
 
   if (posted.fixedAfterReview) return { value: "Review posted & fixes pushed", tone: "done" };
   if (submitted && standing?.state === "stale") {

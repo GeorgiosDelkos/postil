@@ -4,7 +4,12 @@ import test from "node:test";
 import { buildItemTimeline, defaultStageForTimeline, inspectedStage } from "./timeline-model.js";
 import { formatElapsed } from "./timeline-parts.js";
 import { issueStageOfPipeline } from "./pipeline-rules.js";
-import { prNextStep, reviewStanding, summarizePostFixReview } from "./review-standing.js";
+import {
+  prNextStep,
+  reviewComesFirst,
+  reviewStanding,
+  summarizePostFixReview,
+} from "./review-standing.js";
 
 function issueItem(overrides = {}) {
   return {
@@ -770,6 +775,46 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(reviewStanding().state, "none");
   assert.equal(reviewStanding({ postFix: summarizePostFixReview(null) }).state, "none");
   assert.equal(summarizePostFixReview(null).done, false);
+});
+
+test("the engineer's own review of a pull request counts for the commit it is of", () => {
+  const checks = [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }];
+  const says = (own, more = {}, reader = null) => {
+    const ownReview = { headOid: "a", at: 100, ...own };
+    const pull = { kind: "pullRequest", number: 7, isDraft: false, headOid: "a", checks };
+    const linkedPrItem = { ...pull, ownReview, ...more };
+    const { stages } = buildItemTimeline(issueItem({ linkedPrItem, prReviewPipeline: reader }));
+    const stage = stages.find((each) => each.id === "review_ci");
+
+    return [stage.next, stage.state];
+  };
+  const approve = { verdict: "approve" };
+  assert.deepEqual(says(approve), ["merge", "done"]);
+  assert.deepEqual(says(approve, { headOid: "b" }), ["review", "attention"]);
+  assert.deepEqual(says({ verdict: "requestChanges" }), ["fix", "attention"]);
+  // Another's request for changes stands beside an approval.
+  assert.deepEqual(says(approve, { reviewDecision: "CHANGES_REQUESTED" }), ["fix", "attention"]);
+
+  // An agent's findings the engineer had before them when they approved are settled; later ones
+  // are not.
+  const reader = (createdAt, endedAt = createdAt) => ({
+    id: "R3",
+    kind: "pullRequest",
+    status: "completed",
+    stages: [{ kind: "review", status: "completed", endedAt }],
+    findings: [{ id: "F1", text: "Leaks" }],
+    headOid: "a",
+    createdAt,
+  });
+  assert.deepEqual(says(approve, {}, reader(50)), ["merge", "done"]);
+  assert.deepEqual(says(approve, {}, reader(150)), ["submit", "attention"]);
+  assert.deepEqual(says(approve, {}, reader(50, 150)), ["submit", "attention"]);
+
+  // Asked for after a fix was pushed, or an approval on GitHub, the changes still come first.
+  const asked = { state: "open", source: "you", findings: 0, why: "changes" };
+  const approved = { reviewDecision: "APPROVED" };
+  assert.equal(reviewComesFirst(approved, { standing: asked, fixed: true }), true);
+  assert.equal(reviewComesFirst(approved, { standing: null }), false);
 });
 
 test("a pull request GitHub holds is not said to be ready to merge", () => {

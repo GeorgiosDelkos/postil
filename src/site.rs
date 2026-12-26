@@ -173,6 +173,7 @@ fn startup_repo(
 /// something acts only on the open project, and [`Site::refuse_elsewhere`] refuses it another.
 const REPO_ROUTES: &[&str] = &[
     "/api/pr/merge",
+    "/api/pr/review",
     "/api/lane/start",
     "/api/lane/resolve-conflicts",
     "/api/lane/gate/approve",

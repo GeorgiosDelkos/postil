@@ -1,6 +1,6 @@
 // Where the review of a pull request stands, from the reviews on record and the runs after them.
 
-import { reviewNeed } from "./hub.js";
+import { ownReviewOf, reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
 import { openFindingsOf, reviewOutcome } from "./run-review.js";
 
@@ -73,8 +73,9 @@ export function laneReviewed(pipeline) {
 // `source` is where the review is: "here" for one by the settings' reviewers (`postFix`, as
 // `summarizePostFixReview` gives it), "pr" for a read-only review of the pull request
 // (`reader`), "posted" for one posted to GitHub (`submitted`, with `posted` as
-// `evaluatePostedPrReview` reads it), "github" for a decision there (`prItem`) and "lane" for
-// a review stage of one of `lane`'s pipelines. A review is tied to no commit, so it is told
+// `evaluatePostedPrReview` reads it), "you" for the engineer's own from the page and "github" for
+// a decision there (both `prItem`'s), and "lane" for a review stage of one of `lane`'s
+// pipelines. A review is tied to no commit, so it is told
 // stale by the runs: `workAt` is the number of the last run that could change the work, and a
 // review whose own last run is before it reviewed something older; so did a read-only review
 // that a fix came after (`fixNewer`), and one that read another head than the pull request is at
@@ -117,15 +118,25 @@ export function reviewStanding({
     ? lastRunAt([read.id, ...(read.stages ?? []).map((stage) => stage.runId)])
     : 0;
   const head = prItem?.settling ? null : prItem?.headOid;
+  // The engineer's own word on it as it is now, and whether it came after the review read here
+  // had ended: they had that one before them.
+  const own = prItem?.settling ? null : ownReviewOf(prItem);
+  const lastRead = Math.max(
+    read?.createdAt ?? 0,
+    submitted?.submittedAt ?? 0,
+    ...(read?.stages ?? []).map((each) => each.endedAt ?? 0),
+  );
+  const isSettled = own?.verdict === "approve" && lastRead <= own.at;
   const movedOn = Boolean(read?.headOid && head && read.headOid !== head);
   const readStale = fixNewer || movedOn || (readAt > 0 && workAt > readAt);
-  if (submitted) {
+  if (own) mark("you", own.verdict === "approve" ? "done" : "open", 0, "changes");
+  if (submitted && !isSettled) {
     const found = posted?.postedUnfixedFindingsCount ?? 0;
     const asked = Boolean(posted?.changesRequestedLocally);
     const state =
       posted?.fixedAfterReview || readStale ? "stale" : found > 0 || asked ? "open" : "done";
     mark("posted", state, found, found > 0 ? "findings" : "changes");
-  } else if (read?.status === "completed") {
+  } else if (read?.status === "completed" && !isSettled) {
     const found = findingsCountOf(read);
     mark("pr", readStale ? "stale" : found > 0 ? "open" : "done", found, "findings");
   }
@@ -156,7 +167,10 @@ export function reviewStanding({
 // whether a fix of what a review found was pushed. False for one the Hub does not list, of which
 // nothing is known.
 export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}) {
-  if (!prItem || fixed || prItem.reviewDecision === "APPROVED") return false;
+  if (!prItem) return false;
+  // The engineer's own request for changes is newer than all that is known otherwise.
+  if (standing?.source === "you" && standing.state === "open") return true;
+  if (fixed || prItem.reviewDecision === "APPROVED") return false;
   if (standing?.state === "done") return false;
 
   return standing?.state === "open" || reviewNeed(prItem) !== "trivial";

@@ -26,8 +26,9 @@ pub(crate) use blocked::{BlockerSource, IssueBlocker};
 use cache::cache_path;
 pub(crate) use cache::canonical_or_raw;
 use cache::{
-    Reread, SyncFetch, carry_sync_state, collect_recall_jobs, load_monitored, load_repo_cache,
-    open_with_caches, recall_query, repo_components, resolve_item_memories, save_repo_cache,
+    Reread, SyncFetch, carry_sync_state, collect_recall_jobs, keep_own_reviews, load_monitored,
+    load_repo_cache, open_with_caches, recall_query, repo_components, resolve_item_memories,
+    save_repo_cache,
 };
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use links::HubLinkedPr;
@@ -237,6 +238,9 @@ pub(crate) struct HubItem {
     /// What an evaluation of a pull request tells its reviewer, of the commit it names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) brief: Option<brief::PrBrief>,
+    /// What the engineer said of this pull request from here, of the commit it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) own_review: Option<OwnReview>,
     /// True while a background AI evaluation is currently running for this item (never persisted).
     #[serde(
         skip_deserializing,
@@ -260,6 +264,18 @@ pub(crate) struct HubItem {
     /// `settling`, and before a full fetch in this process. Never persisted.
     #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_as_of: Option<u64>,
+}
+
+/// The engineer's own approval of a pull request, or request for changes to it, posted from its
+/// page. It stands until GitHub is read again, whose own decision then has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OwnReview {
+    /// The commit it is of.
+    pub(crate) head_oid: String,
+    pub(crate) verdict: crate::github::PrReviewVerdict,
+    /// When it was posted, in seconds since the epoch.
+    pub(crate) at: u64,
 }
 
 impl HubItem {
@@ -2261,6 +2277,29 @@ impl HubManager {
         );
     }
 
+    /// Stores what the engineer said of pull request `number` of `repo_path`, unless it is at
+    /// another commit by now, and has the next sync read GitHub in full, for its word on it.
+    pub(crate) fn set_own_review(&self, repo_path: &str, number: u64, review: &OwnReview) {
+        let canonical = canonical_or_raw(repo_path);
+        {
+            let mut inner = lock(&self.inner);
+            if let Some(key) = inner.state_key(&canonical, repo_path)
+                && let Some(state) = inner.by_path.get_mut(key)
+            {
+                state.want_full_fetch();
+            }
+        }
+
+        self.change_item(
+            repo_path,
+            |item| {
+                item.is(WorkKind::PullRequest, number)
+                    && item.head_oid.as_deref() == Some(&review.head_oid)
+            },
+            |slot| slot.own_review = Some(review.clone()),
+        );
+    }
+
     /// Returns all currently cached open issues and pull requests across selected monitored
     /// repositories, each issue stamped with any open pull request in the same repository that
     /// already closes it.
@@ -3206,6 +3245,8 @@ impl HubManager {
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);
+                    let read_at = adopted.map_or(started, |(read_at, _)| read_at);
+                    keep_own_reviews(&state.items, &mut items, read_at);
 
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());

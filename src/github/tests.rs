@@ -1392,6 +1392,53 @@ exit 0
 }
 
 #[test]
+fn the_engineers_own_review_is_of_the_commit_they_read_and_never_of_another() {
+    let gh = FakeGh::new("gh-own-review");
+    gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+    gh.answer("api---paginate", "[]", "", 0);
+    let post = |verdict, body: &str| {
+        let review = PrReviewSubmission {
+            number: 9,
+            verdict,
+            body,
+            comments: &[],
+            commit_id: Some("abc"),
+            diff: None,
+        };
+
+        post_own_review(&gh.program(), gh.dir(), search(), &review)
+    };
+
+    post(PrReviewVerdict::Approve, " ").unwrap();
+    let sent: serde_json::Value =
+        serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "event": "APPROVE", "body": "", "comments": [], "commit_id": "abc",
+        })
+    );
+
+    // GitHub knows the commit no more: nothing is posted on the one that took its place.
+    let refused = "gh: Unprocessable Entity (HTTP 422)\n";
+    gh.answer("api-repos_o_r_pulls_9_reviews", "", refused, 1);
+    assert!(post(PrReviewVerdict::Approve, "Fine").is_err());
+    assert!(gh.calls().iter().all(|call| !call.starts_with("pr review")));
+
+    let posts = || {
+        let calls = gh.calls();
+        calls.iter().filter(|call| call.contains("POST")).count()
+    };
+    let before = posts();
+    for verdict in [PrReviewVerdict::Comment, PrReviewVerdict::RequestChanges] {
+        assert!(matches!(post(verdict, " \n"), Err(Error::BadRequest(_))));
+    }
+    let long = "x".repeat(MAX_REVIEW_BODY + 1);
+    assert!(post(PrReviewVerdict::Approve, &long).is_err());
+    assert_eq!(posts(), before);
+}
+
+#[test]
 fn a_review_whose_body_has_no_room_tells_which_comments_were_left_out() {
     let gh = FakeGh::new("gh-review-left-out");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
@@ -1736,6 +1783,7 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
     let head = serde_json::json!({ "oid": "new" });
     let pull = serde_json::json!({
         "headRefOid": "new",
+        "viewerDidAuthor": true,
         "reviewThreads": { "nodes": [], "pageInfo": { "hasNextPage": false } },
         "latestOpinionatedReviews": { "nodes": [
             review("APPROVED", "ann", true, serde_json::json!({ "oid": "old" })),
@@ -1777,11 +1825,13 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         (talk.awaited, talk.awaited_others),
         (vec!["mira".to_owned()], 2)
     );
+    assert!(talk.is_own);
 
     // What is read of the reply is asked for.
     let asked = gh.calls().join("\n");
     for field in [
         "headRefOid",
+        "viewerDidAuthor",
         "latestOpinionatedReviews(first: 100)",
         "authorCanPushToRepository",
         "submittedAt",

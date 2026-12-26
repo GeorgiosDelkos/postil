@@ -14,6 +14,7 @@ use super::http::{
     to_json,
 };
 use crate::error::{Error, Result};
+use crate::github::PrReviewVerdict;
 use crate::lane::WorkKind;
 use crate::repo::Repo;
 use crate::run::pipeline::SubmitPrReviewRequest;
@@ -49,6 +50,12 @@ impl Site {
                 &Method::POST,
                 "POST {\"number\": ..., \"verdict\": ..., ...}",
                 || self.submit_pr_review(body),
+            ),
+            "/api/pr/review" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"head\": \"<commit>\", \"verdict\": ..., \"body\": ...}, with ?repo=<path>",
+                || self.pr_own_review(query, body),
             ),
             "/api/pr/ready" => on(
                 method,
@@ -204,29 +211,7 @@ impl Site {
         let request: PrMergeBody = parse_body(body, Error::BadRequest)?;
         let number = request.number;
         let head = request.head.trim();
-        if head.is_empty() {
-            return Err(Error::BadRequest(
-                "head must be the commit to merge".to_owned(),
-            ));
-        }
-
-        let root = match query_param(query, "repo")? {
-            Some(path) => self.watched_repo(&path)?.root().to_path_buf(),
-            None => self.repo()?.root().to_path_buf(),
-        };
-        let item = self
-            .hub
-            .find_item(&root.to_string_lossy(), WorkKind::PullRequest, number)
-            .ok_or_else(|| {
-                Error::BadRequest(format!(
-                    "PR #{number} is not among the open pull requests the Hub lists"
-                ))
-            })?;
-        if item.head_oid.as_deref() != Some(head) {
-            return Err(Error::BadRequest(format!(
-                "PR #{number} has other commits than those shown: look at it again before merging"
-            )));
-        }
+        let (root, item) = self.shown_pull(query, number, head)?;
 
         let merge = crate::github::PrMerge {
             url: &item.url,
@@ -246,6 +231,78 @@ impl Site {
         self.on_pr_merged(&root, &merged);
 
         Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// Replies to `POST /api/pr/review[?repo=<path>]`: posts the engineer's own review of a pull
+    /// request the Hub lists, of the open project or of the followed repository named, on the
+    /// commit they saw, once GitHub took it.
+    fn pr_own_review(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct OwnReviewBody {
+            number: u64,
+            head: String,
+            verdict: PrReviewVerdict,
+            body: String,
+        }
+
+        let request: OwnReviewBody = parse_body(body, Error::BadRequest)?;
+        let OwnReviewBody {
+            number, verdict, ..
+        } = request;
+        let head = request.head.trim();
+        let (root, _) = self.shown_pull(query, number, head)?;
+        self.runner_in(query, true)?
+            .post_own_review(number, verdict, head, &request.body)?;
+
+        // A comment decides nothing, and leaves an earlier approval as it is.
+        if verdict != PrReviewVerdict::Comment {
+            let review = crate::hub::OwnReview {
+                head_oid: head.to_owned(),
+                verdict,
+                at: crate::usage::now_secs(),
+            };
+            self.hub
+                .set_own_review(&root.to_string_lossy(), number, &review);
+        }
+
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// Open pull request `number` as the Hub lists it, and the root of its repository, the one
+    /// `query` names or the open project: refused at another commit than `head`, the one the
+    /// engineer saw.
+    fn shown_pull(
+        &self,
+        query: &str,
+        number: u64,
+        head: &str,
+    ) -> Result<(PathBuf, crate::hub::HubItem)> {
+        if head.is_empty() {
+            return Err(Error::BadRequest(
+                "head must be the commit you saw".to_owned(),
+            ));
+        }
+
+        let root = match query_param(query, "repo")? {
+            Some(path) => self.watched_repo(&path)?.root().to_path_buf(),
+            None => self.repo()?.root().to_path_buf(),
+        };
+        let item = self
+            .hub
+            .find_item(&root.to_string_lossy(), WorkKind::PullRequest, number)
+            .ok_or_else(|| {
+                Error::BadRequest(format!(
+                    "PR #{number} is not among the open pull requests the Hub lists"
+                ))
+            })?;
+        if item.head_oid.as_deref() != Some(head) {
+            return Err(Error::BadRequest(format!(
+                "PR #{number} has other commits than those shown: look at it again first"
+            )));
+        }
+
+        Ok((root, item))
     }
 
     fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {

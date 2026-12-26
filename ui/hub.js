@@ -523,11 +523,16 @@ export function summarizePrReadiness(item) {
 
   // 1. Review status
   const pipe = item?.pipeline ?? null;
+  const own = ownReviewOf(item)?.verdict;
   let review;
-  if (item?.reviewDecision === "APPROVED") {
+  if (own === "requestChanges") {
+    review = { label: "Changes requested", detail: "Requested by you", tone: "attention" };
+  } else if (item?.reviewDecision === "APPROVED") {
     review = { label: "Approved", detail: "Approved on GitHub", tone: "done" };
   } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
     review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
+  } else if (own === "approve") {
+    review = { label: "Approved", detail: "Approved by you", tone: "done" };
   } else if (pipe?.prReviewSubmitted) {
     review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done", submitted: true };
   } else if (pipe?.status === "completed" && !pipe.writablePr) {
@@ -791,6 +796,14 @@ export function briefOf(item) {
   const brief = item?.brief ?? null;
 
   return brief?.headOid && brief.headOid === item.headOid ? brief : null;
+}
+
+// What the engineer said of pull request `item` from here, an approval or a request for changes, or
+// null: one of an older commit says nothing of it as it is now.
+export function ownReviewOf(item) {
+  const own = item?.ownReview ?? null;
+
+  return own?.headOid && own.headOid === item.headOid ? own : null;
 }
 
 // Whether pull request `item` needs a review, as its evaluation found: "review", "trivial" for one
