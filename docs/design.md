@@ -315,7 +315,8 @@ Rules for this app:
   the checks last unless they hold the pull request up. The diff comes from
   `GET /api/hub/pull/diff?repo=<path>&number=<n>`, for any repository of the Hub, read once for
   each commit, by whole files up to 1 MiB with the count of those left out; the comments from
-  `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was updated.
+  `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was
+  updated, after five minutes (resolving a conversation may be no update), or when asked.
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
   (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
   leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the

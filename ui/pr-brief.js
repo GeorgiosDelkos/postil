@@ -7,7 +7,7 @@ import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-
 import { countText, el, errorText, plainButton } from "./dom.js";
 import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
-import { fillInlineMarkdown, fillMarkdown, isLongText } from "./markdown-view.js";
+import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
 import { uiIcon } from "./ui-icons.js";
@@ -31,25 +31,6 @@ const STATUS = {
   deleted: ["minus", "fail", "Deleted"],
   modified: ["pencil", "blue", "Changed"],
 };
-
-// The description `body` without what its writer left for programs: Dependabot's comments, which
-// Markdown spells as links to nowhere, HTML comments outside of code, and the line breaks after a
-// folded part.
-export function wordsOf(body) {
-  const text = body ?? "";
-  // Up to the last comment's end, so that each that opens here closes too: a text of comments
-  // never closed is not read to its end once for each.
-  const at = text.lastIndexOf("-->") + 1;
-  const end = at === 0 ? 0 : at + 2;
-  const uncommented = text
-    .slice(0, end)
-    .replace(/^(```|~~~)[^]*?(?:^\1|(?![^]))|<!--[^]*?-->/gm, (part, fence) => (fence ? part : ""));
-
-  return (uncommented + text.slice(end))
-    .replace(/^\[\/\/\]: # .*$/gm, "")
-    .replace(/<\/details>\s*(?:<br\s*\/?>\s*)+/gi, "</details>\n\n")
-    .trim();
-}
 
 // What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
 // `reviewed` is whether a review of it as it is now is done, which ends the question.
@@ -111,7 +92,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     const known = diffs.get(key);
     if (known) return known;
 
-    const read = { files: null, cut: 0, error: null, section: null, drawnFor: null, wanted: null };
+    const read = {
+      files: null,
+      cut: 0,
+      error: null,
+      section: null,
+      drawnFor: null,
+      wanted: null,
+      asked: new Set(),
+    };
     diffs.set(key, read);
     dropOldest(diffs);
 
@@ -207,22 +196,32 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   }
 
   // Opens `path` among the changes of `item`, at the line `place` names (`{ line, before }`, in
-  // the file as it was `before` the change or as it is after it) when that is drawn; asked while
-  // the changes are read, once they are here.
+  // the file as it was `before` the change or as it is after it) when its changes hold it; asked
+  // while the changes are read, once they are here.
   function showFile(item, path, place = null) {
     const read = diffOf(item);
     const { section } = read;
     const files = [...(section?.querySelectorAll(".brief-file") ?? [])];
     const file = files.find((each) => each.dataset.path === path);
     read.wanted = file ? null : { path, place };
-    if (!file) return;
+    if (!file) {
+      // One of a change of many files has no row until it is asked for.
+      const isLeftOut = read.files?.some((each) => each.path === path) && !read.asked.has(path);
+      if (isLeftOut) {
+        read.asked.add(path);
+        redraw();
+      }
+
+      return;
+    }
+
+    for (const each of section.querySelectorAll(".is-pointed")) each.classList.remove("is-pointed");
 
     file.open = true;
     // Its own event comes only later, and the line is looked for now.
     drawing.get(file)();
     file.querySelector("summary").focus({ preventScroll: true });
-    const side = place?.before ? "old" : "new";
-    const line = place && file.querySelector(`.changes-line[data-${side}="${place.line}"]`);
+    const line = place && lineIn(file, read.files, place);
     if (!line) {
       file.scrollIntoView({ block: "start" });
 
@@ -230,8 +229,24 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     }
 
     line.scrollIntoView({ block: "center" });
-    for (const each of section.querySelectorAll(".is-pointed")) each.classList.remove("is-pointed");
     line.classList.add("is-pointed");
+  }
+
+  // The row of the line `place` names in the open `file`, drawing up to it, or null when the
+  // changes do not hold it.
+  function lineIn(file, files, { line, before }) {
+    const side = before ? "old" : "new";
+    const { hunks } = files.find((each) => each.path === file.dataset.path);
+    if (!hunks.some(({ lines }) => lines.some((each) => each[side] === line))) return null;
+
+    const drawn = () => file.querySelector(`.changes-line[data-${side}="${line}"]`);
+    let more = file.querySelector(".brief-more");
+    while (!drawn() && more) {
+      more.click();
+      more = file.querySelector(".brief-more");
+    }
+
+    return drawn();
   }
 
   // What the pull request changes: how much, and a row a file with its diff under it. The
@@ -239,7 +254,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   function changesSection(item) {
     const read = diffOf(item);
     const lookAt = briefOf(item)?.lookAt ?? [];
-    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt]);
+    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, read.asked.size]);
     if (read.section && read.drawnFor === drawnFor) {
       // Lines whose colours came while another item was open have none yet.
       requestAnimationFrame(() => void highlightDiffContainer(read.section));
@@ -306,9 +321,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     return head;
   }
 
-  function fileRows({ files, cut }, lookAt, wasOpen) {
+  function fileRows({ files, cut, asked }, lookAt, wasOpen) {
     const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
-    const looked = new Set(lookAt.map(({ path }) => path));
+    const looked = new Set([...asked, ...lookAt.map(({ path }) => path)]);
     const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
     const rows = shown.map((file) =>
       fileRow(

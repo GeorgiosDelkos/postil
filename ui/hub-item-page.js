@@ -165,10 +165,24 @@ export function itemPage({
     ui.inspMinute = minuteBucket;
     const prevScroll = stageKey === ui.lastStageKey ? dom.wbScroll.scrollTop : 0;
     ui.lastStageKey = stageKey;
+    const inView = prevScroll > 0 ? sectionInView(dom.wbScroll) : null;
     keepFocus(dom.workbenchCol, () =>
       renderStagePage(dom, selected, activeStage, settingsView, localPipelineIds),
     );
     dom.wbScroll.scrollTop = prevScroll;
+    // What is read stays where it was when what stands above it grew.
+    if (inView?.node.isConnected) {
+      dom.wbScroll.scrollTop += inView.node.getBoundingClientRect().top - inView.top;
+    }
+  }
+
+  // The section of the stage's page at the top of what `scroll` shows, and where it stands.
+  function sectionInView(scroll) {
+    const { top } = scroll.getBoundingClientRect();
+    const sections = [...(scroll.firstElementChild?.children ?? [])];
+    const node = sections.find((each) => each.getBoundingClientRect().bottom > top + 24);
+
+    return node ? { node, top: node.getBoundingClientRect().top } : null;
   }
 
   // Shows the Plan or the Work view in the item's page, in place of what the Hub draws itself,

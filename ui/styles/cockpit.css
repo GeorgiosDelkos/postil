@@ -2371,6 +2371,7 @@ button.sheet-row:hover {
   gap: 8px;
 }
 
+.brief-section-head .brief-again,
 .brief-section-head .brief-size {
   margin-left: auto;
 }

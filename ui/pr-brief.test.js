@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isLongText } from "./markdown-view.js";
-import { verdictOf, wordsOf } from "./pr-brief.js";
+import { isLongText, wordsOf } from "./markdown-view.js";
+import { verdictOf } from "./pr-brief.js";
 
 test("a description loses what was written for programs, and nothing a reader was told", () => {
   const body =

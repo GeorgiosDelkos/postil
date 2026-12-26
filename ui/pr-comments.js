@@ -5,7 +5,7 @@ import { pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton, webUrl } from "./dom.js";
 import { formatAge } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
-import { isLongText, markdownView } from "./markdown-view.js";
+import { isLongText, markdownView, wordsOf } from "./markdown-view.js";
 import { commenterOf, commentThreads } from "./reviews-overview.js";
 import { uiIcon } from "./ui-icons.js";
 
@@ -14,6 +14,9 @@ const THREADS_SHOWN = 5;
 // A comment longer than this is folded.
 const LONG_COMMENT = { chars: 700, lines: 12 };
 const MAX_COMMENT = 60_000;
+// GitHub does not always count what happens to a conversation (one resolved) as an update of its
+// pull request: what was read this long ago, in milliseconds, is read again.
+const READ_FOR = 5 * 60_000;
 // The pull requests whose comments are kept, the last read first to stay.
 const READS_KEPT = 12;
 
@@ -42,7 +45,8 @@ export function commentLink({ url, author }) {
 }
 
 // The `comments` of a pull request by conversation, `{ open, resolved }`: each a list of its
-// comments in the order they were made, the conversation last written in first.
+// comments in the order they were made, the conversation last written in first. One that says
+// nothing to a reader (a bot's notes to itself) is left out.
 export function conversationsOf(comments) {
   const grouped = (list) => {
     const talks = [];
@@ -55,7 +59,9 @@ export function conversationsOf(comments) {
     const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
     const lastAt = (talk) => Math.max(...talk.map(madeAt));
 
-    return talks.toSorted((a, b) => lastAt(b) - lastAt(a));
+    return talks
+      .filter((talk) => talk.some(({ body }) => wordsOf(body)))
+      .toSorted((a, b) => lastAt(b) - lastAt(a));
   };
   const { open, resolved } = commentThreads(comments);
 
@@ -68,14 +74,16 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // By pull request: the comments last read, and what the reviewer opened of them.
   const reads = new Map();
 
-  // The comments of `item`, read again whenever GitHub says it changed; until the new ones are
-  // here, those read before.
+  // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
+  // until the new ones are here, those read before.
   function commentsOf(item) {
     const key = `${item.repoPath}\n${item.number}`;
     let read = reads.get(key);
     if (!read) {
       read = {
         version: null,
+        readAt: 0,
+        isReading: false,
         asked: 0,
         got: 0,
         list: null,
@@ -91,7 +99,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     }
 
     const version = String(item.updatedAt ?? "");
-    if (read.version !== version) {
+    if (read.version !== version || Date.now() - read.readAt > READ_FOR) {
       read.version = version;
       void readAgain(item, read);
     }
@@ -101,6 +109,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   async function readAgain(item, read) {
     read.asked += 1;
+    read.readAt = Date.now();
+    read.isReading = true;
     const { asked } = read;
     let list = null;
     let error = null;
@@ -113,7 +123,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
     if (asked !== read.asked) return;
 
-    read.got += 1;
+    read.isReading = false;
+    const isSame = error === read.error && JSON.stringify(list) === JSON.stringify(read.list);
+    if (!isSame) read.got += 1;
     read.list = list ?? read.list;
     read.error = error;
     redraw();
@@ -129,13 +141,14 @@ export function prConversations({ filesOf, showFile, redraw }) {
       for (const age of read.section.querySelectorAll("time")) {
         age.textContent = formatAge(age.dateTime);
       }
+      syncAgain(read);
 
       return read.section;
     }
 
     const talks = conversationsOf(read.list ?? []);
     const section = el("section", "brief-talk");
-    section.append(sectionHead(read, talks));
+    section.append(sectionHead(item, read, talks));
     if (read.error) section.append(errorLine(item, read));
 
     const shown = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
@@ -146,6 +159,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
         () => {
           read.isAll = true;
           redraw();
+          // The keyboard goes on with the first conversation that was not shown.
+          const next = read.section.querySelectorAll(".brief-thread")[THREADS_SHOWN];
+          next?.querySelector("button, a")?.focus({ preventScroll: true });
         },
         { key: "brief-talk-all" },
       );
@@ -161,7 +177,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return section;
   }
 
-  function sectionHead(read, { open, resolved }) {
+  function sectionHead(item, read, { open, resolved }) {
     const counts = [
       open.length > 0 ? `${open.length} open` : "",
       resolved.length > 0 ? `${resolved.length} resolved` : "",
@@ -175,18 +191,38 @@ export function prConversations({ filesOf, showFile, redraw }) {
       el("span", "brief-quiet", read.list ? known : unknown),
     );
 
+    const again = plainButton("icon-button brief-again");
+    again.dataset.focusKey = "brief-talk-again";
+    again.title = "Read it again from GitHub";
+    again.setAttribute("aria-label", "Read the conversation again");
+    again.append(uiIcon("refresh"));
+    again.addEventListener("click", () => askAgain(item, read));
+    head.append(again);
+    read.again = again;
+    syncAgain(read);
+
     return head;
+  }
+
+  function askAgain(item, read) {
+    if (read.isReading) return;
+
+    void readAgain(item, read);
+    redraw();
+  }
+
+  function syncAgain({ again, isReading }) {
+    again.setAttribute("aria-disabled", String(isReading));
+    again.firstChild.classList.toggle("spinning", isReading);
   }
 
   function errorLine(item, read) {
     const what = read.list ? "What was said since" : "What was said";
     const line = el("div", "brief-says");
-    const again = () => {
-      read.error = null;
-      void readAgain(item, read);
-      redraw();
-    };
-    const retry = pill("Try again", again, { icon: "refresh", key: "brief-talk-retry" });
+    const retry = pill("Try again", () => askAgain(item, read), {
+      icon: "refresh",
+      key: "brief-talk-retry",
+    });
     line.append(el("span", "", `${what} could not be read: ${read.error}`), retry);
 
     return line;
@@ -260,12 +296,16 @@ export function prConversations({ filesOf, showFile, redraw }) {
     }
 
     const link = commentLink(comment);
-    if (link) head.append(link);
+    if (link) {
+      link.dataset.focusKey = `brief-comment-link:${comment.id}`;
+      head.append(link);
+    }
 
     // Of a repository that may not be the open one: a path it names is no button.
-    const body = markdownView(comment.body.slice(0, MAX_COMMENT), "md-small", { files: false });
-    box.append(head, body);
-    if (isLongText(comment.body, LONG_COMMENT)) box.append(unfoldPill(read, comment, box));
+    const text = wordsOf(comment.body);
+    const body = markdownView(text.slice(0, MAX_COMMENT), "md-small", { files: false });
+    box.append(head, text ? body : el("p", "brief-quiet", "Nothing written."));
+    if (isLongText(text, LONG_COMMENT)) box.append(unfoldPill(read, comment, box));
 
     return box;
   }
