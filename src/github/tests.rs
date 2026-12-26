@@ -1944,11 +1944,22 @@ fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
 fn a_conversation_is_resolved_once_github_says_so() {
     let gh = FakeGh::new("gh-settle");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
-    let settle =
-        |resolved| conversation::settle_thread(&gh.program(), gh.dir(), search(), "T\"1", resolved);
+    let settle = |resolved| {
+        conversation::settle_thread(&gh.program(), gh.dir(), search(), (9, "T\"1"), resolved)
+    };
 
-    let done = r#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#;
-    gh.answer("api-graphql", done, "", 0);
+    // One answer for both calls: whose conversation it is, and that it is resolved.
+    let done = |slug: &str| {
+        format!(
+            r#"{{"data":{{"node":{{"pullRequest":{{"number":9,"repository":{{"nameWithOwner":"{slug}"}}}}}},
+            "resolveReviewThread":{{"thread":{{"isResolved":true}}}}}}}}"#
+        )
+    };
+    gh.answer("api-graphql", &done("else/r"), "", 0);
+    assert!(matches!(settle(true), Err(Error::BadRequest(_))));
+    assert!(!gh.calls().join("\n").contains("mutation"));
+
+    gh.answer("api-graphql", &done("O/r"), "", 0);
     settle(true).unwrap();
     let asked = gh.calls().join("\n");
     assert!(asked.contains(r#"threadId: "T\"1""#), "{asked}");

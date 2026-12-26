@@ -1,6 +1,7 @@
 //! The engineer's part in a conversation on the lines of a pull request: a reply to it, and
 //! whether it is resolved.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -23,6 +24,9 @@ pub(crate) struct GhPrThread {
     /// Whether they may resolve it, or, when it is resolved, take that back.
     pub(crate) can_settle: bool,
 }
+
+/// Conversations, each with whether it is resolved, by the id of every comment in it.
+pub(super) type Threads = HashMap<String, (GhPrThread, bool)>;
 
 /// The conversation `node` of `reviewThreads`, and whether it is resolved.
 pub(super) fn thread_of(node: &Value) -> (GhPrThread, bool) {
@@ -84,19 +88,38 @@ pub(crate) fn reply(
     run(program, dir, search_path, &args, Some(&input)).map(drop)
 }
 
-/// Resolves the conversation `thread` ([`GhPrThread::id`]), or opens it again without `resolved`.
+/// Resolves the conversation `thread` ([`GhPrThread::id`]) of pull request `number`, or opens it
+/// again without `resolved`.
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when GitHub does not say that it is so now.
+/// [`Error::BadRequest`] when it is a conversation of another pull request; [`Error::GitHub`] when
+/// GitHub does not say that it is so now.
 pub(crate) fn settle_thread(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    thread: &str,
+    (number, thread): (u64, &str),
     resolved: bool,
 ) -> Result<()> {
     let repo = resolve_repo(program, dir, search_path)?;
+    // Its id alone would reach a conversation of any repository.
+    let query = format!(
+        "query {{ node(id: {}) {{ ... on PullRequestReviewThread {{ pullRequest {{ number \
+         repository {{ nameWithOwner }} }} }} }} }}",
+        Value::from(thread),
+    );
+    let reply = graphql(program, dir, search_path, &repo.host, &query)?;
+    let pull = &reply["data"]["node"]["pullRequest"];
+    let slug = pull["repository"]["nameWithOwner"].as_str();
+    let is_its_own = pull["number"].as_u64() == Some(number)
+        && slug.is_some_and(|slug| slug.eq_ignore_ascii_case(&repo.slug));
+    if !is_its_own {
+        return Err(refusal(&reply).unwrap_or_else(|| {
+            Error::BadRequest(format!("the conversation is not one of #{number}"))
+        }));
+    }
+
     let act = if resolved {
         "resolveReviewThread"
     } else {
@@ -111,13 +134,18 @@ pub(crate) fn settle_thread(
         return Ok(());
     }
 
-    let why = reply["errors"][0]["message"].as_str();
-
-    Err(Error::GitHub {
+    Err(refusal(&reply).unwrap_or_else(|| Error::GitHub {
         command: "gh api graphql".to_owned(),
-        message: why.map_or_else(
-            || "GitHub did not say whether the conversation is resolved".to_owned(),
-            |why| message_end(why.trim()).into_owned(),
-        ),
+        message: "GitHub did not say whether the conversation is resolved".to_owned(),
+    }))
+}
+
+/// Why GitHub refused what `reply` answers, when it says so.
+fn refusal(reply: &Value) -> Option<Error> {
+    let why = reply["errors"][0]["message"].as_str()?;
+
+    Some(Error::GitHub {
+        command: "gh api graphql".to_owned(),
+        message: message_end(why.trim()).into_owned(),
     })
 }

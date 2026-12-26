@@ -50,17 +50,18 @@ export function commentLink({ url, author }) {
 // nothing to a reader (a bot's notes to itself) is left out.
 export function conversationsOf(comments) {
   const grouped = (list) => {
-    const talks = [];
+    // By conversation: the replies of one whose first comment was deleted are together too.
+    const talks = new Map();
     for (const comment of list) {
-      const talk = talks.at(-1);
-      if (comment.replyTo && talk?.[0].id === comment.replyTo) talk.push(comment);
-      else talks.push([comment]);
+      const key = comment.thread?.id ?? comment.replyTo ?? comment.id;
+      if (talks.has(key)) talks.get(key).push(comment);
+      else talks.set(key, [comment]);
     }
 
     const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
     const lastAt = (talk) => Math.max(...talk.map(madeAt));
 
-    return talks
+    return [...talks.values()]
       .filter((talk) => talk.some(({ body }) => wordsOf(body)))
       .toSorted((a, b) => lastAt(b) - lastAt(a));
   };
@@ -144,7 +145,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return read;
   }
 
-  async function readAgain(item, read) {
+  async function readAgain(item, read, onRead = () => {}) {
     read.asked += 1;
     read.readAt = Date.now();
     read.isReading = true;
@@ -165,6 +166,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     if (!isSame) read.got += 1;
     read.talk = talk ?? read.talk;
     read.error = error;
+    if (talk) onRead(talk.comments);
     redraw();
   }
 
@@ -409,11 +411,11 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   // Reads the conversations of `item` again after the engineer did something in one, which is
   // drawn anew even when GitHub says the same.
-  function readWhatIsNew(item) {
+  function readWhatIsNew(item, onRead) {
     const read = commentsOf(item);
     read.got += 1;
 
-    return readAgain(item, read);
+    return readAgain(item, read, onRead);
   }
 
   // What was just posted is in no read under way.

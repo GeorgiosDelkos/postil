@@ -890,10 +890,10 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     drop(repo);
 }
 
-/// A conversation on the lines of any followed repository's pull request is answered and resolved
-/// there, never on one the Hub does not list.
+/// A conversation on the lines of any followed repository's pull request is answered there, never
+/// on one the Hub does not list, and is resolved only once GitHub says so.
 #[test]
-fn a_reply_and_a_resolved_conversation_go_to_a_pull_request_the_hub_lists() {
+fn a_conversation_is_answered_on_a_pull_request_the_hub_lists() {
     let (_repo, site, _nudges, gh, _bare) = published("pull-answers");
     let other = TempRepo::new("pull-answers-other");
     other.write("b.txt", "b\n");

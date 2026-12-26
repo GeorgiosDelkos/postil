@@ -2,7 +2,6 @@
 //! `gh` keeps the engineer's sign-in, finds the repository from the checkout's remotes, and
 //! knows GitHub Enterprise hosts; Postil holds no token of its own.
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
@@ -1512,14 +1511,14 @@ fn fetch_standing(
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Result<(HashMap<String, (GhPrThread, bool)>, GhPrTalk)> {
+) -> Result<(Threads, GhPrTalk)> {
     let repo = resolve_repo(program, dir, search_path)?;
     let unread = || Error::GitHub {
         command: "gh api graphql".to_owned(),
         message: format!("which comments of #{number} are resolved could not be read"),
     };
     let (owner, name) = repo.slug.split_once('/').ok_or_else(unread)?;
-    let mut found = HashMap::new();
+    let mut found = Threads::new();
     let mut after = String::new();
     for _ in 0..MAX_THREAD_PAGES {
         let query = format!(
@@ -1856,7 +1855,7 @@ mod ci_log;
 use check_runs::latest_checks;
 pub(crate) mod closing;
 pub(crate) mod conversation;
-use conversation::GhPrThread;
+use conversation::{GhPrThread, Threads};
 mod reviews;
 use reviews::resolve_repo;
 #[cfg(test)]

@@ -29,20 +29,23 @@ function keepDraft(id, text) {
   saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
 }
 
-// `readAgain(item)` reads the conversations of `item` from GitHub and draws them, whatever they
-// say by then.
+// `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
+// they say by then, once `onRead(comments)` ran on what was read.
 export function prAnswers({ readAgain }) {
   // By conversation: the reply being written (`text`, shown when `isOpen`), what is being done
   // (`doing`), and why the last thing was not (`error`).
   const states = new Map();
 
   function stateOf(id) {
-    if (!states.has(id)) {
-      const text = keptDrafts().get(id) ?? "";
-      states.set(id, { text, isOpen: Boolean(text), doing: null, error: null });
-    }
+    if (!states.has(id)) states.set(id, { text: "", isOpen: false, doing: null, error: null });
 
-    return states.get(id);
+    const state = states.get(id);
+    const kept = keptDrafts().get(id) ?? "";
+    // Written further, or posted, in another window.
+    const isOther = kept !== (state.text.trim() ? state.text : "");
+    if (isOther && !state.doing) Object.assign(state, { text: kept, isOpen: Boolean(kept) });
+
+    return state;
   }
 
   // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
@@ -52,11 +55,16 @@ export function prAnswers({ readAgain }) {
 
     const state = stateOf(thread.id);
     const row = el("div", "brief-answer");
-    const keys = { reply: `brief-reply:${thread.id}`, settle: `brief-settle:${thread.id}` };
+    const keys = {
+      reply: `brief-reply:${thread.id}`,
+      text: `brief-reply-text:${thread.id}`,
+      settle: `brief-settle:${thread.id}`,
+    };
 
-    // Does `doing` by posting `body` to `route`. The keyboard goes on from the control `nextKey`
-    // names, as the one used may be gone.
-    async function act(doing, route, body, nextKey) {
+    // Does `doing` by posting `body` to `route`; `isDone(comments)` tells from what GitHub says
+    // whether it was. The keyboard goes on from the control `next` names, as the one used may be
+    // gone, or from that one, `used`, when it failed.
+    async function act(doing, [route, body], isDone, { used, next }) {
       if (state.doing) return;
 
       Object.assign(state, { doing, error: null });
@@ -66,36 +74,58 @@ export function prAnswers({ readAgain }) {
           number: item.number,
           ...body,
         });
-        if (doing === "reply") {
-          Object.assign(state, { text: "", isOpen: false });
-          keepDraft(thread.id, "");
-        }
+        done();
       } catch (error) {
         state.error = errorText(error);
       }
 
-      // This row says what is being done until GitHub was read. One that gave up waiting may
+      // This row says what is being done until GitHub was read. A call that gave up waiting may
       // have done it all the same.
       state.doing = null;
-      await readAgain(item);
+      await readAgain(item, (comments) => {
+        if (state.error && isDone(comments)) done();
+      });
       if (document.activeElement !== document.body) return;
 
-      const next = document.querySelector(`[data-focus-key="${CSS.escape(nextKey)}"]`);
-      next?.focus({ preventScroll: true });
+      const key = CSS.escape(state.error ? used : next);
+      document.querySelector(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
+
+      function done() {
+        state.error = null;
+        if (doing !== "reply") return;
+
+        // What another window wrote meanwhile stays.
+        if (keptDrafts().get(thread.id) === body.body) keepDraft(thread.id, "");
+        Object.assign(state, { text: "", isOpen: false });
+      }
     }
 
     function send() {
-      if (!state.text.trim()) return;
+      const { text } = state;
+      if (!text.trim()) return;
 
-      const comment = talk[0].replyTo ?? talk[0].id;
-      void act("reply", "api/pr/reply", { comment, body: state.text }, keys.reply);
+      const known = new Set(talk.map(({ id }) => id));
+      const isPosted = (each) =>
+        each.thread?.id === thread.id && !known.has(each.id) && each.body.trim() === text.trim();
+      void act(
+        "reply",
+        ["api/pr/reply", { comment: talk[0].id, body: text }],
+        (comments) => comments.some(isPosted),
+        { used: keys.text, next: keys.reply },
+      );
     }
 
     function settle() {
       const all = [...document.querySelectorAll('.brief-talk [data-focus-key^="brief-settle:"]')];
       const at = all.findIndex((each) => each.dataset.focusKey === keys.settle);
       const next = (all[at + 1] ?? all[at - 1])?.dataset.focusKey ?? "brief-talk-again";
-      void act("settle", "api/pr/resolve", { thread: thread.id, resolved: !resolved }, next);
+      void act(
+        "settle",
+        ["api/pr/resolve", { thread: thread.id, resolved: !resolved }],
+        (comments) =>
+          comments.some((each) => each.thread?.id === thread.id && each.resolved !== resolved),
+        { used: keys.settle, next },
+      );
     }
 
     function setOpen(isOpen) {
@@ -112,7 +142,7 @@ export function prAnswers({ readAgain }) {
       area.readOnly = Boolean(state.doing);
       area.placeholder = "Your reply";
       area.setAttribute("aria-label", "Your reply");
-      area.dataset.focusKey = `brief-reply-text:${thread.id}`;
+      area.dataset.focusKey = keys.text;
       area.addEventListener("input", () => {
         state.text = area.value;
         keepDraft(thread.id, area.value);

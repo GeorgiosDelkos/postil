@@ -327,7 +327,7 @@ impl Site {
             &gh,
             &root,
             &search_path,
-            &request.thread,
+            (request.number, &request.thread),
             request.resolved,
         )?;
 
