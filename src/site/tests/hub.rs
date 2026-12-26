@@ -4006,9 +4006,10 @@ fn what_was_said_of_a_listed_pull_request_is_sent_or_its_failure_said() {
 
     let uri = format!("postil://localhost/api/hub/pull/comments?repo={path}&number=");
     let said = get_json(&site, &format!("{uri}56"));
-    assert_eq!(said.as_array().unwrap().len(), 1, "{said}");
+    let comments = said["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1, "{said}");
     assert_eq!(
-        (&said[0]["author"], &said[0]["body"]),
+        (&comments[0]["author"], &comments[0]["body"]),
         (&"ann".into(), &"talk".into())
     );
 

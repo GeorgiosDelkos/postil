@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { conversationsOf } from "./pr-comments.js";
+import { awaitedNames, conversationsOf, reviewSays } from "./pr-comments.js";
 
 test("comments are read by conversation, the last written in first", () => {
   const at = (id, day, extra = {}) => ({
@@ -24,4 +24,24 @@ test("comments are read by conversation, the last written in first", () => {
 
   assert.deepEqual(ids(open), [["orphan"], ["a", "a2"], ["b"]]);
   assert.deepEqual(ids(resolved), [["done", "done2"]]);
+});
+
+test("only an approval that counts for what is there now is green", () => {
+  const says = (extra, isAwaited) => {
+    const review = { state: "APPROVED", outdated: false, canWrite: true, ...extra };
+    const { tone, notes } = reviewSays(review, isAwaited);
+
+    return [tone, ...notes];
+  };
+  assert.deepEqual(says({}), ["done"]);
+  assert.deepEqual(says({ outdated: true }), ["rest", "on an earlier commit"]);
+  assert.deepEqual(says({ canWrite: false }), ["rest", "no write access"]);
+  assert.deepEqual(says({}, true), ["rest", "asked to review again"]);
+  assert.deepEqual(says({ state: "CHANGES_REQUESTED" }), ["attention"]);
+});
+
+test("those whose review is awaited are named, the rest counted", () => {
+  assert.equal(awaitedNames([], 0), "");
+  assert.equal(awaitedNames(["ann", "leo"], 1), "@ann, @leo, 1 other");
+  assert.equal(awaitedNames([], 2), "2 reviewers");
 });

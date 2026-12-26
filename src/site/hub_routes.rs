@@ -527,14 +527,15 @@ impl Site {
     }
 
     /// Replies to `GET /api/hub/pull/comments?repo=<path>&number=<n>`: what was said on GitHub of
-    /// an open pull request of any repository the Hub lists, for the page to show its reviewer.
+    /// an open pull request of any repository the Hub lists, and where its reviews stand, for the
+    /// page to show its reviewer.
     fn hub_pull_comments(&self, query: &str) -> Result<Vec<u8>> {
         let item = self.asked_pull(query)?;
         let (gh, search_path) = self.gh()?;
         let root = Path::new(&item.repo_path);
-        let comments = crate::github::pr_comments(&gh, root, &search_path, item.number)?;
+        let talk = crate::github::pr_talk(&gh, root, &search_path, item.number)?;
 
-        Ok(to_json(&comments))
+        Ok(to_json(&talk))
     }
 
     /// The pull request of the Hub that `query` names, as `repo=<path>&number=<n>`.

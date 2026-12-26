@@ -68,6 +68,41 @@ export function conversationsOf(comments) {
   return { open: grouped(open), resolved: grouped(resolved) };
 }
 
+// What the page says of a review, an approval or a request for changes: `{ tone, icon, says,
+// notes }`, `notes` what makes it count for less. Only an approval that counts for what is there
+// now is green. `isAwaited` for one whose author is asked to review again.
+export function reviewSays({ state, outdated, canWrite }, isAwaited = false) {
+  const notes = [
+    outdated ? "on an earlier commit" : "",
+    canWrite ? "" : "no write access",
+    isAwaited ? "asked to review again" : "",
+  ].filter(Boolean);
+
+  return state === "APPROVED"
+    ? { tone: notes.length > 0 ? "rest" : "done", icon: "check", says: "approved", notes }
+    : { tone: "attention", icon: "pencil", says: "asked for changes", notes };
+}
+
+// Whose review is awaited, in words: the `people` GitHub names, and how many `others`.
+export function awaitedNames(people, others) {
+  const names = people.map((name) => `@${name}`);
+  if (others > 0) names.push(countText(others, names.length > 0 ? "other" : "reviewer"));
+
+  return names.join(", ");
+}
+
+// How long ago `comment` was made, or null when that is not known.
+function ageOf({ createdAt }) {
+  const age = formatAge(createdAt);
+  if (!age) return null;
+
+  const time = el("time", "brief-quiet", age);
+  time.dateTime = createdAt;
+  time.title = new Date(createdAt).toLocaleString();
+
+  return time;
+}
+
 // `filesOf(item)` is what is known of the changes of a pull request, `{ files, error }`, and
 // `showFile(item, path, place)` opens one of its files, at a line when `place` names one.
 export function prConversations({ filesOf, showFile, redraw }) {
@@ -86,7 +121,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
         isReading: false,
         asked: 0,
         got: 0,
-        list: null,
+        talk: null,
         error: null,
         isAll: false,
         isResolvedOpen: false,
@@ -112,11 +147,11 @@ export function prConversations({ filesOf, showFile, redraw }) {
     read.readAt = Date.now();
     read.isReading = true;
     const { asked } = read;
-    let list = null;
+    let talk = null;
     let error = null;
     try {
       const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
-      list = await fetchJson(`api/hub/pull/comments?${query}`);
+      talk = await fetchJson(`api/hub/pull/comments?${query}`);
     } catch (failure) {
       error = errorText(failure);
     }
@@ -124,9 +159,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
     if (asked !== read.asked) return;
 
     read.isReading = false;
-    const isSame = error === read.error && JSON.stringify(list) === JSON.stringify(read.list);
+    const isSame = error === read.error && JSON.stringify(talk) === JSON.stringify(read.talk);
     if (!isSame) read.got += 1;
-    read.list = list ?? read.list;
+    read.talk = talk ?? read.talk;
     read.error = error;
     redraw();
   }
@@ -146,10 +181,12 @@ export function prConversations({ filesOf, showFile, redraw }) {
       return read.section;
     }
 
-    const talks = conversationsOf(read.list ?? []);
+    const talks = conversationsOf(read.talk?.comments ?? []);
     const section = el("section", "brief-talk");
     section.append(sectionHead(item, read, talks));
     if (read.error) section.append(errorLine(item, read));
+
+    if (read.talk) section.append(...reviewRows(read.talk));
 
     const shown = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
     section.append(...shown.map((talk) => talkBox(item, read, talk)));
@@ -182,13 +219,13 @@ export function prConversations({ filesOf, showFile, redraw }) {
       open.length > 0 ? `${open.length} open` : "",
       resolved.length > 0 ? `${resolved.length} resolved` : "",
     ];
-    const known = counts.filter(Boolean).join(" · ") || "Nothing said yet";
+    const known = counts.filter(Boolean).join(" · ") || "No comments yet";
     const unknown = read.error ? "" : "Reading what was said…";
     const head = el("header", "brief-section-head");
     head.append(
       uiIcon("ask"),
       el("strong", "", "Conversation"),
-      el("span", "brief-quiet", read.list ? known : unknown),
+      el("span", "brief-quiet", read.talk ? known : unknown),
     );
 
     const again = plainButton("icon-button brief-again");
@@ -216,8 +253,46 @@ export function prConversations({ filesOf, showFile, redraw }) {
     again.firstChild.classList.toggle("spinning", isReading);
   }
 
+  // Who approved the pull request or asked for changes, and whose review is awaited.
+  function reviewRows({ reviews, awaited, awaitedOthers }) {
+    const rows = reviews.map((review, at) => {
+      // GitHub's own name for an account that was deleted.
+      const author = review.author || "ghost";
+      const { tone, icon, says, notes } = reviewSays(review, awaited.includes(author));
+      const row = el("div", `brief-review tone-${tone}`);
+      row.append(
+        uiIcon(icon),
+        el("strong", "", `@${author}`),
+        el("span", "brief-review-says", says),
+      );
+      const time = ageOf(review);
+      if (time) row.append(time);
+      row.append(...notes.map((note) => el("span", "tone-attention", note)));
+
+      const link = commentLink(review);
+      if (link) {
+        link.title = "Open the review on GitHub";
+        link.setAttribute("aria-label", `Open the review by ${author} on GitHub`);
+        link.dataset.focusKey = `brief-review:${at}`;
+        row.append(link);
+      }
+
+      return row;
+    });
+    const reviewed = new Set(reviews.map(({ author }) => author));
+    const first = awaited.filter((name) => !reviewed.has(name));
+    const names = awaitedNames(first, awaitedOthers);
+    if (names) {
+      const row = el("div", "brief-review tone-rest");
+      row.append(uiIcon("eye"), el("span", "", `Review asked of ${names}`));
+      rows.push(row);
+    }
+
+    return rows;
+  }
+
   function errorLine(item, read) {
-    const what = read.list ? "What was said since" : "What was said";
+    const what = read.talk ? "What was said since" : "What was said";
     const line = el("div", "brief-says");
     const retry = pill("Try again", () => askAgain(item, read), {
       icon: "refresh",
@@ -287,13 +362,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
       el("strong", "", `@${comment.author || "reviewer"}`),
       el("span", ours ? "brief-quiet" : "tone-attention", says),
     );
-    const age = formatAge(comment.createdAt);
-    if (age) {
-      const time = el("time", "brief-quiet", age);
-      time.dateTime = comment.createdAt;
-      time.title = new Date(comment.createdAt).toLocaleString();
-      head.append(time);
-    }
+    const time = ageOf(comment);
+    if (time) head.append(time);
 
     const link = commentLink(comment);
     if (link) {

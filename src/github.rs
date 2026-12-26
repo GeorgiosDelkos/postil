@@ -347,6 +347,34 @@ pub(crate) struct GhPrComment {
     pub(crate) resolved: bool,
 }
 
+/// What others said of a pull request, for the one who reviews it.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct GhPrTalk {
+    pub(crate) comments: Vec<GhPrComment>,
+    /// The last approval or request for changes of each reviewer, when it still stands.
+    pub(crate) reviews: Vec<GhPrReview>,
+    /// The people whose review is asked for and not given yet.
+    pub(crate) awaited: Vec<String>,
+    /// How many more are: teams, and those GitHub does not name to this reader.
+    #[serde(rename = "awaitedOthers")]
+    pub(crate) awaited_others: usize,
+}
+
+/// An approval of a pull request, or a request for changes to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GhPrReview {
+    pub(crate) author: String,
+    /// Whether they may write to the repository: GitHub counts no other approval.
+    pub(crate) can_write: bool,
+    /// `APPROVED` or `CHANGES_REQUESTED`.
+    pub(crate) state: String,
+    pub(crate) created_at: String,
+    pub(crate) url: String,
+    /// Whether it was made on a commit before the one the pull request is at now.
+    pub(crate) outdated: bool,
+}
+
 /// Full pull request detail for the manual PR diff viewer (`GET /api/pr/diff`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1350,16 +1378,30 @@ pub(crate) fn pr_comments(
     search_path: &OsStr,
     number: u64,
 ) -> Result<Vec<GhPrComment>> {
+    Ok(pr_talk(program, dir, search_path, number)?.comments)
+}
+
+/// Fetches the comments of PR `number`, as [`pr_comments`] does, with who approved it, who asked
+/// for changes and whose review is awaited.
+///
+/// # Errors
+///
+/// As [`pr_comments`].
+pub(crate) fn pr_talk(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Result<GhPrTalk> {
     std::thread::scope(|scope| {
         let inline =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
-        let resolved =
-            scope.spawn(move || fetch_resolved_comments(program, dir, search_path, number));
+        let standing = scope.spawn(move || fetch_standing(program, dir, search_path, number));
         let conversation = fetch_conversation_pr_comments(program, dir, search_path, number);
         let mut out = inline
             .join()
             .expect("the inline comments thread does not panic")?;
-        let resolved = resolved
+        let (resolved, mut talk) = standing
             .join()
             .expect("the resolved comments thread does not panic")?;
         for comment in &mut out {
@@ -1370,8 +1412,9 @@ pub(crate) fn pr_comments(
                     .is_some_and(|first| resolved.contains(first));
         }
         out.extend(conversation?);
+        talk.comments = out;
 
-        Ok(out)
+        Ok(talk)
     })
 }
 
@@ -1379,17 +1422,18 @@ pub(crate) fn pr_comments(
 const MAX_THREAD_PAGES: usize = 20;
 
 /// The ids ([`GhPrComment::id`]) of the first hundred comments of each resolved conversation on the
-/// diff of PR `number`, the later ones being replies to the first: only GraphQL says which are.
+/// diff of PR `number`, the later ones being replies to the first, and where its reviews stand, a
+/// [`GhPrTalk`] without comments: only GraphQL says either.
 ///
 /// # Errors
 ///
 /// [`Error::GitHub`] when they cannot all be read.
-fn fetch_resolved_comments(
+fn fetch_standing(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Result<HashSet<String>> {
+) -> Result<(HashSet<String>, GhPrTalk)> {
     let repo = resolve_repo(program, dir, search_path)?;
     let unread = || Error::GitHub {
         command: "gh api graphql".to_owned(),
@@ -1401,13 +1445,19 @@ fn fetch_resolved_comments(
     for _ in 0..MAX_THREAD_PAGES {
         let query = format!(
             "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ \
-             reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
-             nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} }} }} }}",
+             headRefOid reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
+             nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
+             latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
+             authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
+             reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
+             ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} \
+             }} }} }} }} }} }}",
             Value::from(owner),
             Value::from(name),
         );
         let reply = graphql(program, dir, search_path, &repo.host, &query)?;
-        let threads = &reply["data"]["repository"]["pullRequest"]["reviewThreads"];
+        let pull = &reply["data"]["repository"]["pullRequest"];
+        let threads = &pull["reviewThreads"];
         let Some(nodes) = threads["nodes"].as_array() else {
             let why = reply["errors"][0]["message"].as_str();
 
@@ -1431,7 +1481,7 @@ fn fetch_resolved_comments(
 
         let page = &threads["pageInfo"];
         if page["hasNextPage"].as_bool() != Some(true) {
-            return Ok(resolved);
+            return Ok((resolved, reviews_of(pull)));
         }
 
         let cursor = page["endCursor"].as_str().ok_or_else(unread)?;
@@ -1439,6 +1489,41 @@ fn fetch_resolved_comments(
     }
 
     Err(unread())
+}
+
+/// Where the reviews of `pull` stand, as GraphQL replied: a [`GhPrTalk`] without comments.
+fn reviews_of(pull: &Value) -> GhPrTalk {
+    let nodes = |key: &str| pull[key]["nodes"].as_array().into_iter().flatten();
+    // A dismissed review is listed too, and no longer stands.
+    let reviews = nodes("latestOpinionatedReviews")
+        .filter(|review| {
+            matches!(
+                review["state"].as_str(),
+                Some("APPROVED" | "CHANGES_REQUESTED")
+            )
+        })
+        .map(|review| GhPrReview {
+            author: login(review, "author"),
+            can_write: flag(review, "authorCanPushToRepository"),
+            state: text(review, "state"),
+            created_at: text(review, "submittedAt"),
+            url: text(review, "url"),
+            // The commit of some is null once a force push took it away: it is no head either.
+            outdated: review["commit"]["oid"].as_str() != pull["headRefOid"].as_str(),
+        })
+        .collect();
+    let awaited: Vec<String> = nodes("reviewRequests")
+        .map(|request| login(request, "requestedReviewer"))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let awaited_others = nodes("reviewRequests").count() - awaited.len();
+
+    GhPrTalk {
+        comments: Vec::new(),
+        reviews,
+        awaited,
+        awaited_others,
+    }
 }
 
 /// The [`GhPrComment::id`] of the inline comment GitHub numbers `id`.
