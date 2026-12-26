@@ -61,6 +61,9 @@ const EVAL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const BACKGROUND_COOLDOWN_SECS: u64 = 30;
 /// Backoff after a failed evaluation for the same `(repo, kind, number)` before retrying.
 const FAILURE_BACKOFF_SECS: u64 = 15 * 60;
+/// The longest it grows to, doubled by each failure in a row: an item whose evaluation always
+/// fails costs a run each time.
+const MAX_FAILURE_BACKOFF_SECS: u64 = 4 * 60 * 60;
 /// Cap on accumulated agent reply bytes read into memory.
 const MAX_REPLY_BYTES: usize = 128 * 1024;
 /// Maximum issue description bytes embedded into the prompt so huge logs do not exhaust quota.
@@ -259,7 +262,7 @@ pub(crate) fn pick_next_stale_issue(
             }
 
             if search.failed_until.get(&key).is_some_and(|&until| {
-                search.now < until && until.saturating_sub(search.now) <= FAILURE_BACKOFF_SECS
+                search.now < until && until.saturating_sub(search.now) <= MAX_FAILURE_BACKOFF_SECS
             }) {
                 return false;
             }
@@ -758,8 +761,9 @@ struct EvalJob {
     item: HubItem,
     ctx: EvalContext,
     urgent: bool,
-    /// Asked for by the engineer, not by a timer or by opening the item.
-    forced: bool,
+    /// Asked for by the engineer, not by a timer or by opening the item; set while it runs too,
+    /// when they ask then.
+    forced: Arc<AtomicBool>,
 }
 
 /// Whether `a` and `b` are the same issue or pull request, whatever their revisions.
@@ -774,19 +778,36 @@ struct EvalState {
     running: Option<EvalKey>,
     /// The revision of the item that `running` reads.
     running_revision: String,
+    /// Whether the engineer asked for `running` ([`EvalJob::forced`]).
+    running_forced: Arc<AtomicBool>,
     /// Monotonic completion instant of the last background evaluation so backward wall-clock
     /// jumps cannot stall the cooldown window.
     last_background_finished: Option<std::time::Instant>,
     failed_until: HashMap<EvalKey, u64>,
     errors: HashMap<EvalKey, String>,
+    /// How many times in a row each item's evaluation failed.
+    failures: HashMap<EvalKey, u32>,
 }
 
 impl EvalState {
     fn prune_expired(&mut self, now: u64) {
-        self.failed_until
-            .retain(|_, until| *until > now && until.saturating_sub(now) <= FAILURE_BACKOFF_SECS);
+        self.failed_until.retain(|_, until| {
+            *until > now && until.saturating_sub(now) <= MAX_FAILURE_BACKOFF_SECS
+        });
         self.errors
             .retain(|key, _| self.failed_until.contains_key(key));
+    }
+
+    /// Notes that the evaluation of `key` failed at `now` for `reason`, and backs it off.
+    fn note_failure(&mut self, key: EvalKey, reason: String, now: u64) {
+        let failures = self.failures.entry(key.clone()).or_default();
+        let backoff = FAILURE_BACKOFF_SECS
+            .saturating_mul(1 << (*failures).min(8))
+            .min(MAX_FAILURE_BACKOFF_SECS);
+        *failures += 1;
+
+        self.failed_until.insert(key.clone(), now + backoff);
+        self.errors.insert(key, reason);
     }
 
     /// Whether an evaluation runs or waits for its turn.
@@ -809,6 +830,7 @@ impl EvalState {
         self.background.take_if(|job| of_job(job));
         self.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
         self.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
+        self.failures.retain(|k, _| !matches(&k.0, k.1, k.2));
     }
 }
 
@@ -983,6 +1005,7 @@ impl IssueEvaluator {
         if clear_backoff {
             state.failed_until.remove(&key);
             state.errors.remove(&key);
+            state.failures.remove(&key);
         } else if state
             .failed_until
             .get(&key)
@@ -995,6 +1018,10 @@ impl IssueEvaluator {
         // dropped as superseded, so another waits behind it. One still queued reads the item
         // as it is now instead, with the agent and model asked for now.
         if state.running.as_ref() == Some(&key) && state.running_revision == item.revision {
+            state
+                .running_forced
+                .fetch_or(clear_backoff, Ordering::AcqRel);
+
             return true;
         }
 
@@ -1005,7 +1032,7 @@ impl IssueEvaluator {
         {
             queued.item = item;
             queued.ctx = ctx;
-            queued.forced |= clear_backoff;
+            queued.forced.fetch_or(clear_backoff, Ordering::AcqRel);
 
             return true;
         }
@@ -1026,7 +1053,7 @@ impl IssueEvaluator {
             item,
             ctx,
             urgent: true,
-            forced: clear_backoff,
+            forced: Arc::new(AtomicBool::new(clear_backoff)),
         });
         drop(state);
         self.start_queued(&*notify);
@@ -1081,7 +1108,7 @@ impl IssueEvaluator {
             item: next,
             ctx,
             urgent: false,
-            forced: false,
+            forced: Arc::default(),
         });
         drop(state);
         self.start_queued(&*notify);
@@ -1163,6 +1190,7 @@ fn worker_loop(
                 if let Some(job) = guard.urgent.pop_front().or_else(|| guard.background.take()) {
                     guard.running = Some(key_of(&job.item));
                     guard.running_revision.clone_from(&job.item.revision);
+                    guard.running_forced = Arc::clone(&job.forced);
                     break job;
                 }
                 guard = wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
@@ -1191,13 +1219,11 @@ fn worker_loop(
                 Ok(()) => {
                     guard.failed_until.remove(&key);
                     guard.errors.remove(&key);
+                    guard.failures.remove(&key);
                 }
                 Err(reason) => {
                     if !closed.load(Ordering::Acquire) {
-                        guard
-                            .failed_until
-                            .insert(key.clone(), now + FAILURE_BACKOFF_SECS);
-                        guard.errors.insert(key, sanitize_eval_error(&reason));
+                        guard.note_failure(key, sanitize_eval_error(&reason), now);
                     }
                 }
             }
@@ -1249,6 +1275,43 @@ fn open_eval_agent(
     Ok(Some((opened.agent, reply_state)))
 }
 
+/// [`open_eval_agent`], once more for an agent lost as its effort was set, asked for none then.
+fn open_with_or_without_effort(
+    launch: &Launch<'_>,
+    ask: &SessionAsk<'_>,
+    closed: &Arc<AtomicBool>,
+    active_stopper: &Arc<Mutex<Option<Stopper>>>,
+) -> crate::error::Result<Option<(Agent, EvalReply)>> {
+    match open_eval_agent(launch, ask, closed, active_stopper) {
+        Err(Error::EffortNotSet { .. }) => {
+            let ask = SessionAsk {
+                effort: EffortChoice::default(),
+                ..ask.clone()
+            };
+
+            open_eval_agent(launch, &ask, closed, active_stopper)
+        }
+        opened => opened,
+    }
+}
+
+/// What `job` is to read: its item, or for a pull request the item as the Hub has it now, which
+/// may have been pushed to while the job waited. `None` for one that is gone, or that needs no
+/// brief any more and whose evaluation the engineer did not ask for.
+fn item_to_read(job: &EvalJob) -> Option<HubItem> {
+    let queued = &job.item;
+    if queued.kind == WorkKind::Issue {
+        return Some(queued.clone());
+    }
+
+    let item = job
+        .ctx
+        .hub
+        .find_item(&queued.repo_path, queued.kind, queued.number)?;
+
+    (job.forced.load(Ordering::Acquire) || brief::lacks_brief(&item)).then_some(item)
+}
+
 /// Runs `job` to its end and stores what it found on its item. An evaluator that closes before
 /// the turn ends, or an item that moved on meanwhile, is no failure: nothing is stored then.
 ///
@@ -1264,7 +1327,10 @@ fn run_single_evaluation(
         return Ok(());
     }
 
-    let repo = Repo::open(Path::new(&job.item.repo_path))
+    let Some(item) = item_to_read(job) else {
+        return Ok(());
+    };
+    let repo = Repo::open(Path::new(&item.repo_path))
         .map_err(|err| format!("failed to open repo: {err}"))?;
     let repo_head = repo.head().ok().flatten();
     let local_branch = repo.branch().ok();
@@ -1272,12 +1338,20 @@ fn run_single_evaluation(
     let components = analysis::node_labels(&repo);
     let profile = PromptProfile::of(&job.ctx.agent.name);
     let search_path = job.ctx.agents.wait();
-    let diff = match job.item.kind {
+    let diff = match item.kind {
         WorkKind::Issue => None,
-        WorkKind::PullRequest => Some(read_diff(&job.item, repo.root(), &search_path)?),
+        WorkKind::PullRequest => {
+            let read = read_diff(&item, repo.root(), &search_path)?;
+            // Pushed to since the Hub read it: the next read of the Hub has it evaluated anew.
+            if read.is_none() {
+                return Ok(());
+            }
+
+            read
+        }
     };
     let prompt_text = build_issue_eval_prompt(
-        &job.item,
+        &item,
         &RepoNow {
             recent_commits: &recent_commits,
             components: &components,
@@ -1285,7 +1359,7 @@ fn run_single_evaluation(
         },
         &job.ctx
             .hub
-            .other_open_issues(&job.item.repo_path, job.item.number, MAX_OTHER_ISSUES),
+            .other_open_issues(&item.repo_path, item.number, MAX_OTHER_ISSUES),
         diff.as_ref(),
         profile,
     );
@@ -1306,18 +1380,7 @@ fn run_single_evaluation(
         read_only: true,
     };
     let ask = SessionAsk::of(&job.ctx.agent);
-    let opened = match open_eval_agent(&launch, &ask, closed, active_stopper) {
-        // An agent lost as its effort was set is started once more, asked for none.
-        Err(Error::EffortNotSet { .. }) => {
-            let ask = SessionAsk {
-                effort: EffortChoice::default(),
-                ..ask
-            };
-
-            open_eval_agent(&launch, &ask, closed, active_stopper)
-        }
-        opened => opened,
-    };
+    let opened = open_with_or_without_effort(&launch, &ask, closed, active_stopper);
     let Some((agent, reply_state)) =
         opened.map_err(|err| format!("failed to start agent: {err}"))?
     else {
@@ -1351,18 +1414,16 @@ fn run_single_evaluation(
         turn.denied_tool,
         EvalMeta {
             repo_head,
-            issue_revision: job.item.revision.clone(),
+            issue_revision: item.revision.clone(),
             agent_label: agent_label.clone(),
         },
     )?;
-    if let (Some(read), Some(head_oid)) = (&diff, &job.item.head_oid) {
+    if let (Some(read), Some(head_oid)) = (&diff, &item.head_oid) {
         let brief =
             brief::parse_brief(&turn.reply, read, head_oid.clone(), agent_label, now_secs())
                 .map_err(|err| format!("invalid evaluation JSON: {err}"))?;
-        job.ctx
-            .hub
-            .set_pr_brief(&job.item.repo_path, job.item.number, &brief);
-        if !job.forced {
+        job.ctx.hub.set_pr_brief(&item, &brief);
+        if !job.forced.load(Ordering::Acquire) {
             return Ok(());
         }
     }
@@ -1370,7 +1431,7 @@ fn run_single_evaluation(
     // Whether it was applied is not asked: one the item moved on from is dropped, no failure.
     job.ctx
         .hub
-        .set_ai_evaluation(&job.item.repo_path, job.item.kind, job.item.number, eval);
+        .set_ai_evaluation(&item.repo_path, item.kind, item.number, eval);
 
     Ok(())
 }
@@ -1390,7 +1451,8 @@ fn agent_label(agent: &AgentChoice, effort: Option<&str>) -> String {
     .join(" · ")
 }
 
-/// The diff of `item`, a pull request, as `gh` gives it in the repository at `root`.
+/// The diff of `item`, a pull request, as `gh` gives it in the repository at `root`; `None` when
+/// GitHub has it at another commit or base than `item` by now, whose diff it is then.
 ///
 /// # Errors
 ///
@@ -1399,17 +1461,27 @@ fn read_diff(
     item: &HubItem,
     root: &Path,
     search_path: &std::ffi::OsStr,
-) -> Result<ReadDiff, String> {
+) -> Result<Option<ReadDiff>, String> {
     if item.changed_files > brief::MAX_DIFF_FILES {
-        return Ok(ReadDiff::of(item, None));
+        return Ok(Some(ReadDiff::of(item, None)));
     }
 
     let gh = agents::find_program("gh", search_path)
         .ok_or("the pull request's diff is read with the GitHub CLI (`gh`), which is not found")?;
-    let diff = github::pr_diff(&gh, root, search_path, item.number)
-        .map_err(|err| format!("the pull request's diff could not be read: {err}"))?;
+    let unread = |err| format!("the pull request's diff could not be read: {err}");
+    let diff = match github::pr_diff(&gh, root, search_path, item.number) {
+        Ok(diff) => Some(diff),
+        Err(err) if github::is_diff_too_large(&err) => None,
+        Err(err) => return Err(unread(err)),
+    };
 
-    Ok(ReadDiff::of(item, Some(&diff)))
+    // Asked after the diff, so that a push before it was read shows here.
+    let now = github::pr_head(&gh, root, search_path, item.number).map_err(unread)?;
+    if now.oid != item.head_oid || now.base_branch != item.base_ref {
+        return Ok(None);
+    }
+
+    Ok(Some(ReadDiff::of(item, diff.as_deref())))
 }
 
 struct EvalMeta {
@@ -2284,7 +2356,7 @@ mod tests {
                 item,
                 ctx: dummy_ctx("postil-no-such-bin"),
                 urgent: true,
-                forced: false,
+                forced: Arc::default(),
             }
         };
         let alias = link.to_string_lossy().into_owned();
@@ -2330,7 +2402,7 @@ mod tests {
                     item: sample_issue(number, "Asked by the engineer", "t1"),
                     ctx: dummy_ctx("postil-no-such-bin"),
                     urgent: true,
-                    forced: false,
+                    forced: Arc::default(),
                 });
             }
         }
@@ -2360,7 +2432,7 @@ mod tests {
             item: issue.clone(),
             ctx: dummy_ctx("old-agent"),
             urgent: true,
-            forced: false,
+            forced: Arc::default(),
         });
 
         assert!(eval.enqueue_urgent(issue, dummy_ctx("new-agent"), false));
@@ -2646,11 +2718,26 @@ rl.on('line', (line) => {{
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(
             bin.join("gh"),
-            "#!/bin/sh\nprintf 'diff --git a/Cargo.lock b/Cargo.lock\\n--- a/Cargo.lock\\n\
-             +++ b/Cargo.lock\\n@@ -1 +1 @@\\n-a\\n+b\\n'\n",
+            format!(
+                "#!/bin/sh\ncd '{}'\nif [ \"$2\" = view ]; then cat head.json; exit; fi\n\
+                 if [ -f refused ]; then cat refused >&2; exit 1; fi\ncat diff\n",
+                dir.path().display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let head_on_github = |oid: &str| {
+            let head = format!("{{\"headRefOid\":\"{oid}\",\"baseRefName\":\"main\"}}");
+            std::fs::write(dir.path().join("head.json"), head).unwrap();
+        };
+        head_on_github("abc");
+        std::fs::write(
+            dir.path().join("diff"),
+            "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n\
+             @@ -1 +1 @@\n-a\n+b\n",
+        )
+        .unwrap();
 
         let agents = Scanner::new(move || {
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -2662,6 +2749,7 @@ rl.on('line', (line) => {{
         let mut pull = sample_issue(56, "Bump tokio", "rev-1");
         pull.kind = WorkKind::PullRequest;
         pull.head_oid = Some("abc".to_owned());
+        pull.base_ref = Some("main".to_owned());
         pull.repo_path.clone_from(&repo_path);
         hub.seed_snapshot(&repo_path, vec![pull.clone()]);
 
@@ -2708,7 +2796,37 @@ rl.on('line', (line) => {{
         let asked = evaluated(true, &|item| item.ai_evaluation.is_some());
         assert_eq!(asked.priority_score, 14);
 
+        // Pushed to since the Hub read it: the diff is of another commit, and says nothing of
+        // this one.
+        hub.seed_snapshot(&repo_path, vec![pull.clone()]);
+        head_on_github("def");
+        assert_eq!(evaluated(false, &|_| true).brief, None);
+
+        // One GitHub gives no diff of is a person's to read.
+        head_on_github("abc");
+        let refused = "HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000)";
+        std::fs::write(dir.path().join("refused"), refused).unwrap();
+        let brief = evaluated(false, &|item| item.brief.is_some())
+            .brief
+            .unwrap();
+        assert!(brief.needs_review);
+
         evaluator.close();
+    }
+
+    /// Each failure in a row waits twice as long as the one before, up to a limit.
+    #[test]
+    fn an_evaluation_that_keeps_failing_is_tried_less_and_less() {
+        let key = ("/r".to_owned(), WorkKind::PullRequest, 5);
+        let mut state = EvalState::default();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            state.note_failure(key.clone(), "no reply".to_owned(), 1_000);
+            waits.push((state.failed_until[&key] - 1_000) / 60);
+        }
+
+        assert_eq!(waits[..5], [15, 30, 60, 120, 240]);
+        assert!(waits[5..].iter().all(|&wait| wait == 240), "{waits:?}");
     }
 
     /// A Grok of its own for an evaluation: it asks for hippius-mem's taste with no arguments,

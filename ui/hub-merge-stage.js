@@ -18,7 +18,7 @@ import { evaluatePostedPrReview } from "./review-standing.js";
 import { effectiveStagePr, stageCommitsState, reviewStageOf } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 import { buildStageFallbackCard, switchPill } from "./hub-stage-cards.js";
-import { reviewPill } from "./hub-review-stage.js";
+import { reviewLightHere, reviewPill } from "./hub-review-stage.js";
 
 // The Review light of the Merge stage, as `evaluatePostedPrReview` judges the review: one posted
 // from here is green only when it was clean or a completed fix, pushed, followed it, and is
@@ -65,6 +65,10 @@ export function summarizeMergeCodeReview(
   }
 
   if (submitted) return { value: "Review posted", tone: "attention" };
+
+  const isPast = standing?.state === "stale" || standing?.state === "lane";
+  const here = isPast ? null : reviewLightHere(prHub, standing);
+  if (here) return { value: here.label, tone: here.tone, title: here.detail };
 
   const needed = prHub && needLight(prHub);
   if (needed) return { value: needed.label, tone: needed.tone, title: needed.detail };
@@ -136,8 +140,13 @@ export function buildMergeChecklistStage(
   const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing, ended };
   const lights = mergeLamps(item, facts);
   const readyNext = reviewStage?.next === "ready";
-  const clear = !isDraft && !conflicts && !hold && ["done", "neutral"].includes(checks.tone);
-  const reviewFirst = isDraft ? !readyNext : !over && clear && reviewStage?.next === "review";
+  const passes = !isDraft && !conflicts && ["done", "neutral"].includes(checks.tone);
+  const clear = passes && !hold;
+  // An approval that GitHub waits for is a review too.
+  const unheld = !hold || hold.id === "review";
+  const reviewFirst = isDraft
+    ? !readyNext
+    : !over && passes && unheld && reviewStage?.next === "review";
 
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.

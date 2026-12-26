@@ -2164,14 +2164,15 @@ impl HubManager {
         eval::AiEvalApply::Applied
     }
 
-    /// Stores what an evaluation tells the reviewer of pull request `number`, unless it is at
-    /// another commit by now than the one the brief is of.
-    pub(crate) fn set_pr_brief(&self, repo_path: &str, number: u64, brief: &brief::PrBrief) {
+    /// Stores what an evaluation tells the reviewer of `read`, a pull request as the evaluation
+    /// read it, unless it is at another commit or on another base by now.
+    pub(crate) fn set_pr_brief(&self, read: &HubItem, brief: &brief::PrBrief) {
         self.change_item(
-            repo_path,
+            &read.repo_path,
             |item| {
-                item.is(WorkKind::PullRequest, number)
-                    && item.head_oid.as_ref() == Some(&brief.head_oid)
+                item.is(WorkKind::PullRequest, read.number)
+                    && item.head_oid == read.head_oid
+                    && item.base_ref == read.base_ref
             },
             |slot| slot.brief = Some(brief.clone()),
         );

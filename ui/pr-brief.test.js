@@ -13,6 +13,12 @@ test("a description loses what was written for programs, and nothing a reader wa
       "Then [a link](https://o.r) # here",
   );
   assert.equal(wordsOf(null), "");
+
+  const example = "```html\n<!-- kept -->\n```";
+  assert.equal(
+    wordsOf(`<!-- gone -->\n${example}\n<!-- never closed`),
+    `${example}\n<!-- never closed`,
+  );
 });
 
 test("a description is folded for what it shows, not for what it folds itself", () => {

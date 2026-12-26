@@ -463,7 +463,7 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
     hubItem: { kind: "pullRequest", number: 7, isDraft: false, checks: [], reviewDecision: null },
   });
   assert.equal(unreviewedPr.defaultStageId, "review_ci");
-  assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "upcoming");
+  assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.equal(unreviewedPr.stages.find((s) => s.id === "merge").state, "upcoming");
 
   // After Post Review & Fix completes and pushes, Review & CI is done and Merge is the final step,
@@ -671,7 +671,7 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
     }).stages.find((s) => s.id === "review_ci");
   assert.deepEqual(
     [stage("SUCCESS", false).state, stage("SUCCESS", false).next],
-    ["upcoming", "review"],
+    ["attention", "review"],
   );
   for (const before of ["SUCCESS", "FAILURE", "ACTION_REQUIRED"]) {
     for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
@@ -1144,8 +1144,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const unreviewed = buildItemTimeline(pr());
   const review = unreviewed.stages.find((s) => s.id === "review_ci");
   const merge = unreviewed.stages.find((s) => s.id === "merge");
-  assert.equal(review.state, "upcoming");
-  assert.equal(review.next, "review");
+  assert.deepEqual([review.state, review.tone, review.next], ["attention", "rest", "review"]);
   assert.equal(review.review.state, "none");
   assert.match(review.headline, /^Not reviewed · Not evaluated · /);
   assert.equal(merge.state, "upcoming");
@@ -1185,6 +1184,15 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   ]);
   const required = evaluated(true, { reviewDecision: "REVIEW_REQUIRED" });
   assert.deepEqual(says(required).slice(0, 3), ["attention", "fail", "review"]);
+
+  // A review made here ends the question too, with or without checks to pass.
+  const clean = pr({ headOid: "abc", checks: [], brief: { headOid: "abc", needsReview: true } });
+  clean.postFixReview = {
+    stages: [{ id: "R30", status: "ended", endReason: "end_turn" }],
+    outcome: { tone: "done", label: "No findings" },
+    findings: [],
+  };
+  assert.deepEqual(says(buildItemTimeline(clean)), ["done", null, "merge", "merge"]);
 
   const approved = buildItemTimeline(pr({ reviewDecision: "APPROVED" }));
   assert.equal(approved.stages.find((s) => s.id === "review_ci").state, "done");

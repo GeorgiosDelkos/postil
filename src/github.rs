@@ -868,6 +868,13 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
+/// Whether [`pr_diff`] failed with `error` because the pull request changes more than GitHub
+/// gives a diff of.
+pub(crate) fn is_diff_too_large(error: &Error) -> bool {
+    matches!(error, Error::GitHub { message, .. }
+        if message.contains("HTTP 406") || message.contains("diff exceeded the maximum"))
+}
+
 /// Where a pull request's head is, as `gh` finds it ([`pr_head`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PrHead {

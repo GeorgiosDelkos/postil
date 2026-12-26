@@ -323,8 +323,9 @@ Rules for this app:
   review). Without that, the brief of the commit it is at decides (`reviewNeed`, ui/hub.js;
   `reviewComesFirst`, ui/review-standing.js): one that needs a review has a red Review step with
   the reason, a trivial one a green step and the merge next, and one not evaluated a grey step.
-  The review leads in every case but the trivial one, in the item's docks and its thread's;
-  Merge stays beside it, with its two clicks. A review of one's own pull request, which GitHub takes only as a comment,
+  The review leads in every case but the trivial one, in the item's docks and its thread's,
+  once nothing else holds the pull request up; Merge stays beside it, with its two clicks. The
+  stage's `reviewed` says whether a review ended the question: the lights and the brief go by it. A review of one's own pull request, which GitHub takes only as a comment,
   counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
@@ -2750,8 +2751,8 @@ engineer turns on one by one.
   refreshed when it is missing, older than `lanes.issueEvalIntervalHours` (1 to 168 h, 24 by
   default), or invalidated by an updated issue revision. A new commit alone refreshes none: every
   push had every open issue evaluated again. At most one
-  evaluation runs at a time (respecting provider quota and a 30 s background cooldown, with 15 min
-  backoff on failure); opening a stale issue on the Hub jumps it to the front of the queue via
+  evaluation runs at a time (respecting provider quota and a 30 s background cooldown, with a
+  backoff on failure of 15 min, doubled by each failure in a row up to 4 h); opening a stale issue on the Hub jumps it to the front of the queue via
   `POST /api/hub/evaluate` (`force: false`). Clicking **Re-evaluate** (`force: true`) runs an
   on-demand read-only evaluation for either an issue or a pull request (returning `400` when no
   installed agent is configured), and surfaces live progress and per-item failure reasons
@@ -2769,10 +2770,13 @@ engineer turns on one by one.
   src/hub/brief.rs). The agent is given its diff (48 KiB; a lock file's part 6 KiB) and writes a
   brief: what it changes, whether a person should read it before the merge, why, and where to
   look. The brief is kept while the head commit and the base branch stay the same, whatever is
-  commented or checked meanwhile. Some changes need a review whatever the agent says
-  (`rule_for_review`): to workflows, to permissions and repository rules (`.github/`,
-  `.claude/`, code owners, entitlements), to files for secrets, to files that are not text, from
-  a fork, and with a diff that is missing or cut, lock files aside. An evaluation
+  commented or checked meanwhile; the pull request is read as the Hub has it when the run starts,
+  and one GitHub has at another commit or base by then gets no brief until the Hub read it
+  again. Some changes need a review whatever the agent says
+  (`rule_for_review`): to workflows, to permissions, repository and agent rules (`.github/`,
+  `.claude/`, `AGENTS.md`, hooks, code owners, entitlements), to files for secrets, to
+  submodules and files that are not text, from a fork, and with a diff that is missing or cut, a
+  long lock file aside. The rest, build scripts among it, is the agent's word. An evaluation
   nobody asked for leaves the pull request's priority and lane alone, as Autopilot goes by both;
   and a brief that says "trivial" merges nothing by itself.
   An issue's evaluation is also shown the repository's other open issues (the newest 50,

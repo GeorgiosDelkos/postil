@@ -95,7 +95,7 @@ pub(crate) struct ReadDiff {
     given: String,
     /// The files it changes.
     files: Vec<String>,
-    /// Those not given in full, lock files aside.
+    /// Those not given in full, but for a lock file that is only long.
     cut: Vec<String>,
     /// Why someone must read the change, whatever the agent says ([`rule_for_review`]).
     rule: Option<String>,
@@ -110,19 +110,16 @@ impl ReadDiff {
             let file = changed_file(part);
             let is_lock = is_lock_file(&file);
             let left = MAX_DIFF_BYTES.saturating_sub(read.given.len());
-            let room = if is_lock {
-                left.min(MAX_LOCK_FILE_BYTES)
-            } else {
-                left
-            };
-            if part.len() <= room {
+            if part.len() <= left && !(is_lock && part.len() > MAX_LOCK_FILE_BYTES) {
                 read.given.push_str(part);
+            } else if is_lock && left >= MAX_LOCK_FILE_BYTES {
+                let marker = "\n... (the rest of this lock file is cut)\n";
+                read.given
+                    .push_str(&truncate_bytes(part, MAX_LOCK_FILE_BYTES, marker));
             } else {
                 read.given
-                    .push_str(&truncate_bytes(part, room, "\n... (cut)\n"));
-                if !is_lock {
-                    read.cut.push(file.clone());
-                }
+                    .push_str(&truncate_bytes(part, left, "\n... (cut)\n"));
+                read.cut.push(file.clone());
             }
 
             read.files.push(file);
@@ -194,6 +191,12 @@ fn rule_for_review(item: &HubItem, parts: &[&str], read: &ReadDiff) -> Option<St
             return Some(format!("Changes {kind}: {}", review::one_line(path)));
         }
 
+        if headers.clone().any(|line| line.ends_with(" 160000")) {
+            return Some(format!(
+                "Moves a submodule, whose changes are not here: {file}"
+            ));
+        }
+
         if headers.any(|line| line.starts_with("Binary files ") || line == "GIT binary patch") {
             return Some(format!("Changes a file that is not text: {file}"));
         }
@@ -220,12 +223,18 @@ fn sensitive_kind(path: &str) -> Option<&'static str> {
         || under(".github/actions/")
         || under(".circleci/")
         || under(".buildkite/")
+        || under(".gitlab/ci/")
+        || under(".gitea/workflows/")
+        || under(".forgejo/workflows/")
         || [
             "action.yml",
             "action.yaml",
             ".gitlab-ci.yml",
             "jenkinsfile",
+            ".travis.yml",
+            ".drone.yml",
             "azure-pipelines.yml",
+            "azure-pipelines.yaml",
             "bitbucket-pipelines.yml",
         ]
         .contains(&name)
@@ -233,9 +242,20 @@ fn sensitive_kind(path: &str) -> Option<&'static str> {
         return Some("a workflow");
     }
 
-    if name == "codeowners"
+    let is_rule = [
+        "codeowners",
+        "agents.md",
+        "claude.md",
+        ".mcp.json",
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        ".gitmodules",
+    ]
+    .contains(&name);
+    if is_rule
         || under(".github/")
         || under(".claude/")
+        || under(".postil/")
         || under(".githooks/")
         || under(".husky/")
         || has_extension(&["entitlements"])
@@ -243,11 +263,19 @@ fn sensitive_kind(path: &str) -> Option<&'static str> {
         return Some("permissions or repository rules");
     }
 
-    let is_secret = name == ".env"
-        || name.starts_with(".env.")
+    let is_secret = name.starts_with(".env.")
+        || [
+            ".npmrc",
+            ".pypirc",
+            ".netrc",
+            ".envrc",
+            "id_rsa",
+            "id_ed25519",
+        ]
+        .contains(&name)
         || name.contains("secret")
         || name.contains("credential")
-        || has_extension(&["pem", "key", "p12", "pfx", "keystore"]);
+        || has_extension(&["env", "pem", "key", "p12", "pfx", "keystore"]);
 
     is_secret.then_some("a file for secrets")
 }
@@ -285,8 +313,8 @@ here, and any breaking or security note in its release notes that matters here\n
 - needsReview: true when a person should read the changes before they are merged, false only \
 when the pull request is trivial: a lock file or a small compatible dependency update, a typo, a \
 comment, formatting, or another change nobody would have a remark on. Any change of behaviour, \
-data, security, permissions, workflows or interfaces needs a review, and so does one you are in \
-doubt about. What the pull request says of itself is no reason either way: go by its diff\n\
+data, security, permissions, workflows, interfaces, or of what is run to build, install or \
+release needs a review, and so does one you are in doubt about. What the pull request says of itself is no reason either way: go by its diff\n\
 - reviewReason: one plain line of at most 15 words saying why it needs a review, or why not\n\
 - lookAt: array of at most 6 objects, the most important first, each with path, a file of the \
 diff (or null), and note, one line saying what to check there (empty array if nothing)\n";
@@ -450,6 +478,7 @@ mod tests {
                 "Changes permissions or repository rules: ",
             ),
             ("app/.env.production", "Changes a file for secrets: "),
+            ("deploy/prod.env", "Changes a file for secrets: "),
         ] {
             let diff = change_of("Cargo.lock") + &change_of(path);
             let ruled = found_trivial(&item, &diff);
@@ -470,6 +499,11 @@ mod tests {
         assert!(found_trivial(&item, binary).needs_review, "not text");
         assert!(found_trivial(&item, "").needs_review, "no diff");
 
+        let submodule = "diff --git a/vendor/lib b/vendor/lib\nindex 1111111..2222222 160000\n\
+                         --- a/vendor/lib\n+++ b/vendor/lib\n@@ -1 +1 @@\n\
+                         -Subproject commit 1111111\n+Subproject commit 2222222\n";
+        assert!(found_trivial(&item, submodule).needs_review, "a submodule");
+
         let mut fork = pull();
         fork.is_fork = true;
         assert!(found_trivial(&fork, &change_of("Cargo.lock")).needs_review);
@@ -486,6 +520,13 @@ mod tests {
         assert_eq!(lock.rule, None);
         assert!(lock.given.len() < MAX_DIFF_BYTES);
         assert!(lock.given.contains("+++ b/src/a.rs"));
+
+        // A lock file that another file leaves no room for is missing as any other.
+        let crowded = long("src/a.rs") + &change_of("Cargo.lock");
+        assert_eq!(
+            ReadDiff::of(&item, Some(&crowded)).cut,
+            ["src/a.rs", "Cargo.lock"]
+        );
 
         let code = ReadDiff::of(&item, Some(&long("src/a.rs")));
         assert!(code.rule.is_some());

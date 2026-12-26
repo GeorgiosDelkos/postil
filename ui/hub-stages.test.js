@@ -335,6 +335,31 @@ test("the Merge stage leads with one way to merge, and links to GitHub beside it
       assert.equal(values[1].textContent, light);
     }
 
+    // An approval GitHub waits for is a review to make, and holds the merge.
+    const required = { ...hubItem, brief: needed, reviewDecision: "REVIEW_REQUIRED" };
+    const asks = buildMergeChecklistStage(
+      { ...pr, hubItem: required },
+      { merge: { id: "R57", record: null, failure: "", run: () => {} }, onReview: () => {} },
+    );
+    assert.deepEqual(dockOf(asks.acts), ["View on GitHub", "Merge", "Review!"]);
+
+    // Reviewed here, the light no longer says that a review is needed.
+    const reviewed = {
+      ...pr,
+      hubItem: { ...hubItem, brief: needed },
+      postFixReview: {
+        stages: [{ id: "R60", status: "ended", endReason: "end_turn" }],
+        outcome: { tone: "done", label: "No findings" },
+        findings: [],
+      },
+    };
+    const done = buildMergeChecklistStage(reviewed, {
+      merge: { id: "R57", record: null, failure: "", run: () => {} },
+    });
+    assert.deepEqual(dockOf(done.acts), ["View on GitHub", "Merge!"]);
+    const says = done.nodes.flatMap((node) => withClass(node, "lamp-value"));
+    assert.equal(says[1].textContent, "Reviewed");
+
     // Held by GitHub, the merge stays at hand and leads no more.
     const blocked = { ...pr, hubItem: { ...hubItem, mergeState: "BLOCKED" } };
     const held = buildMergeChecklistStage(blocked, {

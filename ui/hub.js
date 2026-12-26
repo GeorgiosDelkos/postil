@@ -529,7 +529,7 @@ export function summarizePrReadiness(item) {
   } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
     review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
   } else if (pipe?.prReviewSubmitted) {
-    review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done" };
+    review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done", submitted: true };
   } else if (pipe?.status === "completed" && !pipe.writablePr) {
     review = { label: "Review ready", detail: `${pipe.id} ready to submit`, tone: "accent" };
   } else if ((pipe?.status === "running" || pipe?.status === "awaitingGate") && !pipe.writablePr) {
@@ -810,7 +810,14 @@ export function needLight(item) {
 
   return {
     review: { label: "Needed", detail: briefOf(item)?.reason, tone: "failed" },
-    trivial: { label: "Not needed", detail: briefOf(item)?.reason, tone: "done" },
+    trivial:
+      item?.reviewDecision === "REVIEW_REQUIRED"
+        ? { label: "Needs approval", detail: "GitHub asks for one", tone: "attention" }
+        : {
+            label: item?.isDraft ? "Trivial" : "Not needed",
+            detail: briefOf(item)?.reason,
+            tone: "done",
+          },
     evaluating: { label: "Evaluating…", detail: "Whether it needs a review", tone: "accent" },
     unknown: { label: "Not evaluated", detail: "No review yet", tone: "muted" },
   }[need];

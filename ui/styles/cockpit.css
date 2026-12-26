@@ -2317,6 +2317,11 @@ button.sheet-row:hover {
   text-decoration: underline;
 }
 
+.brief-path.is-missing {
+  color: inherit;
+  text-decoration: none;
+}
+
 .brief-by,
 .brief-quiet {
   margin: 0;

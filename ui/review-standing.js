@@ -164,7 +164,12 @@ export function prNextStep({
   reviewFirst = false,
 } = {}) {
   if (ahead) return "push";
-  if (!isDraft) return reviewFirst ? "review" : "merge";
+  if (!isDraft) {
+    if (!reviewFirst) return "merge";
+
+    return standing?.state === "open" && standing.findings > 0 ? "fix" : "review";
+  }
+
   if (standing?.state === "done") return "ready";
 
   return standing?.state === "open" ? "fix" : "review";

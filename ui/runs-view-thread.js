@@ -377,15 +377,18 @@ export function threadWork({
         standing,
         fixed: Boolean(standing?.fixed),
       });
-      // With no reviewer to start, a review of a ready one is made elsewhere: Merge stays here,
-      // and leads nothing.
-      const step = { ahead, isDraft, standing, reviewFirst: reviewFirst && Boolean(reviewControl) };
+      // Nothing is the main thing to do while the checks run or fail; Merge stays at hand. So it
+      // does with no reviewer to start, as a review of a ready one is made elsewhere then.
+      const isChecked = ["clear", null].includes(standingOf(record));
+      const step = {
+        ahead,
+        isDraft,
+        standing,
+        reviewFirst: reviewFirst && isChecked && Boolean(reviewControl),
+      };
       const next = merging || outdated ? null : prNextStep(step);
       const unreviewed = next === "review" || next === "fix";
-
-      // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
-      const held =
-        !["clear", null].includes(standingOf(record)) || (next === "merge" && reviewFirst);
+      const held = !isChecked || (next === "merge" && reviewFirst);
 
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl && !unreviewed) (ahead ? acts : more).push(reviewControl);

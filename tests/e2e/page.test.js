@@ -15643,11 +15643,13 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
   assert.doesNotMatch(await about.innerText(), /dependabot-start/);
 
-  // An update of the Hub leaves the open file open, and reads the diff no second time.
+  // An update of the Hub leaves what was opened open, and reads the diff no second time.
+  await about.locator("details summary", { hasText: "Release notes" }).click();
   items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
   await page.evaluate(() => window.postil.hubChanged());
   await about.locator(".hub-label-chip", { hasText: /^ci$/ }).waitFor();
   assert.equal(await open.count(), 1);
+  assert.equal(await about.locator("details[open]").count(), 1);
   assert.deepEqual(asked, ["55"]);
 
   await step("merge").click();

@@ -7,6 +7,7 @@ import {
   endedBeforeElsewhere,
   endedElsewhere,
   itemHasPr,
+  reviewStageOf,
   reviewStandingOf,
 } from "./hub-stages.js";
 import { buildMergeChecklistStage } from "./hub-merge-stage.js";
@@ -95,7 +96,7 @@ export function stagePages({
     if (prItem?.kind !== "pullRequest") return { head: [], rest: [] };
 
     return briefParts(prItem, {
-      reviewed: reviewStandingOf(selected).state === "done",
+      reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
     });
   }
@@ -369,7 +370,11 @@ export function stagePages({
     }
 
     const active = isPipelineActive(pipe) || selected.isAnswered;
-    const readiness = readinessOf(prHub, at, { standing: stage.review, next: stage.next });
+    const readiness = readinessOf(prHub, at, {
+      standing: stage.review,
+      reviewed: stage.reviewed,
+      next: stage.next,
+    });
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const starts = launchActs(prHub, pipe, active, lane, options);
 
@@ -459,7 +464,10 @@ export function stagePages({
     const active = isPipelineActive(pipe) || selected.isAnswered;
     const { tone } = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
-    const readiness = readinessOf(item, at, { standing: reviewStandingOf(selected) });
+    const readiness = readinessOf(item, at, {
+      standing: reviewStandingOf(selected),
+      reviewed: reviewStageOf(selected)?.reviewed,
+    });
     const last = buildLastRun(item, pipe, active, { selected, ...options });
     const brief = briefOfPull(item, selected);
 
