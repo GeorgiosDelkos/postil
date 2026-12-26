@@ -4,7 +4,7 @@
 
 import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
-import { countText, el, plainButton } from "./dom.js";
+import { countText, el, focusUnlessTyping, plainButton } from "./dom.js";
 import { markReadyPill } from "./mark-ready.js";
 import {
   commentCards,
@@ -120,6 +120,14 @@ export function prReviewPanel({
       }),
     );
     const draft = drafts.draftOf(pr);
+    if (draft.isSummaryNext) {
+      draft.isSummaryNext = false;
+      queueMicrotask(() => {
+        const summary = document.querySelector(`[data-focus-key="pr-summary:${pr.number}"]`);
+        if (summary) focusUnlessTyping(summary);
+      });
+    }
+
     const standing = poster.standingOf(pr);
     const counts = countsOf(pr, standing);
 
@@ -180,6 +188,7 @@ export function prReviewPanel({
     const ended = endedEarly(pr.status);
     const isTitle = Boolean(ended) && !pr.prReviewSubmitted && drafts.countOf(pr) === 0;
     if (isTitle) title = ended;
+    else if (busy && !pr.prReviewSubmitted) title = "Reviewing";
 
     // Posted, with nothing more to go: the line of what was posted counts it.
     const isAllPosted = Boolean(pr.prReviewSubmitted) && drafts.countOf(pr) === 0;
@@ -373,7 +382,7 @@ export function prReviewPanel({
       // One that is being posted is held until it is.
       const held = [...prPipelines, ...poster.underWay()];
       poster.forgetPosts(rerun(prPipelines));
-      drafts.forgetGone(held);
+      drafts.forgetGone(held, new Set(poster.underWay().map(({ id }) => id)));
       poster.forgetGone(held);
     },
     // Which of `prPipelines` is being posted or holds what the engineer wrote, or null
