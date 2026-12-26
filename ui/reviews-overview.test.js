@@ -407,9 +407,10 @@ test("a pull request's comments are read by conversation, the resolved ones apar
     comment("rc-3", { replyTo: "rc-1" }),
     comment("rc-4", { replyTo: "rc-2", resolved: true }),
     comment("rc-5", { replyTo: "rc-gone" }),
+    comment("rc-6", { replyTo: "rc-5" }),
     comment("IC_1"),
   ]);
   const ids = (comments) => comments.map(({ id }) => id);
-  assert.deepEqual(ids(open), ["rc-1", "rc-3", "rc-5", "IC_1"]);
+  assert.deepEqual(ids(open), ["rc-1", "rc-3", "rc-5", "rc-6", "IC_1"]);
   assert.deepEqual(ids(resolved), ["rc-2", "rc-4"]);
 });

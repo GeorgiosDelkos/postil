@@ -235,6 +235,10 @@ impl CheckOutcome {
 }
 
 /// One existing review or conversation comment on a pull request.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags the page reads from the reply's JSON"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GhPrComment {
@@ -1288,9 +1292,11 @@ pub(crate) fn pr_comments(
             .join()
             .expect("the resolved comments thread does not panic")?;
         for comment in &mut out {
-            // GitHub resolves a conversation, which its first comment names.
-            let first = comment.reply_to.as_ref().unwrap_or(&comment.id);
-            comment.resolved = resolved.contains(first);
+            comment.resolved = resolved.contains(&comment.id)
+                || comment
+                    .reply_to
+                    .as_ref()
+                    .is_some_and(|first| resolved.contains(first));
         }
         out.extend(conversation?);
 
@@ -1301,8 +1307,8 @@ pub(crate) fn pr_comments(
 /// How many pages of a hundred conversations are read of a pull request, at most.
 const MAX_THREAD_PAGES: usize = 20;
 
-/// The ids ([`GhPrComment::id`]) of the first comment of each resolved conversation on the diff of
-/// PR `number`: only GraphQL says which are.
+/// The ids ([`GhPrComment::id`]) of the first hundred comments of each resolved conversation on the
+/// diff of PR `number`, the later ones being replies to the first: only GraphQL says which are.
 ///
 /// # Errors
 ///
@@ -1325,17 +1331,31 @@ fn fetch_resolved_comments(
         let query = format!(
             "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ \
              reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
-             nodes {{ isResolved comments(first: 1) {{ nodes {{ databaseId }} }} }} }} }} }} }}",
+             nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} }} }} }}",
             Value::from(owner),
             Value::from(name),
         );
         let reply = graphql(program, dir, search_path, &repo.host, &query)?;
         let threads = &reply["data"]["repository"]["pullRequest"]["reviewThreads"];
-        for thread in threads["nodes"].as_array().ok_or_else(unread)? {
-            let first = &thread["comments"]["nodes"][0]["databaseId"];
-            if let (Some(true), Some(id)) = (thread["isResolved"].as_bool(), first.as_u64()) {
-                resolved.insert(inline_id(id));
+        let Some(nodes) = threads["nodes"].as_array() else {
+            let why = reply["errors"][0]["message"].as_str();
+
+            return Err(why.map_or_else(unread, |why| Error::GitHub {
+                command: "gh api graphql".to_owned(),
+                message: message_end(why.trim()).into_owned(),
+            }));
+        };
+        for thread in nodes {
+            if thread["isResolved"].as_bool() != Some(true) {
+                continue;
             }
+
+            let comments = thread["comments"]["nodes"].as_array();
+            let ids = comments
+                .into_iter()
+                .flatten()
+                .filter_map(|comment| comment["databaseId"].as_u64());
+            resolved.extend(ids.map(inline_id));
         }
 
         let page = &threads["pageInfo"];

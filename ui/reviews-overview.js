@@ -109,11 +109,13 @@ export function commenterOf(c) {
 // The `comments` of a pull request as they are read: `{ open, resolved }`, each reply right after
 // the comment it answers, `resolved` those of the conversations GitHub has as resolved.
 export function commentThreads(comments) {
-  const ids = new Set(comments.map(({ id }) => id));
-  const isReply = ({ replyTo }) => ids.has(replyTo);
+  const firsts = new Set(comments.filter(({ replyTo }) => !replyTo).map(({ id }) => id));
   const all = comments
-    .filter((comment) => !isReply(comment))
-    .flatMap((first) => [first, ...comments.filter(({ replyTo }) => replyTo === first.id)]);
+    .filter(({ replyTo }) => !firsts.has(replyTo))
+    .flatMap((each) => [
+      each,
+      ...comments.filter(({ replyTo }) => replyTo === each.id && firsts.has(replyTo)),
+    ]);
 
   return {
     open: all.filter(({ resolved }) => !resolved),
