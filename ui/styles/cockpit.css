@@ -2520,13 +2520,24 @@ button.sheet-row:hover {
 }
 
 .brief-file-path {
+  display: flex;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   color: var(--text-strong);
   font: var(--code-font-size)/24px var(--font-mono);
+}
+
+/* Without room for all of it, its folder is cut before its name. */
+.brief-file-path > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.brief-file-path > .brief-quiet {
+  flex-shrink: 1000;
 }
 
 .brief-flag {
@@ -2554,6 +2565,11 @@ button.sheet-row:hover {
 .brief-diff {
   padding-bottom: 8px;
   background: var(--canvas);
+}
+
+/* What the keyboard goes back to is not left under the file's row. */
+.brief-diff :is(button, textarea) {
+  scroll-margin-top: 48px;
 }
 
 .brief-diff .changes-line {

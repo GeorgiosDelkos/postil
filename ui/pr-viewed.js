@@ -8,14 +8,19 @@ const STORAGE_KEY = "postil.viewed-files";
 // The pull requests whose ticks are kept, the last ticked in first to stay.
 const PULLS_KEPT = 50;
 
-// By pull request, a list each of `[path, sign]`.
+// By pull request, a list each of `[name, sign]`, as `nameOf` names a file.
 function keptPulls() {
   try {
-    return new Map(JSON.parse(readChoice(STORAGE_KEY) ?? "[]"));
+    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
+
+    return new Map(kept.filter(([, marks]) => marks.every(Array.isArray)));
   } catch {
     return new Map();
   }
 }
+
+// A file that became a link is two of one path, one deleted and one added.
+const nameOf = ({ path, status }) => `${status} ${path}`;
 
 // What tells the changes of `file` (patch.js, `parsePatch`) from others of it. The line numbers
 // are left out: a change further up, or a merge of the base, moves them alone.
@@ -47,7 +52,7 @@ export function viewedFiles() {
   // Whether `file` of `pull` was ticked Viewed: "viewed", "changed" when with other changes than
   // it has now, or null.
   function standingOf(pull, file) {
-    const sign = marksOf(pull).get(file.path);
+    const sign = marksOf(pull).get(nameOf(file));
     if (sign === undefined) return null;
 
     return sign === signed(file) ? "viewed" : "changed";
@@ -57,8 +62,8 @@ export function viewedFiles() {
     // Read again: another window may have ticked since.
     pulls = keptPulls();
     const marks = marksOf(pull);
-    if (isViewed) marks.set(file.path, signed(file));
-    else marks.delete(file.path);
+    if (isViewed) marks.set(nameOf(file), signed(file));
+    else marks.delete(nameOf(file));
 
     pulls.delete(pull);
     if (marks.size > 0) pulls.set(pull, [...marks]);

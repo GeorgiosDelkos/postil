@@ -16307,7 +16307,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   // Pushed to since, the brief is of an older commit: grey, and the review leads again. Of the
   // files viewed, the one with other changes now says so, and what was open is open again.
   longLines = 601;
-  await row("many/0.txt").locator(".brief-file-path").click();
+  await row("long.txt").locator(".brief-file-path").click();
+  await row("long.txt").locator(".brief-more").click();
+  await viewed("many/0.txt").focus();
   items = items.map((each) => ({ ...each, headOid: "b".repeat(40), revision: "2" }));
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".brief.tone-rest", { hasText: "Not evaluated yet" }).waitFor();
@@ -16315,7 +16317,10 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await row("long.txt").getByText("Changed since you viewed it").waitFor();
   assert.equal(await viewed("long.txt").getAttribute("aria-pressed"), "false");
   assert.equal(await viewed("ci.yml").getAttribute("aria-pressed"), "true");
-  assert.equal(await row("many/0.txt").getAttribute("open"), "");
+  await row("long.txt").locator('.changes-line[data-new="600"]').waitFor();
+  await page.waitForFunction(
+    () => document.activeElement.dataset.focusKey === "brief-viewed:many/0.txt",
+  );
 });
 
 test("a failed check's log is read when asked for, and shown under it", async (t) => {
