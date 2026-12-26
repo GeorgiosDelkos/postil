@@ -858,7 +858,7 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     let route = in_repo(PR_REVIEW, &other.root);
     let ask = |head: &str, verdict: &str, body: &str| {
         let request = serde_json::json!({
-            "number": 9, "head": head, "verdict": verdict, "body": body,
+            "number": 9, "head": head, "verdict": verdict, "body": body, "comments": [],
         });
 
         post(&site, &route, &request.to_string())
@@ -868,7 +868,7 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     let (status, body) = ask("old", "approve", "");
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("other commits"), "{body}");
-    let here = r#"{"number": 9, "head": "def", "verdict": "approve", "body": ""}"#;
+    let here = r#"{"number": 9, "head": "def", "verdict": "approve", "body": "", "comments": []}"#;
     assert_eq!(post(&site, PR_REVIEW, here).0, StatusCode::BAD_REQUEST);
 
     let (status, body) = ask("def", "comment", "Nice");

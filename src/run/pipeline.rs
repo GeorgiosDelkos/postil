@@ -3409,37 +3409,18 @@ impl Runner {
         Ok(outcome)
     }
 
-    /// Posts the engineer's own review of pull request `number`, of commit `head`, the one they
-    /// read ([`github::post_own_review`]).
+    /// Posts the engineer's own `review` ([`github::post_own_review`]).
     ///
     /// # Errors
     ///
     /// [`Error::PipelineConflict`] while a review of it is being posted from this window already;
     /// [`Error::NoGh`] and as [`github::post_own_review`].
-    pub(crate) fn post_own_review(
-        &self,
-        number: u64,
-        verdict: PrReviewVerdict,
-        head: &str,
-        body: &str,
-    ) -> Result<()> {
-        let _posting = self.reserve_review(number)?;
+    pub(crate) fn post_own_review(&self, review: &github::PrReviewSubmission<'_>) -> Result<()> {
+        let _posting = self.reserve_review(review.number)?;
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
 
-        github::post_own_review(
-            &gh,
-            self.repo.root(),
-            &search_path,
-            &github::PrReviewSubmission {
-                number,
-                verdict,
-                body,
-                comments: &[],
-                commit_id: Some(head),
-                diff: None,
-            },
-        )
+        github::post_own_review(&gh, self.repo.root(), &search_path, review)
     }
 
     /// Keeps any other review of pull request `number` from being posted from this window until

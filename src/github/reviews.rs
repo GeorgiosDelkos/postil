@@ -55,14 +55,7 @@ pub(crate) fn submit_pr_review(
     search_path: &OsStr,
     review: &PrReviewSubmission<'_>,
 ) -> Result<PrReviewOutcome> {
-    for c in review.comments {
-        if c.path.trim().is_empty() || c.line == 0 || c.body.trim().is_empty() {
-            return Err(Error::BadRequest(format!(
-                "invalid inline review comment on {:?}:{} (path, line >= 1, and body are required)",
-                c.path, c.line
-            )));
-        }
-    }
+    check_comments(review.comments)?;
 
     match submit_pr_review_once(program, dir, search_path, review) {
         Ok(outcome) => Ok(outcome),
@@ -81,33 +74,60 @@ pub(crate) fn submit_pr_review(
     }
 }
 
-/// Posts the engineer's own `review`, of words alone, on its `commit_id`, the commit they read: on
-/// a pull request pushed to since, it is a review of the older commit, as GitHub says.
+/// Refuses a comment without a file, a line or words.
+fn check_comments(comments: &[PrReviewComment]) -> Result<()> {
+    for c in comments {
+        if c.path.trim().is_empty() || c.line == 0 || c.body.trim().is_empty() {
+            return Err(Error::BadRequest(format!(
+                "invalid inline review comment on {:?}:{} (path, line >= 1, and body are required)",
+                c.path, c.line
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Posts the engineer's own `review` on its `commit_id`, the commit they read, all of it or
+/// nothing: on a pull request pushed to since, it is a review of the older commit, as GitHub says.
+/// A comment written on another commit's lines goes into the body, which names it.
 ///
 /// # Errors
 ///
-/// [`Error::BadRequest`] for a comment or a request for changes without words, which GitHub takes
-/// none of, or for more than it takes; [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] for a comment or a request for changes without words, on lines or of the
+/// whole, or for more than GitHub takes; [`Error::GitHub`] when `gh` fails.
 pub(crate) fn post_own_review(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     review: &PrReviewSubmission<'_>,
 ) -> Result<()> {
-    let (verdict, body) = (review.verdict, review.body.trim());
-    if body.is_empty() && verdict != PrReviewVerdict::Approve {
+    check_comments(review.comments)?;
+
+    let verdict = review.verdict;
+    let own = review.body.trim();
+    let is_approval = verdict == PrReviewVerdict::Approve;
+    if own.is_empty() && review.comments.is_empty() && !is_approval {
         return Err(Error::BadRequest("a review needs your words".to_owned()));
     }
 
-    if body.chars().count() > MAX_REVIEW_BODY {
+    let (inline, folded) = partition_comments(review.comments, None, review.commit_id);
+    let (body, left_out) = append_folded_comments(own, &folded, review.commit_id);
+    if own.chars().count() > MAX_REVIEW_WORDS || left_out > 0 {
         return Err(Error::BadRequest(format!(
-            "a review takes at most {MAX_REVIEW_BODY} characters"
+            "a review takes at most {MAX_REVIEW_WORDS} characters"
         )));
     }
 
+    // Only an approval may say nothing of the whole.
+    let body = if is_approval {
+        &body
+    } else {
+        posted_body(verdict, &body)
+    };
     let repo = resolve_repo(program, dir, search_path)?;
     let landing = Landing::before(program, dir, search_path, Some(repo.clone()), review.number);
-    let input = build_review_payload(review, &[], body);
+    let input = build_review_payload(review, &inline, body);
     let posted = post_review(program, dir, search_path, (&repo, review.number), &input);
 
     settle(posted, landing.as_ref(), verdict, body)
@@ -574,7 +594,11 @@ pub(super) fn partition_comments<'a>(
 /// and a refused review is lost whole. Room is left for the note of what was cut.
 pub(super) const MAX_REVIEW_BODY: usize = 60_000;
 
-/// What a review body cut at [`MAX_REVIEW_BODY`] ends with.
+/// The most of them for the reviewer's own words: room is kept for the notes of what was cut and
+/// left out.
+const MAX_REVIEW_WORDS: usize = MAX_REVIEW_BODY - 1_000;
+
+/// What a review body cut at [`MAX_REVIEW_WORDS`] ends with.
 pub(super) const CUT_NOTE: &str = "\n\n(The review goes on past GitHub's limit; the rest is cut.)";
 
 /// `body` and, under it, the comments `folded` out of the review's diff, each a list item
@@ -608,8 +632,7 @@ pub(super) fn fold_comments(
     naming: Naming,
 ) -> (String, usize) {
     let trimmed = body.trim();
-    // Room is kept for the notes of what was cut and left out.
-    let mut text: String = trimmed.chars().take(MAX_REVIEW_BODY - 1_000).collect();
+    let mut text: String = trimmed.chars().take(MAX_REVIEW_WORDS).collect();
     if text.len() < trimmed.len() {
         text.push_str(CUT_NOTE);
     }

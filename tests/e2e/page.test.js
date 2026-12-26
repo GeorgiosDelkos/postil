@@ -16170,6 +16170,22 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const act = (name) => own.locator("button", { hasText: name });
   assert.equal(await act("Comment").isDisabled(), true);
   assert.equal(await act("Ask for changes").isDisabled(), true);
+
+  // A click on a line's number comments on it: kept with the review, and enough for one.
+  await hub.locator('.brief-file[data-path="ci.yml"]').evaluate((file) => (file.open = true));
+  const ci = hub.locator('.brief-file[data-path="ci.yml"]');
+  await ci.locator(".changes-line.del button.changes-number").click();
+  await page.keyboard.type("Was it wrong?");
+  assert.match(await own.innerText(), /ci\.yml:1\s+Was it wrong\?[\s\S]*with 1 comment on lines/);
+  assert.equal(await act("Comment").isEnabled(), true);
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::55`);
+  await own.locator(".brief-path", { hasText: "ci.yml:1" }).click();
+  const onLine = ci.locator(".brief-own-comment textarea");
+  assert.equal(await onLine.inputValue(), "Was it wrong?");
+  await onLine.fill("Was it wrong before?");
   await own.locator("textarea").fill("Reads well");
   assert.equal(await act("Comment").isEnabled(), true);
   await act("Approve").click();
@@ -16182,14 +16198,23 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await act("Confirm approve").click();
   await own.getByText("You approved it").waitFor();
   assert.equal(await own.locator("textarea").inputValue(), "");
+  assert.equal(await ci.locator(".brief-own-comment").count(), 0);
+  const line = { path: "ci.yml", line: 1, side: "LEFT", commit: head };
   assert.deepEqual(posts[1], [
     repo.root,
-    { number: 55, head, verdict: "approve", body: "Reads well" },
+    {
+      number: 55,
+      head,
+      verdict: "approve",
+      body: "Reads well",
+      comments: [{ ...line, body: "Was it wrong before?" }],
+    },
   ]);
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".spine-stage.tone-done", { hasText: "Review" }).waitFor();
 
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
+  await asks.locator("summary").click();
   await asks.locator("button", { hasText: "Open issue #12" }).click();
   await hub.locator(".spine-stage", { hasText: "Build" }).waitFor();
   await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();

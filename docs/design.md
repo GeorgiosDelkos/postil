@@ -315,7 +315,9 @@ Rules for this app:
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes); its labels, branches,
   author and own words, a long text folded; and last the engineer's own review (`ui/pr-own-review.js`): a
-  comment, a request for changes or an approval, in their words and under their name, a comment
+  comment, a request for changes or an approval, in their words and under their name, with what
+  they wrote on lines of the changes (a click on a line's number; the page keeps it until it is
+  posted, and one of an earlier commit goes into the review's words, naming it), a comment
   alone on a pull request of their own, as GitHub takes no more. It is posted on the commit
   shown (`POST /api/pr/review?repo=<path>`, refused once the pull request moved on), never on
   another, and what it decided counts at once (`ownReview`), until the first read of GitHub

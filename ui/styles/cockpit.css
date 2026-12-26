@@ -2673,6 +2673,52 @@ button.sheet-row:hover {
   resize: vertical;
 }
 
+.brief-own-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--surface);
+}
+
+.brief-own-comment .field {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.brief-own-rows:not(:empty) {
+  padding-bottom: 12px;
+}
+
+.brief-own-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.brief-own-row > .brief-path {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brief-own-row > .tone-attention {
+  flex: none;
+}
+
+.brief-own-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .brief-own-acts {
   display: flex;
   flex-wrap: wrap;
@@ -2683,7 +2729,8 @@ button.sheet-row:hover {
 }
 
 .brief-own-acts > .brief-quiet {
-  margin-right: auto;
+  flex: 1;
+  min-width: 160px;
 }
 
 .brief-own-error {

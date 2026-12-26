@@ -1439,6 +1439,53 @@ fn the_engineers_own_review_is_of_the_commit_they_read_and_never_of_another() {
 }
 
 #[test]
+fn the_engineers_comments_on_lines_go_with_their_review_and_older_ones_into_its_words() {
+    let gh = FakeGh::new("gh-own-review-lines");
+    gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+    gh.answer("api---paginate", "[]", "", 0);
+    let on = |commit: &str, line, side| PrReviewComment {
+        side,
+        commit: Some(commit.to_owned()),
+        ..comment("src/a.rs", line, "Why?")
+    };
+    let comments = [
+        on("abc", 4, PrCommentSide::Left),
+        on("0123456789", 9, PrCommentSide::Right),
+    ];
+    let review = PrReviewSubmission {
+        number: 9,
+        verdict: PrReviewVerdict::Comment,
+        body: "",
+        comments: &comments,
+        commit_id: Some("abc"),
+        diff: None,
+    };
+    let sent = |review: &PrReviewSubmission<'_>| -> serde_json::Value {
+        post_own_review(&gh.program(), gh.dir(), search(), review).unwrap();
+
+        serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap()
+    };
+
+    let both = sent(&review);
+    assert_eq!(
+        both["comments"],
+        serde_json::json!([{ "path": "src/a.rs", "line": 4, "side": "LEFT", "body": "Why?" }])
+    );
+    let words = both["body"].as_str().unwrap();
+    assert!(
+        words.contains("`src/a.rs:9`** (on 0123456): Why?"),
+        "{words}"
+    );
+
+    // GitHub takes no comment without words of the whole, comments on lines or not.
+    let inline = PrReviewSubmission {
+        comments: &comments[..1],
+        ..review
+    };
+    assert_eq!(sent(&inline)["body"], "Reviewed via Postil.");
+}
+
+#[test]
 fn a_review_whose_body_has_no_room_tells_which_comments_were_left_out() {
     let gh = FakeGh::new("gh-review-left-out");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
