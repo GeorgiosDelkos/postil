@@ -7877,10 +7877,15 @@ test("in a narrow window a file's folders are cut in the header before its name 
   );
 
   await page.setViewportSize({ width: 720, height: 480 });
-  const isCut = (selector) =>
-    page.locator(selector).evaluate((node) => node.scrollWidth > node.clientWidth);
-  assert.equal(await isCut("#crumbs .crumb-folders"), true);
-  assert.equal(await isCut("#crumbs b"), false);
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const name = document.querySelector("#crumbs b");
+
+    return name.clientWidth > 0 && name.clientWidth >= name.scrollWidth;
+  });
+  const folders = page.locator("#crumbs .crumb-folders");
+  assert.ok(await folders.evaluate((node) => node.scrollWidth > node.clientWidth));
+
   const right = await page.locator("#toggle-tray").evaluate((button) => {
     const pane = document.querySelector("#code-pane").getBoundingClientRect();
 
