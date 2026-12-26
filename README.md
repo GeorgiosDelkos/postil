@@ -82,8 +82,9 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - git, on the `PATH`.
 - macOS 15 or later for `scripts/install.sh`, which moves an older copy to the Trash with
   macOS's `trash`.
-- [Node.js](https://nodejs.org) 21 or later (CI pins 26.13.0), for the page's tests and for the
-  agents started with `npx`.
+- [Node.js](https://nodejs.org) 21 or later, for the page's tests and for the agents started
+  with `npx`. CI pins 26.13.0, and so does `.nvmrc` (`nvm use`): Node 22 stops the end-to-end
+  tests after two minutes, as it counts a test's time limit against the whole file.
 - At least one ACP agent (see [Agents](#agents)).
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`), signed in, for pull requests,
   the Hub and Autopilot; and `hippius-mem` for team memory. Postil works without either and
