@@ -35,9 +35,15 @@ const DIFF_LANG_BY_EXT = {
   sql: "sql",
 };
 
+// Lock files that are TOML, as src/highlight.rs has them.
+const TOML_LOCK_FILES = new Set(["Cargo.lock", "poetry.lock", "uv.lock"]);
+
 export function languageForPath(path) {
+  if (TOML_LOCK_FILES.has(path.slice(path.lastIndexOf("/") + 1))) return "toml";
+
   const dot = path.lastIndexOf(".");
   if (dot <= 0) return null;
+
   return DIFF_LANG_BY_EXT[path.slice(dot + 1).toLowerCase()] ?? null;
 }
 

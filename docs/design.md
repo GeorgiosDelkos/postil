@@ -3832,10 +3832,11 @@ tests run against real agents' message shapes through a fake agent.
 | **tree-sitter 0.27.2 + tree-sitter-highlight** | **26** | **Recommended.** Plus one grammar crate per language (C code, built with `cc`). |
 | syntect 5.3.0 | 45 | Regex grammars; slower to load. |
 
-Languages built in: Rust, JavaScript, TypeScript and TSX, Python, Go, JSON, TOML, Bash. Other
+Languages built in: Rust, JavaScript, TypeScript and TSX, Python, Go, JSON, TOML (and the lock
+files in it), YAML, Bash. Other
 files show as plain text. Markdown is not included yet: its grammar is two grammars joined by
 injections, which the highlighter does not run. Each grammar is compiled on first use, so launch
-pays for none of them. The eight grammars took the release binary from 3.6 MB to 9.1 MB.
+pays for none of them. The first eight grammars took the release binary from 3.6 MB to 9.1 MB.
 
 Jump to definition adds `tree-sitter-tags` 0.27.2, the highlighter's release line, which runs
 the `tags.scm` that the Rust, JavaScript, TypeScript, Python and Go grammar crates already

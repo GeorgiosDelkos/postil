@@ -355,7 +355,21 @@ const GRAMMARS: &[Grammar] = &[
         ),
         tags: None,
     },
+    Grammar {
+        extensions: &["yml", "yaml"],
+        names: &[],
+        build: highlights!(
+            tree_sitter_yaml::LANGUAGE,
+            "yaml",
+            [tree_sitter_yaml::HIGHLIGHTS_QUERY],
+            []
+        ),
+        tags: None,
+    },
 ];
+
+/// Lock files that are TOML, which their extension does not say: other `.lock` files are not.
+const TOML_LOCK_FILES: [&str; 3] = ["Cargo.lock", "poetry.lock", "uv.lock"];
 
 /// Finishes a row's tags configuration, built from its grammar's `tags.scm` and no locals
 /// query.
@@ -402,9 +416,16 @@ pub(crate) fn tags_grammar(path: &str) -> Option<TagsGrammar> {
     GRAMMARS[row].tags.map(|_| TagsGrammar(row))
 }
 
-/// The row of [`GRAMMARS`] that claims `path`'s extension.
+/// The row of [`GRAMMARS`] that claims `path`'s extension, or its name ([`TOML_LOCK_FILES`]).
 fn grammar_row(path: &str) -> Option<usize> {
-    let extension = Path::new(path).extension()?.to_str()?;
+    let path = Path::new(path);
+    let name = path.file_name()?.to_str()?;
+    let extension = if TOML_LOCK_FILES.contains(&name) {
+        "toml"
+    } else {
+        path.extension()?.to_str()?
+    };
+
     GRAMMARS.iter().position(|grammar| {
         grammar
             .extensions
@@ -919,7 +940,7 @@ mod tests {
 
         // A file for every row of GRAMMARS, with tokens only that row's own queries color:
         // a JSX tag needs the JSX query, a type annotation needs the TypeScript one.
-        let cases: [(&str, &str, &[Token<'_>]); 10] = [
+        let cases: [(&str, &str, &[Token<'_>]); 12] = [
             ("a.rs", "fn main() {}\n", &[("k", "fn")]),
             ("a.js", "function f() { return 1; }\n", &[("k", "function")]),
             ("a.jsx", "const a = <div>hi</div>;\n", &[("k", "div")]),
@@ -933,6 +954,12 @@ mod tests {
             ("a.go", "func main() {}\n", &[("k", "func")]),
             ("a.json", "{\"a\": 12}\n", &[("o", "12")]),
             ("a.toml", "name = \"x\"\n", &[("s", "\"x\"")]),
+            ("Cargo.lock", "name = \"x\"\n", &[("s", "\"x\"")]),
+            (
+                "a.yml",
+                "name: \"x\" # why\n",
+                &[("s", "\"x\""), ("m", "# why")],
+            ),
             ("a.sh", "if true; then echo hi; fi\n", &[("k", "if")]),
         ];
         for grammar in GRAMMARS {
