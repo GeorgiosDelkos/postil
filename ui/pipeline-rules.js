@@ -2,7 +2,7 @@
 // and whether anything of it is left.
 
 import { isLive } from "./run.js";
-import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { prNumberOf } from "./runs-overview.js";
 
 // Both a full `PipelineStage` and the Hub's `HubPipelineStageSummary` carry `kind`; labels are
 // not read, as lanes reword them.
@@ -14,15 +14,11 @@ export function isPlanJudgeStageEntry(stage) {
   return stage?.kind === "planJudge";
 }
 
-// Whether `liveRun`, the live run of `pipeline`'s work, carries out the engineer's answer to the
-// decision it waited for: its status says it waits until that turn ends.
+// Whether `liveRun`, the live run of `pipeline`'s own work, carries out the engineer's answer to
+// the decision it waited for: its status says it waits until that turn ends. An item's `liveRun`
+// can be another pipeline's or thread's (hub-model.js joins them): ask its `isAnswered` instead.
 export function isDecisionAnswered(pipeline, liveRun) {
   return pipeline?.status === "needsDecision" && isLive(liveRun);
-}
-
-// Whether an agent works on `pipeline`, whose live run is `liveRun`, or its Plan Gate waits.
-export function isPipelineAtWork(pipeline, liveRun) {
-  return isPipelineActive(pipeline) || isDecisionAnswered(pipeline, liveRun);
 }
 
 export function isPlanningPhase(pipeline) {

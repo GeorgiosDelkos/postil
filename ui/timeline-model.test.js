@@ -1008,7 +1008,9 @@ test("a decision whose answer is being carried out is work, not the engineer's",
     stages: [{ kind: "implement", label: "Implementer", status: "completed" }],
   };
   const build = (liveRun) =>
-    buildItemTimeline(issueItem({ pipeline, liveRun })).stages.find(({ id }) => id === "implement");
+    buildItemTimeline(issueItem({ pipeline, liveRun, isAnswered: Boolean(liveRun) })).stages.find(
+      ({ id }) => id === "implement",
+    );
 
   assert.equal(build(null).state, "attention");
   assert.equal(build({ id: "R2", status: "running" }).state, "active");

@@ -1181,6 +1181,62 @@ test("work kept from a pull request that ended never hides newer work on an open
   assert.equal(model.byId.get("issue:/r::69").pipeline.id, "R9");
 });
 
+// An item takes the live run of its pull request, or of another thread of that, as its own.
+test("a decision nobody answered waits for the engineer whatever else runs on the item", () => {
+  const issue = { kind: "issue", repoPath: "/r", number: 5, title: "Fees" };
+  const pull = { kind: "pullRequest", repoPath: "/r", number: 7, title: "Fees, again" };
+  const asks = (more) => ({
+    id: "R1",
+    lane: "easy",
+    status: "needsDecision",
+    currentStage: 0,
+    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
+    createdAt: 1,
+    ...more,
+  });
+  const itemOf = (id, { items, ...work }) => {
+    const hubView = { repos: [{ path: "/r", name: "r", selected: true }], items };
+    const item = buildUnifiedHubModel({ hubView, ...work, activeRepoPath: "/r" }).byId.get(id);
+    assert.ok(item.liveRun, "something runs on it");
+
+    return item;
+  };
+  const ended = { id: "R1", status: "ended" };
+
+  // Its own answer is being carried out.
+  const lane = asks({ kind: "issue", number: 5 });
+  const answer = { id: "R2", status: "running", followUpOf: "R1" };
+  const own = { items: [issue], pipelines: [lane], runs: [ended, answer] };
+  assert.equal(laneOf(itemOf("issue:/r::5", own)).group, "work");
+
+  // A review of the issue's pull request runs.
+  const review = {
+    ...asks({ id: "R9", kind: "pullRequest", number: 7, status: "running" }),
+    stages: [{ kind: "review", label: "Reviewer", status: "running", runId: "R9", readOnly: true }],
+  };
+  const reviewed = {
+    items: [{ ...issue, linkedPr: { number: 7 } }, pull],
+    pipelines: [lane, review],
+    runs: [ended, { id: "R9", status: "running" }],
+  };
+  assert.equal(laneOf(itemOf("issue:/r::5", reviewed)).group, "you");
+
+  // Another thread, whose open pull request it is, goes on.
+  const pullRequest = { url: "https://github.com/o/r/pull/7", state: "open" };
+  const beside = {
+    items: [pull],
+    pipelines: [asks({ kind: "pullRequest", number: 7, writablePr: true })],
+    runs: [
+      ended,
+      { id: "R20", status: "ended" },
+      { id: "R21", status: "running", followUpOf: "R20" },
+    ],
+    threads: { R20: { id: "R20", state: "open", pullRequest } },
+  };
+  const { stages } = itemOf("pr:/r::7", beside).timeline;
+  assert.equal(stages.find(({ id }) => id === "fix").headline, "Agent needs your decision");
+});
+
 test("what runs or waits on a pull request that left GitHub's list still says so", () => {
   const review = { writablePr: false };
   const laneWith = (over, threads = []) =>

@@ -54,6 +54,7 @@ import {
   statusWord,
 } from "./run.js";
 import { canRetryPipeline, pipelineStatusLabel } from "./runs-overview.js";
+import { isDecisionAnswered } from "./pipeline-rules.js";
 import {
   buildFindingsSectionView,
   formatFindingsFixPrompt,
@@ -1485,6 +1486,8 @@ export function runsView({
     const busyReason = busyReasonOf(pipeline);
     const implStages = (pipeline.stages ?? []).filter((s) => s.kind === "implement");
     const { followUps, newest, newestId } = tailOf(pipeline, knownViews);
+    const live = activeLiveRunForPipeline(pipeline);
+    const answering = isDecisionAnswered(pipeline, live) ? live : null;
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
       agent: implStages[0]?.agent ?? "agent",
@@ -1505,6 +1508,7 @@ export function runsView({
       busyReason,
       ui.followSending.has(pipeline.id),
       notStartedWarning(latest),
+      answering ? threadKey([answering]) : null,
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (stillDrawn(sig)) return;
@@ -1514,24 +1518,24 @@ export function runsView({
       tools.push(changesTool(pipeline.implementRunId, pipelineChangesToId(pipeline, followUps)));
     }
 
-    drawFrame(
-      hero({
-        tone: PIPELINE_TONE[pipeline.status] ?? "rest",
-        icon: "bolt",
-        agent: implStages[0]?.agent,
-        title: pipelineStatusLabel(pipeline.status),
-        sub: [implStages[0]?.label, implStages[0]?.agent],
-        busy: pipeline.status === "running",
-      }),
-      { tools },
-    );
+    const head = answering
+      ? runHero(answering, { who: answering.agent })
+      : hero({
+          tone: PIPELINE_TONE[pipeline.status] ?? "rest",
+          icon: "bolt",
+          agent: implStages[0]?.agent,
+          title: pipelineStatusLabel(pipeline.status),
+          sub: [implStages[0]?.label, implStages[0]?.agent],
+          busy: pipeline.status === "running",
+        });
+    drawFrame(head, { tools });
 
     const canFollowUp = takesFollowUp(pipeline, record);
     if (canFollowUp) drawFollowUp(root, newestId, busyReason);
     else ui.dom.drawFind();
 
     const sections = canFollowUp ? notStartedBanner(latest) : [];
-    if (pipeline.status === "needsDecision" && pipeline.decision) {
+    if (pipeline.status === "needsDecision" && pipeline.decision && !answering) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
 

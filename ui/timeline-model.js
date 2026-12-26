@@ -23,7 +23,6 @@ import {
   elsewhereMergeId,
   effectiveThreadState,
   isItemLaneDiscarded,
-  isDecisionAnswered,
 } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 import { buildReviewAndCiStage, buildMergeStage } from "./timeline-review.js";
@@ -199,14 +198,15 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
   };
 }
 
-function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, nowMs) {
+// The stage that writes, of the lane of `item`: an issue's Build, or a pull request's Fix.
+function buildIssueImplementStage(item, hasPr, postFix, nowMs) {
+  const { pipeline = null, thread = null, liveRun = null, isAnswered = false } = item;
   const stages = pipeline?.stages ?? [];
   const currentStage = stages[pipeline?.currentStage ?? 0] ?? null;
   const inPlanPhase = isPlanningPhase(pipeline);
   const threadState = effectiveThreadState(thread, pipeline);
   const isFollowUpLive =
     Boolean(liveRun && isLive(liveRun)) && !postFix.live && pipeline?.status !== "running";
-  const isAnswered = isFollowUpLive && isDecisionAnswered(pipeline, liveRun);
   const isAtWork = pipeline?.status === "running" || isAnswered;
   const permOrQuestion = runAttentionReason(liveRun);
 
@@ -368,7 +368,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     plan.headline = `Plan discarded ${what}`;
   }
 
-  const implement = buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, nowMs);
+  const implement = buildIssueImplementStage(item, hasPr, postFix, nowMs);
   if (discarded && !isPlanningPhase(discarded) && implement.state === "upcoming") {
     implement.headline = `Build discarded ${what}`;
   }
@@ -449,7 +449,7 @@ function buildPrTimeline(item, nowMs) {
   const stages = [triageStage];
 
   if (isWritableFix) {
-    const fixStage = buildIssueImplementStage(pipeline, thread, liveRun, true, postFix, nowMs);
+    const fixStage = buildIssueImplementStage(item, true, postFix, nowMs);
     fixStage.id = "fix";
     fixStage.title = "Fix PR";
     // A Hard fix that stopped or failed while it planned ended on this stage, the pull
