@@ -1,5 +1,6 @@
 // Where the review of a pull request stands, from the reviews on record and the runs after them.
 
+import { reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
 import { reviewOutcome } from "./run-review.js";
 
@@ -140,12 +141,30 @@ export function reviewStanding({
   return { state: "none", source: null, findings: 0, why: null };
 }
 
+// Whether pull request `prItem`, open and ready, is to be reviewed before the merge leads, from
+// where its review stands: always while a review of it left something open, and with none of the
+// work as it is now, unless its evaluation found it trivial (hub.js, `reviewNeed`). `fixed` is
+// whether a fix of what a review found was pushed. False for one the Hub does not list, of which
+// nothing is known.
+export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}) {
+  if (!prItem || fixed || prItem.reviewDecision === "APPROVED") return false;
+  if (standing?.state === "done") return false;
+
+  return standing?.state === "open" || reviewNeed(prItem) !== "trivial";
+}
+
 // What leads the dock of a pull request that is open, from where its review stands
 // (`reviewStanding`): new commits are pushed first, a draft is reviewed before it is marked
-// ready, and what a review found is dealt with before that; a ready one is merged.
-export function prNextStep({ ahead = false, isDraft = false, standing = null } = {}) {
+// ready, and what a review found is dealt with before that; a ready one is merged, or reviewed
+// before (`reviewFirst`, as `reviewComesFirst` says).
+export function prNextStep({
+  ahead = false,
+  isDraft = false,
+  standing = null,
+  reviewFirst = false,
+} = {}) {
   if (ahead) return "push";
-  if (!isDraft) return "merge";
+  if (!isDraft) return reviewFirst ? "review" : "merge";
   if (standing?.state === "done") return "ready";
 
   return standing?.state === "open" ? "fix" : "review";

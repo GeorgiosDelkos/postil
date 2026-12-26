@@ -85,7 +85,7 @@ export function spineView({ host, onSelect }) {
       const { button } = node;
       const here = stage.id === current?.id;
       if (button.dataset.state !== stage.state) button.dataset.state = stage.state;
-      const className = `spine-stage tone-${TONE[stage.state] ?? "rest"}`;
+      const className = `spine-stage tone-${stage.tone ?? TONE[stage.state] ?? "rest"}`;
       if (button.className !== className) button.className = className;
       if (here) button.setAttribute("aria-current", "step");
       else button.removeAttribute("aria-current");

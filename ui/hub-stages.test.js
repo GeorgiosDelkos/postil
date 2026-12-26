@@ -289,6 +289,8 @@ test("the Merge stage leads with one way to merge, and links to GitHub beside it
     url: "https://github.com/o/r/pull/23",
     isDraft: false,
     mergeable: "MERGEABLE",
+    headOid: "b",
+    brief: { headOid: "b", needsReview: false, reason: "A patch update" },
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
   };
   const pr = {
@@ -316,6 +318,22 @@ test("the Merge stage leads with one way to merge, and links to GitHub beside it
       onOpenEmbeddedControls: () => {},
     });
     assert.deepEqual(dockOf(direct.acts), ["View on GitHub", "Merge!"]);
+
+    // What needs a review, or was not evaluated, is reviewed first: Merge stays at hand.
+    const needed = { ...hubItem.brief, needsReview: true, reason: "Changes a workflow" };
+    const older = { ...hubItem.brief, headOid: "a" };
+    for (const [brief, light] of [
+      [needed, "Needed"],
+      [older, "Not evaluated"],
+    ]) {
+      const first = buildMergeChecklistStage(
+        { ...pr, hubItem: { ...hubItem, brief } },
+        { merge: { id: "R57", record: null, failure: "", run: () => {} }, onReview: () => {} },
+      );
+      assert.deepEqual(dockOf(first.acts), ["View on GitHub", "Merge", "Review!"]);
+      const values = first.nodes.flatMap((node) => withClass(node, "lamp-value"));
+      assert.equal(values[1].textContent, light);
+    }
 
     // Held by GitHub, the merge stays at hand and leads no more.
     const blocked = { ...pr, hubItem: { ...hubItem, mergeState: "BLOCKED" } };
@@ -366,6 +384,8 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     url: "https://github.com/o/r/pull/23",
     isDraft: false,
     mergeable: "MERGEABLE",
+    headOid: "b",
+    brief: { headOid: "b", needsReview: false, reason: "A patch update" },
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
   };
   const pr = (hub = hubItem, extra = {}) => ({
@@ -1951,6 +1971,8 @@ test("another repository's pull request is merged from its Merge stage, never by
     url: "https://github.com/o/api/pull/23",
     isDraft: false,
     mergeable: "MERGEABLE",
+    headOid: "b",
+    brief: { headOid: "b", needsReview: false, reason: "A patch update" },
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
   };
   const summary = (extra = {}) => ({

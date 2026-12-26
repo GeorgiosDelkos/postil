@@ -303,15 +303,28 @@ Rules for this app:
     opened, else the one the server names (`keep_best`): ready before draft, then the newest.
   - GitHub forgets whether a pull request merges at every push to its base: `known_mergeable`
     keeps its last answer, so a conflict told again raises no second event.
+- **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
+  Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
+  built in, show in this order: whether it needs a review and why, with what it changes and
+  where to look first; its changes, a row a file with the diff under it (all open for up to 80
+  lines, else each at a click, and a place to look at opens its file); its labels, branches,
+  author and own words, a long text folded. On the Review stage the lanes come after that, and
+  the checks last unless they hold the pull request up. The diff comes from
+  `GET /api/hub/pull/diff?repo=<path>&number=<n>`, for any repository of the Hub, read once for
+  each commit, by whole files up to 1 MiB with the count of those left out.
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
   (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
   leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the
   dock no room in the smallest window. What a merge is doing, or why it failed, is over the
   lights, where the dock never covers it.
-- **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
-  checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
-  posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
-  says "Not reviewed". A review of one's own pull request, which GitHub takes only as a comment,
+- **Passing checks do not make a pull request ready to merge: its evaluation says whether it
+  needs a review first** (owner, 2026-12-26). Once GitHub would merge a ready one, its Review
+  step is done when it was reviewed (here, posted, approved on GitHub, or fixed after a posted
+  review). Without that, the brief of the commit it is at decides (`reviewNeed`, ui/hub.js;
+  `reviewComesFirst`, ui/review-standing.js): one that needs a review has a red Review step with
+  the reason, a trivial one a green step and the merge next, and one not evaluated a grey step.
+  The review leads in every case but the trivial one, in the item's docks and its thread's;
+  Merge stays beside it, with its two clicks. A review of one's own pull request, which GitHub takes only as a comment,
   counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
@@ -528,7 +541,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
 | `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/blocked.js`, `ui/decision-options.js` | What holds an issue back, as Up next and its page say it; the options of an implementer's decision, as its card lists them. |
@@ -2730,7 +2743,7 @@ engineer turns on one by one.
   or changed item is ranked with what `hippius-mem` recalls for it (3 memories, four items at a
   time). A repository's first sync asks only for its 15 highest-scoring items, and a failed
   recall leaves the rest to the next sync.
-- **Background AI issue evaluation.** Independent of Autopilot (`src/hub/eval.rs`), when
+- **Background AI evaluation.** Independent of Autopilot (`src/hub/eval.rs`), when
   `lanes.autoTriage` is on Postil continuously evaluates open issues in the background using a
   strictly read-only agent (Fast tier, falling back to Analyzer then Default agent, inside macOS
   Seatbelt read-only containment with only read/search permissions). An issue's evaluation is
@@ -2751,6 +2764,17 @@ engineer turns on one by one.
   item's revision is the one evaluated (and never when either revision is empty), one line
   each and bounded, and quoted in a fence as
   an earlier agent's reading to verify, since it was written from an issue anyone may open.
+  A pull request that is no draft is evaluated once for each commit it is at, by itself or when
+  it is opened, unless a pipeline of Postil's is at work on it (`lacks_brief`,
+  src/hub/brief.rs). The agent is given its diff (48 KiB; a lock file's part 6 KiB) and writes a
+  brief: what it changes, whether a person should read it before the merge, why, and where to
+  look. The brief is kept while the head commit and the base branch stay the same, whatever is
+  commented or checked meanwhile. Some changes need a review whatever the agent says
+  (`rule_for_review`): to workflows, to permissions and repository rules (`.github/`,
+  `.claude/`, code owners, entitlements), to files for secrets, to files that are not text, from
+  a fork, and with a diff that is missing or cut, lock files aside. An evaluation
+  nobody asked for leaves the pull request's priority and lane alone, as Autopilot goes by both;
+  and a brief that says "trivial" merges nothing by itself.
   An issue's evaluation is also shown the repository's other open issues (the newest 50,
   number and title, fenced as data) and may name the one this issue repeats (`duplicateOf`).
   The Hub keeps the name only when it is an older issue (a lower number) that is open in the

@@ -3945,6 +3945,45 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
     assert!(body.contains("No enabled and installed AI agent"), "{body}");
 }
 
+/// The diff of any repository's pull request is asked for by its folder: whole, or its first
+/// files with how many are left out when it is long.
+#[test]
+fn a_pull_request_s_diff_is_sent_by_whole_files() {
+    let repo = TempRepo::new("hub-pull-diff");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("diff-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let file = |name: &str, lines: usize| {
+        format!("diff --git a/{name} b/{name}\n@@ -0,0 +1 @@\n") + &"+a line\n".repeat(lines)
+    };
+    let first = file("a.txt", 2);
+    let diff = bin.join("diff");
+    fs::write(
+        bin.join("gh"),
+        format!("#!/bin/sh\ncat '{}'\n", diff.display()),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[bin]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
+    pull.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(&path, vec![pull]);
+
+    let uri = format!("postil://localhost/api/hub/pull/diff?repo={path}&number=");
+    fs::write(&diff, &first).unwrap();
+    let whole = get_json(&site, &format!("{uri}56"));
+    assert_eq!(whole, serde_json::json!({ "diff": first, "cut": 0 }));
+
+    let long = first.clone() + &file("long.txt", 200_000) + &file("z.txt", 1);
+    fs::write(&diff, long).unwrap();
+    let cut = get_json(&site, &format!("{uri}56"));
+    assert_eq!(cut, serde_json::json!({ "diff": first, "cut": 2 }));
+
+    let (status, body) = get(&site, &format!("{uri}57"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
 #[test]
 fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
     let repo = TempRepo::new("hub-open-pr-blocks");

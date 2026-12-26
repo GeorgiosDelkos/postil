@@ -130,8 +130,8 @@ pub(super) struct Reread {
 }
 
 /// Carries forward per-item state written concurrently while a sync was in flight: CI failure
-/// excerpts at the same head, last settled checks, whether it merges, and team-memory
-/// evaluations at the same revision. Indexed in O(N) once across `prev`.
+/// excerpts and pull request briefs at the same head, last settled checks, whether it merges, and
+/// team-memory evaluations at the same revision. Indexed in O(N) once across `prev`.
 pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memory: bool) {
     if prev.is_empty() || items.is_empty() {
         return;
@@ -150,6 +150,13 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
                 && old.head_oid == item.head_oid
             {
                 item.ci_failure_excerpt.clone_from(&old.ci_failure_excerpt);
+            }
+            // Of the commit and the base it was read against: a new one of either has another diff.
+            if item.brief.is_none()
+                && old.head_oid == item.head_oid
+                && old.base_ref == item.base_ref
+            {
+                item.brief.clone_from(&old.brief);
             }
             if item.settled_checks.is_none() {
                 item.settled_checks.clone_from(&old.settled_checks);

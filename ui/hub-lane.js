@@ -4,6 +4,7 @@
 import { fetchJson, postJson } from "./hub-load.js";
 import { errorText } from "./dom.js";
 import {
+  briefOf,
   conflictRequest,
   editCustomStage,
   initialLaneState,
@@ -65,16 +66,16 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     postJson("api/hub/evaluate", { repo: repoPath, kind, number, force });
 
   /**
-   * Asks the backend to queue a read-only background AI evaluation when the opened issue's
-   * cached evaluation is missing or past the freshness timer (independent of Autopilot).
+   * Asks the backend to queue a read-only background AI evaluation when the opened item's
+   * cached evaluation is missing or, an issue's, past the freshness timer (independent of
+   * Autopilot).
    */
   async function autoEvaluateIfStale(item) {
     if (
       !item ||
-      item.kind !== "issue" ||
       item.synthetic ||
       item.aiEvaluating ||
-      issueHasReadyPr(item)
+      (item.kind === "issue" ? issueHasReadyPr(item) : item.isDraft || briefOf(item))
     ) {
       return;
     }

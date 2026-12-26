@@ -259,7 +259,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
         ? "rest"
         : stage.state === "failed"
           ? "fail"
-          : "you";
+          : (stage.tone ?? "you");
 
   // A pull request whose checks fail reads as failing while it waits for the engineer,
   // whatever its stage leads with: a review to post, a fix to push.

@@ -539,6 +539,7 @@ export function summarizePrReadiness(item) {
       label: "Not reviewed",
       detail: item?.isDraft ? "Draft PR · awaiting review" : "No review yet",
       tone: "attention",
+      ...needLight(item),
       // Nothing is known of a review, which one on record elsewhere may speak for.
       none: true,
     };
@@ -779,6 +780,40 @@ export function duplicateNote(item, items) {
   );
 
   return open ? `Reads as a duplicate of #${older}` : null;
+}
+
+// The name of `item`'s author: `gh` gives a bot's as its app's ("app/dependabot").
+export const authorOf = (item) => (item?.author ?? "").replace(/^app\//, "");
+
+// What the evaluation of pull request `item` tells its reviewer (src/hub/brief.rs), or null while
+// there is none of the commit it is at now.
+export function briefOf(item) {
+  const brief = item?.brief ?? null;
+
+  return brief?.headOid && brief.headOid === item.headOid ? brief : null;
+}
+
+// Whether pull request `item` needs a review, as its evaluation found: "review", "trivial" for one
+// that can be merged without, "evaluating" while that is being found out, and "unknown".
+export function reviewNeed(item) {
+  const brief = briefOf(item);
+  if (brief) return brief.needsReview ? "review" : "trivial";
+
+  return item?.aiEvaluating ? "evaluating" : "unknown";
+}
+
+// What the Review light says of pull request `item`, which nobody reviewed, or null for a draft
+// that was not evaluated, as none is by itself.
+export function needLight(item) {
+  const need = reviewNeed(item);
+  if (item?.isDraft && need === "unknown") return null;
+
+  return {
+    review: { label: "Needed", detail: briefOf(item)?.reason, tone: "failed" },
+    trivial: { label: "Not needed", detail: briefOf(item)?.reason, tone: "done" },
+    evaluating: { label: "Evaluating…", detail: "Whether it needs a review", tone: "accent" },
+    unknown: { label: "Not evaluated", detail: "No review yet", tone: "muted" },
+  }[need];
 }
 
 // Drafts a prefilled GitHub closing comment and default close reason (`completed` vs

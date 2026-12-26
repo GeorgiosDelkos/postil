@@ -10,6 +10,7 @@ import {
   closedWords,
   isConflictingPr,
   mergeHold,
+  needLight,
   openPrInfo,
 } from "./hub.js";
 import { isFailingCheck, prNumberOf, pullWorkText } from "./runs-overview.js";
@@ -65,6 +66,9 @@ export function summarizeMergeCodeReview(
 
   if (submitted) return { value: "Review posted", tone: "attention" };
 
+  const needed = prHub && needLight(prHub);
+  if (needed) return { value: needed.label, tone: needed.tone, title: needed.detail };
+
   return { value: "Awaiting review", tone: "neutral" };
 }
 
@@ -76,7 +80,7 @@ export function summarizeMergeCodeReview(
 // of a repository that is not open (issue #311), or the pull request's by its number. With it,
 // Merge merges at its second click, as the thread's does; without, Merge… opens the work.
 // `onReview` goes to the Review stage: the main thing to do for a draft whose review is not
-// done.
+// done, and for a ready one that needs a review first.
 export function buildMergeChecklistStage(
   item,
   {
@@ -132,8 +136,8 @@ export function buildMergeChecklistStage(
   const facts = { prHub, prThread, isDraft, conflicts, commits, checks, hold, standing, ended };
   const lights = mergeLamps(item, facts);
   const readyNext = reviewStage?.next === "ready";
-  const reviewFirst = isDraft && !readyNext;
   const clear = !isDraft && !conflicts && !hold && ["done", "neutral"].includes(checks.tone);
+  const reviewFirst = isDraft ? !readyNext : !over && clear && reviewStage?.next === "review";
 
   const work = merge?.record?.pullRequestWork ?? null;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
@@ -189,7 +193,9 @@ export function buildMergeChecklistStage(
   }
 
   if (reviewFirst) {
-    const title = `The draft is not ready to be marked so (${saysOf(standing).title}): go to its Review stage`;
+    const title = isDraft
+      ? `The draft is not ready to be marked so (${saysOf(standing).title}): go to its Review stage`
+      : "Review it before the merge: go to its Review stage";
     acts.push(reviewPill("Review", onReview, true, title));
   }
 

@@ -22,6 +22,7 @@ import {
 } from "./hub-stage-cards.js";
 import { buildPrReadiness, buildReviewStage } from "./hub-review-stage.js";
 import { el, webUrl } from "./dom.js";
+import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
@@ -76,7 +77,8 @@ export function stagePages({
   launch,
 }) {
   const { startSelected, resolveConflictsOf } = lanes;
-  const { triagePeeks, buildLastRun } = triage;
+  const { triagePeeks, factsOf, buildLastRun } = triage;
+  const { briefParts } = prBriefs({ ui, reEvaluate: lanes.reEvaluate, factsOf, redraw });
   const { buildLaunchWorkbenchSections, launchActs } = launch;
 
   // Draws `stage` of item `selected`, and its actions in the dock: Next with none.
@@ -86,6 +88,16 @@ export function stagePages({
     inner.append(...nodes);
     dom.wbScroll.replaceChildren(inner);
     fillItemDock(dom.wbFooter, selected, acts.length > 0 ? acts : [nextButton()]);
+  }
+
+  // What the reviewer of pull request `prItem`, the one of `selected`, is told (pr-brief.js).
+  function briefOfPull(prItem, selected) {
+    if (prItem?.kind !== "pullRequest") return { head: [], rest: [] };
+
+    return briefParts(prItem, {
+      reviewed: reviewStandingOf(selected).state === "done",
+      isBusy: isPipelineActive(prItem.pipeline),
+    });
   }
 
   // What `stage` of `selected` shows and can do, `{ nodes, acts }`, as every function here that
@@ -339,7 +351,10 @@ export function stagePages({
     if (selected.kind !== "pr" && itemHasPr(selected)) {
       const canWork = Boolean(availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }));
 
-      return buildReviewStage(selected, stage, reviewStageActions(at, canWork));
+      const page = buildReviewStage(selected, stage, reviewStageActions(at, canWork));
+      const brief = briefOfPull(selected.linkedPrItem, selected);
+
+      return { ...page, nodes: [...page.nodes, ...brief.head, ...brief.rest] };
     }
 
     const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
@@ -367,12 +382,22 @@ export function stagePages({
       for (const act of starts) act.classList.remove("is-main", "dock-main", "tone-cyan");
     }
 
+    const brief = briefOfPull(prHub, selected);
+    const [lights, ...checks] = readiness.nodes;
+
+    // What the reviewer reads comes first; the checks before it only while they hold it up.
+    const checksHold = ["fix-ci", "checks", "wait"].includes(stage.next);
+
     return {
       nodes: [
-        ...readiness.nodes,
+        ...(lights ? [lights] : []),
+        ...(checksHold ? checks : []),
+        ...brief.head,
+        ...brief.rest,
         // A fix asks on its own stage, and the open project's review on its page.
         ...(selected.isActiveRepo || pipe?.writablePr ? [] : decisionBanner(pipe)),
         ...buildLaunchWorkbenchSections(prHub, pipe, active, lane, settingsView, options),
+        ...(checksHold ? [] : checks),
       ],
       acts: [
         ...readiness.acts.filter((act) => act !== lead),
@@ -409,7 +434,9 @@ export function stagePages({
   function mergePage({ selected, stage, localPipelineIds, lane, jump, switchRepo }) {
     const mergeKey = availableEmbeddedKeyForStage(selected, stage, { localPipelineIds });
 
-    return buildMergeChecklistStage(selected, {
+    const prItem = selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem;
+    const brief = briefOfPull(prItem, selected);
+    const page = buildMergeChecklistStage(selected, {
       launching: ui.launching,
       canOpenEmbedded: Boolean(mergeKey),
       merge: stageMerge(selected, mergeKey),
@@ -422,6 +449,8 @@ export function stagePages({
       },
       onSwitchRepo: switchRepo,
     });
+
+    return { ...page, nodes: [...page.nodes, ...brief.head, ...brief.rest] };
   }
 
   // Triage: how much care it needs, then what there is to know, behind an icon each.
@@ -432,12 +461,15 @@ export function stagePages({
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const readiness = readinessOf(item, at, { standing: reviewStandingOf(selected) });
     const last = buildLastRun(item, pipe, active, { selected, ...options });
+    const brief = briefOfPull(item, selected);
 
     return {
       nodes: [
         ...readiness.nodes.slice(0, 1),
+        ...brief.head,
         ...(last ? [last] : []),
         ...buildLaunchWorkbenchSections(item, pipe, active, lane, settingsView, options),
+        ...brief.rest,
         ...peekRow(triagePeeks(item, pipe, active, tone), ui.triagePeek, (key) => {
           ui.triagePeek = key;
           redraw();

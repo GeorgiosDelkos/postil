@@ -7,8 +7,8 @@ import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import {
+  authorOf,
   closedWords,
-  filesLabel,
   duplicateNote,
   formatAge,
   issueHasReadyPr,
@@ -35,13 +35,15 @@ export function triageParts({
 }) {
   // What there is to know before the work starts.
   function triagePeeks(item, pipe, activePipe, tone) {
+    const about = {
+      key: "about",
+      icon: "issue",
+      label: "The issue",
+      draw: () => buildAbout(item),
+    };
     const peeks = [
-      {
-        key: "about",
-        icon: item.kind === "pullRequest" ? "pr" : "issue",
-        label: item.kind === "pullRequest" ? "The pull request" : "The issue",
-        draw: () => buildAbout(item),
-      },
+      // What a pull request says is on its page itself (pr-brief.js).
+      ...(item.kind === "pullRequest" ? [] : [about]),
       {
         key: "why",
         icon: "compass",
@@ -77,8 +79,8 @@ export function triageParts({
     return peeks;
   }
 
-  function buildAbout(item) {
-    const about = el("div", "about");
+  // What GitHub knows of `item` besides its words, a chip or a word each.
+  function factsOf(item) {
     const facts = el("div", "about-facts");
     if (item.closedOnGitHub || item.endedAs)
       facts.append(el("span", "hub-label-chip", closedWords(item)));
@@ -100,19 +102,25 @@ export function triageParts({
 
       // One GitHub's list lacks is made up of its pipeline, which knows neither.
       if (!item.synthetic) {
-        const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
         const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
-        facts.append(el("span", "num", size), el("code", "", branches));
+        facts.append(el("code", "", branches));
       }
     }
 
     const assigned = (item.assignees ?? []).map((login) => `@${login}`).join(", ");
     const by = [
-      item.author ? `@${item.author}` : "",
+      item.author ? `@${authorOf(item)}` : "",
       assigned ? `assigned to ${assigned}` : "",
       formatAge(item.updatedAt),
     ];
     facts.append(el("span", "about-by", by.filter(Boolean).join(" · ")));
+
+    return facts;
+  }
+
+  // An issue's facts and words.
+  function buildAbout(item) {
+    const about = el("div", "about");
     const body = el("div", "hub-insp-desc hub-prose");
     if (item.body?.trim()) {
       fillMarkdown(body, item.body.trim().slice(0, 12000), { files: false });
@@ -120,7 +128,7 @@ export function triageParts({
       body.append(el("p", "hub-doc-empty", "Nothing written."));
     }
 
-    about.append(facts, body);
+    about.append(factsOf(item), body);
 
     return about;
   }
@@ -326,5 +334,5 @@ export function triageParts({
     return triageSec;
   }
 
-  return { triagePeeks, buildLastRun };
+  return { triagePeeks, factsOf, buildLastRun };
 }

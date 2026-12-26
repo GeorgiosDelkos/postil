@@ -96,6 +96,8 @@ export function hubState() {
     failedLoads: 0,
     // What triage has open under its icons; the item's own words, until the engineer closes it.
     triagePeek: "about",
+    // Pull requests whose long description the engineer unfolded ("repo\nnumber").
+    briefUnfolded: new Set(),
     doneCount: 0,
     // The item whose stage was just picked: its embedded work opens at the stage's own view, not
     // at a run opened under it before.

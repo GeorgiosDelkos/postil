@@ -449,10 +449,44 @@ test("summarizePrReadiness reports review, failures, tests, e2e, and failure-fir
     reviewDecision: null,
     checks: [],
   });
-  assert.equal(unreviewed.review.label, "Not reviewed");
+  assert.equal(unreviewed.review.label, "Not evaluated");
   assert.equal(unreviewed.failures.label, "Conflicts");
   assert.equal(unreviewed.tests.label, "Not run");
   assert.equal(unreviewed.e2e.label, "No E2E");
+});
+
+test("whether a pull request needs a review is its evaluation's word on the commit it is at", async () => {
+  const { reviewNeed, summarizePrReadiness } = await import("./hub.js");
+  const brief = { headOid: "abc", needsReview: true, reason: "Changes a workflow" };
+  const pull = {
+    kind: "pullRequest",
+    number: 5,
+    headOid: "abc",
+    isDraft: false,
+    checks: [],
+    brief,
+  };
+  const light = (item) => {
+    const { label, tone } = summarizePrReadiness(item).review;
+
+    return [reviewNeed(item), label, tone];
+  };
+  assert.deepEqual(light(pull), ["review", "Needed", "failed"]);
+  const trivial = { ...pull, brief: { ...brief, needsReview: false } };
+  assert.deepEqual(light(trivial), ["trivial", "Not needed", "done"]);
+
+  const pushed = { ...pull, headOid: "def" };
+  assert.deepEqual(light(pushed), ["unknown", "Not evaluated", "muted"]);
+  assert.deepEqual(light({ ...pushed, aiEvaluating: true }), [
+    "evaluating",
+    "Evaluating…",
+    "accent",
+  ]);
+  assert.deepEqual(light({ ...pushed, isDraft: true }), ["unknown", "Not reviewed", "attention"]);
+
+  // A review there is says more than whether one is needed.
+  const approved = { ...pull, reviewDecision: "APPROVED" };
+  assert.equal(summarizePrReadiness(approved).review.label, "Approved");
 });
 
 test("classifyCheck handles snake_case job names and prefers job name over workflow name", async () => {

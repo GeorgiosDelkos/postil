@@ -2194,6 +2194,16 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         duplicate_of: None,
     });
 
+    prev_pr.brief = Some(brief::PrBrief {
+        head_oid: prev_pr.head_oid.clone().unwrap(),
+        written_at: 2_000,
+        agent: "Claude · haiku".to_owned(),
+        needs_review: false,
+        reason: "A patch update".to_owned(),
+        summary: "Moves tokio.".to_owned(),
+        look_at: Vec::new(),
+    });
+
     // Same revision + same status carries the PR evaluation forward.
     let mut unchanged = vec![make_pr("passing", "MERGEABLE")];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut unchanged, false);
@@ -2210,9 +2220,24 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
     );
 
     let mut synced = vec![failing_fresh.clone()];
-    cache::carry_sync_state(&[prev_pr], &mut synced, false);
+    cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut synced, false);
     assert!(synced[0].ai_evaluation.is_none());
     assert_eq!(synced[0].priority_score, failing_fresh.priority_score);
+
+    // The brief is of the commit, whatever its checks say, and of the base it was read against.
+    assert_eq!(synced[0].brief, prev_pr.brief);
+
+    let mut pushed = failing_fresh.clone();
+    pushed.head_oid = Some("another".to_owned());
+    let mut retargeted = failing_fresh;
+    retargeted.base_ref = Some("release".to_owned());
+    let mut moved_on = vec![pushed];
+    cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut moved_on, false);
+    assert_eq!(moved_on[0].brief, None);
+
+    let mut moved_on = vec![retargeted];
+    cache::carry_sync_state(&[prev_pr], &mut moved_on, false);
+    assert_eq!(moved_on[0].brief, None);
 }
 
 /// The pull requests `gh pr list` answers with: number 5, a draft or not.
