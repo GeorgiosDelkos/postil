@@ -505,6 +505,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function openForm(form) {
     ui.form = { ...form, error: null };
     ui.error = null;
+    // An earlier save's "Saved" would read as this agent's, also when its form is refused.
+    ui.saved = false;
     render();
     const name = dialogEl.querySelector('[data-key="form-name"]');
     name.closest("form").scrollIntoView({ block: "nearest" });
