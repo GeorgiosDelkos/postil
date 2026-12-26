@@ -1,14 +1,15 @@
 // What a pull request is, for the one who reviews it: whether it needs a review and where to look
-// first, as its evaluation found (src/hub/brief.rs), what it changes, file by file, and its own
-// words. Its Triage, Review and Merge stages all show it.
+// first, as its evaluation found (src/hub/brief.rs), what others said of it, what it changes, file
+// by file, and its own words. Its Triage, Review and Merge stages all show it.
 
 import { hero, pill } from "./cockpit-parts.js";
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, errorText, plainButton } from "./dom.js";
 import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
-import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { fillInlineMarkdown, fillMarkdown, isLongText } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
+import { prConversations } from "./pr-comments.js";
 import { uiIcon } from "./ui-icons.js";
 
 // A change of this many lines at most is shown whole at once; of a longer one, each file opens
@@ -22,9 +23,6 @@ const LINE_CHARS = 2000;
 const FILES_SHOWN = 100;
 // The diffs kept, the last read first to stay.
 const DIFFS_KEPT = 12;
-// A description longer than this, what it folds itself aside, is folded.
-const LONG_TEXT = 1400;
-const LONG_LINES = 22;
 const MAX_TEXT = 60_000;
 
 const SIGNS = { add: "+", del: "−" };
@@ -33,14 +31,6 @@ const STATUS = {
   deleted: ["minus", "fail", "Deleted"],
   modified: ["pencil", "blue", "Changed"],
 };
-
-// Whether the description `text` is folded at first. What stands in `<details>` is folded as it
-// is, and does not count.
-export function isLongText(text) {
-  const shown = text.replace(/<details\b[\s\S]*?<\/details>/gi, "");
-
-  return shown.length > LONG_TEXT || shown.split("\n").length > LONG_LINES;
-}
 
 // The description `body` without what its writer left for programs: Dependabot's comments, which
 // Markdown spells as links to nowhere, HTML comments outside of code, and the line breaks after a
@@ -104,6 +94,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   const diffs = new Map();
   // By pull request: its description as it was last drawn, `{ body, isLong, node }`.
   const words = new Map();
+  // What draws the lines of a file's row once it is open.
+  const drawing = new WeakMap();
+  const { conversationSection } = prConversations({ filesOf: diffOf, showFile, redraw });
 
   const diffKey = (item) =>
     [item.repoPath, item.number, item.headOid ?? "", item.baseRef ?? ""].join("\n");
@@ -136,15 +129,18 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
-  // look at, and `rest`, its changes and its words. `reviewed` as `verdictOf` takes it, and
-  // `isBusy` while a run of Postil's is at work on it.
+  // look at, and `rest`, what was said of it, its changes and its words. `reviewed` as `verdictOf`
+  // takes it, and `isBusy` while a run of Postil's is at work on it.
   function briefParts(item, { reviewed = false, isBusy = false } = {}) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
 
     return {
       head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
-      rest: [...(isOpen ? [changesSection(item)] : []), aboutSection(item)],
+      rest: [
+        ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
+        aboutSection(item),
+      ],
     };
   }
 
@@ -210,17 +206,32 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     return row;
   }
 
-  // Opens `path` among the changes of `item`; asked while they are read, once they are here.
-  function showFile(item, path) {
+  // Opens `path` among the changes of `item`, at the line `place` names (`{ line, before }`, in
+  // the file as it was `before` the change or as it is after it) when that is drawn; asked while
+  // the changes are read, once they are here.
+  function showFile(item, path, place = null) {
     const read = diffOf(item);
-    const files = [...(read.section?.querySelectorAll(".brief-file") ?? [])];
+    const { section } = read;
+    const files = [...(section?.querySelectorAll(".brief-file") ?? [])];
     const file = files.find((each) => each.dataset.path === path);
-    read.wanted = file ? null : path;
+    read.wanted = file ? null : { path, place };
     if (!file) return;
 
     file.open = true;
-    file.scrollIntoView({ block: "start" });
+    // Its own event comes only later, and the line is looked for now.
+    drawing.get(file)();
     file.querySelector("summary").focus({ preventScroll: true });
+    const side = place?.before ? "old" : "new";
+    const line = place && file.querySelector(`.changes-line[data-${side}="${place.line}"]`);
+    if (!line) {
+      file.scrollIntoView({ block: "start" });
+
+      return;
+    }
+
+    line.scrollIntoView({ block: "center" });
+    for (const each of section.querySelectorAll(".is-pointed")) each.classList.remove("is-pointed");
+    line.classList.add("is-pointed");
   }
 
   // What the pull request changes: how much, and a row a file with its diff under it. The
@@ -262,7 +273,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     Object.assign(read, { section, drawnFor });
     if (read.files && read.wanted) {
       requestAnimationFrame(() => {
-        if (section.isConnected && read.wanted) showFile(item, read.wanted);
+        if (!section.isConnected || !read.wanted) return;
+
+        showFile(item, read.wanted.path, read.wanted.place);
       });
     }
 
@@ -360,6 +373,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
       row.append(box);
       drawLines(box, file, 0, FILE_LINES);
     };
+    drawing.set(row, draw);
     row.addEventListener("toggle", draw);
     row.open = isOpen;
     draw();
@@ -409,6 +423,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     const text =
       entry.text.length > LINE_CHARS ? `${entry.text.slice(0, LINE_CHARS)}… (cut)` : entry.text;
     const row = el("div", `changes-line ${entry.kind}`);
+    if (entry.old !== null) row.dataset.old = entry.old;
+    if (entry.new !== null) row.dataset.new = entry.new;
     row.append(
       el("span", "changes-number", entry.old === null ? "" : String(entry.old)),
       el("span", "changes-number", entry.new === null ? "" : String(entry.new)),

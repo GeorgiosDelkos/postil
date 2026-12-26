@@ -28,6 +28,9 @@ const ALERT_TITLES = {
   caution: "Caution",
 };
 
+// A text longer than this, what it folds itself aside, is folded where it is shown.
+const LONG_TEXT = { chars: 1400, lines: 22 };
+
 // What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
 // holds each block's `{ key, node, built }`; the first `frozen` of them are the blocks of
 // the text's first `frozenLen` characters, which end at a settled boundary
@@ -150,6 +153,14 @@ export function markdownView(text, className = "", options = undefined) {
   const view = el("div", className ? `run-message ${className}` : "run-message");
   fillMarkdown(view, text, options);
   return view;
+}
+
+// Whether `text` is folded at first. What stands in `<details>` is folded as it is, and does not
+// count.
+export function isLongText(text, { chars, lines } = LONG_TEXT) {
+  const shown = text.replace(/<details\b[\s\S]*?<\/details>/gi, "");
+
+  return shown.length > chars || shown.split("\n").length > lines;
 }
 
 // `text` an agent wrote, as Markdown under the small `label` that says what it is (a

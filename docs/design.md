@@ -306,13 +306,16 @@ Rules for this app:
 - **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
-  where to look first; its changes, a row a file with the diff under it (all open for up to 80
-  lines, else each at a click, and a place to look at opens its file; a renamed file says where
-  it was, one whose mode changed both modes); its labels, branches,
+  where to look first; what others said of it on GitHub (`ui/pr-comments.js`), the open
+  conversations first, the last written in on top, and the resolved ones folded, each with its
+  file, which a click opens at its line; its changes, a row a file with the diff under it (all
+  open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
+  file says where it was, one whose mode changed both modes); its labels, branches,
   author and own words, a long text folded. On the Review stage the lanes come after that, and
   the checks last unless they hold the pull request up. The diff comes from
   `GET /api/hub/pull/diff?repo=<path>&number=<n>`, for any repository of the Hub, read once for
-  each commit, by whole files up to 1 MiB with the count of those left out.
+  each commit, by whole files up to 1 MiB with the count of those left out; the comments from
+  `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was updated.
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
   (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
   leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the
@@ -543,7 +546,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/pr-comments.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
 | `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/blocked.js`, `ui/decision-options.js` | What holds an issue back, as Up next and its page say it; the options of an implementer's decision, as its card lists them. |
