@@ -17,6 +17,7 @@ import {
 } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { summarizePostFixReview } from "./review-standing.js";
+import { openFindingsOf } from "./run-review.js";
 import { effectiveStagePr, NO_REVIEW } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 
@@ -346,9 +347,11 @@ function reviewRows(item, { review, standing }, { onOpenReview, nowMs = Date.now
   ];
 }
 
-// What a review made here found, a row each, the first of them.
+// What a review made here found, a row each, the first of them: what is open before the rest.
 function findingRows({ review, standing }, onOpenReview) {
-  const found = standing.source === "here" ? (review?.findings ?? []) : [];
+  const all = standing.source === "here" ? (review?.findings ?? []) : [];
+  const open = new Set(openFindingsOf(review));
+  const found = [...all.filter((each) => open.has(each)), ...all.filter((each) => !open.has(each))];
   const rows = found.slice(0, FINDINGS_SHOWN).map(({ id, text, path, line, verdict }) => {
     const where = path ? `${path}${line ? `:${line}` : ""}` : "";
     const row = reviewRow(
@@ -356,7 +359,7 @@ function findingRows({ review, standing }, onOpenReview) {
       "alertCircle",
       `${id} · ${text ?? ""}`,
       [where, verdict?.word].filter(Boolean).join(" · "),
-      verdict?.word === "rejected" ? "rest" : "you",
+      { accepted: "done", rejected: "rest" }[verdict?.word] ?? "you",
     );
     row.title = [text, verdict?.text].filter(Boolean).join("\n");
 

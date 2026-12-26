@@ -2,7 +2,7 @@
 
 import { reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
-import { reviewOutcome } from "./run-review.js";
+import { openFindingsOf, reviewOutcome } from "./run-review.js";
 
 // The number of run `id` ("R82" is 82), by which runs are told earlier from later; 0 for none.
 const runAt = (id) => (typeof id === "string" ? Number(id.slice(1)) || 0 : 0);
@@ -15,7 +15,8 @@ export const findingsCountOf = (review) => review?.findings?.length ?? review?.f
 
 // What became of a thread's review by the settings' reviewers. `done` is a review that ran to
 // its end and was read, with findings or without: one known only by its runs' summaries, whose
-// findings were not read yet, is not. `at` is the number of its last run.
+// findings were not read yet, is not. `findings` is how many its judge has not dealt with, and `at`
+// the number of its last run.
 export function summarizePostFixReview(postFixReview) {
   const review = postFixReview ?? {};
   const stages = review.stages ?? [];
@@ -37,7 +38,7 @@ export function summarizePostFixReview(postFixReview) {
     failed,
     stopped,
     done: Boolean(outcome) && !failed && !stopped,
-    findings: findingsCountOf(review),
+    findings: review.findings ? openFindingsOf(review).length : findingsCountOf(review),
     label: outcome?.label ?? "",
     at: lastRunAt(stages.map((stage) => stage?.id)),
   };

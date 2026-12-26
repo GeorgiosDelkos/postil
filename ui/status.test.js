@@ -953,6 +953,17 @@ test("stageReason and reviewOutcome explain stopped and failed reviews instead o
   };
   assert.equal(stageReason(cleanStage), null);
   assert.equal(reviewOutcome(reviewOf("R2", [cleanStage])).label, "Clean");
+
+  const judged = (...words) => {
+    const findings = words.map((word, at) => ({ id: `F${at + 1}`, verdict: { word } }));
+    const { label, tone } = reviewOutcome({ stages: [cleanStage], findings });
+
+    return [label, tone];
+  };
+  assert.deepEqual(judged("accepted"), ["1 finding dealt with", "done"]);
+  assert.deepEqual(judged("accepted", "rejected"), ["2 findings dealt with", "done"]);
+  assert.deepEqual(judged("accepted", "no word"), ["1 of 2 findings open", "attention"]);
+  assert.deepEqual(judged("no word", "not judged"), ["2 findings", "attention"]);
 });
 
 test("liveRunActivity extracts active tool title, step counts, reasoning, and startup text", () => {

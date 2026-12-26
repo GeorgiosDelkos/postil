@@ -849,12 +849,12 @@ const reviewerRun = (id = "R2", status = "ended", entries = []) => ({
   review: { of: "R1", reviewer: 1, reviewers: 1 },
 });
 const chainOf = (stage, extra = {}) => ({ stages: [stage], findings: [], ...extra });
-const finding = (id, text) => ({
+const finding = (id, text, word = "not judged") => ({
   id,
   path: "src/a.rs",
   line: 3,
   text,
-  verdict: { word: "accepted", text: `${id}: accepted` },
+  verdict: { word, text: "" },
 });
 
 test("a review stands as done only when it is of the work as it is and found nothing open", () => {
@@ -894,6 +894,14 @@ test("a review stands as done only when it is of the work as it is and found not
     why: "findings",
   });
   assert.equal(state(issue9({ postFixReview: found, workAt: 3 })), "stale");
+
+  // Its judge fixed the ones it accepted, and said why not for the others.
+  const judged = (...words) => {
+    const findings = words.map((word, at) => finding(`F${at + 1}`, "too short", word));
+    return issue9({ postFixReview: chainOf(reviewerRun("R2"), { findings }) });
+  };
+  assert.equal(state(judged("accepted", "rejected")), "done");
+  assert.equal(reviewStandingOf(judged("accepted", "no word", "answered")).findings, 2);
 
   // A lane that reviews its own work has not checked it: it is named, and counts for least.
   const reviewedLane = {
@@ -1282,8 +1290,25 @@ test("the Review stage shows the pull request as it stands, and leads with what 
     assert.deepEqual(open.dock, ["Review again", "Mark ready (starts CI)", "See the findings!"]);
     const listed = open.rows.filter(([key]) => key.startsWith("finding"));
     assert.equal(listed.length, 6, "five, and a line for the rest");
-    assert.match(listed[0][1], /F1 · finding 1.*src\/a\.rs:3 · accepted/);
+    assert.match(listed[0][1], /F1 · finding 1.*src\/a\.rs:3 · not judged/);
     assert.match(listed.at(-1)[1], /and 2 more/);
+
+    // Seven, all but the last fixed: that one is the first listed.
+    const words = [
+      "accepted",
+      "accepted",
+      "accepted",
+      "accepted",
+      "rejected",
+      "accepted",
+      "no word",
+    ];
+    const left = chainOf(reviewerRun("R2"), {
+      findings: words.map((word, at) => finding(`F${at + 1}`, `finding ${at + 1}`, word)),
+    });
+    const oneLeft = draw(issue9({ postFixReview: left }));
+    assert.equal(oneLeft.title, "Draft PR #9 · 1 finding open");
+    assert.match(oneLeft.rows.find(([key]) => key.startsWith("finding"))[1], /F7 · finding 7/);
 
     // Only the lane reviewed it: said so, and an independent review still leads.
     const laneOnly = draw(

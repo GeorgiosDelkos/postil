@@ -136,6 +136,13 @@ export function stageReason(stage) {
   return statusLine(stage).text;
 }
 
+// The findings of `review` that nothing has dealt with. Its judge makes the change of each one it
+// accepts and says why of each it rejects (src/review.rs, `judge_prompt`).
+export const openFindingsOf = (review) =>
+  (review?.findings ?? []).filter(
+    ({ verdict }) => !["accepted", "rejected"].includes(verdict?.word),
+  );
+
 // Overall state of a peer review: distinguishes live, failed, stopped, unreadable, findings,
 // and clean runs so a stopped or failed review is never mislabeled as Clean.
 export function reviewOutcome(review) {
@@ -150,6 +157,7 @@ export function reviewOutcome(review) {
         stage.entries?.some((entry) => entry.kind === "ended" && entry.reason !== "end_turn"),
     );
   const found = review?.findings?.length ?? 0;
+  const open = openFindingsOf(review).length;
   const hasProblems = Boolean(review?.problems?.length);
   if (live) {
     return {
@@ -178,11 +186,13 @@ export function reviewOutcome(review) {
     };
   }
 
-  if (found > 0) {
+  if (open > 0) {
+    const all = countText(found, "finding");
+
     return {
       icon: "needs",
       tone: "attention",
-      label: countText(found, "finding"),
+      label: open < found ? `${open} of ${all} open` : all,
       emptyMessage: "",
     };
   }
@@ -199,7 +209,7 @@ export function reviewOutcome(review) {
   return {
     icon: "resolved",
     tone: "done",
-    label: "Clean",
+    label: found > 0 ? `${countText(found, "finding")} dealt with` : "Clean",
     emptyMessage: "No issues raised by reviewers.",
   };
 }
