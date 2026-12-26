@@ -1,0 +1,178 @@
+// What the engineer can do in a conversation on the lines of a pull request, under it on its page
+// (pr-comments.js): reply, and resolve it or open it again, as far as GitHub lets them.
+
+import { pill } from "./cockpit-parts.js";
+import { el, errorText, isComposing } from "./dom.js";
+import { postText } from "./hub-load.js";
+import { readChoice, saveChoice } from "./storage.js";
+
+const STORAGE_KEY = "postil.replies";
+// The conversations whose unposted reply is kept, the last written in first to stay.
+const DRAFTS_KEPT = 50;
+
+function keptDrafts() {
+  try {
+    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
+
+    return new Map(kept.filter(([, text]) => typeof text === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+function keepDraft(id, text) {
+  // Read again: another window may have written in another conversation since.
+  const kept = keptDrafts();
+  kept.delete(id);
+  if (text.trim()) kept.set(id, text);
+  if (kept.size > DRAFTS_KEPT) kept.delete(kept.keys().next().value);
+  saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
+}
+
+// `readAgain(item)` reads the conversations of `item` from GitHub and draws them, whatever they
+// say by then.
+export function prAnswers({ readAgain }) {
+  // By conversation: the reply being written (`text`, shown when `isOpen`), what is being done
+  // (`doing`), and why the last thing was not (`error`).
+  const states = new Map();
+
+  function stateOf(id) {
+    if (!states.has(id)) {
+      const text = keptDrafts().get(id) ?? "";
+      states.set(id, { text, isOpen: Boolean(text), doing: null, error: null });
+    }
+
+    return states.get(id);
+  }
+
+  // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
+  function answerRow(item, talk) {
+    const { thread, resolved } = talk[0];
+    if (!thread?.canReply && !thread?.canSettle) return null;
+
+    const state = stateOf(thread.id);
+    const row = el("div", "brief-answer");
+    const keys = { reply: `brief-reply:${thread.id}`, settle: `brief-settle:${thread.id}` };
+
+    // Does `doing` by posting `body` to `route`. The keyboard goes on from the control `nextKey`
+    // names, as the one used may be gone.
+    async function act(doing, route, body, nextKey) {
+      if (state.doing) return;
+
+      Object.assign(state, { doing, error: null });
+      show();
+      try {
+        await postText(`${route}?repo=${encodeURIComponent(item.repoPath)}`, {
+          number: item.number,
+          ...body,
+        });
+        if (doing === "reply") {
+          Object.assign(state, { text: "", isOpen: false });
+          keepDraft(thread.id, "");
+        }
+      } catch (error) {
+        state.error = errorText(error);
+      }
+
+      // This row says what is being done until GitHub was read. One that gave up waiting may
+      // have done it all the same.
+      state.doing = null;
+      await readAgain(item);
+      if (document.activeElement !== document.body) return;
+
+      const next = document.querySelector(`[data-focus-key="${CSS.escape(nextKey)}"]`);
+      next?.focus({ preventScroll: true });
+    }
+
+    function send() {
+      if (!state.text.trim()) return;
+
+      const comment = talk[0].replyTo ?? talk[0].id;
+      void act("reply", "api/pr/reply", { comment, body: state.text }, keys.reply);
+    }
+
+    function settle() {
+      const all = [...document.querySelectorAll('.brief-talk [data-focus-key^="brief-settle:"]')];
+      const at = all.findIndex((each) => each.dataset.focusKey === keys.settle);
+      const next = (all[at + 1] ?? all[at - 1])?.dataset.focusKey ?? "brief-talk-again";
+      void act("settle", "api/pr/resolve", { thread: thread.id, resolved: !resolved }, next);
+    }
+
+    function setOpen(isOpen) {
+      state.isOpen = isOpen;
+      show();
+      const to = isOpen ? "textarea" : `[data-focus-key="${CSS.escape(keys.reply)}"]`;
+      row.querySelector(to).focus({ preventScroll: !isOpen });
+    }
+
+    function writingBox(sendButton) {
+      const area = el("textarea", "field");
+      area.rows = 2;
+      area.value = state.text;
+      area.readOnly = Boolean(state.doing);
+      area.placeholder = "Your reply";
+      area.setAttribute("aria-label", "Your reply");
+      area.dataset.focusKey = `brief-reply-text:${thread.id}`;
+      area.addEventListener("input", () => {
+        state.text = area.value;
+        keepDraft(thread.id, area.value);
+        sendButton.disabled = !area.value.trim();
+      });
+      area.addEventListener("keydown", (event) => {
+        if (isComposing(event)) return;
+
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+        } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          send();
+        }
+      });
+
+      return area;
+    }
+
+    function show() {
+      const { doing, isOpen, text, error } = state;
+      const isBusy = Boolean(doing);
+      const acts = el("div", "brief-answer-acts");
+      const nodes = [];
+      if (thread.canReply && isOpen) {
+        const label = doing === "reply" ? "Posting…" : "Post reply";
+        const post = pill(label, send, {
+          icon: "ask",
+          key: `brief-reply-post:${thread.id}`,
+          disabled: isBusy || !text.trim(),
+        });
+        nodes.push(writingBox(post));
+        acts.append(
+          post,
+          pill("Close", () => setOpen(false), { key: keys.reply }),
+        );
+      } else if (thread.canReply) {
+        const label = text.trim() ? "Go on with your reply" : "Reply";
+        const options = { icon: "ask", key: keys.reply, disabled: isBusy };
+        acts.append(pill(label, () => setOpen(true), options));
+      }
+
+      if (thread.canSettle) {
+        const [does, doingIt] = resolved
+          ? ["Open again", "Opening again…"]
+          : ["Resolve", "Resolving…"];
+        const options = { icon: resolved ? "refresh" : "check", key: keys.settle };
+        const label = doing === "settle" ? doingIt : does;
+        acts.append(pill(label, settle, { ...options, disabled: isBusy }));
+      }
+
+      if (error) nodes.push(el("div", "brief-own-error", `Not done: ${error}`));
+      row.replaceChildren(...nodes, acts);
+    }
+    show();
+
+    return row;
+  }
+
+  return { answerRow };
+}

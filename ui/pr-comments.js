@@ -6,6 +6,7 @@ import { countText, el, errorText, plainButton, webUrl } from "./dom.js";
 import { formatAge } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
 import { isLongText, markdownView, wordsOf } from "./markdown-view.js";
+import { prAnswers } from "./pr-answer.js";
 import { commenterOf, commentThreads } from "./reviews-overview.js";
 import { uiIcon } from "./ui-icons.js";
 
@@ -108,6 +109,7 @@ function ageOf({ createdAt }) {
 export function prConversations({ filesOf, showFile, redraw }) {
   // By pull request: the comments last read, and what the reviewer opened of them.
   const reads = new Map();
+  const { answerRow } = prAnswers({ readAgain: readWhatIsNew });
 
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
@@ -327,6 +329,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
     const box = el("article", "brief-thread");
     if (talk[0].path) box.append(placeRow(item, talk[0]));
     box.append(...talk.map((comment) => commentBox(read, comment)));
+    const answer = answerRow(item, talk);
+    if (answer) box.append(answer);
 
     return box;
   }
@@ -402,6 +406,15 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   // What was read of `item` at last, `{ talk, error }`, both null until then.
   const talkOf = (item) => commentsOf(item);
+
+  // Reads the conversations of `item` again after the engineer did something in one, which is
+  // drawn anew even when GitHub says the same.
+  function readWhatIsNew(item) {
+    const read = commentsOf(item);
+    read.got += 1;
+
+    return readAgain(item, read);
+  }
 
   // What was just posted is in no read under way.
   const readNow = (item) => void readAgain(item, commentsOf(item));

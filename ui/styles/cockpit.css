@@ -2632,6 +2632,27 @@ button.sheet-row:hover {
   min-width: 0;
 }
 
+.brief-answer {
+  display: grid;
+  gap: 8px;
+}
+
+.brief-answer > .field {
+  width: 100%;
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.brief-answer > .brief-own-error {
+  padding: 0;
+}
+
+.brief-answer-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .brief-comment.is-reply {
   padding-left: 16px;
   border-left: 2px solid var(--border);

@@ -57,6 +57,18 @@ impl Site {
                 "POST {\"number\": ..., \"head\": \"<commit>\", \"verdict\": ..., \"body\": ..., \"comments\": [...]}, with ?repo=<path>",
                 || self.pr_own_review(query, body),
             ),
+            "/api/pr/reply" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"comment\": \"<id>\", \"body\": ...}, with ?repo=<path>",
+                || self.pr_reply(query, body),
+            ),
+            "/api/pr/resolve" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"thread\": \"<id>\", \"resolved\": ...}, with ?repo=<path>",
+                || self.pr_resolve(query, body),
+            ),
             "/api/pr/ready" => on(
                 method,
                 &Method::POST,
@@ -277,9 +289,53 @@ impl Site {
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 
-    /// Open pull request `number` as the Hub lists it, and the root of its repository, the one
-    /// `query` names or the open project: refused at another commit than `head`, the one the
-    /// engineer saw.
+    /// Replies to `POST /api/pr/reply[?repo=<path>]`: posts the engineer's reply in the
+    /// conversation that comment `comment`, on a line of a pull request the Hub lists, began.
+    fn pr_reply(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ReplyBody {
+            number: u64,
+            comment: String,
+            body: String,
+        }
+
+        let request: ReplyBody = parse_body(body, Error::BadRequest)?;
+        let (root, item) = self.listed_pull(query, request.number)?;
+        let (gh, search_path) = self.gh()?;
+        let to = (item.number, request.comment.as_str());
+        crate::github::conversation::reply(&gh, &root, &search_path, to, &request.body)?;
+
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// Replies to `POST /api/pr/resolve[?repo=<path>]`: resolves a conversation on the lines of a
+    /// pull request the Hub lists, or opens it again.
+    fn pr_resolve(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ResolveBody {
+            number: u64,
+            thread: String,
+            resolved: bool,
+        }
+
+        let request: ResolveBody = parse_body(body, Error::BadRequest)?;
+        let (root, _) = self.listed_pull(query, request.number)?;
+        let (gh, search_path) = self.gh()?;
+        crate::github::conversation::settle_thread(
+            &gh,
+            &root,
+            &search_path,
+            &request.thread,
+            request.resolved,
+        )?;
+
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// Open pull request `number` as [`Self::listed_pull`] finds it: refused at another commit
+    /// than `head`, the one the engineer saw.
     fn shown_pull(
         &self,
         query: &str,
@@ -292,6 +348,19 @@ impl Site {
             ));
         }
 
+        let (root, item) = self.listed_pull(query, number)?;
+        if item.head_oid.as_deref() != Some(head) {
+            return Err(Error::BadRequest(format!(
+                "PR #{number} has other commits than those shown: look at it again first"
+            )));
+        }
+
+        Ok((root, item))
+    }
+
+    /// Open pull request `number` as the Hub lists it, and the root of its repository, the one
+    /// `query` names or the open project.
+    fn listed_pull(&self, query: &str, number: u64) -> Result<(PathBuf, crate::hub::HubItem)> {
         let root = match query_param(query, "repo")? {
             Some(path) => self.watched_repo(&path)?.root().to_path_buf(),
             None => self.repo()?.root().to_path_buf(),
@@ -304,11 +373,6 @@ impl Site {
                     "PR #{number} is not among the open pull requests the Hub lists"
                 ))
             })?;
-        if item.head_oid.as_deref() != Some(head) {
-            return Err(Error::BadRequest(format!(
-                "PR #{number} has other commits than those shown: look at it again first"
-            )));
-        }
 
         Ok((root, item))
     }
