@@ -98,6 +98,23 @@ export function parsePatch(patch, tooLarge = []) {
   return files;
 }
 
+// What changed of `file` (`parsePatch`) besides its lines, or null when that is nothing:
+// where it was before, and its mode, which says whether it can be run.
+export function movedSays({ from, modes }) {
+  const says = [];
+  if (from) says.push(`Was ${from}`);
+  if (modes) says.push(`Mode ${modes.join(" → ")}`);
+
+  return says.join(" · ") || null;
+}
+
+// What is said of `file`, which has no hunks, in place of its lines.
+export function noLinesSays({ binary, status }) {
+  if (binary) return "Not a text file";
+
+  return status === "modified" ? "No line changed" : "An empty file";
+}
+
 // The path a `diff --git a/<old> b/<new>` line names: its second half. Handles equal-length
 // paths with spaces, unequal-length rename paths (as GitHub PR diffs emit), and quoted halves.
 function pathOf(line) {

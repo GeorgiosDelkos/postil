@@ -5,6 +5,7 @@ import {
   findingsByLine,
   hunkRisk,
   intralinePairs,
+  movedSays,
   notesByLine,
   parsePatch,
   unquote,
@@ -487,4 +488,13 @@ test("a renamed file keeps its old path, and a changed mode both", () => {
       ["b.txt", null, null],
     ],
   );
+});
+
+test("a file says where it was before and which mode it had, when it moved or its mode changed", () => {
+  assert.equal(movedSays({ from: "old name.txt", modes: null }), "Was old name.txt");
+  assert.equal(
+    movedSays({ from: "a.sh", modes: ["100644", "100755"] }),
+    "Was a.sh · Mode 100644 → 100755",
+  );
+  assert.equal(movedSays({ from: null, modes: null }), null);
 });

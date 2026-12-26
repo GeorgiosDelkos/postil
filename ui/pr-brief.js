@@ -8,7 +8,7 @@ import { countText, el, errorText, plainButton } from "./dom.js";
 import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import { parsePatch } from "./patch.js";
+import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { uiIcon } from "./ui-icons.js";
 
 // A change of this many lines at most is shown whole at once; of a longer one, each file opens
@@ -97,16 +97,6 @@ export function verdictOf(item, reviewed = false) {
             : "Until it is, the review comes before the merge",
         },
   }[reviewNeed(item)];
-}
-
-// What changed of `file` (patch.js, `parsePatch`) besides its lines, or null when that is nothing:
-// where it was before, and its mode, which says whether it can be run.
-export function movedSays({ from, modes }) {
-  const says = [];
-  if (from) says.push(`Was ${from}`);
-  if (modes) says.push(`Mode ${modes.join(" → ")}`);
-
-  return says.join(" · ") || null;
 }
 
 export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
@@ -382,9 +372,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   function drawLines(box, file, start, most) {
     const entries = file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
     if (entries.length === 0) {
-      const isWhole = file.status !== "modified";
-      const says = file.binary ? "Not a text file" : isWhole ? "An empty file" : "No line changed";
-      box.append(el("div", "brief-says", says));
+      box.append(el("div", "brief-says", noLinesSays(file)));
 
       return;
     }
