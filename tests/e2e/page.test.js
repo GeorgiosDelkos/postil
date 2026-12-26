@@ -8406,6 +8406,41 @@ test("a map in a pane made smaller keeps its middle there, and shows whole when 
   assert.ok(Math.abs(after.x - before.x) < 2, `${before.x} became ${after.x}`);
 });
 
+test("a window made too narrow for the map keeps the note being written, and the send step", async (t) => {
+  const { page } = await openMapped(t);
+  const narrow = () => page.setViewportSize({ width: 860, height: 700 });
+  const wide = async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator("#map").waitFor();
+  };
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const textarea = page.locator(".composer textarea");
+  await textarea.fill("Keep this.");
+  await narrow();
+  await page.locator("#map").waitFor({ state: "hidden" });
+  assert.ok(await textarea.isVisible());
+  assert.equal(await textarea.inputValue(), "Keep this.");
+
+  await wide();
+  await textarea.press("Meta+Enter");
+  await textarea.waitFor({ state: "detached" });
+  await page.keyboard.press("Meta+Shift+Enter");
+  await dockTool(page, "cancel").waitFor();
+  await narrow();
+  await page.locator("#map").waitFor({ state: "hidden" });
+  assert.ok(await dockTool(page, "cancel").isVisible(), "the send step is still open");
+
+  // The map alone, when that is what is asked for.
+  await wide();
+  await dockTool(page, "cancel").click();
+  await dockTool(page, "beside").click();
+  await page.locator("#code-pane").and(page.locator(".map-full")).waitFor();
+});
+
 test("each view and each pane tab has a colour of its own, open or not", async (t) => {
   const { page } = await openMapped(t);
   const colors = (selector) =>
@@ -12140,6 +12175,34 @@ test("an agent refused is not under the Saved of the change before it", async (t
   assert.equal(await settings.locator(".settings-status").innerText(), "");
   await settings.getByRole("button", { name: "Cancel" }).click();
   await settings.locator(".settings-status", { hasText: "Saved" }).waitFor();
+});
+
+test("an agent half written keeps Settings open until it is added or cancelled", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await openSettingsPage(page, "Agents");
+  const settings = page.locator("#settings");
+  const done = settings.getByRole("button", { name: "Done" });
+  const name = settings.locator('[data-key="form-name"]');
+  await settings.getByRole("button", { name: "Add agent" }).click();
+  await name.fill("Half");
+
+  // From another page too: the form comes back, with what was typed.
+  await settings.getByRole("button", { name: "Look", exact: true }).click();
+  await done.click();
+  await settings.getByText("Add this agent, or cancel it, before closing.").waitFor();
+  assert.equal(await name.inputValue(), "Half");
+  await settings.getByRole("button", { name: "Close" }).click();
+  assert.ok(await settings.isVisible());
+
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await done.click();
+  await settings.waitFor({ state: "hidden" });
+
+  // A form with nothing typed in it holds nothing.
+  await openSettingsPage(page, "Agents");
+  await settings.getByRole("button", { name: "Add agent" }).click();
+  await done.click();
+  await settings.waitFor({ state: "hidden" });
 });
 
 test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {

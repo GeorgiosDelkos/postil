@@ -15,6 +15,7 @@ import {
   breadcrumb,
   cutAt,
   checkFlowQuestion,
+  LABEL_HEIGHT,
   clampTransform,
   diagramCounts,
   droppedText,
@@ -147,6 +148,39 @@ test("a straight edge's label goes where no card is over the line", () => {
       labelPos.y < box.y + box.height,
   );
   assert.deepEqual(over, []);
+});
+
+test("labels of edges that cross keep clear of each other", () => {
+  // Two cards of a boundary, each with edges to the cards below it: drawn straight, they cross.
+  const nodes = [
+    node("D1.1", { kind: "boundary" }),
+    node("D1.2", { group: "D1.1" }),
+    node("D1.3", { group: "D1.1" }),
+    ...["D1.4", "D1.5", "D1.6", "D1.7"].map((id) => node(id)),
+  ];
+  const label = "asks for the fees of a member";
+  const edges = [
+    { from: "D1.2", to: "D1.7", label },
+    { from: "D1.3", to: "D1.4", label },
+    { from: "D1.2", to: "D1.6", label: "reads" },
+    { from: "D1.3", to: "D1.5", label: "reads" },
+  ];
+  const laid = layoutDiagram(
+    { id: "D1", run: "R1", kind: "process", nodes, edges },
+    dagre,
+    new Map(),
+  );
+  const pills = laid.edges.map(({ edge, labelPos }) => ({
+    ...labelPos,
+    width: edgeLabel(edge.label).width,
+  }));
+  for (const [index, one] of pills.entries()) {
+    for (const other of pills.slice(index + 1)) {
+      const beside = Math.abs(one.x - other.x) >= (one.width + other.width) / 2;
+      const above = Math.abs(one.y - other.y) >= LABEL_HEIGHT;
+      assert.ok(beside || above, JSON.stringify([one, other]));
+    }
+  }
 });
 
 test("200 nodes and 260 edges lay out, with edges across boundaries drawn straight", () => {

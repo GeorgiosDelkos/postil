@@ -695,7 +695,7 @@ const {
 } = workspacePanes({
   state,
   codeEl,
-  views: () => ({ tray, map }),
+  views: () => ({ tray, map, changes }),
   inWorkspace,
   isProjectInView,
   backToWorkspace,

@@ -1,7 +1,7 @@
 // The layout of the map's diagrams, by dagre (ui/vendor/): where each card, boundary, edge and
 // edge label is, in CSS px at zoom 1.
 
-import { addTo, boundaries, edgeLabel } from "./diagram.js";
+import { LABEL_HEIGHT, addTo, boundaries, edgeLabel } from "./diagram.js";
 
 // A node's card in CSS px, at zoom 1: a header row (kind icon or step badge + label) and up to
 // two wrapped summary lines. Fixed, so a change of the code font never lays the diagram out again.
@@ -15,6 +15,8 @@ const SPACING = { nodesep: 28, ranksep: 64, edgesep: 18, marginx: 24, marginy: 2
 // pill.
 const GROUP_PAD = 18;
 const GROUP_HEADER = 36;
+// The room kept between two edges' labels.
+const LABEL_GAP = 4;
 
 // The layout of `diagram` by `dagre` (the vendored window.dagre, ui/vendor/). The coordinates
 // are kept in `cache` by the diagram's id and the run that made it, while its shape (its
@@ -49,22 +51,16 @@ export function layoutDiagram(diagram, dagre, cache) {
     (parents.has(node.id) ? groups : nodes).push(placed);
   }
 
-  // An edge dagre did not route is drawn straight, under the cards between its ends: its
-  // label goes where none of them is over the line. Kept with the geometry, as it is as dear.
-  geometry.spots ??= new Map();
-  const edges = diagram.edges.map((edge, index) => {
-    const points = geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to));
-    let labelPos = geometry.labelPos[index] ?? null;
-    if (!labelPos && edge.label && !geometry.points[index]) {
-      if (!geometry.spots.has(index)) {
-        const half = { x: edgeLabel(edge.label).width / 2, y: 10 };
-        geometry.spots.set(index, clearSpot(points, nodes, half));
-      }
-      labelPos = geometry.spots.get(index);
-    }
-
-    return { edge, points, labelPos };
-  });
+  const lines = diagram.edges.map(
+    (edge, index) => geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to)),
+  );
+  // Kept with the geometry, as it is as dear.
+  geometry.spots ??= labelSpots(diagram.edges, lines, geometry, nodes);
+  const edges = diagram.edges.map((edge, index) => ({
+    edge,
+    points: lines[index],
+    labelPos: geometry.labelPos[index] ?? geometry.spots.get(index) ?? null,
+  }));
 
   return { width: geometry.width, height: geometry.height, nodes, groups, edges, byId };
 }
@@ -269,6 +265,34 @@ function straight(from, to) {
   const b = centre(to);
 
   return [border(from, a, b), border(to, b, a)];
+}
+
+// Where the labels dagre did not place go, by their edge's index. An edge dagre did not route is
+// drawn straight, under the cards between its ends: its label goes where none of them is over
+// the line, and no other label either, or, with no such place, where no card is.
+function labelSpots(edges, lines, { points, labelPos }, cards) {
+  const pill = (label, { x, y }) => {
+    const width = edgeLabel(label).width + LABEL_GAP * 2;
+    const height = LABEL_HEIGHT + LABEL_GAP * 2;
+
+    return { x: x - width / 2, y: y - height / 2, width, height };
+  };
+  const taken = edges.flatMap((edge, index) =>
+    edge.label && labelPos[index] ? [pill(edge.label, labelPos[index])] : [],
+  );
+  const spots = new Map();
+  for (const [index, edge] of edges.entries()) {
+    if (!edge.label || labelPos[index] || points[index]) continue;
+
+    const line = lines[index];
+    const half = { x: edgeLabel(edge.label).width / 2, y: LABEL_HEIGHT / 2 };
+    const spot = clearSpot(line, [...cards, ...taken], half) ?? clearSpot(line, cards, half);
+    spots.set(index, spot);
+    const [a, b] = line;
+    taken.push(pill(edge.label, spot ?? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }));
+  }
+
+  return spots;
 }
 
 // The middle of the longest stretch of the line from `a` to `b` where a label of half the size
