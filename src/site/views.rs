@@ -27,8 +27,18 @@ pub(super) struct RepoInfo<'a> {
     /// The repository's name in team memory ([`Repo::memory_name`]); `None` without an
     /// `origin` remote, when the Remember dialog offers only the whole team's memory.
     pub(super) memory_repo: Option<String>,
+    /// Set for a repository with no remote, which the page offers to put on GitHub.
+    pub(super) local_only: Option<LocalOnly>,
     /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) in the working tree.
     pub(super) file_status: std::collections::HashMap<String, String>,
+}
+
+/// A project that is on this machine only ([`Repo::has_no_remote`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LocalOnly {
+    /// Whether there is a commit to push.
+    pub(super) has_commits: bool,
 }
 
 /// The body of `POST /api/open-editor`.

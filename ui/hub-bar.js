@@ -2,7 +2,7 @@
 // Autopilot and Activity, hub-sheets.js and autopilot-sheet.js), the sync button and the banners.
 
 import { iconButton } from "./cockpit-parts.js";
-import { el, keepFocus } from "./dom.js";
+import { el, keepFocus, plainButton } from "./dom.js";
 import { openProjectOffHub, staleText } from "./hub-model.js";
 import { fillEvents, fillRepos } from "./hub-sheets.js";
 import { fillAutopilot } from "./autopilot-sheet.js";
@@ -21,6 +21,7 @@ export function hubBar({
   getPipelinesFailure,
   openRepo,
   openSettings,
+  publishProject,
   chooseFolderForHub,
   mutateRepo,
   mutateAutopilot,
@@ -140,7 +141,32 @@ export function hubBar({
     return reads;
   }
 
-  // The one thing the engineer should know of the Hub as a whole, or "".
+  // The name of the open project when it has no remote, so that there is nothing of it for any
+  // Hub to list, else "".
+  function localOnlyName() {
+    const open = getActiveRepo?.() ?? null;
+    return open?.localOnly ? open.name || open.root : "";
+  }
+
+  // Draws the one thing the engineer should know of the Hub as a whole, if any.
+  function drawBanner(bannerEl) {
+    const text = bannerText();
+    const local = text ? "" : localOnlyName();
+    bannerEl.hidden = !text && !local;
+    if (!local) {
+      bannerEl.textContent = text;
+
+      return;
+    }
+
+    const create = plainButton("button", "Create repository…");
+    create.dataset.focusKey = "publish-project";
+    create.addEventListener("click", () => publishProject());
+    const says = `${local}, the open project, has no repository on GitHub, so the Hub cannot list it.`;
+    keepFocus(bannerEl, () => bannerEl.replaceChildren(el("span", "", says), create));
+  }
+
+  // What the banner says in words alone, or "".
   function bannerText() {
     const unsaved = ui.data?.pipelinesNotSaved ?? [];
     if (unsaved.length) return unsaved.join(" ");
@@ -151,7 +177,7 @@ export function hubBar({
       return "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests.";
     }
 
-    const offHub = offHubName();
+    const offHub = localOnlyName() ? "" : offHubName();
 
     return offHub
       ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
@@ -173,6 +199,7 @@ export function hubBar({
       Boolean(ui.data?.listNotSaved),
       ui.data?.pipelinesNotSaved,
       offHubName(),
+      localOnlyName(),
       open,
       open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
       open === "autopilot" ? [ui.autopilot, ui.autopilotBusy] : null,
@@ -198,9 +225,7 @@ export function hubBar({
     dom.staleBanner.hidden = !stale;
     dom.staleBanner.textContent = stale;
 
-    const banner = bannerText();
-    dom.ghBanner.hidden = !banner;
-    dom.ghBanner.textContent = banner;
+    drawBanner(dom.ghBanner);
     if (open) fillSheet(open);
   }
 

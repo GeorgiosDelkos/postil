@@ -49,7 +49,7 @@ use crate::files::{Stored, load_versioned, save_json_relaxed};
 use crate::github::{self, GhCheck};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
-use crate::repo::Repo;
+use crate::repo::{PushTarget, Repo};
 use crate::run::Notify;
 use crate::sync::lock;
 use crate::usage::{now_secs, parse_rfc3339_secs};
@@ -306,6 +306,14 @@ impl HubItem {
 pub(crate) struct CloseIssueOutcome {
     pub(crate) comment_url: Option<String>,
     pub(crate) comment_error: Option<String>,
+}
+
+/// Result of putting a local repository on GitHub ([`HubManager::publish_repo`]).
+#[derive(Debug)]
+pub(crate) struct PublishOutcome {
+    pub(crate) url: Option<String>,
+    /// Why its commits are not there, though the repository is.
+    pub(crate) push_error: Option<String>,
 }
 
 /// Relevance assessment produced by a background read-only AI issue evaluation.
@@ -1815,6 +1823,58 @@ impl HubManager {
         self.wake_scheduler();
 
         Ok(())
+    }
+
+    /// Makes `new` on GitHub for `repo`, which has no remote, as its `origin`, pushes the
+    /// checked-out branch when it has a commit, and lists `repo` on the Hub. Nothing is
+    /// committed: what is not in a commit stays on this machine. Once the repository is made a
+    /// push that fails is told in the outcome, not as an error, since asking again would only
+    /// find the name taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `repo` has a remote already, the git errors, and those of
+    /// [`github::create_repo`].
+    pub(crate) fn publish_repo(
+        &self,
+        repo: &Repo,
+        new: &github::NewRepo<'_>,
+        use_memory: bool,
+    ) -> Result<PublishOutcome> {
+        if !repo.has_no_remote()? {
+            return Err(Error::BadRequest(format!(
+                "{} has a remote already",
+                repo.name()
+            )));
+        }
+
+        // Read before anything is made on GitHub, so that a repository git cannot read makes
+        // nothing there.
+        let (branch, commit) = (repo.branch()?, repo.head()?);
+        let (gh, search_path) = self.gh_for("gh repo create")?;
+
+        let url = github::create_repo(&gh, repo.root(), &search_path, new)?;
+
+        let push = |commit: &str| {
+            let target = PushTarget {
+                branch: &branch,
+                expected: None,
+            };
+            repo.push_commit_to("origin", commit, &target, &search_path)
+        };
+        let push_error = match commit.filter(|_| !branch.is_empty()) {
+            Some(commit) => push(&commit).err().map(|error| error_chain(&error)),
+            None => None,
+        };
+        if push_error.is_none() {
+            // A convenience for the engineer's own `git pull`: Postil falls back to `origin`.
+            // Fails when nothing was pushed, as there is nothing to track yet.
+            drop(repo.track(&branch, "origin"));
+        }
+
+        self.add_repo(repo.root(), use_memory)?;
+
+        Ok(PublishOutcome { url, push_error })
     }
 
     /// Lists `repo`, the project the engineer just opened, selected, when the Hub does not list

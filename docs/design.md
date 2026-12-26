@@ -2603,6 +2603,13 @@ engineer turns on one by one.
     such as `github-work`) or is an Enterprise Cloud tenant (`*.ghe.com`); an Enterprise
     Server under another name is added by hand in the Repositories sheet, which adds any
     repository. A benchmark lists nothing.
+  - One with no remote at all (`cargo new`, `git init`) is on this machine only, and there is
+    nothing of it to list (`localOnly` in `api/repo`). Opening it offers, once for each
+    project, to create its GitHub repository; the Hub's banner offers it from then on.
+    `POST /api/hub/publish` runs `gh repo create` (private unless the engineer says public),
+    which sets `origin`, pushes the checked-out branch when it has a commit, and lists the
+    project. Postil commits nothing for it. A push that fails is told beside the repository
+    made, not as a failure to make it: a second try would find the name taken.
   - An open project the Hub does not list, nor a repository of its `origin`, is named in the
     Hub's banner, which says Repositories adds it, so a Hub without it does not look stuck
     on the projects before it. A Hub listing nothing asks for a repository anyway.

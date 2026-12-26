@@ -664,6 +664,32 @@ fn create_issue_hydrates_from_view_and_falls_back_to_what_was_sent() {
 }
 
 #[test]
+fn create_repo_is_private_unless_public_and_refuses_what_gh_would_read_otherwise() {
+    let gh = FakeGh::new("gh-create-repo");
+    gh.answer("repo-create", "https://github.com/me/tool\n", "", 0);
+    let create =
+        |name, public| create_repo(&gh.program(), gh.dir(), search(), &NewRepo { name, public });
+
+    let url = create("tool", false).unwrap();
+    assert_eq!(url.as_deref(), Some("https://github.com/me/tool"));
+    create("org/tool.rs", true).unwrap();
+
+    for name in ["", "--public", "org/-x", "a/b/c", "my tool", "org/", ".."] {
+        assert!(
+            matches!(create(name, false), Err(Error::BadRequest(_))),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        gh.calls(),
+        [
+            "repo create tool --private --source . --remote origin",
+            "repo create org/tool.rs --public --source . --remote origin",
+        ]
+    );
+}
+
+#[test]
 fn close_issue_passes_reason_flag() {
     let gh = FakeGh::new("gh-close-issue");
     gh.answer("issue-close", "", "", 0);

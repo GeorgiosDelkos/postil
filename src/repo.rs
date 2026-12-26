@@ -750,6 +750,21 @@ impl Repo {
             .collect()
     }
 
+    /// Whether the repository has no remote at all: a new one, on this machine only. The config
+    /// is asked for its remotes only without an `origin`, whose name is cached
+    /// ([`Repo::memory_name`]), as the page reads this on every refresh.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the remotes cannot be listed.
+    pub(crate) fn has_no_remote(&self) -> Result<bool> {
+        if self.memory_name().is_some() {
+            return Ok(false);
+        }
+
+        Ok(git(self.place(), &["remote"])?.trim().is_empty())
+    }
+
     /// The git directory every worktree of this repository shares, as the file system names
     /// it (symbolic links resolved), read from files without asking git: equal for a clone
     /// and each of its linked worktrees. `None` when it cannot be resolved.
@@ -1792,6 +1807,17 @@ impl Repo {
         command.args(&args).env("PATH", search_path);
 
         output_of(command, &args, None).map(drop)
+    }
+
+    /// Makes local branch `branch` track the branch of its name on `remote`, pushed already, as
+    /// `git push --set-upstream` does.
+    ///
+    /// # Errors
+    ///
+    /// The git error, such as a branch `remote` does not have.
+    pub(crate) fn track(&self, branch: &str, remote: &str) -> Result<()> {
+        let upstream = format!("--set-upstream-to={remote}/{branch}");
+        git(self.place(), &["branch", "--quiet", &upstream, branch]).map(drop)
     }
 
     /// The branch `remote`'s HEAD names, as the last clone or `git remote set-head` recorded

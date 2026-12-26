@@ -1177,6 +1177,45 @@ test("the dock in Code has the edges of the code, whatever stands beside it", as
   });
 });
 
+// Opening a project that is on this machine only: the page asks about GitHub once, and the
+// Hub's banner opens the same sheet from then on.
+test("a project with no GitHub repository is offered one as it opens, once", async (t) => {
+  const { page } = await openProject(t);
+  const sheet = page.locator("#form-sheet");
+  assert.equal(await sheet.isVisible(), false, "not in a page a test drives");
+
+  // As in the app, whose window no test drives.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false });
+    sessionStorage.setItem("postil.greeted", "1");
+  });
+  await page.reload();
+  await sheet.getByText("has no repository on GitHub").waitFor();
+  let asked = null;
+  // Without `gh` the banner says so first.
+  await page.route("**/api/hub", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), ghAvailable: true } });
+  });
+  await page.route("**/api/hub/publish", async (route) => {
+    asked = route.request().postDataJSON();
+    await route.fulfill({ status: 502, body: "gh repo create: name already exists" });
+  });
+  await sheet.getByLabel("Repository name").fill("tool");
+  await sheet.getByRole("button", { name: "Create repository" }).click();
+  await sheet.getByText("name already exists").waitFor();
+  assert.deepEqual([asked.name, asked.public], ["tool", false]);
+
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await page.locator("#toggle-hub").click();
+  const offer = page.locator("#hub").getByRole("button", { name: "Create repository…" });
+  await offer.waitFor();
+  assert.equal(await sheet.isVisible(), false, "asked once");
+  await offer.click();
+  await sheet.getByLabel("Repository name").waitFor();
+});
+
 test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
   const next = page.locator("#code-dock-next .dock-main");

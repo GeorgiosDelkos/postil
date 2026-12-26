@@ -2,7 +2,7 @@
 //! lanes' pipelines and the work they leave: `/api/hub`, `/api/autopilot`, `/api/lane`,
 //! `/api/lanes`, `/api/pipelines` and `/api/work`, with the bodies they read.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use super::Site;
 use super::http::{Reply, filled, not_found, on, parse_body, query_value, to_json};
 use super::pr_routes::parse_pr_number_query;
 use crate::error::{Error, Result};
+use crate::github::NewRepo;
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::run::pipeline::{
@@ -48,6 +49,24 @@ struct HubRepoRequest {
     path: Option<String>,
     #[serde(default)]
     selected: Option<bool>,
+}
+
+/// The body of `POST /api/hub/publish`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubPublishRequest {
+    /// The open project's root, as the page asked: another opened since is not put on GitHub.
+    root: PathBuf,
+    name: String,
+    public: bool,
+}
+
+/// The reply of `POST /api/hub/publish`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubPublishReply {
+    url: Option<String>,
+    push_error: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -287,6 +306,12 @@ impl Site {
                 "POST {\"action\": \"add\"|\"remove\"|\"select\"|\"selectAll\", ...}",
                 || self.hub_repos(body),
             ),
+            "/api/hub/publish" => on(
+                method,
+                &Method::POST,
+                "POST {\"root\": ..., \"name\": ..., \"public\": ...}",
+                || self.hub_publish(body),
+            ),
             "/api/hub/sync" => on(method, &Method::POST, "POST with no body", || {
                 self.hub.sync_all(self.triages_with_memory());
 
@@ -394,6 +419,31 @@ impl Site {
         }
 
         Ok(to_json(&self.hub_view()))
+    }
+
+    /// Puts the open project, which has no remote, on GitHub ([`HubManager::publish_repo`]).
+    ///
+    /// [`HubManager::publish_repo`]: crate::hub::HubManager::publish_repo
+    fn hub_publish(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubPublishRequest = parse_body(body, Error::BadRequest)?;
+        let repo = self.repo()?;
+        if repo.root() != request.root {
+            return Err(Error::ProjectChanged);
+        }
+
+        let new = NewRepo {
+            name: request.name.trim(),
+            public: request.public,
+        };
+        let outcome = self
+            .hub
+            .publish_repo(&repo, &new, self.triages_with_memory())?;
+        self.add_project(repo.root())?;
+
+        Ok(to_json(&HubPublishReply {
+            url: outcome.url,
+            push_error: outcome.push_error,
+        }))
     }
 
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {

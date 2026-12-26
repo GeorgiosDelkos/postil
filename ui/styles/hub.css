@@ -286,6 +286,15 @@ body.hub-mode > .divider {
   line-height: 1.5;
 }
 
+/* A banner with something to do about it. */
+.hub-banner:has(> .button) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
 .hub-banner.tone-info {
   border-color: var(--info-border);
   border-left-color: var(--info);
