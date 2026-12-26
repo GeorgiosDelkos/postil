@@ -16006,7 +16006,6 @@ test("finished work shows what it was asked, folded when long, and stays as it w
 
   await fold.locator("summary").click();
   await fold.locator("li").waitFor({ state: "hidden" });
-  await page.locator("#hub .item-back").click();
   await openLane(page, { hasText: "Tidy the slot lock" });
   await fold.locator("summary").waitFor();
   assert.equal(await fold.evaluate((node) => node.open), false);
