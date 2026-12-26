@@ -632,8 +632,10 @@ impl fmt::Display for Error {
             Self::InvalidNote(problem) => write!(f, "cannot save the note: {problem}"),
             Self::NoteTextChanged { path } => write!(
                 f,
-                "cannot save the note: the selected lines of {path} changed on disk since they \
-                 were shown (copy the note, press Escape, and select the lines again)"
+                "cannot save the note: the selected lines are not at that place in your own \
+                 {path} (if they are a run's changes, apply them first or ask its agent in a \
+                 follow-up; if the file changed, copy the note, press Escape and select the lines \
+                 again)"
             ),
             // The app never rewrites a record it cannot read, so what it holds is safe until the
             // engineer fixes or moves it.

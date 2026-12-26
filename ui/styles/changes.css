@@ -161,14 +161,50 @@ button.changes-number:focus-visible {
   margin: 8px 12px 10px;
 }
 
-/* The changes view's order and rating controls, in the pane's header beside the counts. */
+/* The changes view's order and rating controls, in the pane's header beside the counts. In a
+   column too narrow for them they scroll sideways, between the way back and the pane's button,
+   which stay in view; the title gives way first. They fade at the end, where there may be more,
+   and the inset keeps the last one and the focus rings out of that. */
 .meta:has(.segmented) {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
+.pane-header:has(.back-button) .code-header-right {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.pane-header:has(.back-button) .meta:has(.segmented) {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 4px 12px 4px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, var(--text) calc(100% - 12px), transparent);
+}
+
+.pane-header:has(.back-button) .meta::-webkit-scrollbar {
+  display: none;
+}
+
+.meta-counts {
+  flex: none;
+  white-space: nowrap;
+}
+
+.crumbs:has(> .back-button) {
+  flex-shrink: 1000;
+  min-width: 28px;
+}
+
+.crumbs > .back-button {
+  flex: none;
+}
+
 .meta .segmented {
+  flex: none;
   font-family: "Geist", system-ui, sans-serif;
 }
 
