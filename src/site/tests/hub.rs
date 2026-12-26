@@ -4131,6 +4131,7 @@ fn site_creating_repos(repo: &TempRepo) -> (Site, PathBuf) {
          [ \"$1 $2\" = \"repo create\" ] || exit 1\n\
          [ \"$(git rev-parse --git-dir)\" = .git ] || exit 1\n\
          echo \"$*\" >> \"$d/calls\"\n\
+         [ -f \"$d/fail-early\" ] && exit 1\n\
          git config \"url.$d/origin.git.insteadOf\" https://github.com/me/tool.git\n\
          git remote add origin https://github.com/me/tool.git\n\
          [ -f \"$d/fail-late\" ] && exit 1\n\
@@ -4214,6 +4215,8 @@ fn a_project_with_no_remote_is_put_on_github_pushed_and_listed_on_the_hub() {
     let head = git_in(&root, &["rev-parse", "HEAD"]);
     let branch = git_in(&root, &["branch", "--show-current"]);
     assert_eq!(git_in(&bare, &["rev-parse", branch.trim()]), head);
+    let upstream = git_in(&root, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
+    assert_eq!(upstream.trim(), format!("origin/{}", branch.trim()));
     assert!(site.hub.is_monitored(&root.to_string_lossy()));
     assert!(local_only(&site).is_null());
 
@@ -4298,6 +4301,37 @@ fn a_gh_that_fails_once_origin_is_set_has_made_the_repository() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert!(reply["pushError"].is_string(), "{reply}");
     assert!(site.hub.is_monitored(&root.to_string_lossy()));
+}
+
+#[test]
+fn a_gh_that_makes_no_repository_is_an_error_and_lists_nothing() {
+    let repo = TempRepo::new("hub-publish-early");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    fs::write(gh.join("fail-early"), "").unwrap();
+    let root = repo.root.canonicalize().unwrap();
+
+    let (status, reply) = publish(&site, &root);
+    assert!(!status.is_success(), "{reply}");
+    assert!(!site.hub.is_monitored(&root.to_string_lossy()));
+    assert!(local_only(&site)["head"].is_string(), "still offered");
+}
+
+#[test]
+fn a_detached_head_is_put_on_github_with_nothing_pushed() {
+    let repo = TempRepo::new("hub-publish-detached");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    git_in(&gh, &["init", "--quiet", "--bare", "origin.git"]);
+    let root = repo.root.canonicalize().unwrap();
+    git_in(&root, &["checkout", "--quiet", "--detach"]);
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_null(), "{reply}");
+    assert_eq!(git_in(&gh.join("origin.git"), &["for-each-ref"]), "");
 }
 
 #[test]

@@ -690,6 +690,20 @@ fn create_repo_is_private_unless_public_and_refuses_what_gh_would_read_otherwise
 }
 
 #[test]
+fn a_repo_create_out_of_time_says_the_repository_may_be_there() {
+    let said = |message: &str| {
+        let error = Error::GitHub {
+            command: "gh repo create".to_owned(),
+            message: message.to_owned(),
+        };
+        maybe_made(error, "tool").to_string()
+    };
+
+    assert!(said("timed out after 45 s").contains("may have made tool"));
+    assert!(!said("name already exists").contains("may have made"));
+}
+
+#[test]
 fn close_issue_passes_reason_flag() {
     let gh = FakeGh::new("gh-close-issue");
     gh.answer("issue-close", "", "", 0);

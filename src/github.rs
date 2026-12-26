@@ -109,19 +109,25 @@ pub(crate) fn create_repo(
     let args = [
         "repo", "create", new.name, visibility, "--source", ".", "--remote", "origin",
     ];
-    let printed = run(program, dir, search_path, &args, None).map_err(|error| match error {
-        // Ended by the limit, `gh` may have been past the making.
+    let printed =
+        run(program, dir, search_path, &args, None).map_err(|error| maybe_made(error, new.name))?;
+
+    Ok(last_url_line(&printed, "/"))
+}
+
+/// `error` of `gh repo create`, which says so when the repository `name` may be there all the
+/// same: ended by the time limit, `gh` may have been past the making.
+fn maybe_made(error: Error, name: &str) -> Error {
+    match error {
         Error::GitHub { command, message } if message.starts_with("timed out") => Error::GitHub {
             command,
             message: format!(
-                "{message}. GitHub may have made {} all the same: look there before you try again",
-                new.name
+                "{message}. GitHub may have made {name} all the same: look there before you try \
+                 again"
             ),
         },
         error => error,
-    })?;
-
-    Ok(last_url_line(&printed, "/"))
+    }
 }
 
 /// Whether `name` is `NAME` or `OWNER/NAME` as GitHub keeps them, each part starting with no
