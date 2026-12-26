@@ -121,7 +121,8 @@ function pathOf(line) {
 
 // A side's path from `a/x`, `b/x` or a quoted `"b/x"`, without its prefix.
 function sidePath(text, prefix) {
-  const path = unquote(text);
+  // git ends a path with a space in it, unquoted, with a tab.
+  const path = unquote(text.replace(/\t$/, ""));
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 

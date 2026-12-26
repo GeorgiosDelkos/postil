@@ -3874,6 +3874,17 @@ test("with two repositories, the one not open merges its pull request in place, 
     url: "https://github.com/o/api/pull/23",
     headRef: "postil/R57",
     baseRef: "main",
+    headOid: "abc",
+    // Read as trivial, so its merge leads.
+    brief: {
+      headOid: "abc",
+      writtenAt: 1,
+      agent: "Claude",
+      needsReview: false,
+      reason: "A small fix",
+      summary: "Rounds once.",
+      lookAt: [],
+    },
     linkedIssues: [22],
     mergeable: "MERGEABLE",
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
@@ -13110,12 +13121,12 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
 
-  // With no check run and no review, nothing says the merge is next: Merge is at hand, not
-  // leading, as the thread's own Merge while its checks are not clear.
+  // With no review done and nothing that says it needs none, the review leads: Merge is at
+  // hand beside it.
   const dock = page.locator("#hub .hub-stage-workbench > .dock .dock-acts");
   const mergeBtn = dock.locator('button[data-focus-key="merge-stage:R81"]');
   await mergeBtn.waitFor();
-  assert.equal(await dock.locator(".dock-main").count(), 0);
+  assert.match(await dock.locator(".is-main").innerText(), /^Review/);
   assert.equal(await page.locator("#hub").getByRole("button", { name: "Merge…" }).count(), 0);
   await mergeBtn.click();
   assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
@@ -13657,6 +13668,17 @@ test("a draft its thread opened, marked ready elsewhere than in the thread, is m
     isDraft: true,
     headRef: "postil/R97",
     baseRef: "main",
+    headOid: "abc",
+    // Read as trivial, so its merge leads.
+    brief: {
+      headOid: "abc",
+      writtenAt: 1,
+      agent: "Claude",
+      needsReview: false,
+      reason: "A small fix",
+      summary: "Rounds once.",
+      lookAt: [],
+    },
     linkedIssues: [97],
     mergeable: "MERGEABLE",
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
@@ -15512,4 +15534,140 @@ test("an issue's evaluation says which open issue it repeats, quietly, where its
     await hub.locator(".hub-ai-eval-summary").textContent(),
     "Asks again for the export in CSV.",
   );
+});
+
+test("a pull request's page tells its reviewer whether it needs a review, where to look, what it changes and why", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const head = "a".repeat(40);
+  const ago = new Date(Date.now() - 3_600_000).toISOString();
+  const pull = (number, title, needsReview, extra = {}) => ({
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number,
+    title,
+    body: "Moves the action.\n\n<details>\n<summary>Release notes</summary>\n\nFixed a leak\n\n</details>\n\n[//]: # (dependabot-start)",
+    url: `https://github.com/o/r/pull/${number}`,
+    labels: ["dependencies"],
+    assignees: [],
+    author: "app/dependabot",
+    createdAt: ago,
+    updatedAt: ago,
+    headRef: "bump",
+    headOid: head,
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeState: "CLEAN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 2,
+    checksState: "passing",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+    priority: "P3",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    brief: {
+      headOid: head,
+      writtenAt: Math.floor(Date.now() / 1000),
+      agent: "Claude",
+      needsReview,
+      reason: needsReview ? "Changes a workflow" : "A patch update",
+      summary: "Moves `install-action` to 2.91.1.",
+      lookAt: needsReview ? [{ path: "ci.yml", note: "The commit it is pinned to" }] : [],
+    },
+    ...extra,
+  });
+  let items = [pull(55, "Bump the action", true), pull(56, "Bump the lock file", false)];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        ghAvailable: true,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/hub\/evaluate/, (route) => {
+    const { number } = route.request().postDataJSON();
+
+    return route.fulfill({ json: items.find((each) => each.number === number) });
+  });
+  const asked = [];
+  const file = (name, lines) =>
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1,${lines} @@\n-old\n` +
+    "+new\n".repeat(lines);
+  await page.route(/\/api\/hub\/pull\/diff/, (route) => {
+    const number = new URL(route.request().url()).searchParams.get("number");
+    asked.push(number);
+
+    return route.fulfill({ json: { diff: file("ci.yml", 1) + file("long.txt", 100), cut: 1 } });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::55`);
+
+  // It opens on a red Review, which leads; the merge waits beside it on its own stage.
+  const hub = page.locator("#hub");
+  const step = (id) => hub.locator(`.spine-stage[data-stage-id="${id}"]`);
+  await hub.locator('.spine-stage.tone-fail[aria-current="step"]', { hasText: "Review" }).waitFor();
+  const brief = hub.locator(".brief.tone-fail");
+  assert.match(await brief.innerText(), /Needs a review\s+·\s+Changes a workflow/);
+  assert.match(await brief.innerText(), /Moves install-action to 2\.91\.1\./);
+
+  // Its files are closed, being long; the place to look at opens its own, with the note in it.
+  await hub.locator(".brief-file").nth(1).waitFor();
+  assert.equal(await hub.locator(".brief-file[open]").count(), 0);
+  await hub.locator(".brief-path").click();
+  const open = hub.locator(".brief-file[open]");
+  assert.equal(await open.getAttribute("data-path"), "ci.yml");
+  assert.equal(await open.locator(".brief-note").innerText(), "The commit it is pinned to");
+  assert.equal(await open.locator(".changes-line.add .changes-text").innerText(), "new");
+  assert.match(await hub.locator(".brief-changes").innerText(), /1 more file on GitHub/);
+
+  const about = hub.locator(".brief-about");
+  assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
+  assert.doesNotMatch(await about.innerText(), /dependabot-start/);
+
+  // An update of the Hub leaves what was opened open, and reads the diff no second time.
+  await about.locator("details summary", { hasText: "Release notes" }).click();
+  items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await about.locator(".hub-label-chip", { hasText: /^ci$/ }).waitFor();
+  assert.equal(await open.count(), 1);
+  assert.equal(await about.locator("details[open]").count(), 1);
+  assert.deepEqual(asked, ["55"]);
+
+  await step("merge").click();
+  const dock = hub.locator(".dock-acts");
+  await dock.locator(".is-main", { hasText: "Review" }).waitFor();
+  assert.equal(await dock.locator("button:not(.is-main)", { hasText: "Merge" }).isEnabled(), true);
+  assert.equal(await brief.count(), 1);
+
+  // A trivial one opens on Merge, which leads, past a green Review.
+  await openLane(page, `pr:${repo.root}::56`);
+  await hub.locator('.spine-stage[aria-current="step"]', { hasText: "Merge" }).waitFor();
+  assert.equal(await step("review_ci").getAttribute("data-state"), "done");
+  await dock.locator(".is-main", { hasText: "Merge" }).waitFor();
+  assert.match(await hub.locator(".brief.tone-done").innerText(), /Trivial, no review needed/);
+
+  // Pushed to since, the brief is of an older commit: grey, and the review leads again.
+  items = items.map((each) => ({ ...each, headOid: "b".repeat(40), revision: "2" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await hub.locator(".brief.tone-rest", { hasText: "Not evaluated yet" }).waitFor();
+  await hub.locator(".spine-stage.tone-rest", { hasText: "Review" }).waitFor();
 });

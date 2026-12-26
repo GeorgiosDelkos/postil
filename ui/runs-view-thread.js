@@ -21,6 +21,7 @@ import { markReadyPill } from "./mark-ready.js";
 import {
   evaluatePostedPrReview,
   prNextStep,
+  reviewComesFirst,
   reviewStanding,
   summarizePostFixReview,
 } from "./review-standing.js";
@@ -242,23 +243,27 @@ export function threadWork({
     const pr = record?.pullRequest ?? null;
     const runAt = (id) => Number(String(id ?? "").slice(1)) || 0;
 
-    return reviewStanding({
+    const posted = evaluatePostedPrReview({
+      reviewSubmitted: submitted,
+      fixPipeline: fix,
+      thread: record,
+      prItem,
+      pr,
+      ahead: commitsOf(record) === "push",
+    });
+    const standing = reviewStanding({
       postFix: summarizePostFixReview(review),
       lane: [pipeline],
       reader,
       submitted,
-      posted: evaluatePostedPrReview({
-        reviewSubmitted: submitted,
-        fixPipeline: fix,
-        thread: record,
-        prItem,
-        pr,
-        ahead: commitsOf(record) === "push",
-      }),
+      posted,
       prItem,
       workAt: Math.max(0, ...(workIds ?? []).map(runAt)),
       fixNewer: Boolean(fix && reader && (fix.createdAt ?? 0) >= (reader.createdAt ?? 0)),
     });
+
+    // Whether a fix of what the review found was pushed, too: the merge then comes next.
+    return { ...standing, fixed: posted.fixedAfterReview };
   }
 
   // What can be done with the work of thread `root`, from its `record`: `info` for the quiet line
@@ -368,11 +373,22 @@ export function threadWork({
       // Push and Mark ready, which the server refuses half merged, are not put forward.
       // Out of date, nothing leads either: no push can send the commits, and a merge, which
       // would end the thread, is refused while they are not pushed.
-      const next = merging || outdated ? null : prNextStep({ ahead, isDraft, standing });
+      const reviewFirst = reviewComesFirst(prNumber ? hubPrOf(Number(prNumber)) : null, {
+        standing,
+        fixed: Boolean(standing?.fixed),
+      });
+      // Nothing is the main thing to do while the checks run or fail; Merge stays at hand. So it
+      // does with no reviewer to start, as a review of a ready one is made elsewhere then.
+      const isChecked = ["clear", null].includes(standingOf(record));
+      const step = {
+        ahead,
+        isDraft,
+        standing,
+        reviewFirst: reviewFirst && isChecked && Boolean(reviewControl),
+      };
+      const next = merging || outdated ? null : prNextStep(step);
       const unreviewed = next === "review" || next === "fix";
-
-      // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
-      const held = !["clear", null].includes(standingOf(record));
+      const held = !isChecked || (next === "merge" && reviewFirst);
 
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl && !unreviewed) (ahead ? acts : more).push(reviewControl);
@@ -416,7 +432,7 @@ export function threadWork({
       if (unreviewed) {
         // Mark ready stands by the review, asking twice; with no reviewer to start, alone.
         // What a review found is dealt with in its own section: nothing leads over that.
-        acts.push(buttons.ready);
+        if (buttons.ready) acts.push(buttons.ready);
         if (reviewControl && next === "review") {
           reviewControl.classList.add("is-main");
           reviewControl.firstChild.prepend(uiIcon("shieldCheck"));

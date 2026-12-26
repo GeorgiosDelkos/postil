@@ -24,7 +24,7 @@ use crate::settings::{CapabilityTier, Settings};
 use crate::written;
 
 mod diff;
-pub(crate) use diff::LeftOut;
+pub(crate) use diff::{LeftOut, changed_file, sections};
 
 /// Execution lane chosen for an issue or pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

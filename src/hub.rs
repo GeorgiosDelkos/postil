@@ -2,6 +2,7 @@
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
 pub(crate) mod blocked;
+pub(crate) mod brief;
 mod cache;
 mod ended;
 pub(crate) mod eval;
@@ -233,6 +234,9 @@ pub(crate) struct HubItem {
     /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
+    /// What an evaluation of a pull request tells its reviewer, of the commit it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) brief: Option<brief::PrBrief>,
     /// True while a background AI evaluation is currently running for this item (never persisted).
     #[serde(
         skip_deserializing,
@@ -1065,13 +1069,12 @@ impl Inner {
             .filter(|state| state.generation == generation)
     }
 
-    /// The items of each selected repository that holds an issue.
-    fn items_with_issues(&self) -> Vec<Vec<HubItem>> {
+    /// The items of each selected repository.
+    fn items_of_selected(&self) -> Vec<Vec<HubItem>> {
         self.repos
             .iter()
             .filter(|repo| repo.selected)
             .filter_map(|repo| self.by_path.get(&repo.path))
-            .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
             .map(|state| state.items.clone())
             .collect()
     }
@@ -2161,15 +2164,30 @@ impl HubManager {
         eval::AiEvalApply::Applied
     }
 
-    /// Returns all currently cached open issues across selected monitored repositories, stamped
-    /// with any open pull request in the same repository that already closes the issue.
-    pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
-        let per_repo = lock(&self.inner).items_with_issues();
+    /// Stores what an evaluation tells the reviewer of `read`, a pull request as the evaluation
+    /// read it, unless it is at another commit or on another base by now.
+    pub(crate) fn set_pr_brief(&self, read: &HubItem, brief: &brief::PrBrief) {
+        self.change_item(
+            &read.repo_path,
+            |item| {
+                item.is(WorkKind::PullRequest, read.number)
+                    && item.head_oid == read.head_oid
+                    && item.base_ref == read.base_ref
+            },
+            |slot| slot.brief = Some(brief.clone()),
+        );
+    }
+
+    /// Returns all currently cached open issues and pull requests across selected monitored
+    /// repositories, each issue stamped with any open pull request in the same repository that
+    /// already closes it.
+    pub(crate) fn open_items_for_eval(&self) -> Vec<HubItem> {
+        let per_repo = lock(&self.inner).items_of_selected();
 
         let mut out = Vec::new();
         for mut repo_items in per_repo {
             stamp_linked_prs(&mut repo_items);
-            out.extend(repo_items.into_iter().filter(|i| i.kind == WorkKind::Issue));
+            out.append(&mut repo_items);
         }
 
         out
@@ -2211,14 +2229,16 @@ impl HubManager {
     }
 
     /// Cheap check (no repo opening or pipeline disk I/O) for whether any selected repository
-    /// currently holds an open issue without a linked open pull request.
-    pub(crate) fn has_open_issue_without_linked_pr(&self) -> bool {
-        let per_repo = lock(&self.inner).items_with_issues();
+    /// currently holds an open issue without a linked open pull request, or a pull request
+    /// that lacks its brief.
+    pub(crate) fn has_item_to_evaluate(&self) -> bool {
+        let per_repo = lock(&self.inner).items_of_selected();
         per_repo.into_iter().any(|repo_items| {
             let linked = linked_prs_by_issue(&repo_items);
-            repo_items
-                .iter()
-                .any(|item| item.kind == WorkKind::Issue && !linked.contains_key(&item.number))
+            repo_items.iter().any(|item| match item.kind {
+                WorkKind::Issue => !linked.contains_key(&item.number),
+                WorkKind::PullRequest => brief::lacks_brief(item),
+            })
         })
     }
 

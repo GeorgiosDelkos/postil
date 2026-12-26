@@ -349,7 +349,7 @@ fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
         .join(format!("PR{number}.json"))
 }
 
-fn parse_pr_number_query(query: &str) -> Result<u64> {
+pub(super) fn parse_pr_number_query(query: &str) -> Result<u64> {
     let raw = given(query, "number", "<pull-request-number>")?;
     raw.trim()
         .parse::<u64>()

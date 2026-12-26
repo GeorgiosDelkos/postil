@@ -463,7 +463,7 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
     hubItem: { kind: "pullRequest", number: 7, isDraft: false, checks: [], reviewDecision: null },
   });
   assert.equal(unreviewedPr.defaultStageId, "review_ci");
-  assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "upcoming");
+  assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.equal(unreviewedPr.stages.find((s) => s.id === "merge").state, "upcoming");
 
   // After Post Review & Fix completes and pushes, Review & CI is done and Merge is the final step,
@@ -669,10 +669,9 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
         settling,
       },
     }).stages.find((s) => s.id === "review_ci");
-  // Not reviewed, its passing checks let it be merged; the review step is not done (#246).
   assert.deepEqual(
     [stage("SUCCESS", false).state, stage("SUCCESS", false).next],
-    ["upcoming", "merge"],
+    ["attention", "review"],
   );
   for (const before of ["SUCCESS", "FAILURE", "ACTION_REQUIRED"]) {
     for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
@@ -922,6 +921,8 @@ test("the Review stage says what it waits for, and never Mark ready over an open
   assert.equal(prNextStep({ isDraft: true, standing: { state: "open" } }), "fix");
   assert.equal(prNextStep({ isDraft: true, standing: { state: "done" } }), "ready");
   assert.equal(prNextStep({ isDraft: false }), "merge");
+  assert.equal(prNextStep({ isDraft: false, reviewFirst: true }), "review");
+  assert.equal(prNextStep({ isDraft: false, reviewFirst: true, ahead: true }), "push");
 });
 
 // A pull request that is not a draft, with one check of `conclusion` and what `extra` adds.
@@ -1117,13 +1118,13 @@ test("commits made on a head the pull request moved on from lead to no push", ()
   // Out of date, the item waits for what the pull request does, as one with nothing to push:
   // as one whose head is the tip, pushed from elsewhere.
   const says = (stage) => [stage.next, stage.headline];
-  assert.deepEqual(says(at("ddd")), ["review", "Awaiting review or CI checks"]);
-  assert.deepEqual(says(at("ccc")), ["review", "Awaiting review or CI checks"]);
+  assert.deepEqual(says(at("ddd")), ["review", "Not reviewed · Not evaluated"]);
+  assert.deepEqual(says(at("ccc")), ["review", "Not reviewed · Not evaluated"]);
 });
 
-// #246: a ready pull request whose checks pass and that nobody reviewed opens on Merge, but its
-// Review step is not drawn done while its card says it was not reviewed.
-test("a pull request merged on passing checks alone does not show its review as done", () => {
+// #246: a ready pull request whose checks pass and that nobody reviewed does not show its Review
+// step as done, unless its evaluation found it trivial: it then opens on Merge.
+test("a pull request nobody reviewed leads to its review, or to the merge when it is trivial", () => {
   const pr = (extra = {}) => ({
     id: "pr:/repo::21",
     kind: "pr",
@@ -1143,12 +1144,55 @@ test("a pull request merged on passing checks alone does not show its review as 
   const unreviewed = buildItemTimeline(pr());
   const review = unreviewed.stages.find((s) => s.id === "review_ci");
   const merge = unreviewed.stages.find((s) => s.id === "merge");
-  assert.equal(review.state, "upcoming");
-  assert.equal(review.next, "merge");
+  assert.deepEqual([review.state, review.tone, review.next], ["attention", "rest", "review"]);
   assert.equal(review.review.state, "none");
-  assert.match(review.headline, /^Not reviewed · /);
-  assert.equal(merge.state, "attention");
-  assert.equal(unreviewed.defaultStageId, "merge");
+  assert.match(review.headline, /^Not reviewed · Not evaluated · /);
+  assert.equal(merge.state, "upcoming");
+  assert.equal(unreviewed.defaultStageId, "review_ci");
+
+  const evaluated = (needsReview, extra = {}) =>
+    buildItemTimeline(
+      pr({
+        headOid: "abc",
+        brief: { headOid: "abc", needsReview, reason: "Changes a workflow" },
+        ...extra,
+      }),
+    );
+  const says = ({ stages, defaultStageId }) => {
+    const { state, tone, next } = stages.find((s) => s.id === "review_ci");
+
+    return [state, tone, next, defaultStageId];
+  };
+  const needed = evaluated(true);
+  assert.deepEqual(says(needed), ["attention", "fail", "review", "review_ci"]);
+  assert.equal(
+    needed.stages.find((s) => s.id === "review_ci").headline,
+    "Needs a review · Changes a workflow",
+  );
+  assert.deepEqual(says(evaluated(false)), ["done", null, "merge", "merge"]);
+  assert.deepEqual(says(evaluated(false, { checks: [] })), ["done", null, "merge", "merge"]);
+
+  // What stands in the way of a merge comes first, and a review that is done ends the question.
+  const failing = [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }];
+  assert.equal(says(evaluated(false, { checks: failing }))[2], "fix-ci");
+  assert.equal(says(evaluated(false, { mergeable: "CONFLICTING" }))[2], "fix-ci");
+  assert.deepEqual(says(evaluated(true, { reviewDecision: "APPROVED" })), [
+    "done",
+    null,
+    "merge",
+    "merge",
+  ]);
+  const required = evaluated(true, { reviewDecision: "REVIEW_REQUIRED" });
+  assert.deepEqual(says(required).slice(0, 3), ["attention", "fail", "review"]);
+
+  // A review made here ends the question too, with or without checks to pass.
+  const clean = pr({ headOid: "abc", checks: [], brief: { headOid: "abc", needsReview: true } });
+  clean.postFixReview = {
+    stages: [{ id: "R30", status: "ended", endReason: "end_turn" }],
+    outcome: { tone: "done", label: "No findings" },
+    findings: [],
+  };
+  assert.deepEqual(says(buildItemTimeline(clean)), ["done", null, "merge", "merge"]);
 
   const approved = buildItemTimeline(pr({ reviewDecision: "APPROVED" }));
   assert.equal(approved.stages.find((s) => s.id === "review_ci").state, "done");
@@ -1165,8 +1209,8 @@ test("a pull request merged on passing checks alone does not show its review as 
   assert.equal(posted("approve").review.state, "done");
   const asked = posted("requestChanges");
   assert.deepEqual(
-    [asked.state, asked.review.state, asked.review.why],
-    ["upcoming", "open", "changes"],
+    [asked.state, asked.next, asked.review.state, asked.review.why],
+    ["attention", "review", "open", "changes"],
   );
   assert.match(asked.headline, /^Changes requested · /);
 });

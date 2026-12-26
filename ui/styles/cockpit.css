@@ -2229,6 +2229,275 @@ button.sheet-row:hover {
   resize: none;
 }
 
+/* What a pull request is, for its reviewer (pr-brief.js): whether it needs a review, what it
+   changes, and its words. */
+.brief,
+.brief-changes,
+.brief-about {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.brief {
+  border: 1px solid color-mix(in srgb, var(--c) 32%, var(--border));
+  box-shadow: none;
+}
+
+.brief > .hero {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.brief .hero-sub {
+  white-space: normal;
+}
+
+.brief-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-top: 1px solid var(--border);
+  line-height: 24px;
+}
+
+.brief-summary {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-md);
+}
+
+.brief-look {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.brief-look li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.brief-look .ui-icon,
+.brief-note .ui-icon,
+.brief-flag .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--attention);
+}
+
+.brief-look .ui-icon {
+  margin: 4px;
+}
+
+.brief-look-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  min-width: 0;
+}
+
+.brief-path {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--info);
+  font: var(--code-font-size)/24px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brief-path:hover {
+  text-decoration: underline;
+}
+
+.brief-path.is-missing {
+  color: inherit;
+  text-decoration: none;
+}
+
+.brief-by,
+.brief-quiet {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.brief-section-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 16px;
+}
+
+.brief-section-head > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--info);
+}
+
+.brief-section-head strong {
+  color: var(--text-strong);
+}
+
+.brief-size {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.brief-section-head .brief-size {
+  margin-left: auto;
+}
+
+.brief-size .is-added {
+  color: var(--added);
+}
+
+.brief-size .is-removed {
+  color: var(--removed);
+}
+
+/* How much of the change adds and how much removes. */
+.brief-bar {
+  width: 72px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--removed);
+}
+
+.brief-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--added);
+}
+
+.brief-file {
+  border-top: 1px solid var(--border);
+  scroll-margin-top: 12px;
+}
+
+.brief-file > summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 16px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.brief-file > summary::-webkit-details-marker {
+  display: none;
+}
+
+.brief-file > summary:hover {
+  background: var(--hover);
+}
+
+.brief-file > summary > .ui-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+.brief-file > summary > .brief-chevron {
+  color: var(--text-muted);
+  transition: transform 160ms;
+}
+
+.brief-file:not([open]) > summary > .brief-chevron {
+  transform: rotate(-90deg);
+}
+
+.brief-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font: var(--code-font-size)/24px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brief-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--attention);
+}
+
+.brief-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 16px;
+  background: color-mix(in srgb, var(--attention) 10%, var(--surface));
+  line-height: 20px;
+}
+
+.brief-note .ui-icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.brief-diff {
+  padding-bottom: 8px;
+  background: var(--canvas);
+}
+
+.brief-diff .changes-line {
+  grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr);
+}
+
+.brief-more {
+  display: flex;
+  margin: 8px auto 0;
+}
+
+.brief-says {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.brief-about .about-facts {
+  padding: 0 16px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brief-about .hub-insp-desc {
+  min-height: 0;
+  max-height: none;
+  padding: 16px;
+  border: 0;
+  background: none;
+  resize: none;
+}
+
+.brief-about.is-folded .hub-insp-desc {
+  max-height: 360px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, var(--canvas) 75%, transparent);
+}
+
+.brief-about > .pill {
+  display: flex;
+  margin: 0 auto 12px;
+}
+
 /* What waits behind an icon: the open one shows under the row. */
 .peeks,
 .detail-tabs {
@@ -3413,11 +3682,7 @@ body.welcome-mode > .hub {
 
 /* As the screen shows, its parts come in one after another, the left page first. */
 .welcome.is-arriving
-  :is(
-    .welcome-epigraph > *,
-    .welcome-contents > :not(.project-tiles),
-    .project-tiles > *
-  ) {
+  :is(.welcome-epigraph > *, .welcome-contents > :not(.project-tiles), .project-tiles > *) {
   animation: welcome-rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 

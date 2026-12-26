@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use wry::http::Method;
 
 use super::Site;
-use super::http::{Reply, not_found, on, parse_body, query_value, to_json};
+use super::http::{Reply, filled, not_found, on, parse_body, query_value, to_json};
+use super::pr_routes::parse_pr_number_query;
 use crate::error::{Error, Result};
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
@@ -17,6 +18,9 @@ use crate::run::pipeline::{
     ApproveGateRequest, PipelineRun, ReviseGateRequest, StartPipelineRequest,
 };
 use crate::settings::Settings;
+
+/// Most bytes of a pull request's diff the page is sent ([`Site::hub_pull_diff`]).
+const MAX_PULL_DIFF_BYTES: usize = 1024 * 1024;
 
 /// The body of `POST /api/lane/retry`.
 #[derive(Debug, Deserialize)]
@@ -294,6 +298,12 @@ impl Site {
                 "POST {\"repo\": ..., \"kind\": ..., \"number\": ...}",
                 || self.hub_evaluate(body),
             ),
+            "/api/hub/pull/diff" => on(
+                method,
+                &Method::GET,
+                "GET ?repo=<path>&number=<pull request>",
+                || self.hub_pull_diff(query),
+            ),
             "/api/hub/issues" => on(
                 method,
                 &Method::POST,
@@ -419,6 +429,48 @@ impl Site {
         }
 
         Ok(to_json(&item))
+    }
+
+    /// Replies to `GET /api/hub/pull/diff?repo=<path>&number=<n>`: the diff of an open pull
+    /// request of any repository the Hub lists, as GitHub has it now, for the page to show what
+    /// the pull request changes. Of a long one its start, up to a whole file, with `cut` how
+    /// many files are left out.
+    fn hub_pull_diff(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct PullDiff<'a> {
+            diff: &'a str,
+            cut: usize,
+        }
+
+        let repo_path = filled(query, "repo", "<path>")?;
+        let number = parse_pr_number_query(query)?;
+        let item = self
+            .hub
+            .find_item(&repo_path, WorkKind::PullRequest, number)
+            .ok_or_else(|| {
+                Error::BadRequest(format!("pull request #{number} not found in {repo_path}"))
+            })?;
+        let (gh, search_path) = self.gh()?;
+        let root = Path::new(&item.repo_path);
+        let diff = crate::github::pr_diff(&gh, root, &search_path, number)?;
+
+        let parts = crate::lane::sections(&diff);
+        let mut shown = 0;
+        let whole = parts
+            .iter()
+            .take_while(|part| {
+                shown += part.len();
+
+                shown <= MAX_PULL_DIFF_BYTES
+            })
+            .count();
+        let end = parts[..whole].iter().map(|part| part.len()).sum::<usize>();
+        let start = diff.len() - parts.iter().map(|part| part.len()).sum::<usize>();
+
+        Ok(to_json(&PullDiff {
+            diff: &diff[start..start + end],
+            cut: parts.len() - whole,
+        }))
     }
 
     fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {

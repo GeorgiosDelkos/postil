@@ -2,16 +2,23 @@
 
 import { countText } from "./dom.js";
 import {
+  briefOf,
   checksRanOn,
   closedWords,
   isConflictingPr,
   mergeHold,
+  reviewNeed,
   summarizePrReadiness,
   unpushedState,
 } from "./hub.js";
 import { isLive } from "./run.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
-import { evaluatePostedPrReview, findingsCountOf, reviewStanding } from "./review-standing.js";
+import {
+  evaluatePostedPrReview,
+  findingsCountOf,
+  reviewComesFirst,
+  reviewStanding,
+} from "./review-standing.js";
 import { effectivePullRequest, keepsUnpushed, pullRequestFacts } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 
@@ -144,6 +151,10 @@ export function buildReviewAndCiStage({
     ),
   });
 
+  // Reviewed as it is, by whoever: it needs no other review before the merge.
+  const isReviewed =
+    standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
+
   // What the review found counts until the work is changed: after that it is of before.
   const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
 
@@ -151,6 +162,9 @@ export function buildReviewAndCiStage({
   let headline = "Waiting for pull request";
   let subline = "";
   let preview = "";
+
+  // The colour of the stage, when it is not its state's: "fail" for a review that is needed.
+  let tone = null;
 
   // Failed for what GitHub says of the pull request, not for a run of Postil's.
   let byChecks = false;
@@ -300,30 +314,32 @@ export function buildReviewAndCiStage({
       state = "upcoming";
       next = standing.state === "done" ? "wait" : "review";
       headline = hold.says;
+      if (next === "review" && reviewNeed(prItem) === "review") {
+        state = "attention";
+        tone = "fail";
+      }
     } else if (prOpen && hold) {
       state = hold.waits ? "active" : "attention";
       next = hold.waits ? "wait" : "hold";
       headline = hold.says;
-    } else if (
-      prOpen &&
-      ((readiness?.counts.passed ?? 0) > 0 ||
-        prItem?.reviewDecision === "APPROVED" ||
-        fixedAfterReview ||
-        reviewClearedWithoutFix)
-    ) {
+    } else if (prOpen && (prItem || fixedAfterReview || reviewClearedWithoutFix)) {
       // Its checks alone let it be merged, but the review step is done only once it was
-      // reviewed, as the stage's own card says (#246).
-      const reviewed =
-        standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
-      state = reviewed ? "done" : "upcoming";
-      next = "merge";
-      headline = fixedAfterReview
-        ? "Review posted & fixes pushed · ready to merge"
-        : !reviewed
-          ? [unreviewedSays(standing), readiness?.failures.detail].filter(Boolean).join(" · ")
+      // reviewed, as the stage's own card says (#246), or its evaluation found it trivial.
+      if (isReviewed) {
+        state = "done";
+        next = "merge";
+        headline = fixedAfterReview
+          ? "Review posted & fixes pushed · ready to merge"
           : (readiness?.counts.passed ?? 0) > 0
             ? `All clear · ${readiness.failures.detail}`
-            : "Review approved · ready to merge";
+            : prItem?.reviewDecision === "APPROVED"
+              ? "Review approved · ready to merge"
+              : "Reviewed · ready to merge";
+      } else {
+        ({ state, tone, next, headline } = unreviewedStands(prItem, standing));
+        const passed = (readiness?.counts.passed ?? 0) > 0 && tone !== "fail";
+        if (passed) headline = `${headline} · ${readiness.failures.detail}`;
+      }
     } else if (prOpen) {
       state = "upcoming";
       next = "review";
@@ -335,12 +351,18 @@ export function buildReviewAndCiStage({
     id: "review_ci",
     title: "Review & CI",
     state,
+    tone,
     byChecks,
     // The pull request's checks fail, whatever the stage waits for first.
     checksFailing: Boolean(hasPr && prOpen && hasFailingCi),
     unpushedFix: hasPr && prOpen ? unpushedFix : null,
     next,
     review: standing,
+    // Whether a review of the work as it is now ended the question of whether it needs one. What
+    // one found, and nobody dealt with, keeps it open whoever else approved.
+    reviewed: Boolean(
+      hasPr && prOpen && (standing.state === "done" || (isReviewed && next !== "fix")),
+    ),
     prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
     headline,
     subline,
@@ -396,6 +418,41 @@ function draftSays(reviewState, ciRan) {
   }
 }
 
+// How the Review stage of pull request `prItem` stands, which GitHub would merge and nobody
+// reviewed as it is now: `{ state, tone, next, headline }`. Its evaluation says whether it needs
+// a review; until it does, the review leads.
+function unreviewedStands(prItem, standing) {
+  if (prItem && !reviewComesFirst(prItem, { standing })) {
+    return { state: "done", tone: null, next: "merge", headline: "Trivial, no review needed" };
+  }
+
+  const need = reviewNeed(prItem);
+  if (standing.state === "open" || need === "review") {
+    const why = briefOf(prItem)?.reason;
+    const headline =
+      standing.state === "none" ? "Needs a review" : `${unreviewedSays(standing)} · review it`;
+
+    return {
+      state: "attention",
+      tone: "fail",
+      next: "review",
+      headline: [headline, why].filter(Boolean).join(" · "),
+    };
+  }
+
+  // Nothing says that it can go unread, so it waits for the engineer; its evaluation, which is
+  // under way, may say so in a moment.
+  const isEvaluating = need === "evaluating";
+  const known = isEvaluating ? "Evaluating whether it needs a review" : "Not evaluated";
+
+  return {
+    state: isEvaluating ? "upcoming" : "attention",
+    tone: "rest",
+    next: "review",
+    headline: `${unreviewedSays(standing)} · ${known}`,
+  };
+}
+
 // What the Review stage of a pull request that can be merged says of a review not done, as
 // its card does (mark-ready.js, `saysOf`).
 function unreviewedSays(standing) {
@@ -418,6 +475,7 @@ export function buildMergeStage({
   ownerPipeline,
   thread,
   reviewCiNext,
+  checksFailing = false,
   hasPr,
   skippedByLocalEnd,
   mergesHere = null,
@@ -462,6 +520,8 @@ export function buildMergeStage({
     headline = "Mark Ready & pass CI before merging";
   } else if (hasPr && prOpen && hold) {
     headline = hold.says;
+  } else if (hasPr && prOpen && reviewCiNext === "review" && !checksFailing) {
+    if (!isConflictingPr(prItem)) headline = "Can be merged, but a review comes first";
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;

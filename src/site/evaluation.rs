@@ -1,4 +1,4 @@
-//! The Hub's evaluations as the [`Site`] asks for them: with which agent, when an issue's is due,
+//! The Hub's evaluations as the [`Site`] asks for them: with which agent, when an item's is due,
 //! and whether the agent's quota allows it. `hub/eval.rs` runs them.
 
 use std::ffi::OsStr;
@@ -10,7 +10,6 @@ use crate::effort::EffortJob;
 use crate::error::{Error, Result};
 use crate::hub::HubItem;
 use crate::hub::eval::{EvalContext, is_evaluation_stale, issue_has_pr_or_active_work};
-use crate::lane::WorkKind;
 use crate::settings::Settings;
 use crate::usage::now_secs;
 use crate::usage::quota::QuotaGate;
@@ -44,8 +43,9 @@ impl Site {
     }
 
     /// Runs one tick of the background issue evaluator (independent of Autopilot on/off): picks
-    /// the next stale open issue across selected repos when idle and below quota. Returns `true`
-    /// while evaluations remain active or stale issues wait on cooldown so the scheduler re-checks.
+    /// the next open issue or pull request across selected repos whose evaluation is due when idle
+    /// and below quota. Returns `true` while evaluations remain active or stale items wait on
+    /// cooldown so the scheduler re-checks.
     pub(super) fn tick_issue_evaluations(&self) -> bool {
         if self.is_closing() {
             return false;
@@ -59,7 +59,7 @@ impl Site {
         // If startup PATH discovery is still in flight, keep the short Hub scheduler cadence so
         // open issues don't sleep for the full 5-minute sync interval before their first check.
         if self.agents.path().is_none() {
-            return self.hub.has_open_issue_without_linked_pr();
+            return self.hub.has_item_to_evaluate();
         }
 
         let Some(agent) = self.issue_eval_agent(&settings) else {
@@ -69,7 +69,7 @@ impl Site {
             return false;
         }
 
-        let mut items = self.hub.open_issues_for_eval();
+        let mut items = self.hub.open_items_for_eval();
         self.attach_hub_pipelines(&mut items);
         items.retain(|item| !issue_has_pr_or_active_work(item));
         if items.is_empty() {
@@ -104,7 +104,7 @@ impl Site {
     ///
     /// When `forced_agent` is `Some(agent)` (manual **Re-evaluate** click), enqueues immediately
     /// for both issues and pull requests and clears backoff. When `None` (automatic check on
-    /// opening an issue), only stale open issues below quota are queued silently.
+    /// opening an item), only one whose evaluation is due, below quota, is queued silently.
     pub(super) fn request_issue_evaluation(
         &self,
         item: &HubItem,
@@ -129,10 +129,6 @@ impl Site {
         let agent = if let Some(agent) = forced_agent {
             agent
         } else {
-            if item.kind != WorkKind::Issue {
-                return false;
-            }
-
             let settings = self.current_settings();
             let Some(agent) = self.issue_eval_agent(&settings) else {
                 return false;

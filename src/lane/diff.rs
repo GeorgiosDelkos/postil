@@ -35,18 +35,17 @@ impl LeftOut {
     pub(crate) fn of(diff: &str) -> Option<Self> {
         let diff = diff.trim_end();
         let cut = cut_of(diff)?;
-        // Nothing else starts a line so: a hunk's lines each start with their sign.
-        let starts: Vec<usize> = diff
-            .match_indices("diff --git ")
-            .map(|(at, _)| at)
-            .filter(|&at| at == 0 || diff.as_bytes()[at - 1] == b'\n')
-            .collect();
-        let ends = starts.iter().skip(1).copied().chain([diff.len()]);
-        let mut files: Vec<String> = starts
-            .iter()
-            .zip(ends)
-            .filter(|&(_, end)| end > cut)
-            .map(|(&start, end)| changed_file(&diff[start..end]))
+        let parts = sections(diff);
+        // Where each part ends in `diff`, of which they are the end.
+        let mut end = diff.len() - parts.iter().map(|part| part.len()).sum::<usize>();
+        let mut files: Vec<String> = parts
+            .into_iter()
+            .filter(|part| {
+                end += part.len();
+
+                end > cut
+            })
+            .map(changed_file)
             .collect();
         let mut bytes = 0;
         let named = files
@@ -65,6 +64,23 @@ impl LeftOut {
     }
 }
 
+/// The parts of `diff`, one for each file it changes, in its order.
+pub(crate) fn sections(diff: &str) -> Vec<&str> {
+    // Nothing else starts a line so: a hunk's lines each start with their sign.
+    let starts: Vec<usize> = diff
+        .match_indices("diff --git ")
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || diff.as_bytes()[at - 1] == b'\n')
+        .collect();
+    let ends = starts.iter().skip(1).copied().chain([diff.len()]);
+
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| &diff[start..end])
+        .collect()
+}
+
 /// Where a prompt cuts `diff`; `None` when it gives all of it.
 fn cut_of(diff: &str) -> Option<usize> {
     (diff.len() > MAX_PROMPT_DIFF_BYTES).then(|| diff.floor_char_boundary(MAX_PROMPT_DIFF_BYTES))
@@ -72,7 +88,7 @@ fn cut_of(diff: &str) -> Option<usize> {
 
 /// The file `section`, one file's part of a diff, changes, on one line: by its new name, and by
 /// its old one when it is deleted.
-fn changed_file(section: &str) -> String {
+pub(crate) fn changed_file(section: &str) -> String {
     let headers = || section.lines().take_while(|line| !line.starts_with("@@ "));
     let named = |start: &str, prefix: &str| {
         headers()

@@ -1,0 +1,466 @@
+// What a pull request is, for the one who reviews it: whether it needs a review and where to look
+// first, as its evaluation found (src/hub/brief.rs), what it changes, file by file, and its own
+// words. Its Triage, Review and Merge stages all show it.
+
+import { hero, pill } from "./cockpit-parts.js";
+import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
+import { countText, el, errorText, plainButton } from "./dom.js";
+import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
+import { fetchJson } from "./hub-load.js";
+import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { parsePatch } from "./patch.js";
+import { uiIcon } from "./ui-icons.js";
+
+// A change of this many lines at most is shown whole at once; of a longer one, each file opens
+// with a click.
+const OPEN_LINES = 80;
+// The most lines of a file drawn at first, and the most files listed.
+const FILE_LINES = 400;
+// How many more a click draws, and the most of one line: a file may be 1 MiB of either.
+const MORE_LINES = 2000;
+const LINE_CHARS = 2000;
+const FILES_SHOWN = 100;
+// The diffs kept, the last read first to stay.
+const DIFFS_KEPT = 12;
+// A description longer than this, what it folds itself aside, is folded.
+const LONG_TEXT = 1400;
+const LONG_LINES = 22;
+const MAX_TEXT = 60_000;
+
+const SIGNS = { add: "+", del: "−" };
+const STATUS = {
+  added: ["plus", "done", "Added"],
+  deleted: ["minus", "fail", "Deleted"],
+  modified: ["pencil", "blue", "Changed"],
+};
+
+// Whether the description `text` is folded at first. What stands in `<details>` is folded as it
+// is, and does not count.
+export function isLongText(text) {
+  const shown = text.replace(/<details\b[\s\S]*?<\/details>/gi, "");
+
+  return shown.length > LONG_TEXT || shown.split("\n").length > LONG_LINES;
+}
+
+// The description `body` without what its writer left for programs: Dependabot's comments, which
+// Markdown spells as links to nowhere, HTML comments outside of code, and the line breaks after a
+// folded part.
+export function wordsOf(body) {
+  const text = body ?? "";
+  // Up to the last comment's end, so that each that opens here closes too: a text of comments
+  // never closed is not read to its end once for each.
+  const at = text.lastIndexOf("-->") + 1;
+  const end = at === 0 ? 0 : at + 2;
+  const uncommented = text
+    .slice(0, end)
+    .replace(/^(```|~~~)[^]*?(?:^\1|(?![^]))|<!--[^]*?-->/gm, (part, fence) => (fence ? part : ""));
+
+  return (uncommented + text.slice(end))
+    .replace(/^\[\/\/\]: # .*$/gm, "")
+    .replace(/<\/details>\s*(?:<br\s*\/?>\s*)+/gi, "</details>\n\n")
+    .trim();
+}
+
+// What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
+// `reviewed` is whether a review of it as it is now is done, which ends the question.
+export function verdictOf(item, reviewed = false) {
+  const why = briefOf(item)?.reason ?? "";
+  if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
+
+  const failed = item.aiEvalError ?? "";
+  // A draft is still to be marked ready, and an approval GitHub asks for is a review.
+  const isAsked = item.isDraft || item.reviewDecision === "REVIEW_REQUIRED";
+
+  return {
+    review: { tone: "fail", icon: "eye", title: "Needs a review", why },
+    trivial: {
+      tone: "done",
+      icon: "check",
+      title: isAsked ? "Trivial" : "Trivial, no review needed",
+      why,
+    },
+    evaluating: {
+      tone: "work",
+      icon: "compass",
+      title: "Evaluating the pull request…",
+      why: "Whether it needs a review, and where to look first",
+      busy: true,
+    },
+    unknown: failed
+      ? { tone: "rest", icon: "alertCircle", title: "Not evaluated", why: failed }
+      : {
+          tone: "rest",
+          icon: "compass",
+          title: "Not evaluated yet",
+          why: item.isDraft
+            ? "A draft is evaluated once it is marked ready, or when you ask"
+            : "Until it is, the review comes before the merge",
+        },
+  }[reviewNeed(item)];
+}
+
+export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
+  // By pull request, commit and base: `{ files, cut, error }`, empty while it is read.
+  const diffs = new Map();
+  // By pull request: its description as it was last drawn, `{ body, isLong, node }`.
+  const words = new Map();
+
+  const diffKey = (item) =>
+    [item.repoPath, item.number, item.headOid ?? "", item.baseRef ?? ""].join("\n");
+
+  function dropOldest(kept) {
+    if (kept.size > DIFFS_KEPT) kept.delete(kept.keys().next().value);
+  }
+
+  // The changes of `item`, read from GitHub once for each commit it is at.
+  function diffOf(item) {
+    const key = diffKey(item);
+    const known = diffs.get(key);
+    if (known) return known;
+
+    const read = { files: null, cut: 0, error: null, section: null, drawnFor: null, wanted: null };
+    diffs.set(key, read);
+    dropOldest(diffs);
+
+    const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
+    fetchJson(`api/hub/pull/diff?${query}`)
+      .then(({ diff, cut }) =>
+        Object.assign(read, { files: parsePatch(diff ?? ""), cut: cut ?? 0 }),
+      )
+      .catch((error) => {
+        read.error = errorText(error);
+      })
+      .finally(redraw);
+
+    return read;
+  }
+
+  // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
+  // look at, and `rest`, its changes and its words. `reviewed` as `verdictOf` takes it, and
+  // `isBusy` while a run of Postil's is at work on it.
+  function briefParts(item, { reviewed = false, isBusy = false } = {}) {
+    const isListed = !item.synthetic;
+    const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
+
+    return {
+      head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
+      rest: [...(isOpen ? [changesSection(item)] : []), aboutSection(item)],
+    };
+  }
+
+  function verdictCard(item, reviewed, isBusy) {
+    const brief = briefOf(item);
+    const { tone, icon, title, why, busy = false } = verdictOf(item, reviewed);
+    const isEvaluating = ui.evaluatingKey !== null || Boolean(item.aiEvaluating);
+    const again = plainButton("icon-button brief-again");
+    again.append(uiIcon("refresh", isEvaluating ? "spinning" : ""));
+    again.dataset.focusKey = "evaluate";
+    again.disabled = isEvaluating || isBusy;
+    again.title = isEvaluating ? "Evaluating…" : brief ? "Evaluate again" : "Evaluate it now";
+    again.setAttribute("aria-label", again.title);
+    again.addEventListener("click", () => void reEvaluate(item));
+
+    const reason = why ? fillInlineMarkdown(el("span"), why, { files: false, links: false }) : null;
+    const head = hero({ tone, icon, title, sub: reason, end: again, busy });
+    head.title = why;
+    const card = el("section", `brief tone-${tone}`);
+    card.dataset.need = reviewed ? "reviewed" : reviewNeed(item);
+    card.append(head);
+    if (!brief) return card;
+
+    const body = el("div", "brief-body");
+    body.append(
+      fillInlineMarkdown(el("p", "brief-summary"), brief.summary, { files: false, links: false }),
+    );
+    if (brief.lookAt?.length) {
+      const list = el("ul", "brief-look");
+      list.append(...brief.lookAt.map((place) => lookRow(item, place)));
+      body.append(el("div", "hub-subhead", "Look at"), list);
+    }
+
+    const by = [`Evaluated by ${brief.agent}`, formatAge(brief.writtenAt)];
+    body.append(el("p", "brief-by", by.filter(Boolean).join(" · ")));
+    card.append(body);
+
+    return card;
+  }
+
+  // One place to look at: its file, which a click opens below, and what to check there.
+  function lookRow(item, { path = null, note }) {
+    const row = el("li");
+    row.append(uiIcon("eye"));
+    const text = el("div", "brief-look-text");
+    const { files, error } = diffOf(item);
+    const isMissing = Boolean(error || (files && !files.some((file) => file.path === path)));
+    if (path && isMissing) {
+      const name = el("span", "brief-path is-missing", path);
+      name.title = "Its changes are not shown here: see them on GitHub";
+      text.append(name);
+    } else if (path) {
+      const open = plainButton("brief-path", path);
+      open.dataset.focusKey = `brief-look:${path}`;
+      open.title = `Show the changes of ${path}`;
+      open.addEventListener("click", () => showFile(item, path));
+      text.append(open);
+    }
+
+    text.append(fillInlineMarkdown(el("span"), note, { files: false, links: false }));
+    row.append(text);
+
+    return row;
+  }
+
+  // Opens `path` among the changes of `item`; asked while they are read, once they are here.
+  function showFile(item, path) {
+    const read = diffOf(item);
+    const files = [...(read.section?.querySelectorAll(".brief-file") ?? [])];
+    const file = files.find((each) => each.dataset.path === path);
+    read.wanted = file ? null : path;
+    if (!file) return;
+
+    file.open = true;
+    file.scrollIntoView({ block: "start" });
+    file.querySelector("summary").focus({ preventScroll: true });
+  }
+
+  // What the pull request changes: how much, and a row a file with its diff under it. The
+  // section stays the same node while it shows the same, so an open file stays open.
+  function changesSection(item) {
+    const read = diffOf(item);
+    const lookAt = briefOf(item)?.lookAt ?? [];
+    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt]);
+    if (read.section && read.drawnFor === drawnFor) {
+      // Lines whose colours came while another item was open have none yet.
+      requestAnimationFrame(() => void highlightDiffContainer(read.section));
+
+      return read.section;
+    }
+
+    const wasOpen = new Set(
+      [...(read.section?.querySelectorAll(".brief-file[open]") ?? [])].map((f) => f.dataset.path),
+    );
+    const section = el("section", "brief-changes");
+    section.append(changesHead(item));
+    if (read.error) {
+      const retry = pill(
+        "Try again",
+        () => {
+          diffs.delete(diffKey(item));
+          redraw();
+        },
+        { icon: "refresh", key: "brief-retry" },
+      );
+      const line = el("div", "brief-says");
+      line.append(el("span", "", `The changes could not be read: ${read.error}`), retry);
+      section.append(line);
+    } else if (!read.files) {
+      section.append(el("div", "brief-says", "Reading the changes…"));
+    } else {
+      section.append(...fileRows(read, lookAt, wasOpen));
+    }
+
+    Object.assign(read, { section, drawnFor });
+    if (read.files && read.wanted) {
+      requestAnimationFrame(() => {
+        if (section.isConnected && read.wanted) showFile(item, read.wanted);
+      });
+    }
+
+    return section;
+  }
+
+  function changesHead(item) {
+    const head = el("header", "brief-section-head");
+    const added = item.additions ?? 0;
+    const removed = item.deletions ?? 0;
+    const size = el("span", "brief-size num");
+    size.append(el("span", "is-added", `+${added}`), el("span", "is-removed", `−${removed}`));
+    head.append(
+      uiIcon("diff"),
+      el("strong", "", "Changes"),
+      el("span", "brief-quiet", filesLabel(item.changedFiles ?? 0)),
+      size,
+    );
+    if (added + removed > 0) {
+      const bar = el("span", "brief-bar");
+      bar.setAttribute("aria-hidden", "true");
+      const share = el("span");
+      share.style.width = `${(added / (added + removed)) * 100}%`;
+      bar.append(share);
+      head.append(bar);
+    }
+
+    return head;
+  }
+
+  function fileRows({ files, cut }, lookAt, wasOpen) {
+    const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
+    const looked = new Set(lookAt.map(({ path }) => path));
+    const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
+    const rows = shown.map((file) =>
+      fileRow(
+        file,
+        lookAt.filter(({ path }) => path === file.path).map(({ note }) => note),
+        lines <= OPEN_LINES || wasOpen.has(file.path),
+      ),
+    );
+    const more = cut + files.length - shown.length;
+    if (more > 0) {
+      rows.push(el("div", "brief-says", `${countText(more, "more file")} on GitHub`));
+    }
+
+    if (rows.length === 0) rows.push(el("div", "brief-says", "It changes no file"));
+
+    return rows;
+  }
+
+  // File `file` of the diff, `notes` what to look at in it; its lines are drawn when it opens.
+  function fileRow(file, notes, isOpen) {
+    const [icon, tone, word] = STATUS[file.status] ?? STATUS.modified;
+    const row = el("details", "brief-file");
+    row.dataset.path = file.path;
+    const head = el("summary", `tone-${tone}`);
+    head.dataset.focusKey = `brief-file:${file.path}`;
+    head.title = `${word}: ${file.path}`;
+    const cut = file.path.lastIndexOf("/") + 1;
+    const path = el("span", "brief-file-path");
+    path.append(el("span", "brief-quiet", file.path.slice(0, cut)), file.path.slice(cut));
+    const size = el("span", "brief-size num");
+    size.append(
+      el("span", "is-added", `+${file.added}`),
+      el("span", "is-removed", `−${file.removed}`),
+    );
+    head.append(uiIcon(icon), path);
+    if (notes.length > 0) {
+      const flag = el("span", "brief-flag");
+      flag.append(uiIcon("eye"), el("span", "", "Look here"));
+      head.append(flag);
+    }
+
+    head.append(size, uiIcon("chevronDown", "brief-chevron"));
+    row.append(head);
+
+    let isDrawn = false;
+    const draw = () => {
+      if (isDrawn || !row.open) return;
+
+      isDrawn = true;
+      for (const note of notes) {
+        const says = el("div", "brief-note");
+        const text = fillInlineMarkdown(el("span"), note, { files: false, links: false });
+        says.append(uiIcon("eye"), text);
+        row.append(says);
+      }
+
+      const box = el("div", "brief-diff");
+      row.append(box);
+      drawLines(box, file, 0, FILE_LINES);
+    };
+    row.addEventListener("toggle", draw);
+    row.open = isOpen;
+    draw();
+
+    return row;
+  }
+
+  // Draws up to `most` entries of `file` into `box`, from entry `start` on: a hunk's header is an
+  // entry, as each of its lines is.
+  function drawLines(box, file, start, most) {
+    const entries = file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
+    if (entries.length === 0) {
+      const says = file.binary ? "Not a text file" : "Renamed, or its mode changed: no line did";
+      box.append(el("div", "brief-says", says));
+
+      return;
+    }
+
+    const part = el("div");
+    const lang = languageForPath(file.path);
+    const shown = entries.slice(start, start + most);
+    part.append(...shown.map((entry) => lineRow(entry, lang)));
+    box.append(part);
+
+    const left = entries.length - start - shown.length;
+    if (left > 0) {
+      const step = Math.min(left, MORE_LINES);
+      const of = left > step ? ` of ${left}` : "";
+      const more = pill(`Show ${countText(step, "more line")}${of}`, () => {
+        const isFocused = document.activeElement === more;
+        more.remove();
+        drawLines(box, file, start + shown.length, MORE_LINES);
+        // The keyboard stays where it was: on the next such button, or on the file.
+        const next = box.querySelector(".brief-more") ?? box.parentElement.querySelector("summary");
+        if (isFocused) next.focus({ preventScroll: true });
+      });
+      more.classList.add("brief-more");
+      box.append(more);
+    }
+
+    // Once the section is on the page: what is not there is not coloured.
+    requestAnimationFrame(() => void highlightDiffContainer(part));
+  }
+
+  function lineRow(entry, lang) {
+    if (entry.header !== undefined) return el("div", "changes-hunk", entry.header);
+
+    const text =
+      entry.text.length > LINE_CHARS ? `${entry.text.slice(0, LINE_CHARS)}… (cut)` : entry.text;
+    const row = el("div", `changes-line ${entry.kind}`);
+    row.append(
+      el("span", "changes-number", entry.old === null ? "" : String(entry.old)),
+      el("span", "changes-number", entry.new === null ? "" : String(entry.new)),
+      el("span", "changes-sign", SIGNS[entry.kind] ?? " "),
+      renderDiffText(text, null, lang),
+    );
+
+    return row;
+  }
+
+  // Who opened it, from where to where, and what it says of itself, a long text folded.
+  function aboutSection(item) {
+    const section = el("section", "brief-about");
+    const head = el("header", "brief-section-head");
+    head.append(uiIcon(item.isDraft ? "prDraft" : "pr"), el("strong", "", "Description"));
+    const key = `${item.repoPath}\n${item.number}`;
+    const { node, isLong } = drawnWords(key, item.body ?? "");
+    section.append(head, factsOf(item), node);
+    if (!isLong) return section;
+
+    const unfold = pill("Show all", () => {
+      if (!ui.briefUnfolded.delete(key)) ui.briefUnfolded.add(key);
+      show();
+    });
+    unfold.dataset.focusKey = "brief-unfold";
+    const show = () => {
+      const isWhole = ui.briefUnfolded.has(key);
+      section.classList.toggle("is-folded", !isWhole);
+      unfold.lastChild.textContent = isWhole ? "Show less" : "Show all";
+      unfold.setAttribute("aria-expanded", String(isWhole));
+    };
+    show();
+    section.append(unfold);
+
+    return section;
+  }
+
+  // The description `body` of pull request `key`, drawn: the same node while it says the same, so
+  // what the reviewer unfolded in it stays so.
+  function drawnWords(key, body) {
+    const known = words.get(key);
+    if (known?.body === body) return known;
+
+    const text = wordsOf(body);
+    const node = el("div", "hub-insp-desc hub-prose");
+    if (text) fillMarkdown(node, text.slice(0, MAX_TEXT), { files: false });
+    else node.append(el("p", "hub-doc-empty", "Nothing written."));
+
+    const drawn = { body, isLong: isLongText(text), node };
+    words.delete(key);
+    words.set(key, drawn);
+    dropOldest(words);
+
+    return drawn;
+  }
+
+  return { briefParts };
+}

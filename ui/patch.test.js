@@ -454,6 +454,14 @@ test("intralinePairs marks what changed between paired removed and added lines",
   assert.deepEqual([...intralinePairs(lines, 2).keys()], [1]);
 });
 
+test("a path with a space in it is read without the tab git ends it with", () => {
+  const [file] = parsePatch(
+    "diff --git a/my notes.md b/my notes.md\n--- a/my notes.md\t\n+++ b/my notes.md\t\n" +
+      "@@ -1 +1 @@\n-a\n+b\n",
+  );
+  assert.equal(file.path, "my notes.md");
+});
+
 test("intralinePairs never cuts an emoji in half", () => {
   const line = (kind, text) => ({ kind, text });
   // "😀" and "😁" share their high surrogate; the cut must fall before it.

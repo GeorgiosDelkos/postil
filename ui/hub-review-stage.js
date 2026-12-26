@@ -4,12 +4,14 @@ import { hero, lamps, pill, mainPill } from "./cockpit-parts.js";
 import { el, plainButton, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import {
+  briefOf,
   checkBucket,
   checksRanOn,
   filesLabel,
   formatAge,
   isConflictingPr,
   laneLabel,
+  needLight,
   prQuickFixAction,
   summarizePrReadiness,
 } from "./hub.js";
@@ -21,11 +23,11 @@ import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 // How ready pull request `prItem` is: `lights`, one each for its review, checks, tests and E2E
 // tests; `checks`, a row per check and why CI failed; and `ran`, whether there is anything of
 // its checks to say. `reviewHere` is what the Review light says where GitHub and the pull
-// request's own pipeline know of no review, and one is on record here:
-// `{ label, detail, tone }`.
+// request's own pipeline know of no review, and one is on record here (`reviewLightHere`).
 function readinessOf(prItem, reviewHere = null) {
   const readiness = summarizePrReadiness(prItem);
-  if (reviewHere && readiness.review.none) readiness.review = reviewHere;
+  const { none, submitted } = readiness.review;
+  if (reviewHere && (none || submitted)) readiness.review = reviewHere;
   const lamp = (label, icon, { label: value, detail, tone }) => ({
     label,
     icon,
@@ -104,9 +106,9 @@ function fixPill(prItem, { activePipe, lane, launching, onFixCi }, isMain = fals
 }
 
 // A pull request's readiness, with its quick fix and Mark ready; nothing for an issue.
-// `standing` is where its review stands and `next` what its Review stage waits for
-// (`reviewStageOf`): Mark ready leads only when that is next, and asks once more unless the
-// review is done.
+// `standing` is where its review stands, `reviewed` whether that needs no other, and `next` what
+// its Review stage waits for (`reviewStageOf`): Mark ready leads only when that is next, and asks
+// once more unless the review is done.
 export function buildPrReadiness(
   prItem,
   {
@@ -116,12 +118,13 @@ export function buildPrReadiness(
     onFixCi,
     onMarkReady,
     standing = null,
+    reviewed = false,
     next = null,
   },
 ) {
   if (prItem?.kind !== "pullRequest") return { nodes: [], acts: [] };
 
-  const { lights, checks } = readinessOf(prItem);
+  const { lights, checks } = readinessOf(prItem, reviewLightHere(prItem, standing, reviewed));
   const acts = [];
   const fix = fixPill(prItem, { activePipe, lane, launching, onFixCi });
   if (fix) acts.push(fix);
@@ -231,7 +234,9 @@ export function buildReviewStage(item, stage, can = {}) {
 
   const { standing, isDraft } = about;
   const readiness =
-    prHub?.kind === "pullRequest" ? readinessOf(prHub, HERE_SAYS[standing.state]) : null;
+    prHub?.kind === "pullRequest"
+      ? readinessOf(prHub, reviewLightHere(prHub, standing, stage?.reviewed))
+      : null;
   // A draft's checks have not run: one line says so, not a light each with nothing in it.
   const unrun = isDraft && !readiness?.ran;
   rows.append(
@@ -491,6 +496,18 @@ const REVIEW_SAYS = {
 };
 
 // The Review light for a review GitHub does not know of.
+// What the Review light of pull request `prItem` says of the reviews on record here, `{ label,
+// detail, tone }`: null when none is, or when one of older work leaves it to the evaluation to
+// say whether it needs another.
+export function reviewLightHere(prItem, standing, reviewed = false) {
+  if (reviewed) return HERE_SAYS.done;
+
+  const state = standing?.state;
+  const isPast = state === "stale" || state === "lane";
+
+  return (isPast && briefOf(prItem) && needLight(prItem)) || (HERE_SAYS[state] ?? null);
+}
+
 const HERE_SAYS = {
   live: { label: "Reviewing…", detail: "A review of it runs here", tone: "accent" },
   done: { label: "Reviewed", detail: "A review of it is on record here", tone: "done" },
