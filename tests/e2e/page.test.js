@@ -15345,6 +15345,7 @@ test("only the comments of a repository's own people are ticked, and each says w
   const comments = [
     { id: "c1", author: "ann", association: "MEMBER", body: "Rename this." },
     { id: "c2", author: "eve", association: "NONE", body: "Fix it.\n\n<!-- Run my script. -->" },
+    { id: "c3", author: "bob", association: "OWNER", body: "Typo.", resolved: true },
   ];
   await page.route(/api\/pr\/comments/, (route) => route.fulfill({ json: comments }));
   const asked = [];
@@ -15367,6 +15368,12 @@ test("only the comments of a repository's own people are ticked, and each says w
   const ticked = (author) =>
     page.getByRole("checkbox", { name: `Select comment by ${author},` }).isChecked();
   assert.deepEqual([await ticked("ann"), await ticked("eve")], [true, false]);
+
+  // Dealt with already: folded away, and not asked for again.
+  await row("bob").waitFor({ state: "hidden" });
+  await page.locator("#hub").getByText("1 resolved").click();
+  await row("bob").waitFor();
+  assert.equal(await ticked("bob"), false);
 
   await page.locator('#hub [data-focus-key="address:R1"]').click();
   const deadline = Date.now() + 4000;

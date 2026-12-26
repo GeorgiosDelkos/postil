@@ -4,6 +4,7 @@ import {
   autoPrVerdict,
   asSent,
   commenterOf,
+  commentThreads,
   collectPrPipelines,
   draftsLeftAfterPost,
   formatPrReviewFixInstructions,
@@ -396,4 +397,19 @@ test("a comment from outside is shown as it is sent, with what cannot be seen wr
   assert.equal(asSent("Fix it. <!-- and more -->\n[a]: b"), "Fix it. <!-- and more -->\n[a]: b");
   assert.equal(asSent("a\u200bb\u202ec\u{e0041}d\ufe01"), "a[U+200B]b[U+202E]c[U+E0041]d[U+FE01]");
   assert.equal(asSent("👩\u200d💻 ❤\ufe0f é"), "👩\u200d💻 ❤\ufe0f é");
+});
+
+test("a pull request's comments are read by conversation, the resolved ones apart", () => {
+  const comment = (id, more) => ({ id, body: id, ...more });
+  const { open, resolved } = commentThreads([
+    comment("rc-1"),
+    comment("rc-2", { resolved: true }),
+    comment("rc-3", { replyTo: "rc-1" }),
+    comment("rc-4", { replyTo: "rc-2", resolved: true }),
+    comment("rc-5", { replyTo: "rc-gone" }),
+    comment("IC_1"),
+  ]);
+  const ids = (comments) => comments.map(({ id }) => id);
+  assert.deepEqual(ids(open), ["rc-1", "rc-3", "rc-5", "IC_1"]);
+  assert.deepEqual(ids(resolved), ["rc-2", "rc-4"]);
 });

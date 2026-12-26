@@ -47,6 +47,7 @@ case "$1 $2" in
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
 "api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
+"api graphql") echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
 "api -i") printf 'HTTP/2.0 200 OK\n\n[]\n' ;;
 "issue list") echo '[]' ;;
 "pr list") cat "$dir/prs" 2>/dev/null || echo '[]' ;;

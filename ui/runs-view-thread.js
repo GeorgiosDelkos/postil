@@ -7,7 +7,7 @@ import { el, errorText, postilCheckbox, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
-import { asSent, commenterOf } from "./reviews-overview.js";
+import { asSent, commenterOf, commentThreads } from "./reviews-overview.js";
 import {
   autopilotStepNote,
   checkTone,
@@ -16,7 +16,7 @@ import {
   ownCheckNote,
   pullWorkText,
 } from "./runs-overview.js";
-import { checksRanOn, methodOf, prStanding, unpushedState } from "./hub.js";
+import { checksRanOn, formatAge, methodOf, prStanding, unpushedState } from "./hub.js";
 import { markReadyPill } from "./mark-ready.js";
 import {
   evaluatePostedPrReview,
@@ -85,6 +85,7 @@ export function threadWork({
       st = {
         checks: panel(),
         comments: panel(),
+        isResolvedOpen: false,
         selectedComments: new Set(),
         actionBusy: false,
       };
@@ -140,7 +141,8 @@ export function threadWork({
     const st = prExtrasFor(threadId);
     const url = `api/pr/comments?number=${encodeURIComponent(prNumber)}`;
     return togglePanel(st.comments, url, (comments) => {
-      const ours = comments.filter((comment) => commenterOf(comment).ours);
+      const { open } = commentThreads(comments);
+      const ours = open.filter((comment) => commenterOf(comment).ours);
       st.selectedComments = new Set(ours.map((comment) => comment.id));
     });
   }
@@ -679,7 +681,7 @@ export function threadWork({
     const commentRow = (comment) => {
       const commenter = commenterOf(comment);
       const author = comment.author || "reviewer";
-      const row = el("div", "proposal-item");
+      const row = el("div", `proposal-item${comment.replyTo ? " is-reply" : ""}`);
       const box = postilCheckbox({
         checked: picked.has(comment.id),
         ariaLabel: `Select comment by ${author}, ${commenter.says}`,
@@ -692,20 +694,51 @@ export function threadWork({
       const text = el("div", "proposal-text");
       text.append(
         el("div", "proposal-title", `@${author} · ${commentPlace(comment)}`),
-        el("div", commenter.ours ? "meta" : "meta tone-attention", commenter.says),
+        el(
+          "div",
+          commenter.ours ? "meta" : "meta tone-attention",
+          [commenter.says, formatAge(comment.createdAt)].filter(Boolean).join(" · "),
+        ),
         // Read before it is ticked, so whole: Markdown would hide a part of it.
         commenter.ours
           ? markdownView(comment.body, "md-small")
           : el("div", "comment-source", asSent(comment.body)),
       );
       row.append(box, text);
+      const url = webUrl(comment.url);
+      if (url) {
+        const link = el("a", "icon-button");
+        link.href = url;
+        link.rel = "noopener noreferrer";
+        link.title = "Open the comment on GitHub";
+        link.setAttribute("aria-label", `Open the comment by ${author} on GitHub`);
+        link.append(uiIcon("externalLink"));
+        row.append(link);
+      }
 
       return row;
     };
 
+    // The resolved ones are dealt with: folded, and not ticked.
+    const resolvedBox = (resolved) => {
+      const folded = el("details", "runs-resolved-comments");
+      folded.open = extras.isResolvedOpen;
+      folded.addEventListener("toggle", () => (extras.isResolvedOpen = folded.open));
+      folded.append(
+        el("summary", "hub-insp-hint", `${resolved.length} resolved`),
+        ...resolved.map(commentRow),
+      );
+
+      return folded;
+    };
+
     const rows = (comments) => {
       syncAddress();
-      const shown = [...comments.map(commentRow), address];
+      const { open, resolved } = commentThreads(comments);
+      const shown = open.map(commentRow);
+      if (open.length === 0) shown.push(el("p", "hub-insp-hint", "Every comment is resolved."));
+      if (resolved.length > 0) shown.push(resolvedBox(resolved));
+      shown.push(address);
       if (comments.every((comment) => commenterOf(comment).ours)) return shown;
 
       const hint =
