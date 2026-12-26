@@ -360,12 +360,18 @@ export function stagePages({
 
     const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
     if (!prHub) {
+      let [primaryLabel, to] = ["Pick a lane", "triage"];
+      if (laneLeft(at)) {
+        const isDone = pipe.status === "completed";
+        [primaryLabel, to] = isDone ? ["Open PR", "open_pr"] : ["See the work", "implement"];
+      }
+
       return buildStageFallbackCard({
         icon: "shieldCheck",
         title: "Nothing to review yet",
         hint: "Checks and reviews show here once a pull request is open.",
-        primaryLabel: "Pick a lane",
-        onPrimary: () => jump("triage"),
+        primaryLabel,
+        onPrimary: () => jump(to),
       });
     }
 

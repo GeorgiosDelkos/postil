@@ -1838,6 +1838,62 @@ test("a review's comment being edited stays where it is, under the findings", as
   staysAt(await top(), read);
 });
 
+test("a finished lane says on top how many findings nothing answered, and its Review stage leads to its pull request", async (t) => {
+  const finding = (id, verdict) => ({ id, severity: "high", text: "It leaks.", verdict });
+  const findings = [
+    finding("F1", { word: "Accepted", text: "Fixed." }),
+    finding("F2", { word: "Rejected", text: "It does not." }),
+    finding("F3", null),
+  ];
+  const { page, runs, run } = await openWorkedLane(t, { findings, judge: { agent: "Judge" } });
+  // R2 is a message sent since, which may have had it fixed.
+  const head = page.locator("#hub .hero").first();
+  await head.getByText("Ready for you").waitFor();
+  assert.equal(await head.getByText("1 open finding").count(), 0);
+
+  delete runs.R2;
+  runs.R3 = run("R3", { agent: "Judge" });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Tidy the slot lock" });
+  await head.getByText("1 open finding").waitFor();
+
+  await stageOf(page, "review_ci").click();
+  await page.locator("#hub").getByText("Nothing to review yet").waitFor();
+  await page.locator("#hub .dock-main").filter({ hasText: "Open PR" }).click();
+  await head.getByText("Ready for you").waitFor();
+});
+
+test("a finding being edited as the judge rejects it goes on as the engineer's comment", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const review = { ...PR_REVIEW, status: "running" };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [review] }));
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Make a say b" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".hero").getByText("Reviewing", { exact: true }).waitFor();
+  const cards = view.locator(".work-diff-cards");
+  await cards.getByRole("button", { name: "Edit" }).click();
+  await cards.locator("textarea").press("End");
+  await page.keyboard.type(" Of the");
+
+  const saved = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().includes("api/pr/draft-comments"),
+  );
+  review.findings = [];
+  await page.evaluate(() => window.postil.runChanged());
+  const [comment] = (await saved).postDataJSON().comments;
+  assert.equal(comment.body, "Needs a test. Of the");
+  await cards.locator(".work-pr-comment-card textarea").waitFor();
+  await page.keyboard.type(" empty case.");
+  assert.equal(await cards.locator("textarea").inputValue(), "Needs a test. Of the empty case.");
+});
+
 test("a review started since does not take the place of the message in view, nor does a click", async (t) => {
   const { page, runs, run, live } = await sendToLane(t);
   await inView(page, "R3");

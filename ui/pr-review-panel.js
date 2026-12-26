@@ -180,6 +180,7 @@ export function prReviewPanel({
     const ended = endedEarly(pr.status);
     const isTitle = Boolean(ended) && !pr.prReviewSubmitted && drafts.countOf(pr) === 0;
     if (isTitle) title = ended;
+    else if (busy && !pr.prReviewSubmitted) title = "Reviewing";
 
     // Posted, with nothing more to go: the line of what was posted counts it.
     const isAllPosted = Boolean(pr.prReviewSubmitted) && drafts.countOf(pr) === 0;

@@ -5,7 +5,7 @@
 import { errorText } from "./dom.js";
 import { parsePatch } from "./patch.js";
 import { draftsLeftAfterPost, pruneStale } from "./reviews-overview.js";
-import { showError } from "./toast.js";
+import { showError, showToast } from "./toast.js";
 
 const commentsOf = (number) => `api/pr/draft-comments?number=${encodeURIComponent(number)}`;
 
@@ -38,8 +38,8 @@ export function textOf(finding) {
 }
 
 // `pr` is the pipeline of a review throughout: its `id`, the `number` of its pull request, its
-// `findings`. `onRedraw` draws the review again.
-export function reviewDrafts({ onRedraw }) {
+// `findings`. `onRedraw` draws the review again, and `say(text, tone)` tells the engineer.
+export function reviewDrafts({ onRedraw, say = showToast }) {
   // By the id of the pipeline. A finding goes with the review unless it is `excluded`, as one is
   // from the start when its review was posted before it ran again (`settled`).
   const drafts = new Map();
@@ -50,7 +50,9 @@ export function reviewDrafts({ onRedraw }) {
   function draftOf(pr) {
     if (!drafts.has(pr.id)) {
       // `edits` are the changed texts by finding, `editing` the one open: `{ id, text, was }`.
+      // `seen` are the findings by id as last listed, for the place of one that is gone.
       drafts.set(pr.id, {
+        seen: new Map(),
         excluded: new Set(),
         settled: new Set(),
         edits: new Map(),
@@ -60,7 +62,9 @@ export function reviewDrafts({ onRedraw }) {
     }
 
     const draft = drafts.get(pr.id);
-    for (const { id, settled } of pr.findings ?? []) {
+    for (const finding of pr.findings ?? []) {
+      const { id, settled } = finding;
+      draft.seen.set(id, finding);
       if (!settled || draft.settled.has(id)) continue;
 
       draft.settled.add(id);
@@ -177,9 +181,14 @@ export function reviewDrafts({ onRedraw }) {
   }
 
   function saveComments(number, comments) {
+    keepComments(number, comments);
+    onRedraw();
+  }
+
+  // As `saveComments`, for a caller that draws the review itself.
+  function keepComments(number, comments) {
     const pull = pullOf(number);
     pull.comments = comments;
-    onRedraw();
     // One at a time, each with the comments as they are by then.
     pull.saving = pull.saving.then(() => sendComments(number, pull));
   }
@@ -285,19 +294,56 @@ export function reviewDrafts({ onRedraw }) {
     for (const { views } of pulls.values()) pruneStale(views, ids, isLoading);
   }
 
-  // What is being written in review `pr` where nothing shows it any more. The text of a finding
-  // that is not listed, as the judge rejected it, is kept for when it is again; a comment begun in
-  // a review that is not among `ids` goes to this one of the same pull request.
+  // What is written in review `pr` where nothing shows it any more. The engineer's text of a
+  // finding that is not listed, as the judge rejected it, becomes a comment of theirs; a comment
+  // begun in a review that is not among `ids` goes to this one of the same pull request.
   function keepOrphans(pr, ids) {
     const draft = drafts.get(pr.id);
-    const editing = draft?.editing;
-    if (editing && !(pr.findings ?? []).some(({ id }) => id === editing.id)) {
-      if (editing.text.trim()) draft.edits.set(editing.id, editing.text);
-      draft.editing = null;
-    }
+    if (draft) keepEditsOfGone(pr, draft);
 
     const composer = pulls.get(pr.number)?.composer;
     if (composer && !ids.has(composer.pipeline)) composer.pipeline = pr.id;
+  }
+
+  // Takes each text of `draft` whose finding review `pr` no longer lists as a comment on its line,
+  // or into the summary for one on no line. One left out of the review stays an edit.
+  function keepEditsOfGone(pr, draft) {
+    const listed = new Set((pr.findings ?? []).map(({ id }) => id));
+    const { editing } = draft;
+    const isOpen = Boolean(editing) && !listed.has(editing.id);
+    if (isOpen) {
+      if (editing.text.trim() && editing.text !== editing.was) {
+        draft.edits.set(editing.id, editing.text);
+      }
+
+      draft.editing = null;
+    }
+
+    // Not before the saved comments are read, which these are added to.
+    const pull = pullOf(pr.number);
+    if (!pull.loaded) return;
+
+    for (const [id, text] of draft.edits) {
+      const finding = draft.seen.get(id);
+      if (listed.has(id) || !finding || draft.excluded.has(id)) continue;
+
+      draft.edits.delete(id);
+      const { path, line } = finding;
+      if (path && line) {
+        const comment = { path, line, side: "RIGHT", body: text.trim(), commit: pr.headOid };
+        keepComments(pr.number, [...pull.comments, comment]);
+        // What was being typed goes on in the comment.
+        if (isOpen && editing.id === id && !pull.editing) {
+          const index = pull.comments.length - 1;
+          pull.editing = { index, text, was: text, isShown: true };
+        }
+      } else {
+        draft.summary = [draft.summary.trim(), text.trim()].filter(Boolean).join("\n\n");
+      }
+
+      const where = path && line ? "as your own comment" : "in the summary";
+      say(`The judge rejected ${id}. Your text of it is kept ${where}.`, "you");
+    }
   }
 
   // Which of `prPipelines` has something written that is not posted or saved, or null:

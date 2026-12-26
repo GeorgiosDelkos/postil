@@ -30,7 +30,15 @@ import {
   toneOf,
 } from "./cockpit-parts.js";
 import { permissionCard, pickKey, pickOptions, reviewControls, tabBar } from "./dialog-parts.js";
-import { el, errorText, focusUnlessTyping, keepFocus, plainButton, statusIcon } from "./dom.js";
+import {
+  countText,
+  el,
+  errorText,
+  focusUnlessTyping,
+  keepFocus,
+  plainButton,
+  statusIcon,
+} from "./dom.js";
 import { forgetArmed } from "./second-click.js";
 import { showToast } from "./toast.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
@@ -1323,13 +1331,18 @@ export function runsView({
       );
     }
 
+    // What the review found and nothing has answered yet. A message sent since may have had it
+    // fixed, which the findings do not say.
+    const open = (pipeline.findings ?? []).filter(isOpenFinding).length;
+    const isLeft = open > 0 && pipeline.status === "completed" && !gone;
+    const openFindings = isLeft && followUpTurns.length === 0 && countText(open, "open finding");
     const head = pipelineHero(pipeline, {
       record,
       liveRun,
       inlineRun,
       failed,
       gone,
-      said: thread?.info,
+      said: [openFindings, ...(thread?.info ?? [])],
     });
     drawFrame(head, { tools, acts, more, drawer });
     if (canFollowUp) {
