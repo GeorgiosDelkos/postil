@@ -15933,7 +15933,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     },
     ...extra,
   });
-  let items = [pull(55, "Bump the action", true), pull(56, "Bump the lock file", false)];
+  const issue = {
+    ...pull(12, "The action leaks", false, { body: "It must **close** its files." }),
+    kind: "issue",
+    author: "ann",
+    url: "https://github.com/o/r/issues/12",
+    brief: null,
+  };
+  let items = [
+    pull(55, "Bump the action", true, { linkedIssues: [12] }),
+    pull(56, "Bump the lock file", false),
+    issue,
+  ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
     const real = await response.json();
@@ -16030,11 +16041,22 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
   assert.doesNotMatch(await about.innerText(), /dependabot-start/);
 
+  // The issue it closes, with what it asks for at a click.
+  const asks = hub.locator(".brief-issue");
+  assert.match(await asks.innerText(), /^Closes #12\s+The action leaks$/);
+  await asks.locator("summary").click();
+  await asks.locator("strong", { hasText: /^close$/ }).waitFor();
+
   // An update of the Hub leaves what was opened open, and reads the diff no second time.
   await about.locator("details summary", { hasText: "Release notes" }).click();
-  items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
+  items = items.map((each) => ({
+    ...each,
+    labels: ["dependencies", "ci"],
+    body: each === issue ? "It must close its **sockets**." : each.body,
+  }));
   await page.evaluate(() => window.postil.hubChanged());
   await about.locator(".hub-label-chip", { hasText: /^ci$/ }).waitFor();
+  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
   assert.equal(await open.count(), 1);
   assert.equal(await about.locator("details[open]").count(), 1);
   assert.deepEqual(asked, ["55"]);

@@ -225,7 +225,6 @@ export function hubView({
     goToPipeline,
     retryElsewhere,
     revealItem,
-    linkedOpenIssuesForPr: work.linkedOpenIssuesForPr,
     openCloseIssueDialog: actions.openCloseIssueDialog,
     reEvaluate: lanes.reEvaluate,
   });
@@ -296,6 +295,7 @@ export function hubView({
     stopElsewhere,
     selectStageForItem,
     revealItem,
+    linkedOpenIssuesForPr: work.linkedOpenIssuesForPr,
     markHubPrReady: actions.markHubPrReady,
     stageMerge,
     paletteButton,

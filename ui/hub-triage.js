@@ -29,7 +29,6 @@ export function triageParts({
   goToPipeline,
   retryElsewhere,
   revealItem,
-  linkedOpenIssuesForPr,
   openCloseIssueDialog,
   reEvaluate,
 }) {
@@ -93,13 +92,6 @@ export function triageParts({
 
     if (item.kind === "pullRequest") {
       if (item.isFork) facts.append(el("span", "hub-label-chip", "Fork"));
-      for (const { issue, closes } of linkedOpenIssuesForPr(item)) {
-        const label = `${closes ? "Closes" : "Issue"} #${issue.number}`;
-        const open = pill(label, () => revealItem(issue), { icon: "issue" });
-        open.title = issue.title;
-        facts.append(open);
-      }
-
       // One GitHub's list lacks is made up of its pipeline, which knows neither.
       if (!item.synthetic) {
         const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");

@@ -210,7 +210,7 @@ export function itemPage({
     const settings = settingsView?.settings;
     const planOfIssue =
       item?.kind === "issue" ? findPlanForIssue(item.repoPath, item.number)?.id : null;
-    const issuesOfPr = item?.kind === "pullRequest" ? work.linkedOpenIssuesForPr(item) : [];
+    const issuesOfPr = work.linkedOpenIssuesForPr(linkedPrItem ?? item);
     const says = [
       ...more,
       ui.chosenLane,
@@ -232,7 +232,7 @@ export function itemPage({
       settings?.reviewers?.length,
       selected.isActiveRepo,
       planOfIssue,
-      issuesOfPr.map(({ issue, closes }) => [issue.number, issue.title, closes]),
+      issuesOfPr.map(({ issue, closes }) => [closes, itemDigest(issue)]),
       plan && [
         plan.id,
         plan.updatedAt,
