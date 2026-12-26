@@ -522,7 +522,8 @@ const PULL_STAGES = new Set(["review_ci", "peer_review", "merge"]);
 //
 // An issue whose own pull request is what waits has handed the work on: its lane rests, and the
 // pull request's asks, unless the issue alone waits for the engineer. While an agent is on the
-// issue the pull request has no lane of its own: what waits on it is what the agent is at.
+// issue, or waits there for the engineer's answer, the pull request has no lane of its own: what
+// waits on it is what the agent is at. One that asks for an answer itself keeps its lane.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
   for (const item of model?.flatItems ?? []) lanes.set(item.id, laneOf(item, { nowMs, runById }));
@@ -532,7 +533,8 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
 
     const spoken = parent.item.linkedPrItem?.number === item.number;
     const lane = lanes.get(item.id);
-    if (spoken && parent.group === "work") {
+    const asks = parent.item.liveRun?.status === "waiting" && !lane.awaitsAnswer;
+    if (spoken && (parent.group === "work" || asks)) {
       lanes.delete(item.id);
       continue;
     }
