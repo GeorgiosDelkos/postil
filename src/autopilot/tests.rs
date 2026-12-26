@@ -1,6 +1,4 @@
-use super::ci_log::{
-    CI_FETCH_WAITERS, CiTarget, MAX_CI_EXCERPT_BYTES, MAX_CI_EXCERPT_LINES, compact_ci_excerpt,
-};
+use super::ci_log::{CI_FETCH_WAITERS, CiTarget};
 use super::notify::{notification_for, request_notification};
 use super::*;
 use crate::github::{GhIssue, GhPr};
@@ -363,41 +361,6 @@ fn launched(mgr: &AutopilotManager, item: &HubItem, outcome: AutopilotOutcome) {
             pipeline_id: None,
         },
     );
-}
-
-#[test]
-fn a_ci_excerpt_keeps_the_last_lines_and_bytes_on_a_character_boundary() {
-    let raw = (1..=60).fold(String::new(), |mut raw, n| {
-        raw.push_str(&format!("line {n}\n\n"));
-        raw
-    });
-    let excerpt = compact_ci_excerpt(&raw);
-    assert!(excerpt.starts_with("line 21\n"), "{excerpt}");
-    assert!(excerpt.ends_with("line 60"), "{excerpt}");
-    assert_eq!(
-        excerpt.lines().count(),
-        MAX_CI_EXCERPT_LINES,
-        "no blank lines"
-    );
-
-    let wide = "é".repeat(MAX_CI_EXCERPT_BYTES);
-    let cut = compact_ci_excerpt(&wide);
-    assert!(cut.starts_with("…\n"), "{cut}");
-    assert!(cut.len() <= MAX_CI_EXCERPT_BYTES, "{}", cut.len());
-    assert!(
-        cut.len() >= MAX_CI_EXCERPT_BYTES - 1,
-        "only a character's worth short"
-    );
-
-    let ascii = "x".repeat(MAX_CI_EXCERPT_BYTES + 1);
-    assert_eq!(compact_ci_excerpt(&ascii).len(), MAX_CI_EXCERPT_BYTES);
-    assert_eq!(
-        compact_ci_excerpt(&ascii[1..]),
-        ascii[1..],
-        "at the cap: whole"
-    );
-    assert!(cut[4..].chars().all(|c| c == 'é'));
-    assert_eq!(compact_ci_excerpt("\n  \n"), "");
 }
 
 #[test]

@@ -68,9 +68,6 @@ impl Site {
             "/api/pr/checks" => on(method, &Method::GET, "GET ?target=<url-or-number>", || {
                 self.pr_checks(query)
             }),
-            "/api/pr/check-log" => on(method, &Method::GET, "GET ?run_id=<id>", || {
-                self.pr_check_log(query)
-            }),
             "/api/pr/comments" => on(method, &Method::GET, "GET ?number=<n>", || {
                 self.pr_comments(query)
             }),
@@ -133,15 +130,6 @@ impl Site {
         let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
 
         Ok(to_json(&checks))
-    }
-
-    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
-        let run_id = filled(query, "run_id", "<actions-run-id>")?;
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
-
-        Ok(to_json(&serde_json::json!({ "log": log })))
     }
 
     fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {

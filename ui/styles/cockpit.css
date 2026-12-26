@@ -2027,6 +2027,29 @@ button.sheet-row:hover {
   padding-block: 8px;
 }
 
+.check-log {
+  padding: 0 16px 16px;
+  scroll-margin-bottom: 96px;
+}
+
+.check-log-text {
+  max-height: 320px;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--canvas);
+  font: var(--code-font-size)/20px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.check-log-error {
+  color: var(--removed);
+  font-weight: 600;
+}
+
 /* What must be right, a light each. */
 .lamps {
   display: grid;

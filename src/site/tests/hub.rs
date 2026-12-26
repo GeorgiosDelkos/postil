@@ -4023,6 +4023,42 @@ fn what_was_said_of_a_listed_pull_request_is_sent_or_its_failure_said() {
 }
 
 #[test]
+fn a_failed_check_s_log_is_read_for_a_job_of_the_pull_request_alone() {
+    let repo = TempRepo::new("hub-check-log");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("log-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/sh\ncase \"$*\" in\n\
+        *'repo view'*) echo 'https://github.com/o/r' ;;\n\
+        *'repos/o/r/actions/jobs/7/logs'*) printf '%s\\n' \
+        '2026-12-26T08:03:13.9313190Z it broke' \
+        '2026-12-26T08:03:13.9313190Z ##[error]exit code 1' \
+        '2026-12-26T08:03:13.9313190Z Post job cleanup.' ;;\n\
+        *) exit 1 ;;\nesac\n";
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[bin]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
+    pull.kind = WorkKind::PullRequest;
+    pull.checks = vec![crate::github::GhCheck {
+        name: "test".to_owned(),
+        status: "COMPLETED".to_owned(),
+        conclusion: "FAILURE".to_owned(),
+        details_url: "https://github.com/o/r/actions/runs/3/job/7".to_owned(),
+        workflow_name: String::new(),
+    }];
+    site.hub.seed_snapshot(&path, vec![pull]);
+
+    let uri = format!("postil://localhost/api/hub/pull/check-log?repo={path}&number=56&job=");
+    let read = get_json(&site, &format!("{uri}7"));
+    assert_eq!(read["log"], "it broke\n##[error]exit code 1\n");
+
+    let (status, body) = get(&site, &format!("{uri}8"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[test]
 fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
     let repo = TempRepo::new("hub-open-pr-blocks");
     repo.write("a.txt", "a\n");

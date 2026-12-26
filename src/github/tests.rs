@@ -992,33 +992,43 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
 #[test]
 fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
     let gh = FakeGh::new("gh-log");
-    assert!(matches!(
-        run_failed_log(&gh.program(), gh.dir(), search(), "12a"),
-        Err(Error::BadRequest(_))
-    ));
+    let most = MAX_CHECK_LOG_BYTES;
+    let read = |run: &str| run_failed_log(&gh.program(), gh.dir(), search(), run, most);
+    assert!(matches!(read("12a"), Err(Error::BadRequest(_))));
 
     gh.answer("run-view", "short log\n", "", 0);
-    let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
-    assert_eq!(log, "short log\n");
+    assert_eq!(read("7").unwrap(), "short log\n");
 
-    let long = format!("{}the error at the end\n", "é".repeat(MAX_CHECK_LOG_BYTES));
+    let long = format!("{}the error at the end\n", "é".repeat(most));
     gh.answer("run-view", &long, "", 0);
-    let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
-    assert!(
-        log.starts_with("... (log truncated) ...\n"),
-        "{}",
-        &log[..40]
-    );
+    let log = read("7").unwrap();
+    assert!(log.starts_with(ci_log::CUT), "{}", &log[..40]);
     assert!(log.ends_with("the error at the end\n"));
-    assert!(log.len() <= MAX_CHECK_LOG_BYTES + 30);
+    assert!(log.len() <= most);
 
     // Past what any `gh` output may hold, the end is still there.
     let size = MAX_GH_OUTPUT * 2 + 7;
     let huge = format!("{}the error at the end\n", "a".repeat(size));
     gh.answer("run-view", &huge, "", 0);
-    let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
-    assert!(log.starts_with("... (log truncated) ...\n"));
+    let log = read("7").unwrap();
+    assert!(log.starts_with(ci_log::CUT));
     assert!(log.ends_with("aaathe error at the end\n"));
+
+    // The rest of a line it was cut in is not taken for a line of another job.
+    let line = "build\tstep\t2026-12-26T08:03:13.9313190Z noise\n";
+    gh.answer("run-view", &line.repeat(size / line.len()), "", 0);
+    assert!(!read("7").unwrap().contains("=="));
+}
+
+#[test]
+fn a_check_s_address_names_its_job() {
+    let job = |url: &str| extract_actions_job_id(url);
+    assert_eq!(
+        job("https://github.com/o/r/actions/runs/1/job/23?pr=4"),
+        Some(23)
+    );
+    assert_eq!(job("https://github.com/o/r/actions/runs/1"), None);
+    assert_eq!(job("https://ci.example.com/job/23"), None);
 }
 
 #[test]

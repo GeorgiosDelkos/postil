@@ -189,7 +189,6 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::GET],
         "GET ?target=<url-or-number>",
     ),
-    ("/api/pr/check-log", &[Method::GET], "GET ?run_id=<id>"),
     ("/api/pr/comments", &[Method::GET], "GET ?number=<n>"),
     (
         "/api/pr/draft-comments",

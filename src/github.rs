@@ -254,7 +254,7 @@ pub(crate) struct GhIssue {
 }
 
 /// Maximum bytes returned for a failed GitHub Actions check log so prompts stay bounded.
-const MAX_CHECK_LOG_BYTES: usize = 48 * 1024;
+pub(crate) const MAX_CHECK_LOG_BYTES: usize = 48 * 1024;
 
 /// A single CI check or status context on a pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +423,16 @@ pub(crate) fn extract_actions_run_id(details_url: &str) -> Option<String> {
     let (_, tail) = details_url.split_once("/actions/runs/")?;
     let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
     (!digits.is_empty()).then_some(digits)
+}
+
+/// The id of the GitHub Actions job a check's `detailsUrl` leads to
+/// (`.../actions/runs/<id>/job/<id>`).
+pub(crate) fn extract_actions_job_id(details_url: &str) -> Option<u64> {
+    let (_, run) = details_url.split_once("/actions/runs/")?;
+    let (_, job) = run.split_once("/job/")?;
+    let digits: String = job.chars().take_while(char::is_ascii_digit).collect();
+
+    digits.parse().ok()
 }
 
 /// An open GitHub pull request returned by `gh pr list`.
@@ -1329,8 +1339,8 @@ pub(crate) fn current_user(
     (!login.is_empty() && !login.contains(char::is_whitespace)).then(|| login.to_owned())
 }
 
-/// Fetches failed job logs for GitHub Actions workflow run `run_id`, truncated from the start
-/// to keep the tail (where errors appear) within [`MAX_CHECK_LOG_BYTES`].
+/// Fetches the logs of the failed jobs of GitHub Actions workflow run `run_id`, each without the
+/// cleanup after it, within `most` bytes ([`ci_log::readable`]).
 ///
 /// # Errors
 ///
@@ -1340,6 +1350,7 @@ pub(crate) fn run_failed_log(
     dir: &Path,
     search_path: &OsStr,
     run_id: &str,
+    most: usize,
 ) -> Result<String> {
     let trimmed = run_id.trim();
     if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -1356,13 +1367,41 @@ pub(crate) fn run_failed_log(
         None,
         Keep::Tail(MAX_GH_OUTPUT),
     )?;
-    if raw.len() <= MAX_CHECK_LOG_BYTES {
-        return Ok(raw);
+
+    Ok(ci_log::readable(whole_lines(&raw), ci_log::Of::Run, most))
+}
+
+/// The end of a log `raw` that `gh` output was cut to ([`MAX_GH_OUTPUT`]) from its first whole line
+/// on: the rest of a line reads as one of another job. All of a log that was not cut.
+fn whole_lines(raw: &str) -> &str {
+    let is_cut = raw.len() >= MAX_GH_OUTPUT;
+    let rest = raw.split_once('\n').map_or("", |(_, rest)| rest);
+
+    if is_cut && !rest.is_empty() {
+        rest
+    } else {
+        raw
     }
+}
 
-    let start = raw.ceil_char_boundary(raw.len() - MAX_CHECK_LOG_BYTES);
+/// Fetches the log of GitHub Actions job `job`, without the cleanup after it, within
+/// [`MAX_CHECK_LOG_BYTES`]. It is there once the job ended, though others of its run go on.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails, as for a log GitHub no longer keeps.
+pub(crate) fn job_log(program: &Path, dir: &Path, search_path: &OsStr, job: u64) -> Result<String> {
+    let repo = resolve_repo(program, dir, search_path)?;
+    let path = format!("repos/{}/actions/jobs/{job}/logs", repo.slug);
+    let args = ["api", &path, "--hostname", &repo.host];
+    let keep = Keep::Tail(MAX_GH_OUTPUT);
+    let raw = run_keeping(program, dir, search_path, &args, None, keep)?;
 
-    Ok(format!("... (log truncated) ...\n{}", &raw[start..]))
+    Ok(ci_log::readable(
+        whole_lines(&raw),
+        ci_log::Of::Job,
+        MAX_CHECK_LOG_BYTES,
+    ))
 }
 
 /// Fetches both inline review comments, with which are resolved, and conversation comments on PR
@@ -1772,6 +1811,7 @@ pub(crate) fn pr_detail(
 }
 
 mod check_runs;
+mod ci_log;
 use check_runs::latest_checks;
 pub(crate) mod closing;
 mod reviews;

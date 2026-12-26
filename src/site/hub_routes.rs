@@ -338,6 +338,12 @@ impl Site {
                 "GET ?repo=<path>&number=<pull request>",
                 || self.hub_pull_comments(query),
             ),
+            "/api/hub/pull/check-log" => on(
+                method,
+                &Method::GET,
+                "GET ?repo=<path>&number=<pull request>&job=<id>",
+                || self.hub_pull_check_log(query),
+            ),
             "/api/hub/issues" => on(
                 method,
                 &Method::POST,
@@ -536,6 +542,31 @@ impl Site {
         let talk = crate::github::pr_talk(&gh, root, &search_path, item.number)?;
 
         Ok(to_json(&talk))
+    }
+
+    /// Replies to `GET /api/hub/pull/check-log?repo=<path>&number=<n>&job=<id>`: the log of one
+    /// of the pull request's checks, a GitHub Actions job, without the runner's cleanup.
+    fn hub_pull_check_log(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct CheckLog {
+            log: String,
+        }
+
+        let item = self.asked_pull(query)?;
+        let asked = filled(query, "job", "<id>")?;
+        let job = item
+            .checks
+            .iter()
+            .filter_map(|check| crate::github::extract_actions_job_id(&check.details_url))
+            .find(|job| job.to_string() == asked)
+            .ok_or_else(|| {
+                Error::BadRequest(format!("job {asked} is no check of #{}", item.number))
+            })?;
+        let (gh, search_path) = self.gh()?;
+        let root = Path::new(&item.repo_path);
+        let log = crate::github::job_log(&gh, root, &search_path, job)?;
+
+        Ok(to_json(&CheckLog { log }))
     }
 
     /// The pull request of the Hub that `query` names, as `repo=<path>&number=<n>`.

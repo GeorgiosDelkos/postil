@@ -1,6 +1,7 @@
 // The Review stage of an item: how ready its pull request is, and what its review came to.
 
 import { hero, lamps, pill, mainPill } from "./cockpit-parts.js";
+import { checkLog } from "./check-log.js";
 import { el, plainButton, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import {
@@ -44,9 +45,14 @@ function readinessOf(prItem, reviewHere = null) {
     lamp("E2E", "sparkles", readiness.e2e),
   ]);
 
-  const rows = readiness.sortedChecks.map((check) =>
-    checkRow(checkBucket(check), check.name, check.workflowName, webUrl(check.detailsUrl)),
-  );
+  const rows = readiness.sortedChecks.flatMap((check) => {
+    const bucket = checkBucket(check);
+    const log = bucket === "failed" ? checkLog(prItem, check) : null;
+    const url = webUrl(check.detailsUrl);
+    const row = checkRow(bucket, check.name, check.workflowName, url, log?.button);
+
+    return log ? [row, log.box] : [row];
+  });
   if (isConflictingPr(prItem)) {
     rows.unshift(checkRow("failed", "Merge conflicts", "with the base branch"));
   }
@@ -65,11 +71,13 @@ function readinessOf(prItem, reviewHere = null) {
   return { lights, checks, ran: rows.length > 0 };
 }
 
-// One check, how it stands (`bucket`, hub.js `checkBucket`), and the way to its log.
-function checkRow(bucket, name, detail, logUrl = null) {
+// One check, how it stands (`bucket`, hub.js `checkBucket`), and the ways to its log: `logButton`,
+// which shows it here, and its address on GitHub.
+function checkRow(bucket, name, detail, logUrl = null, logButton = null) {
   const line = el("div", `row-line tone-${CHECK_TONE[bucket]}`);
   line.title = [name, detail, bucket].filter(Boolean).join(" · ");
   const end = el("span", "row-end");
+  if (logButton) end.append(logButton);
   if (logUrl) {
     const log = el("a", "icon-button");
     log.href = logUrl;
