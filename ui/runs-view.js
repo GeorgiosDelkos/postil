@@ -1312,7 +1312,7 @@ export function runsView({
       if (record) ui.followDrafts.delete(root.id);
     }
 
-    if (pipeline.status === "needsDecision" && pipeline.decision) {
+    if (pipeline.status === "needsDecision" && pipeline.decision && !liveRun) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
 
@@ -1358,7 +1358,8 @@ export function runsView({
   // The card on top of `pipeline`: its live run, or how it ended. `gone` is whether nothing of it
   // can run again, and `said` what its thread's work adds to the quiet line.
   function pipelineHero(pipeline, { record, liveRun, inlineRun, failed, gone, said }) {
-    if (pipeline.status === "needsDecision") {
+    // While a turn carries the answer out, that turn is what it says.
+    if (pipeline.status === "needsDecision" && !liveRun) {
       return hero({ tone: "you", icon: "ask", title: "Needs your decision", sub: said });
     }
 

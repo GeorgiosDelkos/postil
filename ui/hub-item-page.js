@@ -17,7 +17,7 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { laneOf, laneTag, plainTitle } from "./line-model.js";
-import { elsewhereMergeId } from "./pipeline-rules.js";
+import { elsewhereMergeId, isDecisionAnswered } from "./pipeline-rules.js";
 import { summarizePostFixReview } from "./review-standing.js";
 import { inspectedStage } from "./timeline-model.js";
 import { uiIcon } from "./ui-icons.js";
@@ -231,6 +231,7 @@ export function itemPage({
         plan.lastError,
       ],
       pipelineSays(selected.pipeline),
+      isDecisionAnswered(selected.pipeline, selected.liveRun),
       selected.pipeline?.waiting,
       pipelineSays(selected.prReviewPipeline),
       elsewhereMergeId(selected),

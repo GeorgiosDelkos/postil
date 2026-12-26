@@ -24,8 +24,8 @@ import { buildPrReadiness, buildReviewStage } from "./hub-review-stage.js";
 import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
-import { isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { isItemLaneDiscarded } from "./pipeline-rules.js";
+import { prNumberOf } from "./runs-overview.js";
+import { isItemLaneDiscarded, isPipelineAtWork } from "./pipeline-rules.js";
 
 // How long Review stays "Starting…" after its request returned, for the review to show as
 // running: after that it can be asked for again.
@@ -318,11 +318,11 @@ export function stagePages({
   }
 
   // How ready the pull request `item` is; `more` says where its review stands.
-  function readinessOf(item, { pipe, lane }, more) {
+  function readinessOf(item, { selected, pipe, lane }, more) {
     if (item.endedAs) return { nodes: [], acts: [] };
 
     return buildPrReadiness(item, {
-      activePipe: isPipelineActive(pipe),
+      activePipe: isPipelineAtWork(pipe, selected.liveRun),
       lane,
       launching: ui.launching,
       // In Fix mode the main button is that fix already.
@@ -353,7 +353,7 @@ export function stagePages({
       });
     }
 
-    const active = isPipelineActive(pipe);
+    const active = isPipelineAtWork(pipe, selected.liveRun);
     const readiness = readinessOf(prHub, at, { standing: stage.review, next: stage.next });
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const starts = launchActs(prHub, pipe, active, lane, options);
@@ -427,7 +427,7 @@ export function stagePages({
   // Triage: how much care it needs, then what there is to know, behind an icon each.
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
-    const active = isPipelineActive(pipe);
+    const active = isPipelineAtWork(pipe, selected.liveRun);
     const { tone } = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const readiness = readinessOf(item, at, { standing: reviewStandingOf(selected) });

@@ -1442,13 +1442,55 @@ async function inView(page, id) {
   });
 }
 
+// Has GitHub's list hold issue 5 of the open project `repo`, with what `more` says of it.
+async function listIssue(page, repo, more) {
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number: 5,
+    url: "https://github.com/o/r/issues/5",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    ...more,
+  };
+  const { root: path, name } = repo;
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [{ path, name, selected: true, exists: true, lastSynced: 1 }],
+        items: [item],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+}
+
 // Opens a lane that built (R1) and took a message (R2). A request `late(path, asked)` is true for
 // is answered only once `answerLate` is called: `asked` is the message sent, null before.
 async function openWorkedLane(
   t,
-  { late = () => false, record = {}, findings = [], judge = null } = {},
+  { late = () => false, record = {}, findings = [], judge = null, pipe = {}, listed = null } = {},
 ) {
-  const { page } = await openProject(t, "plain");
+  const { page, api } = await openProject(t, "plain");
   const live = [];
   let read;
   const held = new Promise((resolve) => (read = resolve));
@@ -1465,7 +1507,10 @@ async function openWorkedLane(
     implementRunId: "R1",
     currentStage: 0,
     findings,
+    ...pipe,
   };
+  if (listed) await listIssue(page, await api("api/repo"), { title: done.title, ...listed });
+
   const run = (id, more) => ({
     id,
     agent: "Fake",
@@ -1665,6 +1710,50 @@ test("a message being read stays where it is as a review starts over it and its 
   staysAt(await top(), read);
   await grow();
   staysAt(await top(), read);
+});
+
+// The pipeline keeps waiting for a decision until the turn that carries the answer out ends. The
+// page asked for an answer already given meanwhile, though its badge said the lane is at work.
+test("a lane whose decision is answered says it works until the answer is carried out", async (t) => {
+  const lane = await openWorkedLane(t, {
+    pipe: {
+      status: "needsDecision",
+      humanGate: false,
+      decision: { reason: "Two ways.", questions: ["By year or by member?"] },
+    },
+    listed: {},
+  });
+  const { page, runs, run, live } = lane;
+  const hub = page.locator("#hub");
+  const asks = hub.getByText("Needs your decision", { exact: true });
+  const question = hub.getByText("By year or by member?");
+  await asks.waitFor();
+  await question.waitFor();
+
+  runs.R3 = run("R3", {
+    status: "running",
+    endedAt: null,
+    entries: [],
+    total: 0,
+    followUp: { of: "R2", text: "By year." },
+  });
+  live.push({ id: "R3", thread: "R1" });
+  await readRunsAgain(page);
+  await asks.waitFor({ state: "hidden" });
+  await question.waitFor({ state: "hidden" });
+
+  await stageOf(page, "triage").click();
+  const main = hub.locator(".hub-stage-workbench > .dock .dock-main");
+  await main.filter({ hasText: "Open Run (R1)" }).waitFor();
+  assert.equal(await hub.getByText("Answer Decision").count(), 0);
+
+  // The turn ended, having asked again.
+  Object.assign(runs.R3, { status: "ended", endedAt: 3 });
+  runs.R3.entries.push({ kind: "ended", reason: "end_turn" });
+  runs.R3.total = 1;
+  live.length = 0;
+  await page.evaluate(() => window.postil.runChanged());
+  await main.filter({ hasText: "Answer Decision" }).waitFor();
 });
 
 test("a lane's findings being read stay where they are as a review starts over them", async (t) => {

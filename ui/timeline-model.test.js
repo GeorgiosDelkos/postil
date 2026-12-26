@@ -996,6 +996,29 @@ test("failing checks come before what a review of the pull request left to do", 
   assert.equal(reviewOfPr(settling).checksFailing, false);
 });
 
+test("a decision whose answer is being carried out is work, not the engineer's", () => {
+  const pipeline = {
+    id: "R1",
+    lane: "easy",
+    kind: "issue",
+    number: 42,
+    status: "needsDecision",
+    currentStage: 0,
+    decision: { reason: "Two ways", questions: [] },
+    stages: [{ kind: "implement", label: "Implementer", status: "completed" }],
+  };
+  const build = (liveRun) =>
+    buildItemTimeline(issueItem({ pipeline, liveRun })).stages.find(({ id }) => id === "implement");
+
+  assert.equal(build(null).state, "attention");
+  assert.equal(build({ id: "R2", status: "running" }).state, "active");
+
+  // The turn asks something itself: that is what waits.
+  const asks = build({ id: "R2", status: "waiting", waitingFor: { kind: "question" } });
+  assert.equal(asks.state, "attention");
+  assert.notEqual(asks.headline, build(null).headline);
+});
+
 test("commits of the pull request's own thread that are not pushed lead over failing checks", () => {
   const thread = {
     id: "R5",

@@ -23,6 +23,7 @@ import {
   elsewhereMergeId,
   effectiveThreadState,
   isItemLaneDiscarded,
+  isDecisionAnswered,
 } from "./pipeline-rules.js";
 import { truncateText, runAgentSubline, runAttentionReason } from "./timeline-parts.js";
 import { buildReviewAndCiStage, buildMergeStage } from "./timeline-review.js";
@@ -205,6 +206,8 @@ function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, now
   const threadState = effectiveThreadState(thread, pipeline);
   const isFollowUpLive =
     Boolean(liveRun && isLive(liveRun)) && !postFix.live && pipeline?.status !== "running";
+  const isAnswered = isFollowUpLive && isDecisionAnswered(pipeline, liveRun);
+  const isAtWork = pipeline?.status === "running" || isAnswered;
   const permOrQuestion = runAttentionReason(liveRun);
 
   let state = "upcoming";
@@ -230,15 +233,15 @@ function buildIssueImplementStage(pipeline, thread, liveRun, hasPr, postFix, now
     state = "failed";
     headline = `${failed?.label ?? "Implementation"} failed`;
     preview = truncateText(failed?.error ?? "Stage did not complete cleanly", 140);
-  } else if (pipeline.status === "needsDecision") {
+  } else if (pipeline.status === "needsDecision" && !isAnswered) {
     state = "attention";
     headline = "Agent needs your decision";
     preview = truncateText(pipeline.decision?.reason ?? "Answer question to continue", 140);
-  } else if (permOrQuestion && (pipeline.status === "running" || !hasPr)) {
+  } else if (permOrQuestion && (isAtWork || !hasPr)) {
     state = "attention";
     headline = permOrQuestion;
     subline = runAgentSubline(liveRun, currentStage, nowMs);
-  } else if (pipeline.status === "running" || (isFollowUpLive && !hasPr)) {
+  } else if (isAtWork || (isFollowUpLive && !hasPr)) {
     state = "active";
     headline = isFollowUpLive
       ? "Running follow-up turn…"
