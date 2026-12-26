@@ -208,9 +208,18 @@ fn a_closed_pull_request_keeps_its_work_until_its_issue_is_closed() {
     site.hub
         .seed_snapshot(&path, vec![sample_auto_issue(&path, 5, "Still open")]);
     runner.follow_closed_pull(7);
+
+    // The review's run holds its thread's lock a moment past the end it tells of, and nothing is
+    // retired under it: asked again until it is let go.
+    let deadline = Instant::now() + WAIT;
+    while runner.pipeline(&review).is_some() {
+        assert!(Instant::now() < deadline, "{review} was not retired");
+        std::thread::sleep(Duration::from_millis(50));
+        runner.follow_closed_pull(7);
+    }
+
     let record = settled(&site, &nudges, &id);
     assert_eq!(record["pullRequest"]["state"], "closed", "{record}");
-    assert!(runner.pipeline(&review).is_none());
     assert!(runner.pipeline(&id).is_some());
 
     site.hub.seed_snapshot(&path, Vec::new());

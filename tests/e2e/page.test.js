@@ -2783,6 +2783,10 @@ test("with two repositories, the one not open stops its runs in place, asking on
       pipeline("R20", null, { status: "completed", threadState: "discarded" }),
     ),
     issue(9, "Cap the fee", pipeline("R22", null, { status: "needsDecision" })),
+    {
+      ...issue(10, "Name the due date", pipeline("R23", null, { status: "needsDecision" })),
+      blockedBy: [{ source: "label", reference: "blocked" }],
+    },
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -2875,6 +2879,17 @@ test("with two repositories, the one not open stops its runs in place, asking on
     await hub.locator(".hub-stage-workbench").getByText(says).waitFor();
   }
 
+  // On Triage the decision leads, blocked or not, and another start of the issue stands by it.
+  for (const [number, start] of [
+    [9, "Implement · Easy"],
+    [10, "Start anyway · Easy"],
+  ]) {
+    await openLane(page, `issue:/api::${number}`);
+    await stageOf(page, "triage").click();
+    await dock.locator("button.pill:not(.dock-main)", { hasText: start }).waitFor();
+    assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Answer Decision"]);
+  }
+
   // The discarded lane's other stages agree: no plan, and no work to see.
   await openLane(page, "issue:/api::8");
   await stageOf(page, "plan").click();
@@ -2882,6 +2897,13 @@ test("with two repositories, the one not open stops its runs in place, asking on
   await stageOf(page, "open_pr").click();
   await hub.locator(".hub-stage-workbench").getByText("No pull request yet").waitFor();
   await hub.locator(".dock-main").filter({ hasText: "Pick a lane" }).waitFor();
+
+  // Answering a decision leads to the repository that holds the lane.
+  await openLane(page, "issue:/api::9");
+  await stageOf(page, "triage").click();
+  const asked = page.waitForRequest(/\/api\/open$/);
+  await dock.locator(".dock-main", { hasText: "Answer Decision" }).click();
+  assert.equal(JSON.parse((await asked).postData()).path, "/api");
 });
 
 // #361: a click on a choice does not focus it in WebKit, so the focus falls back to the sheet's
@@ -7643,6 +7665,8 @@ test("in a narrow window a Markdown file's header keeps its name and one button 
   await both.waitFor();
   assert.equal(await toSource.isVisible(), false);
 
+  const wide = page.viewportSize();
+  await both.getByRole("radio", { name: "Rendered" }).focus();
   await page.setViewportSize({ width: 720, height: 480 });
   await toSource.waitFor();
   assert.equal(await both.isVisible(), false);
@@ -7660,8 +7684,16 @@ test("in a narrow window a Markdown file's header keeps its name and one button 
   });
   assert.ok(past < 0, `the pane's button is ${past} px past its edge`);
 
+  // The focus goes with the switch from one shape to the other, both ways.
+  const hasFocus = (key) =>
+    page.waitForFunction((held) => document.activeElement?.dataset.key === held, key);
+  await hasFocus("markdown-mode-other");
+  await page.setViewportSize(wide);
+  await hasFocus("markdown-mode-rendered");
+  await page.setViewportSize({ width: 720, height: 480 });
+  await hasFocus("markdown-mode-other");
+
   // Pressed with the keyboard it switches, and keeps the focus to switch back.
-  await toSource.focus();
   await page.keyboard.press("Enter");
   await page.locator("#code-rows .ln").first().waitFor();
   await page.keyboard.press("Enter");

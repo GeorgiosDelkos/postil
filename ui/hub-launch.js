@@ -397,7 +397,25 @@ export function launchParts({
 
     const pr = openPrInfo(item);
 
-    return pr ? openPrActs(item, pipe, pr, options) : startActs(item, lane);
+    if (pr) return openPrActs(item, pipe, pr, options);
+
+    // A lane that waits for a decision goes on once it is answered: that leads, not another start.
+    const waits = item.kind === "issue" && pipe?.status === "needsDecision";
+    if (!waits) return startActs(item, lane);
+
+    return [...startActs(item, lane, { leads: false }), decisionAct(item, pipe, options)];
+  }
+
+  // Leads to the lane `pipe` of issue `item`, where the decision it waits for is answered.
+  function decisionAct(item, pipe, { onJumpToStage, isActiveRepo }) {
+    const button = plainButton("pill dock-main is-main tone-cyan");
+    button.append(uiIcon("alertCircle"), el("span", "", "Answer Decision"));
+    button.addEventListener("click", () => {
+      if (isActiveRepo && onJumpToStage) onJumpToStage("implement");
+      else goToPipeline(item.repoPath, pipe.id, null);
+    });
+
+    return button;
   }
 
   function runActs(item, pipe, { onJumpToStage, isActiveRepo }) {
@@ -464,7 +482,8 @@ export function launchParts({
     return acts;
   }
 
-  function startActs(item, lane) {
+  // What starts `item` in `lane`. `leads` is whether that may be the dock's main action.
+  function startActs(item, lane, { leads = true } = {}) {
     const acts = [];
     if (item.kind === "issue" && onPlanIssue) {
       const existingPlan = findPlanForIssue?.(item.repoPath, item.number);
@@ -489,7 +508,7 @@ export function launchParts({
         : blocked
           ? "Start anyway"
           : "Implement";
-    const startBtn = el("button", blocked ? "pill" : "pill dock-main is-main");
+    const startBtn = el("button", leads && !blocked ? "pill dock-main is-main" : "pill");
     if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
     startBtn.type = "button";
     startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
