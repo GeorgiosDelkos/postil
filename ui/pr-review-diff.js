@@ -115,6 +115,7 @@ function drawFiles(section, files, pr, drafts) {
       rows: 2,
       focusKey: composerKey(pull.composer),
       text,
+      writing: pull.composer,
       placeholder: `Comment on ${path}:${line} (${sideLabel(side)})…`,
       saveLabel: "Add Comment",
       onInput(written) {

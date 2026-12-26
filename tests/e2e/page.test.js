@@ -10963,7 +10963,11 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   assert.equal(await box.inputValue(), "Keep this.");
   assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (New line)…");
 
-  // Hidden with its diff, it still holds a quit, and the quit shows it again.
+  // Hidden with its diff, it holds a post, which shows it again, and a quit, which does too.
+  await view.getByRole("button", { name: "The diff" }).click();
+  await box.waitFor({ state: "detached" });
+  await view.locator('[data-focus-key="pr-post:R-pr"]').click();
+  await box.and(page.locator(":focus")).waitFor();
   await view.getByRole("button", { name: "The diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
@@ -11198,7 +11202,12 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   await box.press("Escape");
   await page.getByText("Save or cancel the text you are editing first.").waitFor();
   await cards.nth(1).getByRole("button", { name: "Edit" }).click();
+  await box.fill("");
   await view.getByRole("button", { name: "Post and fix" }).click();
+  await box.and(page.locator(":focus")).waitFor();
+  await box.fill(edited);
+  await view.getByRole("button", { name: "Post and fix" }).click();
+  await box.and(page.locator(":focus")).waitFor();
   assert.equal(await box.inputValue(), edited);
   assert.equal(postedReviews.length, 0);
   await view.locator(".work-finding-editor").getByRole("button", { name: "Save" }).click();

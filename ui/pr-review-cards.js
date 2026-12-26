@@ -60,10 +60,13 @@ function card(className, { meta, actions, body }) {
 }
 
 // Whether a card of `holder` is being edited and its text is not saved, which is said: it is to be
-// saved or cancelled first.
-export function holdsEdit({ editing }) {
-  const text = editing?.text.trim();
-  if (!text || text === editing.was.trim()) return false;
+// saved or cancelled first. One emptied has nothing to lose, but `isPosting` holds it too: its
+// text of before would be posted.
+export function holdsEdit({ editing }, { isPosting = false } = {}) {
+  if (!editing) return false;
+
+  const text = editing.text.trim();
+  if (text === editing.was.trim() || (!text && !isPosting)) return false;
 
   showToast("Save or cancel the text you are editing first.", "you");
 
@@ -71,8 +74,9 @@ export function holdsEdit({ editing }) {
 }
 
 // The editor of a card; `holder.editing` is what it edits, `was` its text before and `text` the
-// text so far.
-function cardEditor(holder, { rows, focusKey, before, onSave, onRedraw }) {
+// text so far. `busy` is whether the review is being posted: it takes no words then, which would
+// go neither with it nor stay.
+function cardEditor(holder, { rows, focusKey, before, busy, onSave, onRedraw }) {
   const close = () => {
     holder.editing = null;
     onRedraw();
@@ -83,6 +87,8 @@ function cardEditor(holder, { rows, focusKey, before, onSave, onRedraw }) {
     rows,
     focusKey,
     text: holder.editing.text,
+    writing: holder.editing,
+    busy,
     saveLabel: "Save",
     before,
     onInput(text) {
@@ -176,6 +182,7 @@ function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) 
       rows: 4,
       focusKey: `finding-edit:${pr.id}:${id}`,
       before: isEdited ? [resetButton] : [],
+      busy,
       onSave(changed) {
         if (changed === written) draft.edits.delete(id);
         else draft.edits.set(id, changed);
@@ -243,6 +250,7 @@ function commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }) {
     cardEditor(pull, {
       rows: 3,
       focusKey: `manual-comment-edit:${pr.number}:${index}`,
+      busy,
       onSave(text) {
         drafts.saveComments(
           pr.number,

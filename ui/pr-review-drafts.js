@@ -259,8 +259,12 @@ export function reviewDrafts({ onRedraw }) {
     const pull = pulls.get(pr.number);
     if (!pull || sent.length === 0) return;
 
-    pull.editing = null;
-    saveComments(pr.number, draftsLeftAfterPost(pull.comments, sent));
+    const left = draftsLeftAfterPost(pull.comments, sent);
+    // The one being edited stays so, at its new place, unless it was posted.
+    const { editing } = pull;
+    const at = editing ? left.indexOf(pull.comments[editing.index]) : -1;
+    pull.editing = at < 0 ? null : { ...editing, index: at };
+    saveComments(pr.number, left);
   }
 
   // ---- What the engineer has not sent --------------------------------------------------------
@@ -271,6 +275,7 @@ export function reviewDrafts({ onRedraw }) {
     const ids = new Set(prPipelines.map((pr) => pr.id));
     const numbers = new Set(prPipelines.map((pr) => pr.number));
     const isLoading = (view) => view.loading;
+    for (const pr of prPipelines) keepOrphans(pr, ids);
     pruneStale(drafts, ids, hasSummary);
     pruneStale(
       pulls,
@@ -278,6 +283,21 @@ export function reviewDrafts({ onRedraw }) {
       (pull) => [...pull.views.values()].some(isLoading) || Boolean(pull.composer?.text.trim()),
     );
     for (const { views } of pulls.values()) pruneStale(views, ids, isLoading);
+  }
+
+  // What is being written in review `pr` where nothing shows it any more. The text of a finding
+  // that is not listed, as the judge rejected it, is kept for when it is again; a comment begun in
+  // a review that is not among `ids` goes to this one of the same pull request.
+  function keepOrphans(pr, ids) {
+    const draft = drafts.get(pr.id);
+    const editing = draft?.editing;
+    if (editing && !(pr.findings ?? []).some(({ id }) => id === editing.id)) {
+      if (editing.text.trim()) draft.edits.set(editing.id, editing.text);
+      draft.editing = null;
+    }
+
+    const composer = pulls.get(pr.number)?.composer;
+    if (composer && !ids.has(composer.pipeline)) composer.pipeline = pr.id;
   }
 
   // Which of `prPipelines` has something written that is not posted or saved, or null:

@@ -282,11 +282,18 @@ export function prReviewPanel({
     // What is still being written would not be in the review, or be there as it was before.
     const isHeld = () => {
       const pull = drafts.pullOf(pr.number);
+      const held = [drafts.draftOf(pr), pull].find((each) => holdsEdit(each, { isPosting: true }));
+      // One begun in another review of the pull request goes with that one.
+      const isComment = !held && pull.composer?.pipeline === pr.id && holdsComment(pull);
+      if (!held && !isComment) return false;
 
-      if (holdsEdit(drafts.draftOf(pr)) || holdsEdit(pull)) return true;
-      if (!holdsComment(pull)) return false;
-
-      if (!drafts.viewOf(pr).open) drafts.toggleDiff(pr);
+      const writing = held ? held.editing : pull.composer;
+      if (held || drafts.viewOf(pr).open) {
+        writing.show();
+      } else {
+        writing.isShown = false;
+        drafts.toggleDiff(pr);
+      }
 
       return true;
     };

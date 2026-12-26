@@ -5,11 +5,16 @@ import { el, focusUnlessTyping, isComposing, plainButton } from "./dom.js";
 // A box of class `className` with `text` in it, and Cancel and `saveLabel` under it, after the
 // buttons `before`. `onInput(text)` is told each change. ⌘↩ and the button give `onSave` the
 // text, unless it is blank; Escape runs `onEscape`, as Cancel does when it is not given.
+// `writing` is what the page keeps of what is written: the box scrolls into sight when it is first
+// drawn for it, and drawn again leaves the page where it is read; its `show()` goes to
+// the box. `busy` takes no change.
 export function reviewEditor({
   className,
   rows,
   focusKey,
   text,
+  writing,
+  busy = false,
   placeholder = "",
   saveLabel,
   before = [],
@@ -24,14 +29,15 @@ export function reviewEditor({
   area.dataset.focusKey = focusKey;
   area.placeholder = placeholder;
   area.value = text;
+  area.readOnly = busy;
   const save = () => {
-    if (area.value.trim()) onSave(area.value);
+    if (!busy && area.value.trim()) onSave(area.value);
   };
 
   const cancelButton = plainButton("button", "Cancel");
   cancelButton.addEventListener("click", onCancel);
   const saveButton = plainButton("button primary", saveLabel);
-  saveButton.disabled = !text.trim();
+  saveButton.disabled = busy || !text.trim();
   saveButton.addEventListener("click", save);
 
   area.addEventListener("input", () => {
@@ -50,8 +56,10 @@ export function reviewEditor({
       save();
     }
   });
-  // Drawn again with the review, it takes the focus back but not the page from what is read.
-  queueMicrotask(() => focusUnlessTyping(area, { preventScroll: true }));
+  const isShown = Boolean(writing.isShown);
+  writing.isShown = true;
+  writing.show = () => area.focus();
+  queueMicrotask(() => focusUnlessTyping(area, { preventScroll: isShown }));
 
   const actions = el("div", "plan-gate-actions");
   actions.append(...before, cancelButton, saveButton);
