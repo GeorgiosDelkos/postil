@@ -1,7 +1,7 @@
 // The map's pan and zoom: by the wheel, a pinch, a drag, the buttons over the diagram, and the
 // glide to a node.
 
-import { centreOn, clampTransform, fitTransform, zoomAt } from "./diagram.js";
+import { centreOn, clampTransform, fitTransform, resizedTransform, zoomAt } from "./diagram.js";
 import { el, plainButton } from "./dom.js";
 
 // A click's pan to a node, in ms: as the side panes move (docs/design.md, "Motion").
@@ -18,6 +18,12 @@ export function diagramPan({ view, body, onDrag }) {
   // The frame a glide asked for, and the one a pan or zoom is drawn in, or null.
   let glide = null;
   let scheduled = null;
+
+  // Where the last glide goes.
+  let glideTarget = null;
+
+  // The size of `body` each diagram's transform was last placed in, by the diagram's id.
+  const placedIn = new Map();
 
   // The size of `body` as last measured, by the ResizeObserver or `placeDrawn`.
   let cachedViewport = { width: 0, height: 0 };
@@ -68,6 +74,7 @@ export function diagramPan({ view, body, onDrag }) {
     stopGlide();
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setTransform(target);
 
+    glideTarget = target;
     const from = transform();
     const started = performance.now();
     const frame = (now) => {
@@ -100,6 +107,22 @@ export function diagramPan({ view, body, onDrag }) {
     if (!view.transforms.has(diagram.id) && viewport().width > 0) {
       view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
     }
+  }
+
+  // Moves the drawn diagram's transform to the size of the pane now, when it was placed in
+  // another. A glide still under way ends where it was going.
+  function followSize() {
+    const { diagram, positioned } = view.drawn;
+    const from = placedIn.get(diagram.id);
+    const to = viewport();
+    placedIn.set(diagram.id, to);
+    if (!from || !view.transforms.has(diagram.id)) return;
+
+    if (from.width === to.width && from.height === to.height) return;
+
+    const placed = glide ? glideTarget : transform();
+    stopGlide();
+    view.transforms.set(diagram.id, resizedTransform(positioned, from, to, placed));
   }
 
   // Set from gesturestart to gestureend (below): the pinch's ctrl+wheel events then zoom
@@ -181,14 +204,16 @@ export function diagramPan({ view, body, onDrag }) {
     body.classList.remove("panning");
   });
 
-  // A pane resized (a divider, the window) keeps the pan, brought back if it lost every node;
-  // a diagram drawn while the pane had no size is fitted once it has one, or centred on the
-  // node `revealNode` asked for.
+  // A pane resized (a divider, the window, the code beside it) keeps what was in the middle
+  // there, or the whole diagram in view, brought back if it lost every node; a diagram drawn
+  // while the pane had no size is fitted once it has one, or centred on the node `revealNode`
+  // asked for.
   new ResizeObserver((entries) => {
     const rect = entries[0]?.contentRect;
     if (rect) cachedViewport = { width: rect.width, height: rect.height };
     if (!view.drawn || viewport().width === 0) return;
 
+    followSize();
     fitOnce();
     drawTransform(transform());
     centrePending();
@@ -249,7 +274,11 @@ export function diagramPan({ view, body, onDrag }) {
   // jump a frame later.
   function placeDrawn() {
     const { clientWidth: width, clientHeight: height } = body;
-    if (width > 0 && height > 0) cachedViewport = { width, height };
+    if (width > 0 && height > 0) {
+      cachedViewport = { width, height };
+      followSize();
+    }
+
     fitOnce();
     applyTransform();
   }

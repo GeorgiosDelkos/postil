@@ -22,6 +22,7 @@ import {
   fitLabel,
   fitTransform,
   nearestNode,
+  resizedTransform,
   nodeState,
   notesOn,
   runProblem,
@@ -329,6 +330,18 @@ test("zoom stays within 25% and 200%, and no pan loses every node", () => {
   const fitted = fitTransform(laid, viewport);
   assert.deepEqual(clampTransform(laid, viewport, fitted), fitted);
   assert.ok(fitted.scale <= 1, "a small diagram is not blown up");
+});
+
+test("a resized pane keeps its middle there, and a diagram shown whole stays whole", () => {
+  const positioned = { width: 800, height: 400 };
+  const from = { width: 1000, height: 600 };
+  const to = { width: 500, height: 700 };
+  const moved = resizedTransform(positioned, from, to, { x: -40, y: 30, scale: 0.75 });
+  assert.deepEqual(moved, { x: -290, y: 80, scale: 0.75 });
+
+  // Shown whole at full size in the wide pane: half the size, and still centred, in the narrow.
+  const whole = resizedTransform(positioned, from, to, { x: 100, y: 100, scale: 1 });
+  assert.deepEqual(whole, { x: 0, y: 225, scale: 0.625 });
 });
 
 test("zooming about a point keeps that point still", () => {

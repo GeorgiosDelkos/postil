@@ -8347,6 +8347,65 @@ const node = (page, label) => {
     .filter({ has: page.locator(".map-node-label", { hasText: exact }) });
 };
 
+test("a map in a pane made smaller keeps its middle there, and shows whole when it did", async (t) => {
+  const { page } = await openMapped(t, "flood", { asShipped: true });
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+
+  // How far the cards' middle is from the pane's, and whether every card is in the pane.
+  const place = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const boxes = [...document.querySelectorAll("#map .map-node")].map((card) =>
+        card.getBoundingClientRect(),
+      );
+      const middle = (from, to) =>
+        (Math.min(...boxes.map(from)) + Math.max(...boxes.map(to))) / 2 -
+        (from(pane) + to(pane)) / 2;
+
+      return {
+        width: pane.width,
+        x: middle(
+          (box) => box.left,
+          (box) => box.right,
+        ),
+        whole: boxes.every((box) => box.left >= pane.left && box.right <= pane.right),
+      };
+    });
+  // Waits until `is` holds of where the cards are: a glide and a pan are drawn by frames.
+  const reach = async (is) => {
+    for (let i = 0; i < 80 && !is(await place()); i++) await page.waitForTimeout(50);
+    assert.ok(is(await place()), JSON.stringify(await place()));
+  };
+  // Narrows the window, and waits until the pane has followed and been drawn.
+  const narrow = async (width) => {
+    const before = (await place()).width;
+    await page.setViewportSize({ width, height: 700 });
+    await page.waitForFunction(
+      (was) => document.querySelector("#map .map-body").getBoundingClientRect().width < was - 50,
+      before,
+    );
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+  };
+
+  await page.locator("#map .map-body").focus();
+  await page.keyboard.press("0");
+  await reach((at) => at.whole);
+  await narrow(1000);
+  const fitted = await place();
+  assert.ok(fitted.whole && Math.abs(fitted.x) < 2, JSON.stringify(fitted));
+
+  await page.locator("#map .map-body").hover();
+  await page.mouse.wheel(150, 0);
+  await reach((at) => Math.abs(at.x) > 100);
+  const before = await place();
+  await narrow(760);
+  const after = await place();
+  assert.ok(Math.abs(after.x - before.x) < 2, `${before.x} became ${after.x}`);
+});
+
 test("each view and each pane tab has a colour of its own, open or not", async (t) => {
   const { page } = await openMapped(t);
   const colors = (selector) =>

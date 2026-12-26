@@ -245,6 +245,21 @@ export function fitTransform(positioned, viewport) {
   };
 }
 
+// `transform`, chosen in a viewport of size `from`, for one of size `to`: a diagram shown whole
+// stays whole, and any other keeps what was in the middle in the middle.
+export function resizedTransform(positioned, from, to, transform) {
+  const whole = fitTransform(positioned, from);
+  if (["x", "y", "scale"].every((key) => Math.abs(whole[key] - transform[key]) < 0.01)) {
+    return fitTransform(positioned, to);
+  }
+
+  return {
+    x: transform.x + (to.width - from.width) / 2,
+    y: transform.y + (to.height - from.height) / 2,
+    scale: transform.scale,
+  };
+}
+
 // `transform` with its zoom within ZOOM_MIN to ZOOM_MAX and its pan moved, if need be, so a
 // node's centre is in `viewport`: no pan or zoom loses the whole diagram off screen. The node
 // brought back is the nearest one, to its nearest edge of the viewport.
