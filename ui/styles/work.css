@@ -1068,7 +1068,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-@container code (width < 360px) {
+/* Wide enough for the longest count on one row, so the bar's height does not follow the count. */
+@container code (width < 470px) {
   .code-find-bar {
     gap: 3px 4px;
   }

@@ -7936,20 +7936,34 @@ test("in a narrow window the find bar keeps its buttons in the pane", async (t) 
   await page.locator("#code").focus();
   await page.keyboard.press("Meta+f");
   await page.locator("#code-find-input").fill("two");
+
+  // The panes are fitted to the window a frame after it changes size: waited for. The buttons
+  // stay on one row of their own, whatever the count beside the field says.
+  const fitted = () =>
+    page.waitForFunction(() => {
+      const pane = document.querySelector("#code-pane").getBoundingClientRect();
+      const field = document.querySelector("#code-find-input").getBoundingClientRect();
+      const buttons = [...document.querySelectorAll("#code-find-bar button")].map((node) =>
+        node.getBoundingClientRect(),
+      );
+
+      return (
+        pane.right <= window.innerWidth &&
+        [field, ...buttons].every(
+          (box) => box.width > 0 && box.left >= pane.left && box.right <= pane.right,
+        ) &&
+        buttons.every((box) => box.top === buttons[0].top && box.top >= field.bottom)
+      );
+    });
+
+  await page.setViewportSize({ width: 1000, height: 480 });
+  await fitted();
+  await page.locator("#code-find-regex").click();
+  await page.locator("#code-find-input").fill("(");
+  await page.locator("#code-find-count").getByText("Invalid regex").waitFor();
+  await fitted();
   await page.setViewportSize({ width: 720, height: 480 });
-
-  // The panes are fitted to the window a frame after it changes size: waited for.
-  await page.waitForFunction(() => {
-    const pane = document.querySelector("#code-pane").getBoundingClientRect();
-    const boxes = [...document.querySelectorAll("#code-find-bar :is(input, button)")].map((node) =>
-      node.getBoundingClientRect(),
-    );
-
-    return (
-      pane.right <= window.innerWidth &&
-      boxes.every((box) => box.width > 0 && box.left >= pane.left && box.right <= pane.right)
-    );
-  });
+  await fitted();
   await page.locator("#code-find-close").click();
   await page.locator("#code-find-bar").waitFor({ state: "hidden" });
 });
