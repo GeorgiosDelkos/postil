@@ -10,11 +10,14 @@ import { showToast } from "./toast.js";
 // How many lines are drawn at first: of all files together, and of one.
 const FIRST_LINES = 800;
 const FIRST_LINES_OF_FILE = 300;
-// A file of up to this many lines is drawn whole for a card on a line of it not drawn at first.
-const LINES_FOR_CARD = 2000;
+// The files with a card on a line not drawn at first are drawn whole, up to this many lines of
+// them together: with more, each draw of the review would be slow.
+const LINES_FOR_CARDS = 2000;
 
 const SIGNS = { add: "+", del: "-" };
 const CARDS = ".work-diff-cards";
+// The box of the comment being written: the cards in the diff have boxes of their own.
+const COMPOSER = ".reviews-pr-diff-composer textarea";
 const NOT_COLORED = '.changes-text[data-lang]:not([data-highlighted="1"])';
 
 export function sideLabel(side) {
@@ -35,7 +38,7 @@ export function diffSection(pr, drafts, onRedraw) {
     drawn.loading === view.loading &&
     drawn.error === view.error &&
     drawn.detail === view.detail &&
-    writing === (drawn.section.querySelector("textarea")?.dataset.focusKey ?? null);
+    writing === (drawn.section.querySelector(COMPOSER)?.dataset.focusKey ?? null);
   if (isSame) {
     if (!drawn.colored && drawn.coloring === 0) color(drawn, drawn.section, view);
 
@@ -48,7 +51,16 @@ export function diffSection(pr, drafts, onRedraw) {
   // `colored` is whether every line is, and `coloring` how many requests for it are under way.
   // `showRest` has what draws the rest of a file, by the path of each not drawn whole.
   const showRest = new Map();
-  view.drawn = { section, loading, error, detail, colored: false, coloring: 0, showRest };
+  view.drawn = {
+    section,
+    loading,
+    error,
+    detail,
+    colored: false,
+    coloring: 0,
+    showRest,
+    forCards: 0,
+  };
   const head = el("div", "hub-roster-head");
   head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
   if (detail?.baseRef && detail.headRef) {
@@ -262,10 +274,10 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
   }
 }
 
-// Puts each of `cards`, `{ path, line, side, commit, node }`, under its line in the diff of review `pr` as
-// `diffSection` drew it, in place of those put there before; the set of the ones whose line is in
-// the diff. The others are to be shown elsewhere, one written on another `commit` than the diff's
-// among them: its line may hold other code now.
+// Puts each of `cards`, `{ path, line, side, commit, node }`, under its line in the diff of review
+// `pr` as `diffSection` drew it, in place of those put there before; the set of the ones whose line
+// is in the diff. The others are to be shown elsewhere, one written on another `commit` than the
+// diff's among them: its line may hold other code now.
 export function placeCards(pr, drafts, cards) {
   const { drawn, detail } = drafts.viewOf(pr);
   const placed = new Set();
@@ -288,9 +300,16 @@ export function placeCards(pr, drafts, cards) {
   const here = cards.filter(({ commit }) => !commit || !shown || commit === shown);
   let rows = drawnRows();
   const isAway = ({ path, line, side }) =>
-    !rows.has(keyOf(path, line, side)) && isShortWith(files.get(path), { line, side });
+    !rows.has(keyOf(path, line, side)) && holdsLine(files.get(path), { line, side });
   const away = new Set(here.filter(isAway).map(({ path }) => path));
-  for (const path of away) drawn.showRest.get(path)?.();
+  for (const path of away) {
+    const lines = linesOf(files.get(path)).length;
+    if (drawn.forCards + lines > LINES_FOR_CARDS) continue;
+
+    drawn.forCards += lines;
+    drawn.showRest.get(path)?.();
+  }
+
   if (away.size > 0) rows = drawnRows();
 
   const boxes = new Map();
@@ -310,18 +329,15 @@ export function placeCards(pr, drafts, cards) {
   return placed;
 }
 
-// Whether `file` of the diff has the line `at` and is short enough to be drawn whole for it.
-function isShortWith(file, at) {
-  const lines = file?.hunks.flatMap((hunk) => hunk.lines) ?? [];
+const linesOf = (file) => file?.hunks.flatMap((hunk) => hunk.lines) ?? [];
 
-  return (
-    lines.length <= LINES_FOR_CARD &&
-    lines.some((each) => {
-      const { line, side } = placeOf(each);
+// Whether `file` of the diff has the line `at`.
+function holdsLine(file, at) {
+  return linesOf(file).some((each) => {
+    const { line, side } = placeOf(each);
 
-      return line === at.line && side === at.side;
-    })
-  );
+    return line === at.line && side === at.side;
+  });
 }
 
 // Whether a comment is being written on the diff of `pull`, which is said: it is to be added or
@@ -382,6 +398,7 @@ export function showInDiff(section, path, line) {
   };
   let button = line ? find() : null;
   if (line && !button) {
+    // Draws the review again too, with the cards on what it shows: the section stays the same.
     box.querySelector("button.changes-more")?.click();
     button = find();
   }

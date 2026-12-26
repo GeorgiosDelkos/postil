@@ -117,7 +117,8 @@ export function findingCards(pr, drafts, options) {
   return (pr.findings ?? []).map((finding) => {
     const { id, path, line } = finding;
     const text = draft.edits.get(id) ?? textOf(finding);
-    const each = { finding, text, path, line, side: "RIGHT", row: null };
+    const commit = pr.headOid;
+    const each = { finding, text, path, line, side: "RIGHT", commit, row: null };
     each.isKept = () => !draft.excluded.has(id);
     each.node = findingCard(pr, finding, draft, {
       ...options,

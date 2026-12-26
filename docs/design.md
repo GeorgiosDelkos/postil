@@ -3612,8 +3612,8 @@ engineer turns on one by one.
   a request for changes. In the review's page each finding, and each comment written there, stands
   under its line in the diff (owner, 2026-12-26; `placeCards`, ui/pr-review-diff.js), and the
   findings are listed before the diff, a line each that goes there. One whose line the diff does
-  not hold, or in a file of more than 2,000 lines does not show yet, or that was written on another
-  commit, shows whole before the diff, as all do while the diff is closed: nothing is posted
+  not hold, or does not show yet (files are drawn whole for them up to 2,000 lines together), or
+  that was written on another commit, shows whole before the diff, as all do while the diff is closed: nothing is posted
   that is not seen. A comment GitHub has on code changed since keeps the line it was
   made on, marked outdated in the page and in what an agent is asked to address; one on a
   line the change removes is marked as on the file before it. A post that times out (45 s)

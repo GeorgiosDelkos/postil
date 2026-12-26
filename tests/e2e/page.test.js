@@ -10992,7 +10992,7 @@ test("a review's findings and comments stand under their lines in the diff", asy
     line,
   });
   // F1 is on a line shown, F2 on one past those drawn at first, F3 on none of the diff.
-  const review = {
+  let review = {
     ...PR_REVIEW,
     findings: [finding("F1", 2), finding("F2", 390), finding("F3", 999)],
   };
@@ -11040,14 +11040,29 @@ test("a review's findings and comments stand under their lines in the diff", asy
   await under(2).locator(".work-pr-comment-card", { hasText: "Mine." }).waitFor();
   assert.equal(await under(2).locator("article").count(), 2);
   await under(2).locator(".work-pr-finding-card").getByRole("button", { name: "Edit" }).click();
+  const diffs = () => page.evaluate(() => window.diffSection?.isConnected);
+  await page.evaluate(() => {
+    window.diffSection = document.querySelector("#hub .work-diff-section");
+  });
   await under(2).locator("textarea").fill("Said better.");
   await under(2).getByRole("button", { name: "Save" }).click();
   await listed.locator(".work-finding-row", { hasText: "Said better." }).waitFor();
 
+  assert.equal(await diffs(), true, "the diff is not drawn anew for an edit in it");
+
+  // A finding that comes in above what is read does not move it.
+  await number(200).evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const top = () => number(200).evaluate((node) => node.getBoundingClientRect().top);
+  const read = await top();
+  review = { ...review, findings: [...review.findings, finding("F4", 100)] };
+  await page.evaluate(() => window.postil.runChanged());
+  await under(100).getByText("What F4 says.").waitFor();
+  staysAt(await top(), read);
+
   // With the diff closed, all of it is in the list.
   await view.getByRole("button", { name: "The diff" }).click();
   await listed.locator(".work-pr-comment-card", { hasText: "Mine." }).waitFor();
-  assert.equal(await listed.locator(".work-pr-finding-card").count(), 3);
+  assert.equal(await listed.locator(".work-pr-finding-card").count(), 4);
 });
 
 test("PR diff stays highlighted without flashing while a PR review streams and finishes", async (t) => {
@@ -11194,7 +11209,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   // (even with a trailing blank diff line, no second highlight pass is triggered).
   running = false;
   await page.evaluate(() => window.postil.runChanged());
-  await view.getByText("Needs a test.").waitFor();
+  await view.locator(".work-diff-cards").getByText("Needs a test.").waitFor();
   assert.equal(highlightCalls, 1);
   assert.deepEqual(
     await page.evaluate(() => ({
