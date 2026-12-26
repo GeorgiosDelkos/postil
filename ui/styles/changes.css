@@ -159,6 +159,7 @@ button.changes-number:focus-visible {
 
 .changes-file-says {
   padding: 8px 12px;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
   font-size: var(--fs-md);
 }

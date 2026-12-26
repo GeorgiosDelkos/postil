@@ -268,7 +268,7 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
       drawLines(fileBox, file, 0, Number.POSITIVE_INFINITY);
     } else if (left > 0) {
       left -= drawLines(fileBox, file, 0, Math.min(FIRST_LINES_OF_FILE, left));
-    } else {
+    } else if (file.hunks.length > 0) {
       const lines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
       fileBox.append(moreButton(fileBox, file, 0, `Show diff (${countText(lines, "line")})`));
     }

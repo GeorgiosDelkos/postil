@@ -6,6 +6,7 @@ import {
   hunkRisk,
   intralinePairs,
   movedSays,
+  noLinesSays,
   notesByLine,
   parsePatch,
   unquote,
@@ -497,4 +498,15 @@ test("a file says where it was before and which mode it had, when it moved or it
     "Was a.sh · Mode 100644 → 100755",
   );
   assert.equal(movedSays({ from: null, modes: null }), null);
+});
+
+test("a file without lines says what it is, and whether it is new or gone", () => {
+  const says = (head) => noLinesSays(parsePatch(`diff --git a/x b/x\n${head}\n`)[0]);
+  assert.equal(says("old mode 100644\nnew mode 100755"), "No line changed");
+  assert.equal(says("Binary files a/x and b/x differ"), "Not a text file");
+  assert.equal(says("new file mode 100644"), "New · An empty file");
+  assert.equal(
+    says("deleted file mode 100644\nBinary files a/x and /dev/null differ"),
+    "Deleted · Not a text file",
+  );
 });

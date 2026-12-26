@@ -10998,7 +10998,10 @@ test("a review's findings and comments stand under their lines in the diff", asy
   };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [review] }));
   const lines = Array.from({ length: 400 }, (_, at) => `+line ${at + 1}\n`).join("");
-  const diff = `diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,400 @@\n${lines}diff --git a/old.png b/new.png\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n`;
+  // Enough to use up the lines drawn at first before the last file.
+  const more = (name) =>
+    `diff --git a/${name}.rs b/${name}.rs\nnew file mode 100644\n--- /dev/null\n+++ b/${name}.rs\n@@ -0,0 +1,400 @@\n${lines}`;
+  const diff = `diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,400 @@\n${lines}${["b", "c"].map(more).join("")}diff --git a/old.png b/new.png\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n`;
   await page.route(/api\/pr\/diff/, (route) =>
     route.fulfill({ json: { ...PR_DIFF, diff, headOid: "new" } }),
   );
@@ -11023,6 +11026,7 @@ test("a review's findings and comments stand under their lines in the diff", asy
   assert.match(await listed.locator(".work-pr-finding-card").innerText(), /What F3 says\./);
 
   await view.getByText("Was old.png · Not a text file").waitFor();
+  assert.equal(await view.getByText("Show diff (0 lines)").count(), 0);
 
   // One written on another commit is not put on a line that may hold other code now.
   await listed.locator(".work-pr-comment-card", { hasText: "Of before." }).waitFor();
