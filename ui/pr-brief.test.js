@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isLongText, verdictOf, wordsOf } from "./pr-brief.js";
+import { isLongText, movedSays, verdictOf, wordsOf } from "./pr-brief.js";
 
 test("a description loses what was written for programs, and nothing a reader was told", () => {
   const body =
@@ -25,6 +25,15 @@ test("a description is folded for what it shows, not for what it folds itself", 
   const notes = `<details><summary>Notes</summary>${"a line\n".repeat(400)}</details>`;
   assert.equal(isLongText(`Bumps tokio.\n${notes}`), false);
   assert.equal(isLongText(`${"a line\n".repeat(30)}${notes}`), true);
+});
+
+test("a file says where it was before and which mode it had, when it moved or its mode changed", () => {
+  assert.equal(movedSays({ from: "old name.txt", modes: null }), "Was old name.txt");
+  assert.equal(
+    movedSays({ from: "a.sh", modes: ["100644", "100755"] }),
+    "Was a.sh · Mode 100644 → 100755",
+  );
+  assert.equal(movedSays({ from: null, modes: null }), null);
 });
 
 test("the brief's head says what is known, why it is not, and ends with a review", () => {

@@ -307,7 +307,8 @@ Rules for this app:
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
   where to look first; its changes, a row a file with the diff under it (all open for up to 80
-  lines, else each at a click, and a place to look at opens its file); its labels, branches,
+  lines, else each at a click, and a place to look at opens its file; a renamed file says where
+  it was, one whose mode changed both modes); its labels, branches,
   author and own words, a long text folded. On the Review stage the lanes come after that, and
   the checks last unless they hold the pull request up. The diff comes from
   `GET /api/hub/pull/diff?repo=<path>&number=<n>`, for any repository of the Hub, read once for

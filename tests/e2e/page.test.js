@@ -15658,6 +15658,21 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await dock.locator("button:not(.is-main)", { hasText: "Merge" }).isEnabled(), true);
   assert.equal(await brief.count(), 1);
 
+  // However long the reason, the page stays as wide as the window.
+  const { brief: said } = items[0];
+  const reason = "It changes what is run. ".repeat(10);
+  items = items.map((each, at) => (at === 0 ? { ...each, brief: { ...said, reason } } : each));
+  await page.evaluate(() => window.postil.hubChanged());
+  await step("review_ci").click();
+  await hub.locator(".spine-say", { hasText: "It changes what is run." }).waitFor();
+  const [view, widest] = await hub
+    .locator(".hub-item")
+    .evaluate((node) => [
+      node.getBoundingClientRect().right,
+      Math.max(...[...node.children].map((child) => child.getBoundingClientRect().right)),
+    ]);
+  assert.ok(widest <= view + 1, `${widest} is past the window's ${view}`);
+
   // A trivial one opens on Merge, which leads, past a green Review.
   await openLane(page, `pr:${repo.root}::56`);
   await hub.locator('.spine-stage[aria-current="step"]', { hasText: "Merge" }).waitFor();

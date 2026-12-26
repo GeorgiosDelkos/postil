@@ -1176,6 +1176,13 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const failing = [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }];
   assert.equal(says(evaluated(false, { checks: failing }))[2], "fix-ci");
   assert.equal(says(evaluated(false, { mergeable: "CONFLICTING" }))[2], "fix-ci");
+  // Its Merge stage says what that is.
+  const mergeSays = (extra) => evaluated(true, extra).stages.find((s) => s.id === "merge").headline;
+  const running = [{ name: "unit", status: "IN_PROGRESS" }];
+  assert.equal(mergeSays({}), "Can be merged, but a review comes first");
+  assert.equal(mergeSays({ checks: failing }), "Checks fail");
+  assert.equal(mergeSays({ checks: running }), "Checks are still running");
+  assert.equal(mergeSays({ mergeable: "CONFLICTING" }), "Conflicts with the base branch");
   assert.deepEqual(says(evaluated(true, { reviewDecision: "APPROVED" })), [
     "done",
     null,

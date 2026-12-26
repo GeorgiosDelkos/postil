@@ -525,6 +525,8 @@
 
 .hub-item {
   display: grid;
+  /* As wide as the window, however long the one line under the stages is. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 
