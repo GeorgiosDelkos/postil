@@ -1639,12 +1639,17 @@ test("a follow-up from a judge's dialog names the agent of the latest turn, and 
 // The server refuses a review of a lane that is not done, which the dialog offered all the same.
 test("a run's dialog offers a review of its lane only once the lane is done", async (t) => {
   const pipe = { status: "stopped", humanGate: false };
-  const { page } = await openWorkedLane(t, { pipe });
+  const { page } = await openWorkedLane(t, { pipe, judge: { agent: "Judge" } });
   await page.locator("#toggle-files").click();
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry", { hasText: "R1" }).click();
+  await page.locator("#run .run-entry", { hasText: "R3" }).click();
   const detail = page.locator("#run-detail");
   const review = detail.getByRole("button", { name: "Review", exact: true });
+  await detail.getByRole("button", { name: /^Send to Fake/ }).waitFor();
+  assert.equal(await review.count(), 0, "a later stage's run");
+
+  await page.keyboard.press("Escape");
+  await page.locator("#run .run-entry", { hasText: "R1" }).click();
   await detail.getByRole("button", { name: "Apply" }).waitFor();
   assert.equal(await review.count(), 0);
 

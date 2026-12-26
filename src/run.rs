@@ -1933,6 +1933,14 @@ impl Runner {
         } = if let Some(pipeline) = self.pipeline_or_on_disk(of) {
             self.pipeline_review_inputs(of, &pipeline)?
         } else {
+            // A later stage's run, or a retry's, is its lane's work: no more ready than the lane.
+            if let Some(lane) = self
+                .thread_of_pipeline_run(of)
+                .and_then(|id| self.pipeline_or_on_disk(&id))
+            {
+                refuse_unfinished(&lane.id, lane.status)?;
+            }
+
             let reviewed = self.run_by_id(of)?;
             let state = reviewed.state();
             if state.header.review.is_some() {
@@ -2004,12 +2012,7 @@ impl Runner {
             )));
         }
 
-        if pipeline.status != pipeline::PipelineStatus::Completed {
-            return Err(Error::BadRequest(format!(
-                "{of} is {}: finish it before starting a final review",
-                pipeline.status.label()
-            )));
-        }
+        refuse_unfinished(of, pipeline.status)?;
 
         let Some(impl_id) = pipeline.implement_run_id.as_deref() else {
             return Err(Error::BadRequest(format!(
@@ -3741,6 +3744,18 @@ impl fmt::Debug for Runner {
             .field("slots", &*self.slots())
             .finish_non_exhaustive()
     }
+}
+
+/// Refuses a final review of lane `id` unless it is done.
+fn refuse_unfinished(id: &str, status: pipeline::PipelineStatus) -> Result<()> {
+    if status == pipeline::PipelineStatus::Completed {
+        return Ok(());
+    }
+
+    Err(Error::BadRequest(format!(
+        "{id} is {}: finish it before starting a final review",
+        status.label()
+    )))
 }
 
 /// The [`Error::NoSuchRun`] of run `id`, with what is wrong with its log.

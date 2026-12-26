@@ -9,6 +9,7 @@
 
 import { errorText } from "./dom.js";
 import { appendEntries } from "./run-fold.js";
+import { THREAD_ENDED } from "./pipeline-rules.js";
 import { isLive } from "./run.js";
 import { onlyHereStore } from "./run-only-here.js";
 
@@ -222,6 +223,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // for a run whose thread was forgotten. Read once each, like older runs, and read
   // again after a thread ends here or the page refreshes.
   const threads = new Map();
+  // Those of `threads` read as ended, which none leaves: known still while they are read again,
+  // so what ended does not show for a moment as if it had not.
+  const endedThreads = new Map();
 
   async function fetchRun() {
     // Only the entries not seen yet, unless the run is another one: then all of them.
@@ -265,6 +269,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
 
     const deleted = (id) => prevIds.has(id) && !valid.has(id);
     for (const id of threads.keys()) if (deleted(id)) forgetThread(id);
+    for (const id of endedThreads.keys()) if (deleted(id)) endedThreads.delete(id);
     for (const id of threadAsk.keys()) if (deleted(id)) threadAsk.delete(id);
 
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
@@ -541,6 +546,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
         if (!mine()) return render();
 
         threads.set(id, record);
+        if (THREAD_ENDED.includes(record?.state)) endedThreads.set(id, record);
         askIfMissed(id);
         render();
       })
@@ -801,8 +807,13 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     checkPullRequests,
     followPullRequests,
     knownViews,
-    // Read-only snapshot of every thread record already fetched (`{ [id]: record }`).
-    knownThreads: () => Object.fromEntries(threads),
+    // Read-only snapshot of every thread record already fetched (`{ [id]: record }`), an ended
+    // one's while it is read again too.
+    knownThreads: () => {
+      const read = [...threads].filter(([, record]) => record !== undefined);
+
+      return Object.fromEntries([...endedThreads, ...read]);
+    },
     // Lightweight summaries of every run (`GET /api/runs`'s `index`), overlaid with live
     // status from in-memory views so streaming transitions update the Work Tree immediately.
     index: () =>
