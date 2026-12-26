@@ -315,7 +315,9 @@ Rules for this app:
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes); its labels, branches,
   author and own words, a long text folded; and last the engineer's own review (`ui/pr-own-review.js`): a
-  comment, a request for changes or an approval, in their words and under their name, a comment
+  comment, a request for changes or an approval, in their words and under their name, with what
+  they wrote on lines of the changes (a click on a line's number; the page keeps it until it is
+  posted, and one of an earlier commit goes into the review's words, naming it), a comment
   alone on a pull request of their own, as GitHub takes no more. It is posted on the commit
   shown (`POST /api/pr/review?repo=<path>`, refused once the pull request moved on), never on
   another, and what it decided counts at once (`ownReview`), until the first read of GitHub
@@ -324,7 +326,9 @@ Rules for this app:
   person's request for changes. On the Review stage the lanes come after that, and
   the checks last unless they hold the pull request up. The diff comes from
   `GET /api/hub/pull/diff?repo=<path>&number=<n>`, for any repository of the Hub, read once for
-  each commit, by whole files up to 1 MiB with the count of those left out; the comments from
+  each commit, by whole files up to 1 MiB with the count of those left out, and with `head`, the
+  commit it is of: right after a push that is not the Hub's yet, and what the engineer writes is
+  of the commit they were shown; the comments from
   `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was
   updated, after five minutes (resolving a conversation may be no update), or when asked.
 - **A failed check says why on the page** (`ui/check-log.js`): Show log reads the log of its

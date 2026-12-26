@@ -54,7 +54,7 @@ impl Site {
             "/api/pr/review" => on(
                 method,
                 &Method::POST,
-                "POST {\"number\": ..., \"head\": \"<commit>\", \"verdict\": ..., \"body\": ...}, with ?repo=<path>",
+                "POST {\"number\": ..., \"head\": \"<commit>\", \"verdict\": ..., \"body\": ..., \"comments\": [...]}, with ?repo=<path>",
                 || self.pr_own_review(query, body),
             ),
             "/api/pr/ready" => on(
@@ -244,6 +244,7 @@ impl Site {
             head: String,
             verdict: PrReviewVerdict,
             body: String,
+            comments: Vec<crate::github::PrReviewComment>,
         }
 
         let request: OwnReviewBody = parse_body(body, Error::BadRequest)?;
@@ -253,7 +254,14 @@ impl Site {
         let head = request.head.trim();
         let (root, _) = self.shown_pull(query, number, head)?;
         self.runner_in(query, true)?
-            .post_own_review(number, verdict, head, &request.body)?;
+            .post_own_review(&crate::github::PrReviewSubmission {
+                number,
+                verdict,
+                body: &request.body,
+                comments: &request.comments,
+                commit_id: Some(head),
+                diff: None,
+            })?;
 
         // A comment decides nothing, and leaves an earlier approval as it is.
         if verdict != PrReviewVerdict::Comment {

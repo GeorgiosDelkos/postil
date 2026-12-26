@@ -3958,27 +3958,46 @@ fn a_pull_request_s_diff_is_sent_by_whole_files() {
     };
     let first = file("a.txt", 2);
     let diff = bin.join("diff");
-    fs::write(
-        bin.join("gh"),
-        format!("#!/bin/sh\ncat '{}'\n", diff.display()),
-    )
-    .unwrap();
+    // Each read of the diff has the pull request pushed to when `pushed` is there.
+    let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\n\
+        case \"$*\" in\n\
+        'pr view '*) printf '{\"headRefOid\":\"%s\"}' \"$(cat head)\" ;;\n\
+        *) cat diff; [ -e pushed ] && printf x >> head ;;\nesac\nexit 0\n";
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::write(bin.join("head"), "aaa").unwrap();
     fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
-    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[bin]);
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&bin));
     let path = repo.root.to_string_lossy().into_owned();
     let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
     pull.kind = WorkKind::PullRequest;
+    pull.head_oid = Some("aaa".to_owned());
     site.hub.seed_snapshot(&path, vec![pull]);
 
     let uri = format!("postil://localhost/api/hub/pull/diff?repo={path}&number=");
     fs::write(&diff, &first).unwrap();
     let whole = get_json(&site, &format!("{uri}56"));
-    assert_eq!(whole, serde_json::json!({ "diff": first, "cut": 0 }));
+    assert_eq!(
+        whole,
+        serde_json::json!({ "diff": first, "cut": 0, "head": "aaa" })
+    );
 
     let long = first.clone() + &file("long.txt", 200_000) + &file("z.txt", 1);
     fs::write(&diff, long).unwrap();
     let cut = get_json(&site, &format!("{uri}56"));
-    assert_eq!(cut, serde_json::json!({ "diff": first, "cut": 2 }));
+    assert_eq!(
+        cut,
+        serde_json::json!({ "diff": first, "cut": 2, "head": "aaa" })
+    );
+
+    // Pushed to since the Hub looked: the commit the diff is of, not the Hub's. While pushes go
+    // on, no commit can be named.
+    fs::write(bin.join("head"), "bbb").unwrap();
+    let ahead = get_json(&site, &format!("{uri}56"));
+    assert_eq!(ahead["head"], "bbb");
+    fs::write(bin.join("pushed"), "").unwrap();
+    let (status, body) = get(&site, &format!("{uri}56"));
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("commits were pushed to #56"), "{body}");
 
     let (status, body) = get(&site, &format!("{uri}57"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

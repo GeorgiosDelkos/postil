@@ -72,7 +72,8 @@ export function verdictOf(item, reviewed = false) {
 }
 
 export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw }) {
-  // By pull request, commit and base: `{ files, cut, error }`, empty while it is read.
+  // By pull request, commit and base: `{ files, cut, head, error }`, empty while it is read;
+  // `head` is the commit they are of.
   const diffs = new Map();
   // By pull request or issue: its description as it was last drawn, `{ body, isLong, node }`.
   const words = new Map();
@@ -80,10 +81,21 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const drawing = new WeakMap();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talkOf } = conversations;
-  const { ownReviewSection } = ownReviews({ redraw, onPosted: conversations.readNow });
+  const { ownReviewSection, numberButton, writtenOn, isCommented } = ownReviews({
+    redraw,
+    headOf,
+    showFile,
+    onPosted: conversations.readNow,
+  });
 
-  const diffKey = (item) =>
-    [item.repoPath, item.number, item.headOid ?? "", item.baseRef ?? ""].join("\n");
+  const pullOf = (item) => `${item.repoPath}\n${item.number}`;
+
+  const diffKey = (item) => [pullOf(item), item.headOid ?? "", item.baseRef ?? ""].join("\n");
+
+  // The commit whose changes are shown of `item`: GitHub may have a newer one than the Hub.
+  function headOf(item) {
+    return diffs.get(diffKey(item))?.head ?? item.headOid;
+  }
 
   function dropOldest(kept) {
     if (kept.size > DIFFS_KEPT) kept.delete(kept.keys().next().value);
@@ -96,8 +108,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (known) return known;
 
     const read = {
+      pull: pullOf(item),
       files: null,
       cut: 0,
+      head: null,
       error: null,
       section: null,
       drawnFor: null,
@@ -109,8 +123,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
     fetchJson(`api/hub/pull/diff?${query}`)
-      .then(({ diff, cut }) =>
-        Object.assign(read, { files: parsePatch(diff ?? ""), cut: cut ?? 0 }),
+      .then(({ diff, cut, head }) =>
+        Object.assign(read, { files: parsePatch(diff ?? ""), cut: cut ?? 0, head: head ?? null }),
       )
       .catch((error) => {
         read.error = errorText(error);
@@ -296,8 +310,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     } else if (!read.files) {
       section.append(el("div", "brief-says", "Reading the changes…"));
     } else {
-      section.append(...fileRows(read, lookAt, wasOpen));
+      section.append(...fileRows(item, read, lookAt, wasOpen));
     }
+
+    // The boxes of its comments are in this one now.
+    for (const each of diffs.values()) if (each.pull === read.pull) each.section = null;
 
     Object.assign(read, { section, drawnFor });
     if (read.files && read.wanted) {
@@ -335,12 +352,13 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return head;
   }
 
-  function fileRows({ files, cut, asked }, lookAt, wasOpen) {
+  function fileRows(item, { files, cut, asked }, lookAt, wasOpen) {
     const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
     const looked = new Set([...asked, ...lookAt.map(({ path }) => path)]);
     const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
     const rows = shown.map((file) =>
       fileRow(
+        item,
         file,
         lookAt.filter(({ path }) => path === file.path).map(({ note }) => note),
         lines <= OPEN_LINES || wasOpen.has(file.path),
@@ -356,8 +374,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return rows;
   }
 
-  // File `file` of the diff, `notes` what to look at in it; its lines are drawn when it opens.
-  function fileRow(file, notes, isOpen) {
+  // File `file` of the diff of `item`, `notes` what to look at in it; its lines are drawn when it
+  // opens.
+  function fileRow(item, file, notes, isOpen) {
     const [icon, tone, word] = STATUS[file.status] ?? STATUS.modified;
     const row = el("details", "brief-file");
     row.dataset.path = file.path;
@@ -400,7 +419,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
       const box = el("div", "brief-diff");
       row.append(box);
-      drawLines(box, file, 0, FILE_LINES);
+      // As far as the last comment written on it, whose box may be typed in.
+      const last = entriesOf(file).findLastIndex(
+        (entry) => entry.header === undefined && isCommented(item, file.path, entry),
+      );
+      drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1));
     };
     drawing.set(row, draw);
     row.addEventListener("toggle", draw);
@@ -410,10 +433,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return row;
   }
 
-  // Draws up to `most` entries of `file` into `box`, from entry `start` on: a hunk's header is an
-  // entry, as each of its lines is.
-  function drawLines(box, file, start, most) {
-    const entries = file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
+  // A hunk's header is an entry of `file`, as each of its lines is.
+  const entriesOf = (file) => file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
+
+  // Draws up to `most` entries of `file` of `item`'s diff into `box`, from entry `start` on.
+  function drawLines(item, box, file, start, most) {
+    const entries = entriesOf(file);
     if (entries.length === 0) {
       box.append(el("div", "brief-says", noLinesSays(file)));
 
@@ -423,7 +448,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const part = el("div");
     const lang = languageForPath(file.path);
     const shown = entries.slice(start, start + most);
-    part.append(...shown.map((entry) => lineRow(entry, lang)));
+    for (const entry of shown) {
+      part.append(entry.header === undefined ? lineRow(item, file, entry, lang) : hunkRow(entry));
+      const written = entry.header === undefined ? writtenOn(item, file.path, entry) : null;
+      if (written) part.append(written);
+    }
     box.append(part);
 
     const left = entries.length - start - shown.length;
@@ -433,7 +462,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       const more = pill(`Show ${countText(step, "more line")}${of}`, () => {
         const isFocused = document.activeElement === more;
         more.remove();
-        drawLines(box, file, start + shown.length, MORE_LINES);
+        drawLines(item, box, file, start + shown.length, MORE_LINES);
         // The keyboard stays where it was: on the next such button, or on the file.
         const next = box.querySelector(".brief-more") ?? box.parentElement.querySelector("summary");
         if (isFocused) next.focus({ preventScroll: true });
@@ -446,17 +475,20 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     requestAnimationFrame(() => void highlightDiffContainer(part));
   }
 
-  function lineRow(entry, lang) {
-    if (entry.header !== undefined) return el("div", "changes-hunk", entry.header);
+  const hunkRow = ({ header }) => el("div", "changes-hunk", header);
 
+  // A line of `file`: its number, on the side it is on, takes a comment.
+  function lineRow(item, file, entry, lang) {
     const text =
       entry.text.length > LINE_CHARS ? `${entry.text.slice(0, LINE_CHARS)}… (cut)` : entry.text;
     const row = el("div", `changes-line ${entry.kind}`);
     if (entry.old !== null) row.dataset.old = entry.old;
     if (entry.new !== null) row.dataset.new = entry.new;
+    const number = numberButton(item, file.path, entry, row);
+    const other = entry.kind === "del" ? entry.new : entry.old;
+    const plain = el("span", "changes-number", other === null ? "" : String(other));
     row.append(
-      el("span", "changes-number", entry.old === null ? "" : String(entry.old)),
-      el("span", "changes-number", entry.new === null ? "" : String(entry.new)),
+      ...(entry.kind === "del" ? [number, plain] : [plain, number]),
       el("span", "changes-sign", SIGNS[entry.kind] ?? " "),
       renderDiffText(text, null, lang),
     );
