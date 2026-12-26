@@ -274,10 +274,16 @@ export function fixNoticeOf(item, stage, chose = null) {
 }
 
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is
-// unless a pipeline of the pull request's own, its review or its fix, is there to show. That
-// side is then the way back to the work, and the stage's own page is the review.
+// unless a pipeline of the pull request's own, its review or its fix, is there to show, and
+// while the work's own run waits for an answer. That side is then the way back to the work, and
+// the stage's own page is the review.
 export function reviewEmbedsBuild(item, { localPipelineIds = null } = {}) {
-  return item?.kind === "issue" && !isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds);
+  if (item?.kind !== "issue") return false;
+
+  return (
+    !isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds) ||
+    (Boolean(item.ownRunAsks) && reviewPipeOf(item, localPipelineIds) === item.pipeline)
+  );
 }
 
 // Which side of the Review stage opens: "embedded", a pipeline of the pull request, or "ci",
@@ -305,8 +311,12 @@ function buildPipeOf(item, localPipelineIds) {
   return item.linkedPrItem || effectiveStagePr(item, pipe) ? pipe : null;
 }
 
-// The pipeline the Review stage of `item`, an issue or a pull request, embeds, or null.
+// The pipeline the Review stage of `item`, an issue or a pull request, embeds, or null: of an
+// issue whose own run waits for an answer the one that built it, which has the question.
 function reviewPipeOf(item, localPipelineIds) {
+  const asking = item.ownRunAsks ? buildPipeOf(item, localPipelineIds) : null;
+  if (asking) return asking;
+
   const own = item.kind === "pr" ? item.pipeline : item.prReviewPipeline;
   if (isEmbeddablePipeline(own, localPipelineIds)) return own;
 
