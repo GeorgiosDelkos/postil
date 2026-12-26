@@ -869,6 +869,12 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     findings: [],
   });
   assert.deepEqual(reviewing.facts, [{ label: "Review under way", tone: "busy" }]);
+
+  const asking = { stages: [run("R2", "ended"), run("R3", "waiting")], findings: [] };
+  assert.equal(reviewOutcome(asking).label, "Waiting for your answer…");
+  assert.deepEqual(runSummary(run("R1", "ended", [ended("end_turn")]), asking).facts, [
+    { label: "Review · waits for you", tone: "attention" },
+  ]);
 });
 
 test("a thread's summary counts the steps of every turn, as Steps does, and says in how many", () => {

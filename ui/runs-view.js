@@ -1735,6 +1735,8 @@ export function runsView({
     const review = reviewOf(root.id, knownViews);
     const record = runs.thread(root.id);
     const busy = Boolean(runs.busyThread(root.id));
+    const live = review?.stages.find((stage) => isLive(stage)) ?? null;
+    ui.activePermissionRunId = live?.id ?? null;
     pickFor(root.id);
 
     const sig = JSON.stringify([
@@ -1744,6 +1746,7 @@ export function runsView({
       notStartedWarning(latest),
       reviewKey(review),
       (review?.findings ?? []).map((f) => f.verdict?.text ?? null),
+      prLiveRunKey(live),
       record?.state ?? null,
       record?.mode ?? null,
       busy,
@@ -1761,6 +1764,9 @@ export function runsView({
     }
 
     const sections = [];
+    const acts = [];
+    if (live) appendStopButton(acts, live);
+    appendAttentionCards(sections, live);
     if (review.stages?.length) sections.push(reviewersSection(root.id, review));
     const canFollowUp = isOpenWork(record);
     // Fixing the findings is a follow-up to the thread's latest run.
@@ -1788,7 +1794,7 @@ export function runsView({
         sub: [`Review of ${root.agent}`, root.id],
         busy: outcome.tone === "busy" || outcome.tone === "live",
       }),
-      { tools, acts: [again.button], drawer: again.picker },
+      { tools, acts: [...acts, again.button], drawer: again.picker },
       sections,
     );
   }

@@ -458,7 +458,12 @@ function reviewFact(review) {
   const found = review.findings.length;
   if (found === 0) {
     const outcome = reviewOutcome(review);
-    if (live) return { label: "Review under way", tone: "busy" };
+    if (live) {
+      return outcome.tone === "attention"
+        ? { label: "Review · waits for you", tone: "attention" }
+        : { label: "Review under way", tone: "busy" };
+    }
+
     if (outcome.tone === "failed") return { label: "Review · failed", tone: "failed" };
     if (outcome.label === "Stopped") return { label: "Review · stopped", tone: "attention" };
     if (outcome.label === "Unreadable") return { label: "Review · unreadable", tone: "attention" };
@@ -473,11 +478,11 @@ function reviewFact(review) {
   if (accepted) parts.push(`${accepted} accepted`);
   if (rejected) parts.push(`${rejected} rejected`);
 
-  const isDone = reviewOutcome(review).tone === "done";
+  const { tone } = reviewOutcome(review);
 
   return {
     label: `Review · ${parts.join(", ")}`,
-    tone: live ? "busy" : isDone ? "done" : "attention",
+    tone: ["busy", "done"].includes(tone) ? tone : "attention",
   };
 }
 

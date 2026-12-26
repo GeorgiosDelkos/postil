@@ -27,6 +27,16 @@ export function isOpenFinding(finding) {
   return !finding.verdict?.word || findingVerdictTone(finding.verdict.word) === "attention";
 }
 
+// `findings` with those that still wait for a fix first. While a judge rules on them they keep
+// their order, so that no card moves away from who is reading it.
+export function openFirst(findings) {
+  if (findings.some((finding) => finding.verdict?.word === "judging")) return findings;
+  return [
+    ...findings.filter(isOpenFinding),
+    ...findings.filter((finding) => !isOpenFinding(finding)),
+  ];
+}
+
 // The ids of `findings` chosen to fix: the open ones, until the engineer chooses others.
 export function findingSelectionFor(selectionMap, scopeKey, findings) {
   const ids = findings.map((f) => f.id);
@@ -191,7 +201,7 @@ export function buildFindingsSectionView(
   }
 
   const list = el("div", "runs-findings-list work-findings-list");
-  for (const f of findings) {
+  for (const f of openFirst(findings)) {
     const verdictTone = f.verdict?.word ? findingVerdictTone(f.verdict.word) : "attention";
     const isSelected = !selected || selected.has(f.id);
     const card = el(

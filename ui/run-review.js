@@ -148,6 +148,14 @@ export const openFindingsOf = (review) =>
     ({ verdict }) => !["accepted", "rejected"].includes(verdict?.word),
   );
 
+// How a review stands while one of its reviewers waits for the engineer.
+export const WAITS_FOR_YOU = {
+  icon: "needs",
+  tone: "attention",
+  label: "Waiting for your answer…",
+  emptyMessage: "A reviewer waits for your answer.",
+};
+
 // Overall state of a peer review: distinguishes live, failed, stopped, unreadable, findings,
 // and clean runs so a stopped or failed review is never mislabeled as Clean.
 export function reviewOutcome(review) {
@@ -164,6 +172,8 @@ export function reviewOutcome(review) {
   const found = review?.findings?.length ?? 0;
   const open = openFindingsOf(review).length;
   const hasProblems = Boolean(review?.problems?.length);
+  if (stages.some((stage) => stage.status === "waiting")) return WAITS_FOR_YOU;
+
   if (live) {
     return {
       icon: "working",

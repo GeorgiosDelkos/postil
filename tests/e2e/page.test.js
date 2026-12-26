@@ -15917,3 +15917,67 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await hub.locator(".brief.tone-rest", { hasText: "Not evaluated yet" }).waitFor();
   await hub.locator(".spine-stage.tone-rest", { hasText: "Review" }).waitFor();
 });
+
+test("a review's page shows what its reviewer asks, and lists open findings first", async (t) => {
+  const { page, runs, run, live } = await openWorkedLane(t);
+  const finding = (id) => ({ id, path: "src/a.rs", line: 4, text: `${id} is wrong.`, fix: "" });
+  const ended = { kind: "ended", reason: "end_turn" };
+  runs.R4 = run("R4", {
+    review: { of: "R1", reviewer: 1, reviewers: 2 },
+    entries: [
+      { kind: "findings", findings: ["F1", "F2", "F3"].map(finding), problem: null },
+      ended,
+    ],
+  });
+  const asks = {
+    kind: "permission",
+    request: 7,
+    title: "Run cargo test",
+    options: [
+      { id: "yes", name: "Allow once", kind: "allow_once" },
+      { id: "no", name: "Reject", kind: "reject_once" },
+    ],
+  };
+  runs.R5 = run("R5", {
+    review: { of: "R1", reviewer: 2, reviewers: 2 },
+    status: "waiting",
+    endedAt: null,
+    entries: [asks],
+  });
+  live.push({ id: "R5", thread: "R1" });
+  let answer = null;
+  await page.route("**/api/run/permission", (route) => {
+    answer = route.request().postDataJSON();
+    const text = "F1: accepted - done.\nF2: open - it needs a new type.\nF3: rejected - no.";
+    runs.R5 = run("R5", {
+      review: runs.R5.review,
+      entries: [
+        asks,
+        { kind: "answer", request: 7, option: "yes" },
+        { kind: "message", text },
+        ended,
+      ],
+    });
+    live.length = 0;
+
+    return route.fulfill({ json: {} });
+  });
+  await page.evaluate(() => window.postil.runChanged());
+
+  const hub = page.locator("#hub");
+  await hub.locator(".work-subwork-link", { hasText: "Waiting for your answer…" }).click();
+  await hub.locator(".hero", { hasText: "Waiting for your answer…" }).waitFor();
+  const ids = hub.locator(".work-finding-id");
+  assert.deepEqual(await ids.allTextContents(), ["F1", "F2", "F3"]);
+  await hub.getByRole("button", { name: "Stop", exact: true }).waitFor();
+
+  await hub
+    .locator(".runs-attention-card")
+    .getByRole("button", { name: /Allow once/ })
+    .click();
+  await page.evaluate(() => window.postil.runChanged());
+  await hub.locator(".hero", { hasText: "1 of 3 findings open" }).waitFor();
+  assert.deepEqual(answer, { run: "R5", request: 7, option: "yes" });
+  assert.deepEqual(await ids.allTextContents(), ["F2", "F1", "F3"]);
+  assert.equal(await hub.locator(".runs-attention-card").count(), 0);
+});
