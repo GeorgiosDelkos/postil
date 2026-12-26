@@ -2,6 +2,7 @@
 //! `gh` keeps the engineer's sign-in, finds the repository from the checkout's remotes, and
 //! knows GitHub Enterprise hosts; Postil holds no token of its own.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
@@ -234,6 +235,10 @@ impl CheckOutcome {
 }
 
 /// One existing review or conversation comment on a pull request.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags the page reads from the reply's JSON"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GhPrComment {
@@ -263,6 +268,12 @@ pub(crate) struct GhPrComment {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) is_review_comment: bool,
+    /// The id of the comment this one replies to, the first of its conversation.
+    #[serde(default)]
+    pub(crate) reply_to: Option<String>,
+    /// Whether its conversation is resolved on GitHub. Only [`pr_comments`] reads it.
+    #[serde(default)]
+    pub(crate) resolved: bool,
 }
 
 /// Full pull request detail for the manual PR diff viewer (`GET /api/pr/diff`).
@@ -1255,11 +1266,13 @@ pub(crate) fn run_failed_log(
     Ok(format!("... (log truncated) ...\n{}", &raw[start..]))
 }
 
-/// Fetches both inline review comments and conversation comments on PR `number`.
+/// Fetches both inline review comments, with which are resolved, and conversation comments on PR
+/// `number`.
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when either cannot be read: a list missing some would read as all.
+/// [`Error::GitHub`] when any of it cannot be read: a list missing some would read as all, and a
+/// comment dealt with as one still to address.
 pub(crate) fn pr_comments(
     program: &Path,
     dir: &Path,
@@ -1269,14 +1282,97 @@ pub(crate) fn pr_comments(
     std::thread::scope(|scope| {
         let inline =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
+        let resolved =
+            scope.spawn(move || fetch_resolved_comments(program, dir, search_path, number));
         let conversation = fetch_conversation_pr_comments(program, dir, search_path, number);
         let mut out = inline
             .join()
             .expect("the inline comments thread does not panic")?;
+        let resolved = resolved
+            .join()
+            .expect("the resolved comments thread does not panic")?;
+        for comment in &mut out {
+            comment.resolved = resolved.contains(&comment.id)
+                || comment
+                    .reply_to
+                    .as_ref()
+                    .is_some_and(|first| resolved.contains(first));
+        }
         out.extend(conversation?);
 
         Ok(out)
     })
+}
+
+/// How many pages of a hundred conversations are read of a pull request, at most.
+const MAX_THREAD_PAGES: usize = 20;
+
+/// The ids ([`GhPrComment::id`]) of the first hundred comments of each resolved conversation on the
+/// diff of PR `number`, the later ones being replies to the first: only GraphQL says which are.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when they cannot all be read.
+fn fetch_resolved_comments(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Result<HashSet<String>> {
+    let repo = resolve_repo(program, dir, search_path)?;
+    let unread = || Error::GitHub {
+        command: "gh api graphql".to_owned(),
+        message: format!("which comments of #{number} are resolved could not be read"),
+    };
+    let (owner, name) = repo.slug.split_once('/').ok_or_else(unread)?;
+    let mut resolved = HashSet::new();
+    let mut after = String::new();
+    for _ in 0..MAX_THREAD_PAGES {
+        let query = format!(
+            "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ \
+             reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
+             nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} }} }} }}",
+            Value::from(owner),
+            Value::from(name),
+        );
+        let reply = graphql(program, dir, search_path, &repo.host, &query)?;
+        let threads = &reply["data"]["repository"]["pullRequest"]["reviewThreads"];
+        let Some(nodes) = threads["nodes"].as_array() else {
+            let why = reply["errors"][0]["message"].as_str();
+
+            return Err(why.map_or_else(unread, |why| Error::GitHub {
+                command: "gh api graphql".to_owned(),
+                message: message_end(why.trim()).into_owned(),
+            }));
+        };
+        for thread in nodes {
+            if thread["isResolved"].as_bool() != Some(true) {
+                continue;
+            }
+
+            let comments = thread["comments"]["nodes"].as_array();
+            let ids = comments
+                .into_iter()
+                .flatten()
+                .filter_map(|comment| comment["databaseId"].as_u64());
+            resolved.extend(ids.map(inline_id));
+        }
+
+        let page = &threads["pageInfo"];
+        if page["hasNextPage"].as_bool() != Some(true) {
+            return Ok(resolved);
+        }
+
+        let cursor = page["endCursor"].as_str().ok_or_else(unread)?;
+        after = format!(", after: {}", Value::from(cursor));
+    }
+
+    Err(unread())
+}
+
+/// The [`GhPrComment::id`] of the inline comment GitHub numbers `id`.
+fn inline_id(id: u64) -> String {
+    format!("rc-{id}")
 }
 
 fn fetch_inline_pr_comments(
@@ -1305,7 +1401,7 @@ fn fetch_inline_pr_comments(
                 id: item
                     .get("id")
                     .and_then(Value::as_u64)
-                    .map_or_else(String::new, |n| format!("rc-{n}")),
+                    .map_or_else(String::new, inline_id),
                 author: login(&item, "user"),
                 association: text(&item, "author_association"),
                 body,
@@ -1320,6 +1416,11 @@ fn fetch_inline_pr_comments(
                 created_at: text(&item, "created_at"),
                 url: text(&item, "html_url"),
                 is_review_comment: true,
+                reply_to: item
+                    .get("in_reply_to_id")
+                    .and_then(Value::as_u64)
+                    .map(inline_id),
+                resolved: false,
             })
         })
         .collect())
@@ -1396,6 +1497,8 @@ fn conversation_comments(
                 created_at: text(item, date_key),
                 url: url_key.map_or_else(String::new, |key| text(item, key)),
                 is_review_comment: false,
+                reply_to: None,
+                resolved: false,
             })
         })
         .collect()

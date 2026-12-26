@@ -1579,6 +1579,8 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
         "",
         0,
     );
+    let none = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#;
+    gh.answer("api-graphql", none, "", 0);
     assert_eq!(
         pr_comments(&gh.program(), gh.dir(), search(), 9)
             .unwrap()
@@ -1667,6 +1669,50 @@ fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
             "api --paginate repos/o/r/pulls/9/comments?per_page=100 --hostname ghe.example.com",
         ]
     );
+}
+
+#[test]
+fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
+    let gh = FakeGh::new("gh-resolved");
+    gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+    gh.answer("pr-view", r#"{"comments":[],"reviews":[]}"#, "", 0);
+    let inline = r#"[{"id":1,"body":"done"},{"id":2,"body":"open"},
+        {"id":3,"body":"thanks","in_reply_to_id":1},
+        {"id":5,"body":"its first is deleted","in_reply_to_id":4}]"#;
+    gh.answer("api---paginate", inline, "", 0);
+    let threads = |page: &str| {
+        format!(
+            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"pageInfo":{page},
+            "nodes":[{{"isResolved":true,"comments":{{"nodes":[{{"databaseId":1}}]}}}},
+            {{"isResolved":true,"comments":{{"nodes":[{{"databaseId":5}}]}}}},
+            {{"isResolved":false,"comments":{{"nodes":[{{"databaseId":2}}]}}}}]}}}}}}}}}}"#
+        )
+    };
+    let read = || pr_comments(&gh.program(), gh.dir(), search(), 9);
+
+    gh.answer("api-graphql", &threads(r#"{"hasNextPage":false}"#), "", 0);
+    let listed = read().unwrap();
+    let resolved: Vec<_> = listed.iter().map(|c| (c.id.as_str(), c.resolved)).collect();
+    let want = [
+        ("rc-1", true),
+        ("rc-2", false),
+        ("rc-3", true),
+        ("rc-5", true),
+    ];
+    assert_eq!(resolved, want);
+    assert_eq!(listed[2].reply_to.as_deref(), Some("rc-1"));
+
+    // Not known for all: a resolved one would read as still to address.
+    let endless = threads(r#"{"hasNextPage":true,"endCursor":"c\"1"}"#);
+    gh.answer("api-graphql", &endless, "", 0);
+    assert!(read().is_err());
+    let asked = gh.calls().join("\n");
+    assert!(asked.contains(r#"after: "c\"1""#), "{asked}");
+
+    let refused = r#"{"data":{"repository":null},"errors":[{"message":"not yours to read"}]}"#;
+    gh.answer("api-graphql", refused, "", 1);
+    let said = read().unwrap_err().to_string();
+    assert!(said.contains("not yours to read"), "{said}");
 }
 
 #[test]

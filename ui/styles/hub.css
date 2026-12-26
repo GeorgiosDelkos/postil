@@ -1584,6 +1584,24 @@ body.hub-mode > .divider {
   background: var(--raised);
 }
 
+.proposal-item.is-reply {
+  margin-left: 24px;
+}
+
+.runs-resolved-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runs-resolved-comments > summary {
+  cursor: pointer;
+}
+
+.runs-resolved-comments > .proposal-item {
+  margin-top: 8px;
+}
+
 .comment-source {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

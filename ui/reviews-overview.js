@@ -106,6 +106,23 @@ export function commenterOf(c) {
   return { says, ours };
 }
 
+// The `comments` of a pull request as they are read: `{ open, resolved }`, each reply right after
+// the comment it answers, `resolved` those of the conversations GitHub has as resolved.
+export function commentThreads(comments) {
+  const firsts = new Set(comments.filter(({ replyTo }) => !replyTo).map(({ id }) => id));
+  const all = comments
+    .filter(({ replyTo }) => !firsts.has(replyTo))
+    .flatMap((each) => [
+      each,
+      ...comments.filter(({ replyTo }) => replyTo === each.id && firsts.has(replyTo)),
+    ]);
+
+  return {
+    open: all.filter(({ resolved }) => !resolved),
+    resolved: all.filter(({ resolved }) => resolved),
+  };
+}
+
 // What a comment may hold that no page draws: format characters (zero-width spaces, direction
 // marks, tag characters) and variation selectors, but for the two that join and color emoji.
 const UNSEEN = /(?!\u200d|\ufe0f)(?:\p{Cf}|\p{Variation_Selector})/gu;
