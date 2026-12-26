@@ -395,6 +395,8 @@ export function codeView({
         "markdown-mode-other",
       );
       swap.setAttribute("aria-label", `Show ${text.toLowerCase()}`);
+      passFocusOnHide(toggle, () => swap);
+      passFocusOnHide(swap, () => toggle.querySelector('[aria-checked="true"]'));
 
       keepFocus(meta, () =>
         meta.replaceChildren(
@@ -408,6 +410,17 @@ export function codeView({
       const count = state.file ? countText(state.file.lines.length, "line") : "";
       keepFocus(meta, () => meta.replaceChildren(...memories, el("span", "meta-counts", count)));
     }
+  }
+
+  // Gives the focus to `next()` when `control` loses it because the pane's new width hides it.
+  // WebKit tells of that with a `focusout` that names nothing focused after it.
+  function passFocusOnHide(control, next) {
+    control.addEventListener("focusout", ({ target, relatedTarget }) => {
+      if (relatedTarget || !target.isConnected || target.checkVisibility()) return;
+
+      const shown = next();
+      if (shown?.checkVisibility()) shown.focus();
+    });
   }
 
   // Says the open file's memories are loading, or that it has none, or nothing.
