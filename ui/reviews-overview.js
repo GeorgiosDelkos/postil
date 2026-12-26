@@ -1,6 +1,8 @@
 // Pure rules for what the Work view and the notes panel say of reviews and notes.
 // Kept free of DOM globals so `node --test ui/reviews-overview.test.js` runs them directly.
 
+import { fenceOpen } from "./markdown-lines.js";
+
 // What the diff section says when the pull request moved on since its review (`detail` from
 // `GET api/pr/diff`, src/site.rs `pr_diff_detail`): the diff shown is the one the review read,
 // at `reviewedOid`, and the comments go on it. Null when it did not move, or is not known to.
@@ -229,6 +231,23 @@ export function verdictMeta(verdict) {
   return { label: "Comment", tone: "muted" };
 }
 
+// `text` with the block of code it leaves open closed: what comes after it would be code too.
+function withFencesClosed(text) {
+  let open = null;
+  let marks = "";
+  for (const line of text.split("\n")) {
+    if (open) {
+      if (open.close.test(line)) open = null;
+      continue;
+    }
+
+    open = fenceOpen(line);
+    if (open) [marks] = line.match(/`+|~+/);
+  }
+
+  return open ? `${text}\n${marks}` : text;
+}
+
 // Formats only the engineer-validated PR findings and manual diff comments into scoped fix
 // instructions for the writable Fix PR pipeline launched by "Post Review & Fix".
 export function formatPrReviewFixInstructions(
@@ -240,18 +259,21 @@ export function formatPrReviewFixInstructions(
     "",
   ];
   let idx = 1;
+  // The lines after an item's first are indented under it.
+  const add = (what, body) => {
+    const mark = `${idx}. `;
+    const text = `${what} —${fenceOpen(body.split("\n")[0]) ? "\n" : " "}${withFencesClosed(body)}`;
+    lines.push(mark + text.replace(/\n(?!\n|$)/g, `\n${" ".repeat(mark.length)}`));
+    idx += 1;
+  };
   for (const item of findings) {
     const where = item.path ? (item.line ? `${item.path}:${item.line}` : item.path) : "General";
-    lines.push(`${idx}. [${item.id}] ${where} — ${item.body}`);
-    idx += 1;
+    add(`[${item.id}] ${where}`, item.body);
   }
 
   for (const comment of manualComments) {
     const side = comment.side === "LEFT" ? "Old line" : "New line";
-    lines.push(
-      `${idx}. [Manual comment] ${comment.path}:${comment.line} (${side}) — ${comment.body}`,
-    );
-    idx += 1;
+    add(`[Manual comment] ${comment.path}:${comment.line} (${side})`, comment.body);
   }
 
   if (summary.trim()) {

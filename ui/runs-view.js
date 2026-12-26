@@ -19,6 +19,7 @@ import {
   section,
   wasSettled,
 } from "./runs-view-parts.js";
+import { isLongText } from "./pr-brief.js";
 import { threadWork } from "./runs-view-thread.js";
 import {
   confirmPill,
@@ -207,6 +208,8 @@ export function runsView({
     gateBusy: false,
     prExtras: new Map(),
     prViewTab: new Map(),
+    // Whether what a pipeline was asked is open, by its id: once the engineer opened or closed it.
+    askedOpen: new Map(),
     applyConflict: new Map(),
     threadOverflowOpen: new Set(),
     activePermissionRunId: null,
@@ -1233,6 +1236,7 @@ export function runsView({
       pipeline.prReviewSubmitted,
       pipeline.autopilotEnd ?? null,
       pipeline.ownCheck ?? null,
+      pipeline.extraInstructions ?? null,
       ui.gateBusy,
       record,
       onlyHereOf(record),
@@ -1373,7 +1377,7 @@ export function runsView({
     }
 
     if (thread) sections.push(...thread.sections);
-    if (done) sections.push(...summary.sectionsOf(done));
+    if (done) sections.push(...summary.sectionsOf(done), ...askedSection(pipeline));
     if (postFixReview) sections.push(reviewLink(root.id, postFixReview, "Final review"));
 
     if (inlineRun) {
@@ -1399,6 +1403,21 @@ export function runsView({
 
     sections.push(...followUpSections(followUpTurns));
     detailBody.replaceChildren(...sections);
+  }
+
+  // What `pipeline` was asked when it was started, or at its Plan Gate, to judge its work by: the
+  // findings of the review it fixes, or the engineer's own words. Folded when it is long.
+  function askedSection({ id, extraInstructions }) {
+    const asked = extraInstructions?.trim();
+    if (!asked) return [];
+
+    const fold = el("details", "work-asked");
+    fold.open = ui.askedOpen.get(id) ?? !isLongText(asked);
+    const title = el("summary", "hub-subhead", "What it was asked");
+    title.addEventListener("click", () => ui.askedOpen.set(id, !fold.open));
+    fold.append(title, prose(asked, "work-prose-card hub-prose"));
+
+    return [fold];
   }
 
   // The card on top of `pipeline`: its live run, or how it ended. `gone` is whether nothing of it
@@ -2037,6 +2056,7 @@ export function runsView({
     ui.gateState.delete(id);
     ui.prExtras.delete(id);
     ui.prViewTab.delete(id);
+    ui.askedOpen.delete(id);
     ui.applyConflict.delete(id);
     ui.stepPick.delete(id);
     ui.forceAtByRun.delete(id);
@@ -2094,6 +2114,7 @@ export function runsView({
     });
     forget(ui.gateState, gonePipeline);
     forget(ui.prViewTab, gonePipeline);
+    forget(ui.askedOpen, gonePipeline);
     forget(ui.followDrafts, goneItem);
     forget(ui.applyConflict, goneItem);
     forget(ui.stepPick, goneRun);
