@@ -16137,6 +16137,108 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await hub.locator(".spine-stage.tone-rest", { hasText: "Review" }).waitFor();
 });
 
+test("a failed check's log is read when asked for, and shown under it", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const url = "https://github.com/o/r/actions/runs/3/job/";
+  const failed = { status: "COMPLETED", conclusion: "FAILURE" };
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 7,
+    title: "Retry the upload",
+    url: "https://github.com/o/r/pull/7",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    headRef: "retry",
+    headOid: "a".repeat(40),
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeState: "BLOCKED",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    checksState: "failing",
+    checks: [
+      { ...failed, name: "unit", detailsUrl: `${url}7` },
+      { ...failed, name: "other", detailsUrl: "https://ci.example.com/1" },
+      { name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: `${url}8` },
+    ],
+    priority: "P3",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    const listed = { path: repo.root, name: repo.name, selected: true, exists: true };
+    const repos = [{ ...listed, lastSynced: 1 }];
+    const json = { ...real, ghAvailable: true, repos, items: [item], events: [], unreadEvents: 0 };
+    await route.fulfill({ response, json });
+  });
+  await page.route(/\/api\/hub\/pull\/(diff|comments)/, (route) =>
+    route.fulfill({
+      json: { diff: "", cut: 0, comments: [], reviews: [], awaited: [], awaitedOthers: 0 },
+    }),
+  );
+  const asked = [];
+  let isOffline = true;
+  await page.route(/\/api\/hub\/pull\/check-log/, (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get("job"));
+    const log = `${"noise\n".repeat(200)}<b>it</b> broke\n##[error]exit code 1\n`;
+
+    return isOffline
+      ? route.fulfill({ status: 502, body: "gh is offline" })
+      : route.fulfill({ json: { log } });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::7`);
+
+  // Only the log of a failed GitHub Actions job can be read, and none is until it is asked for.
+  const rows = page.locator("#hub .check-rows");
+  const button = rows.locator("button", { hasText: "log" });
+  await button.waitFor();
+  assert.equal(await button.getAttribute("aria-label"), "Show log of unit");
+  assert.deepEqual(asked, []);
+
+  await button.click();
+  await rows.getByText("gh is offline").waitFor();
+  isOffline = false;
+  await button.click();
+  await button.click();
+  const text = rows.locator(".check-log-text");
+  await text.waitFor();
+  assert.match(await text.innerText(), /<b>it<\/b> broke\nexit code 1/);
+  assert.equal(await text.locator(".check-log-error").innerText(), "exit code 1");
+  const isAtEnd = () =>
+    text.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 2);
+  await page.waitForFunction(() => document.querySelector("#hub .check-log-text").scrollTop > 0);
+  assert.equal(await isAtEnd(), true, "the error, at the end, is in view");
+
+  // It stays open, and is read no second time, when the page is drawn again.
+  item.labels = ["bug"];
+  await page.evaluate(() => window.postil.hubChanged());
+  await page.locator("#hub .hub-label-chip", { hasText: /^bug$/ }).waitFor();
+  await text.waitFor();
+  assert.deepEqual(asked, ["7", "7"]);
+  await button.click();
+  await text.waitFor({ state: "detached" });
+});
+
 test("a review's page shows what its reviewer asks, and lists open findings first", async (t) => {
   const { page, runs, run, live } = await openWorkedLane(t);
   const finding = (id) => ({ id, path: "src/a.rs", line: 4, text: `${id} is wrong.`, fix: "" });

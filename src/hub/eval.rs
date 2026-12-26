@@ -315,7 +315,8 @@ const DUPLICATE_OF_INSTRUCTION: &str = "\
 the same change as this one, or null when none does. Name one only when both ask for the \
 same thing, not when they merely touch the same area.\n";
 
-fn strip_ansi_escapes(raw: &str) -> String {
+/// `raw` without the escapes that color a terminal's text.
+pub(crate) fn strip_ansi_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {

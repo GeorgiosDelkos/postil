@@ -1418,8 +1418,13 @@ impl Runner {
             if seen_runs.len() < 2
                 && let Some(run_id) = github::extract_actions_run_id(&check.details_url)
                 && seen_runs.insert(run_id.clone())
-                && let Ok(log) =
-                    github::run_failed_log(program, self.repo.root(), search_path, &run_id)
+                && let Ok(log) = github::run_failed_log(
+                    program,
+                    self.repo.root(),
+                    search_path,
+                    &run_id,
+                    github::MAX_CHECK_LOG_BYTES,
+                )
                 && !log.trim().is_empty()
             {
                 // A log can hold a fence of its own (a test printing Markdown): one longer than

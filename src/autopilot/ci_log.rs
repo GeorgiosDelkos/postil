@@ -13,8 +13,8 @@ use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager};
 use crate::lane::WorkKind;
 use crate::sync::lock;
 
-pub(super) const MAX_CI_EXCERPT_LINES: usize = 40;
-pub(super) const MAX_CI_EXCERPT_BYTES: usize = 2400;
+/// About how much of the log is kept on the pull request.
+const MAX_CI_EXCERPT_BYTES: usize = 2400;
 
 /// The failed GitHub Actions log tail kept for `item` at its head, on the item or in the Hub's
 /// snapshot; asks nothing of GitHub. A CI fix launches with this, as the launch holds
@@ -187,9 +187,10 @@ impl CiTarget {
         }
 
         let _fetched = Fetched(key);
-        let raw = github::run_failed_log(gh, Path::new(&self.repo_path), search_path, &self.run_id)
-            .ok()?;
-        let excerpt = compact_ci_excerpt(&raw);
+        let repo = Path::new(&self.repo_path);
+        let most = MAX_CI_EXCERPT_BYTES;
+        let log = github::run_failed_log(gh, repo, search_path, &self.run_id, most).ok()?;
+        let excerpt = log.trim().to_owned();
         if excerpt.is_empty() {
             return None;
         }
@@ -203,19 +204,4 @@ impl CiTarget {
 
         Some(excerpt)
     }
-}
-
-pub(super) fn compact_ci_excerpt(raw: &str) -> String {
-    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail_start = lines.len().saturating_sub(MAX_CI_EXCERPT_LINES);
-    let joined = lines[tail_start..].join("\n");
-    if joined.len() <= MAX_CI_EXCERPT_BYTES {
-        return joined;
-    }
-
-    // The mark that says the start was cut counts toward the limit too.
-    let mark = "…\n";
-    let start = joined.ceil_char_boundary(joined.len() - (MAX_CI_EXCERPT_BYTES - mark.len()));
-
-    format!("{mark}{}", &joined[start..])
 }
