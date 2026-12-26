@@ -27,6 +27,22 @@ export function threadEnd(id, summaries) {
   return [...thread].at(-1);
 }
 
+// The run that the thread of run `id` started from, by its id, among `byId`, the summaries by id:
+// a follow-up goes on from the run it follows, and a review's run is of the thread it reviews. The
+// count only stops a log edited into a loop.
+export function threadRoot(id, byId) {
+  let at = id;
+  for (let seen = 0; seen < byId.size; seen += 1) {
+    const run = byId.get(at);
+    const before = run?.followUpOf ?? run?.review?.of;
+    if (!before) break;
+
+    at = before;
+  }
+
+  return at;
+}
+
 // Each thread's latest run among `views`, by the id of the run it started from. The Run tab
 // reads it once per draw, rather than `threadOf` once per card.
 export function latestOfThreads(views) {

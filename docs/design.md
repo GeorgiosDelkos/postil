@@ -545,7 +545,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-only-here.js`, `ui/run-tab.js`, `ui/run-dialog.js`, `ui/run-dialog-actions.js`, `ui/run-dialog-follow.js`, `ui/run-dialog-parts.js`, `ui/run-dialog-review.js`, `ui/run-dialog-steps.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The work in the rail in place of the files: the runs and pipelines as You, Agents and Done. |
-| `ui/changes-view.js`, `ui/changes-composer.js`, `ui/changes-find.js`, `ui/changes-hunks.js`, `ui/changes-walkthrough.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
+| `ui/changes-view.js`, `ui/changes-comments.js`, `ui/run-comments.js`, `ui/changes-composer.js`, `ui/changes-find.js`, `ui/changes-hunks.js`, `ui/changes-walkthrough.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
@@ -1658,12 +1658,11 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   new-side counterpart, or, when the run removed it, beside the first new-side line after it
   (the first that replaced it, if any), or the last before it at a hunk's end; the
   side whose line holds the note's last snippet line wins, which places an applied thread's
-  notes on the new side. A click on a line number of the new side opens
-  the composer under that line: the next note goes on the change itself, and a follow-up sends
-  it. A note is on the engineer's own files: one whose lines are not in them at
-  that place, nor at exactly one other, as a run's new lines are not until its thread is
-  applied, is refused, and says so. A file draws its first 400 lines, and the rest on a click. Esc, the
-  header's esc, or opening a file gives the pane back.
+  notes on the new side. A click on a line number of the new side opens the composer under that
+  line: for a comment to the run's agent while its thread is open (next section), else for a
+  note. A note is on the engineer's own files: one whose lines are not in them at that place, nor
+  at exactly one other, is refused, and says so. A file draws its first 400 lines, and the rest on
+  a click. Esc, the header's esc, or opening a file gives the pane back.
 - **Walkthrough order.** A single run whose author's report names steps opens in
   Walkthrough order instead, with each hunk's rating and the review's findings beside their
   lines; the 400-line limit is then per step (`docs/review-assist.md`, "Guided walkthrough and
@@ -1676,6 +1675,31 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   same. It leaves the focus where it is. A range that ends before the thread's latest turn,
   asked for on purpose, stands, and a view with a note being written in it, even one with no
   text yet, is left as it is until the note is saved or discarded.
+
+### Comments on a run's changes
+
+What the engineer writes while reading a run's changes before applying them nearly always means
+"change this before I take it". So it goes to the agent that made the change, as comments, and
+not to their own files as notes, whose line numbers it would not match. Decided with the owner on
+2026-12-26 (`ui/run-comments.js` has the rules, `ui/changes-comments.js` draws them).
+
+- **Where.** In the changes view, while the thread shown is open and works
+  (`commentTarget`): a click on a new-side line number opens the composer for a comment. Changes
+  of a thread applied or discarded, and what is not committed yet, take notes as before.
+- **Kept until sent.** Each comment shows as a card under its line, with Edit and Delete, and a
+  bar at the foot of the view counts them. The page keeps them itself (`localStorage`), by
+  project and thread, with the time the thread's first run started, since a deleted run's id may
+  be given again: closing the view, or Postil, loses none, and leaving the view with some says so.
+  They go once sent, or once the thread is applied or discarded.
+- **Sent together.** The bar's button sends them all as one follow-up of the thread's latest turn
+  (`POST /api/run/follow`, "Follow-ups"), which names each comment's file and line and quotes the
+  line. While a run of the thread or its pipeline is at work, comments can be written, and the bar
+  says what they wait for. A refused send keeps them.
+- **Lines that move.** A comment keeps the text of its line. When a later turn changes the file
+  it shows at the nearest line that reads the same, and is sent with that line's number. When
+  none shown does, its card is at the top of the view with the line it was on. The follow-up then
+  says only near which line it is, as it does for a blank line, and for every comment sent from a
+  view that ends before the thread's latest edit (`isLatestEdit`).
 
 ### Worktrees
 

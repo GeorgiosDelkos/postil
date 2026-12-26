@@ -1,5 +1,5 @@
-// A hunk as the changes view draws it: its lines, unified or side by side, with the notes and the
-// findings beside them.
+// A hunk as the changes view draws it: its lines, unified or side by side, with the notes, the
+// comments and the findings beside them.
 
 import { languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, plainButton } from "./dom.js";
@@ -18,8 +18,9 @@ export const INITIAL_LINE_BUDGET = 1200;
 
 // `view` is the changes view's state (changes-view.js), and `viewEl` its element.
 // `aim(element, file, hunk)` says what was drawn for a hunk, and `redraw(old, node)` puts a part
-// drawn again in the old one's place.
-export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }) {
+// drawn again in the old one's place. `commentCard(comment, line)` is the card of a comment on a
+// line.
+export function changesHunks({ view, viewEl, noteCard, commentCard, openMemory, aim, redraw }) {
   // The memories the findings name. Once a summary is read, it is set on the links in place: the
   // diff is not drawn again for it.
   const cited = findingMemories({
@@ -43,7 +44,7 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
   }
 
   // What `entries` have beside their lines that `nodes`, what is drawn of them, do not show yet:
-  // the findings and the notes, counted in words.
+  // the findings, the comments and the notes, counted in words.
   function hiddenMarks(entries, marks, nodes) {
     const countOf = (of) =>
       entries.reduce((sum, { file, hunk }) => {
@@ -58,10 +59,14 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
       nodes.reduce((sum, node) => sum + node.querySelectorAll(selector).length, 0);
     const findings =
       countOf((mark) => mark.findings.placed) - drawn(".changes-notes > .changes-finding");
-    const notes = countOf((mark) => mark.notes) - drawn(".changes-notes > :not(.changes-finding)");
+    const comments = countOf((mark) => mark.comments) - drawn(".changes-notes > .changes-comment");
+    const notes =
+      countOf((mark) => mark.notes) -
+      drawn(".changes-notes > :not(.changes-finding, .changes-comment)");
 
     return [
       findings > 0 ? countText(findings, "finding") : null,
+      comments > 0 ? countText(comments, "comment") : null,
       notes > 0 ? countText(notes, "note") : null,
     ].filter(Boolean);
   }
@@ -82,8 +87,8 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
 
   // One hunk in a wrapper of its own, so it can be drawn alone, folded and labeled: its header
   // with its rating (`risk`, null without a report), then up to `limit` of its lines with the
-  // notes and findings beside them (`marks`). A `mechanical` hunk starts folded to one line
-  // with its counts, unless a note or a finding is on it: nothing a reviewer wrote is hidden.
+  // notes, comments and findings beside them (`marks`). A `mechanical` hunk starts folded to one
+  // line with its counts, unless one of those is on it: nothing a reviewer wrote is hidden.
   // Returns the node, how many of `limit` it used (`drawn`), one when folded, and how many of the
   // hunk's lines it stands for (`accounted`), all of them when folded.
   function hunkView(file, hunk, { risk, marks, limit }) {
@@ -93,7 +98,9 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
     block.dataset.oldStart = String(hunk.oldStart);
     aim(block, file, hunk);
     if (shownRisk) block.dataset.risk = shownRisk;
-    const marked = hunk.lines.some((line) => line.new !== null && marks.notes.has(line.new));
+    const marked = hunk.lines.some(
+      (line) => line.new !== null && (marks.notes.has(line.new) || marks.comments.has(line.new)),
+    );
     if (shownRisk === "mechanical" && !marked && !view.opened.has(hunk)) {
       const count = (kind) => hunk.lines.filter((line) => line.kind === kind).length;
       const fold = plainButton("changes-hunk changes-fold");
@@ -175,17 +182,19 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
     return drawn;
   }
 
-  // The cards of the notes and findings on new-side line `number` of a hunk (`marks`), under
-  // its row in `block`; nothing for a line with none, or with no new side (`number` null).
+  // The cards of the notes, comments and findings on new-side line `number` of a hunk (`marks`),
+  // under its row in `block`; nothing for a line with none, or with no new side (`number` null).
   function appendMarks(block, marks, number) {
     if (number === null) return;
 
     const placedNotes = marks.notes.get(number);
+    const placedComments = marks.comments.get(number);
     const placedFindings = marks.findings.placed.get(number);
-    if (!placedNotes && !placedFindings) return;
+    if (!placedNotes && !placedComments && !placedFindings) return;
 
     const cards = el("div", "changes-notes");
     for (const note of placedNotes ?? []) cards.append(noteCard(note));
+    for (const comment of placedComments ?? []) cards.append(commentCard(comment, number));
     for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
     block.append(cards);
   }
@@ -251,11 +260,11 @@ export function changesHunks({ view, viewEl, noteCard, openMemory, aim, redraw }
     return el("span", "changes-number", String(line.old ?? ""));
   }
 
-  // The new side's number of `line`, a button that writes a note on it (the view's one click
-  // listener, in changes-view.js, reads where from the button).
+  // The new side's number of `line`, a button that writes a comment or a note on it (the view's
+  // one click listener, in changes-view.js, reads where from the button).
   function noteNumber(file, line) {
     const button = plainButton("changes-number new", String(line.new));
-    button.title = `Write a note on ${file.path}:${line.new}`;
+    button.title = `Write a ${view.takes ? "comment" : "note"} on ${file.path}:${line.new}`;
     button.dataset.path = file.path;
     button.dataset.line = String(line.new);
     button.dataset.snippet = line.text;

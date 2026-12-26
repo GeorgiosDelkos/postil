@@ -223,7 +223,7 @@ function sideLine(file, side, number) {
 }
 
 // A line's text without the `\r` of a CRLF ending.
-function lineOnly(text) {
+export function lineOnly(text) {
   return text.endsWith("\r") ? text.slice(0, -1) : text;
 }
 
