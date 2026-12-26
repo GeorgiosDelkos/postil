@@ -52,9 +52,10 @@ export function reviewOf(id, views) {
     const said = agentSaid(judge, finding.id);
     if (said !== null) {
       // One without a colon, `F1 - accepted`.
-      const word = /^(accepted|rejected|open)\b/i.exec(said)?.[1]?.toLowerCase() ?? "answered";
+      const word = /^(accepted|rejected|open)\b/i.exec(said)?.[1]?.toLowerCase();
 
-      return { word, text: said };
+      // Of a judge at work, a line without a ruling may be one it is still writing.
+      if (word || !isLive(judge)) return { word: word ?? "answered", text: said };
     }
 
     return { word: isLive(judge) ? "judging" : "no word", text: "" };

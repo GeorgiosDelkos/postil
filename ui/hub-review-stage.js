@@ -16,6 +16,7 @@ import {
   summarizePrReadiness,
 } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { isLive } from "./run.js";
 import { summarizePostFixReview } from "./review-standing.js";
 import { openFirst } from "./runs-view-findings.js";
 import { effectiveStagePr, NO_REVIEW } from "./hub-stages.js";
@@ -349,7 +350,8 @@ function reviewRows(item, { review, standing }, { onOpenReview, nowMs = Date.now
 
 // What a review made here found, a row each, the first of them: what is open before the rest.
 function findingRows({ review, standing }, onOpenReview) {
-  const found = openFirst(standing.source === "here" ? (review?.findings ?? []) : []);
+  const live = Boolean(review?.stages?.some(isLive));
+  const found = openFirst(standing.source === "here" ? (review?.findings ?? []) : [], live);
   const rows = found.slice(0, FINDINGS_SHOWN).map(({ id, text, path, line, verdict }) => {
     const where = path ? `${path}${line ? `:${line}` : ""}` : "";
     const row = reviewRow(

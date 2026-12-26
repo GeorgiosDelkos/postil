@@ -67,6 +67,7 @@ import {
   buildFindingsSectionView,
   formatFindingsFixPrompt,
   isOpenFinding,
+  writeRulings,
 } from "./runs-view-findings.js";
 import {
   buildChecksList,
@@ -916,12 +917,13 @@ export function runsView({
 
   function buildFindingsSection(
     findings,
-    { scopeKey = "findings", allowCreateNote = true, fixTarget = null } = {},
+    { scopeKey = "findings", allowCreateNote = true, fixTarget = null, live = false } = {},
   ) {
     return buildFindingsSectionView(findings, {
       scopeKey,
       allowCreateNote,
       fixTarget,
+      live,
       selectionMap: ui.findingSelection,
       fixingFindings: ui.fixingFindings,
       redrawDetail,
@@ -1745,7 +1747,9 @@ export function runsView({
       latest.id,
       notStartedWarning(latest),
       reviewKey(review),
-      (review?.findings ?? []).map((f) => f.verdict?.text ?? null),
+      // What a judge at work says is written in place: a view built anew with each word of it
+      // would take Stop from under the pointer.
+      live ? null : (review?.findings ?? []).map((f) => f.verdict?.text ?? null),
       prLiveRunKey(live),
       record?.state ?? null,
       record?.mode ?? null,
@@ -1755,7 +1759,11 @@ export function runsView({
       ui.fixingFindings.has(`thread:${root.id}:review:${review?.stages?.[0]?.id ?? ""}`),
       pickKey(ui.reviewPick, root.id),
     ]);
-    if (stillDrawn(sig)) return;
+    if (stillDrawn(sig)) {
+      writeRulings(ui.dom.detailBody, review?.findings ?? []);
+
+      return;
+    }
 
     if (!review) {
       drawView(hero({ tone: "rest", icon: "shieldCheck", title: "Reading the review…" }));
@@ -1773,6 +1781,7 @@ export function runsView({
     if (canFollowUp) sections.push(...notStartedBanner(latest));
     sections.push(
       buildFindingsSection(review.findings ?? [], {
+        live: Boolean(live),
         scopeKey: `thread:${root.id}:review:${review.stages?.[0]?.id ?? ""}`,
         fixTarget: {
           busy,
