@@ -5209,6 +5209,28 @@ async function openWalkthrough(t) {
   return { page, changes };
 }
 
+// The controls pushed the way back and the pane's button past the header's edges.
+test("in a narrow window the changes' header keeps its way back, its button and every control", async (t) => {
+  const { page } = await openWalkthrough(t);
+  await page.setViewportSize({ width: 720, height: 480 });
+
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const pane = document.querySelector("#code-pane").getBoundingClientRect();
+    const within = (selector) => {
+      const box = document.querySelector(selector).getBoundingClientRect();
+
+      return box.width > 0 && box.left >= pane.left && box.right <= pane.right;
+    };
+
+    return pane.right <= window.innerWidth && within("#crumbs button") && within("#toggle-tray");
+  });
+
+  const split = page.locator("#file-meta").getByRole("radio", { name: "Split" });
+  await split.click();
+  await page.locator("#changes-view .changes-split-row").first().waitFor();
+});
+
 test("n moves to the walkthrough's next step, and still does after a click on Walkthrough", async (t) => {
   const { page, changes } = await openWalkthrough(t);
   const current = changes.locator('.changes-step[aria-current="step"] .changes-step-number');

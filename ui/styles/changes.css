@@ -161,14 +161,40 @@ button.changes-number:focus-visible {
   margin: 8px 12px 10px;
 }
 
-/* The changes view's order and rating controls, in the pane's header beside the counts. */
+/* The changes view's order and rating controls, in the pane's header beside the counts. In a
+   column too narrow for them they scroll sideways, between the way back and the pane's button,
+   which stay in view; the title gives way first. The inset keeps their focus ring whole. */
+.code-header-right:has(.segmented) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .meta:has(.segmented) {
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.meta:has(.segmented)::-webkit-scrollbar {
+  display: none;
+}
+
+.crumbs:has(> .back-button) {
+  flex-shrink: 1000;
+  min-width: 28px;
+}
+
+.crumbs > .back-button {
+  flex: none;
 }
 
 .meta .segmented {
+  flex: none;
   font-family: "Geist", system-ui, sans-serif;
 }
 
