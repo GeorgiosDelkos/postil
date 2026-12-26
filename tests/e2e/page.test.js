@@ -5210,20 +5210,20 @@ async function openWalkthrough(t) {
 }
 
 // The controls pushed the way back and the pane's button past the header's edges.
-test("in a narrow window the changes' header keeps its way back, its button and every control", async (t) => {
+test("in a narrow window the changes' header keeps its way back, its button and its controls", async (t) => {
   const { page } = await openWalkthrough(t);
   await page.setViewportSize({ width: 720, height: 480 });
 
   // The panes are fitted to the window a frame after it changes size: waited for.
   await page.waitForFunction(() => {
     const pane = document.querySelector("#code-pane").getBoundingClientRect();
-    const within = (selector) => {
-      const box = document.querySelector(selector).getBoundingClientRect();
+    const seen = (box, outer) => Math.min(box.right, outer.right) - Math.max(box.left, outer.left);
+    const [crumbs, back, button] = ["#crumbs", "#crumbs button", "#toggle-tray"].map((selector) =>
+      document.querySelector(selector).getBoundingClientRect(),
+    );
 
-      return box.width > 0 && box.left >= pane.left && box.right <= pane.right;
-    };
-
-    return pane.right <= window.innerWidth && within("#crumbs button") && within("#toggle-tray");
+    // The crumbs cut what does not fit in them, the rim of the way back always.
+    return pane.right <= window.innerWidth && seen(back, crumbs) > 20 && seen(button, pane) > 20;
   });
 
   const split = page.locator("#file-meta").getByRole("radio", { name: "Split" });
@@ -7928,6 +7928,27 @@ test("in a narrow window a file's folders are cut in the header before its name 
     return pane.right - button.getBoundingClientRect().right;
   });
   assert.ok(right > 0, `the pane's button is ${-right} px past its edge`);
+});
+
+test("a Markdown file's long name is cut before its view's switch is", async (t) => {
+  const path = "docs/decisions/0012-a-long-decision-record-name-that-goes-on.md";
+  const { page } = await openProject(t, "flood", "new", { files: { [path]: "# Notes\n" } });
+  await openFile(page, path);
+  await page.getByRole("radiogroup", { name: "Markdown view" }).waitFor();
+  await page.setViewportSize({ width: 1000, height: 700 });
+
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const name = document.querySelector("#crumbs b");
+    const meta = document.querySelector("#file-meta");
+    const pane = document.querySelector("#code-pane").getBoundingClientRect();
+
+    return (
+      pane.right <= window.innerWidth &&
+      name.scrollWidth > name.clientWidth &&
+      meta.scrollWidth <= meta.clientWidth
+    );
+  });
 });
 
 test("in a narrow window a Markdown file's header keeps its name and one button to switch the view", async (t) => {
