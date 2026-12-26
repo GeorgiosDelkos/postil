@@ -1636,6 +1636,47 @@ test("a follow-up from a judge's dialog names the agent of the latest turn, and 
   await detail.locator(".note-dialog-title", { hasText: "R4" }).waitFor();
 });
 
+// The server refuses a review of a lane that is not done, which the dialog offered all the same.
+test("a run's dialog offers a review of its lane only once the lane is done", async (t) => {
+  const pipe = { status: "stopped", humanGate: false };
+  const { page } = await openWorkedLane(t, { pipe });
+  await page.locator("#toggle-files").click();
+  await page.locator("#tab-run").click();
+  await page.locator("#run .run-entry", { hasText: "R1" }).click();
+  const detail = page.locator("#run-detail");
+  const review = detail.getByRole("button", { name: "Review", exact: true });
+  await detail.getByRole("button", { name: "Apply" }).waitFor();
+  assert.equal(await review.count(), 0);
+
+  await page.unroute("**/api/pipelines");
+  const done = { ...GATE, ...pipe, id: "R1", status: "completed", implementRunId: "R1" };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
+  await page.evaluate(() => window.postil.runChanged());
+  await review.waitFor();
+});
+
+// The server refuses a retry while a turn works in the lane's thread, whose Stop leads then.
+test("a stopped lane offers Retry only while no turn works in its thread", async (t) => {
+  const { page, runs, run, live } = await openWorkedLane(t, {
+    pipe: { status: "stopped", humanGate: false },
+  });
+  const dock = page.locator("#hub .dock-acts:visible");
+  const retry = dock.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
+
+  const working = { status: "running", endedAt: null, entries: [], total: 0 };
+  runs.R3 = run("R3", { ...working, followUp: { of: "R2", text: "Two." } });
+  live.push({ id: "R3", thread: "R1", status: "running" });
+  await page.evaluate(() => window.postil.runChanged());
+  await dock.getByRole("button", { name: "Stop" }).waitFor();
+  assert.equal(await retry.count(), 0);
+
+  runs.R3 = run("R3", { followUp: { of: "R2", text: "Two." } });
+  live.length = 0;
+  await page.evaluate(() => window.postil.runChanged());
+  await retry.waitFor();
+});
+
 // The thread's record, read again after a send, draws more over the turn and pushed it down.
 test("a message brought into view stays there as more is drawn over it, until a scroll", async (t) => {
   const { page } = await sendToLane(t, {

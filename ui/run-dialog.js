@@ -170,6 +170,7 @@ export function runDialog({
     pick,
     reviewerChoices,
     busyThread,
+    isLaneUnfinished,
     onlyHereOf,
     leaveFor,
     drawDetail,
@@ -177,6 +178,13 @@ export function runDialog({
     changeMapState,
     showChangeMap,
   });
+
+  // Whether run `id` started a lane that is not done: stopped, failed, or waiting for the engineer.
+  function isLaneUnfinished(id) {
+    const lane = (pipelines() ?? []).find((pipeline) => pipeline.id === id);
+
+    return Boolean(lane) && lane.status !== "completed";
+  }
 
   function wantRelatedRuns(id) {
     const index = store.index?.() ?? [];
@@ -361,6 +369,7 @@ export function runDialog({
       JSON.stringify(shown),
       liveKey,
       busyThread(root.id),
+      isLaneUnfinished(root.id),
       behind ? `${behind.turn.id}:${behind.turn.agent}:${busyThread(behind.thread)}` : "",
       memoryKey,
       citedKey,
