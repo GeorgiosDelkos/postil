@@ -1203,7 +1203,7 @@ fn take_in_reply(plan: &mut PlanSession, role: PlanTurnRole, reply: &mut String)
         }
         PlanTurnRole::Judge => match crate::lane::parse_plan_judge_and_span(reply) {
             Ok((judged, span)) => {
-                // The block is shown as what the judge says, and the planner is told it apart.
+                // The block is shown in the judge's part; the talk keeps its words.
                 let mut words = strip_span(reply, span);
                 if !judged.critique.is_empty() {
                     if !words.is_empty() {

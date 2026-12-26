@@ -2019,6 +2019,7 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
     method: "POST",
     body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
   });
+  let failed = "judge";
   await page.route(/\/api\/plans$/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -2027,9 +2028,9 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
       Object.assign(plan, {
         document: { summary: "Start faster.", approach: "Read less.\n\n".repeat(40), steps: [] },
         lastError: "The judge gave no JSON",
-        lastErrorRole: "judge",
+        lastErrorRole: failed,
         turns: [
-          { ...turn, id: "T1", role: "user", prompt: "Draft it" },
+          { ...turn, id: "T1", role: "user", prompt: "Draft it", split: true },
           { ...turn, id: "T2", role: "planner", reply: "Here it is.\n\n".repeat(40) },
           { ...turn, id: "T3", role: "judge", error: "The judge gave no JSON" },
         ],
@@ -2045,9 +2046,13 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
   await openLane(page, "plan:");
   const item = page.locator("#hub .hub-item");
   await item.getByText("The judge stopped").waitFor();
-  const asked = page.waitForRequest(isTurn);
-  await item.locator('[data-focus-key="plan-retry"]').click();
-  assert.match((await asked).url(), /judge$/);
+  const retry = async () => {
+    const asked = page.waitForRequest(isTurn);
+    await item.locator('[data-focus-key="plan-retry"]').click();
+
+    return asked;
+  };
+  assert.match((await retry()).url(), /judge$/);
 
   // Another part starts at its top, however far down the one before it was read.
   const body = page.locator("#hub .hub-item .runs-detail-body");
@@ -2061,6 +2066,15 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
   assert.ok((await down()) > 0, "the talk is longer than its pane");
   await open("plan");
   assert.equal(await down(), 0);
+
+  // The planner is asked what it was asked, a split included.
+  failed = "planner";
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  await item.getByText("The planner stopped").waitFor();
+  const { prompt, split } = (await retry()).postDataJSON();
+  assert.deepEqual({ prompt, split }, { prompt: "Draft it", split: true });
 });
 
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
@@ -11479,8 +11493,7 @@ test("the projects screen greets by name, shows the project's light, and leads b
   await page.locator("#toggle-files").click();
   assert.equal(await empty.innerText(), "Pick a file on the left.");
   await page.evaluate(() => window.postil.menu("focus-mode"));
-  await empty.filter({ hasText: "Go to a file with ⌘P" }).waitFor();
-  assert.ok(!(await empty.innerText()).includes("on the left"));
+  assert.equal(await empty.innerText(), "Go to a file with ⌘P, or leave focus mode with ⌘\\.");
 });
 
 // The Hub's replies with an issue of `repo` and, until it is removed, an issue and an unread

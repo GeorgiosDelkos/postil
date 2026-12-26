@@ -332,6 +332,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         })
         .unwrap();
     assert!(after_empty.last_error.is_some());
+    assert_eq!(after_empty.last_error_role, Some(PlanTurnRole::Planner));
     assert!(!after_empty.is_ready_to_publish());
 
     // Stale completion from an old run must not clobber a newer active run.
