@@ -545,7 +545,7 @@ impl Site {
     }
 
     /// Replies to `GET /api/hub/pull/check-log?repo=<path>&number=<n>&job=<id>`: the log of one
-    /// of the pull request's checks, a GitHub Actions job, up to its error.
+    /// of the pull request's checks, a GitHub Actions job, without the runner's cleanup.
     fn hub_pull_check_log(&self, query: &str) -> Result<Vec<u8>> {
         #[derive(Serialize)]
         struct CheckLog {

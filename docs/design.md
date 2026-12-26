@@ -321,9 +321,10 @@ Rules for this app:
   updated, after five minutes (resolving a conversation may be no update), or when asked.
 - **A failed check says why on the page** (`ui/check-log.js`): Show log reads the log of its
   GitHub Actions job (`GET /api/hub/pull/check-log`, with `job=<id>`), and only then. A log is
-  shown, kept as the Hub's excerpt and given to an agent up to its last error: after it the
-  runner only cleans up. Of several failed jobs each has its share, as the last often only says
-  that another failed (`src/github/ci_log.rs`).
+  shown, kept as the Hub's excerpt and given to an agent without the runner's cleanup, which is
+  all its end holds, and cut before what led to the last error rather than after. Of several
+  failed jobs each has its share, as the last often only says that another failed
+  (`src/github/ci_log.rs`).
 - **View on GitHub stands beside the dock's actions** in the Merge stage, never the main one
   (owner, 2026-12-25). It is under the lights with nothing else to do there, as the dock then
   leads on to the next lane, and beside a draft's Merge, Mark ready and Review, which leave the

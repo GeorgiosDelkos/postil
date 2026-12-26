@@ -1780,7 +1780,7 @@ fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
     fake.answer("runlog", "build\n\nerror: boom\n", "", 0);
     assert_eq!(
         crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
-        Some("build\nerror: boom")
+        Some("build\n\nerror: boom")
     );
     assert!(
         fake.calls()
@@ -1793,7 +1793,7 @@ fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
     // The item passed in is the one from before the fetch: the Hub's copy answers.
     assert_eq!(
         crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
-        Some("build\nerror: boom")
+        Some("build\n\nerror: boom")
     );
     assert_eq!(runs(&fake), 3, "kept, not fetched again");
 }

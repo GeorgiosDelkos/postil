@@ -16230,11 +16230,16 @@ test("a failed check's log is read when asked for, and shown under it", async (t
   assert.equal(await isAtEnd(), true, "the error, at the end, is in view");
 
   // It stays open, and is read no second time, when the page is drawn again.
+  await text.focus();
+  await text.evaluate((node) => (node.scrollTop = 40));
+  await page.waitForTimeout(100);
   item.labels = ["bug"];
   await page.evaluate(() => window.postil.hubChanged());
   await page.locator("#hub .hub-label-chip", { hasText: /^bug$/ }).waitFor();
   await text.waitFor();
   assert.deepEqual(asked, ["7", "7"]);
+  await page.waitForFunction(() => document.querySelector("#hub .check-log-text").scrollTop === 40);
+  assert.equal(await text.evaluate((node) => node === document.activeElement), true);
   await button.click();
   await text.waitFor({ state: "detached" });
 });

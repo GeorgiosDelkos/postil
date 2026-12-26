@@ -1004,7 +1004,7 @@ fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
     let log = read("7").unwrap();
     assert!(log.starts_with(ci_log::CUT), "{}", &log[..40]);
     assert!(log.ends_with("the error at the end\n"));
-    assert!(log.len() <= most + ci_log::CUT.len());
+    assert!(log.len() <= most);
 
     // Past what any `gh` output may hold, the end is still there.
     let size = MAX_GH_OUTPUT * 2 + 7;
@@ -1013,6 +1013,11 @@ fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
     let log = read("7").unwrap();
     assert!(log.starts_with(ci_log::CUT));
     assert!(log.ends_with("aaathe error at the end\n"));
+
+    // The rest of a line it was cut in is not taken for a line of another job.
+    let line = "build\tstep\t2026-12-26T08:03:13.9313190Z noise\n";
+    gh.answer("run-view", &line.repeat(size / line.len()), "", 0);
+    assert!(!read("7").unwrap().contains("=="));
 }
 
 #[test]

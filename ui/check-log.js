@@ -5,11 +5,11 @@ import { pill } from "./cockpit-parts.js";
 import { el, errorText } from "./dom.js";
 import { fetchJson } from "./hub-load.js";
 
-// The logs opened that are kept, the first first to go: one may be 48 KiB.
+// The closed logs that are kept, the first first to go: one may be 48 KiB.
 const LOGS_KEPT = 20;
 
-// By job: `{ isOpen, text, error, isReading, scroll, box }`, `box` where it is drawn now. A job
-// that ran again is another one.
+// By job: `{ isOpen, text, error, isReading, scroll, box, top }`, `box` where it is drawn now and
+// `top` where that was when it was opened. A job that ran again is another one.
 const logs = new Map();
 
 // The id of the GitHub Actions job `url` leads to, or null: no other check's log can be read.
@@ -25,17 +25,20 @@ export function checkLog(item, check) {
 
   const key = `${item.repoPath}\n${job}`;
   const log = logs.get(key) ?? { isOpen: false, text: null, error: null, scroll: null };
+  log.name = check.name;
+  log.job = job;
 
   const box = el("div", "check-log");
   log.box = box;
   const toggle = () => {
     log.isOpen = !log.isOpen;
     logs.set(key, log);
-    if (logs.size > LOGS_KEPT) logs.delete(logs.keys().next().value);
+    forgetOldest();
 
     if (log.isOpen && log.text === null) void read(item, job, log);
     show();
     reveal(log);
+    log.top = topOf(log);
   };
   const button = pill("", toggle, { key: `check-log:${job}` });
   const show = () => {
@@ -47,6 +50,11 @@ export function checkLog(item, check) {
   show();
 
   return { button, box };
+}
+
+function forgetOldest() {
+  const closed = [...logs].filter(([, log]) => !log.isOpen);
+  for (const [key] of closed.slice(0, -LOGS_KEPT)) logs.delete(key);
 }
 
 async function read(item, job, log) {
@@ -62,14 +70,18 @@ async function read(item, job, log) {
   }
 
   log.isReading = false;
+  const isWhereItWas = Math.abs(topOf(log) - log.top) < 2;
   fill(log);
-  reveal(log);
+  // Whoever scrolled on meanwhile is not brought back.
+  if (isWhereItWas) reveal(log);
 }
 
 // Brings an opened `log` into view, clear of the dock.
 function reveal({ isOpen, box }) {
   if (isOpen) box.scrollIntoView({ block: "nearest" });
 }
+
+const topOf = ({ box }) => box.getBoundingClientRect().top;
 
 // Draws `log` where it is shown now, the page having been drawn again since it was asked for.
 function fill(log) {
@@ -90,12 +102,25 @@ function fill(log) {
 
   const text = el("pre", "check-log-text");
   text.tabIndex = 0;
-  text.setAttribute("aria-label", "Log");
+  text.dataset.focusKey = `check-log-text:${log.job}`;
+  text.setAttribute("role", "region");
+  text.setAttribute("aria-label", `Log of ${log.name}`);
   text.append(...linesOf(log.text));
   text.addEventListener("scroll", () => (log.scroll = text.scrollTop));
   box.replaceChildren(text);
-  // The error is at its end. Once it is on the page: what is not there does not scroll.
-  requestAnimationFrame(() => (text.scrollTop = log.scroll ?? text.scrollHeight));
+  // Once it is on the page: what is not there does not scroll.
+  requestAnimationFrame(() => (text.scrollTop = log.scroll ?? errorIn(text)));
+}
+
+// How far `text` is scrolled to show its last error at the bottom, under what led to it, and a few
+// lines of what came after.
+function errorIn(text) {
+  const error = [...text.querySelectorAll(".check-log-error")].at(-1);
+  if (!error) return text.scrollHeight;
+
+  const under = error.getBoundingClientRect().bottom - text.getBoundingClientRect().top;
+
+  return under - text.clientHeight * 0.75;
 }
 
 // The lines of `text`, those GitHub Actions marks as errors told apart.

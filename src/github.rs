@@ -1339,8 +1339,8 @@ pub(crate) fn current_user(
     (!login.is_empty() && !login.contains(char::is_whitespace)).then(|| login.to_owned())
 }
 
-/// Fetches the logs of the failed jobs of GitHub Actions workflow run `run_id`, each up to its
-/// error, within about `most` bytes ([`ci_log::readable`]).
+/// Fetches the logs of the failed jobs of GitHub Actions workflow run `run_id`, each without the
+/// cleanup after it, within `most` bytes ([`ci_log::readable`]).
 ///
 /// # Errors
 ///
@@ -1368,10 +1368,23 @@ pub(crate) fn run_failed_log(
         Keep::Tail(MAX_GH_OUTPUT),
     )?;
 
-    Ok(ci_log::readable(&raw, most))
+    Ok(ci_log::readable(whole_lines(&raw), ci_log::Of::Run, most))
 }
 
-/// Fetches the log of GitHub Actions job `job`, up to its error, its end within about
+/// The end of a log `raw` that `gh` output was cut to ([`MAX_GH_OUTPUT`]) from its first whole line
+/// on: the rest of a line reads as one of another job. All of a log that was not cut.
+fn whole_lines(raw: &str) -> &str {
+    let is_cut = raw.len() >= MAX_GH_OUTPUT;
+    let rest = raw.split_once('\n').map_or("", |(_, rest)| rest);
+
+    if is_cut && !rest.is_empty() {
+        rest
+    } else {
+        raw
+    }
+}
+
+/// Fetches the log of GitHub Actions job `job`, without the cleanup after it, within
 /// [`MAX_CHECK_LOG_BYTES`]. It is there once the job ended, though others of its run go on.
 ///
 /// # Errors
@@ -1384,7 +1397,11 @@ pub(crate) fn job_log(program: &Path, dir: &Path, search_path: &OsStr, job: u64)
     let keep = Keep::Tail(MAX_GH_OUTPUT);
     let raw = run_keeping(program, dir, search_path, &args, None, keep)?;
 
-    Ok(ci_log::readable(&raw, MAX_CHECK_LOG_BYTES))
+    Ok(ci_log::readable(
+        whole_lines(&raw),
+        ci_log::Of::Job,
+        MAX_CHECK_LOG_BYTES,
+    ))
 }
 
 /// Fetches both inline review comments, with which are resolved, and conversation comments on PR
