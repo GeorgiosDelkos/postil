@@ -15998,7 +15998,7 @@ test("a review's page shows what its reviewer asks, and lists open findings firs
   assert.deepEqual(await ids.allTextContents(), ["F2", "F1", "F3"]);
 });
 
-test("finished work shows what it was asked, folded when long, and stays as it was left", async (t) => {
+test("finished work shows what it was asked, and stays open or folded as it was left", async (t) => {
   const asked = "Address these findings:\n\n1. [F1] src/a.rs:4 — The lock is **held**.";
   const { page } = await openWorkedLane(t, { pipe: { extraInstructions: asked } });
   const fold = page.locator("#hub .work-asked");
@@ -16007,6 +16007,14 @@ test("finished work shows what it was asked, folded when long, and stays as it w
   await fold.locator("summary").click();
   await fold.locator("li").waitFor({ state: "hidden" });
   await openLane(page, { hasText: "Tidy the slot lock" });
+  await fold.locator("summary").waitFor();
+  assert.equal(await fold.evaluate((node) => node.open), false);
+});
+
+test("what finished work was asked is folded at first when it is long", async (t) => {
+  const asked = `Address these findings:\n\n${"The lock is held. ".repeat(100)}`;
+  const { page } = await openWorkedLane(t, { pipe: { extraInstructions: asked } });
+  const fold = page.locator("#hub .work-asked");
   await fold.locator("summary").waitFor();
   assert.equal(await fold.evaluate((node) => node.open), false);
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { markdownBlocks } from "./markdown.js";
 import {
   autoPrVerdict,
   asSent,
@@ -178,7 +179,20 @@ test("autoPrVerdict, verdictMeta, and formatPrReviewFixInstructions handle findi
     /2\. \[Manual comment\] src\/b\.rs:4 \(Old line\) — Restore old guard\./,
   );
   assert.match(instructions, /Reviewer notes: Please cover with a unit test\./);
-  assert.match(instructions, /say for each item, by its id or its place, what you changed/);
+
+  // An item that leaves a block of code open keeps the next one out of it.
+  const body = "Use:\n\n```js\nlock();";
+  const open = formatPrReviewFixInstructions(
+    { number: 42 },
+    {
+      findings: [
+        { id: "F1", body },
+        { id: "F2", body: "Next." },
+      ],
+    },
+  );
+  const list = markdownBlocks(open).find(({ type }) => type === "list");
+  assert.equal(list.items.length, 2);
 });
 
 test("postedReviewLine says what a posted review went to GitHub as, and why by what was asked", () => {

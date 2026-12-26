@@ -1405,7 +1405,7 @@ export function runsView({
     detailBody.replaceChildren(...sections);
   }
 
-  // What `pipeline` was asked when it was started, to judge its work by: the findings of the review
+  // What `pipeline` was asked when it was started, or at its Plan Gate, to judge its work by: the findings of the review
   // it fixes, or the engineer's own words. Folded when it is long.
   function askedSection({ id, extraInstructions }) {
     const asked = extraInstructions?.trim();

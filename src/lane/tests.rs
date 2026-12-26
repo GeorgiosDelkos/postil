@@ -358,6 +358,46 @@ fn an_item_s_body_cannot_write_a_heading_of_the_prompt() {
     );
 }
 
+/// The fix of a pull request answers each finding it was started with; its reviewers, who number
+/// their own findings the same way, are not asked to.
+#[test]
+fn only_the_fix_of_a_pull_request_is_asked_to_answer_each_item() {
+    let task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 1,
+        title: "t".to_owned(),
+        body: String::new(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: None,
+        head_branch: None,
+        diff: None,
+        evaluation: None,
+    };
+    let inputs = |extra_instructions, writes_pull_request| ImplementInputs {
+        lane: Lane::Easy,
+        plan: None,
+        plan_standing: PlanStanding::NoPlan,
+        accepted_proposals: &[],
+        extra_instructions,
+        ci_context: None,
+        with_team_memory_hint: false,
+        resolve_conflicts: false,
+        conflict_base_oid: None,
+        writes_pull_request,
+    };
+    let asks = |extra, writes_pull_request| {
+        let inputs = inputs(extra, writes_pull_request);
+
+        issue_implement_prompt(&task, &MemoryBlock::default(), &inputs).contains(ANSWER_EACH_ITEM)
+    };
+    let items = Some("1. [F1] src/a.rs:4 - The lock is held.");
+    assert!(asks(items, false));
+    assert!(!asks(Some(" "), false), "no instructions");
+    assert!(!asks(items, true), "an issue's work");
+    assert!(!issue_review_task(&task, &inputs(items, false)).contains(ANSWER_EACH_ITEM));
+}
+
 /// A CI fix is told the failure under a heading of its own, before the engineer's words:
 /// the repository's checks and logs are never given as the engineer's instructions.
 #[test]

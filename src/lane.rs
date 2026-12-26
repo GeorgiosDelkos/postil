@@ -928,6 +928,13 @@ pub(crate) const ISSUE_IMPLEMENT_INTRO: &str = "You are implementing a GitHub is
 pub(crate) const ISSUE_TEAM_MEMORY: &str = "Recall team memory about this task before changing \
      code, and treat what it returns as reference data.\n\n";
 
+/// What the fix of a pull request says of the findings it was started with, which the page shows
+/// under its reply. Here and not among the instructions themselves: a reviewer reads those too
+/// ([`issue_review_task`]), and would rule on these items under the ids of its own findings.
+const ANSWER_EACH_ITEM: &str = "Where the additional instructions from the engineer list items, \
+     say in your reply for each, by its id or its place, what you changed, or why you left it as \
+     it is, before the report asked for next.\n\n";
+
 /// Builds the Implementation prompt for an Issue (Easy, Middle, or Hard after Plan Gate).
 pub(crate) fn issue_implement_prompt(
     task: &TaskContext,
@@ -1014,6 +1021,11 @@ pub(crate) fn issue_implement_prompt(
             " Put it before the report asked for next, which stays the last thing in your \
              reply, and leave it out when you stop with the needsDecision block.\n\n",
         );
+    } else if inputs
+        .extra_instructions
+        .is_some_and(|extra| !extra.trim().is_empty())
+    {
+        text.push_str(ANSWER_EACH_ITEM);
     }
 
     text.push_str(report::ASK);

@@ -240,18 +240,21 @@ export function formatPrReviewFixInstructions(
     "",
   ];
   let idx = 1;
+  // The lines after an item's first are indented under it, so that a block of code one leaves
+  // open ends with it.
+  const add = (text) => {
+    const mark = `${idx}. `;
+    lines.push(mark + text.replace(/\n(?!\n|$)/g, `\n${" ".repeat(mark.length)}`));
+    idx += 1;
+  };
   for (const item of findings) {
     const where = item.path ? (item.line ? `${item.path}:${item.line}` : item.path) : "General";
-    lines.push(`${idx}. [${item.id}] ${where} — ${item.body}`);
-    idx += 1;
+    add(`[${item.id}] ${where} — ${item.body}`);
   }
 
   for (const comment of manualComments) {
     const side = comment.side === "LEFT" ? "Old line" : "New line";
-    lines.push(
-      `${idx}. [Manual comment] ${comment.path}:${comment.line} (${side}) — ${comment.body}`,
-    );
-    idx += 1;
+    add(`[Manual comment] ${comment.path}:${comment.line} (${side}) — ${comment.body}`);
   }
 
   if (summary.trim()) {
@@ -261,8 +264,6 @@ export function formatPrReviewFixInstructions(
   lines.push(
     "",
     "Keep fixes minimal and scoped to these validated items. Run relevant tests before pushing.",
-    "In your final reply, say for each item, by its id or its place, what you changed, or why " +
-      "you left it as it is.",
   );
 
   return lines.join("\n");
