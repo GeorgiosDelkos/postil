@@ -1712,6 +1712,48 @@ fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
 }
 
 #[test]
+fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
+    let review = |state: &str, login: &str, commit: Option<&str>| {
+        serde_json::json!({ "state": state, "author": { "login": login }, "url": "u",
+            "authorAssociation": "MEMBER", "submittedAt": "s", "commit": commit.map(|oid| serde_json::json!({ "oid": oid })) })
+    };
+    let talk = reviews_of(&serde_json::json!({
+        "headRefOid": "new",
+        "latestOpinionatedReviews": { "nodes": [
+            review("APPROVED", "ann", Some("old")),
+            review("DISMISSED", "bob", Some("new")),
+            review("CHANGES_REQUESTED", "leo", Some("new")),
+            // Its commit is gone from GitHub: not said to be an earlier one.
+            review("APPROVED", "zoe", None),
+        ] },
+        // A team's name is not read: gh may lack the right to.
+        "reviewRequests": { "nodes": [
+            { "requestedReviewer": { "login": "mira" } },
+            { "requestedReviewer": {} },
+            { "requestedReviewer": null },
+        ] },
+    }));
+
+    let stand: Vec<_> = talk
+        .reviews
+        .iter()
+        .map(|each| (each.author.as_str(), each.state.as_str(), each.outdated))
+        .collect();
+    assert_eq!(
+        stand,
+        [
+            ("ann", "APPROVED", true),
+            ("leo", "CHANGES_REQUESTED", false),
+            ("zoe", "APPROVED", false)
+        ]
+    );
+    assert_eq!(
+        (talk.awaited, talk.awaited_others),
+        (vec!["mira".to_owned()], 2)
+    );
+}
+
+#[test]
 fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
     let gh = FakeGh::new("gh-resolved");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);

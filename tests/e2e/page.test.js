@@ -15988,12 +15988,17 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     comment("c10", `${"A long line.\n\n".repeat(30)}The end.`),
     comment("c11", "<!-- only for a bot -->"),
   ];
+  const review = { association: "MEMBER", createdAt: ago, url: "https://github.com/o/r/pull/55" };
+  const reviews = [
+    { ...review, author: "ann", state: "APPROVED", outdated: true },
+    { ...review, author: "leo", state: "CHANGES_REQUESTED", outdated: false },
+  ];
   const listens = [];
   await page.route(/\/api\/hub\/pull\/comments/, (route) => {
     listens.push(new URL(route.request().url()).searchParams.get("number"));
 
     return said
-      ? route.fulfill({ json: said })
+      ? route.fulfill({ json: { comments: said, reviews, awaited: ["mira"], awaitedOthers: 0 } })
       : route.fulfill({ status: 502, body: "gh is offline" });
   });
   await page.reload();
@@ -16050,6 +16055,13 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await talk.locator("strong", { hasText: /^here$/ }).count(), 1);
   await talk.locator("summary").click();
   await talk.locator(".brief-resolved .brief-thread", { hasText: "A typo" }).waitFor();
+
+  // Who approved it, for an earlier commit, who asked for changes, and who is still awaited.
+  const standing = await talk.locator(".brief-review").allInnerTexts();
+  assert.match(standing[0], /@ann\s+approved[\s\S]*on an earlier commit/);
+  assert.match(standing[1], /@leo\s+asked for changes/);
+  assert.doesNotMatch(standing[1], /earlier/);
+  assert.match(standing[2], /Review asked of @mira/);
 
   // Its place opens the file at the line.
   await talk.locator(".brief-path", { hasText: "long.txt:40" }).click();

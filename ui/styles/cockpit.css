@@ -2488,6 +2488,38 @@ button.sheet-row:hover {
   box-shadow: inset 3px 0 0 var(--info);
 }
 
+.brief-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-top: 1px solid var(--border);
+}
+
+.brief-review.tone-attention {
+  --c: var(--attention);
+}
+
+.brief-review > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+.brief-review strong {
+  color: var(--text-strong);
+}
+
+.brief-review-says {
+  color: var(--c);
+}
+
+.brief-review .icon-button {
+  margin-left: auto;
+}
+
 .brief-thread {
   display: grid;
   gap: 12px;
