@@ -8434,11 +8434,29 @@ test("a window made too narrow for the map keeps the note being written, and the
   await page.locator("#map").waitFor({ state: "hidden" });
   assert.ok(await dockTool(page, "cancel").isVisible(), "the send step is still open");
 
-  // The map alone, when that is what is asked for.
+  // With nothing being written or sent, a narrow window shows the map.
   await wide();
   await dockTool(page, "cancel").click();
+  await narrow();
+  const mapAlone = page.locator("#code-pane").and(page.locator(".map-full"));
+  await mapAlone.waitFor();
+
+  // Narrowed in focus mode, which hides the map, the note is in sight once it ends.
+  await wide();
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await textarea.fill("Another.");
+  await page.evaluate(() => window.postil.menu("focus-mode"));
+  await page.locator("body.focus-mode").waitFor();
+  await narrow();
+  await page.evaluate(() => window.postil.menu("focus-mode"));
+  await page.locator("body:not(.focus-mode)").waitFor();
+  assert.ok(await textarea.isVisible());
+
+  // The map alone, when that is what is asked for, note or no note.
+  await wide();
   await dockTool(page, "beside").click();
-  await page.locator("#code-pane").and(page.locator(".map-full")).waitFor();
+  await mapAlone.waitFor();
 });
 
 test("each view and each pane tab has a colour of its own, open or not", async (t) => {
@@ -12193,6 +12211,9 @@ test("an agent half written keeps Settings open until it is added or cancelled",
   assert.equal(await name.inputValue(), "Half");
   await settings.getByRole("button", { name: "Close" }).click();
   assert.ok(await settings.isVisible());
+  await page.evaluate(() => window.postil.menu("setup-wizard"));
+  assert.ok(await settings.isVisible());
+  assert.equal(await name.inputValue(), "Half");
 
   await settings.getByRole("button", { name: "Cancel" }).click();
   await done.click();

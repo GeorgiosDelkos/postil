@@ -824,8 +824,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       dialogEl.focus();
       await refresh().catch(fail);
     },
-    close() {
-      if (dialogEl.open) dialogEl.close();
-    },
+    // Closes the dialog, if it is open, and returns whether nothing written keeps it.
+    close: () => !dialogEl.open || closeUnlessWriting(),
   };
 }

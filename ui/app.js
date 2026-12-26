@@ -1899,8 +1899,7 @@ window.postil = {
       wizard.close();
       settings.open();
     } else if (command === "setup-wizard") {
-      settings.close();
-      wizard.open();
+      if (settings.close()) wizard.open();
     } else if (command === "usage") usage.open();
     else if (command === "check-for-updates") void updates.check();
     else if (command === "focus-mode") toggleFocus();

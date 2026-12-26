@@ -29,8 +29,11 @@ export function workspacePanes({
   let filesOpen = true;
   let trayOpen = readChoice(TRAY_OPEN_KEY) !== "false";
 
-  // Whether the map and the code were last drawn side by side.
+  // Whether the window last had the room for the open map beside the code.
   let together = false;
+
+  // Whether the code shows only because something was being written when the window narrowed.
+  let codeKept = false;
 
   const layout = dividers({ onNarrow: drawNarrow, mapBeside: mapMode.beside });
   const { isNarrow } = layout;
@@ -198,7 +201,15 @@ export function workspacePanes({
   // map would cover the note, and close the send step.
   function drawNarrow(narrow) {
     const writing = state.composer || state.send || views().changes.hasDraft();
-    if (narrow && together && writing) mapMode.shows = "code";
+    if (narrow && together && writing) {
+      mapMode.shows = "code";
+      codeKept = true;
+    } else if (!narrow && codeKept) {
+      // Wide again, both show: the next time it narrows with nothing written, the map does.
+      mapMode.shows = "map";
+      codeKept = false;
+    }
+
     drawMapMode(narrow);
   }
 
@@ -209,7 +220,8 @@ export function workspacePanes({
     if (state.send && isMapAlone()) views().tray.closeSend();
     const open = mapMode.open && !inFocus();
     const shown = open && (!narrow || mapMode.shows === "map");
-    together = open && !narrow;
+    // In focus mode too, which hides the map only until it ends.
+    together = mapMode.open && !narrow;
     $("map").hidden = !shown;
     $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
     document.body.classList.toggle("map-alone", isMapAlone());
