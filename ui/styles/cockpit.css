@@ -2464,6 +2464,61 @@ button.sheet-row:hover {
   transform: rotate(-90deg);
 }
 
+/* Its file's name stays in sight while its lines are read: the section, unlike one with its
+   overflow hidden, is no scroller of its own. */
+.brief-changes {
+  overflow: clip;
+}
+
+.brief-file[open] > summary {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+
+.brief-file[open] > summary:hover {
+  background: linear-gradient(var(--hover), var(--hover)) var(--surface);
+}
+
+.brief-viewed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.brief-viewed:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.brief-viewed .ui-icon {
+  width: 16px;
+  height: 16px;
+  opacity: 0.4;
+}
+
+.brief-viewed[aria-pressed="true"] {
+  color: var(--added);
+}
+
+.brief-viewed[aria-pressed="true"] .ui-icon {
+  opacity: 1;
+}
+
+.brief-flag[hidden] {
+  display: none;
+}
+
 .brief-file-path {
   flex: 1;
   min-width: 0;
