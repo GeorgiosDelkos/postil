@@ -1206,6 +1206,13 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const found = [{ id: "F1", severity: "high", text: "Leaks" }];
   const submitted = { verdict: "requestChanges", commentsCount: 1, submittedAt: 1 };
   assert.equal(withReview({ status: "running" }), "Its review is not done yet");
+  assert.equal(withReview({ status: "needsDecision" }), "Your answer comes first");
+  assert.equal(
+    withReview({ status: "failed", writablePr: true }),
+    "The work on it comes first",
+    "a fix that failed",
+  );
+  assert.equal(mergeSays({ checks: [], checksState: "pending" }), "Checks are still running");
   assert.equal(withReview({ findings: found }), "Its review is still to be posted");
   assert.equal(
     withReview({ findings: found, prReviewSubmitted: submitted }),
