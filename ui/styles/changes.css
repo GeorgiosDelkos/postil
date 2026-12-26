@@ -289,6 +289,59 @@ button.changes-fold:focus-visible {
   border-color: var(--attention-border);
 }
 
+.changes-comment {
+  border-color: var(--accent-border);
+}
+
+.changes-comment > .note-where {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.changes-comment-word {
+  flex: 1;
+  color: var(--accent);
+}
+
+.changes-comment-line {
+  display: block;
+  overflow: hidden;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font: var(--fs-sm) var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The bar that sends the comments, in sight at the foot of the view however far it scrolls. */
+.changes-send {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+  padding: 8px 8px 8px 14px;
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
+}
+
+.changes-send[hidden] {
+  display: none;
+}
+
+.changes-send-count {
+  flex: 1 0 auto;
+}
+
+.changes-send-why {
+  color: var(--text-muted);
+}
+
 .changes-finding-verdict {
   flex: 1;
   color: var(--attention);

@@ -3,7 +3,8 @@
 // before the first run to the one after the last (`GET api/run/changes`), with each note
 // beside the line its lines end on. A click on a line number of the new side opens a note
 // composer under that line, in the diff, so the engineer writes the next note on the change
-// itself; its "Open in file" writes it on the file instead.
+// itself; its "Open in file" writes it on the file instead. While the runs' thread is open, what is
+// written there is a comment to its agent instead (changes-comments.js).
 // ui/patch.js reads the diff.
 //
 // A single run with the author's report shows in Walkthrough order (docs/review-assist.md,
@@ -11,6 +12,7 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
+import { changesComments } from "./changes-comments.js";
 import { changesComposer } from "./changes-composer.js";
 import { changesFind } from "./changes-find.js";
 import { INITIAL_LINE_BUDGET, LINES_SHOWN, changesHunks } from "./changes-hunks.js";
@@ -37,9 +39,12 @@ function readDiff({ patch, tooLarge, cutShort, newFilesLeftOut }) {
 // builds a note's card, which opens its dialog; `addNote(path, line, text)` writes a note on
 // 1-based line `line` of `path`, in the file, starting from `text`;
 // `saveInlineNote({ path, line, snippet, body })` saves a note written in the diff and resolves to
-// null, or why it was refused; `onError(text)` shows a failure; `onClose()` runs when the view
-// closes, to give the pane back to the file; `openMemory(id)` opens the team memory a finding
-// names; `onDraftLetGo()` runs once a note written in the view is saved or discarded.
+// null, or why it was refused; `onError(text)` shows a failure; `onClose(unsent)` runs when
+// the view closes, to give the pane back to the file, `unsent` comments being left in it;
+// `openMemory(id)` opens the team memory a finding names; `onDraftLetGo()` runs once a note
+// written in the view is saved or discarded. `comments` keeps the comments on runs' changes
+// (run-comments.js): `targetOf(from)`, `list(target)`, `save(target, comment)`,
+// `remove(target, comments)`, and `send(target, text)`.
 export function changesView({
   viewEl,
   setHeader,
@@ -51,6 +56,7 @@ export function changesView({
   onClose,
   openMemory,
   onDraftLetGo,
+  comments,
 }) {
   const view = {
     // What is shown: `{ title, from, to, run, side }`, or null while the view is closed. `side`
@@ -68,6 +74,9 @@ export function changesView({
 
     // "unified" or "split" (side-by-side) diff rendering.
     diffMode: "unified",
+
+    // The thread that takes comments on what is shown, or null (run-comments.js, `commentTarget`).
+    takes: null,
 
     // The box a note is being written in (changes-composer.js), or null.
     composer: null,
@@ -95,20 +104,32 @@ export function changesView({
       viewEl,
       addNote,
       saveInlineNote,
+      saveComment,
       onError,
       onDraftLetGo,
       notesChanged,
       saved: () => {
         cachedMarks = null;
         draw();
+        viewEl.focus({ preventScroll: true });
       },
       close,
     });
+  const commented = changesComments({
+    view,
+    comments,
+    edit: (comment, line) => openComposer(numberOf(comment.path, line), { editing: comment }),
+    holdDraft,
+    draw,
+    changed: notesChanged,
+    onError,
+  });
   const { cited, noHunks, hiddenMarks, moreButton, hunkView, riskLabel, findingCards } =
     changesHunks({
       view,
       viewEl,
       noteCard,
+      commentCard: commented.commentCard,
       openMemory,
       aim,
       redraw,
@@ -220,6 +241,7 @@ export function changesView({
   function open(shown) {
     closeComposer();
     view.shown = shown;
+    view.takes = null;
     view.read = null;
     view.order = "files";
     view.eyesFirst = false;
@@ -299,9 +321,9 @@ export function changesView({
   }
 
   // How many lines each part of one draw gets, in the order it is asked: all of them where the
-  // focus is, `LINES_SHOWN` for one with a note or a finding, which so never starts collapsed, and
-  // else what is left of `INITIAL_LINE_BUDGET`; and what "Show more" added to it. A part that
-  // `drawsNone` of its lines leaves them to those after it.
+  // focus is, `LINES_SHOWN` for one with a note, a comment or a finding, which so never starts
+  // collapsed, and else what is left of `INITIAL_LINE_BUDGET`; and what "Show more" added to it.
+  // A part that `drawsNone` of its lines leaves them to those after it.
   function lineLimits(marks) {
     let left = INITIAL_LINE_BUDGET;
 
@@ -317,13 +339,14 @@ export function changesView({
     };
   }
 
-  // Whether a note or a finding is beside a line of `entries`.
+  // Whether a note, a comment or a finding is beside a line of `entries`.
   function hasPlacedMarks(entries, marks) {
     return entries.some(({ file, hunk }) => {
-      const { notes: placed, findings } = marks.get(file);
+      const { notes: placed, comments: written, findings } = marks.get(file);
+      const beside = [placed, written, findings.placed];
 
       return hunk?.lines.some(
-        (line) => line.new !== null && (placed.has(line.new) || findings.placed.has(line.new)),
+        (line) => line.new !== null && beside.some((byLine) => byLine.has(line.new)),
       );
     });
   }
@@ -351,6 +374,7 @@ export function changesView({
 
   function draw() {
     const { files, sinceNow, cutShort, newFilesLeftOut } = view.read;
+    view.takes = targetNow();
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     setHeader(
@@ -380,6 +404,8 @@ export function changesView({
         !finding.path || (view.order === "files" && !files.some((f) => f.path === finding.path)),
     );
     if (loose.length) parts.push(findingCards(loose));
+    const strays = commented.strayCards();
+    if (strays) parts.push(strays);
     if (view.order === "walkthrough") parts.push(...walkthroughParts(guide, files, marks));
     else {
       const risks = risksOf(guide);
@@ -391,6 +417,8 @@ export function changesView({
       }
     }
 
+    const send = commented.sendBar();
+    if (send) parts.push(send);
     const typing = view.composer?.node.contains(document.activeElement) ?? false;
     const bar = openBar();
     viewEl.replaceChildren(...(bar ? [bar, ...parts] : parts));
@@ -401,13 +429,52 @@ export function changesView({
     if (bar) findInDiff();
   }
 
-  // The line notes on the diff's files, as text: what the cards beside its lines are drawn from.
+  // The line notes on the diff's files and the comments, as text: what the cards beside its lines
+  // are drawn from.
   let drawnNotes = null;
   function notesKey() {
     view.read.paths ??= new Set(view.read.files.map((file) => file.path));
-    return JSON.stringify(
-      notes().filter((note) => onLines(note) && view.read.paths.has(note.path)),
+    const shown = notes().filter((note) => onLines(note) && view.read.paths.has(note.path));
+
+    return JSON.stringify([shown, view.takes?.thread, commented.current().key]);
+  }
+
+  // The thread that takes comments on what is shown, now.
+  const targetNow = () => (view.shown.from ? comments.targetOf(view.shown.from) : null);
+
+  // The runs, or their threads, changed: whether the comments can be sent now, and whether what is
+  // shown still takes them, as a thread applied since does not.
+  function runsChanged() {
+    if (!view.shown || !view.read) return;
+
+    view.takes = targetNow();
+    commented.drawBar();
+    notesChanged();
+  }
+
+  // Keeps a comment written or edited in the view: null, or why it could not.
+  function saveComment(comment) {
+    if (!view.takes) return "This thread ended: its agent takes no more comments.";
+
+    return comments.save(view.takes, comment) ? null : "The comment could not be kept.";
+  }
+
+  // The number of new-side line `line` of `path`, as drawn; undefined when it is not.
+  function numberOf(path, line) {
+    return [...viewEl.querySelectorAll(".changes-number.new")].find(
+      (number) => number.dataset.path === path && Number(number.dataset.line) === line,
     );
+  }
+
+  // Opens the box for a comment that starts from `text`, on the first new-side line of the current
+  // step or hunk (`currentTarget`), and returns true; false where the view takes no comments.
+  function writeComment(text) {
+    const target = currentTarget();
+    if (!view.takes || !target) return false;
+
+    openComposer(numberOf(target.path, target.line), { text });
+
+    return true;
   }
 
   // The notes changed (app.js, `redrawNotes`): the view is drawn again when those on its files
@@ -463,15 +530,16 @@ export function changesView({
     return [order, risk, mode];
   }
 
-  // Each file's notes and findings by line, cached per `(files, notes, findings)`.
+  // Each file's notes, comments and findings by line, cached per `(files, notes, comments,
+  // findings)`.
   let cachedMarks = null;
   function marksOf(files) {
     const all = notes();
     const findings = view.shown.run?.findings ?? [];
+    const written = commented.current();
     const known = cachedMarks;
-    if (known?.files === files && known.notes === all && known.findings === findings) {
-      return known.value;
-    }
+    const same = known?.files === files && known.notes === all && known.findings === findings;
+    if (same && known.written === written) return known.value;
 
     // A file that changed type is two, one deleted and one added: its findings show once, with
     // the file as it is now.
@@ -483,11 +551,12 @@ export function changesView({
         file,
         {
           notes: notesByLine(file, all, view.shown.side),
+          comments: commented.commentsByLine(file),
           findings: findingsByLine(file, isReplaced(file) ? [] : findings),
         },
       ]),
     );
-    cachedMarks = { files, notes: all, findings, value };
+    cachedMarks = { files, notes: all, written, findings, value };
 
     return value;
   }
@@ -665,6 +734,7 @@ export function changesView({
     if (!view.shown) return true;
     if (holdDraft("leaving the changes")) return false;
 
+    const unsent = commented.unsent();
     closeComposer();
     dropFind();
     view.shown = null;
@@ -676,7 +746,7 @@ export function changesView({
     request += 1;
     viewEl.hidden = true;
     viewEl.replaceChildren();
-    onClose();
+    onClose(unsent);
 
     return true;
   }
@@ -761,6 +831,7 @@ export function changesView({
     show,
     showRawDiff,
     notesChanged,
+    runsChanged,
     close,
     hasDraft,
     // Whether a note is being written in the view, with text in it or not yet.
@@ -768,6 +839,7 @@ export function changesView({
     holdDraft,
     step,
     currentTarget,
+    writeComment,
     openFind,
     closeFind,
     isOpen: () => view.shown !== null,

@@ -5111,6 +5111,100 @@ test("the changes view of a thread follows it to a follow-up's turn", async (t) 
   );
 });
 
+// Comments on what a run changed go to its agent together, in one follow-up of its thread, and are
+// gone from the changes once sent (docs/design.md, "Comments on a run's changes").
+test("comments on a run's changes are kept, edited and sent as one follow-up", async (t) => {
+  const { page, api } = await openProject(t, "writes-on-ask");
+  const note = await addNote(api, "Write a.txt.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
+  const openChanges = () => detail.getByRole("button", { name: "Changes" }).click();
+  await openChanges();
+  const changes = page.locator("#changes-view");
+  const inline = changes.locator(".changes-inline-composer");
+  const line = changes.locator('.changes-number.new[data-path="a.txt"][data-line="1"]');
+  const comment = changes.locator(".changes-comment");
+  const bar = changes.locator(".changes-send");
+  const write = async (text) => {
+    await line.click();
+    await inline.locator("textarea").fill(text);
+    await inline.getByRole("button", { name: "Save comment" }).click();
+    await inline.waitFor({ state: "detached" });
+  };
+  await write("Say more.");
+  await write("Drop me.");
+  await bar.getByText("2 comments").waitFor();
+
+  await comment.filter({ hasText: "Drop me." }).getByRole("button", { name: "Delete" }).click();
+  await bar.getByText("1 comment", { exact: true }).waitFor();
+  await comment.getByRole("button", { name: "Edit" }).click();
+  assert.equal(await inline.locator("textarea").inputValue(), "Say more.");
+  await inline.locator("textarea").fill("Say much more.");
+
+  // Being written, it holds the others back.
+  await bar.getByRole("button", { name: /^Send to / }).click();
+  await inline.getByText("Save or cancel this comment before sending the comments.").waitFor();
+  await inline.getByRole("button", { name: "Save comment" }).click();
+  await comment.filter({ hasText: "Say much more." }).waitFor();
+
+  // Closed and opened again, and after the page is loaded again, it waits there.
+  await changes.press("Escape");
+  await changes.waitFor({ state: "hidden" });
+  await page.getByText("1 comment not sent yet, kept in Changes").waitFor();
+  await page.reload();
+  await page.locator("#tab-run").click();
+  await openRunDetail(page);
+  await openChanges();
+  await comment.filter({ hasText: "Say much more." }).waitFor();
+
+  await bar.getByRole("button", { name: /^Send to / }).click();
+  await page.locator("#crumbs b", { hasText: /^Changes in R1 to R2$/ }).waitFor();
+  await comment.waitFor({ state: "detached" });
+  assert.equal(await bar.isVisible(), false);
+  const run = await api("api/run");
+  assert.equal(run.id, "R2");
+  assert.equal(
+    run.followUp.text,
+    "I read your changes. Address this comment on them:\n\n---\n\n" +
+      "`a.txt:1`\n\n```\nwritten\n```\n\nSay much more.",
+  );
+  assert.deepEqual((await api("api/notes")).notes.length, 1, "no note was made of it");
+});
+
+test("once a run's thread is discarded, its changes take notes and its comments are gone", async (t) => {
+  const { page, api } = await openProject(t, "writes-on-ask");
+  const note = await addNote(api, "Write a.txt.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
+  await detail.getByRole("button", { name: "Changes" }).click();
+  const changes = page.locator("#changes-view");
+  const inline = changes.locator(".changes-inline-composer");
+  const line = changes.locator('.changes-number.new[data-path="a.txt"][data-line="1"]');
+  await line.click();
+  await inline.locator("textarea").fill("Say more.");
+  await inline.getByRole("button", { name: "Save comment" }).click();
+  await changes.locator(".changes-comment").waitFor();
+
+  await openRunDetail(page);
+  await detail.getByRole("button", { name: "Discard" }).click();
+  await page.waitForTimeout(450);
+  await detail.getByRole("button", { name: "Click again to discard" }).click();
+  await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
+  await changes.locator(".changes-comment").waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("postil.run-comments")),
+    "{}",
+    "nothing of them is kept",
+  );
+  await page.keyboard.press("Escape");
+  await line.click();
+  await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
+});
+
 // A thread of two turns: the summary counts the steps the Steps tab lists, and says in how many
 // turns; each turn of Conversation says who asked it and whose reply is whose (issue #263).
 test("a thread's dialog counts every turn's steps and heads each turn", async (t) => {
@@ -5174,13 +5268,15 @@ test("a click on a line number in Changes opens the composer on that line (JS19)
   await detail.getByRole("button", { name: "Changes" }).click();
   await page.locator("#changes-view").waitFor();
 
-  // The flood's edit, `two` to `2` on line 2 of src/a.rs.
+  // The flood's edit, `two` to `2` on line 2 of src/a.rs. The run is under way: its comments wait.
   await page.locator("#changes-view").getByRole("button", { name: "2", exact: true }).click();
   const inline = page.locator("#changes-view .changes-inline-composer");
-  await inline.locator(".composer-label").filter({ hasText: "Note on src/a.rs:2" }).waitFor();
-  await inline.getByRole("button", { name: "Open in file" }).click();
-  await page.locator("#changes-view").waitFor({ state: "hidden" });
-  await page.locator("#composer-host label").filter({ hasText: "Note on line 2" }).waitFor();
+  await inline.locator(".composer-label").filter({ hasText: "Comment on src/a.rs:2" }).waitFor();
+  await inline.locator("textarea").fill("Why a digit?");
+  await inline.locator("textarea").press("Meta+Enter");
+  const bar = page.locator("#changes-view .changes-send");
+  await bar.getByText("Wait for the run under way, or stop it.").waitFor();
+  assert.ok(await bar.getByRole("button").isDisabled());
 });
 
 // The fake agent's `report` run, ended, with its changes open in Walkthrough order: it edits
@@ -5262,14 +5358,15 @@ test("a mechanical hunk starts folded and opens on a click", async (t) => {
 });
 
 test("a click on a line number in a walkthrough's hunk opens the composer on that line", async (t) => {
-  const { page, changes } = await openWalkthrough(t);
+  const { changes } = await openWalkthrough(t);
   const first = changes.locator(".changes-step").filter({ hasText: "Step 1 of 3" });
   await first.getByRole("button", { name: "1", exact: true }).click();
   const inline = changes.locator(".changes-inline-composer");
-  await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
-  await inline.getByRole("button", { name: "Open in file" }).click();
-  await changes.waitFor({ state: "hidden" });
-  await page.locator("#composer-host label").filter({ hasText: "Note on line 1" }).waitFor();
+  await inline.locator(".composer-label").filter({ hasText: "Comment on a.txt:1" }).waitFor();
+  await inline.locator("textarea").fill("Not this.");
+  await inline.getByRole("button", { name: "Save comment" }).click();
+  await first.locator(".changes-comment", { hasText: "Not this." }).waitFor();
+  assert.ok(await changes.evaluate((view) => view === document.activeElement), "n and p go on");
 });
 
 test("a review's finding shows beside its line, unfolds its hunk as eyes, and one on no file tops the view", async (t) => {
@@ -11271,7 +11368,7 @@ test("a note being written in Changes keeps its text when the view is drawn agai
   await changes.locator(".changes-step").first().waitFor({ state: "detached" });
   assert.equal(await inline.count(), 1, "the draft is still there");
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
-  await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
+  await inline.locator(".composer-label").filter({ hasText: "Comment on a.txt:1" }).waitFor();
 });
 
 test("a note written past the first page of a diff outlives a file ticked Viewed", async (t) => {

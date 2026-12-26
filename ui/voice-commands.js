@@ -125,7 +125,7 @@ export function voiceCommands({
   }
 
   // Opens the composer with what was said on the selected lines, or on the change picked in the
-  // changes view, in its file.
+  // changes view, in its file, or as a comment to the agent that made it.
   async function write(intent, text) {
     if (!changes.isOpen()) {
       code.openComposer(undefined, { intent, text });
@@ -140,7 +140,7 @@ export function voiceCommands({
       return;
     }
 
-    if (!changes.close()) return;
+    if (changes.writeComment(text) || !changes.close()) return;
     if (state.file?.path !== target.path && !(await code.openFile(target.path))) return;
 
     const line = Math.max(0, target.line - 1);

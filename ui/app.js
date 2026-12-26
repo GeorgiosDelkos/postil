@@ -18,7 +18,7 @@ import { fileMarks } from "./diagram-marks.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
 import { setDictationContext } from "./dictation.js";
 import { dictationBridge } from "./dictation-bridge.js";
-import { $, backButton, el, keepClicksAcrossRedraws } from "./dom.js";
+import { $, backButton, countText, el, keepClicksAcrossRedraws } from "./dom.js";
 import { showError, showToast, toastOverDialogs } from "./toast.js";
 import { loadIcons } from "./ui-icons.js";
 import { armIn } from "./confirm-keys.js";
@@ -66,6 +66,7 @@ import { planGateView } from "./plan-gate.js";
 import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
+import { commentTarget, runComments } from "./run-comments.js";
 import { foldRun } from "./run-fold.js";
 import { isOpen, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
@@ -495,6 +496,8 @@ function showNoteInCode(note) {
   }
 }
 
+const comments = runComments({ repo: () => state.repo?.root ?? null });
+
 // What a run changed, over the open file; Esc, or opening a file, gives the pane back.
 const changes = changesView({
   viewEl: $("changes-view"),
@@ -521,10 +524,25 @@ const changes = changesView({
   },
   onError: showError,
   onDraftLetGo: followChangesThread,
-  onClose: () => {
+  comments: {
+    ...comments,
+    targetOf: (from) =>
+      commentTarget(from, {
+        index: runs.index(),
+        pipelines: pipelineGate.pipelines(),
+        recordOf: runs.thread,
+        busyThread: runs.busyThread,
+      }),
+    send: async ({ after, agent }, text) => {
+      await runs.post("api/run/follow", { of: after, text });
+      showToast(`Comments sent to ${agent}`);
+    },
+  },
+  onClose: (unsent) => {
     restoreHeader();
     tray.render();
     dock.draw();
+    if (unsent > 0) showToast(`${countText(unsent, "comment")} not sent yet, kept in Changes`);
   },
   openMemory: (id) => memoryDetail.open(id),
 });
@@ -1229,6 +1247,10 @@ inbox = inboxView({
 
 runs.onRender(drawViews);
 runs.onRender(followChangesThread);
+runs.onRender(() => {
+  comments.forgetEnded(runs.knownThreads(), runs.index());
+  changes.runsChanged();
+});
 pipelineGate.onChange((_list, { removed = [] } = {}) => {
   if (removed.length > 0) {
     runs.markListStale();

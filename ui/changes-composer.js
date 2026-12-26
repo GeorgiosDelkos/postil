@@ -1,9 +1,12 @@
-// The note written in the changes view, in a box under the line it is on.
+// The note, or the comment on a run's changes, written in the changes view, in a box under the line
+// it is on.
 
 import { el, errorText, isComposing, plainButton } from "./dom.js";
 
 // `view` is the changes view's state (changes-view.js); `composer` in it is the box that is open,
-// `{ path, line, node, area, label }`, or null.
+// `{ path, line, node, area, label, kind, original }`, or null: `kind` is "comment" where the view
+// `takes` them, else "note", and `original` the text of the comment being edited.
+// `saveComment({ id, path, line, snippet, body })` keeps a comment and returns null, or why not;
 // `saved()` draws the view once a note is saved, `notesChanged()` draws what was held back while
 // one was written, and `close()` closes the view. The others are the view's own (`changesView`).
 export function changesComposer({
@@ -11,6 +14,7 @@ export function changesComposer({
   viewEl,
   addNote,
   saveInlineNote,
+  saveComment,
   onError,
   onDraftLetGo,
   notesChanged,
@@ -43,9 +47,14 @@ export function changesComposer({
     }
   }
 
-  // Whether the note being written in the view holds text, which closing it would lose.
+  // Whether the note being written in the view holds text, which closing it would lose: more than
+  // the comment it edits.
   function hasDraft() {
-    return Boolean(view.composer?.area.value.trim());
+    if (!view.composer) return false;
+
+    const text = view.composer.area.value.trim();
+
+    return text !== "" && text !== view.composer.original.trim();
   }
 
   // With a note being written in the view, shows it and says to save or discard it before
@@ -53,8 +62,11 @@ export function changesComposer({
   function holdDraft(action) {
     if (!hasDraft()) return false;
 
-    const { area, label } = view.composer;
-    label.textContent = `Save or discard this note before ${action}.`;
+    const { area, label, kind } = view.composer;
+    label.textContent =
+      kind === "comment"
+        ? `Save or cancel this comment before ${action}.`
+        : `Save or discard this note before ${action}.`;
     label.classList.add("failed");
     area.scrollIntoView({ block: "nearest" });
     area.focus();
@@ -67,21 +79,28 @@ export function changesComposer({
     view.composer = null;
   }
 
-  // Opens the box for a note on the line of `number`, a line number of the new side, under it.
-  function openComposer(number) {
+  // Opens the box for a note on the line of `number`, a line number of the new side, under it, or
+  // for a comment where the view `takes` them: `editing`, or a new one that starts from `text`.
+  function openComposer(number, { editing = null, text = "" } = {}) {
     if (holdDraft("writing another")) return;
 
     closeComposer();
     const { path, snippet } = number.dataset;
     const line = Number(number.dataset.line);
     const node = el("div", "changes-inline-composer");
-    const label = el("div", "composer-label", `Note on ${path}:${line}`);
+    const kind = view.takes ? "comment" : "note";
+    const isComment = kind === "comment";
+    const word = isComment ? "Comment" : "Note";
+    const label = el("div", "composer-label", `${word} on ${path}:${line}`);
     const area = el("textarea", "field");
     area.rows = 3;
-    area.placeholder = "Write a note on this line… (⌘↵ to save)";
+    area.value = editing?.body ?? text;
+    area.placeholder = isComment
+      ? `What should ${view.takes.agent} change here? (⌘↵ to save)`
+      : "Write a note on this line… (⌘↵ to save)";
     const toFile = plainButton("button", "Open in file");
     const cancel = plainButton("button", "Cancel");
-    const saveIt = plainButton("button primary", "Save note");
+    const saveIt = plainButton("button primary", `Save ${kind}`);
 
     // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
     // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.
@@ -97,7 +116,9 @@ export function changesComposer({
       busy(true);
       let refused;
       try {
-        refused = await saveInlineNote({ path, line, snippet, body });
+        refused = isComment
+          ? saveComment({ id: editing?.id, path, line, snippet, body })
+          : await saveInlineNote({ path, line, snippet, body });
       } catch (error) {
         refused = errorText(error);
       }
@@ -140,10 +161,13 @@ export function changesComposer({
     });
 
     const buttons = el("div", "plan-gate-actions");
-    buttons.append(toFile, cancel, saveIt);
+    // A comment is on the run's own lines, which the engineer's file does not have yet.
+    if (!isComment) buttons.append(toFile);
+    buttons.append(cancel, saveIt);
     node.append(label, area, buttons);
     number.closest(".changes-line, .changes-split-row").after(node);
-    view.composer = { path, line, node, area, label };
+    const original = editing?.body ?? "";
+    view.composer = { path, line, node, area, label, kind, original };
     area.focus();
   }
 
