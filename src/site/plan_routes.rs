@@ -82,6 +82,7 @@ struct LaunchPlanRun<'a> {
     choice: AgentChoice,
     role: PlanTurnRole,
     user_prompt: &'a str,
+    split: bool,
     full_prompt: String,
     /// The commit whose files the prompt lists, for the run to start from; `None` when it
     /// could not be chosen, and the run's start says why.
@@ -291,6 +292,7 @@ impl Site {
             choice,
             role,
             user_prompt,
+            split,
             full_prompt,
             fork,
         } = launch;
@@ -304,6 +306,7 @@ impl Site {
             id: &plan.id,
             role,
             prompt: user_prompt,
+            split,
             run_id: launch_token.clone(),
             agent: Some(&agent_name),
             model: model_name.as_deref(),
@@ -489,6 +492,7 @@ impl Site {
             choice,
             role: PlanTurnRole::Planner,
             user_prompt: prompt_text,
+            split: req.split,
             full_prompt,
             fork,
         })
@@ -532,6 +536,7 @@ impl Site {
             choice,
             role: PlanTurnRole::Judge,
             user_prompt: "",
+            split: false,
             full_prompt,
             fork,
         })

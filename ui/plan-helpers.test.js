@@ -6,7 +6,6 @@ import {
   editorDraft,
   formatStepsForEditor,
   hasActivePlanRun,
-  isJudgeFailure,
   isPlanReadyToPublish,
   parseLinesList,
   parseStepsList,
@@ -34,18 +33,6 @@ test("a plan is the same after a turn in whatever order the server gives its key
   assert.deepEqual(turnState(read), turnState(replied));
   const changed = { ...replied, document: { summary: "a", approach: "c" } };
   assert.notEqual(turnState(read).document, turnState(changed).document);
-});
-
-test("a plan's failure is the judge's when the judge failed, or could not start", () => {
-  const user = { role: "user", prompt: "Draft it" };
-  const planner = { role: "planner", reply: "Here" };
-  const judge = { role: "judge", error: "no JSON" };
-  const isJudge = (...turns) => isJudgeFailure({ lastError: "no JSON", turns });
-  assert.equal(isJudge(user, planner, judge), true);
-  assert.equal(isJudge(user, planner), true, "it could not start");
-  assert.equal(isJudge(user, { role: "planner", error: "no reply" }), false);
-  assert.equal(isJudge(user, planner, judge, user), false, "the planner could not start");
-  assert.equal(isJudge(), false);
 });
 
 test("formats PlanDocument to Markdown with GitHub alerts and parses editor steps", () => {

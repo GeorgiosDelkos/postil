@@ -65,16 +65,6 @@ export function turnState(plan) {
   };
 }
 
-// Whether it was the judge, not the planner, that failed on `plan`, which holds a `lastError`. A
-// planner's turn begins with what it was asked, so a turn that failed to start leaves that last;
-// a judge's leaves the good reply it was to judge.
-export function isJudgeFailure(plan) {
-  const last = plan.turns?.at(-1);
-  if (!last || last.role === "user") return false;
-
-  return last.role === "judge" || !last.error;
-}
-
 // True only when the plan has a substantive PlanDocument (summary + approach or steps) and no
 // active planning run is in progress. Matches Rust's `PlanSession::is_ready_to_publish`.
 export function isPlanReadyToPublish(plan) {

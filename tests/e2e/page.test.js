@@ -2025,11 +2025,12 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
     for (const plan of body.plans) {
       const turn = { createdAt: 1, prompt: "", reply: "" };
       Object.assign(plan, {
-        document: { summary: "Start faster.", approach: "Read less.", steps: [] },
+        document: { summary: "Start faster.", approach: "Read less.\n\n".repeat(40), steps: [] },
         lastError: "The judge gave no JSON",
+        lastErrorRole: "judge",
         turns: [
           { ...turn, id: "T1", role: "user", prompt: "Draft it" },
-          { ...turn, id: "T2", role: "planner", reply: "Here it is." },
+          { ...turn, id: "T2", role: "planner", reply: "Here it is.\n\n".repeat(40) },
           { ...turn, id: "T3", role: "judge", error: "The judge gave no JSON" },
         ],
       });
@@ -2047,6 +2048,19 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
   const asked = page.waitForRequest(isTurn);
   await item.locator('[data-focus-key="plan-retry"]').click();
   assert.match((await asked).url(), /judge$/);
+
+  // Another part starts at its top, however far down the one before it was read.
+  const body = page.locator("#hub .hub-item .runs-detail-body");
+  const down = () => body.evaluate((pane) => pane.scrollTop);
+  // Clicked where they are: the pane is not to be scrolled for the click.
+  const open = async (part) => {
+    await item.locator(`[data-focus-key="peek:${part}"]`).evaluate((button) => button.click());
+    await item.locator(`[data-focus-key="peek:${part}"][aria-expanded="true"]`).waitFor();
+  };
+  await open("talk");
+  assert.ok((await down()) > 0, "the talk is longer than its pane");
+  await open("plan");
+  assert.equal(await down(), 0);
 });
 
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
@@ -11453,10 +11467,12 @@ test("the projects screen greets by name, shows the project's light, and leads b
   const empty = page.locator("#code-empty");
   assert.equal(await empty.innerText(), "Pick a file on the left.");
   await page.locator("#toggle-files").click();
-  await empty.filter({ hasText: "click Code again to list the files" }).waitFor();
-  assert.ok(!(await empty.innerText()).includes("on the left"));
+  assert.equal(
+    await empty.innerText(),
+    "Go to a file with ⌘P, or click Code again to list the files.",
+  );
   await page.locator("#toggle-files").click();
-  await empty.filter({ hasText: "Pick a file on the left." }).waitFor();
+  assert.equal(await empty.innerText(), "Pick a file on the left.");
   await page.evaluate(() => window.postil.menu("focus-mode"));
   await empty.filter({ hasText: "Go to a file with ⌘P" }).waitFor();
   assert.ok(!(await empty.innerText()).includes("on the left"));

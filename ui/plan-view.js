@@ -15,7 +15,6 @@ import {
   PLAN_QUICK_ACTIONS,
   editorDraft,
   hasActivePlanRun,
-  isJudgeFailure,
   isPlanReadyToPublish,
   planTag,
   primaryPublishedIssue,
@@ -343,7 +342,7 @@ export function planView({
       return { tone: "work", title: liveTitle(plan), busy: true, agent: plannerOf(plan).agent };
     }
     if (plan.lastError) {
-      const who = isJudgeFailure(plan) ? "judge" : "planner";
+      const who = plan.lastErrorRole === "judge" ? "judge" : "planner";
 
       return { tone: "fail", icon: "alertCircle", title: `The ${who} stopped` };
     }
@@ -371,13 +370,12 @@ export function planView({
     ];
     const end = [];
     if (plan.lastError && !plan.activeRunId) {
-      const isJudge = isJudgeFailure(plan);
-      const isSplit = ui.lastRunKind.get(plan.id) === "split";
+      const isJudge = plan.lastErrorRole === "judge";
       const last = (plan.turns ?? []).findLast((turn) => turn.role === "user");
       if (isJudge || last?.prompt) {
         const retry = () => {
           if (isJudge) void triggerJudge(plan);
-          else void sendTurn(plan, last.prompt, { split: isSplit });
+          else void sendTurn(plan, last.prompt, { split: Boolean(last.split) });
         };
         const disabled = ui.startingTurn.has(plan.id);
         end.push(
