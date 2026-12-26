@@ -1325,13 +1325,21 @@ export function codeView({
   }
 
   // A note on the selected lines or the cursor's, or, with neither, what `otherwise` offers.
-  // With `keys`, `c` or `q` asked for it: it offers nothing from the Run tab or the notes.
+  // With `keys`, `c` or `q` asked for it: a control elsewhere that has the focus keeps them, and
+  // a cursor they may not write on yet is not passed over for the whole file.
   function noteHere(intent, otherwise, { keys = false } = {}) {
     const range = selectedRange() ?? cursorRange(keys);
+    if (range) {
+      openComposer(range, { intent });
+
+      return;
+    }
+
     const focused = document.activeElement;
-    const elsewhere = keys && focused !== document.body && !codeEl.contains(focused);
-    if (range) openComposer(range, { intent });
-    else if (state.file && !state.composer && !elsewhere) otherwise(state.file.path);
+    const elsewhere = focused !== document.body && !codeEl.contains(focused);
+    if (keys && (elsewhere || landedLine() !== null)) return;
+
+    if (state.file && !state.composer) otherwise(state.file.path);
   }
 
   // ---- Scrolling --------------------------------------------------------------------------

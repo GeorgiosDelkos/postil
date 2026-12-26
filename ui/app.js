@@ -1095,7 +1095,7 @@ const finder = palette({
         async atLine(line) {
           hideHub();
           welcome.hide();
-          await openAtLine(path, line);
+          if (await openAtLine(path, line)) codeEl.focus();
         },
       })),
     ];
