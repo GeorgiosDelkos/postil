@@ -4,7 +4,7 @@
 // sent or the thread ends. Nothing here draws, so `node --test` runs it.
 
 import { lineOnly } from "./patch.js";
-import { threadEnd, threadRoot } from "./run-threads.js";
+import { runNumber, threadEnd, threadRoot } from "./run-threads.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { isUnfinished } from "./runs-view-parts.js";
 import { readChoice, saveChoice } from "./storage.js";
@@ -22,7 +22,7 @@ const MAX_QUOTE = 300;
 // (`GET api/runs`), and `recordOf` and `busyThread` are the run store's.
 export function commentTarget(from, { index, pipelines, recordOf, busyThread }) {
   const byId = new Map(index.map((run) => [run.id, run]));
-  const root = threadRoot(from, index);
+  const root = threadRoot(from, byId);
   const pipeline = pipelines.find((each) => runIdsOf(each).includes(root));
   const thread = pipeline?.id ?? root;
   const first = byId.get(thread);
@@ -42,6 +42,27 @@ export function commentTarget(from, { index, pipelines, recordOf, busyThread }) 
     busy:
       busyThread(thread) || (isPipelineActive(pipeline) ? "The pipeline is still at work." : ""),
   };
+}
+
+// Whether run `to` left the files of its thread as they are now: no later run of it could change
+// them, as one that only reads or proposes cannot. `index` and `pipelines` are as above.
+export function isLatestEdit(to, { index, pipelines }) {
+  const byId = new Map(index.map((run) => [run.id, run]));
+  const root = threadRoot(to, byId);
+  const pipeline = pipelines.find((each) => runIdsOf(each).includes(root));
+  const roots = new Set(pipeline ? runIdsOf(pipeline) : [root]);
+  const proposes = ({ review }) =>
+    review && (review.reviewers < 2 || review.reviewer < review.reviewers);
+
+  return !index.some(
+    (run) =>
+      runNumber(run) > runNumber({ id: to }) &&
+      !run.readOnly &&
+      !run.analysis &&
+      !run.remember &&
+      !proposes(run) &&
+      roots.has(threadRoot(run.id, byId)),
+  );
 }
 
 // The comments the page keeps for the repository `repo()` names by its folder. Each is `{ id,
@@ -135,7 +156,8 @@ export function placeComments(comments, files) {
   return placed;
 }
 
-// The follow-up that sends `comments`, each with the line it is on (`placed`) and its text.
+// The follow-up that sends `comments`, each with the line it is on (`placed`) and its text. One on
+// no line of the changes, or on a blank line, which reads as any other does, is near its line.
 export function commentsPrompt(comments, placed) {
   const intro =
     comments.length === 1
@@ -143,9 +165,10 @@ export function commentsPrompt(comments, placed) {
       : `I read your changes. Address these ${comments.length} comments on them:`;
   const parts = comments.map((comment) => {
     const { id, path, line, snippet, body } = comment;
-    const place = placed.has(id)
-      ? `\`${path}:${placed.get(id)}\``
-      : `\`${path}\`, on a line that has changed or moved since (it was line ${line})`;
+    const place =
+      placed.has(id) && snippet.trim()
+        ? `\`${path}:${placed.get(id)}\``
+        : `\`${path}\`, near line ${placed.get(id) ?? line} (it may have moved or changed since)`;
 
     return [place, quoted(snippet), body].filter(Boolean).join("\n\n");
   });

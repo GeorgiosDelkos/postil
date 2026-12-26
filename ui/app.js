@@ -66,7 +66,7 @@ import { planGateView } from "./plan-gate.js";
 import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
-import { commentTarget, runComments } from "./run-comments.js";
+import { commentTarget, isLatestEdit, runComments } from "./run-comments.js";
 import { foldRun } from "./run-fold.js";
 import { isOpen, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
@@ -530,11 +530,23 @@ const changes = changesView({
       commentTarget(from, {
         index: runs.index(),
         pipelines: pipelineGate.pipelines(),
-        recordOf: runs.thread,
+        // One read again after a run changed keeps its end known meanwhile.
+        recordOf: (id) => {
+          const record = runs.thread(id);
+
+          return record === undefined ? runs.knownThreads()[id] : record;
+        },
         busyThread: runs.busyThread,
       }),
+    isLatestEdit: (to) =>
+      isLatestEdit(to, { index: runs.index(), pipelines: pipelineGate.pipelines() }),
     send: async ({ after, agent }, text) => {
-      await runs.post("api/run/follow", { of: after, text });
+      const body = JSON.stringify({ of: after, text });
+      const response = await fetch("api/run/follow", { method: "POST", body });
+      if (!response.ok) throw new Error(await response.text());
+
+      // Not waited for: it goes on while the agent streams, and the comments are sent already.
+      void runs.started();
       showToast(`Comments sent to ${agent}`);
     },
   },
@@ -1258,6 +1270,7 @@ pipelineGate.onChange((_list, { removed = [] } = {}) => {
   }
   // Its cards name the stages.
   runs.drawTab();
+  changes.runsChanged();
   drawViews();
 });
 

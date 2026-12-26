@@ -5159,6 +5159,23 @@ test("comments on a run's changes are kept, edited and sent as one follow-up", a
   await openChanges();
   await comment.filter({ hasText: "Say much more." }).waitFor();
 
+  // The file ticked Viewed says what it hides.
+  const viewed = changes.getByRole("checkbox", { name: "Viewed" });
+  await viewed.check();
+  await changes.locator(".changes-file-head", { hasText: "1 comment" }).waitFor();
+  await viewed.uncheck();
+
+  // A send refused keeps it.
+  await page.route("**/api/run/follow", (route) =>
+    route.fulfill({ status: 409, body: "Not now." }),
+  );
+  await bar.getByRole("button", { name: /^Send to / }).click();
+  await page.getByText("Not now.").waitFor();
+  await comment.filter({ hasText: "Say much more." }).waitFor();
+  await page.unroute("**/api/run/follow");
+
+  // An editor with nothing new in it does not hold back what the send changes.
+  await comment.getByRole("button", { name: "Edit" }).click();
   await bar.getByRole("button", { name: /^Send to / }).click();
   await page.locator("#crumbs b", { hasText: /^Changes in R1 to R2$/ }).waitFor();
   await comment.waitFor({ state: "detached" });

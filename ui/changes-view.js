@@ -44,7 +44,8 @@ function readDiff({ patch, tooLarge, cutShort, newFilesLeftOut }) {
 // `openMemory(id)` opens the team memory a finding names; `onDraftLetGo()` runs once a note
 // written in the view is saved or discarded. `comments` keeps the comments on runs' changes
 // (run-comments.js): `targetOf(from)`, `list(target)`, `save(target, comment)`,
-// `remove(target, comments)`, and `send(target, text)`.
+// `remove(target, comments)`, `isLatestEdit(to)`, and `send(target, text)`, which resolves once
+// they are taken.
 export function changesView({
   viewEl,
   setHeader,
@@ -120,7 +121,11 @@ export function changesView({
     comments,
     edit: (comment, line) => openComposer(numberOf(comment.path, line), { editing: comment }),
     holdDraft,
-    draw,
+    letGo: discardComposer,
+    draw: () => {
+      draw();
+      viewEl.focus({ preventScroll: true });
+    },
     changed: notesChanged,
     onError,
   });
@@ -612,7 +617,12 @@ export function changesView({
       return part;
     }
 
-    if (viewedFiles.has(file.path)) return part;
+    if (viewedFiles.has(file.path)) {
+      const hidden = hiddenMarks(entriesOf(file), marks, []);
+      head.lastElementChild.before(el("span", "changes-stats", hidden.join(" · ")));
+
+      return part;
+    }
 
     const rows = el("div", "changes-rows");
     let drawn = 0;

@@ -1697,8 +1697,9 @@ not to their own files as notes, whose line numbers it would not match. Decided 
   says what they wait for. A refused send keeps them.
 - **Lines that move.** A comment keeps the text of its line. When a later turn changes the file
   it shows at the nearest line that reads the same, and is sent with that line's number. When
-  none does, its card is at the top of the view with the line it was on, and the follow-up says
-  that the line changed.
+  none shown does, its card is at the top of the view with the line it was on. The follow-up then
+  says only near which line it is, as it does for a blank line, and for every comment sent from a
+  view that ends before the thread's latest edit (`isLatestEdit`).
 
 ### Worktrees
 

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { commentTarget, commentsPrompt, placeComments, runComments } from "./run-comments.js";
+import {
+  commentTarget,
+  commentsPrompt,
+  isLatestEdit,
+  placeComments,
+  runComments,
+} from "./run-comments.js";
 
 let stored = new Map();
 beforeEach(() => {
@@ -46,6 +52,25 @@ test("a pipeline's comments go on from its implementer, once it is not at work",
 
   const atWork = { ...pipeline, status: "running" };
   assert.match(targetOf("R5", { index: runs, pipelines: [atWork] }).busy, /still at work/);
+});
+
+test("only the last run that could edit left the files as they are", () => {
+  const latest = (to, runs, pipelines = []) => isLatestEdit(to, { index: runs, pipelines });
+  assert.equal(latest("R2", index), false, "R4 follows it");
+  assert.equal(latest("R4", index), true);
+
+  const proposed = { id: "R2", review: { of: "R1", reviewer: 1, reviewers: 2 } };
+  const judged = { id: "R3", review: { of: "R1", reviewer: 2, reviewers: 2 } };
+  assert.equal(
+    latest("R1", [{ id: "R1" }, proposed, { id: "R9" }]),
+    true,
+    "R9 is of another thread",
+  );
+  assert.equal(latest("R1", [{ id: "R1" }, proposed, judged]), false);
+
+  const lane = { id: "R1", stages: [{ runId: "R1" }, { runId: "R2" }] };
+  assert.equal(latest("R1", [{ id: "R1" }, { id: "R2" }], [lane]), false);
+  assert.equal(latest("R1", [{ id: "R1" }, { id: "R2", readOnly: true }], [lane]), true);
 });
 
 test("a thread that ended, only reads or has no record takes no comments; one being read does", () => {
@@ -137,11 +162,17 @@ test("the follow-up names each comment's line and quotes it, whatever it holds",
     { id: 2, path: "b.rs", line: 9, snippet: "  \r", body: "Remove it." },
   ];
   assert.equal(
-    commentsPrompt(comments, new Map([[1, 4]])),
+    commentsPrompt(
+      comments,
+      new Map([
+        [1, 4],
+        [2, 9],
+      ]),
+    ),
     [
       "I read your changes. Address these 2 comments on them:",
       "`a.md:4`\n\n`````\na ```` fence\n`````\n\nShorter.",
-      "`b.rs`, on a line that has changed or moved since (it was line 9)\n\nRemove it.",
+      "`b.rs`, near line 9 (it may have moved or changed since)\n\nRemove it.",
     ].join("\n\n---\n\n"),
   );
 });

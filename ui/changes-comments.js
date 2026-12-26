@@ -8,9 +8,18 @@ import { commentsPrompt, placeComments } from "./run-comments.js";
 // `view` is the changes view's state (changes-view.js): `takes` in it is the thread that takes the
 // comments (run-comments.js, `commentTarget`), or null when what shows takes ordinary notes.
 // `comments` keeps and sends them (app.js). `edit(comment, line)` opens the box on one, on line
-// `line`; `holdDraft(action)` is the box's; `draw()` draws the view again, and `changed()` does
-// once no box is open.
-export function changesComments({ view, comments, edit, holdDraft, draw, changed, onError }) {
+// `line`; `holdDraft(action)` and `letGo()`, which closes it, are the box's; `draw()` draws the
+// view again, and `changed()` does once no box is open.
+export function changesComments({
+  view,
+  comments,
+  edit,
+  holdDraft,
+  letGo,
+  draw,
+  changed,
+  onError,
+}) {
   const bar = el("div", "changes-send");
 
   // The threads whose comments are on their way to the agent, by id.
@@ -53,7 +62,7 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
     return byLine;
   }
 
-  // The cards of the comments whose line is no longer in the changes, or null.
+  // The cards of the comments whose line is not in the changes shown, or null.
   function strayCards() {
     const { all, placed } = current();
     const strays = all.filter(({ id }) => !placed.has(id));
@@ -65,13 +74,13 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
     return cards;
   }
 
-  // The card of `comment`, on line `line`, or on one that is gone (null).
+  // The card of `comment`, on line `line`, or on one not shown (null).
   function commentCard(comment, line) {
     const card = el("div", "note changes-comment");
     const head = el("div", "note-where");
     const place =
       line === null
-        ? `${comment.path}:${comment.line}, a line changed since`
+        ? `${comment.path}:${comment.line}, not in the changes shown`
         : `${comment.path}:${line}`;
     head.append(el("span", "changes-comment-word", "Comment"), el("span", "note-place", place));
     if (line !== null) {
@@ -82,7 +91,8 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
 
     const remove = plainButton("button small", "Delete");
     remove.addEventListener("click", () => {
-      comments.remove(view.takes, [comment]);
+      // Null once the thread ended, which forgot them all.
+      if (view.takes) comments.remove(view.takes, [comment]);
       draw();
     });
     head.append(remove);
@@ -107,6 +117,8 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
     return bar.hidden ? null : bar;
   }
 
+  // Left alone while it reads the same: its button may hold the focus, and runs change often.
+  let drawn = null;
   function drawBar() {
     const { takes } = view;
     const count = takes ? current().all.length : 0;
@@ -114,6 +126,10 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
     if (bar.hidden) return;
 
     const isSending = sending.has(takes.thread);
+    const key = JSON.stringify([count, isSending, takes.agent, takes.busy]);
+    if (key === drawn) return;
+
+    drawn = key;
     const button = plainButton("button primary", isSending ? "Sending…" : `Send to ${takes.agent}`);
     button.disabled = isSending || takes.busy !== "";
     button.addEventListener("click", () => void send());
@@ -128,12 +144,25 @@ export function changesComments({ view, comments, edit, holdDraft, draw, changed
   async function send() {
     if (holdDraft("sending the comments")) return;
 
+    // A box with nothing new in it would hold back what the send changes.
+    if (view.composer) letGo();
     const { takes } = view;
+    if (!takes || !view.read) return;
+
     const { all, placed } = current();
+    // Sent or deleted in another window meanwhile.
+    if (all.length === 0) {
+      changed();
+
+      return;
+    }
+
+    // Lines of an earlier turn's file are not the file's now.
+    const lines = comments.isLatestEdit(view.shown.to) ? placed : new Map();
     sending.add(takes.thread);
     drawBar();
     try {
-      await comments.send(takes, commentsPrompt(all, placed));
+      await comments.send(takes, commentsPrompt(all, lines));
       comments.remove(takes, all);
     } catch (error) {
       onError(errorText(error));
