@@ -16047,16 +16047,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await asks.locator("summary").click();
   await asks.locator("strong", { hasText: /^close$/ }).waitFor();
 
+  // Edited on GitHub, with nothing else new, it is drawn anew and stays open.
+  items = items.map((each) =>
+    each === issue ? { ...each, body: "It must close its **sockets**." } : each,
+  );
+  await page.evaluate(() => window.postil.hubChanged());
+  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
+
   // An update of the Hub leaves what was opened open, and reads the diff no second time.
   await about.locator("details summary", { hasText: "Release notes" }).click();
-  items = items.map((each) => ({
-    ...each,
-    labels: ["dependencies", "ci"],
-    body: each === issue ? "It must close its **sockets**." : each.body,
-  }));
+  items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
   await page.evaluate(() => window.postil.hubChanged());
   await about.locator(".hub-label-chip", { hasText: /^ci$/ }).waitFor();
-  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
   assert.equal(await open.count(), 1);
   assert.equal(await about.locator("details[open]").count(), 1);
   assert.deepEqual(asked, ["55"]);
@@ -16144,6 +16146,12 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
       Math.max(...[...node.children].map((child) => child.getBoundingClientRect().right)),
     ]);
   assert.ok(widest <= view + 1, `${widest} is past the window's ${view}`);
+
+  // The issue's own page shows the pull request with the issue's words, but no way to itself.
+  await asks.locator("button", { hasText: "Open issue #12" }).click();
+  await hub.locator(".spine-stage", { hasText: "Build" }).waitFor();
+  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
+  assert.equal(await asks.locator("button").count(), 0);
 
   // A trivial one opens on Merge, which leads, past a green Review.
   await openLane(page, `pr:${repo.root}::56`);

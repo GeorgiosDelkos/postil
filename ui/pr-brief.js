@@ -452,7 +452,6 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return row;
   }
 
-  // Who opened it, from where to where, and what it says of itself, a long text folded.
   // What the pull request is for: the open issues it closes or names, each with its own words at
   // a click. None without one.
   function issuesSection(item, within) {
@@ -502,6 +501,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return row;
   }
 
+  // Who opened it, from where to where, and what it says of itself, a long text folded.
   function aboutSection(item) {
     const section = el("section", "brief-about");
     const head = el("header", "brief-section-head");

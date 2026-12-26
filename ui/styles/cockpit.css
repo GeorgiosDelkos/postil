@@ -2624,6 +2624,10 @@ button.sheet-row:hover {
   border-top: 0;
 }
 
+.brief-issue > summary {
+  padding-block: 8px;
+}
+
 .brief-issue-title {
   flex: 1;
   min-width: 0;
