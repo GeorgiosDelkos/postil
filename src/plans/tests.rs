@@ -193,6 +193,39 @@ fn a_reply_that_postil_panics_over_ends_the_turn_with_an_error() {
     assert!(error.contains("Postil hit an error of its own"), "{error}");
 }
 
+/// The conversation showed the judge's JSON as it came, under what it says in words elsewhere.
+#[test]
+fn a_judge_s_turn_shows_its_words_and_not_its_json() {
+    let mgr = PlanManager::new(None);
+    let mut plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Orchestrator".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    let block = "```json\n{\"verdict\": \"revise\", \"critique\": \"Too broad.\"}\n```";
+    let mut shown = |reply: &str| {
+        let mut shown = reply.to_owned();
+        let problem = take_in_reply(&mut plan, PlanTurnRole::Judge, &mut shown);
+
+        (shown, problem.is_some())
+    };
+
+    let with_words = format!("I read the code.\n\n{block}");
+    assert_eq!(shown(&with_words), ("I read the code.".to_owned(), false));
+    assert_eq!(shown(block), ("Too broad.".to_owned(), false));
+
+    let unread = "```json\n{\"verdict\": \"maybe\"}\n```";
+    assert_eq!(shown(unread), (unread.to_owned(), true), "kept, to see why");
+    assert_eq!(plan.judge.unwrap().critique, "Too broad.");
+}
+
 #[test]
 fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
     let mgr = PlanManager::new(None);

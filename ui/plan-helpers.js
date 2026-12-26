@@ -48,6 +48,33 @@ export function hasActivePlanRun(plans) {
   return (plans ?? []).some((p) => Boolean(p.activeRunId) || p.status === "running");
 }
 
+// What `plan` holds, to tell what a turn changed. Its keys are sorted: the server gives them in one
+// order when the plans are read and in another when it answers a stop or a save.
+export function turnState(plan) {
+  const isMap = (value) => value && typeof value === "object" && !Array.isArray(value);
+  const sorted = (_, value) =>
+    isMap(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value;
+  const text = (value) => JSON.stringify(value, sorted);
+
+  return {
+    document: text(plan.document ?? null),
+    subIssues: text(plan.subIssues ?? []),
+    judge: text(plan.judge ?? null),
+  };
+}
+
+// Whether it was the judge, not the planner, that failed on `plan`, which holds a `lastError`. A
+// planner's turn begins with what it was asked, so a turn that failed to start leaves that last;
+// a judge's leaves the good reply it was to judge.
+export function isJudgeFailure(plan) {
+  const last = plan.turns?.at(-1);
+  if (!last || last.role === "user") return false;
+
+  return last.role === "judge" || !last.error;
+}
+
 // True only when the plan has a substantive PlanDocument (summary + approach or steps) and no
 // active planning run is in progress. Matches Rust's `PlanSession::is_ready_to_publish`.
 export function isPlanReadyToPublish(plan) {

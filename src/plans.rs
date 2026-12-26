@@ -1184,8 +1184,16 @@ fn take_in_reply(plan: &mut PlanSession, role: PlanTurnRole, reply: &mut String)
                 *reply = parsed.prose;
             }
         }
-        PlanTurnRole::Judge => match crate::lane::parse_plan_judge(reply) {
-            Ok(judged) => {
+        PlanTurnRole::Judge => match crate::lane::parse_plan_judge_and_span(reply) {
+            Ok((judged, span)) => {
+                // The block is shown as what the judge says, and the planner is told it apart.
+                let prose = strip_span(reply, span);
+                if !prose.is_empty() {
+                    *reply = prose;
+                } else if !judged.critique.is_empty() {
+                    reply.clone_from(&judged.critique);
+                }
+
                 plan.accepted_proposals = judged
                     .proposals
                     .iter()
