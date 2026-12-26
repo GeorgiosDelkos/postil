@@ -505,7 +505,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/stage_limits.rs` | How long a pipeline's stage may run, the quota before Autopilot's next stage, and what the engineer is told when a pipeline stops for them. |
 | `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed read-only on demand. |
-| `src/highlight.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
+| `src/highlight.rs`, `src/highlight/yaml.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/file-tree.js`, `ui/file-rows.js`, `ui/repo-search.js`, `ui/open-folders.js`, `ui/notes-tray.js`, `ui/note-cards.js`, `ui/send-step.js`, `ui/send-prompt.js`, `ui/tray-tabs.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-message.js`, `ui/welcome-projects.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its lines and their selection, the file list with its filter, its tree, its rows, its search of the files' text and the folders it keeps open, the tray's notes, their cards, the send step with its prompt and the tray's tabs, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen with its message, its projects and daily quotes, the pane dividers. |
@@ -3833,7 +3833,9 @@ tests run against real agents' message shapes through a fake agent.
 | syntect 5.3.0 | 45 | Regex grammars; slower to load. |
 
 Languages built in: Rust, JavaScript, TypeScript and TSX, Python, Go, JSON, TOML (and the lock
-files in it), YAML, Bash. Other
+files in it), Bash, and YAML, which `src/highlight/yaml.rs` reads a line at a time: the scanner of
+`tree-sitter-yaml` 0.7.2 aborts the process on 254 nested blocks, which a pull request may hold.
+Other
 files show as plain text. Markdown is not included yet: its grammar is two grammars joined by
 injections, which the highlighter does not run. Each grammar is compiled on first use, so launch
 pays for none of them. The first eight grammars took the release binary from 3.6 MB to 9.1 MB.

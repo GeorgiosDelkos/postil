@@ -495,7 +495,7 @@ fn a_code_block_is_colored_by_its_language_as_a_file_is() {
     assert_eq!(reply["lines"].as_array().unwrap().len(), 2);
 
     // A language with no grammar, and what is no language's name: plain lines.
-    for language in ["yaml", "x.rs", ""] {
+    for language in ["ruby", "x.rs", ""] {
         let (status, body) = highlight(language, "a: 1");
         assert_eq!(status, StatusCode::OK, "{body}");
         let reply: serde_json::Value = serde_json::from_str(&body).unwrap();

@@ -959,13 +959,18 @@ fn parse_symbols(
     }))
 }
 
-/// The definitions in `source`; none when the parse takes longer than `budget`.
+/// The definitions in `source`; none when the parse takes longer than `budget`, or could abort
+/// the process ([`TagsGrammar::is_safe_for`]).
 fn symbols_in(
     context: &mut TagsContext,
     source: &str,
     grammar: TagsGrammar,
     budget: Duration,
 ) -> Vec<FileSymbol> {
+    if !grammar.is_safe_for(source) {
+        return Vec::new();
+    }
+
     let configuration = grammar.configuration();
 
     // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or

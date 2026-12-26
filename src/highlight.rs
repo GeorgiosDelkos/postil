@@ -22,6 +22,8 @@ use tree_sitter_tags::TagsConfiguration;
 use crate::error::{Error, Result};
 use crate::sync::lock;
 
+mod yaml;
+
 thread_local! {
     /// One tree-sitter highlighter per worker thread, reused across file opens so the C parser
     /// and query cursor are not allocated and freed on every request.
@@ -212,9 +214,41 @@ macro_rules! tags {
     };
 }
 
+/// The most columns a Python line may start at for its text to be parsed.
+///
+/// The scanner of `tree-sitter-python` (0.25.0) writes the columns of the blocks a string is in
+/// to a buffer that holds 383 of them at the least, and tree-sitter aborts the process past that:
+/// a file of anyone's must not get there. Each block starts further right than the one around
+/// it, so a text that stays within this many columns cannot.
+const MAX_PYTHON_COLUMN: usize = 256;
+
+/// Whether `text` starts a Python line past [`MAX_PYTHON_COLUMN`]. Counts as the scanner does,
+/// or more: a tab is 8 columns, a line goes on after a backslash, and nothing else starts over.
+fn is_too_deep_python(text: &str) -> bool {
+    let mut column = 0;
+    let mut is_continued = false;
+    for byte in text.bytes() {
+        match byte {
+            b' ' => column += 1,
+            b'\t' => column += 8,
+            b'\n' if !is_continued => column = 0,
+            b'\n' | b'\r' | 0x0c | b'\\' => {}
+            _ => column = 0,
+        }
+        if column > MAX_PYTHON_COLUMN {
+            return true;
+        }
+
+        is_continued = byte == b'\\' || (is_continued && byte == b'\r');
+    }
+
+    false
+}
+
 /// The languages the app colors. Adding one is a grammar crate in `Cargo.toml` and a row
-/// here. The TypeScript queries, its `tags.scm` too, only add to the JavaScript ones, so those
-/// rows list both.
+/// here, once its `scanner.c` is read: what it keeps between tokens must fit in 1024 bytes
+/// whatever the text, or tree-sitter aborts the process. The TypeScript queries, its `tags.scm`
+/// too, only add to the JavaScript ones, so those rows list both.
 const GRAMMARS: &[Grammar] = &[
     Grammar {
         extensions: &["rs"],
@@ -355,18 +389,10 @@ const GRAMMARS: &[Grammar] = &[
         ),
         tags: None,
     },
-    Grammar {
-        extensions: &["yml", "yaml"],
-        names: &[],
-        build: highlights!(
-            tree_sitter_yaml::LANGUAGE,
-            "yaml",
-            [tree_sitter_yaml::HIGHLIGHTS_QUERY],
-            []
-        ),
-        tags: None,
-    },
 ];
+
+/// What names YAML, as an extension and in a fence: [`yaml`] colors it, and no grammar.
+const YAML_NAMES: [&str; 2] = ["yml", "yaml"];
 
 /// Lock files that are TOML, which their extension does not say: other `.lock` files are not.
 const TOML_LOCK_FILES: [&str; 3] = ["Cargo.lock", "poetry.lock", "uv.lock"];
@@ -407,6 +433,16 @@ impl TagsGrammar {
             build()
         })
     }
+
+    /// Whether `source` may be parsed with it ([`is_safe_to_parse`]).
+    pub(crate) fn is_safe_for(self, source: &str) -> bool {
+        is_safe_to_parse(self.0, source)
+    }
+}
+
+/// Whether the parser of row `row` of [`GRAMMARS`] cannot abort the process on `text`.
+fn is_safe_to_parse(row: usize, text: &str) -> bool {
+    !GRAMMARS[row].extensions.contains(&"py") || !is_too_deep_python(text)
 }
 
 /// The grammar whose tags query reads `path`, by its extension; `None` for a language
@@ -504,6 +540,10 @@ impl Highlighter {
     ///
     /// [`Error::Highlight`], naming `language`, when tree-sitter fails on the text.
     pub(crate) fn block<'a>(&self, language: &str, text: &'a str) -> Result<HighlightedLines<'a>> {
+        if is_yaml(language) {
+            return Ok(yaml_lines(text));
+        }
+
         self.lines_of(language_row(language), language, text, HIGHLIGHT_BUDGET)
     }
 
@@ -514,6 +554,11 @@ impl Highlighter {
         text: &'a str,
         budget: Duration,
     ) -> Result<HighlightedLines<'a>> {
+        let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
+        if extension.is_some_and(is_yaml) {
+            return Ok(yaml_lines(text));
+        }
+
         self.lines_of(grammar_row(path), path, text, budget)
     }
 
@@ -528,7 +573,7 @@ impl Highlighter {
     ) -> Result<HighlightedLines<'a>> {
         // Check size before compiling the grammar's highlight query.
         let grammar = row
-            .filter(|_| text.len() <= MAX_HIGHLIGHTED)
+            .filter(|&row| text.len() <= MAX_HIGHLIGHTED && is_safe_to_parse(row, text))
             .map(|index| self.configuration(index));
         let mut lines = Lines::new(text, grammar.is_some());
         let colored = match grammar {
@@ -552,6 +597,25 @@ impl Highlighter {
 
         Ok(lines.finish())
     }
+}
+
+fn is_yaml(name: &str) -> bool {
+    YAML_NAMES
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
+}
+
+/// `text`, which is YAML, as lines of tokens; plain ones over [`MAX_HIGHLIGHTED`] bytes.
+fn yaml_lines(text: &str) -> HighlightedLines<'_> {
+    let is_colored = text.len() <= MAX_HIGHLIGHTED;
+    let mut lines = Lines::new(text, is_colored);
+    if is_colored {
+        yaml::color(text, |class, range| lines.push(class, range));
+    } else {
+        lines.push("", 0..text.len());
+    }
+
+    lines.finish()
 }
 
 /// Colors `text` into `lines`.
@@ -940,7 +1004,7 @@ mod tests {
 
         // A file for every row of GRAMMARS, with tokens only that row's own queries color:
         // a JSX tag needs the JSX query, a type annotation needs the TypeScript one.
-        let cases: [(&str, &str, &[Token<'_>]); 12] = [
+        let cases: [(&str, &str, &[Token<'_>]); 11] = [
             ("a.rs", "fn main() {}\n", &[("k", "fn")]),
             ("a.js", "function f() { return 1; }\n", &[("k", "function")]),
             ("a.jsx", "const a = <div>hi</div>;\n", &[("k", "div")]),
@@ -955,11 +1019,6 @@ mod tests {
             ("a.json", "{\"a\": 12}\n", &[("o", "12")]),
             ("a.toml", "name = \"x\"\n", &[("s", "\"x\"")]),
             ("Cargo.lock", "name = \"x\"\n", &[("s", "\"x\"")]),
-            (
-                "a.yml",
-                "name: \"x\" # why\n",
-                &[("s", "\"x\""), ("m", "# why")],
-            ),
             ("a.sh", "if true; then echo hi; fi\n", &[("k", "if")]),
         ];
         for grammar in GRAMMARS {
@@ -982,6 +1041,50 @@ mod tests {
                 );
             }
             assert_eq!(rejoin(&lines), normalized(text), "{path}");
+        }
+    }
+
+    /// Without the guard this test ends the whole run: the parser aborts the process.
+    #[test]
+    fn python_nested_past_what_its_scanner_holds_is_plain() {
+        let nested = |step: &str, depth: usize| {
+            let mut text = String::new();
+            for level in 0..depth {
+                text.push_str(&step.repeat(level));
+                text.push_str("if a:\n");
+            }
+            text.push_str(&step.repeat(depth));
+            text.push_str("b = 'c'\n");
+
+            text
+        };
+        let highlighter = Highlighter::new();
+        let is_colored = |text: &str| highlighter.lines("a.py", text).unwrap()[0].len() > 1;
+        assert!(is_colored(&nested(" ", 200)));
+
+        // By spaces, by tabs, and by blanks that a backslash carries to the next line.
+        for deep in [
+            nested(" ", 600),
+            nested("\t", 600),
+            nested(" \\\n", 600),
+            nested(" \\\r\n", 600),
+        ] {
+            assert!(!is_colored(&deep));
+            let grammar = tags_grammar("a.py").unwrap();
+            assert!(!grammar.is_safe_for(&deep));
+        }
+    }
+
+    #[test]
+    fn yaml_is_colored_by_a_file_s_extension_and_a_fence_s_name() {
+        let highlighter = Highlighter::new();
+        let text = "name: x\r\n";
+        for lines in [
+            highlighter.lines("ci/a.YML", text).unwrap(),
+            highlighter.block("yaml", text).unwrap(),
+        ] {
+            assert_eq!(lines[0], [("f", "name"), ("p", ":"), ("", " "), ("s", "x")]);
+            assert_eq!(rejoin(&lines), "name: x");
         }
     }
 
