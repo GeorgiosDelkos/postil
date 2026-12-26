@@ -30,6 +30,21 @@ test("the implementer's run is named with its stage's agent until it is read", (
   });
 });
 
+test("a try before a retry, followed up, goes to the retry's latest turn", () => {
+  const retried = {
+    id: "R1",
+    implementRunId: "R3",
+    stages: [{ runId: "R3", agent: "Builder" }],
+    historyRunIds: ["R1", "R2"],
+  };
+  const views = [run("R1"), run("R2", "R1"), run("R3")];
+  assert.equal(turnBehindStage("R1", [retried], views).turn, views[2]);
+
+  // A follow-up of the work itself is kept among the earlier runs too.
+  const followed = { ...retried, implementRunId: "R1", stages: [{ runId: "R1" }] };
+  assert.equal(turnBehindStage("R1", [followed], views.slice(0, 2)), null);
+});
+
 test("the implementer's run, a run of no pipeline and one followed already keep their own thread", () => {
   assert.equal(turnBehindStage("R2", [LANE], [run("R2")]), null);
   assert.equal(turnBehindStage("R9", [LANE], [run("R9")]), null);

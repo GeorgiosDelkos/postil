@@ -1542,8 +1542,7 @@ impl Runner {
         let first = self.thread_of_first_run(raw_first.clone());
         let pipeline = self.pipeline_followed_up(&first)?;
 
-        // The stage the engineer read as they wrote, though another run is followed.
-        let stage = if named == of { &raw_first } else { named };
+        let words = self.words_about(text, (named, of), pipeline.as_ref());
 
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
@@ -1570,7 +1569,7 @@ impl Runner {
             pipeline
                 .as_ref()
                 .filter(|_| record.mode == Mode::Work)
-                .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, stage))
+                .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, &raw_first))
         };
 
         let reopenable = self
@@ -1607,7 +1606,7 @@ impl Runner {
         let fresh = |mode| Prompt {
             text: fresh_follow_up(
                 &thread,
-                text,
+                &words,
                 mode,
                 pipeline.as_deref(),
                 PromptProfile::of(&agent.name),
@@ -1615,7 +1614,7 @@ impl Runner {
             files: thread_files(&thread, mode),
         };
         let prompt = if same_conversation {
-            same_conversation_prompt(text, record.mode, reviewed)
+            same_conversation_prompt(&words, record.mode, reviewed)
         } else {
             fresh(record.mode)
         };

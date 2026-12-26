@@ -4893,6 +4893,30 @@ fn the_latest_turn_is_of_the_pipeline_as_another_window_left_it() {
     assert_eq!(mine.status, PipelineStatus::Running, "only read");
 }
 
+/// An answer to a judge that stopped to ask, whose stage failed, goes to another run with the
+/// question: nothing else tells the agent there of it.
+#[test]
+fn an_answer_to_a_failed_judge_carries_its_question() {
+    let dir = TempDir::new("pipeline-answer-failed-judge");
+    let runner = runner(&dir);
+    let stages = [StageKind::Implement, StageKind::ReviewJudge];
+    let mut asked = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &stages);
+    asked.stages[1].run_id = Some("R2".to_owned());
+    asked.stages[1].status = StageStatus::Failed;
+    asked.stages[1].read_only = false;
+    write_log(&runner, "R2", &["Option A or option B?"], &[]);
+
+    let words = runner.words_about("Option B.", ("R2", "R1"), Some(&asked));
+    let label = &asked.stages[1].label;
+    assert!(
+        words.starts_with(&format!(
+            "Option B.\n\nThe engineer wrote this as they read what {label} ("
+        )),
+        "{words}"
+    );
+    assert!(words.contains("Option A or option B?"), "{words}");
+}
+
 /// A gate that waited when the project was last closed is told of as closed once it is settled.
 #[test]
 fn a_gate_read_from_the_file_is_told_of_as_closed_once_settled() {

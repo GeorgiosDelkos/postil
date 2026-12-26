@@ -812,7 +812,8 @@ export function runDialog({
   function followUpBox(root, latest) {
     if (following?.root !== root.id) {
       const onSentBehind = ({ id }) => {
-        if (detail?.id === root.id && !following?.hasDraft()) openDetail({ kind: "run", id });
+        const isShown = detail?.kind === "run" && detail.id === root.id;
+        if (isShown && !following?.hasDraft()) openDetail({ kind: "run", id });
       };
       following = followUpForm({ store, root, latest, busyThread, onSentBehind, onError });
     }

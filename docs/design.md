@@ -1574,7 +1574,9 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
 - **A pipeline's thread.** Its runs are stages, each a fresh agent. A follow-up may name any
   of them, and follows the thread's latest turn: the implementer's run, or the last follow-up
   after it (`Runner::turn_to_follow`; the page's rule is `pipelineTailId`). The dialog of another
-  stage says which agent gets it, and opens that turn once it is sent. A stage that only read (a reviewer, the last to run when the reviewers find
+  stage says which agent gets it, and opens that turn once it is sent. The agent, kept or
+  fresh, is told what the stage the engineer read answered, after their words
+  (`Runner::words_about`). A stage that only read (a reviewer, the last to run when the reviewers find
   nothing) was told to change nothing: a follow-up never goes on in its conversation, whatever
   agent the thread keeps. The fresh agent is told the pipeline in place of that one stage's
   prompt (`Runner::pipeline_so_far`): the implementer's standing rules (where the work goes,

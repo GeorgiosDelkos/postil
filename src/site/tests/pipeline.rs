@@ -1896,8 +1896,7 @@ fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation
         "Implemented changes.\n",
         // What the run the engineer followed up said, as data: it only read.
         &format!(
-            "The stage this follow-up names, {}, which only read and was told to change \
-             nothing, (Fake, {reviewer}) answered:\n\n",
+            "The engineer wrote this as they read what {} (Fake, {reviewer}) answered:\n\n",
             last["label"].as_str().unwrap()
         ),
         "No issues found.",
@@ -2094,6 +2093,13 @@ fn a_follow_up_of_a_judge_s_run_goes_on_from_the_thread_s_latest_turn() {
     let number: u64 = first.trim_start_matches('R').parse().unwrap();
     let tidied = wait_for_run(&site, &nudges, &format!("R{}", number + 1));
     assert_eq!(tidied["followUp"]["of"], first, "{tidied}");
+    assert_eq!(tidied["followUp"]["text"], "Tidy it.", "{tidied}");
+    let prompt = tidied["prompt"].as_str().unwrap();
+    let read = format!(
+        "Tidy it.\n\nThe engineer wrote this as they read what {} (Fake, {judge}) answered:\n\n",
+        last["label"].as_str().unwrap()
+    );
+    assert!(prompt.starts_with(&read), "{prompt}");
     assert!(
         kinds(&tidied).contains(&"message:prompt 2".to_owned()),
         "the same conversation: {tidied}"
