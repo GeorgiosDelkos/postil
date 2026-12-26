@@ -334,6 +334,32 @@ test("a run's latest review: its stages, findings, and the judge's verdict on ea
     ended.findings.map((item) => item.verdict.word),
     ["rejected", "answered"],
   );
+
+  // As the server reads a judge (src/lane.rs, `parse_verdicts`), and "open" for one left.
+  const ruled = (line) => {
+    const entries = [said(line)];
+
+    return reviewOf("R1", [proposer, { ...judging, status: "ended", entries }]).findings[0].verdict;
+  };
+  for (const line of [
+    "F1: `accepted` - x",
+    "- **F1:** _accepted_ - x",
+    "1. F1 (a.rs:3): accepted - x",
+    "> f01: Accepted - x",
+    "`F1: accepted - x`",
+    "F1 - accepted - x",
+    "F1: accepted - x\nF1. see above",
+  ]) {
+    assert.equal(ruled(line).word, "accepted", line);
+  }
+
+  assert.deepEqual(ruled("### F1: open - it needs a migration"), {
+    word: "open",
+    text: "open - it needs a migration",
+  });
+  assert.equal(ruled("F1: accepted\nF1: rejected - no").word, "rejected");
+  assert.equal(ruled("F12: accepted - x").word, "no word");
+  assert.equal(ruled("F1x: accepted - x").word, "no word");
   const silent = reviewOf("R1", [proposer, { ...judging, status: "ended", entries: [] }]);
   assert.equal(silent.findings[0].verdict.word, "no word");
   assert.equal(

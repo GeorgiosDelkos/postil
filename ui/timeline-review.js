@@ -55,11 +55,8 @@ export function buildReviewAndCiStage({
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
   // Commits made on a head the pull request has moved on from are no push (`unpushedState`;
   // `hasUnpushedCommits` of another repository's pipeline says so already).
-  const ahead = Boolean(
-    prOpen &&
-    ((threadMatchesPr && unpushedState(pr, thread?.tip, prItem) === "push") ||
-      pr?.hasUnpushedCommits),
-  );
+  const commits = threadMatchesPr ? unpushedState(pr, thread?.tip, prItem) : "none";
+  const ahead = Boolean(prOpen && (commits === "push" || pr?.hasUnpushedCommits));
 
   // Another pipeline's fix that may still be pushed; one out of date leads nothing.
   const fixToPush = unpushedFix && !unpushedFix.outdated ? unpushedFix : null;
@@ -150,6 +147,7 @@ export function buildReviewAndCiStage({
     fixNewer: Boolean(
       fixPipeline && prPipeline && prPipeline !== fixPipeline && fixNewerThanReview,
     ),
+    isPushed: !ahead && commits === "none",
   });
 
   // Reviewed as it is, by whoever: it needs no other review before the merge.
@@ -301,7 +299,7 @@ export function buildReviewAndCiStage({
       headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;
     } else if (prDraft) {
       state = "attention";
-      ({ next, headline, subline } = draftSays(standing.state, checksRanOn(prItem)));
+      ({ next, headline, subline } = draftSays(standing, checksRanOn(prItem)));
     } else if (prOpen && ["queue", "auto"].includes(hold?.id)) {
       state = "active";
       next = "wait";
@@ -376,11 +374,19 @@ export function buildReviewAndCiStage({
 // What the Review stage of a draft waits for and says, from where its review stands
 // (`reviewStanding`). Most repositories run CI on drafts: once a check ran (`ciRan`), marking it
 // ready starts none.
-function draftSays(reviewState, ciRan) {
+function draftSays({ state, why }, ciRan) {
   const readyAsk = ciRan
     ? "Marking it ready does not review"
     : "Marking it ready starts CI; it does not review";
-  switch (reviewState) {
+  if (state === "open" && why === "unpushed") {
+    return {
+      next: "review",
+      headline: "Draft PR · its review's fixes are not on GitHub",
+      subline: readyAsk,
+    };
+  }
+
+  switch (state) {
     case "done":
       return {
         next: "ready",
@@ -463,6 +469,7 @@ function unreviewedSays(standing) {
   if (standing.state === "lane") return "Reviewed in the lane only";
   if (standing.state !== "open") return "Not reviewed";
   if (standing.why === "changes") return "Changes requested";
+  if (standing.why === "unpushed") return "Its review's fixes are not on GitHub";
 
   return `${countText(standing.findings, "finding")} open`;
 }

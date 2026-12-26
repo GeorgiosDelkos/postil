@@ -262,6 +262,7 @@ export function threadWork({
       prItem,
       workAt: Math.max(0, ...(workIds ?? []).map(runAt)),
       fixNewer: Boolean(fix && reader && (fix.createdAt ?? 0) >= (reader.createdAt ?? 0)),
+      isPushed: commitsOf(record) === "none",
     });
 
     // Whether a fix of what the review found was pushed, too: the merge then comes next.

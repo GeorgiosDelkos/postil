@@ -366,8 +366,9 @@ pub(crate) fn judge_prompt(work: &Work, findings: &[Finding]) -> String {
     }
 
     text.push_str(
-        "\nWhen you finish, write one line per finding, `F1: accepted - what you changed` or \
-         `F2: rejected - why`.\n",
+        "\nWhen you finish, write one line per finding: `F1: accepted - what you changed`, \
+         `F2: rejected - why`, or, for one that is right and that you did not fix, \
+         `F3: open - why`.\n",
     );
 
     text
@@ -1334,6 +1335,7 @@ mod tests {
             prompt.contains("`F1: accepted - what you changed`"),
             "{prompt}"
         );
+        assert!(prompt.contains("`F3: open - why`"), "{prompt}");
     }
 
     #[test]

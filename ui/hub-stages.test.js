@@ -902,6 +902,27 @@ test("a review stands as done only when it is of the work as it is and found not
   };
   assert.equal(state(judged("accepted", "rejected")), "done");
   assert.equal(reviewStandingOf(judged("accepted", "no word", "answered")).findings, 2);
+  assert.equal(reviewStandingOf(judged("accepted", "open")).findings, 1);
+
+  // What it fixed is not on GitHub: nothing is done, unless it fixed nothing.
+  const moved = { headOid: "c", headAsOf: 9 };
+  const elsewhere = (item) => ({
+    ...item,
+    thread: {
+      ...item.thread,
+      tip: "b",
+      pullRequest: { ...item.thread.pullRequest, lastPushed: "a" },
+    },
+    linkedPrItem: { ...item.linkedPrItem, ...moved },
+  });
+  const kept = reviewStandingOf(elsewhere(judged("accepted")));
+  assert.deepEqual([kept.state, kept.why], ["open", "unpushed"]);
+  assert.equal(state(elsewhere(judged("rejected"))), "done");
+
+  // One reviewer could not be read: what it found is not known.
+  const unreadable = judged("accepted");
+  unreadable.postFixReview.problems = ["R2: no JSON"];
+  assert.equal(state(unreadable), "none");
 
   // A lane that reviews its own work has not checked it: it is named, and counts for least.
   const reviewedLane = {

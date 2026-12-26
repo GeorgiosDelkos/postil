@@ -4,19 +4,20 @@
 import { isLive, statusLine } from "./run.js";
 import { runNumber } from "./run-threads.js";
 import { countText } from "./dom.js";
-import { agentSaid, runFailure } from "./run-reply.js";
+import { agentSaid, rulingOf, runFailure } from "./run-reply.js";
 
 // The latest review of run `id` among `views` (every run read so far; src/review.rs): its
 // stages, reviewer 1 first, and each finding with the judge's verdict. Null when the run was
 // never reviewed. A run reviewed twice shows its second review: a chain starts at reviewer 1.
 //
 // A verdict is `{ word, text }`: "accepted" or "rejected" with the judge's line about it
-// (`agentSaid`, the judge answers "F1: accepted - ..."), "answered" for a line that says
-// neither, "judging" while the judge runs, "waiting" before it starts, "no word" when it
-// ended without a line, and "not judged" when a single reviewer only proposed or the review
-// stopped before its judge (a stage failed or was stopped). A finding keeps the team memory it
-// names (`memory`). `notices` are the stages' memory notices, each once: why a stage's team
-// memory could not be checked, or why its agent got no team memory.
+// (`rulingOf`, the judge answers "F1: accepted - ..."), "open" with its line of one that is right
+// and not fixed, "answered" for a line that says none of these, "judging" while the judge runs,
+// "waiting" before it starts, "no word" when it ended without a line, and "not judged" when a
+// single reviewer only proposed or the review stopped before its judge (a stage failed or was
+// stopped). A finding keeps the team memory it names (`memory`). `notices` are the stages' memory
+// notices, each once: why a stage's team memory could not be checked, or why its agent got no
+// team memory.
 export function reviewOf(id, views) {
   const stages = views
     .filter((view) => view?.review?.of === id)
@@ -45,9 +46,13 @@ export function reviewOf(id, views) {
         : { word: "not judged", text: `the review stopped after ${last.id}` };
     }
 
+    const ruling = rulingOf(judge, finding.id);
+    if (ruling) return ruling;
+
     const said = agentSaid(judge, finding.id);
     if (said !== null) {
-      const word = /^(accepted|rejected)\b/i.exec(said)?.[1]?.toLowerCase() ?? "answered";
+      // One without a colon, `F1 - accepted`.
+      const word = /^(accepted|rejected|open)\b/i.exec(said)?.[1]?.toLowerCase() ?? "answered";
 
       return { word, text: said };
     }

@@ -61,6 +61,15 @@ export const saysOf = (standing) => {
     };
   }
 
+  if (standing.why === "unpushed") {
+    return {
+      ...says,
+      title: "fixes not on GitHub",
+      armed: "Fixes not pushed · click again",
+      why: "What its review fixed is not on GitHub.",
+    };
+  }
+
   const found = standing.findings;
 
   return { ...says, title: `${found} ${found === 1 ? "finding" : "findings"} open` };

@@ -506,6 +506,8 @@ export function reviewLightHere(prItem, standing, reviewed = false) {
   if (reviewed) return HERE_SAYS.done;
 
   const state = standing?.state;
+  if (standing?.why === "unpushed") return HERE_SAYS.unpushed;
+
   const isPast = state === "stale" || state === "lane";
 
   return (isPast && briefOf(prItem) && needLight(prItem)) || (HERE_SAYS[state] ?? null);
@@ -517,6 +519,11 @@ const HERE_SAYS = {
   stale: {
     label: "Review is old",
     detail: "Reviewed here before the last commits",
+    tone: "attention",
+  },
+  unpushed: {
+    label: "Fixes not pushed",
+    detail: "What a review here fixed is not on GitHub",
     tone: "attention",
   },
   open: { label: "Findings open", detail: "A review here found issues", tone: "attention" },
