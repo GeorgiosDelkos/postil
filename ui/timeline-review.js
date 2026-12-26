@@ -477,6 +477,17 @@ const IN_THE_WAY = {
   running: "Checks are still running",
 };
 
+// What a merge waits for here, by what the Review stage is to do next (`buildReviewAndCiStage`).
+const COMES_FIRST = {
+  respond: "A run waits for your answer first",
+  work: "A fix of it is not done yet",
+  wait: "Its review is not done yet",
+  push: "A fix is still to be pushed",
+  review: "Can be merged, but a review comes first",
+  fix: "What its review found comes first",
+  submit: "Its review is still to be posted",
+};
+
 // `mergesHere`: the work that opened the pull request merges it, and is retired with it; else
 // Postil merges it by its number, while the Hub lists it. An issue's own thread is that work
 // when it holds the record.
@@ -536,8 +547,8 @@ export function buildMergeStage({
     headline = hold.says;
   } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {
     headline = inTheWay;
-  } else if (hasPr && prOpen && reviewCiNext === "review") {
-    headline = "Can be merged, but a review comes first";
+  } else if (hasPr && prOpen && COMES_FIRST[reviewCiNext]) {
+    headline = COMES_FIRST[reviewCiNext];
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;

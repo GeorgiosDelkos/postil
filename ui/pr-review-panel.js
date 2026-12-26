@@ -175,6 +175,9 @@ export function prReviewPanel({
     const isTitle = Boolean(ended) && !pr.prReviewSubmitted && drafts.countOf(pr) === 0;
     if (isTitle) title = ended;
 
+    // Posted, with nothing more to go: the line of what was posted counts it.
+    const isAllPosted = Boolean(pr.prReviewSubmitted) && drafts.countOf(pr) === 0;
+
     return hero({
       tone: busy ? "work" : "you",
       icon: "shieldCheck",
@@ -182,7 +185,7 @@ export function prReviewPanel({
       sub: [
         busy && "Agents are still reading",
         !isTitle && ended,
-        total,
+        !isAllPosted && total,
         postedReviewLine(pr.prReviewSubmitted),
       ],
       busy,
