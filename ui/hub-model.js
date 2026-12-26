@@ -297,6 +297,8 @@ function joinPullRequest(parent, children) {
   }
 
   parent.thread ||= primary.thread;
+  // Told before the pull request's run is joined to it.
+  parent.ownRunAsks = parent.liveRun?.status === "waiting";
   if (!parent.liveRun && primary.liveRun) {
     parent.liveRun = primary.liveRun;
     parent.postFixReview ||= primary.postFixReview;

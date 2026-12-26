@@ -59,9 +59,16 @@ export function inspectedStage(timeline, manualStageId = null) {
   return byId(manualStageId) ?? byId(timeline?.defaultStageId) ?? stages[0] ?? null;
 }
 
-function timelineOf(stages) {
+// `asksAt` is the stage that says what `liveRun` asks the engineer, or null: the agent stands
+// still until it is answered, so the item opens there, whatever else failed.
+function timelineOf(stages, liveRun = null) {
+  const asked = runAttentionReason(liveRun);
+  const asking = asked && stages.find((s) => s.state === "attention" && s.headline === asked);
+  const asksAt = asking?.id ?? null;
+
   return {
-    defaultStageId: defaultStageForTimeline(stages),
+    asksAt,
+    defaultStageId: asksAt ?? defaultStageForTimeline(stages),
     needsAttention: stages.some((s) => s.state === "attention" || s.state === "failed"),
     isActive: stages.some((s) => s.state === "active"),
     stages: stages.map((stage) => ({ subline: "", preview: "", ...stage })),
@@ -416,7 +423,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     skippedByLocalEnd,
   });
 
-  return timelineOf([triage, plan, implement, openPr, reviewCi, merge]);
+  return timelineOf([triage, plan, implement, openPr, reviewCi, merge], liveRun);
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +505,7 @@ function buildPrTimeline(item, nowMs) {
   });
   stages.push(reviewCi, merge);
 
-  return timelineOf(stages);
+  return timelineOf(stages, liveRun);
 }
 
 // ---------------------------------------------------------------------------

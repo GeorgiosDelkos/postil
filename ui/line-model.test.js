@@ -212,6 +212,40 @@ test("a run that waits for an answer comes first in You, before a broken lane", 
   assert.equal(moodOf(lanes), "fail");
 });
 
+test("an agent on the issue that asks is answered before its pull request is reviewed", () => {
+  const waiting = { liveRun: { id: "R9", status: "waiting" } };
+  const issue = (of) =>
+    item(1, [stage("review_ci", "attention")], { linkedPrItem: { number: 7 }, ...waiting, ...of });
+  const pr = (state, of) =>
+    item(7, [stage("review_ci", state)], {
+      id: "pr:/r::7",
+      kind: "pr",
+      parentIssueId: "issue:/r::1",
+      ...of,
+    });
+  const shown = (...flatItems) =>
+    lanesOf({ flatItems }, { nowMs }).map((lane) => [lane.id, lane.ask]);
+  const asks = issue({ ownRunAsks: true });
+  assert.deepEqual(shown(asks, pr("attention")), [["issue:/r::1", "Answer"]]);
+
+  // One with an agent of its own at work, or one that asks as well, keeps its lane.
+  assert.deepEqual(shown(asks, pr("active")), [
+    ["issue:/r::1", "Answer"],
+    ["pr:/r::7", "Open"],
+  ]);
+  const other = { liveRun: { id: "R12", status: "waiting" } };
+  assert.deepEqual(shown(asks, pr("attention", other)), [
+    ["issue:/r::1", "Answer"],
+    ["pr:/r::7", "Answer"],
+  ]);
+
+  // The run is the pull request's own: it is what asks.
+  assert.deepEqual(shown(issue({ ownRunAsks: false }), pr("attention", waiting)), [
+    ["issue:/r::1", "Open"],
+    ["pr:/r::7", "Answer"],
+  ]);
+});
+
 test("an issue whose pull request waits rests over it, and an agent on the issue speaks for both", () => {
   const pr = (state) =>
     item(7, [stage("review_ci", state)], {

@@ -5,6 +5,7 @@ import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } fro
 import { unpushedFixOf } from "./hub-model-pipelines.js";
 import { shownOnHub } from "./hub-model-plans.js";
 import { waitingRunOf } from "./hub-model-runs.js";
+import { reviewSubModeFor, resolveEmbeddedTarget } from "./hub-stages.js";
 import { laneOf } from "./line-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
@@ -1084,6 +1085,78 @@ test("of two pull requests that close an issue, the page shows the one the serve
   });
 
   assert.equal(model.byId.get("issue:/r::1").linkedPrItem.number, 8);
+});
+
+// The stage an item opens on and the work it shows there, for an issue whose own agent asks.
+const opensOn = ({ status, asking, pull = {}, ofPull = [] }) => {
+  const stages = [
+    { kind: "implement", label: "Implementer", agent: "claude", status, runId: "R1" },
+  ];
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/r", name: "r", selected: true }],
+      items: [
+        { kind: "issue", repoPath: "/r", number: 1, title: "t", linkedPr: { number: 7 } },
+        {
+          kind: "pullRequest",
+          repoPath: "/r",
+          number: 7,
+          title: "PR 7",
+          linkedIssues: [1],
+          checks: [],
+          ...pull,
+        },
+      ],
+    },
+    pipelines: [{ id: "R1", kind: "issue", number: 1, status, currentStage: 0, stages }, ...ofPull],
+    runs: [{ id: "R1", status: "ended", entries: [] }, asking].filter(
+      (run, at, all) => all.findLastIndex(({ id }) => id === run.id) === at,
+    ),
+    activeRepoPath: "/r",
+  });
+  const item = model.byId.get("issue:/r::1");
+  const { defaultStageId } = item.timeline;
+  const stage = item.timeline.stages.find(({ id }) => id === defaultStageId);
+  const reviewSubMode = reviewSubModeFor(item, stage);
+
+  return {
+    stage: stage.id,
+    key: resolveEmbeddedTarget(item, stage, { reviewSubMode })?.key,
+    why: laneOf(item).why,
+  };
+};
+const question = { kind: "question", request: 1, message: "Which?", fields: {} };
+
+test("an issue whose reviewer asks opens on the work with the question, not on the review of its pull request", () => {
+  const asking = {
+    id: "R3",
+    status: "waiting",
+    review: { of: "R1", reviewer: 1, reviewers: 1 },
+    entries: [question],
+  };
+  const read = {
+    id: "R5",
+    kind: "pullRequest",
+    number: 7,
+    status: "completed",
+    currentStage: 0,
+    stages: [{ kind: "reviewPropose", status: "completed", runId: "R5", readOnly: true }],
+  };
+  assert.deepEqual(opensOn({ status: "completed", asking, ofPull: [read] }), {
+    stage: "review_ci",
+    key: "pipeline:R1",
+    why: "Question: Which?",
+  });
+});
+
+test("an issue whose agent asks opens on the question, though its pull request's checks fail", () => {
+  const asking = { id: "R1", status: "waiting", entries: [question] };
+  const pull = { checksState: "failing", checks: [{ name: "t", conclusion: "FAILURE" }] };
+  assert.deepEqual(opensOn({ status: "running", asking, pull }), {
+    stage: "implement",
+    key: "pipeline:R1",
+    why: "Checks failing · Question: Which?",
+  });
 });
 
 // GitHub closes a pull request whose head branch is deleted or renamed: a fix not pushed yet is

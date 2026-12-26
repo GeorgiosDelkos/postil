@@ -247,6 +247,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const stages = (item.timeline?.stages ?? []).filter((stage) => stage.state !== "skipped");
   const working = stages.find((stage) => stage.state === "active");
   const waiting =
+    stages.find((stage) => stage.id === item.timeline?.asksAt) ??
     stages.find((stage) => stage.state === "failed") ??
     stages.find((stage) => stage.state === "attention");
   const fallback = stages.find((stage) => stage.id === item.timeline?.defaultStageId) ?? stages[0];
@@ -522,7 +523,8 @@ const PULL_STAGES = new Set(["review_ci", "peer_review", "merge"]);
 //
 // An issue whose own pull request is what waits has handed the work on: its lane rests, and the
 // pull request's asks, unless the issue alone waits for the engineer. While an agent is on the
-// issue the pull request has no lane of its own: what waits on it is what the agent is at.
+// issue, or waits there for the engineer's answer, the pull request has no lane of its own: what
+// waits on it is what the agent is at. One with an agent of its own at work, or asking, keeps it.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
   for (const item of model?.flatItems ?? []) lanes.set(item.id, laneOf(item, { nowMs, runById }));
@@ -532,7 +534,9 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
 
     const spoken = parent.item.linkedPrItem?.number === item.number;
     const lane = lanes.get(item.id);
-    if (spoken && parent.group === "work") {
+    const asks = Boolean(parent.item.ownRunAsks);
+    const isIdle = lane.group !== "work" && !lane.awaitsAnswer;
+    if (spoken && (parent.group === "work" || (asks && isIdle))) {
       lanes.delete(item.id);
       continue;
     }
@@ -541,7 +545,7 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
     // Not while the issue waits for the engineer and its pull request does not: what the
     // issue asks (an answer, its own work to push) is not the pull request's to ask.
     const handed = lane.group === "you" || parent.group !== "you";
-    if (spoken && handed && PULL_STAGES.has(parent.stage)) {
+    if (spoken && handed && !asks && PULL_STAGES.has(parent.stage)) {
       Object.assign(parent, {
         group: "next",
         tone: "rest",
