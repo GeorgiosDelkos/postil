@@ -2010,6 +2010,73 @@ test("a click goes to the control pressed when a redraw moves it before the rele
   assert.deepEqual(await press(() => window.drawPills(0, ["Middle", "Stop"])), [], "in its place");
 });
 
+// The page knew who failed only until it was read again: Retry then had the planner go over a plan
+// whose judge had failed.
+test("Retry of a judge that failed asks the judge again, on a page read since", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  let failed = "judge";
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const plan of body.plans) {
+      const turn = { createdAt: 1, prompt: "", reply: "" };
+      Object.assign(plan, {
+        document: { summary: "Start faster.", approach: "Read less.\n\n".repeat(40), steps: [] },
+        lastError: "The judge gave no JSON",
+        lastErrorRole: failed,
+        turns: [
+          { ...turn, id: "T1", role: "user", prompt: "Draft it", split: true },
+          { ...turn, id: "T2", role: "planner", reply: "Here it is.\n\n".repeat(40) },
+          { ...turn, id: "T3", role: "judge", error: "The judge gave no JSON" },
+        ],
+      });
+    }
+
+    return route.fulfill({ response, json: body });
+  });
+  const isTurn = /\/api\/plans\/(turn|judge)$/;
+  await page.route(isTurn, (route) => route.fulfill({ status: 400, body: "Not now" }));
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-item");
+  await item.getByText("The judge stopped").waitFor();
+  const retry = async () => {
+    const asked = page.waitForRequest(isTurn);
+    await item.locator('[data-focus-key="plan-retry"]').click();
+
+    return asked;
+  };
+  assert.match((await retry()).url(), /judge$/);
+
+  // Another part starts at its top, however far down the one before it was read.
+  const body = page.locator("#hub .hub-item .runs-detail-body");
+  const down = () => body.evaluate((pane) => pane.scrollTop);
+  // Clicked where they are: the pane is not to be scrolled for the click.
+  const open = async (part) => {
+    await item.locator(`[data-focus-key="peek:${part}"]`).evaluate((button) => button.click());
+    await item.locator(`[data-focus-key="peek:${part}"][aria-expanded="true"]`).waitFor();
+  };
+  await open("talk");
+  assert.ok((await down()) > 0, "the talk is longer than its pane");
+  await open("plan");
+  assert.equal(await down(), 0);
+
+  // The planner is asked what it was asked, a split included.
+  failed = "planner";
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  await item.getByText("The planner stopped").waitFor();
+  const { prompt, split } = (await retry()).postDataJSON();
+  assert.deepEqual({ prompt, split }, { prompt: "Draft it", split: true });
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
@@ -7824,10 +7891,15 @@ test("in a narrow window a file's folders are cut in the header before its name 
   );
 
   await page.setViewportSize({ width: 720, height: 480 });
-  const isCut = (selector) =>
-    page.locator(selector).evaluate((node) => node.scrollWidth > node.clientWidth);
-  assert.equal(await isCut("#crumbs .crumb-folders"), true);
-  assert.equal(await isCut("#crumbs b"), false);
+  // The panes are fitted to the window a frame after it changes size: waited for.
+  await page.waitForFunction(() => {
+    const name = document.querySelector("#crumbs b");
+
+    return name.clientWidth > 0 && name.clientWidth >= name.scrollWidth;
+  });
+  const folders = page.locator("#crumbs .crumb-folders");
+  assert.ok(await folders.evaluate((node) => node.scrollWidth > node.clientWidth));
+
   const right = await page.locator("#toggle-tray").evaluate((button) => {
     const pane = document.querySelector("#code-pane").getBoundingClientRect();
 
@@ -11408,13 +11480,20 @@ test("the projects screen greets by name, shows the project's light, and leads b
   await page.locator("#repo-name").click();
   await welcome.locator("#welcome-title", { hasText: "Welcome, Sam." }).waitFor();
 
-  // Focus mode hides the file list: no file is to be picked on the left there.
+  // Focus mode hides the file list, and the work takes its place: no file is to be picked on the
+  // left there.
   await page.locator("#toggle-files").click();
   const empty = page.locator("#code-empty");
   assert.equal(await empty.innerText(), "Pick a file on the left.");
+  await page.locator("#toggle-files").click();
+  assert.equal(
+    await empty.innerText(),
+    "Go to a file with ⌘P, or click Code again to list the files.",
+  );
+  await page.locator("#toggle-files").click();
+  assert.equal(await empty.innerText(), "Pick a file on the left.");
   await page.evaluate(() => window.postil.menu("focus-mode"));
-  await empty.filter({ hasText: "Go to a file with ⌘P" }).waitFor();
-  assert.ok(!(await empty.innerText()).includes("on the left"));
+  assert.equal(await empty.innerText(), "Go to a file with ⌘P, or leave focus mode with ⌘\\.");
 });
 
 // The Hub's replies with an issue of `repo` and, until it is removed, an issue and an unread

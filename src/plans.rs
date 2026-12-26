@@ -115,6 +115,9 @@ pub(crate) struct PlanTurn {
     pub(crate) role: PlanTurnRole,
     #[serde(default)]
     pub(crate) prompt: String,
+    /// Whether the engineer asked for the plan to be split into issues, which a retry asks too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) split: bool,
     #[serde(default)]
     pub(crate) reply: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +185,9 @@ pub(crate) struct PlanSession {
     pub(crate) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
+    /// Whose `last_error` it is, for the page to name and to ask again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_error_role: Option<PlanTurnRole>,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
     /// Transient streaming snapshot populated on `GET /api/plans`.
@@ -205,6 +211,11 @@ impl PlanSession {
     /// Whether a run is under way, or the status says one is.
     fn is_running(&self) -> bool {
         self.active_run_id.is_some() || self.status == PlanStatus::Running
+    }
+
+    /// Keeps what went wrong last, and whose turn it was; `None` once nothing is.
+    fn set_error(&mut self, error: Option<(PlanTurnRole, String)>) {
+        (self.last_error_role, self.last_error) = error.unzip();
     }
 
     /// Forgets the active run, and settles the status without it.
@@ -309,6 +320,8 @@ pub(crate) struct BeginPlanRun<'a> {
     pub(crate) id: &'a str,
     pub(crate) role: PlanTurnRole,
     pub(crate) prompt: &'a str,
+    /// Whether the turn is to split the plan into issues.
+    pub(crate) split: bool,
     pub(crate) run_id: String,
     pub(crate) agent: Option<&'a str>,
     pub(crate) model: Option<&'a str>,
@@ -535,6 +548,7 @@ impl PlanManager {
             model: clean_opt(input.model),
             effort: None,
             last_error: None,
+            last_error_role: None,
             created_at: now,
             updated_at: now,
             live: None,
@@ -763,6 +777,7 @@ impl PlanManager {
                     id: turn_id,
                     role: PlanTurnRole::User,
                     prompt: req.prompt.trim().to_owned(),
+                    split: req.split,
                     reply: String::new(),
                     run_id: None,
                     agent: None,
@@ -777,7 +792,7 @@ impl PlanManager {
         plan.active_run_id = Some(req.run_id);
         plan.active_role = Some(req.role);
         plan.status = PlanStatus::Running;
-        plan.last_error = None;
+        plan.set_error(None);
         plan.updated_at = now;
 
         let snapshot = plan.clone();
@@ -859,6 +874,7 @@ impl PlanManager {
             id: turn_id,
             role: done.role,
             prompt: String::new(),
+            split: false,
             reply: display_reply,
             run_id: Some(done.run_id.to_owned()),
             agent: done.agent,
@@ -867,7 +883,7 @@ impl PlanManager {
             error: effective_error.clone(),
             created_at: now,
         });
-        plan.last_error = effective_error;
+        plan.set_error(effective_error.map(|error| (done.role, error)));
         plan.status = settled_status(plan);
         plan.updated_at = now;
 
@@ -891,7 +907,7 @@ impl PlanManager {
         let prev = plan.active_run_id.take();
 
         plan.clear_run();
-        plan.last_error = None;
+        plan.set_error(None);
         plan.updated_at = now_secs();
 
         let out = plan.clone();
@@ -916,8 +932,9 @@ impl PlanManager {
             return Some(plan.clone());
         }
 
+        let failed = plan.active_role.zip(error);
         plan.clear_run();
-        plan.last_error = error;
+        plan.set_error(failed);
         plan.updated_at = now_secs();
 
         let out = plan.clone();
@@ -986,7 +1003,7 @@ impl PlanManager {
             plan.status = PlanStatus::Published;
         }
 
-        plan.last_error = None;
+        plan.set_error(None);
         plan.updated_at = now_secs();
 
         let out = plan.clone();
@@ -1184,8 +1201,22 @@ fn take_in_reply(plan: &mut PlanSession, role: PlanTurnRole, reply: &mut String)
                 *reply = parsed.prose;
             }
         }
-        PlanTurnRole::Judge => match crate::lane::parse_plan_judge(reply) {
-            Ok(judged) => {
+        PlanTurnRole::Judge => match crate::lane::parse_plan_judge_and_span(reply) {
+            Ok((judged, span)) => {
+                // The block is shown in the judge's part; the talk keeps its words.
+                let mut words = strip_span(reply, span);
+                if !judged.critique.is_empty() {
+                    if !words.is_empty() {
+                        words.push_str("\n\n");
+                    }
+
+                    words.push_str(&judged.critique);
+                }
+
+                if !words.is_empty() {
+                    *reply = words;
+                }
+
                 plan.accepted_proposals = judged
                     .proposals
                     .iter()

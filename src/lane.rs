@@ -1761,7 +1761,19 @@ pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, Strin
 ///
 /// Returns why the judgment block could not be found or parsed.
 pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResult, String> {
-    let JsonObject(raw): JsonObject<RawPlanJudge> = crate::review::last_json_block(reply)?;
+    parse_plan_judge_and_span(reply).map(|(judged, _)| judged)
+}
+
+/// [`parse_plan_judge`], and where in `reply` the block is.
+///
+/// # Errors
+///
+/// As [`parse_plan_judge`].
+pub(crate) fn parse_plan_judge_and_span(
+    reply: &str,
+) -> std::result::Result<(PlanJudgeResult, std::ops::Range<usize>), String> {
+    let (JsonObject(raw), span): (JsonObject<RawPlanJudge>, _) =
+        crate::review::last_json_block_and_span(reply)?;
     let verdict = raw.verdict.trim().to_ascii_lowercase();
     if verdict != "approve" && verdict != "revise" {
         return Err(format!(
@@ -1801,11 +1813,13 @@ pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResu
         })
         .collect();
 
-    Ok(PlanJudgeResult {
+    let judged = PlanJudgeResult {
         verdict,
         critique: raw.critique.trim().to_owned(),
         proposals: unique_ids(proposals),
-    })
+    };
+
+    Ok((judged, span))
 }
 
 /// `proposals` with each id told apart: a later one that repeats an earlier id (the model's,

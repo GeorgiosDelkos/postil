@@ -169,6 +169,7 @@ fn a_reply_that_postil_panics_over_ends_the_turn_with_an_error() {
         id: &plan.id,
         role: PlanTurnRole::Planner,
         prompt: "Draft plan",
+        split: false,
         run_id: tok.clone(),
         agent: None,
         model: None,
@@ -191,6 +192,87 @@ fn a_reply_that_postil_panics_over_ends_the_turn_with_an_error() {
     assert_ne!(panicked.status, PlanStatus::Running);
     let error = panicked.last_error.unwrap();
     assert!(error.contains("Postil hit an error of its own"), "{error}");
+}
+
+/// Retry asks again whoever failed: a judge that could not start leaves no turn, and the last one
+/// may be a planner's that failed before it.
+#[test]
+fn a_plan_keeps_whose_error_it_holds_and_what_was_asked() {
+    let mgr = PlanManager::new(None);
+    let plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Orchestrator".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    let refused = |role, prompt, split| {
+        let token = mgr.next_launch_token();
+        let begun = mgr
+            .begin_run(BeginPlanRun {
+                id: &plan.id,
+                role,
+                prompt,
+                split,
+                run_id: token.clone(),
+                agent: None,
+                model: None,
+            })
+            .unwrap();
+        assert_eq!(begun.last_error_role, None, "let go of as a turn begins");
+
+        mgr.clear_active_run_if(&plan.id, &token, Some("too many runs".to_owned()))
+            .unwrap()
+    };
+
+    let planner = refused(PlanTurnRole::Planner, "Split it", true);
+    assert_eq!(planner.last_error_role, Some(PlanTurnRole::Planner));
+    assert!(planner.turns.last().unwrap().split);
+
+    let judge = refused(PlanTurnRole::Judge, "", false);
+    assert_eq!(judge.last_error_role, Some(PlanTurnRole::Judge));
+    assert_eq!(judge.turns.len(), planner.turns.len());
+}
+
+/// The conversation showed the judge's JSON as it came, under what it says in words elsewhere.
+#[test]
+fn a_judge_s_turn_shows_its_words_and_not_its_json() {
+    let mgr = PlanManager::new(None);
+    let mut plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Orchestrator".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    let block = "```json\n{\"verdict\": \"revise\", \"critique\": \"Too broad.\"}\n```";
+    let mut shown = |reply: &str| {
+        let mut shown = reply.to_owned();
+        let problem = take_in_reply(&mut plan, PlanTurnRole::Judge, &mut shown);
+
+        (shown, problem.is_some())
+    };
+
+    let with_words = format!("I read the code.\n\n{block}");
+    assert_eq!(
+        shown(&with_words),
+        ("I read the code.\n\nToo broad.".to_owned(), false)
+    );
+    assert_eq!(shown(block), ("Too broad.".to_owned(), false));
+
+    let unread = "```json\n{\"verdict\": \"maybe\"}\n```";
+    assert_eq!(shown(unread), (unread.to_owned(), true), "kept, to see why");
+    assert_eq!(plan.judge.unwrap().critique, "Too broad.");
 }
 
 #[test]
@@ -225,6 +307,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         id: &plan.id,
         role: PlanTurnRole::Planner,
         prompt: "Draft plan",
+        split: false,
         run_id: tok.clone(),
         agent: Some("Antigravity"),
         model: None,
@@ -249,6 +332,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         })
         .unwrap();
     assert!(after_empty.last_error.is_some());
+    assert_eq!(after_empty.last_error_role, Some(PlanTurnRole::Planner));
     assert!(!after_empty.is_ready_to_publish());
 
     // Stale completion from an old run must not clobber a newer active run.
@@ -257,6 +341,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         id: &plan.id,
         role: PlanTurnRole::Planner,
         prompt: "Second try",
+        split: false,
         run_id: tok2.clone(),
         agent: Some("Antigravity"),
         model: None,
@@ -395,6 +480,7 @@ fn delete_blocked_during_publish_and_active_run_transitions_are_guarded() {
         role: PlanTurnRole::Planner,
         run_id: token.clone(),
         prompt: "draft",
+        split: false,
         agent: None,
         model: None,
     })
@@ -646,6 +732,7 @@ fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_un
         role: PlanTurnRole::Planner,
         run_id: token,
         prompt: "working",
+        split: false,
         agent: None,
         model: None,
     })
@@ -727,6 +814,7 @@ fn a_plan_keeps_the_effort_picked_for_its_planner_until_another_agent_plans() {
             id: &plan.id,
             role: PlanTurnRole::Planner,
             prompt: "Draft plan",
+            split: false,
             run_id,
             agent: Some(agent),
             model: None,

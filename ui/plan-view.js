@@ -18,6 +18,7 @@ import {
   isPlanReadyToPublish,
   planTag,
   primaryPublishedIssue,
+  turnState,
 } from "./plan-helpers.js";
 import { planParts } from "./plan-parts.js";
 import { modelReports } from "./settings-requests.js";
@@ -291,14 +292,6 @@ export function planView({
     return plan.document || !plan.turns?.length ? "plan" : "talk";
   }
 
-  function turnState(plan) {
-    return {
-      document: JSON.stringify(plan.document ?? null),
-      subIssues: JSON.stringify(plan.subIssues ?? []),
-      judge: JSON.stringify(plan.judge ?? null),
-    };
-  }
-
   // Whether a turn of `plan` runs, or was just asked for.
   function isBusy(plan) {
     return Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
@@ -349,7 +342,9 @@ export function planView({
       return { tone: "work", title: liveTitle(plan), busy: true, agent: plannerOf(plan).agent };
     }
     if (plan.lastError) {
-      return { tone: "fail", icon: "alertCircle", title: "The planner stopped" };
+      const who = plan.lastErrorRole === "judge" ? "judge" : "planner";
+
+      return { tone: "fail", icon: "alertCircle", title: `The ${who} stopped` };
     }
     if (plan.publishedIssues?.length) {
       const number = primaryPublishedIssue(plan)?.number ?? "";
@@ -375,12 +370,12 @@ export function planView({
     ];
     const end = [];
     if (plan.lastError && !plan.activeRunId) {
-      const lastKind = ui.lastRunKind.get(plan.id) ?? "turn";
+      const isJudge = plan.lastErrorRole === "judge";
       const last = (plan.turns ?? []).findLast((turn) => turn.role === "user");
-      if (lastKind === "judge" || last?.prompt) {
+      if (isJudge || last?.prompt) {
         const retry = () => {
-          if (lastKind === "judge") void triggerJudge(plan);
-          else void sendTurn(plan, last.prompt, { split: lastKind === "split" });
+          if (isJudge) void triggerJudge(plan);
+          else void sendTurn(plan, last.prompt, { split: Boolean(last.split) });
         };
         const disabled = ui.startingTurn.has(plan.id);
         end.push(
@@ -473,8 +468,10 @@ export function planView({
     }
 
     ui.mainDigest = digest;
-    const scroll = ui.lastMainPlanId === plan.id ? dom.detailBody.scrollTop : 0;
-    ui.lastMainPlanId = plan.id;
+    // Another part starts at its top, not as far down as the one before it was read.
+    const shown = `${plan.id}:${partOf(plan)}`;
+    const scroll = ui.lastShown === shown ? dom.detailBody.scrollTop : 0;
+    ui.lastShown = shown;
     keepFocus(dom.shell, () => {
       const head = buildHead(plan);
       ui.liveRefs = plan.activeRunId

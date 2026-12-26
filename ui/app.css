@@ -313,8 +313,10 @@ kbd {
   line-height: 1.6;
 }
 
-/* Focus mode hides the file list, so no file is to be picked there. */
-body.focus-mode .out-of-focus,
+/* Focus mode hides the file list, and the work takes its place, so no file is to be picked
+   there. */
+body:is(.focus-mode, .files-collapsed) .beside-files,
+body:is(.focus-mode, :not(.files-collapsed)) .beside-work,
 body:not(.focus-mode) .in-focus,
 #code-empty.has-problem > :not(.problem),
 #code-empty:not(.has-problem) > .problem {

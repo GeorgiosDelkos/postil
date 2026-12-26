@@ -13,11 +13,26 @@ import {
   planTag,
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
+  turnState,
 } from "./plan-helpers.js";
 
 test("hasActivePlanRun tells whether any plan has an agent at it", () => {
   assert.equal(hasActivePlanRun([{ id: "P1", status: "ready" }]), false);
   assert.equal(hasActivePlanRun([{ id: "P4", status: "running", activeRunId: "R5" }]), true);
+});
+
+test("a plan is the same after a turn in whatever order the server gives its keys", () => {
+  const read = {
+    document: { approach: "b", summary: "a" },
+    judge: { proposals: [{ detail: "d", id: "P1" }] },
+  };
+  const replied = {
+    judge: { proposals: [{ id: "P1", detail: "d" }] },
+    document: { summary: "a", approach: "b" },
+  };
+  assert.deepEqual(turnState(read), turnState(replied));
+  const changed = { ...replied, document: { summary: "a", approach: "c" } };
+  assert.notEqual(turnState(read).document, turnState(changed).document);
 });
 
 test("formats PlanDocument to Markdown with GitHub alerts and parses editor steps", () => {
