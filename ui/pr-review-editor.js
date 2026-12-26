@@ -50,7 +50,8 @@ export function reviewEditor({
       save();
     }
   });
-  queueMicrotask(() => focusUnlessTyping(area));
+  // Drawn again with the review, it takes the focus back but not the page from what is read.
+  queueMicrotask(() => focusUnlessTyping(area, { preventScroll: true }));
 
   const actions = el("div", "plan-gate-actions");
   actions.append(...before, cancelButton, saveButton);

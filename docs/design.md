@@ -1705,7 +1705,8 @@ not to their own files as notes, whose line numbers it would not match. Decided 
   bar at the foot of the view counts them. The page keeps them itself (`localStorage`), by
   project and thread, with the time the thread's first run started, since a deleted run's id may
   be given again: closing the view, or Postil, loses none, and leaving the view with some says so.
-  They go once sent, or once the thread is applied or discarded.
+  They go once sent, or once the thread is applied or discarded. `Esc` leaves the composer of a
+  comment only while nothing new is written in it; else it says to save or cancel first.
 - **Sent together.** The bar's button sends them all as one follow-up of the thread's latest turn
   (`POST /api/run/follow`, "Follow-ups"), which names each comment's file and line and quotes the
   line. While a run of the thread or its pipeline is at work, comments can be written, and the bar

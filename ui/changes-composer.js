@@ -153,7 +153,7 @@ export function changesComposer({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (!saving) discardComposer();
+        if (!saving && !(isComment && holdDraft("leaving it"))) discardComposer();
       } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
         event.preventDefault();
         void save();

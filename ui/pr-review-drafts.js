@@ -49,7 +49,7 @@ export function reviewDrafts({ onRedraw }) {
 
   function draftOf(pr) {
     if (!drafts.has(pr.id)) {
-      // `edits` are the changed texts by finding, `editing` the one open: `{ id, text }`.
+      // `edits` are the changed texts by finding, `editing` the one open: `{ id, text, was }`.
       drafts.set(pr.id, {
         excluded: new Set(),
         settled: new Set(),

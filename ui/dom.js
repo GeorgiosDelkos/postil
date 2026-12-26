@@ -99,15 +99,16 @@ export function keepFocus(container, rebuild, { byLook = false, otherwise = null
 
 /**
  * Focuses `box`, which was just drawn, unless the engineer is typing in another box: an
- * editor drawn again with the view must not take the focus from the box beside it.
+ * editor drawn again with the view must not take the focus from the box beside it. `options` are
+ * those of `focus`.
  */
-export function focusUnlessTyping(box) {
+export function focusUnlessTyping(box, options) {
   const active = globalThis.document?.activeElement;
   const typing =
     active?.isConnected &&
     active !== box &&
     (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable);
-  if (!typing) box.focus();
+  if (!typing) box.focus(options);
 }
 
 // Whether the focus is nowhere: what had it was disabled, or drawn again.

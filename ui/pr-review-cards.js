@@ -7,6 +7,7 @@ import { sideLabel } from "./pr-review-diff.js";
 import { textOf } from "./pr-review-drafts.js";
 import { reviewEditor } from "./pr-review-editor.js";
 import { noFindingsText } from "./reviews-overview.js";
+import { showToast } from "./toast.js";
 
 const cardButton = (label, run, disabled) => {
   const button = plainButton("button work-finding-btn", label);
@@ -58,8 +59,25 @@ function card(className, { meta, actions, body }) {
   return node;
 }
 
-// The editor of a card; `holder.editing` is what it edits, its `text` the text so far.
+// Whether a card of `holder` is being edited and its text is not saved, which is said: it is to be
+// saved or cancelled first.
+export function holdsEdit({ editing }) {
+  const text = editing?.text.trim();
+  if (!text || text === editing.was.trim()) return false;
+
+  showToast("Save or cancel the text you are editing first.", "you");
+
+  return true;
+}
+
+// The editor of a card; `holder.editing` is what it edits, `was` its text before and `text` the
+// text so far.
 function cardEditor(holder, { rows, focusKey, before, onSave, onRedraw }) {
+  const close = () => {
+    holder.editing = null;
+    onRedraw();
+  };
+
   return reviewEditor({
     className: "work-finding-editor",
     rows,
@@ -74,9 +92,9 @@ function cardEditor(holder, { rows, focusKey, before, onSave, onRedraw }) {
       holder.editing = null;
       onSave(text);
     },
-    onCancel() {
-      holder.editing = null;
-      onRedraw();
+    onCancel: close,
+    onEscape() {
+      if (!holdsEdit(holder)) close();
     },
   });
 }
@@ -140,7 +158,9 @@ function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) 
   if (isEdited) meta.push(tag("Edited", "accent"));
 
   const edit = () => {
-    draft.editing = { id, text };
+    if (holdsEdit(draft)) return;
+
+    draft.editing = { id, text, was: text };
     onRedraw();
   };
   const reset = () => {
@@ -205,7 +225,9 @@ export function commentsSection(pr, drafts, { busy, error, onRetry, onRedraw }) 
 function commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }) {
   const isEditing = pull.editing?.index === index;
   const edit = () => {
-    pull.editing = { index, text: comment.body };
+    if (holdsEdit(pull)) return;
+
+    pull.editing = { index, text: comment.body, was: comment.body };
     onRedraw();
   };
   const remove = () => {
