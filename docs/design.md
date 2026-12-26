@@ -1657,8 +1657,9 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   side whose line holds the note's last snippet line wins, which places an applied thread's
   notes on the new side. A click on a line number of the new side opens
   the composer under that line: the next note goes on the change itself, and a follow-up sends
-  it. A note is on the engineer's own files, so one on lines that are not at that place in
-  them, as a run's are not until its thread is applied, is refused, and says so. A file draws its first 400 lines, and the rest on a click. Esc, the
+  it. A note is on the engineer's own files: one whose lines are not in them at
+  that place, nor at exactly one other, as a run's new lines are not until its thread is
+  applied, is refused, and says so. A file draws its first 400 lines, and the rest on a click. Esc, the
   header's esc, or opening a file gives the pane back.
 - **Walkthrough order.** A single run whose author's report names steps opens in
   Walkthrough order instead, with each hunk's rating and the review's findings beside their
