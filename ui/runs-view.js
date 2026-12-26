@@ -546,7 +546,28 @@ export function runsView({
     const { scroll, off } = ui.held;
     const missed = scroll === ui.dom.detailBody.scrollTop ? off : 0;
 
-    return { name: read.dataset.read, at: underTop(read) - missed };
+    return {
+      name: read.dataset.read,
+      at: underTop(read) - missed,
+      line: lineBeingRead(read, missed),
+    };
+  }
+
+  // The first line of the diff `part` that shows under the top, `{ node, at }`, or null: a finding
+  // that comes in stands between its lines, where the part's own top does not tell of it. `missed`
+  // is by how much the last hold did.
+  function lineBeingRead(part, missed) {
+    const lines = part.querySelectorAll(".changes-line");
+    let [from, to] = [0, lines.length];
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      if (underTop(lines[middle]) >= 0) to = middle;
+      else from = middle + 1;
+    }
+
+    const node = lines[from];
+
+    return node ? { node, at: underTop(node) - missed } : null;
   }
 
   // Has `draw` write more of a reply, outside a render, with what is read held in its place. The
@@ -560,10 +581,14 @@ export function runsView({
     if (isSentInView) sent.at = ui.dom.detailBody.scrollTop;
   }
 
-  // Scrolls the detail so that the part `name` stands `at` under its top again, within the pixel a
-  // scroll is rounded to.
-  function holdPart({ name, at }) {
-    const part = readParts().find(({ dataset }) => dataset.read === name);
+  // Scrolls the detail so that the part `name` stands `at` under its top again, or `line` of it
+  // where it did while it is there, within the pixel a scroll is rounded to.
+  function holdPart(reading) {
+    const isLine = Boolean(reading.line?.node.isConnected);
+    const { at } = isLine ? reading.line : reading;
+    const part = isLine
+      ? reading.line.node
+      : readParts().find(({ dataset }) => dataset.read === reading.name);
     if (!part) return;
 
     const { detailBody } = ui.dom;

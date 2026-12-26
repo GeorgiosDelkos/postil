@@ -3609,7 +3609,12 @@ engineer turns on one by one.
   its 65,536): a summary too long is cut, and the findings that do not fit are left out whole
   and counted. A review with no words of its own is sent with a line saying what it did
   ("Reviewed via Postil."), inline comments or not, as GitHub requires a body of a comment or
-  a request for changes. A comment GitHub has on code changed since keeps the line it was
+  a request for changes. In the review's page each finding, and each comment written there, stands
+  under its line in the diff (owner, 2026-12-26; `placeCards`, ui/pr-review-diff.js), and the
+  findings are listed before the diff, a line each that goes there. One whose line the diff does
+  not hold, or does not show yet (files are drawn whole for them up to 2,000 lines together), or
+  that was written on another commit, shows whole before the diff, as all do while the diff is closed: nothing is posted
+  that is not seen. A comment GitHub has on code changed since keeps the line it was
   made on, marked outdated in the page and in what an agent is asked to address; one on a
   line the change removes is marked as on the file before it. A post that times out (45 s)
   may have landed: the pull request's reviews are read before each post, and 3 seconds after one that timed out; a new

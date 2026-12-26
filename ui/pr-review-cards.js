@@ -2,11 +2,12 @@
 // engineer keeps, edits or removes before the review is posted.
 
 import { el, plainButton, postilCheckbox } from "./dom.js";
-import { markdownView } from "./markdown-view.js";
+import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { sideLabel } from "./pr-review-diff.js";
 import { textOf } from "./pr-review-drafts.js";
 import { reviewEditor } from "./pr-review-editor.js";
 import { noFindingsText } from "./reviews-overview.js";
+import { firstLine } from "./runs-view-parts.js";
 import { showToast } from "./toast.js";
 
 const cardButton = (label, run, disabled) => {
@@ -105,10 +106,36 @@ function cardEditor(holder, { rows, focusKey, before, busy, onSave, onRedraw }) 
   });
 }
 
-// The section of the agents' findings of review `pr`. `controls` stand at the end of its head,
-// `busy` is whether the review is being posted, `onKept` runs after one is ticked or not, and
-// `showPlace(path, line)` goes to where one is.
-export function findingsSection(pr, drafts, { controls, busy, onKept, showPlace, onRedraw }) {
+// The cards of the agents' findings of review `pr`, each `{ finding, text, path, line, side, node,
+// row, isKept }` with the place it is on (pr-review-diff.js, `placeCards`), `row` the one that
+// stands for it in the list, if any. `busy` is whether the review is being
+// posted, `onKept` runs after one is ticked or not, and `showPlace(path, line)` goes to where one
+// is.
+export function findingCards(pr, drafts, options) {
+  const draft = drafts.draftOf(pr);
+
+  return (pr.findings ?? []).map((finding) => {
+    const { id, path, line } = finding;
+    const text = draft.edits.get(id) ?? textOf(finding);
+    const commit = pr.headOid;
+    const each = { finding, text, path, line, side: "RIGHT", commit, row: null };
+    each.isKept = () => !draft.excluded.has(id);
+    each.node = findingCard(pr, finding, draft, {
+      ...options,
+      onKept() {
+        each.row?.classList.toggle("is-excluded", !each.isKept());
+        options.onKept();
+      },
+    });
+
+    return each;
+  });
+}
+
+// The section of the agents' findings of review `pr`, whose `cards` (`findingCards`) it shows, but
+// for those `placed` under their lines in the diff: each of them is a row that goes there.
+// `controls` stand at the end of its head.
+export function findingsSection(pr, cards, { placed, controls, showPlace }) {
   const findings = pr.findings ?? [];
   let end = [];
   if (findings.length > 0) {
@@ -121,14 +148,31 @@ export function findingsSection(pr, drafts, { controls, busy, onKept, showPlace,
   section.append(
     findings.length === 0
       ? el("p", "empty work-empty-inline", noFindingsText(pr.status))
-      : cardList(
-          findings.map((finding) =>
-            findingCard(pr, finding, drafts.draftOf(pr), { busy, onKept, showPlace, onRedraw }),
-          ),
-        ),
+      : cardList(cards.map((each) => (placed.has(each) ? findingRow(each, showPlace) : each.node))),
   );
 
   return section;
+}
+
+// What the finding of card `each` says, in one line that goes to the card in the diff.
+function findingRow(each, showPlace) {
+  const { finding, text, path, line } = each;
+  const { id } = finding;
+  const row = plainButton(`work-finding-row${each.isKept() ? "" : " is-excluded"}`);
+  each.row = row;
+  row.dataset.focusKey = `finding-row:${id}`;
+  row.title = `Show it at ${path}:${line}`;
+  row.append(
+    el("span", "run-id work-finding-id", id),
+    fillInlineMarkdown(el("span", "work-finding-row-text"), firstLine(text), {
+      files: false,
+      links: false,
+    }),
+    el("span", "runs-finding-where", `${path}:${line}`),
+  );
+  row.addEventListener("click", () => showPlace(path, line));
+
+  return row;
 }
 
 function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) {
@@ -200,13 +244,27 @@ function findingCard(pr, finding, draft, { busy, onKept, showPlace, onRedraw }) 
   return node;
 }
 
-// The section of the comments written on the diff of review `pr`, or null when there is none and
-// they could be read. `busy` is as for the findings, and `error` what the page says already.
-export function commentsSection(pr, drafts, { busy, error, onRetry, onRedraw }) {
+// The cards of the comments written on the diff of review `pr`, as `findingCards` has those of the
+// findings.
+export function commentCards(pr, drafts, { busy, onRedraw }) {
   const pull = drafts.pullOf(pr.number);
-  if (pull.comments.length === 0 && !pull.error) return null;
 
-  const section = cardSection("comments", "Manual PR Diff Comments", pull.comments.length);
+  return pull.comments.map((comment, index) => ({
+    path: comment.path,
+    line: comment.line,
+    side: comment.side || "RIGHT",
+    commit: comment.commit,
+    node: commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }),
+  }));
+}
+
+// The section of the comments written on the diff of review `pr` whose `cards` stand nowhere in
+// it, or null when there is none and all could be read. `error` is what the page says already.
+export function commentsSection(pr, drafts, cards, { error, onRetry }) {
+  const pull = drafts.pullOf(pr.number);
+  if (cards.length === 0 && !pull.error) return null;
+
+  const section = cardSection("comments", "Manual PR Diff Comments", cards.length);
   if (pull.error) {
     const banner = el("div", "hub-banner tone-error");
     const says = error === pull.error ? "Could not load saved manual comments." : pull.error;
@@ -216,15 +274,7 @@ export function commentsSection(pr, drafts, { busy, error, onRetry, onRedraw }) 
     section.append(banner);
   }
 
-  if (pull.comments.length > 0) {
-    section.append(
-      cardList(
-        pull.comments.map((comment, index) =>
-          commentCard(pr, comment, index, { pull, drafts, busy, onRedraw }),
-        ),
-      ),
-    );
-  }
+  if (cards.length > 0) section.append(cardList(cards.map(({ node }) => node)));
 
   return section;
 }
