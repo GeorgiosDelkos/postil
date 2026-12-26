@@ -411,7 +411,6 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     ownerPipeline: pipeline,
     thread: prThread,
     reviewCiNext: reviewCi.next,
-    checksFailing: reviewCi.checksFailing,
     hasPr,
     skippedByLocalEnd,
   });
@@ -490,7 +489,6 @@ function buildPrTimeline(item, nowMs) {
     ownerPipeline: pipeline,
     thread,
     reviewCiNext: reviewCi.next,
-    checksFailing: reviewCi.checksFailing,
     hasPr: true,
     skippedByLocalEnd: false,
     // As the Merge stage's dock merges by the work (hub-stages.js, `availableEmbeddedKeyForStage`).

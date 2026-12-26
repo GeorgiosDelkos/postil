@@ -3,8 +3,10 @@
 
 import { onLines } from "./note-place.js";
 
-// The files of `patch`, in its order. Each is `{ path, status, binary, tooLarge, added, removed,
-// hunks }`: `status` is "added", "deleted" or "modified"; a hunk is `{ header, oldStart,
+// The files of `patch`, in its order. Each is `{ path, from, modes, status, binary, tooLarge,
+// added, removed, hunks }`: `from` is the path of a renamed file before, else null;
+// `modes` is `[old, new]` as git spells them when the file's mode changed, else null; `status` is
+// "added", "deleted" or "modified"; a hunk is `{ header, oldStart,
 // oldCount, newStart, newCount, lines }`, with its header's ranges, and a line is `{ kind, old,
 // new, text }` with `kind` "context", "add" or "del" and the line numbers it has on each side
 // (null on the side it is not on). A side with no lines (a new file's old side, a deleted or
@@ -23,6 +25,8 @@ export function parsePatch(patch, tooLarge = []) {
     if (line.startsWith("diff --git ")) {
       file = {
         path: pathOf(line),
+        from: null,
+        modes: null,
         status: "modified",
         binary: false,
         tooLarge: false,
@@ -42,6 +46,11 @@ export function parsePatch(patch, tooLarge = []) {
       if (line.startsWith("new file mode")) file.status = "added";
       else if (line.startsWith("deleted file mode")) file.status = "deleted";
       else if (line.startsWith("Binary files ")) file.binary = true;
+      else if (line.startsWith("old mode ")) file.modes = [line.slice("old mode ".length), ""];
+      else if (line.startsWith("new mode ") && file.modes)
+        file.modes[1] = line.slice("new mode ".length);
+      else if (line.startsWith("rename from "))
+        file.from = unquote(line.slice("rename from ".length));
       else if (line.startsWith("rename to ")) file.path = unquote(line.slice("rename to ".length));
       else if (line.startsWith("copy to ")) file.path = unquote(line.slice("copy to ".length));
       else if (line.startsWith("+++ ") && line !== "+++ /dev/null")

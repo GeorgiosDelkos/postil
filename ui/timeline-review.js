@@ -7,6 +7,7 @@ import {
   closedWords,
   isConflictingPr,
   mergeHold,
+  prStanding,
   reviewNeed,
   summarizePrReadiness,
   unpushedState,
@@ -467,6 +468,15 @@ function unreviewedSays(standing) {
 // How a pull request is merged where its repository allows no merge commit.
 const MERGE_SAYS = { squash: "Squashed into one commit", rebase: "Rebased onto the base branch" };
 
+// What stands in the way of a merge, by how GitHub says that the pull request stands
+// (hub.js, `prStanding`).
+const IN_THE_WAY = {
+  conflicts: "Conflicts with the base branch",
+  failing: "Checks fail",
+  action: "A check waits for approval",
+  running: "Checks are still running",
+};
+
 // `mergesHere`: the work that opened the pull request merges it, and is retired with it; else
 // Postil merges it by its number, while the Hub lists it. An issue's own thread is that work
 // when it holds the record.
@@ -475,7 +485,6 @@ export function buildMergeStage({
   ownerPipeline,
   thread,
   reviewCiNext,
-  checksFailing = false,
   hasPr,
   skippedByLocalEnd,
   mergesHere = null,
@@ -491,6 +500,11 @@ export function buildMergeStage({
   } = pullRequestFacts(prItem, pr);
 
   const hold = mergeHold(prItem, { answered: reviewCiNext === "merge" });
+
+  const standing = prStanding(prItem);
+  const inTheWay = prItem?.settling ? "Waiting for its CI checks" : IN_THE_WAY[standing];
+  // Failing checks are the engineer's to fix, whatever else GitHub waits for.
+  const isHeld = hold && (standing !== "failing" || hold.id === "queue");
 
   let state = "upcoming";
   let headline = "Auto-retires once merged";
@@ -518,10 +532,12 @@ export function buildMergeStage({
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
-  } else if (hasPr && prOpen && hold) {
+  } else if (hasPr && prOpen && isHeld) {
     headline = hold.says;
-  } else if (hasPr && prOpen && reviewCiNext === "review" && !checksFailing) {
-    if (!isConflictingPr(prItem)) headline = "Can be merged, but a review comes first";
+  } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {
+    headline = inTheWay;
+  } else if (hasPr && prOpen && reviewCiNext === "review") {
+    headline = "Can be merged, but a review comes first";
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;

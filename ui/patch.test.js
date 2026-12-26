@@ -473,3 +473,18 @@ test("intralinePairs never cuts an emoji in half", () => {
   const tail = intralinePairs([line("del", "x\u{1F600}"), line("add", "x\u{2F600}")]);
   assert.deepEqual(tail.get(0), { start: 1, end: 3 });
 });
+
+test("a renamed file keeps its old path, and a changed mode both", () => {
+  const files = parsePatch(
+    'diff --git "a/caf\\303\\251 b.txt" b/new name.txt\nold mode 100644\nnew mode 100755\n' +
+      'similarity index 100%\nrename from "caf\\303\\251 b.txt"\nrename to new name.txt\n' +
+      "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n",
+  );
+  assert.deepEqual(
+    files.map(({ path, from, modes }) => [path, from, modes]),
+    [
+      ["new name.txt", "café b.txt", ["100644", "100755"]],
+      ["b.txt", null, null],
+    ],
+  );
+});

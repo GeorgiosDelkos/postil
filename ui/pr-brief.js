@@ -99,6 +99,16 @@ export function verdictOf(item, reviewed = false) {
   }[reviewNeed(item)];
 }
 
+// What changed of `file` (patch.js, `parsePatch`) besides its lines, or null when that is nothing:
+// where it was before, and its mode, which says whether it can be run.
+export function movedSays({ from, modes }) {
+  const says = [];
+  if (from) says.push(`Was ${from}`);
+  if (modes) says.push(`Mode ${modes.join(" → ")}`);
+
+  return says.join(" · ") || null;
+}
+
 export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   // By pull request, commit and base: `{ files, cut, error }`, empty while it is read.
   const diffs = new Map();
@@ -321,7 +331,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     row.dataset.path = file.path;
     const head = el("summary", `tone-${tone}`);
     head.dataset.focusKey = `brief-file:${file.path}`;
-    head.title = `${word}: ${file.path}`;
+    const moved = movedSays(file);
+    head.title = [`${word}: ${file.path}`, moved].filter(Boolean).join("\n");
     const cut = file.path.lastIndexOf("/") + 1;
     const path = el("span", "brief-file-path");
     path.append(el("span", "brief-quiet", file.path.slice(0, cut)), file.path.slice(cut));
@@ -331,6 +342,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
       el("span", "is-removed", `−${file.removed}`),
     );
     head.append(uiIcon(icon), path);
+    if (moved) head.append(el("span", "brief-quiet", file.from ? "Renamed" : "Mode changed"));
     if (notes.length > 0) {
       const flag = el("span", "brief-flag");
       flag.append(uiIcon("eye"), el("span", "", "Look here"));
@@ -352,6 +364,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
         row.append(says);
       }
 
+      if (moved) row.append(el("div", "brief-says", moved));
+
       const box = el("div", "brief-diff");
       row.append(box);
       drawLines(box, file, 0, FILE_LINES);
@@ -368,7 +382,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   function drawLines(box, file, start, most) {
     const entries = file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
     if (entries.length === 0) {
-      const says = file.binary ? "Not a text file" : "Renamed, or its mode changed: no line did";
+      const isWhole = file.status !== "modified";
+      const says = file.binary ? "Not a text file" : isWhole ? "An empty file" : "No line changed";
       box.append(el("div", "brief-says", says));
 
       return;
