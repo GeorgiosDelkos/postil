@@ -3,6 +3,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, plainButton } from "./dom.js";
+import { movedSays, noLinesSays } from "./patch.js";
 import { reviewEditor } from "./pr-review-editor.js";
 import { movedSinceReview, shownCommit } from "./reviews-overview.js";
 import { showToast } from "./toast.js";
@@ -260,12 +261,14 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
       el("span", "changes-stats", `+${file.added} -${file.removed}`),
     );
     fileBox.append(head);
+    const says = [movedSays(file), file.hunks.length === 0 && noLinesSays(file)].filter(Boolean);
+    if (says.length > 0) fileBox.append(el("div", "changes-file-says", says.join(" · ")));
     const isWritten = pull.composer?.pipeline === pr.id && pull.composer.path === file.path;
     if (view.expandedFiles.has(file.path) || isWritten) {
       drawLines(fileBox, file, 0, Number.POSITIVE_INFINITY);
     } else if (left > 0) {
       left -= drawLines(fileBox, file, 0, Math.min(FIRST_LINES_OF_FILE, left));
-    } else {
+    } else if (file.hunks.length > 0) {
       const lines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
       fileBox.append(moreButton(fileBox, file, 0, `Show diff (${countText(lines, "line")})`));
     }

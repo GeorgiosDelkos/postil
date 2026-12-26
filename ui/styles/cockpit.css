@@ -2484,6 +2484,7 @@ button.sheet-row:hover {
 
 .brief-says {
   display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
