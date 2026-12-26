@@ -28,6 +28,9 @@ const ALERT_TITLES = {
   caution: "Caution",
 };
 
+// A text longer than this, what it folds itself aside, is folded where it is shown.
+const LONG_TEXT = { chars: 1400, lines: 22 };
+
 // What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
 // holds each block's `{ key, node, built }`; the first `frozen` of them are the blocks of
 // the text's first `frozenLen` characters, which end at a settled boundary
@@ -150,6 +153,33 @@ export function markdownView(text, className = "", options = undefined) {
   const view = el("div", className ? `run-message ${className}` : "run-message");
   fillMarkdown(view, text, options);
   return view;
+}
+
+// The text `body` of a pull request or a comment without what its writer left for programs:
+// Dependabot's comments, which Markdown spells as links to nowhere, HTML comments outside of
+// code, and the line breaks after a folded part.
+export function wordsOf(body) {
+  const text = body ?? "";
+  // Up to the last comment's end, so that each that opens here closes too: a text of comments
+  // never closed is not read to its end once for each.
+  const at = text.lastIndexOf("-->") + 1;
+  const end = at === 0 ? 0 : at + 2;
+  const uncommented = text
+    .slice(0, end)
+    .replace(/^(```|~~~)[^]*?(?:^\1|(?![^]))|<!--[^]*?-->/gm, (part, fence) => (fence ? part : ""));
+
+  return (uncommented + text.slice(end))
+    .replace(/^\[\/\/\]: # .*$/gm, "")
+    .replace(/<\/details>\s*(?:<br\s*\/?>\s*)+/gi, "</details>\n\n")
+    .trim();
+}
+
+// Whether `text` is folded at first. What stands in `<details>` is folded as it is, and does not
+// count.
+export function isLongText(text, { chars, lines } = LONG_TEXT) {
+  const shown = text.replace(/<details\b[\s\S]*?<\/details>/gi, "");
+
+  return shown.length > chars || shown.split("\n").length > lines;
 }
 
 // `text` an agent wrote, as Markdown under the small `label` that says what it is (a

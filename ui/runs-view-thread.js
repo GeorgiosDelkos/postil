@@ -7,6 +7,7 @@ import { el, errorText, postilCheckbox, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
+import { commentLink, commentPlace } from "./pr-comments.js";
 import { asSent, commenterOf, commentThreads } from "./reviews-overview.js";
 import {
   autopilotStepNote,
@@ -650,15 +651,6 @@ export function threadWork({
     });
   }
 
-  // Where review comment `comment` was made, in words.
-  function commentPlace({ path, line, outdated, before }) {
-    if (!path) return "General";
-
-    const age = outdated ? " (outdated)" : before ? " (before the change)" : "";
-
-    return `${path}${line ? `:${line}` : ""}${age}`;
-  }
-
   // The review comments on the pull request of thread `root`, to tick for an agent to address.
   function commentsBox(root, latestId, extras, disabled) {
     const { selectedComments: picked } = extras;
@@ -706,16 +698,8 @@ export function threadWork({
           : el("div", "comment-source", asSent(comment.body)),
       );
       row.append(box, text);
-      const url = webUrl(comment.url);
-      if (url) {
-        const link = el("a", "icon-button");
-        link.href = url;
-        link.rel = "noopener noreferrer";
-        link.title = "Open the comment on GitHub";
-        link.setAttribute("aria-label", `Open the comment by ${author} on GitHub`);
-        link.append(uiIcon("externalLink"));
-        row.append(link);
-      }
+      const link = commentLink(comment);
+      if (link) row.append(link);
 
       return row;
     };

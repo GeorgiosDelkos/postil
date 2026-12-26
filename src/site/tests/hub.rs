@@ -3985,6 +3985,43 @@ fn a_pull_request_s_diff_is_sent_by_whole_files() {
 }
 
 #[test]
+fn what_was_said_of_a_listed_pull_request_is_sent_or_its_failure_said() {
+    let repo = TempRepo::new("hub-pull-comments");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("comments-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/sh\n[ -e \"$(dirname \"$0\")/fail\" ] && exit 1\n\
+        case \"$*\" in\n\
+        *'pr view 56'*) echo '{\"comments\":[{\"body\":\"talk\",\"author\":{\"login\":\"ann\"}}],\"reviews\":[]}' ;;\n\
+        *'repo view'*) echo 'https://github.com/owner/repo' ;;\n\
+        *graphql*) echo '{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":[]}}}}}' ;;\n\
+        *) echo '[]' ;;\nesac\n";
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&bin));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
+    pull.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(&path, vec![pull]);
+
+    let uri = format!("postil://localhost/api/hub/pull/comments?repo={path}&number=");
+    let said = get_json(&site, &format!("{uri}56"));
+    assert_eq!(said.as_array().unwrap().len(), 1, "{said}");
+    assert_eq!(
+        (&said[0]["author"], &said[0]["body"]),
+        (&"ann".into(), &"talk".into())
+    );
+
+    let (status, body) = get(&site, &format!("{uri}57"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Not read: an error, not a pull request nobody wrote on.
+    fs::write(bin.join("fail"), "").unwrap();
+    let (status, body) = get(&site, &format!("{uri}56"));
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+}
+
+#[test]
 fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
     let repo = TempRepo::new("hub-open-pr-blocks");
     repo.write("a.txt", "a\n");

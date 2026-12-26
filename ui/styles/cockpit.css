@@ -2251,6 +2251,7 @@ button.sheet-row:hover {
 /* What a pull request is, for its reviewer (pr-brief.js): whether it needs a review, what it
    changes, and its words. */
 .brief,
+.brief-talk,
 .brief-changes,
 .brief-about {
   overflow: hidden;
@@ -2370,6 +2371,7 @@ button.sheet-row:hover {
   gap: 8px;
 }
 
+.brief-section-head .brief-again,
 .brief-section-head .brief-size {
   margin-left: auto;
 }
@@ -2480,6 +2482,69 @@ button.sheet-row:hover {
 .brief-more {
   display: flex;
   margin: 8px auto 0;
+}
+
+.brief-diff .changes-line.is-pointed {
+  box-shadow: inset 3px 0 0 var(--info);
+}
+
+.brief-thread {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.brief-thread > .brief-path {
+  justify-self: start;
+}
+
+.brief-comment {
+  min-width: 0;
+}
+
+.brief-comment.is-reply {
+  padding-left: 16px;
+  border-left: 2px solid var(--border);
+}
+
+.brief-comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 28px;
+}
+
+.brief-comment-head strong {
+  color: var(--text-strong);
+}
+
+.brief-comment-head .icon-button {
+  margin-left: auto;
+}
+
+.brief-comment.is-folded > .run-message {
+  max-height: 200px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, var(--canvas) 70%, transparent);
+}
+
+.brief-comment > .pill,
+.brief-talk-more > .pill {
+  display: flex;
+  margin: 8px auto 0;
+}
+
+.brief-talk-more {
+  padding-bottom: 12px;
+}
+
+.brief-resolved > summary {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
 .brief-says {

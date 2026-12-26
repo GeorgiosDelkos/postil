@@ -332,6 +332,12 @@ impl Site {
                 "GET ?repo=<path>&number=<pull request>",
                 || self.hub_pull_diff(query),
             ),
+            "/api/hub/pull/comments" => on(
+                method,
+                &Method::GET,
+                "GET ?repo=<path>&number=<pull request>",
+                || self.hub_pull_comments(query),
+            ),
             "/api/hub/issues" => on(
                 method,
                 &Method::POST,
@@ -496,17 +502,10 @@ impl Site {
             cut: usize,
         }
 
-        let repo_path = filled(query, "repo", "<path>")?;
-        let number = parse_pr_number_query(query)?;
-        let item = self
-            .hub
-            .find_item(&repo_path, WorkKind::PullRequest, number)
-            .ok_or_else(|| {
-                Error::BadRequest(format!("pull request #{number} not found in {repo_path}"))
-            })?;
+        let item = self.asked_pull(query)?;
         let (gh, search_path) = self.gh()?;
         let root = Path::new(&item.repo_path);
-        let diff = crate::github::pr_diff(&gh, root, &search_path, number)?;
+        let diff = crate::github::pr_diff(&gh, root, &search_path, item.number)?;
 
         let parts = crate::lane::sections(&diff);
         let mut shown = 0;
@@ -525,6 +524,29 @@ impl Site {
             diff: &diff[start..start + end],
             cut: parts.len() - whole,
         }))
+    }
+
+    /// Replies to `GET /api/hub/pull/comments?repo=<path>&number=<n>`: what was said on GitHub of
+    /// an open pull request of any repository the Hub lists, for the page to show its reviewer.
+    fn hub_pull_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let item = self.asked_pull(query)?;
+        let (gh, search_path) = self.gh()?;
+        let root = Path::new(&item.repo_path);
+        let comments = crate::github::pr_comments(&gh, root, &search_path, item.number)?;
+
+        Ok(to_json(&comments))
+    }
+
+    /// The pull request of the Hub that `query` names, as `repo=<path>&number=<n>`.
+    fn asked_pull(&self, query: &str) -> Result<crate::hub::HubItem> {
+        let repo_path = filled(query, "repo", "<path>")?;
+        let number = parse_pr_number_query(query)?;
+
+        self.hub
+            .find_item(&repo_path, WorkKind::PullRequest, number)
+            .ok_or_else(|| {
+                Error::BadRequest(format!("pull request #{number} not found in {repo_path}"))
+            })
     }
 
     fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {

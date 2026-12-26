@@ -15962,7 +15962,39 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     const number = new URL(route.request().url()).searchParams.get("number");
     asked.push(number);
 
-    return route.fulfill({ json: { diff: file("ci.yml", 1) + file("long.txt", 100), cut: 1 } });
+    const many = Array.from({ length: 100 }, (_, at) => file(`many/${at}.txt`, 1)).join("");
+    const diff = file("ci.yml", 1) + file("long.txt", 600) + many;
+
+    return route.fulfill({ json: { diff, cut: 1 } });
+  });
+  const comment = (id, body, more = {}) => ({
+    id,
+    body,
+    author: "ann",
+    association: "MEMBER",
+    createdAt: ago,
+    url: `https://github.com/o/r/pull/55#${id}`,
+    ...more,
+  });
+  let said = [
+    comment("c1", "Why **here**?", { path: "long.txt", line: 40 }),
+    comment("c2", "Because.", { path: "long.txt", line: 40, replyTo: "c1", author: "bob" }),
+    comment("c3", "A typo", { path: "ci.yml", line: 1, resolved: true }),
+    comment("c5", "Gone now", { path: "long.txt", line: 7, outdated: true }),
+    comment("c6", "Far down", { path: "long.txt", line: 590 }),
+    comment("c7", "Was it wrong?", { path: "ci.yml", line: 1, before: true }),
+    comment("c8", "The last file", { path: "many/99.txt", line: 1 }),
+    comment("c9", `Short. <!-- ${"state ".repeat(300)} -->`),
+    comment("c10", `${"A long line.\n\n".repeat(30)}The end.`),
+    comment("c11", "<!-- only for a bot -->"),
+  ];
+  const listens = [];
+  await page.route(/\/api\/hub\/pull\/comments/, (route) => {
+    listens.push(new URL(route.request().url()).searchParams.get("number"));
+
+    return said
+      ? route.fulfill({ json: said })
+      : route.fulfill({ status: 502, body: "gh is offline" });
   });
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -15980,12 +16012,12 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   // Its files are closed, being long; the place to look at opens its own, with the note in it.
   await hub.locator(".brief-file").nth(1).waitFor();
   assert.equal(await hub.locator(".brief-file[open]").count(), 0);
-  await hub.locator(".brief-path").click();
+  await brief.locator(".brief-path").click();
   const open = hub.locator(".brief-file[open]");
   assert.equal(await open.getAttribute("data-path"), "ci.yml");
   assert.equal(await open.locator(".brief-note").innerText(), "The commit it is pinned to");
   assert.equal(await open.locator(".changes-line.add .changes-text").innerText(), "new");
-  assert.match(await hub.locator(".brief-changes").innerText(), /1 more file on GitHub/);
+  assert.match(await hub.locator(".brief-changes").innerText(), /3 more files on GitHub/);
 
   const about = hub.locator(".brief-about");
   assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
@@ -16000,6 +16032,62 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await about.locator("details[open]").count(), 1);
   assert.deepEqual(asked, ["55"]);
 
+  // What others said: the open conversation with its reply, the resolved one folded.
+  const talk = hub.locator(".brief-talk");
+  assert.match(await talk.innerText(), /7 open · 1 resolved[\s\S]*@ann[\s\S]*@bob[\s\S]*Because/);
+  assert.equal(await talk.locator(".brief-thread").count(), 5);
+  await talk.locator("button", { hasText: "Show all 7" }).click();
+  assert.equal(await talk.locator(".brief-thread").count(), 7);
+  const focused = () =>
+    page.evaluate(() => document.activeElement.closest(".brief-thread")?.innerText);
+  assert.match(await focused(), /Short\./);
+
+  // Only a comment that is long to read is folded.
+  const long = talk.locator(".brief-comment", { hasText: "The end." });
+  assert.equal(await talk.locator(".is-folded").count(), 1);
+  await long.locator("button", { hasText: "Show all" }).click();
+  assert.equal(await talk.locator(".is-folded").count(), 0);
+  assert.equal(await talk.locator("strong", { hasText: /^here$/ }).count(), 1);
+  await talk.locator("summary").click();
+  await talk.locator(".brief-resolved .brief-thread", { hasText: "A typo" }).waitFor();
+
+  // Its place opens the file at the line.
+  await talk.locator(".brief-path", { hasText: "long.txt:40" }).click();
+  const pointed = hub.locator(".brief-file[open] .is-pointed");
+  assert.equal(await pointed.getAttribute("data-new"), "40");
+
+  // So it does past the lines drawn at first, on the old side, and in a file past those listed;
+  // an outdated one opens the file alone.
+  await talk.locator(".brief-path", { hasText: "long.txt:590" }).click();
+  assert.equal(await pointed.getAttribute("data-new"), "590");
+  await talk.locator(".brief-path", { hasText: "long.txt:7 (outdated)" }).click();
+  assert.equal(await pointed.count(), 0);
+  await talk.locator(".brief-path", { hasText: "ci.yml:1 (before the change)" }).click();
+  assert.equal(await pointed.getAttribute("data-old"), "1");
+  await talk.locator(".brief-path", { hasText: "many/99.txt:1" }).click();
+  await hub.locator('.brief-file[open][data-path="many/99.txt"] .is-pointed').waitFor();
+
+  // Read again once GitHub says it changed, what was opened staying open; a failure keeps what
+  // was read, and says so.
+  assert.deepEqual(listens, ["55"]);
+  said = [...said, comment("c4", "One more thing")];
+  const readingAt = async () => (await pointed.boundingBox()).y;
+  const wasAt = await readingAt();
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T10:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await talk.locator(".brief-thread", { hasText: "One more thing" }).waitFor();
+  assert.equal(await talk.locator(".brief-resolved[open]").count(), 1);
+  assert.ok(Math.abs((await readingAt()) - wasAt) < 2, "what is read stays in its place");
+  const later = said;
+  said = null;
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T11:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await talk.locator(".brief-says", { hasText: "gh is offline" }).waitFor();
+  assert.equal(await talk.locator(".brief-thread", { hasText: "One more thing" }).count(), 1);
+  said = later;
+  await talk.locator("button", { hasText: "Try again" }).click();
+  await talk.locator(".brief-says").waitFor({ state: "detached" });
+
   await step("merge").click();
   const dock = hub.locator(".dock-acts");
   await dock.locator(".is-main", { hasText: "Review" }).waitFor();
@@ -16007,9 +16095,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await brief.count(), 1);
 
   // However long the reason, the page stays as wide as the window.
-  const { brief: said } = items[0];
+  const { brief: evaluated } = items[0];
   const reason = "It changes what is run. ".repeat(10);
-  items = items.map((each, at) => (at === 0 ? { ...each, brief: { ...said, reason } } : each));
+  items = items.map((each, at) => (at === 0 ? { ...each, brief: { ...evaluated, reason } } : each));
   await page.evaluate(() => window.postil.hubChanged());
   await step("review_ci").click();
   await hub.locator(".spine-say", { hasText: "It changes what is run." }).waitFor();

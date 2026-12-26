@@ -19,7 +19,6 @@ import {
   section,
   wasSettled,
 } from "./runs-view-parts.js";
-import { isLongText } from "./pr-brief.js";
 import { threadWork } from "./runs-view-thread.js";
 import {
   confirmPill,
@@ -45,6 +44,7 @@ import { showToast } from "./toast.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { shortPlace } from "./note-place.js";
+import { isLongText } from "./markdown-view.js";
 import { notesPanel } from "./notes-panel.js";
 import { whoRuns } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
