@@ -194,7 +194,9 @@ export function buildReviewAndCiStage({
     } else if (isFollowUpLive) {
       state = "active";
       next = "work";
-      headline = "Applying PR follow-up fixes…";
+      headline = liveRun.readOnly
+        ? "Answering your question about it…"
+        : "Applying PR follow-up fixes…";
       subline = runAgentSubline(liveRun, null, nowMs);
     } else if (prReviewLive) {
       const stage = prPipeline.stages?.[prPipeline.currentStage ?? 0] ?? null;
@@ -477,6 +479,17 @@ const IN_THE_WAY = {
   running: "Checks are still running",
 };
 
+// What a merge waits for here, by what the Review stage is to do next (`buildReviewAndCiStage`).
+const COMES_FIRST = {
+  respond: "Your answer comes first",
+  work: "The work on it comes first",
+  wait: "Its review is not done yet",
+  push: "A fix is still to be pushed",
+  review: "Can be merged, but a review comes first",
+  fix: "What its review found comes first",
+  submit: "Its review is still to be posted",
+};
+
 // `mergesHere`: the work that opened the pull request merges it, and is retired with it; else
 // Postil merges it by its number, while the Hub lists it. An issue's own thread is that work
 // when it holds the record.
@@ -485,6 +498,7 @@ export function buildMergeStage({
   ownerPipeline,
   thread,
   reviewCiNext,
+  isReviewLive,
   hasPr,
   skippedByLocalEnd,
   mergesHere = null,
@@ -536,8 +550,10 @@ export function buildMergeStage({
     headline = hold.says;
   } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {
     headline = inTheWay;
-  } else if (hasPr && prOpen && reviewCiNext === "review") {
-    headline = "Can be merged, but a review comes first";
+  } else if (hasPr && prOpen && COMES_FIRST[reviewCiNext]) {
+    // With no review at work it is GitHub's checks that are waited for, told by their sum alone.
+    const isByChecks = reviewCiNext === "wait" && !isReviewLive;
+    headline = isByChecks ? IN_THE_WAY.running : COMES_FIRST[reviewCiNext];
   } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`;

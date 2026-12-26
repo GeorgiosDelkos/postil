@@ -1196,6 +1196,29 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const required = evaluated(true, { reviewDecision: "REVIEW_REQUIRED" });
   assert.deepEqual(says(required).slice(0, 3), ["attention", "fail", "review"]);
 
+  // With a review of Postil's under way or not posted, it says so too.
+  const withReview = (extra) => {
+    const reader = { id: "R9", kind: "pullRequest", status: "completed", stages: [], ...extra };
+    const { stages } = buildItemTimeline({ ...pr(), pipeline: reader });
+
+    return stages.find((s) => s.id === "merge").headline;
+  };
+  const found = [{ id: "F1", severity: "high", text: "Leaks" }];
+  const submitted = { verdict: "requestChanges", commentsCount: 1, submittedAt: 1 };
+  assert.equal(withReview({ status: "running" }), "Its review is not done yet");
+  assert.equal(withReview({ status: "needsDecision" }), "Your answer comes first");
+  assert.equal(
+    withReview({ status: "failed", writablePr: true }),
+    "The work on it comes first",
+    "a fix that failed",
+  );
+  assert.equal(mergeSays({ checks: [], checksState: "pending" }), "Checks are still running");
+  assert.equal(withReview({ findings: found }), "Its review is still to be posted");
+  assert.equal(
+    withReview({ findings: found, prReviewSubmitted: submitted }),
+    "What its review found comes first",
+  );
+
   // A review made here ends the question too, with or without checks to pass.
   const clean = pr({ headOid: "abc", checks: [], brief: { headOid: "abc", needsReview: true } });
   clean.postFixReview = {
