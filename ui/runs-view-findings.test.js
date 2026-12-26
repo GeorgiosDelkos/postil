@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { findingSelectionFor } from "./runs-view-findings.js";
+import { findingSelectionFor, openFirst } from "./runs-view-findings.js";
 
 const finding = (id, word = null) => ({ id, text: id, verdict: word && { word, text: word } });
 
@@ -23,4 +23,11 @@ test("a settled finding the engineer chose stays chosen", () => {
   chosen.get("a").selected.add("F1");
   chosen.get("a").overridden.add("F1");
   assert.deepEqual([...findingSelectionFor(chosen, "a", [finding("F1", "rejected")])], ["F1"]);
+});
+
+test("open findings come first, and none moves while their review runs", () => {
+  const order = (findings, live) => openFirst(findings, live).map(({ id }) => id);
+  const ruled = [finding("F1", "accepted"), finding("F2", "no word"), finding("F3", "rejected")];
+  assert.deepEqual(order(ruled, false), ["F2", "F1", "F3"]);
+  assert.deepEqual(order(ruled, true), ["F1", "F2", "F3"]);
 });

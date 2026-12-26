@@ -325,6 +325,8 @@ test("a run's latest review: its stages, findings, and the judge's verdict on ea
     ],
   );
   assert.equal(live.findings[0].verdict.text, "accepted - said more");
+  const writing = { ...judging, entries: [said("F1: a")] };
+  assert.equal(reviewOf("R1", [proposer, writing]).findings[0].verdict.word, "judging");
 
   const ended = reviewOf("R1", [
     proposer,
@@ -869,6 +871,16 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     findings: [],
   });
   assert.deepEqual(reviewing.facts, [{ label: "Review under way", tone: "busy" }]);
+
+  const asking = { stages: [run("R2", "ended"), run("R3", "waiting")], findings: [] };
+  assert.equal(reviewOutcome(asking).label, "Waiting for your answer…");
+  assert.deepEqual(runSummary(run("R1", "ended", [ended("end_turn")]), asking).facts, [
+    { label: "Review · waits for you", tone: "attention" },
+  ]);
+  const judged = { ...asking, findings: [finding("judging")] };
+  assert.deepEqual(runSummary(run("R1", "ended", [ended("end_turn")]), judged).facts, [
+    { label: "Review · 1 finding, waits for you", tone: "attention" },
+  ]);
 });
 
 test("a thread's summary counts the steps of every turn, as Steps does, and says in how many", () => {

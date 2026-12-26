@@ -95,7 +95,7 @@ function howItStands(turns, review, runs) {
   else if (working) icon = "working";
 
   let says;
-  if (review?.live) says = "Reviewing…";
+  if (review?.live) says = review.outcome.label;
   else if (pr.ahead) says = "Review & push";
   else if (toApply) says = "Ready to apply";
   else if (pr.state === "open") says = pr.word;

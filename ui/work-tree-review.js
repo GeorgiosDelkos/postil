@@ -2,7 +2,7 @@
 
 import { countText } from "./dom.js";
 import { isLive } from "./run.js";
-import { reviewOf, reviewOutcome } from "./run-review.js";
+import { reviewOf, reviewOutcome, WAITS_FOR_YOU } from "./run-review.js";
 import { treeNode } from "./work-tree-node.js";
 import { runMark, waitsForYou } from "./work-tree-runs.js";
 
@@ -40,6 +40,7 @@ export function peerReviewOf(id, runs) {
 function outcomeOf(stages, findingsCount) {
   const found = (word) =>
     findingsCount > 0 ? `${countText(findingsCount, "finding")} · ${word}` : word;
+  if (stages.some(waitsForYou)) return WAITS_FOR_YOU;
   if (stages.some(isLive)) return { icon: "working", tone: "live", label: "Reviewing…" };
 
   if (stages.some((stage) => stage.status === "failed")) {

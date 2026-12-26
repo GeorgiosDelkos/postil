@@ -27,7 +27,7 @@ import {
   reportOf,
   runFailure,
 } from "./run-reply.js";
-import { reviewKey, reviewOutcome } from "./run-review.js";
+import { reviewKey, reviewOutcome, WAITS_FOR_YOU } from "./run-review.js";
 
 // The run a note's status comes from, or null: the run it was marked sent in, else the live
 // run when that one carries it (notes are marked sent only once the agent takes the turn).
@@ -455,9 +455,11 @@ function checksFact(name, rows, live) {
 // still under way.
 function reviewFact(review) {
   const live = review.stages.some((stage) => isLive(stage));
+  const outcome = reviewOutcome(review);
+  const waits = outcome === WAITS_FOR_YOU;
   const found = review.findings.length;
   if (found === 0) {
-    const outcome = reviewOutcome(review);
+    if (waits) return { label: "Review · waits for you", tone: "attention" };
     if (live) return { label: "Review under way", tone: "busy" };
     if (outcome.tone === "failed") return { label: "Review · failed", tone: "failed" };
     if (outcome.label === "Stopped") return { label: "Review · stopped", tone: "attention" };
@@ -473,11 +475,13 @@ function reviewFact(review) {
   if (accepted) parts.push(`${accepted} accepted`);
   if (rejected) parts.push(`${rejected} rejected`);
 
-  const isDone = reviewOutcome(review).tone === "done";
+  if (waits) parts.push("waits for you");
+
+  const { tone } = outcome;
 
   return {
     label: `Review · ${parts.join(", ")}`,
-    tone: live ? "busy" : isDone ? "done" : "attention",
+    tone: ["busy", "done"].includes(tone) ? tone : "attention",
   };
 }
 
