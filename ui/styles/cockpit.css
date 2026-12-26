@@ -3071,16 +3071,55 @@ body.welcome-mode {
   --dock-room: 0px;
 }
 
-/* The dock has a row of its own here, under the panes: it covers no line of code. */
+/* The dock has a row of its own here, under the code and as wide as it: it covers no line, and
+   its edges are the code's however the panes beside it are drawn. */
 .code-dock {
+  container: code-dock / inline-size;
   position: static;
   grid-row: 3;
-  grid-column: 1 / -1;
+  grid-column: 2;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
   align-self: end;
-  justify-self: center;
-  width: min(880px, 100%);
+  width: auto;
   margin-bottom: 4px;
   transform: none;
+}
+
+/* A long label is cut before it pushes its button out of the dock. */
+.code-dock .dock-acts,
+.code-dock .send-bar,
+.code-dock #code-dock-next {
+  min-width: 0;
+}
+
+.code-dock .dock-main {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.code-dock .dock-main > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.code-dock .dock-main > :not(span) {
+  flex: none;
+}
+
+/* With no room for the files, the notes and the code each at its least (panes.js), the code
+   shrinks to less than the dock's tools need: it takes the window's width instead. */
+@media (max-width: 919px) {
+  body:not(.tray-collapsed) > .code-dock {
+    grid-column: 1 / -1;
+  }
+}
+
+/* In a narrow code column its buttons are as wide as their words, and Find keeps some room. */
+@container code-dock (width < 480px) {
+  .code-dock .dock-main,
+  .code-dock .send-bar .send {
+    min-width: 0;
+  }
 }
 
 body.hub-mode > .code-dock,
@@ -3251,6 +3290,13 @@ body.notes-margin .ln .note-chip-more {
 /* The map in a view of its own: nothing beside it, and no card around it. */
 body.map-alone {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* Its one column is the map's, the whole window: the dock keeps to the middle of it. */
+body.map-alone > .code-dock {
+  grid-column: 1;
+  justify-self: center;
+  width: min(880px, 100%);
 }
 
 body.map-alone > .left-rail,

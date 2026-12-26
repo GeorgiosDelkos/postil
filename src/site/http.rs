@@ -212,6 +212,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/hub-triage.js", "text/javascript"),
     page_file!("/pr-brief.js", "text/javascript"),
     page_file!("/pr-comments.js", "text/javascript"),
+    page_file!("/publish-sheet.js", "text/javascript"),
     page_file!("/hub-view.js", "text/javascript"),
     page_file!("/hub-work.js", "text/javascript"),
     page_file!("/hub-work-keys.js", "text/javascript"),

@@ -4156,6 +4156,237 @@ fn open_pr_blocks_uncached_issue_and_existing_plan_turns_and_judging() {
     assert!(body.contains("PR #93"), "{body}");
 }
 
+/// A site on `repo` whose `gh repo create` sets `origin` to a github.com address that git
+/// reads as the folder `origin.git` beside the fake `gh`, which the test makes, or not.
+fn site_creating_repos(repo: &TempRepo) -> (Site, PathBuf) {
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\n\
+         d=$(dirname \"$0\")\n\
+         [ \"$1 $2\" = \"repo create\" ] || exit 1\n\
+         [ \"$(git rev-parse --git-dir)\" = .git ] || exit 1\n\
+         echo \"$*\" >> \"$d/calls\"\n\
+         [ -f \"$d/fail-early\" ] && exit 1\n\
+         git config \"url.$d/origin.git.insteadOf\" https://github.com/me/tool.git\n\
+         git remote add origin https://github.com/me/tool.git\n\
+         [ -f \"$d/fail-late\" ] && exit 1\n\
+         echo https://github.com/me/tool\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(repo, "echo", std::slice::from_ref(&gh));
+
+    (site, gh)
+}
+
+/// What `git` prints for `args`, run in `dir`.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Asks to put the project at `root` on GitHub as `tool`, pushing what is checked out now.
+fn publish(site: &Site, root: &Path) -> (StatusCode, serde_json::Value) {
+    let (_, info) = get(site, "postil://localhost/api/repo");
+    let info: serde_json::Value = serde_json::from_str(&info).unwrap();
+    let shown = serde_json::json!({
+        "branch": info["branch"], "head": info["localOnly"]["head"],
+    });
+
+    publish_shown(site, root, &shown)
+}
+
+/// As [`publish`], for a page that showed `shown`.
+fn publish_shown(
+    site: &Site,
+    root: &Path,
+    shown: &serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let body = serde_json::json!({
+        "root": root, "name": "tool", "public": false, "shown": shown,
+    });
+    let (status, reply) = post(
+        site,
+        "postil://localhost/api/hub/publish",
+        &body.to_string(),
+    );
+
+    (status, serde_json::from_str(&reply).unwrap_or(reply.into()))
+}
+
+fn local_only(site: &Site) -> serde_json::Value {
+    let (_, body) = get(site, "postil://localhost/api/repo");
+    let info: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+    info["localOnly"].clone()
+}
+
+#[test]
+fn a_project_with_no_remote_is_put_on_github_pushed_and_listed_on_the_hub() {
+    let repo = TempRepo::new("hub-publish");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    let bare = gh.join("origin.git");
+    git_in(&gh, &["init", "--quiet", "--bare", "origin.git"]);
+    let root = repo.root.canonicalize().unwrap();
+    assert!(local_only(&site)["head"].is_string());
+
+    // Asked of a project no longer open, it makes nothing.
+    let (status, _) = publish(&site, Path::new("/elsewhere"));
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!gh.join("calls").exists());
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["url"], "https://github.com/me/tool");
+    assert!(reply["pushError"].is_null(), "{reply}");
+    let head = git_in(&root, &["rev-parse", "HEAD"]);
+    let branch = git_in(&root, &["branch", "--show-current"]);
+    assert_eq!(git_in(&bare, &["rev-parse", branch.trim()]), head);
+    let upstream = git_in(&root, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
+    assert_eq!(upstream.trim(), format!("origin/{}", branch.trim()));
+    assert!(site.hub.is_monitored(&root.to_string_lossy()));
+    assert!(local_only(&site).is_null());
+
+    // It has a remote now: a second repository is not made.
+    let (status, _) = publish(&site, &root);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+}
+
+#[test]
+fn a_repository_made_on_github_is_listed_though_its_push_fails() {
+    let repo = TempRepo::new("hub-publish-no-push");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    // No `origin.git` to push to.
+    let (site, _gh) = site_creating_repos(&repo);
+    let root = repo.root.canonicalize().unwrap();
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_string(), "{reply}");
+    assert!(site.hub.is_monitored(&root.to_string_lossy()));
+}
+
+#[test]
+fn what_is_pushed_to_github_is_what_the_page_showed_or_nothing_is_made() {
+    let repo = TempRepo::new("hub-publish-moved");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    let root = repo.root.canonicalize().unwrap();
+    let head = local_only(&site)["head"].clone();
+
+    // A commit made, and a branch switched to, since the page was drawn.
+    let trunk = |head| serde_json::json!({ "branch": "trunk", "head": head });
+    let (status, _) = publish_shown(&site, &root, &trunk(serde_json::Value::Null));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    git_in(&root, &["checkout", "--quiet", "-b", "wip"]);
+    let (status, _) = publish_shown(&site, &root, &trunk(head));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!gh.join("calls").exists());
+}
+
+#[test]
+fn a_linked_worktree_is_put_on_github_from_its_main_checkout_and_pushes_its_own_branch() {
+    let repo = TempRepo::new("hub-publish-worktree");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    git_in(&gh, &["init", "--quiet", "--bare", "origin.git"]);
+    let linked = gh.join("linked");
+    let to = linked.to_string_lossy();
+    git_in(
+        &repo.root,
+        &["worktree", "add", "--quiet", "-b", "side", &to],
+    );
+    let linked = linked.canonicalize().unwrap();
+    site.open(Repo::open(&linked).unwrap(), LiveRun::Stop)
+        .unwrap();
+
+    let (status, reply) = publish(&site, &linked);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_null(), "{reply}");
+    let pushed = git_in(
+        &gh.join("origin.git"),
+        &["branch", "--list", "--format=%(refname:short)"],
+    );
+    assert_eq!(pushed.trim(), "side");
+}
+
+#[test]
+fn a_gh_that_fails_once_origin_is_set_has_made_the_repository() {
+    let repo = TempRepo::new("hub-publish-late");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    fs::write(gh.join("fail-late"), "").unwrap();
+    let root = repo.root.canonicalize().unwrap();
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_string(), "{reply}");
+    assert!(site.hub.is_monitored(&root.to_string_lossy()));
+}
+
+#[test]
+fn a_gh_that_makes_no_repository_is_an_error_and_lists_nothing() {
+    let repo = TempRepo::new("hub-publish-early");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    fs::write(gh.join("fail-early"), "").unwrap();
+    let root = repo.root.canonicalize().unwrap();
+
+    let (status, reply) = publish(&site, &root);
+    assert!(!status.is_success(), "{reply}");
+    assert!(!site.hub.is_monitored(&root.to_string_lossy()));
+    assert!(local_only(&site)["head"].is_string(), "still offered");
+}
+
+#[test]
+fn a_detached_head_is_put_on_github_with_nothing_pushed() {
+    let repo = TempRepo::new("hub-publish-detached");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let (site, gh) = site_creating_repos(&repo);
+    git_in(&gh, &["init", "--quiet", "--bare", "origin.git"]);
+    let root = repo.root.canonicalize().unwrap();
+    git_in(&root, &["checkout", "--quiet", "--detach"]);
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_null(), "{reply}");
+    assert_eq!(git_in(&gh.join("origin.git"), &["for-each-ref"]), "");
+}
+
+#[test]
+fn a_new_project_with_no_commit_is_put_on_github_with_nothing_pushed() {
+    let repo = TempRepo::new("hub-publish-empty");
+    repo.write("a.txt", "hello\n");
+    let (site, _gh) = site_creating_repos(&repo);
+    let root = repo.root.canonicalize().unwrap();
+    // The site was made on a commit: back to a branch with none.
+    git_in(&root, &["symbolic-ref", "HEAD", "refs/heads/fresh"]);
+    assert_eq!(local_only(&site), serde_json::json!({ "head": null }));
+
+    let (status, reply) = publish(&site, &root);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["pushError"].is_null(), "{reply}");
+    assert!(site.hub.is_monitored(&root.to_string_lossy()));
+}
+
 #[test]
 fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
     let repo = TempRepo::new("hub-close-issue");

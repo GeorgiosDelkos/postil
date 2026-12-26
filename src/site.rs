@@ -47,7 +47,7 @@ use self::http::{
     query_value, required, to_json,
 };
 use self::views::{
-    EditNote, FileView, HighlightBatchBody, HighlightBody, HighlightView, LiveRun,
+    EditNote, FileView, HighlightBatchBody, HighlightBody, HighlightView, LiveRun, LocalOnly,
     MAX_HIGHLIGHT_BATCH, OpenEditorBody, RepoInfo,
 };
 use crate::agents::{self, Scanner};
@@ -958,6 +958,10 @@ impl Site {
         });
         let (files, file_status) = files_and_status?;
         let files = crate::repo::with_staged_deletions(files, &file_status);
+        // What cannot be read is not "none": the page would offer what it cannot do.
+        let is_local = repo.has_no_remote().unwrap_or(false) && repo.main_checkout().is_some();
+        let head = if is_local { repo.head().ok() } else { None };
+        let local_only = head.map(|head| LocalOnly { head });
         let info = RepoInfo {
             name: repo.name(),
             root: repo.root().to_string_lossy().into_owned(),
@@ -966,6 +970,7 @@ impl Site {
             bench: self.bench.as_deref(),
             warning,
             memory_repo,
+            local_only,
             file_status,
         };
 
