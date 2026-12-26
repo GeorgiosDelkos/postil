@@ -6,8 +6,8 @@ import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
 import { countText, el, plainButton } from "./dom.js";
 import { markReadyPill } from "./mark-ready.js";
-import { commentsSection, findingsSection } from "./pr-review-cards.js";
-import { diffSection, showInDiff } from "./pr-review-diff.js";
+import { commentsSection, findingsSection, holdsEdit } from "./pr-review-cards.js";
+import { diffSection, holdsComment, showInDiff } from "./pr-review-diff.js";
 import { reviewDrafts } from "./pr-review-drafts.js";
 import { reviewPoster } from "./pr-review-post.js";
 import {
@@ -279,8 +279,27 @@ export function prReviewPanel({
 
     const isLoading = drafts.pullOf(pr.number).loading;
     const isOff = doing !== null || unrecorded || isLoading;
+    // What is still being written would not be in the review, or be there as it was before.
+    const isHeld = () => {
+      const pull = drafts.pullOf(pr.number);
+      const held = [drafts.draftOf(pr), pull].find((each) => holdsEdit(each, { isPosting: true }));
+      // One begun in another review of the pull request goes with that one.
+      const isComment = !held && pull.composer?.pipeline === pr.id && holdsComment(pull);
+      if (!held && !isComment) return false;
+
+      const writing = held ? held.editing : pull.composer;
+      if (held || drafts.viewOf(pr).open) {
+        writing.show();
+      } else {
+        writing.isShown = false;
+        drafts.toggleDiff(pr);
+      }
+
+      return true;
+    };
     const run = () => {
       if (pendingFix) return poster.retryFix(pr);
+      if (isHeld()) return null;
       if (fixes && posted) return poster.fix(pr, refs);
 
       return poster.post(pr, fixes ? refs : null);
@@ -298,7 +317,10 @@ export function prReviewPanel({
     else if (isEmpty) post.title = "Keep at least one comment or write a summary before posting.";
     if (leads) post.classList.add("dock-main");
 
-    const postOnly = pill(posted ? "Post again" : "Post only", () => void poster.post(pr), {
+    const postAlone = () => {
+      if (!isHeld()) void poster.post(pr);
+    };
+    const postOnly = pill(posted ? "Post again" : "Post only", postAlone, {
       key: `pr-post-only:${pr.id}`,
       disabled: isOff,
     });

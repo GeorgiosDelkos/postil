@@ -5153,6 +5153,8 @@ test("comments on a run's changes are kept, edited and sent as one follow-up", a
   await comment.getByRole("button", { name: "Edit" }).click();
   assert.equal(await inline.locator("textarea").inputValue(), "Say more.");
   await inline.locator("textarea").fill("Say much more.");
+  await inline.locator("textarea").press("Escape");
+  await inline.getByText("Save or cancel this comment before leaving it.").waitFor();
 
   // Being written, it holds the others back.
   await bar.getByRole("button", { name: /^Send to / }).click();
@@ -10961,7 +10963,11 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   assert.equal(await box.inputValue(), "Keep this.");
   assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (New line)…");
 
-  // Hidden with its diff, it still holds a quit, and the quit shows it again.
+  // Hidden with its diff, it holds a post, which shows it again, and a quit, which does too.
+  await view.getByRole("button", { name: "The diff" }).click();
+  await box.waitFor({ state: "detached" });
+  await view.locator('[data-focus-key="pr-post:R-pr"]').click();
+  await box.and(page.locator(":focus")).waitFor();
   await view.getByRole("button", { name: "The diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
@@ -11186,6 +11192,25 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   // Re-check only F1 (valid finding), leave F2 unchecked, then click Post and fix.
   await view.locator('input[aria-label="Include finding F1"]').check();
   await view.getByText("Request changes").waitFor();
+
+  // A finding being edited is not posted as it was before: the edit is saved first.
+  const edited = "Fix null check, and the lock's age.";
+  const cards = view.locator(".work-pr-finding-card");
+  await cards.first().getByRole("button", { name: "Edit" }).click();
+  const box = view.locator(".work-finding-editor textarea");
+  await box.fill(edited);
+  await box.press("Escape");
+  await page.getByText("Save or cancel the text you are editing first.").waitFor();
+  await cards.nth(1).getByRole("button", { name: "Edit" }).click();
+  await box.fill("");
+  await view.getByRole("button", { name: "Post and fix" }).click();
+  await box.and(page.locator(":focus")).waitFor();
+  await box.fill(edited);
+  await view.getByRole("button", { name: "Post and fix" }).click();
+  await box.and(page.locator(":focus")).waitFor();
+  assert.equal(await box.inputValue(), edited);
+  assert.equal(postedReviews.length, 0);
+  await view.locator(".work-finding-editor").getByRole("button", { name: "Save" }).click();
   await view.getByRole("button", { name: "Post and fix" }).click();
 
   // First fix launch fails after review was posted: UI offers Retry Fix without double-posting.
@@ -11203,7 +11228,7 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   assert.equal(postedReviews.length, 1);
   assert.equal(postedReviews[0].verdict, "requestChanges");
   assert.equal(postedReviews[0].comments.length, 1);
-  assert.match(postedReviews[0].comments[0].body, /Fix null check/);
+  assert.equal(postedReviews[0].comments[0].body, edited);
 
   assert.equal(startedLanes.length, 1);
   assert.equal(startedLanes[0].lane, "easy");

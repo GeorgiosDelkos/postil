@@ -25,3 +25,44 @@ test("a review that ran again keeps what was edited, and leaves out what was pos
   drafts.draftOf(posted).excluded.delete("F1");
   assert.deepEqual(kept(posted)[0], ["F1", "edited"]);
 });
+
+test("what is being written stays in reach when its finding or its review goes", () => {
+  const drafts = reviewDrafts({ onRedraw() {} });
+  const review = (id, ...findings) => ({ id, number: 7, findings });
+  const finding = { id: "F2", text: "as found" };
+  const first = review("R1", finding);
+  const second = review("R2");
+  drafts.draftOf(first).editing = { id: "F2", text: "my words", was: "as found" };
+  drafts.pullOf(7).composer = {
+    pipeline: "R1",
+    path: "a.rs",
+    line: 1,
+    side: "RIGHT",
+    text: "Why?",
+  };
+
+  // The judge rejects the finding: its box is gone, and holds nothing.
+  drafts.forgetGone([review("R1"), second]);
+  assert.equal(drafts.draftOf(first).editing, null);
+  assert.equal(drafts.snapshotOf(first).findings[0].body, "my words", "listed again");
+  assert.equal(drafts.pullOf(7).composer.pipeline, "R1");
+
+  drafts.forgetGone([second]);
+  assert.equal(drafts.pullOf(7).composer.pipeline, "R2");
+});
+
+test("an edit of a comment that a post left behind goes on at its new place", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("{}"));
+  const drafts = reviewDrafts({ onRedraw() {} });
+  const pr = { id: "R1", number: 7, findings: [] };
+  const pull = drafts.pullOf(7);
+  const [sent, left] = [{ body: "sent" }, { body: "left" }];
+  pull.comments = [sent, left];
+  pull.editing = { index: 1, text: "left, and more", was: "left" };
+  drafts.clearPosted(pr, [sent]);
+  assert.deepEqual(pull.comments, [left]);
+  assert.deepEqual(pull.editing, { index: 0, text: "left, and more", was: "left" });
+
+  drafts.clearPosted(pr, [left]);
+  assert.equal(pull.editing, null);
+});

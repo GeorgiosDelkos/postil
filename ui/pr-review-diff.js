@@ -115,6 +115,7 @@ function drawFiles(section, files, pr, drafts) {
       rows: 2,
       focusKey: composerKey(pull.composer),
       text,
+      writing: pull.composer,
       placeholder: `Comment on ${path}:${line} (${sideLabel(side)})…`,
       saveLabel: "Add Comment",
       onInput(written) {
@@ -247,7 +248,7 @@ function drawFiles(section, files, pr, drafts) {
 
 // Whether a comment is being written on the diff of `pull`, which is said: it is to be added or
 // cancelled first.
-function holdsComment(pull) {
+export function holdsComment(pull) {
   if (!pull.composer?.text.trim()) return false;
 
   showToast("Add or cancel the comment you are writing first.", "you");
