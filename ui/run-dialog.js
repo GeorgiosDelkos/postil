@@ -30,6 +30,7 @@ import { followUpForm } from "./run-dialog-follow.js";
 import { detailNav, ended, notice, runSpan, section, stepsOf } from "./run-dialog-parts.js";
 import { reviewViews } from "./run-dialog-review.js";
 import { stepViews } from "./run-dialog-steps.js";
+import { turnBehindStage } from "./work-tree-pipeline.js";
 
 // The memories a review's findings name, each once; none without a review.
 const citedIds = (review) => [
@@ -44,7 +45,8 @@ const citedIds = (review) => [
 // `showChanges(from, to)` shows what runs `from` to `to` changed in the code pane;
 // `openMemory(id)` opens a team memory's dialog; `changeMapState()` says whether the map can
 // show what they touched: "none" with no analysis, "no-architecture" when it has no
-// Architecture diagram, else "ready"; `showChangeMap(from, to)` shows it.
+// Architecture diagram, else "ready"; `showChangeMap(from, to)` shows it; `pipelines()` gives the
+// lanes (plan-gate.js).
 export function runDialog({
   store,
   detailEl,
@@ -57,6 +59,7 @@ export function runDialog({
   openMemory,
   changeMapState,
   showChangeMap,
+  pipelines,
   onError,
 }) {
   // What the dialog shows while open: `{ kind: "run", id }` or `{ kind: "step", id, key }`;
@@ -69,7 +72,7 @@ export function runDialog({
   let asking = null;
 
   // The follow-up box of the thread shown, kept across redraws for the same reason:
-  // `{ root, form, update(latest), written(), hasDraft(), hold(action) }`.
+  // `{ root, form, update(latest, behind), written(), hasDraft(), hold(action) }`.
   let following = null;
 
   // What the dialog writes in place while the stamp it was drawn from holds: the text the
@@ -216,7 +219,12 @@ export function runDialog({
     // Opened by the engineer: a run the cache let go is read again, along with its thread's
     // follow-ups and review stages when older than MAX_OVERVIEW_RUNS.
     store.want(what.id);
-    if (what.kind === "run") wantRelatedRuns(what.id);
+    if (what.kind === "run") {
+      wantRelatedRuns(what.id);
+      const behind = turnBehindStage(what.id, pipelines(), store.knownViews());
+      if (behind) wantRelatedRuns(behind.turn.id);
+    }
+
     detail = what;
     detailDrawn = null;
     drawDetail();
@@ -341,6 +349,7 @@ export function runDialog({
       tab.key,
       pickKey(pick, root.id),
     ];
+    const behind = turnBehindStage(root.id, pipelines(), store.knownViews());
     const live = liveIn(root);
     const waitingForce = syncForceState(live);
     const liveKey = `${live?.id}:${live?.status}:${waitingForce}`;
@@ -352,6 +361,7 @@ export function runDialog({
       JSON.stringify(shown),
       liveKey,
       busyThread(root.id),
+      behind ? `${behind.turn.id}:${behind.turn.agent}:${busyThread(behind.thread)}` : "",
       memoryKey,
       citedKey,
       // An analysis read since, or deleted, changes the Change map button.
@@ -796,12 +806,18 @@ export function runDialog({
     return section(label, lines);
   }
 
-  // The box that sends a follow-up to the thread's latest run, `latest`: one per thread.
+  // The box that sends a follow-up to the thread's latest run, `latest`: one per thread. From a
+  // pipeline's stage it goes to the pipeline's latest turn, whose dialog then opens, as the
+  // stage's never shows what is sent.
   function followUpBox(root, latest) {
     if (following?.root !== root.id) {
-      following = followUpForm({ store, root, latest, busyThread, onError });
+      const onSentBehind = ({ id }) => {
+        if (detail?.id === root.id && !following?.hasDraft()) openDetail({ kind: "run", id });
+      };
+      following = followUpForm({ store, root, latest, busyThread, onSentBehind, onError });
     }
-    following.update(latest);
+    following.update(latest, turnBehindStage(root.id, pipelines(), store.knownViews()));
+
     return following.form;
   }
 

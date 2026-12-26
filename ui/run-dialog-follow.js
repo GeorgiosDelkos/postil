@@ -6,8 +6,10 @@ import { notStartedWarning } from "./status.js";
 import { ended, readsOnly } from "./run-dialog-parts.js";
 
 // The box that sends a follow-up to the latest run of thread `root`, `latest`. The dialog keeps
-// it across redraws, so a draft and the focus survive the run streaming.
-export function followUpForm({ store, root, latest, busyThread, onError }) {
+// it across redraws, so a draft and the focus survive the run streaming. `update` takes the latest
+// run and, for a pipeline's stage, the turn behind it that gets the follow-up instead
+// (work-tree-pipeline.js, `turnBehindStage`); `onSentBehind(turn)` is told once one is sent there.
+export function followUpForm({ store, root, latest, busyThread, onSentBehind, onError }) {
   const form = el("form", "follow-up");
   const input = el("textarea", "field follow-up-input");
   input.rows = 3;
@@ -20,12 +22,15 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
   actions.append(why, dictation.button, button);
   form.append(input, actions);
   let target = latest;
+  let behind = null;
   let sending = false;
 
   // Why the draft kept the page from ending (`hold`), until the engineer types again.
   let held = "";
-  const update = (next) => {
-    target = next;
+  const update = (shown, turnBehind = behind) => {
+    behind = turnBehind;
+    target = shown;
+    const next = behind?.turn ?? shown;
     const over = ended(store.thread(root.id));
     input.readOnly = over;
     button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
@@ -38,16 +43,21 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
       return;
     }
 
-    const busy = busyThread(root.id);
-    input.placeholder = readsOnly(root, store.thread(root.id))
-      ? `Ask ${next.agent} a follow-up`
-      : `Ask ${next.agent} for more, or to change what it did in ${next.id}`;
+    const busy = busyThread(behind?.thread ?? root.id);
+    input.placeholder = placeholder(next);
     button.disabled = busy !== "" || sending;
 
     // The held message wins: it says why the page did not end, which the engineer asked for.
     // An agent not started here only warns: the engineer may fix why (issue #381).
     why.textContent = held || busy || (notStartedWarning(next) ?? "");
     why.classList.toggle("failed", held !== "");
+  };
+  const placeholder = ({ id, agent }) => {
+    if (behind) return `Ask ${agent}, which goes on from ${id}, the latest turn of this thread`;
+
+    return readsOnly(root, store.thread(root.id))
+      ? `Ask ${agent} a follow-up`
+      : `Ask ${agent} for more, or to change what it did in ${id}`;
   };
   const written = () => input.value.trim() !== "";
   // A draft of a thread that ended can never be sent: it holds nothing.
@@ -70,6 +80,7 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
 
     sending = true;
     update(target);
+    const sentBehind = behind;
     store
       .post("api/run/follow", { of: target.id, text })
       .then(
@@ -79,6 +90,7 @@ export function followUpForm({ store, root, latest, busyThread, onError }) {
             input.value = input.value.slice(sent.length).trimStart();
           // Sent, the follow-up no longer holds the page: nothing says to send it.
           if (!hasDraft()) held = "";
+          if (sentBehind) onSentBehind(sentBehind.turn);
         },
         (error) => onError(error.message),
       )

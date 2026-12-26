@@ -1877,6 +1877,7 @@ fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation
     assert_ne!(done["implementRunId"], last["runId"]);
 
     let fixed = followed(&site, &nudges, reviewer, "Fix the failing check.");
+    assert_eq!(fixed["followUp"]["of"], done["implementRunId"], "{fixed}");
     assert!(
         kinds(&fixed).contains(&"message:prompt 1".to_owned()),
         "a fresh agent's first prompt, not the reviewer's next: {fixed}"
@@ -2039,11 +2040,12 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
     assert!(!prompt.contains(crate::report::ASK_AGAIN), "{prompt}");
 }
 
-/// A judge that fixes may write: its agent is the thread's, and a follow-up of its run goes on
-/// in that conversation. A follow-up of the implementation then starts a fresh agent, told
-/// the reviewers' findings by id with the judge's ruling, and what the judge answered.
+/// A follow-up of a judge's run, as its dialog sends one, follows the implementer's run as the
+/// page's other box does: followed itself, the judge's would start a second line of turns, which
+/// leaves the other out. The fresh agent is told the reviewers' findings by id with the judge's
+/// ruling, and what the judge answered. One more of the judge's run goes on from that turn.
 #[test]
-fn a_follow_up_of_a_judge_that_fixed_goes_on_with_it_and_a_fresh_one_reads_the_findings() {
+fn a_follow_up_of_a_judge_s_run_goes_on_from_the_thread_s_latest_turn() {
     let repo = TempRepo::new("lane-follow-judge");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "pipeline-finds");
@@ -2060,24 +2062,10 @@ fn a_follow_up_of_a_judge_that_fixed_goes_on_with_it_and_a_fresh_one_reads_the_f
     assert_eq!(last["readOnly"], false, "{done}");
 
     let judge = last["runId"].as_str().unwrap();
-
-    let tidied = followed(&site, &nudges, judge, "Tidy it.");
-    assert!(
-        kinds(&tidied).contains(&"message:prompt 2".to_owned()),
-        "the judge's own conversation: {tidied}"
-    );
-    assert_eq!(
-        tidied["prompt"].as_str().unwrap(),
-        format!("Tidy it.\n\n{}", crate::report::ASK_AGAIN)
-    );
-
     let implement = done["implementRunId"].as_str().unwrap();
-    let body = serde_json::json!({ "of": implement, "text": "Fix F1 another way." }).to_string();
-    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
-    assert_eq!(status, StatusCode::OK, "{body}");
 
-    let number: u64 = judge.trim_start_matches('R').parse().unwrap();
-    let fresh = wait_for_run(&site, &nudges, &format!("R{}", number + 2));
+    let fresh = followed(&site, &nudges, judge, "Fix F1 another way.");
+    assert_eq!(fresh["followUp"]["of"], implement, "{fresh}");
     assert!(
         kinds(&fresh).contains(&"message:prompt 1".to_owned()),
         "{fresh}"
@@ -2097,6 +2085,19 @@ fn a_follow_up_of_a_judge_that_fixed_goes_on_with_it_and_a_fresh_one_reads_the_f
     ] {
         assert!(prompt.contains(part), "{part:?} in {prompt}");
     }
+
+    let first = fresh["id"].as_str().unwrap();
+    let body = serde_json::json!({ "of": judge, "text": "Tidy it." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let number: u64 = first.trim_start_matches('R').parse().unwrap();
+    let tidied = wait_for_run(&site, &nudges, &format!("R{}", number + 1));
+    assert_eq!(tidied["followUp"]["of"], first, "{tidied}");
+    assert!(
+        kinds(&tidied).contains(&"message:prompt 2".to_owned()),
+        "the same conversation: {tidied}"
+    );
 }
 
 /// At its Plan Gate a pipeline holds a plan nobody approved, and its last run is the plan

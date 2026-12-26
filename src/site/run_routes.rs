@@ -382,7 +382,8 @@ impl Site {
         let follow: FollowRun = parse_body(body, Error::BadRequest)?;
         let runner = self.runner()?;
         let settings = self.current_settings();
-        let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
+        let turn = runner.turn_to_follow(&follow.of)?;
+        let agent = settings.chosen_agent(&runner.agent_of(&turn)?)?;
         let agent = settings.for_job(agent, EffortJob::Build);
         runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
 

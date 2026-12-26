@@ -1499,8 +1499,9 @@ impl Runner {
     /// it is told the pipeline ([`Runner::pipeline_so_far`]) in place of the stage `of` names,
     /// and a stage that only read is never gone on with. The run carries `of`'s
     /// notes, so it goes with them, and marks none sent. A thread does not fork: `of` must be
-    /// its latest run. Reads the log of every run in the thread and the header of every newer
-    /// run, and takes a snapshot and may wait for a lock as [`Runner::send`] does.
+    /// its latest run, or a stage of its pipeline, which stands for its latest turn
+    /// ([`Runner::turn_to_follow`]). Reads the log of every run in the thread and the header of
+    /// every newer run, and takes a snapshot and may wait for a lock as [`Runner::send`] does.
     ///
     /// # Errors
     ///
@@ -1525,6 +1526,9 @@ impl Runner {
             return Err(Error::BadRequest("the follow-up has no text".to_owned()));
         }
 
+        let named = of;
+        let turn = self.turn_to_follow(named)?;
+        let of = turn.as_str();
         let thread = self.thread(of)?;
         let followed = thread
             .last()
@@ -1537,6 +1541,9 @@ impl Runner {
         let raw_first = thread[0].state().header.id.clone();
         let first = self.thread_of_first_run(raw_first.clone());
         let pipeline = self.pipeline_followed_up(&first)?;
+
+        // The stage the engineer read as they wrote, though another run is followed.
+        let stage = if named == of { &raw_first } else { named };
 
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
@@ -1563,7 +1570,7 @@ impl Runner {
             pipeline
                 .as_ref()
                 .filter(|_| record.mode == Mode::Work)
-                .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, &raw_first))
+                .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, stage))
         };
 
         let reopenable = self
@@ -1848,6 +1855,24 @@ impl Runner {
         thread.reverse();
 
         Ok(thread)
+    }
+
+    /// The run a follow-up of run `named` follows: `named`, or the latest turn of its thread
+    /// ([`Runner::latest_turn`]) when it is a stage of a pipeline that no run follows. Followed
+    /// itself, a judge's run would start a second line of turns beside the implementer's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::last_follower`].
+    pub(crate) fn turn_to_follow(&self, named: &str) -> Result<String> {
+        let Some(thread) = self.thread_of_pipeline_run(named) else {
+            return Ok(named.to_owned());
+        };
+        if self.followed_by(named)?.is_some() {
+            return Ok(named.to_owned());
+        }
+
+        self.latest_turn(&thread)
     }
 
     /// Refuses what goes on from run `of` when another run already does, saying to `act` on

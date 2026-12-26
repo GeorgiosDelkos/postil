@@ -1571,8 +1571,10 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   that it remembered; Codex was not installed, so only its advertisement is known. A
   sandboxed (untrusted) checkout's agent may not be able to write its session store, which
   only makes its follow-up start fresh.
-- **A pipeline's thread.** Its runs are stages, each a fresh agent, and a follow-up names one
-  of them. A stage that only read (a reviewer, the last to run when the reviewers find
+- **A pipeline's thread.** Its runs are stages, each a fresh agent. A follow-up may name any
+  of them, and follows the thread's latest turn: the implementer's run, or the last follow-up
+  after it (`Runner::turn_to_follow`; the page's rule is `pipelineTailId`). The dialog of another
+  stage says which agent gets it, and opens that turn once it is sent. A stage that only read (a reviewer, the last to run when the reviewers find
   nothing) was told to change nothing: a follow-up never goes on in its conversation, whatever
   agent the thread keeps. The fresh agent is told the pipeline in place of that one stage's
   prompt (`Runner::pipeline_so_far`): the implementer's standing rules (where the work goes,
@@ -1586,7 +1588,8 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   (409): the gate's Approve and Revise are how an unapproved plan is answered.
 - **A thread does not fork.** A follow-up of a run another run already follows is refused
   (400, naming the run to follow up instead): two windows, or a stale page, would otherwise
-  make two threads that each leave the other's work out of a fresh agent's prompt.
+  make two threads that each leave the other's work out of a fresh agent's prompt. One of a
+  pipeline's stage that no run follows, a judge's say, goes to the thread's latest turn instead.
 - **A follow-up carries its thread's notes** and marks none sent: it goes with them when the
   last is deleted, and a note's status shows the follow-up only while it runs.
 - **The header** holds `followUp: {of, text}`, the run it follows and the engineer's words, so

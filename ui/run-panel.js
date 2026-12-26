@@ -68,6 +68,7 @@ export function runPanel({
     openMemory,
     changeMapState,
     showChangeMap,
+    pipelines,
     onError,
   });
   const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines });
