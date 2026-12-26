@@ -1141,6 +1141,42 @@ const uiIconMarkup = (page, name) =>
     return uiIcon(named).innerHTML;
   }, name);
 
+test("the dock in Code has the edges of the code, whatever stands beside it", async (t) => {
+  const { page } = await openProject(t);
+  const lined = () => {
+    const [dock, code] = ["code-dock", "code-pane"].map((id) => document.getElementById(id));
+    const [ours, its] = [dock, code].map((node) => node.getBoundingClientRect());
+
+    return (
+      Math.abs(ours.left - its.left) < 1 &&
+      Math.abs(ours.right - its.right) < 1 &&
+      dock.scrollWidth <= dock.clientWidth
+    );
+  };
+
+  // The least width with room for all three columns, and a wide one, with the notes beside the
+  // code and then without.
+  await page.setViewportSize({ width: 920, height: 800 });
+  await page.waitForFunction(lined);
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.waitForFunction(lined);
+
+  const width = () => page.locator("#code-pane").evaluate((node) => node.clientWidth);
+  const beside = await width();
+  await page.locator("#toggle-tray").click();
+  await page.locator("#tray").waitFor({ state: "hidden" });
+  assert.ok((await width()) > beside, "the code takes the room of the notes");
+  await page.waitForFunction(lined);
+  await page.locator("#toggle-tray").click();
+
+  // The smallest window's code is narrower than the dock's tools: they stay inside the dock.
+  await page.setViewportSize({ width: 720, height: 800 });
+  await page.waitForFunction(() => {
+    const dock = document.getElementById("code-dock");
+    return dock.scrollWidth <= dock.clientWidth && dock.clientWidth > 600;
+  });
+});
+
 test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
   const next = page.locator("#code-dock-next .dock-main");
@@ -14723,7 +14759,11 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isHidden(), "the code alone");
-  assert.deepEqual(await page.locator("#code-dock").boundingBox(), dock, "one dock, one place");
+  // The same dock at the same height, as wide as the code where there is code.
+  const inCode = await page.locator("#code-dock").boundingBox();
+  const code = await page.locator("#code-pane").boundingBox();
+  assert.deepEqual([inCode.y, inCode.height], [dock.y, dock.height], "one dock, one row");
+  assert.deepEqual([inCode.x, inCode.width], [code.x, code.width], "the code's edges");
 
   await page.keyboard.press("Meta+3");
   await node(page, "Parser").waitFor();
