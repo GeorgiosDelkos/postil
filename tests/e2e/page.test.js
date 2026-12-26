@@ -8347,6 +8347,65 @@ const node = (page, label) => {
     .filter({ has: page.locator(".map-node-label", { hasText: exact }) });
 };
 
+test("a map in a pane made smaller keeps its middle there, and shows whole when it did", async (t) => {
+  const { page } = await openMapped(t, "flood", { asShipped: true });
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+
+  // How far the cards' middle is from the pane's, and whether every card is in the pane.
+  const place = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const boxes = [...document.querySelectorAll("#map .map-node")].map((card) =>
+        card.getBoundingClientRect(),
+      );
+      const middle = (from, to) =>
+        (Math.min(...boxes.map(from)) + Math.max(...boxes.map(to))) / 2 -
+        (from(pane) + to(pane)) / 2;
+
+      return {
+        width: pane.width,
+        x: middle(
+          (box) => box.left,
+          (box) => box.right,
+        ),
+        whole: boxes.every((box) => box.left >= pane.left && box.right <= pane.right),
+      };
+    });
+  // Waits until `is` holds of where the cards are: a glide and a pan are drawn by frames.
+  const reach = async (is) => {
+    for (let i = 0; i < 80 && !is(await place()); i++) await page.waitForTimeout(50);
+    assert.ok(is(await place()), JSON.stringify(await place()));
+  };
+  // Narrows the window, and waits until the pane has followed and been drawn.
+  const narrow = async (width) => {
+    const before = (await place()).width;
+    await page.setViewportSize({ width, height: 700 });
+    await page.waitForFunction(
+      (was) => document.querySelector("#map .map-body").getBoundingClientRect().width < was - 50,
+      before,
+    );
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+  };
+
+  await page.locator("#map .map-body").focus();
+  await page.keyboard.press("0");
+  await reach((at) => at.whole);
+  await narrow(1000);
+  const fitted = await place();
+  assert.ok(fitted.whole && Math.abs(fitted.x) < 2, JSON.stringify(fitted));
+
+  await page.locator("#map .map-body").hover();
+  await page.mouse.wheel(150, 0);
+  await reach((at) => Math.abs(at.x) > 100);
+  const before = await place();
+  await narrow(760);
+  const after = await place();
+  assert.ok(Math.abs(after.x - before.x) < 2, `${before.x} became ${after.x}`);
+});
+
 test("each view and each pane tab has a colour of its own, open or not", async (t) => {
   const { page } = await openMapped(t);
   const colors = (selector) =>
@@ -8817,6 +8876,33 @@ const onlyNode = (page, state, id) =>
     },
     [state, id],
   );
+
+test("a node opened from the code is in the middle of a map last shown at another size", async (t) => {
+  const { page } = await openMarked(t);
+  await page.locator("#toggle-map").click();
+  await card(page, "D1.1").waitFor();
+  const width = () => page.locator("#map .map-body").evaluate((pane) => pane.clientWidth);
+  const beside = await width();
+  await page.locator("#toggle-map").click();
+  await card(page, "D1.1").waitFor({ state: "hidden" });
+
+  // Too narrow for both: the map comes back alone, and wider than it was beside the code.
+  await page.setViewportSize({ width: 860, height: 700 });
+  await row(page, 1).locator(".map-stripe").click();
+  await onlyNode(page, "selected", "D1.1");
+  assert.ok((await width()) > beside + 100);
+  const off = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const box = document.querySelector('#map [data-node-id="D1.1"]').getBoundingClientRect();
+      const x = (box.left + box.right - pane.left - pane.right) / 2;
+      const y = (box.top + box.bottom - pane.top - pane.bottom) / 2;
+
+      return Math.hypot(x, y);
+    });
+  for (let i = 0; i < 40 && (await off()) > 2; i++) await page.waitForTimeout(50);
+  assert.ok((await off()) <= 2, `${await off()} px off`);
+});
 
 test("stripes and chips show before the map opens, and a chip opens the map at its node", async (t) => {
   const { page, dagre } = await openMarked(t);

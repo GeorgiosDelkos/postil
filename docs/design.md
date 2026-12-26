@@ -345,7 +345,8 @@ Rules for this app:
   keeps at least 420 px: in a narrow window the tray gives way first, then the file list. The
   map (View > Map, `Cmd-Shift-M`, or `Cmd-3`) is a view of its own, across the window; its last tool puts
   it beside the code instead, a choice the window remembers. There it sits inside the code
-  pane, left of the code, 320 to 960 px wide with a third divider; while it is open the tray
+  pane, left of the code, 320 to 960 px wide with a third divider. Resized, it keeps what was in
+  its middle there, and a diagram shown whole stays whole. While it is open the tray
   gives way first, then the map, then the file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
   them across the pane, and `Cmd-Shift-M` switches. Whether the map is open is kept for the
   window's session only. The widths are kept per Mac in `~/.config/postil/layout.json`
