@@ -178,6 +178,7 @@ test("autoPrVerdict, verdictMeta, and formatPrReviewFixInstructions handle findi
     /2\. \[Manual comment\] src\/b\.rs:4 \(Old line\) — Restore old guard\./,
   );
   assert.match(instructions, /Reviewer notes: Please cover with a unit test\./);
+  assert.match(instructions, /say for each item, by its id or its place, what you changed/);
 });
 
 test("postedReviewLine says what a posted review went to GitHub as, and why by what was asked", () => {

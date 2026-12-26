@@ -261,6 +261,8 @@ export function formatPrReviewFixInstructions(
   lines.push(
     "",
     "Keep fixes minimal and scoped to these validated items. Run relevant tests before pushing.",
+    "In your final reply, say for each item, by its id or its place, what you changed, or why " +
+      "you left it as it is.",
   );
 
   return lines.join("\n");
