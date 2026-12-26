@@ -2,7 +2,7 @@
 
 import { reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
-import { reviewOutcome } from "./run-review.js";
+import { openFindingsOf, reviewOutcome } from "./run-review.js";
 
 // The number of run `id` ("R82" is 82), by which runs are told earlier from later; 0 for none.
 const runAt = (id) => (typeof id === "string" ? Number(id.slice(1)) || 0 : 0);
@@ -15,7 +15,9 @@ export const findingsCountOf = (review) => review?.findings?.length ?? review?.f
 
 // What became of a thread's review by the settings' reviewers. `done` is a review that ran to
 // its end and was read, with findings or without: one known only by its runs' summaries, whose
-// findings were not read yet, is not. `at` is the number of its last run.
+// findings were not read yet, is not, nor one with nothing open whose reviewer could not be read.
+// `findings` is how many its judge has not dealt with, `fixed` how many it changed the work for,
+// and `at` the number of its last run.
 export function summarizePostFixReview(postFixReview) {
   const review = postFixReview ?? {};
   const stages = review.stages ?? [];
@@ -32,12 +34,16 @@ export function summarizePostFixReview(postFixReview) {
     Boolean(review.stopped) ||
     (byRuns && stages.some((stage) => stage.endReason && stage.endReason !== "end_turn"));
 
+  const findings = review.findings ? openFindingsOf(review).length : findingsCountOf(review);
+  const isUnread = findings === 0 && Boolean(review.problems?.length);
+
   return {
     live,
     failed,
     stopped,
-    done: Boolean(outcome) && !failed && !stopped,
-    findings: findingsCountOf(review),
+    done: Boolean(outcome) && !failed && !stopped && !isUnread,
+    findings,
+    fixed: (review.findings ?? []).filter(({ verdict }) => verdict?.word === "accepted").length,
     label: outcome?.label ?? "",
     at: lastRunAt(stages.map((stage) => stage?.id)),
   };
@@ -57,8 +63,8 @@ export function laneReviewed(pipeline) {
 // Where the review of a pull request stands, `{ state, source, findings, why }`. The state:
 //
 // - "live": a review of it runs.
-// - "open": a review found what is not dealt with, or asked for changes (`why` is "findings" or
-//   "changes", `findings` how many).
+// - "open": a review found what is not dealt with, asked for changes, or fixed what it found where
+//   GitHub does not have it (`why` is "findings", "changes" or "unpushed", `findings` how many).
 // - "done": a review of the work as it is now ended without that.
 // - "stale": a review is on record, and the work was changed after it.
 // - "lane": only the lane that built the work reviewed it, as one of its own stages.
@@ -87,6 +93,7 @@ export function reviewStanding({
   prItem = null,
   workAt = 0,
   fixNewer = false,
+  isPushed = true,
 } = {}) {
   const read = reader && !reader.writablePr ? reader : null;
   if (postFix?.live) return { state: "live", source: "here", findings: 0, why: null };
@@ -100,8 +107,10 @@ export function reviewStanding({
     marks.push({ state, source, findings, why: state === "open" ? why : null });
   };
   if (postFix?.done) {
-    const state = workAt > postFix.at ? "stale" : postFix.findings > 0 ? "open" : "done";
-    mark("here", state, postFix.findings, "findings");
+    const isKept = postFix.fixed > 0 && !isPushed;
+    const isOpen = postFix.findings > 0 || isKept;
+    const state = workAt > postFix.at ? "stale" : isOpen ? "open" : "done";
+    mark("here", state, postFix.findings, postFix.findings > 0 ? "findings" : "unpushed");
   }
 
   const readAt = read
@@ -172,7 +181,7 @@ export function prNextStep({
 
   if (standing?.state === "done") return "ready";
 
-  return standing?.state === "open" ? "fix" : "review";
+  return standing?.state === "open" && standing.why !== "unpushed" ? "fix" : "review";
 }
 
 // Evaluates whether a locally posted PR review is cleared (clean approval / zero-comment review

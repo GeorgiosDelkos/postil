@@ -473,7 +473,12 @@ function reviewFact(review) {
   if (accepted) parts.push(`${accepted} accepted`);
   if (rejected) parts.push(`${rejected} rejected`);
 
-  return { label: `Review · ${parts.join(", ")}`, tone: live ? "busy" : "attention" };
+  const isDone = reviewOutcome(review).tone === "done";
+
+  return {
+    label: `Review · ${parts.join(", ")}`,
+    tone: live ? "busy" : isDone ? "done" : "attention",
+  };
 }
 
 // Concise, human-readable activity description for a live agent run (e.g. active tool call or

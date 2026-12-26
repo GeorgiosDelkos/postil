@@ -17,6 +17,7 @@ import {
 } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { summarizePostFixReview } from "./review-standing.js";
+import { openFindingsOf } from "./run-review.js";
 import { effectiveStagePr, NO_REVIEW } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 
@@ -346,9 +347,11 @@ function reviewRows(item, { review, standing }, { onOpenReview, nowMs = Date.now
   ];
 }
 
-// What a review made here found, a row each, the first of them.
+// What a review made here found, a row each, the first of them: what is open before the rest.
 function findingRows({ review, standing }, onOpenReview) {
-  const found = standing.source === "here" ? (review?.findings ?? []) : [];
+  const all = standing.source === "here" ? (review?.findings ?? []) : [];
+  const open = new Set(openFindingsOf(review));
+  const found = [...all.filter((each) => open.has(each)), ...all.filter((each) => !open.has(each))];
   const rows = found.slice(0, FINDINGS_SHOWN).map(({ id, text, path, line, verdict }) => {
     const where = path ? `${path}${line ? `:${line}` : ""}` : "";
     const row = reviewRow(
@@ -356,7 +359,7 @@ function findingRows({ review, standing }, onOpenReview) {
       "alertCircle",
       `${id} · ${text ?? ""}`,
       [where, verdict?.word].filter(Boolean).join(" · "),
-      verdict?.word === "rejected" ? "rest" : "you",
+      { accepted: "done", rejected: "rest" }[verdict?.word] ?? "you",
     );
     row.title = [text, verdict?.text].filter(Boolean).join("\n");
 
@@ -503,6 +506,8 @@ export function reviewLightHere(prItem, standing, reviewed = false) {
   if (reviewed) return HERE_SAYS.done;
 
   const state = standing?.state;
+  if (standing?.why === "unpushed") return HERE_SAYS.unpushed;
+
   const isPast = state === "stale" || state === "lane";
 
   return (isPast && briefOf(prItem) && needLight(prItem)) || (HERE_SAYS[state] ?? null);
@@ -514,6 +519,11 @@ const HERE_SAYS = {
   stale: {
     label: "Review is old",
     detail: "Reviewed here before the last commits",
+    tone: "attention",
+  },
+  unpushed: {
+    label: "Fixes not pushed",
+    detail: "What a review here fixed is not on GitHub",
     tone: "attention",
   },
   open: { label: "Findings open", detail: "A review here found issues", tone: "attention" },

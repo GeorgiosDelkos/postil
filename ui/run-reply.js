@@ -69,6 +69,37 @@ export function agentSaid(run, id) {
   return saidIn(run.entries, saidLine(escapeRegExp(id))).get(id) ?? null;
 }
 
+// A line that rules on a finding, as `parse_verdicts` in src/lane.rs reads it: the Markdown a judge
+// may put around it, the finding's number, what stands between it and the colon outside brackets,
+// and the ruling. "open" is the review of a run's own (src/review.rs, `judge_prompt`).
+const RULING_LINE =
+  /^[-*•+#>\s]*(?:\d+[.)])?[*`_\s[]*F0*(\d+)(?![A-Za-z0-9])((?:\([^)]*\)|\[[^\]]*\]|[^:([])*):[*`_\s]*((accepted|rejected|open)(?![a-z0-9]).*)$/i;
+
+const rulingsCache = new WeakMap();
+
+// What the judge `run` ruled on finding `id`: `{ word, text }`, the last line with a ruling, or
+// null. Read once per length of its entries, as `saidMapFor` is.
+export function rulingOf(run, id) {
+  const { entries } = run;
+  let cached = rulingsCache.get(entries);
+  if (cached?.len !== entries.length) {
+    const rulings = new Map();
+    const messages = foldRun(entries).items.filter((item) => item.type === "message");
+    for (const line of messages.flatMap((item) => item.text.split("\n"))) {
+      const [, number, , said, word] = RULING_LINE.exec(line) ?? [];
+      if (!number) continue;
+
+      const text = said.replace(/[*`_\s]+$/, "");
+      rulings.set(`F${number}`, { word: word.toLowerCase(), text });
+    }
+
+    cached = { len: entries.length, rulings };
+    rulingsCache.set(entries, cached);
+  }
+
+  return cached.rulings.get(id) ?? null;
+}
+
 // Why a failed run failed, from its log, or null.
 export function runFailure(run) {
   return run.entries.findLast((entry) => entry.kind === "failed")?.error ?? null;
