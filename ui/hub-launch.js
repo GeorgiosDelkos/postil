@@ -497,9 +497,10 @@ export function launchParts({
     }
 
     // A blocked issue is not recommended to start: its button is no main one, and says it
-    // starts anyway, beside a link to what blocks it (#296).
+    // starts anyway, beside a link to what blocks it (#296). The link gives way to an action that
+    // leads: a narrow window has no room for both, and the button's title names the blocker.
     const blocked = blockerOf(item);
-    if (blocked) acts.push(blockedLink(blocked));
+    if (blocked && leads) acts.push(blockedLink(blocked));
     const verb =
       item.kind === "pullRequest"
         ? ui.prMode === "fix"

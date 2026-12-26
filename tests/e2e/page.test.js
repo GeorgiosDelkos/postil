@@ -2890,6 +2890,18 @@ test("with two repositories, the one not open stops its runs in place, asking on
     assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Answer Decision"]);
   }
 
+  // The blocked one's dock has the most in it, and covers nothing in the smallest window.
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 720, height: 480 });
+  const room = await dock.evaluate((node) => {
+    const find = node.querySelector(".dock-find").getBoundingClientRect();
+    const first = node.querySelector(".dock-acts > *").getBoundingClientRect();
+
+    return first.left - find.right;
+  });
+  assert.ok(room >= 0, `the dock's actions cover ${-room} px of Find`);
+  await page.setViewportSize(wide);
+
   // The discarded lane's other stages agree: no plan, and no work to see.
   await openLane(page, "issue:/api::8");
   await stageOf(page, "plan").click();
