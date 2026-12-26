@@ -1444,7 +1444,10 @@ async function inView(page, id) {
 
 // Opens a lane that built (R1) and took a message (R2). A request `late(path, asked)` is true for
 // is answered only once `answerLate` is called: `asked` is the message sent, null before.
-async function openWorkedLane(t, { late = () => false, record = {}, findings = [] } = {}) {
+async function openWorkedLane(
+  t,
+  { late = () => false, record = {}, findings = [], judge = null } = {},
+) {
   const { page } = await openProject(t, "plain");
   const live = [];
   let read;
@@ -1455,7 +1458,10 @@ async function openWorkedLane(t, { late = () => false, record = {}, findings = [
     id: "R1",
     status: "completed",
     title: "Tidy the slot lock",
-    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
+    stages: [
+      { kind: "implement", label: "Implementer", status: "completed", runId: "R1" },
+      ...(judge ? [{ kind: "reviewJudge", label: "Judge", status: "completed", runId: "R3" }] : []),
+    ],
     implementRunId: "R1",
     currentStage: 0,
     findings,
@@ -1474,6 +1480,7 @@ async function openWorkedLane(t, { late = () => false, record = {}, findings = [
     ...more,
   });
   const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
+  if (judge) runs.R3 = run("R3", judge);
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
   await page.route(/\/api\/runs$/, (route) =>
     route.fulfill({ json: { runs: Object.keys(runs).reverse(), live, index: [] } }),
@@ -1556,6 +1563,32 @@ test("a pull request's fix asked before the lane's first run is read follows its
   const sent = page.waitForRequest("**/api/thread/resolve-conflicts");
   await page.locator('#hub button[data-focus-key="resolve:R1"]:not(:disabled)').click();
   assert.deepEqual((await sent).postDataJSON(), { thread: "R1", latestRun: "R2" });
+});
+
+// Followed itself, the judge's run would start a second line of turns beside the implementer's.
+test("a follow-up from a judge's dialog names the agent of the latest turn, and opens it", async (t) => {
+  const { page, runs, run } = await openWorkedLane(t, { judge: { agent: "Judge" } });
+  let asked = null;
+  await page.route("**/api/run/follow", (route) => {
+    asked = route.request().postDataJSON();
+    runs.R4 = run("R4", { followUp: { of: "R2", text: "Two." } });
+
+    return route.fulfill({ json: {} });
+  });
+  await page.locator("#toggle-files").click();
+  await page.locator("#tab-run").click();
+  await page.locator("#run .run-entry", { hasText: "R3" }).click();
+  const detail = page.locator("#run-detail");
+  const box = detail.locator(".follow-up-input");
+  await detail.getByRole("button", { name: /^Send to Fake/ }).waitFor();
+  assert.match(await box.getAttribute("placeholder"), /^Ask Fake, which goes on from R2/);
+
+  await box.fill("Two.");
+  await page.keyboard.press("Meta+Enter");
+  await detail.locator(".note-dialog-title", { hasText: "R1" }).waitFor();
+  assert.deepEqual(asked, { of: "R3", text: "Two." });
+  await page.evaluate(() => window.postil.runChanged());
+  await detail.locator(".note-dialog-title", { hasText: "R4" }).waitFor();
 });
 
 // The thread's record, read again after a send, draws more over the turn and pushed it down.

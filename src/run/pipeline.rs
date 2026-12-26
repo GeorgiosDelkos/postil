@@ -2199,15 +2199,48 @@ impl Runner {
         Some(text)
     }
 
-    /// Writes what `stage` answered under `who`, when it ran and said anything: an agent's
-    /// text, quoted as a plan is, in a fence it cannot close.
+    /// `text`, the engineer's words to run `named` of `pipeline`, as the agent that goes on from
+    /// run `of` gets them. When that is another run ([`Runner::turn_to_follow`]), what `named`
+    /// answered comes after them: the agent would not know what they are about.
+    pub(super) fn words_about(
+        &self,
+        text: &str,
+        (named, of): (&str, &str),
+        pipeline: Option<&PipelineRun>,
+    ) -> String {
+        if named == of {
+            return text.to_owned();
+        }
+
+        let label = pipeline
+            .and_then(|pipeline| {
+                let mut stages = pipeline.stages.iter();
+                stages.find(|stage| stage.run_id.as_deref() == Some(named))
+            })
+            .map_or_else(
+                || "an earlier run of this thread".to_owned(),
+                |stage| review::one_line(&stage.label),
+            );
+        let mut words = format!("{text}\n");
+        let who = format!("The engineer wrote this as they read what {label}");
+        self.write_run_reply(&mut words, named, &who);
+
+        words.trim_end().to_owned()
+    }
+
+    /// Writes what `stage` answered under `who`, when it ran ([`Runner::write_run_reply`]).
     fn write_stage_reply(&self, text: &mut String, stage: &PipelineStageRecord, who: &str) {
-        /// The most of one stage's reply that is quoted, in bytes: the files hold the work.
+        if let Some(run_id) = stage.run_id.as_deref() {
+            self.write_run_reply(text, run_id, who);
+        }
+    }
+
+    /// Writes what run `run_id` answered under `who`, when it said anything: an agent's text,
+    /// quoted as a plan is, in a fence it cannot close.
+    fn write_run_reply(&self, text: &mut String, run_id: &str, who: &str) {
+        /// The most of one run's reply that is quoted, in bytes: the files hold the work.
         const MAX_REPLY_BYTES: usize = 6 * 1024;
 
-        let Some(run_id) = stage.run_id.as_deref() else {
-            return;
-        };
         let Ok(run) = self.run_by_id(run_id) else {
             return;
         };
@@ -2222,7 +2255,7 @@ impl Runner {
         write!(
             text,
             "\n{who} ({}, {run_id}) answered:\n\n{fence}text\n{quoted}\n{fence}\n",
-            review::one_line(&stage.agent)
+            review::one_line(&run.state().header.agent)
         )
         .expect("writing to String cannot fail");
         if cut > 0 {

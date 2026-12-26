@@ -2,6 +2,7 @@
 
 import { countText } from "./dom.js";
 import { isLive } from "./run.js";
+import { threadOf } from "./run-threads.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
 import { pullRequestOf, someAre, standing, treeNode } from "./work-tree-node.js";
 import { peerReviewNode, peerReviewOf } from "./work-tree-review.js";
@@ -22,6 +23,31 @@ export function pipelineTailId(pipeline) {
   if (pipeline.implementRunId) return pipeline.implementRunId;
 
   return (pipeline.stages ?? []).findLast((stage) => stage.runId)?.runId ?? pipeline.id;
+}
+
+// The ids of the runs of a pipeline, with undefined for a stage that has none.
+export function runIdsOf({ id, stages, historyRunIds }) {
+  return [id, ...(stages ?? []).map((stage) => stage.runId), ...(historyRunIds ?? [])];
+}
+
+// The latest turn of a pipeline's thread, for a follow-up from the dialog of run `id`, whose last
+// turn is the pipeline's and off its line of work (a judge's, or a try before a retry):
+// `{ thread, turn }`, `turn` its view among `views`, or its id and agent until it is read. Null
+// when the follow-up follows that last turn. The server goes by the same rule (src/run.rs,
+// `turn_to_follow`).
+export function turnBehindStage(id, pipelines, views) {
+  const last = threadOf(id, views).at(-1)?.id ?? id;
+  const pipeline = pipelines.find((each) => runIdsOf(each).includes(last));
+  if (!pipeline) return null;
+
+  const tailId = pipelineTailId(pipeline);
+  const line = threadOf(tailId, views);
+  if (tailId === last || line.some((run) => run.id === last)) return null;
+
+  const { agent } = (pipeline.stages ?? []).find((stage) => stage.runId === tailId) ?? {};
+  const turn = line.at(-1) ?? { id: tailId, agent };
+
+  return { thread: pipeline.id, turn };
 }
 
 // Whether `pipeline` reviews a pull request it cannot write to: its review is for the engineer

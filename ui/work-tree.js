@@ -4,7 +4,7 @@
 
 import { waitsToSend } from "./run.js";
 import { treeNode } from "./work-tree-node.js";
-import { onlyReviews, pipelineNode, pipelineTailId } from "./work-tree-pipeline.js";
+import { onlyReviews, pipelineNode, pipelineTailId, runIdsOf } from "./work-tree-pipeline.js";
 import { runNumber, runsBy, summarizeRuns, waitsForYou } from "./work-tree-runs.js";
 import { threadNode } from "./work-tree-thread.js";
 
@@ -75,10 +75,6 @@ function groupOf({ meta }) {
 // planning run does.
 function startsThread(run) {
   return !run.review && !run.followUpOf && !run.analysis && !run.remember && !run.plan;
-}
-
-function runIdsOf({ id, stages, historyRunIds }) {
-  return [id, ...(stages ?? []).map((stage) => stage.runId), ...(historyRunIds ?? [])];
 }
 
 // A pull request reviewed again has a review pipeline for each time: only the newest stands as
