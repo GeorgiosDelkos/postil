@@ -722,7 +722,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       file.setAttribute("aria-label", `Settings file: ${ui.view.file}`);
     }
 
-    const said = ui.error ?? (ui.saved ? "Saved" : "");
+    // Under a form that was refused, an earlier save's "Saved" would read as the form's own.
+    const refused = ui.form?.error ?? ui.memoryForm?.error;
+    const said = ui.error ?? (ui.saved && !refused ? "Saved" : "");
     const status = el("span", `settings-status${ui.error ? " failed" : ""}`, said);
     status.setAttribute("role", "status");
     node.append(file, status);

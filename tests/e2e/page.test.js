@@ -12113,6 +12113,35 @@ test("an agent half written waits while Settings shows another page", async (t) 
   assert.equal(await name.inputValue(), "Half");
 });
 
+test("an agent refused is not under the Saved of the change before it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await openSettingsPage(page, "Agents");
+  const settings = page.locator("#settings");
+  const add = async (name) => {
+    await settings.getByRole("button", { name: "Add agent" }).click();
+    await settings.locator('[data-key="form-name"]').fill(name);
+    await settings.locator("form input").last().fill("my-agent --acp");
+    await page.keyboard.press("Enter");
+  };
+
+  await add("Mine");
+  await settings.locator(".settings-status", { hasText: "Saved" }).waitFor();
+  await add("Mine");
+  await settings.getByText("There is already an agent called Mine.").waitFor();
+  assert.equal(await settings.locator(".settings-status").innerText(), "");
+
+  // Nor of one saved while the form stands there refused.
+  const saved = page.waitForResponse(
+    (reply) => reply.url().endsWith("api/settings") && reply.request().method() === "PUT",
+  );
+  await settings.getByRole("switch", { name: "Mine", exact: true }).click();
+  await saved;
+  await page.waitForTimeout(100);
+  assert.equal(await settings.locator(".settings-status").innerText(), "");
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await settings.locator(".settings-status", { hasText: "Saved" }).waitFor();
+});
+
 test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.locator("#toggle-hub").click();
