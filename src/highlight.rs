@@ -223,7 +223,8 @@ macro_rules! tags {
 const MAX_PYTHON_COLUMN: usize = 256;
 
 /// Whether `text` starts a Python line past [`MAX_PYTHON_COLUMN`]. Counts as the scanner does,
-/// or more: a tab is 8 columns, a line goes on after a backslash, and nothing else starts over.
+/// or more: a tab is 8 columns, a line goes on after a backslash, and blanks after code count
+/// as those that start a line.
 fn is_too_deep_python(text: &str) -> bool {
     let mut column = 0;
     let mut is_continued = false;

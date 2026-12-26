@@ -4,7 +4,7 @@
 //! nested blocks, and tree-sitter then aborts the process. A pull request of anyone's may hold
 //! such a file. A line at a time also suits a diff, which starts in the middle of a document.
 //! What it gives up is a quoted or a plain text that runs over several lines, which is colored
-//! as if each line stood alone.
+//! as if each line stood alone. A block text and a list in brackets go on.
 
 use std::ops::Range;
 
@@ -20,7 +20,14 @@ const BLANKS: [char; 2] = [' ', '\t'];
 /// Gives `push` every byte of `text`, in order: ranges with the class that colors each, `""`
 /// for none. Takes time in proportion to the text.
 pub(super) fn color(text: &str, push: impl FnMut(&'static str, Range<usize>)) {
-    let mut painter = Painter { text, at: 0, push };
+    let mut painter = Painter {
+        text,
+        at: 0,
+        depth: 0,
+        push,
+    };
+    // The column of the line that opened the brackets which are open.
+    let mut opener = 0;
     // The column of what a block text (`run: |`) belongs to: it goes on while lines are deeper.
     let mut block = None;
     for line in text.split_inclusive('\n') {
@@ -28,10 +35,20 @@ pub(super) fn color(text: &str, push: impl FnMut(&'static str, Range<usize>)) {
         let content = painter.at + line.trim_end().len();
         let indent = line.len() - line.trim_start_matches(' ').len();
         let is_blank = content == painter.at;
-        if block.is_some_and(|parent| is_blank || indent > parent) {
+        let first = line[indent..].bytes().next();
+
+        // A diff may leave out the line that closes them: a line that is no deeper starts anew.
+        if !is_blank && indent <= opener && !matches!(first, Some(b']' | b'}')) {
+            painter.depth = 0;
+        }
+
+        if painter.depth > 0 {
+            painter.value(content);
+        } else if block.is_some_and(|parent| is_blank || indent > parent) {
             painter.paint(TEXT, content);
         } else {
             block = painter.line(content);
+            opener = indent;
         }
 
         painter.paint("", end);
@@ -42,6 +59,8 @@ struct Painter<'a, P> {
     text: &'a str,
     /// Where the next range starts.
     at: usize,
+    /// How many brackets of lists and maps written in them (`[1, {a: 2}]`) are open.
+    depth: usize,
     push: P,
 }
 
@@ -68,17 +87,27 @@ impl<P: FnMut(&'static str, Range<usize>)> Painter<'_, P> {
     /// Colors one line, up to `end`. Returns the column a block text that it opens belongs to.
     fn line(&mut self, end: usize) -> Option<usize> {
         let start = self.at;
-        if matches!(self.rest(end), "---" | "...") {
-            self.paint(PUNCTUATION, end);
-
-            return None;
+        if ["---", "..."].iter().any(|mark| {
+            let after = self.rest(end).strip_prefix(mark);
+            after.is_some_and(|after| after.is_empty() || after.starts_with(BLANKS))
+        }) {
+            self.paint(PUNCTUATION, start + 3);
         }
 
         self.skip_blanks(end);
         let mut column = self.at - start;
-        while self.rest(end) == "-" || self.rest(end).starts_with("- ") {
+        while ["-", "?", ":"].iter().any(|mark| {
+            let after = self.rest(end).strip_prefix(mark);
+            after.is_some_and(|after| after.is_empty() || after.starts_with(BLANKS))
+        }) {
             column = self.at - start;
             self.paint(PUNCTUATION, self.at + 1);
+            self.skip_blanks(end);
+        }
+
+        // An anchor or a tag of what follows, which may be a key.
+        while self.rest(end).starts_with(['&', '!']) {
+            self.paint(LITERAL, self.at + name_len(self.rest(end), false));
             self.skip_blanks(end);
         }
 
@@ -94,9 +123,9 @@ impl<P: FnMut(&'static str, Range<usize>)> Painter<'_, P> {
 
     /// Colors a value, up to `end`; returns whether it opens a block text.
     fn value(&mut self, end: usize) -> bool {
-        let mut is_flow = false;
         loop {
             self.skip_blanks(end);
+            let is_flow = self.depth > 0;
             let rest = self.rest(end);
             let Some(first) = rest.bytes().next() else {
                 return false;
@@ -104,8 +133,13 @@ impl<P: FnMut(&'static str, Range<usize>)> Painter<'_, P> {
 
             let (class, len) = match first {
                 b'#' => (COMMENT, rest.len()),
-                b'"' | b'\'' => (TEXT, quoted_len(rest)),
-                b'&' | b'*' | b'!' => (LITERAL, rest.find(BLANKS).unwrap_or(rest.len())),
+                b'"' | b'\'' => {
+                    let len = quoted_len(rest);
+                    let is_key = is_flow && rest[len..].trim_start_matches(BLANKS).starts_with(':');
+
+                    (if is_key { KEY } else { TEXT }, len)
+                }
+                b'&' | b'*' | b'!' => (LITERAL, name_len(rest, is_flow)),
                 b'|' | b'>' if !is_flow => {
                     let header = rest.find(BLANKS).unwrap_or(rest.len());
                     self.paint(PUNCTUATION, self.at + header);
@@ -115,10 +149,14 @@ impl<P: FnMut(&'static str, Range<usize>)> Painter<'_, P> {
                     return true;
                 }
                 b'[' | b'{' => {
-                    is_flow = true;
+                    self.depth += 1;
                     (PUNCTUATION, 1)
                 }
-                b',' | b']' | b'}' | b':' if is_flow => (PUNCTUATION, 1),
+                b']' | b'}' if is_flow => {
+                    self.depth -= 1;
+                    (PUNCTUATION, 1)
+                }
+                b',' | b':' if is_flow => (PUNCTUATION, 1),
                 _ => {
                     let len = plain_len(rest, is_flow);
                     let is_key = is_flow && rest[len..].starts_with(':');
@@ -133,6 +171,12 @@ impl<P: FnMut(&'static str, Range<usize>)> Painter<'_, P> {
             self.paint(class, self.at + len);
         }
     }
+}
+
+/// How long the anchor, alias or tag at the start of `rest` is, one byte at least.
+fn name_len(rest: &str, is_flow: bool) -> usize {
+    rest.find(|c| BLANKS.contains(&c) || (is_flow && matches!(c, ',' | ']' | '}')))
+        .unwrap_or(rest.len())
 }
 
 /// How long the key at the start of `rest` is, which a colon ends; `None` for no key.
@@ -267,6 +311,49 @@ mod tests {
         );
         // A colon inside a value ends no key.
         assert_eq!(parts("https://o.r/a#b"), [(TEXT, "https://o.r/a#b")]);
+    }
+
+    #[test]
+    fn a_list_in_brackets_goes_on_until_it_closes_or_a_line_starts_anew() {
+        let colored = parts("node: [\n  18, # old\n  *next,\n]\nos: {\"a\": 1,\nname: b, c\n");
+        assert_eq!(
+            colored[2..],
+            [
+                (PUNCTUATION, "["),
+                (LITERAL, "18"),
+                (PUNCTUATION, ","),
+                (COMMENT, "# old"),
+                (LITERAL, "*next"),
+                (PUNCTUATION, ","),
+                (PUNCTUATION, "]"),
+                (KEY, "os"),
+                (PUNCTUATION, ":"),
+                (PUNCTUATION, "{"),
+                (KEY, "\"a\""),
+                (PUNCTUATION, ":"),
+                (LITERAL, "1"),
+                (PUNCTUATION, ","),
+                (KEY, "name"),
+                (PUNCTUATION, ":"),
+                (TEXT, "b, c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mark_before_a_key_or_a_comment_leaves_it_its_color() {
+        assert_eq!(
+            parts("--- # deploy\n- &base name: v\n"),
+            [
+                (PUNCTUATION, "---"),
+                (COMMENT, "# deploy"),
+                (PUNCTUATION, "-"),
+                (LITERAL, "&base"),
+                (KEY, "name"),
+                (PUNCTUATION, ":"),
+                (TEXT, "v"),
+            ]
+        );
     }
 
     /// A script's own `#` and `:` are its text, up to the first line that is no deeper.

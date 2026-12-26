@@ -325,7 +325,12 @@ export function itemPage({
       end.append(group);
     }
 
-    end.append(el("span", "item-tag num", where));
+    // A narrow window cuts the repository's name, never the number after it.
+    const place = el("span", "item-tag num");
+    place.title = where;
+    if (selected.repoName) place.append(el("span", "item-repo", `${selected.repoName} `));
+    if (tag) place.append(el("span", "", tag));
+    end.append(place);
     keepFocus(dom.head, () => dom.head.replaceChildren(back, title, end));
   }
 

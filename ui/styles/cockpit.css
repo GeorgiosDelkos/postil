@@ -1203,7 +1203,7 @@ a.line-blocked:hover {
 
 .item-head {
   display: grid;
-  grid-template-columns: 32px minmax(55%, 1fr) minmax(0, auto);
+  grid-template-columns: 32px minmax(45%, 1fr) minmax(0, auto);
   align-items: center;
   gap: 12px;
   min-height: 48px;
@@ -1236,9 +1236,15 @@ a.line-blocked:hover {
   flex: none;
 }
 
-.item-tag {
+.item-repo {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.item-tag {
+  display: flex;
+  min-width: 0;
   color: var(--text-muted);
   font-size: var(--fs-sm);
   white-space: nowrap;
