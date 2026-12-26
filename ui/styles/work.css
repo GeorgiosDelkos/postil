@@ -1046,8 +1046,10 @@
   font: var(--fs-xs) var(--font-mono);
 }
 
+/* In a column too narrow for one row the buttons go under the field and its count. */
 .code-find-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
@@ -1057,13 +1059,41 @@
 
 .code-find-input {
   flex: 1;
-  min-width: 140px;
+  min-width: 100px;
 }
 
 .code-find-count {
   min-width: 68px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* Wide enough for the longest count on one row, so the bar's height does not follow the count. */
+@container code (width < 470px) {
+  .code-find-bar {
+    gap: 3px 4px;
+  }
+
+  /* Ends the first row, so no button stays up beside the count. */
+  .code-find-bar::after {
+    content: "";
+    order: 1;
+    flex: 0 0 100%;
+  }
+
+  .code-find-input {
+    min-width: 80px;
+  }
+
+  .code-find-count {
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .code-find-bar > .button {
+    order: 2;
+    padding: 0 9px;
+  }
 }
 
 .changes-viewed {
