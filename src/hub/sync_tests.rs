@@ -2204,12 +2204,6 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         look_at: Vec::new(),
     });
 
-    prev_pr.own_review = Some(OwnReview {
-        head_oid: prev_pr.head_oid.clone().unwrap(),
-        verdict: crate::github::PrReviewVerdict::Approve,
-        at: 2_000,
-    });
-
     // Same revision + same status carries the PR evaluation forward.
     let mut unchanged = vec![make_pr("passing", "MERGEABLE")];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut unchanged, false);
@@ -2232,7 +2226,6 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
 
     // The brief is of the commit, whatever its checks say, and of the base it was read against.
     assert_eq!(synced[0].brief, prev_pr.brief);
-    assert_eq!(synced[0].own_review, prev_pr.own_review);
 
     let mut pushed = failing_fresh.clone();
     pushed.head_oid = Some("another".to_owned());
@@ -2241,7 +2234,6 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
     let mut moved_on = vec![pushed];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut moved_on, false);
     assert_eq!(moved_on[0].brief, None);
-    assert_eq!(moved_on[0].own_review, None);
 
     let mut moved_on = vec![retargeted];
     cache::carry_sync_state(&[prev_pr], &mut moved_on, false);
@@ -3669,4 +3661,34 @@ fn an_issue_missing_from_a_cut_list_is_not_known_closed_after_others_close_here(
     hub.seed_snapshot("/r", issues(limit));
     assert!(hub.is_issue_closed(Path::new("/r"), 5), "a whole list");
     assert!(!hub.is_issue_closed(Path::new("/r"), 1001), "listed");
+}
+
+#[test]
+fn the_engineers_own_review_stands_until_github_is_read_after_it() {
+    use crate::github::PrReviewVerdict::{self, Approve, RequestChanges};
+
+    let pull = |said: Option<(PrReviewVerdict, u64)>, head: &str| {
+        let mut item = events::tests::make_pr(7, head);
+        item.own_review = said.map(|(verdict, at)| OwnReview {
+            head_oid: head.to_owned(),
+            verdict,
+            at,
+        });
+
+        item
+    };
+    let kept = |prev: HubItem, fetched: HubItem, read_at| {
+        let mut items = [fetched];
+        cache::keep_own_reviews(&[prev], &mut items, read_at);
+
+        items[0].own_review.as_ref().map(|own| own.verdict)
+    };
+    let approved = || pull(Some((Approve, 100)), "a");
+    assert_eq!(kept(approved(), pull(None, "a"), 90), Some(Approve));
+    assert_eq!(kept(approved(), pull(None, "a"), 101), None);
+    assert_eq!(kept(approved(), pull(None, "b"), 90), None);
+
+    // Taken from another window's cache, the older word gives way to the newer.
+    let asked = pull(Some((RequestChanges, 110)), "a");
+    assert_eq!(kept(asked, approved(), 90), Some(RequestChanges));
 }

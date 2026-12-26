@@ -26,8 +26,9 @@ pub(crate) use blocked::{BlockerSource, IssueBlocker};
 use cache::cache_path;
 pub(crate) use cache::canonical_or_raw;
 use cache::{
-    Reread, SyncFetch, carry_sync_state, collect_recall_jobs, load_monitored, load_repo_cache,
-    open_with_caches, recall_query, repo_components, resolve_item_memories, save_repo_cache,
+    Reread, SyncFetch, carry_sync_state, collect_recall_jobs, keep_own_reviews, load_monitored,
+    load_repo_cache, open_with_caches, recall_query, repo_components, resolve_item_memories,
+    save_repo_cache,
 };
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use links::HubLinkedPr;
@@ -266,8 +267,7 @@ pub(crate) struct HubItem {
 }
 
 /// The engineer's own approval of a pull request, or request for changes to it, posted from its
-/// page. GitHub's word on it comes at the next read, and says nothing of an approval where the
-/// repository asks for none.
+/// page. It stands until GitHub is read again, whose own decision then has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OwnReview {
@@ -2278,8 +2278,18 @@ impl HubManager {
     }
 
     /// Stores what the engineer said of pull request `number` of `repo_path`, unless it is at
-    /// another commit by now.
+    /// another commit by now, and has the next sync read GitHub in full, for its word on it.
     pub(crate) fn set_own_review(&self, repo_path: &str, number: u64, review: &OwnReview) {
+        let canonical = canonical_or_raw(repo_path);
+        {
+            let mut inner = lock(&self.inner);
+            if let Some(key) = inner.state_key(&canonical, repo_path)
+                && let Some(state) = inner.by_path.get_mut(key)
+            {
+                state.want_full_fetch();
+            }
+        }
+
         self.change_item(
             repo_path,
             |item| {
@@ -3235,6 +3245,8 @@ impl HubManager {
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);
+                    let read_at = adopted.map_or(started, |(read_at, _)| read_at);
+                    keep_own_reviews(&state.items, &mut items, read_at);
 
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());

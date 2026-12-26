@@ -31,7 +31,7 @@ function keptDrafts() {
 
 // `onPosted(item)` runs once GitHub took a review of `item`.
 export function ownReviews({ redraw, onPosted }) {
-  const drafts = keptDrafts();
+  let drafts = keptDrafts();
   // By pull request: `verdict`, the one being posted, `posted`, the one that last was, why it was
   // not (`error`), and the section as it was drawn.
   const states = new Map();
@@ -52,6 +52,8 @@ export function ownReviews({ redraw, onPosted }) {
   }
 
   function keep(key, text) {
+    // Read again: another window may have written of another pull request since.
+    drafts = keptDrafts();
     drafts.delete(key);
     if (text.trim()) drafts.set(key, text);
     if (drafts.size > DRAFTS_KEPT) drafts.delete(drafts.keys().next().value);

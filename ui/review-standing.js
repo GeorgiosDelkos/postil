@@ -118,10 +118,14 @@ export function reviewStanding({
     ? lastRunAt([read.id, ...(read.stages ?? []).map((stage) => stage.runId)])
     : 0;
   const head = prItem?.settling ? null : prItem?.headOid;
-  // The engineer's own word on it as it is now, and whether it came after the review read here:
-  // they had that one before them.
+  // The engineer's own word on it as it is now, and whether it came after the review read here
+  // had ended: they had that one before them.
   const own = prItem?.settling ? null : ownReviewOf(prItem);
-  const lastRead = Math.max(read?.createdAt ?? 0, submitted?.submittedAt ?? 0);
+  const lastRead = Math.max(
+    read?.createdAt ?? 0,
+    submitted?.submittedAt ?? 0,
+    ...(read?.stages ?? []).map((each) => each.endedAt ?? 0),
+  );
   const isSettled = own?.verdict === "approve" && lastRead <= own.at;
   const movedOn = Boolean(read?.headOid && head && read.headOid !== head);
   const readStale = fixNewer || movedOn || (readAt > 0 && workAt > readAt);
@@ -163,7 +167,10 @@ export function reviewStanding({
 // whether a fix of what a review found was pushed. False for one the Hub does not list, of which
 // nothing is known.
 export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}) {
-  if (!prItem || fixed || prItem.reviewDecision === "APPROVED") return false;
+  if (!prItem) return false;
+  // The engineer's own request for changes is newer than all that is known otherwise.
+  if (standing?.source === "you" && standing.state === "open") return true;
+  if (fixed || prItem.reviewDecision === "APPROVED") return false;
   if (standing?.state === "done") return false;
 
   return standing?.state === "open" || reviewNeed(prItem) !== "trivial";

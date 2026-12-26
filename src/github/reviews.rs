@@ -81,8 +81,8 @@ pub(crate) fn submit_pr_review(
     }
 }
 
-/// Posts `verdict` with the engineer's own words `body` on pull request `number`, of commit `head`,
-/// the one they read: on one pushed to since, it is a review of the older commit, as GitHub says.
+/// Posts the engineer's own `review`, of words alone, on its `commit_id`, the commit they read: on
+/// a pull request pushed to since, it is a review of the older commit, as GitHub says.
 ///
 /// # Errors
 ///
@@ -92,12 +92,9 @@ pub(crate) fn post_own_review(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    number: u64,
-    verdict: PrReviewVerdict,
-    head: &str,
-    body: &str,
+    review: &PrReviewSubmission<'_>,
 ) -> Result<()> {
-    let body = body.trim();
+    let (verdict, body) = (review.verdict, review.body.trim());
     if body.is_empty() && verdict != PrReviewVerdict::Approve {
         return Err(Error::BadRequest("a review needs your words".to_owned()));
     }
@@ -108,33 +105,23 @@ pub(crate) fn post_own_review(
         )));
     }
 
-    let review = PrReviewSubmission {
-        number,
-        verdict,
-        body,
-        comments: &[],
-        commit_id: Some(head),
-        diff: None,
-    };
     let repo = resolve_repo(program, dir, search_path)?;
-    let landing = Landing::before(program, dir, search_path, Some(repo.clone()), number);
-    let posted = post_review(program, dir, search_path, &repo, &review, &[], body);
+    let landing = Landing::before(program, dir, search_path, Some(repo.clone()), review.number);
+    let input = build_review_payload(review, &[], body);
+    let posted = post_review(program, dir, search_path, (&repo, review.number), &input);
 
     settle(posted, landing.as_ref(), verdict, body)
 }
 
-/// Posts `review` through GitHub's API, with the comments `inline` on their lines and `body`.
+/// Posts the review `input` ([`build_review_payload`]) of pull request `number` of `repo`.
 fn post_review(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    repo: &GhRepo,
-    review: &PrReviewSubmission<'_>,
-    inline: &[&PrReviewComment],
-    body: &str,
+    (repo, number): (&GhRepo, u64),
+    input: &str,
 ) -> Result<()> {
-    let input = build_review_payload(review, inline, body);
-    let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, review.number);
+    let endpoint = format!("repos/{}/pulls/{number}/reviews", repo.slug);
     let args = [
         "api",
         &endpoint,
@@ -146,7 +133,7 @@ fn post_review(
         "-",
     ];
 
-    run(program, dir, search_path, &args, Some(&input)).map(drop)
+    run(program, dir, search_path, &args, Some(input)).map(drop)
 }
 
 fn submit_pr_review_once(
@@ -190,15 +177,9 @@ fn submit_pr_review_once(
     let repo = resolve_repo(program, dir, search_path)?;
     let landing = Landing::before(program, dir, search_path, Some(repo.clone()), review.number);
 
-    match post_review(
-        program,
-        dir,
-        search_path,
-        &repo,
-        review,
-        &inline,
-        &combined_body,
-    ) {
+    let input = build_review_payload(review, &inline, &combined_body);
+
+    match post_review(program, dir, search_path, (&repo, review.number), &input) {
         Ok(()) => Ok(outcome(inline.len(), &folded, left)),
         Err(error) if verdict != PrReviewVerdict::Comment && is_own_pr_verdict_error(&error) => {
             // Let the caller retry with `COMMENT` while keeping inline comments intact.

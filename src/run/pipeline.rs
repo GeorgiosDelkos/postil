@@ -3431,10 +3431,14 @@ impl Runner {
             &gh,
             self.repo.root(),
             &search_path,
-            number,
-            verdict,
-            head,
-            body,
+            &github::PrReviewSubmission {
+                number,
+                verdict,
+                body,
+                comments: &[],
+                commit_id: Some(head),
+                diff: None,
+            },
         )
     }
 

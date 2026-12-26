@@ -523,16 +523,16 @@ export function summarizePrReadiness(item) {
 
   // 1. Review status
   const pipe = item?.pipeline ?? null;
+  const own = ownReviewOf(item)?.verdict;
   let review;
-  if (item?.reviewDecision === "APPROVED") {
+  if (own === "requestChanges") {
+    review = { label: "Changes requested", detail: "Requested by you", tone: "attention" };
+  } else if (item?.reviewDecision === "APPROVED") {
     review = { label: "Approved", detail: "Approved on GitHub", tone: "done" };
   } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
     review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
-  } else if (ownReviewOf(item)) {
-    review =
-      ownReviewOf(item).verdict === "approve"
-        ? { label: "Approved", detail: "Approved by you", tone: "done" }
-        : { label: "Changes requested", detail: "Requested by you", tone: "attention" };
+  } else if (own === "approve") {
+    review = { label: "Approved", detail: "Approved by you", tone: "done" };
   } else if (pipe?.prReviewSubmitted) {
     review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done", submitted: true };
   } else if (pipe?.status === "completed" && !pipe.writablePr) {

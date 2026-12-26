@@ -1397,7 +1397,16 @@ fn the_engineers_own_review_is_of_the_commit_they_read_and_never_of_another() {
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
     gh.answer("api---paginate", "[]", "", 0);
     let post = |verdict, body: &str| {
-        post_own_review(&gh.program(), gh.dir(), search(), 9, verdict, "abc", body)
+        let review = PrReviewSubmission {
+            number: 9,
+            verdict,
+            body,
+            comments: &[],
+            commit_id: Some("abc"),
+            diff: None,
+        };
+
+        post_own_review(&gh.program(), gh.dir(), search(), &review)
     };
 
     post(PrReviewVerdict::Approve, " ").unwrap();

@@ -158,9 +158,6 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             {
                 item.brief.clone_from(&old.brief);
             }
-            if item.own_review.is_none() && old.head_oid == item.head_oid {
-                item.own_review.clone_from(&old.own_review);
-            }
             if item.settled_checks.is_none() {
                 item.settled_checks.clone_from(&old.settled_checks);
             }
@@ -194,6 +191,27 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
         {
             item.apply_ai_evaluation(eval.clone());
         }
+    }
+}
+
+/// Keeps what the engineer said of each pull request of `items` from here (`own_review`, in `items`
+/// or in `prev`, the newer) while it is of the same commit and GitHub was read (from `read_at` on)
+/// no later: after that GitHub's own decision has it, or says it was dismissed or replaced.
+pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at: u64) {
+    let said: HashMap<u64, &super::OwnReview> = prev
+        .iter()
+        .filter(|old| old.kind == WorkKind::PullRequest)
+        .filter_map(|old| Some((old.number, old.own_review.as_ref()?)))
+        .collect();
+    for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
+        let known = said.get(&item.number).copied().cloned();
+        item.own_review = item
+            .own_review
+            .take()
+            .into_iter()
+            .chain(known)
+            .filter(|own| own.at >= read_at && Some(&own.head_oid) == item.head_oid.as_ref())
+            .max_by_key(|own| own.at);
     }
 }
 
