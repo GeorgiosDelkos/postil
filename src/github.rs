@@ -73,6 +73,77 @@ pub(crate) fn create(
     }
 }
 
+/// A repository to make on GitHub with [`create_repo`].
+#[derive(Debug)]
+pub(crate) struct NewRepo<'a> {
+    /// `NAME`, on the signed-in account, or `OWNER/NAME`.
+    pub(crate) name: &'a str,
+    /// Whether anyone may read it.
+    pub(crate) public: bool,
+}
+
+/// Makes `new` on GitHub, empty, and sets it as the `origin` of the repository at `dir`, which
+/// has none: its main checkout, as `gh` takes no linked worktree. Returns its URL, when `gh`
+/// printed one. Pushing is the caller's: a push that fails must not read as a repository that
+/// was not made.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] for a name GitHub would change or `gh` would read as a flag, and
+/// [`Error::GitHub`] with `gh`'s message: not signed in, or a name taken already.
+pub(crate) fn create_repo(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    new: &NewRepo<'_>,
+) -> Result<Option<String>> {
+    if !is_repo_name(new.name) {
+        return Err(Error::BadRequest(format!(
+            "{:?} is no repository name: use letters, digits, \"-\", \"_\" and \".\", with \
+             \"owner/\" before it for an organization",
+            new.name
+        )));
+    }
+
+    let visibility = if new.public { "--public" } else { "--private" };
+    let args = [
+        "repo", "create", new.name, visibility, "--source", ".", "--remote", "origin",
+    ];
+    let printed =
+        run(program, dir, search_path, &args, None).map_err(|error| maybe_made(error, new.name))?;
+
+    Ok(last_url_line(&printed, "/"))
+}
+
+/// `error` of `gh repo create`, which says so when the repository `name` may be there all the
+/// same: ended by the time limit, `gh` may have been past the making.
+fn maybe_made(error: Error, name: &str) -> Error {
+    match error {
+        Error::GitHub { command, message } if message.starts_with("timed out") => Error::GitHub {
+            command,
+            message: format!(
+                "{message}. GitHub may have made {name} all the same: look there before you try \
+                 again"
+            ),
+        },
+        error => error,
+    }
+}
+
+/// Whether `name` is `NAME` or `OWNER/NAME` as GitHub keeps them, each part starting with no
+/// `-`: it is an argument of `gh`.
+fn is_repo_name(name: &str) -> bool {
+    let is_part = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && !part.starts_with('-')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+
+    name.split('/').count() <= 2 && name.split('/').all(is_part)
+}
+
 /// The last line of `text` that is a pull request's URL: `https://` and `/pull/`. Only such a
 /// line is kept, since the page opens it in the browser.
 fn pull_request_url(text: &str) -> Option<String> {

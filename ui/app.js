@@ -63,6 +63,7 @@ import { pageNotes } from "./page-notes.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
+import { openPublishSheet } from "./publish-sheet.js";
 import { rememberDialog } from "./remember-dialog.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
@@ -1036,9 +1037,49 @@ const hub = hubView({
     window.ipc?.postMessage("choose-folder:hub");
   },
   launchLane: launchLaneForRepo,
+  publishProject: offerToPublish,
   onNotice: showToast,
   onError: showError,
 });
+
+// Offers to make a GitHub repository for the open project, which has no remote.
+function offerToPublish() {
+  openPublishSheet({ dialog: $("form-sheet"), repo: state.repo, publish: publishProject });
+}
+
+async function publishProject(asked) {
+  const response = await fetch("api/hub/publish", { method: "POST", body: JSON.stringify(asked) });
+  if (!response.ok) throw new Error(await response.text());
+
+  const { url, pushError } = await response.json();
+  // It has a remote now, whatever the refresh finds: the banner must not offer it again.
+  state.repo.localOnly = null;
+  hub.changed();
+  if (pushError) {
+    const push = asked.shown.branch
+      ? ` Push it with: git push -u origin ${asked.shown.branch}`
+      : "";
+    showError(`${asked.name} is on GitHub, but its commits are not: ${pushError.trim()}.${push}`);
+  } else {
+    showToast(`${url ?? asked.name} is on GitHub, and on the Hub.`);
+  }
+
+  void refresh();
+}
+
+// Asks about a GitHub repository as a project without one opens, once for each project: the
+// Hub's banner offers it from then on. Not over another dialog, a note begun meanwhile or the
+// projects screen, nor as another project opens: it waits for the next open. Nor in a page a
+// test drives, whose projects have none.
+function offerToPublishOnce() {
+  const key = `postil.publishAsked:${state.repo.root}`;
+  if (!state.repo.localOnly || navigator.webdriver || readChoice(key)) return;
+  if (state.composer || state.switching || welcome.isShown()) return;
+  if (document.querySelector("dialog[open]")) return;
+
+  saveChoice(key, "true");
+  offerToPublish();
+}
 
 // The dock under Code and Map.
 const dock = codeDock({
@@ -2364,6 +2405,7 @@ async function start() {
   // Commits made while Postil was closed are checked once it opens.
   void map.check().catch((error) => showError(error));
   if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });
+  offerToPublishOnce();
 }
 
 // A promise nobody awaits, such as an event handler's async call, would otherwise fail

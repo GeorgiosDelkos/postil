@@ -544,7 +544,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
 | `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
-| `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
+| `ui/form-sheet.js`, `ui/new-sheet.js`, `ui/publish-sheet.js` | The sheet that writes something, the one for a new issue or plan, and the one that creates a project's GitHub repository (its words tested with `node --test`). |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/blocked.js`, `ui/decision-options.js` | What holds an issue back, as Up next and its page say it; the options of an implementer's decision, as its card lists them. |
 | `ui/update.js`, `ui/update-dialog.js` | The app's own updates: what the page says of them (tested with `node --test`), and the sheet and the check it makes by itself. |
@@ -2603,6 +2603,13 @@ engineer turns on one by one.
     such as `github-work`) or is an Enterprise Cloud tenant (`*.ghe.com`); an Enterprise
     Server under another name is added by hand in the Repositories sheet, which adds any
     repository. A benchmark lists nothing.
+  - One with no remote at all (`cargo new`, `git init`) is on this machine only, and there is
+    nothing of it to list (`localOnly` in `api/repo`). Opening it offers, once for each
+    project, to create its GitHub repository; the Hub's banner offers it from then on.
+    `POST /api/hub/publish` runs `gh repo create` (private unless the engineer says public),
+    which sets `origin`, pushes the checked-out branch when it has a commit, and lists the
+    project. It is refused when the branch or its commit is no longer what the sheet said. Postil commits nothing for it. A push that fails is told beside the repository
+    made, not as a failure to make it: a second try would find the name taken.
   - An open project the Hub does not list, nor a repository of its `origin`, is named in the
     Hub's banner, which says Repositories adds it, so a Hub without it does not look stuck
     on the projects before it. A Hub listing nothing asks for a repository anyway.

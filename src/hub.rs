@@ -308,6 +308,25 @@ pub(crate) struct CloseIssueOutcome {
     pub(crate) comment_error: Option<String>,
 }
 
+/// What the page showed as checked out when it offered to push it
+/// ([`HubManager::publish_repo`]).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CheckedOut {
+    /// Empty when `HEAD` is detached.
+    pub(crate) branch: String,
+    /// `None` before the first commit.
+    pub(crate) head: Option<String>,
+}
+
+/// Result of putting a local repository on GitHub ([`HubManager::publish_repo`]).
+#[derive(Debug)]
+pub(crate) struct PublishOutcome {
+    pub(crate) url: Option<String>,
+    /// Why its commits are not there, though the repository is.
+    pub(crate) push_error: Option<String>,
+}
+
 /// Relevance assessment produced by a background read-only AI issue evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1807,14 +1826,78 @@ impl HubManager {
     ///
     /// [`Error::NotARepository`] / [`Error::NotAFolder`] if `path` is not a valid git repo.
     pub(crate) fn add_repo(&self, path: &Path, use_memory: bool) -> Result<()> {
-        let repo = Arc::new(Repo::open(path)?);
-        let canonical = repo.root().to_string_lossy().into_owned();
-
-        self.list_repo(&repo, true);
-        self.sync_repo(&canonical, use_memory);
-        self.wake_scheduler();
+        self.list_and_sync(&Arc::new(Repo::open(path)?), use_memory);
 
         Ok(())
+    }
+
+    /// Lists `repo`, selected, and syncs it.
+    fn list_and_sync(&self, repo: &Arc<Repo>, use_memory: bool) {
+        self.list_repo(repo, true);
+        self.sync_repo(&repo.root().to_string_lossy(), use_memory);
+        self.wake_scheduler();
+    }
+
+    /// Makes `new` on GitHub for `repo`, which has no remote, as its `origin`, pushes what
+    /// `shown` names, and lists `repo` on the Hub. Nothing is committed: what is not in a commit
+    /// stays on this machine. Once `origin` is set, what fails is told in the outcome, not as an
+    /// error, since asking again would only find the name taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `repo` has a remote already, no checkout `gh` takes, or
+    /// something else checked out than `shown`; the git errors, and those of
+    /// [`github::create_repo`].
+    pub(crate) fn publish_repo(
+        &self,
+        repo: &Arc<Repo>,
+        new: &github::NewRepo<'_>,
+        shown: &CheckedOut,
+        use_memory: bool,
+    ) -> Result<PublishOutcome> {
+        let refused = |why: &str| Error::BadRequest(format!("{} {why}", repo.name()));
+        if !repo.has_no_remote()? {
+            return Err(refused("has a remote already"));
+        }
+        let checkout = repo
+            .main_checkout()
+            .ok_or_else(|| refused("has no main checkout to create a repository from"))?;
+
+        // The engineer agreed to push what the page showed: maybe to a public repository.
+        let CheckedOut { branch, head } = shown;
+        if (&repo.branch()?, &repo.head()?) != (branch, head) {
+            return Err(refused(
+                "changed since this was shown: close it and open it again to see what is pushed",
+            ));
+        }
+
+        let (gh, search_path) = self.gh_for("gh repo create")?;
+        let (url, push_error) = match github::create_repo(&gh, &checkout, &search_path, new) {
+            Ok(url) => {
+                let pushed = match head {
+                    Some(commit) if !branch.is_empty() => {
+                        repo.push_first("origin", commit, branch, &search_path)
+                    }
+                    _ => Ok(()),
+                };
+                (url, pushed.err())
+            }
+            // `gh` ended badly, but after it had made the repository and set `origin`.
+            Err(error) if repo.has_no_remote().is_ok_and(|none| !none) => (None, Some(error)),
+            Err(error) => return Err(error),
+        };
+        if push_error.is_none() {
+            // A convenience for the engineer's own `git pull`: Postil falls back to `origin`.
+            // Fails when nothing was pushed, as there is nothing to track yet.
+            drop(repo.track(branch, "origin"));
+        }
+
+        self.list_and_sync(repo, use_memory);
+
+        Ok(PublishOutcome {
+            url,
+            push_error: push_error.map(|error| error_chain(&error)),
+        })
     }
 
     /// Lists `repo`, the project the engineer just opened, selected, when the Hub does not list
