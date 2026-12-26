@@ -2,7 +2,7 @@
 //
 // `mark` is "touched" or "near" on a change map, else null.
 
-import { edgeLabel, fitLabel, nodeState, roomOf, wrapLines } from "./diagram.js";
+import { LABEL_HEIGHT, edgeLabel, fitLabel, nodeState, roomOf, wrapLines } from "./diagram.js";
 import { edgePath, kindIcon, svgEl, svgText } from "./diagram-svg.js";
 import { el } from "./dom.js";
 
@@ -66,14 +66,13 @@ export function edgeLine({ edge, points, labelPos }, byId) {
         ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
         : points[Math.floor(points.length / 2)]);
     const { text, width: pillW } = edgeLabel(edge.label);
-    const pillH = 20;
     const pill = svgEl("g", "map-edge-label");
     pill.append(
       svgEl("rect", "map-edge-label-bg", {
         x: middle.x - pillW / 2,
-        y: middle.y - pillH / 2,
+        y: middle.y - LABEL_HEIGHT / 2,
         width: pillW,
-        height: pillH,
+        height: LABEL_HEIGHT,
         rx: 6,
       }),
       svgText("map-edge-label-text", middle.x, middle.y + 3.5, text),

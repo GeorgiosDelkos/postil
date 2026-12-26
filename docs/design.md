@@ -348,7 +348,8 @@ Rules for this app:
   pane, left of the code, 320 to 960 px wide with a third divider. Resized, it keeps what was in
   its middle there, and a diagram shown whole stays whole. While it is open the tray
   gives way first, then the map, then the file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
-  them across the pane, and `Cmd-Shift-M` switches. Whether the map is open is kept for the
+  them across the pane, and `Cmd-Shift-M` switches. A window
+  made too narrow while a note is being written, or notes are being sent, shows the code. Whether the map is open is kept for the
   window's session only. The widths are kept per Mac in `~/.config/postil/layout.json`
   (version 2), chosen by the owner on 2026-11-23 over per project; like `recent.json` it is a
   convenience, so a file that cannot be used, one of an older version included, counts as the

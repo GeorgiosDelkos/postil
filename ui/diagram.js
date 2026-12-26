@@ -60,6 +60,9 @@ export function fitLabel(text, room) {
   return `${kept}…`;
 }
 
+// The height of an edge label's pill, in CSS px at zoom 1.
+export const LABEL_HEIGHT = 20;
+
 // An edge's label as its pill shows it, and the pill's width: the layout keeps room for what is
 // drawn.
 export function edgeLabel(label) {
