@@ -2274,6 +2274,7 @@ button.sheet-row:hover {
 /* What a pull request is, for its reviewer (pr-brief.js): whether it needs a review, what it
    changes, and its words. */
 .brief,
+.brief-issues,
 .brief-talk,
 .brief-changes,
 .brief-about {
@@ -2422,12 +2423,13 @@ button.sheet-row:hover {
   background: var(--added);
 }
 
-.brief-file {
+.brief-file,
+.brief-issue {
   border-top: 1px solid var(--border);
   scroll-margin-top: 12px;
 }
 
-.brief-file > summary {
+:is(.brief-file, .brief-issue) > summary {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2437,27 +2439,27 @@ button.sheet-row:hover {
   list-style: none;
 }
 
-.brief-file > summary::-webkit-details-marker {
+:is(.brief-file, .brief-issue) > summary::-webkit-details-marker {
   display: none;
 }
 
-.brief-file > summary:hover {
+:is(.brief-file, .brief-issue) > summary:hover {
   background: var(--hover);
 }
 
-.brief-file > summary > .ui-icon {
+:is(.brief-file, .brief-issue) > summary > .ui-icon {
   flex: none;
   width: 16px;
   height: 16px;
   color: var(--c);
 }
 
-.brief-file > summary > .brief-chevron {
+:is(.brief-file, .brief-issue) > summary > .brief-chevron {
   color: var(--text-muted);
   transition: transform 160ms;
 }
 
-.brief-file:not([open]) > summary > .brief-chevron {
+:is(.brief-file, .brief-issue):not([open]) > summary > .brief-chevron {
   transform: rotate(-90deg);
 }
 
@@ -2618,6 +2620,28 @@ button.sheet-row:hover {
   border-bottom: 1px solid var(--border);
 }
 
+.brief-issue:first-child {
+  border-top: 0;
+}
+
+.brief-issue > summary {
+  padding-block: 8px;
+}
+
+.brief-issue-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brief-issue[open] .brief-issue-title {
+  white-space: normal;
+}
+
+.brief-issue .hub-insp-desc,
 .brief-about .hub-insp-desc {
   min-height: 0;
   max-height: none;
@@ -2633,6 +2657,7 @@ button.sheet-row:hover {
   mask-image: linear-gradient(to bottom, var(--canvas) 75%, transparent);
 }
 
+.brief-issue > .pill,
 .brief-about > .pill {
   display: flex;
   margin: 0 auto 12px;

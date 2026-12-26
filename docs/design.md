@@ -306,7 +306,8 @@ Rules for this app:
 - **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
-  where to look first; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
+  where to look first; the open issues it closes or is linked to, each with its own words at a
+  click; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
   asked for changes (green only for an approval of the commit it is at, by one who may write to
   the repository, not asked to review again), whose review is awaited, the open
   conversations first, the last written in on top, and the resolved ones folded, each with its

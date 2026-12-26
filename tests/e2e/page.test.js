@@ -15933,7 +15933,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     },
     ...extra,
   });
-  let items = [pull(55, "Bump the action", true), pull(56, "Bump the lock file", false)];
+  const issue = {
+    ...pull(12, "The action leaks", false, { body: "It must **close** its files." }),
+    kind: "issue",
+    author: "ann",
+    url: "https://github.com/o/r/issues/12",
+    brief: null,
+  };
+  let items = [
+    pull(55, "Bump the action", true, { linkedIssues: [12] }),
+    pull(56, "Bump the lock file", false),
+    issue,
+  ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
     const real = await response.json();
@@ -16030,6 +16041,19 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
   assert.doesNotMatch(await about.innerText(), /dependabot-start/);
 
+  // The issue it closes, with what it asks for at a click.
+  const asks = hub.locator(".brief-issue");
+  assert.match(await asks.innerText(), /^Closes #12\s+The action leaks$/);
+  await asks.locator("summary").click();
+  await asks.locator("strong", { hasText: /^close$/ }).waitFor();
+
+  // Edited on GitHub, with nothing else new, it is drawn anew and stays open.
+  items = items.map((each) =>
+    each === issue ? { ...each, body: "It must close its **sockets**." } : each,
+  );
+  await page.evaluate(() => window.postil.hubChanged());
+  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
+
   // An update of the Hub leaves what was opened open, and reads the diff no second time.
   await about.locator("details summary", { hasText: "Release notes" }).click();
   items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
@@ -16122,6 +16146,12 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
       Math.max(...[...node.children].map((child) => child.getBoundingClientRect().right)),
     ]);
   assert.ok(widest <= view + 1, `${widest} is past the window's ${view}`);
+
+  // The issue's own page shows the pull request with the issue's words, but no way to itself.
+  await asks.locator("button", { hasText: "Open issue #12" }).click();
+  await hub.locator(".spine-stage", { hasText: "Build" }).waitFor();
+  await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
+  assert.equal(await asks.locator("button").count(), 0);
 
   // A trivial one opens on Merge, which leads, past a green Review.
   await openLane(page, `pr:${repo.root}::56`);

@@ -68,6 +68,7 @@ export function stagePages({
   stopElsewhere,
   selectStageForItem,
   revealItem,
+  linkedOpenIssuesForPr,
   markHubPrReady,
   stageMerge,
   paletteButton,
@@ -79,7 +80,14 @@ export function stagePages({
 }) {
   const { startSelected, resolveConflictsOf } = lanes;
   const { triagePeeks, factsOf, buildLastRun } = triage;
-  const { briefParts } = prBriefs({ ui, reEvaluate: lanes.reEvaluate, factsOf, redraw });
+  const { briefParts } = prBriefs({
+    ui,
+    reEvaluate: lanes.reEvaluate,
+    factsOf,
+    issuesOf: linkedOpenIssuesForPr,
+    openIssue: revealItem,
+    redraw,
+  });
   const { buildLaunchWorkbenchSections, launchActs } = launch;
 
   // Draws `stage` of item `selected`, and its actions in the dock: Next with none.
@@ -98,6 +106,7 @@ export function stagePages({
     return briefParts(prItem, {
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
+      within: selected.hubItem,
     });
   }
 

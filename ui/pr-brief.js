@@ -70,10 +70,10 @@ export function verdictOf(item, reviewed = false) {
   }[reviewNeed(item)];
 }
 
-export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
+export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw }) {
   // By pull request, commit and base: `{ files, cut, error }`, empty while it is read.
   const diffs = new Map();
-  // By pull request: its description as it was last drawn, `{ body, isLong, node }`.
+  // By pull request or issue: its description as it was last drawn, `{ body, isLong, node }`.
   const words = new Map();
   // What draws the lines of a file's row once it is open.
   const drawing = new WeakMap();
@@ -118,15 +118,17 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
-  // look at, and `rest`, what was said of it, its changes and its words. `reviewed` as `verdictOf`
-  // takes it, and `isBusy` while a run of Postil's is at work on it.
-  function briefParts(item, { reviewed = false, isBusy = false } = {}) {
+  // look at, and `rest`, the issues it is for, what was said of it, its changes and its words.
+  // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
+  // `within` the item whose page this is, an issue's for the pull request it is built in.
+  function briefParts(item, { reviewed = false, isBusy = false, within = null } = {}) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
 
     return {
       head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
       rest: [
+        ...issuesSection(item, within),
         ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
         aboutSection(item),
       ],
@@ -450,6 +452,55 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     return row;
   }
 
+  // What the pull request is for: the open issues it closes or names, each with its own words at
+  // a click. None without one.
+  function issuesSection(item, within) {
+    const linked = issuesOf(item);
+    if (linked.length === 0) return [];
+
+    const isSame = (issue) => within?.kind === "issue" && within.number === issue.number;
+    const section = el("section", "brief-issues");
+    section.append(...linked.map((each) => issueRow(each, isSame(each.issue))));
+
+    return [section];
+  }
+
+  function issueRow({ issue, closes }, isHere) {
+    const key = `${issue.repoPath}\n${issue.number}`;
+    const row = el("details", "brief-issue");
+    const head = el("summary");
+    head.dataset.focusKey = `brief-issue:${issue.number}`;
+    const title = el("span", "brief-issue-title", issue.title);
+    title.title = issue.title;
+    head.append(
+      uiIcon("issue"),
+      el("span", "brief-quiet", `${closes ? "Closes" : "Linked to"} #${issue.number}`),
+      title,
+      uiIcon("chevronDown", "brief-chevron"),
+    );
+    row.append(head);
+
+    const draw = () => {
+      if (row.open) ui.briefUnfolded.add(key);
+      else ui.briefUnfolded.delete(key);
+      if (!row.open || row.children.length > 1) return;
+
+      row.append(drawnWords(key, issue.body ?? "").node);
+      if (isHere) return;
+
+      const open = pill(`Open issue #${issue.number}`, () => openIssue(issue), {
+        icon: "issue",
+        key: `brief-issue-open:${issue.number}`,
+      });
+      row.append(open);
+    };
+    row.open = ui.briefUnfolded.has(key);
+    draw();
+    row.addEventListener("toggle", draw);
+
+    return row;
+  }
+
   // Who opened it, from where to where, and what it says of itself, a long text folded.
   function aboutSection(item) {
     const section = el("section", "brief-about");
@@ -477,8 +528,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, redraw }) {
     return section;
   }
 
-  // The description `body` of pull request `key`, drawn: the same node while it says the same, so
-  // what the reviewer unfolded in it stays so.
+  // The description `body` of pull request or issue `key`, drawn: the same node while it says the
+  // same, so what the reviewer unfolded in it stays so.
   function drawnWords(key, body) {
     const known = words.get(key);
     if (known?.body === body) return known;
