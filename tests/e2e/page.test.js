@@ -16446,6 +16446,7 @@ test("a failed check's log is read when asked for, and shown under it", async (t
       { name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: `${url}8` },
       ...["build", "docs"].map((name) => ({ name, status: "COMPLETED", conclusion: "SUCCESS" })),
       { name: "nightly", status: "COMPLETED", conclusion: "SKIPPED" },
+      { name: "bench", status: "COMPLETED", conclusion: "CANCELLED" },
     ],
     priority: "P3",
     priorityScore: 1,
@@ -16492,11 +16493,12 @@ test("a failed check's log is read when asked for, and shown under it", async (t
   assert.equal(await button.getAttribute("aria-label"), "Show log of unit");
   assert.deepEqual(asked, []);
 
-  // Those with nothing to do about them are one row, after the ones that failed.
+  // Those with nothing to do about them are one row, after the ones that failed or were cancelled.
   const quiet = rows.getByText("3 passed, 1 skipped");
   const lint = rows.getByText("lint", { exact: true });
   await quiet.waitFor();
   assert.equal(await lint.isVisible(), false);
+  assert.equal(await rows.getByText("bench", { exact: true }).isVisible(), true);
   await quiet.click();
   await lint.waitFor();
 

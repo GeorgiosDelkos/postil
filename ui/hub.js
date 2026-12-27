@@ -442,6 +442,12 @@ export function checkBucket(check) {
   return "skipped";
 }
 
+const QUIET_STATES = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
+
+// Whether there is nothing to do about `check`: it passed, or was skipped on purpose. One that was
+// cancelled is to be run again, though it neither failed nor runs.
+export const isQuietCheck = (check) => QUIET_STATES.has(checkState(check));
+
 const BUCKET_RANK = { failed: 0, action: 1, running: 2, passed: 3, skipped: 4 };
 
 function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) {
@@ -587,6 +593,9 @@ export function summarizePrReadiness(item) {
       detail: counts.passed > 0 ? `${counts.passed} passed so far` : "Checks in progress",
       tone: "attention",
     };
+  } else if (mergeHold(item)?.id === "checks") {
+    const { value, says } = mergeHold(item);
+    failures = { label: value, detail: says, tone: "attention" };
   } else if (counts.passed > 0) {
     failures = {
       label: "All clear",

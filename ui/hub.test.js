@@ -26,6 +26,7 @@ import {
   unpushedState,
   prQuickFixAction,
   mergeHold,
+  summarizePrReadiness,
   prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
@@ -910,6 +911,8 @@ test("what GitHub holds a pull request back for is named, and nothing where it m
   assert.deepEqual(held({ mergeable: "UNKNOWN", mergeState: "UNKNOWN" }), ["checking", true]);
   assert.deepEqual(held({ mergeState: "UNSTABLE", checks: cancelled }), ["checks", false]);
   assert.equal(held({ mergeState: "CLEAN", checks: cancelled }), null);
+  const light = summarizePrReadiness({ mergeState: "UNSTABLE", checks: cancelled }).failures;
+  assert.equal(light.label, "Checks to run", "not all clear");
   assert.deepEqual(held({ mergeState: "UNKNOWN" }), ["checking", true]);
   assert.deepEqual(held({ mergeState: "UNSTABLE" }), ["checks", false], "one Postil does not see");
 

@@ -13,6 +13,7 @@ import {
   filesLabel,
   formatAge,
   isConflictingPr,
+  isQuietCheck,
   laneLabel,
   needLight,
   prQuickFixAction,
@@ -54,7 +55,7 @@ function readinessOf(prItem, reviewHere = null) {
     lamp("E2E", "sparkles", readiness.e2e),
   ]);
 
-  const { sortedChecks, counts } = readiness;
+  const { sortedChecks } = readiness;
   const rowsOf = (check) => {
     const bucket = checkBucket(check);
     const log = bucket === "failed" ? checkLog(prItem, check) : null;
@@ -63,11 +64,11 @@ function readinessOf(prItem, reviewHere = null) {
 
     return log ? [row, log.box] : [row];
   };
-  // They are sorted last.
-  const quiet = counts.passed + counts.skipped;
-  const isFolded = quiet >= QUIET_CHECKS_FOLDED;
-  const rows = sortedChecks.slice(0, isFolded ? -quiet : undefined).flatMap(rowsOf);
-  if (isFolded) rows.push(quietChecks(prItem, counts, sortedChecks.slice(-quiet).flatMap(rowsOf)));
+  const quiet = sortedChecks.filter(isQuietCheck);
+  const isFolded = quiet.length >= QUIET_CHECKS_FOLDED;
+  const shown = isFolded ? sortedChecks.filter((check) => !isQuietCheck(check)) : sortedChecks;
+  const rows = shown.flatMap(rowsOf);
+  if (isFolded) rows.push(quietChecks(prItem, quiet, quiet.flatMap(rowsOf)));
   if (isConflictingPr(prItem)) {
     rows.unshift(checkRow("failed", "Merge conflicts", "with the base branch"));
   }
@@ -86,8 +87,10 @@ function readinessOf(prItem, reviewHere = null) {
   return { lights, checks, ran: rows.length > 0 };
 }
 
-// The `rows` of the checks of `prItem` with nothing to do about them, under one that counts them.
-function quietChecks(prItem, { passed, skipped }, rows) {
+// The `rows` of the `checks` of `prItem` with nothing to do about them, under one that counts them.
+function quietChecks(prItem, checks, rows) {
+  const passed = checks.filter((check) => checkBucket(check) === "passed").length;
+  const skipped = checks.length - passed;
   const says = [passed && `${passed} passed`, skipped && `${skipped} skipped`];
   const key = `${prItem.repoPath}\n${prItem.number}`;
   const bucket = passed > 0 ? "passed" : "skipped";
