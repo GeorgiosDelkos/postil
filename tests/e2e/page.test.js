@@ -16113,6 +16113,15 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const pointed = hub.locator(".brief-file[open] .is-pointed");
   assert.equal(await pointed.getAttribute("data-new"), "40");
 
+  // What was said stands under that line too, and Answer goes to where it is answered.
+  const longFile = hub.locator('.brief-file[data-path="long.txt"]');
+  const talkedOf = longFile.locator('.changes-line[data-new="40"] + .brief-said');
+  assert.match(await talkedOf.innerText(), /@ann[\s\S]*Why here\?[\s\S]*@bob[\s\S]*Because\./);
+  assert.match(await longFile.locator("summary").first().innerText(), /3 comments/);
+  await talkedOf.getByRole("button", { name: "Answer" }).click();
+  const answered = () => document.activeElement.closest(".brief-thread")?.dataset.talk;
+  assert.equal(await page.evaluate(answered), "c1");
+
   // So it does past the lines drawn at first, on the old side, and in a file past those listed;
   // an outdated one opens the file alone.
   await talk.locator(".brief-path", { hasText: "long.txt:590" }).click();
@@ -16156,7 +16165,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     said =
       sent.thread === undefined
         ? [...said, comment("c12", sent.body, ofTheFirst)]
-        : said.map((each) => (each.id === "c1" ? { ...each, resolved: true } : each));
+        : said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved: true } : each));
 
     return route.fulfill({ json: { ok: true } });
   });
@@ -16195,6 +16204,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const settled = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
   await settled.locator("button", { hasText: "Open again" }).waitFor();
   assert.deepEqual(answers.at(-1), { number: 55, thread: "T1", resolved: true });
+  await talkedOf.waitFor({ state: "detached" });
 
   await step("merge").click();
   const dock = hub.locator(".dock-acts");

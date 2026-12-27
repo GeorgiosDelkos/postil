@@ -88,7 +88,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const places = new Map();
   const viewed = viewedFiles();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
-  const { conversationSection, talkOf } = conversations;
+  const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
   const { ownReviewSection, numberButton, writtenOn, isCommented } = ownReviews({
     redraw,
     headOf,
@@ -130,6 +130,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       section: null,
       drawnFor: null,
       wanted: null,
+      // What others said on its lines, as it is shown: the `talks`, and by the first comment of
+      // each the box it has.
+      said: { talks: null, boxes: new Map() },
     };
     diffs.set(key, read);
     dropOldest(diffs);
@@ -300,7 +303,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, place.asked.size]);
     if (read.section && read.drawnFor === drawnFor) {
       // Lines whose colours came while another item was open have none yet.
-      requestAnimationFrame(() => void highlightDiffContainer(read.section));
+      requestAnimationFrame(() => {
+        showSaid(item);
+        void highlightDiffContainer(read.section);
+      });
 
       return read.section;
     }
@@ -354,7 +360,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     // The boxes of its comments are in this one now.
     for (const each of others) each.section = null;
 
-    Object.assign(read, { section, drawnFor });
+    Object.assign(read, { section, drawnFor, said: { talks: null, boxes: new Map() } });
+    requestAnimationFrame(() => showSaid(item));
     if (read.files && read.wanted) {
       requestAnimationFrame(() => {
         if (!section.isConnected || !read.wanted) return;
@@ -364,6 +371,64 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     return section;
+  }
+
+  // Shows in the changes of `item` what others said on their lines, each conversation under its
+  // line where that is drawn, and how many comments each file has. `isMore` once lines were added.
+  function showSaid(item, isMore = false) {
+    const read = diffs.get(diffKey(item));
+    if (!read?.files || !read.section?.isConnected) return;
+
+    const talks = talksOnLines(item);
+    const { said } = read;
+    for (const age of read.section.querySelectorAll(".brief-said time")) {
+      age.textContent = formatAge(age.dateTime);
+    }
+    if (said.talks === talks && !isMore) return;
+
+    holdPlace(read.section, () => {
+      const boxes = new Map();
+      for (const row of read.section.querySelectorAll(".brief-file")) {
+        const here = talks.filter(([{ path }]) => path === row.dataset.path);
+        const flag = row.querySelector(".brief-file-said");
+        flag.hidden = here.length === 0;
+        flag.lastChild.textContent = countText(here.flat().length, "comment");
+        placeTalks(item, row, here, said.boxes, boxes);
+      }
+      for (const [id, { box }] of said.boxes) if (boxes.get(id)?.box !== box) box.remove();
+      read.said = { talks, boxes };
+    });
+  }
+
+  // Puts `talks`, those on lines of the file `row`, under their lines and into `boxes`: the box one
+  // has in `last` while it says the same.
+  function placeTalks(item, row, talks, last, boxes) {
+    const ends = new Map();
+    for (const talk of talks) {
+      const [{ id, line, before }] = talk;
+      const side = before ? "old" : "new";
+      const under = row.querySelector(`.changes-line[data-${side}="${line}"]`);
+      if (!under) continue;
+
+      const sign = JSON.stringify(talk);
+      const known = last.get(id);
+      const box = known?.sign === sign ? known.box : lineTalk(item, talk);
+      const after = ends.get(under) ?? under;
+      if (after.nextElementSibling !== box) after.after(box);
+      ends.set(under, box);
+      boxes.set(id, { sign, box });
+    }
+  }
+
+  // Runs `change` on `section`, and leaves the line that is read where it is on the screen.
+  function holdPlace(section, change) {
+    const scroller = section.closest(".hub-stage-wb-body");
+    const from = scroller?.getBoundingClientRect().top ?? 0;
+    const topOf = (line) => line.getBoundingClientRect().top;
+    const line = [...section.querySelectorAll(".changes-line")].find((each) => topOf(each) >= from);
+    const top = line && topOf(line);
+    change();
+    if (line && scroller) scroller.scrollTop += topOf(line) - top;
   }
 
   // How many entries of its diff the row `file` shows.
@@ -451,6 +516,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       flag.append(uiIcon("eye"), el("span", "", "Look here"));
       head.append(flag);
     }
+
+    const said = el("span", "brief-file-said");
+    said.append(uiIcon("ask"), el("span"));
+    said.hidden = true;
+    head.append(said);
 
     if (hidesText(file)) {
       const flag = el("span", "brief-flag");
@@ -587,7 +657,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     // Once the section is on the page: what is not there is not coloured.
-    requestAnimationFrame(() => void highlightDiffContainer(part));
+    requestAnimationFrame(() => {
+      showSaid(item, true);
+      void highlightDiffContainer(part);
+    });
   }
 
   const hunkRow = ({ header }) => seenCode("div", "changes-hunk", header);
