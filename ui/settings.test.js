@@ -183,8 +183,10 @@ test("the planner is an enabled agent with a model of its own, and none is Posti
   assert.match(setPlanJudgeModel(settings(), "x").error, /Choose the plan judge/);
 
   const mine = { name: "Mine", command: "mine --acp" };
-  const renamed = saveCustomAgent(chosen, mine, "Local", BUILT_IN).settings;
+  const both = setPlanJudge(chosen, "Local").settings;
+  const renamed = saveCustomAgent(both, mine, "Local", BUILT_IN).settings;
   assert.deepEqual(renamed.planner, slot("Mine", "big"));
+  assert.deepEqual(renamed.planJudge, slot("Mine"));
 });
 
 test("a new custom agent is trimmed, enabled, and checked as the Rust process checks it", () => {

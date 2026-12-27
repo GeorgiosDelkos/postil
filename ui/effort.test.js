@@ -123,13 +123,19 @@ test("a plan's card names who drafted it, at the effort of that turn, not who is
 
 test("the models in use are each named once, and asked for by agent", () => {
   const claude = { name: "Claude", model: "opus" };
+  const planJudge = { name: "Grok", model: "judge" };
   const settings = {
     agent: { name: "Claude", model: null },
     analyzer: null,
+    planJudge,
     reviewers: [claude],
     modelTiers: { frontier: [claude, { name: "Grok", model: null }], standard: [claude], fast: [] },
   };
   const used = modelsInUse(settings);
-  assert.deepEqual(used, [claude, { name: "Grok", model: null }, { name: "Claude", model: null }]);
-  assert.deepEqual(effortAsk(used), { Claude: ["opus", ""], Grok: [""] });
+  const defaults = [
+    { name: "Grok", model: null },
+    { name: "Claude", model: null },
+  ];
+  assert.deepEqual(used, [claude, ...defaults, planJudge]);
+  assert.deepEqual(effortAsk(used), { Claude: ["opus", ""], Grok: ["", "judge"] });
 });

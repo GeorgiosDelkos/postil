@@ -39,6 +39,16 @@ struct PlanTurnRequest {
     split: bool,
 }
 
+/// What an agent of plan mode is chosen for.
+#[derive(Clone, Copy)]
+pub(super) enum PlanRole<'a> {
+    Planner,
+    /// The judge, another agent than `planner`, who wrote the plan, unless the settings choose one.
+    Judge {
+        planner: Option<&'a str>,
+    },
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanJudgeRequest {
@@ -254,19 +264,19 @@ impl Site {
         settings: &Settings,
         agent: Option<&str>,
         model: Option<&str>,
-        judge_avoid_agent: Option<&str>,
+        role: PlanRole<'_>,
     ) -> Result<AgentChoice> {
         let search_path = self.agents.wait();
         let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
 
-        Self::resolve_plan_agent(settings, agent, model, judge_avoid_agent, &installed)
+        Self::resolve_plan_agent(settings, agent, model, role, &installed)
     }
 
     fn resolve_plan_agent(
         settings: &Settings,
         requested_agent: Option<&str>,
         requested_model: Option<&str>,
-        judge_avoid_agent: Option<&str>,
+        role: PlanRole<'_>,
         installed: lane::Installed<'_>,
     ) -> Result<AgentChoice> {
         let req_agent = requested_agent.map(str::trim).filter(|s| !s.is_empty());
@@ -289,10 +299,9 @@ impl Site {
             return Err(Error::BadRequest(no_agent_found()));
         }
 
-        let chosen = if judge_avoid_agent.is_some() {
-            settings.plan_judge()
-        } else {
-            settings.planner()
+        let (chosen, target_kind, avoided) = match role {
+            PlanRole::Planner => (settings.planner(), StageKind::Plan, None),
+            PlanRole::Judge { planner } => (settings.plan_judge(), StageKind::PlanJudge, planner),
         };
         if let Some(chosen) = chosen {
             return settings.choice(&chosen.name, req_model.or(chosen.model));
@@ -300,27 +309,22 @@ impl Site {
 
         // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
         // and judging automatically picks a diverse 2nd model.
-        if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue, installed) {
-            let target_kind = if judge_avoid_agent.is_some() {
-                StageKind::PlanJudge
-            } else {
-                StageKind::Plan
-            };
-            if let Some(stage) = stages.iter().find(|s| s.kind == target_kind) {
-                let mut choice = stage.choice.clone();
-                if let Some(avoid) = judge_avoid_agent
-                    && choice.name == avoid
-                    && let Some(alt) = stages.iter().find(|s| s.choice.name != avoid)
-                {
-                    choice = alt.choice.clone();
-                }
-
-                if let Some(m) = req_model {
-                    return settings.choice(&choice.name, Some(m));
-                }
-
-                return Ok(choice);
+        if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue, installed)
+            && let Some(stage) = stages.iter().find(|s| s.kind == target_kind)
+        {
+            let mut choice = stage.choice.clone();
+            if let Some(avoid) = avoided
+                && choice.name == avoid
+                && let Some(alt) = stages.iter().find(|s| s.choice.name != avoid)
+            {
+                choice = alt.choice.clone();
             }
+
+            if let Some(m) = req_model {
+                return settings.choice(&choice.name, Some(m));
+            }
+
+            return Ok(choice);
         }
 
         let choice = settings.default_agent()?;
@@ -504,7 +508,7 @@ impl Site {
             &settings,
             req_agent.or(plan.agent.as_deref()).filter(|_| !is_let_go),
             model_hint.filter(|_| !is_let_go),
-            None,
+            PlanRole::Planner,
         )?;
         let choice = AgentChoice {
             effort: EffortChoice::picked_or(
@@ -569,7 +573,9 @@ impl Site {
             &settings,
             req.agent.as_deref(),
             req.model.as_deref(),
-            plan.agent.as_deref(),
+            PlanRole::Judge {
+                planner: plan.agent.as_deref(),
+            },
         )?;
         let choice = settings.for_job(choice, EffortJob::Judge);
 
@@ -953,7 +959,7 @@ fn planners_view(settings: &Settings, installed: lane::Installed<'_>) -> Planner
         }
     }
 
-    let planner = Site::resolve_plan_agent(settings, None, None, None, installed)
+    let planner = Site::resolve_plan_agent(settings, None, None, PlanRole::Planner, installed)
         .ok()
         .map(|choice| PlannerView {
             name: choice.name,
@@ -1063,10 +1069,17 @@ mod tests {
     fn planner(settings: &Settings, picked: Option<&str>, here: &[&str]) -> (String, String) {
         let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
 
-        Site::resolve_plan_agent(settings, picked, None, None, &installed).map_or_else(
+        Site::resolve_plan_agent(settings, picked, None, PlanRole::Planner, &installed).map_or_else(
             |error| ("refused".to_owned(), error.to_string()),
             |choice| (choice.name, choice.model.unwrap_or_default()),
         )
+    }
+
+    /// The role of who judges a plan that `planner` wrote.
+    fn judge_of(planner: &str) -> PlanRole<'_> {
+        PlanRole::Judge {
+            planner: Some(planner),
+        }
     }
 
     fn slot(name: &str, model: &str) -> (String, String) {
@@ -1079,7 +1092,7 @@ mod tests {
         assert_eq!(planner(&fresh, None, &["Grok", "Codex"]), slot("Codex", ""));
 
         let installed = |choice: &AgentChoice| ["Grok", "Codex"].contains(&choice.name.as_str());
-        let judge = Site::resolve_plan_agent(&fresh, None, None, Some("Codex"), &installed);
+        let judge = Site::resolve_plan_agent(&fresh, None, None, judge_of("Codex"), &installed);
         assert_eq!(judge.unwrap().name, "Grok");
 
         let (_, refusal) = planner(&fresh, None, &[]);
@@ -1102,7 +1115,7 @@ mod tests {
         assert_eq!(planner(&set, None, &["Claude"]), slot("Claude", "opus"));
 
         let installed = |_: &AgentChoice| true;
-        let judge = Site::resolve_plan_agent(&set, None, None, Some("Grok"), &installed);
+        let judge = Site::resolve_plan_agent(&set, None, None, judge_of("Grok"), &installed);
         assert_eq!(judge.unwrap().name, "Claude");
     }
 
@@ -1115,7 +1128,7 @@ mod tests {
         }));
         let judge = |here: &[&str]| {
             let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
-            let choice = Site::resolve_plan_agent(&set, None, None, Some("Grok"), &installed);
+            let choice = Site::resolve_plan_agent(&set, None, None, judge_of("Grok"), &installed);
 
             choice.unwrap()
         };
@@ -1124,6 +1137,10 @@ mod tests {
             (chosen.name, chosen.model),
             ("Grok".to_owned(), Some("big".to_owned()))
         );
+        let unwritten = PlanRole::Judge { planner: None };
+        let everyone = |_: &AgentChoice| true;
+        let alone = Site::resolve_plan_agent(&set, None, None, unwritten, &everyone).unwrap();
+        assert_eq!(alone.name, "Grok", "for a plan with no planner too");
         assert_eq!(judge(&["Claude"]).name, "Claude", "gone from this computer");
         assert_eq!(planner(&set, None, &["Claude", "Grok"]), slot("Claude", ""));
     }

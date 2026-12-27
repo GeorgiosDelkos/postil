@@ -5277,11 +5277,11 @@ test("a thread that changed nothing leads with no Apply, and once ended no follo
   // commit of the engineer's in the worktree; with none, the server refuses it.
   const apply = detail.locator(".run-actions-end button", { hasText: /^Apply$/ });
   await detail.locator(".run-actions-end button:enabled", { hasText: /^Apply$/ }).waitFor();
+  // The page may still be reading the thread again, which the title says meanwhile.
+  await detail
+    .getByTitle("The thread left no commit: Apply writes only a commit you made in its worktree")
+    .waitFor();
   assert.equal(await apply.evaluate((button) => button.classList.contains("primary")), false);
-  assert.equal(
-    await apply.getAttribute("title"),
-    "The thread left no commit: Apply writes only a commit you made in its worktree",
-  );
   await apply.click();
   await page.locator("#toast", { hasText: "left no commit" }).waitFor();
   assert.equal((await api("api/thread?id=R1")).state, "open");

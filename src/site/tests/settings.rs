@@ -131,6 +131,34 @@ fn a_settings_file_from_before_effort_loads_with_its_defaults_and_is_saved_anew(
 }
 
 #[test]
+fn a_settings_file_from_before_the_plan_judge_keeps_its_planner_and_is_saved_anew() {
+    let repo = TempRepo::new("settings-before-judge");
+    let file = repo.config().join("settings.json");
+    fs::create_dir_all(repo.config()).unwrap();
+    let grok = serde_json::json!({ "name": "Grok", "model": null });
+    for (version, planner) in [(7, serde_json::Value::Null), (8, grok)] {
+        let mut settings = serde_json::json!({ "enabledAgents": ["Grok"] });
+        if version == 8 {
+            settings["planner"] = planner.clone();
+        }
+        let old = serde_json::json!({ "version": version, "settings": settings });
+        fs::write(&file, old.to_string()).unwrap();
+
+        let site = repo.empty_site();
+        let view = get_json(&site, SETTINGS);
+        assert_eq!(view["problem"], serde_json::Value::Null, "{version}");
+        assert_eq!(view["settings"]["planner"], planner);
+        assert_eq!(view["settings"]["planJudge"], serde_json::Value::Null);
+
+        let (status, reply) = save(&site, &view["settings"].to_string());
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(stored["version"], 9);
+        assert_eq!(stored["settings"]["planner"], planner);
+    }
+}
+
+#[test]
 fn a_refused_save_names_the_broken_rule_and_nothing_else() {
     let repo = TempRepo::new("settings-refused-message");
     let site = repo.empty_site();
@@ -300,6 +328,12 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
         "{reply}"
     );
     assert!(!file.exists());
+}
+
+#[test]
+fn settings_at_the_limits_and_a_program_named_by_an_absolute_path_are_saved() {
+    let repo = TempRepo::new("settings-limits");
+    let site = repo.empty_site();
 
     // The limits themselves are allowed: a 40 character name, sizes 11 and 20.
     let longest = "a".repeat(40);
