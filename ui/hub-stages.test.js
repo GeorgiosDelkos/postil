@@ -19,6 +19,7 @@ import {
   resolveEmbeddedTarget,
   runToStopOf,
   reviewEmbedsBuild,
+  reviewEmbedsWork,
   reviewStageOf,
   reviewStandingOf,
   reviewSubModeFor,
@@ -1476,6 +1477,29 @@ test("the Review stage opens on the work while a run asks or still changes it", 
   assert.equal(reviewSubModeFor(issue, stage("push")), "ci");
   assert.equal(reviewSubModeFor(issue, stage("respond")), "embedded");
   assert.equal(reviewSubModeFor(issue, stage("work")), "embedded");
+});
+
+test("the Review stage opens on the pull request once a fix of it is pushed", () => {
+  const fixedBy = (more) => ({
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 7, mergeable: "MERGEABLE" },
+    pipeline: { id: "R3", kind: "pullRequest", status: "completed", writablePr: true, ...more },
+  });
+  const opens = (item, next, review = null) =>
+    reviewSubModeFor(item, { id: "review_ci", next, review });
+  const fixed = fixedBy({});
+  assert.equal(reviewEmbedsWork(fixed), true);
+  assert.equal(opens(fixed, "review"), "ci");
+  assert.equal(opens(fixed, "wait"), "ci");
+  // Its Push, its error, and what a review of the fix found are with the work.
+  assert.equal(opens(fixed, "push"), "embedded");
+  assert.equal(opens(fixedBy({ status: "failed" }), "review"), "embedded");
+  assert.equal(opens(fixed, "fix", { source: "here", state: "open" }), "embedded");
+
+  const read = fixedBy({ writablePr: false });
+  assert.equal(reviewEmbedsWork(read), false);
+  assert.equal(opens(read, "submit"), "embedded", "a review is the review");
 });
 
 test("a pull request's page says a fix of it is not pushed, and shows the fix when pushing is next", () => {

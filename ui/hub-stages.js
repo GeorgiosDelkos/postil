@@ -286,12 +286,21 @@ export function reviewEmbedsBuild(item, { localPipelineIds = null } = {}) {
   );
 }
 
+// Whether the embedded side of the Review stage is work, that built the pull request or fixed
+// it, not a review of it: the stage's own page is then the review.
+export function reviewEmbedsWork(item, { localPipelineIds = null } = {}) {
+  if (reviewEmbedsBuild(item, { localPipelineIds })) return true;
+
+  return Boolean(reviewPipeOf(item, localPipelineIds)?.writablePr);
+}
+
 // Which side of the Review stage opens: "embedded", a pipeline of the pull request, or "ci",
 // the stage's own page: the pull request, how ready it is and its checks, whose Fix is what one
 // in conflict or with a red check waits for. An issue whose embedded side would be the work
 // that built it opens on its own page, so that a pull request once open is what shows, not the
-// build again. A pipeline of the pull request that failed keeps its run in view, with its error
-// and Retry, and so does a run that asks something or still changes the work: its own page
+// build again; so does one a finished fix is of, once the fix is pushed and no review of it, made
+// there, is to be read. A pipeline of the pull request that failed keeps its run in view, with its
+// error and Retry, and so does a run that asks something or still changes the work: its own page
 // would have nothing to answer it with.
 export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) {
   if (stage?.id !== "review_ci") return "embedded";
@@ -300,7 +309,12 @@ export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) 
   if (stage.byChecks && prQuickFixAction(pr)) return "ci";
   if (stage.next === "respond" || stage.next === "work") return "embedded";
 
-  return reviewEmbedsBuild(item, { localPipelineIds }) ? "ci" : "embedded";
+  if (reviewEmbedsBuild(item, { localPipelineIds })) return "ci";
+
+  const own = reviewPipeOf(item, localPipelineIds);
+  const isFixed = own?.writablePr && own.status === "completed" && stage.next !== "push";
+
+  return isFixed && stage.review?.source !== "here" ? "ci" : "embedded";
 }
 
 // The pipeline of issue `item` that built the pull request it has, when it can be embedded.

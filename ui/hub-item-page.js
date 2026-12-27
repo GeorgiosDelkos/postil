@@ -12,7 +12,7 @@ import {
   itemHasPr,
   planGateOf,
   resolveEmbeddedTarget,
-  reviewEmbedsBuild,
+  reviewEmbedsWork,
   reviewStandingOf,
   reviewSubModeFor,
 } from "./hub-stages.js";
@@ -115,8 +115,8 @@ export function itemPage({
         ["plan", "Plan"],
       ]);
     } else if (showReviewToggle) {
-      // Beside the work that built the issue, its own page is the review, and comes first.
-      const sides = reviewEmbedsBuild(selected, { localPipelineIds })
+      // Beside the work that built or fixed it, its own page is the review, and comes first.
+      const sides = reviewEmbedsWork(selected, { localPipelineIds })
         ? [
             ["ci", "Review"],
             ["embedded", "Work"],
