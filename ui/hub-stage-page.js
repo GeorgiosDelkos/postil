@@ -25,6 +25,7 @@ import { buildPrReadiness, buildReviewStage } from "./hub-review-stage.js";
 import { el, webUrl } from "./dom.js";
 import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
+import { written } from "./unseen.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
@@ -290,7 +291,7 @@ export function stagePages({
           ? `PR #${pr.number} is open${pr.isDraft ? ", a draft" : ""}`
           : "A pull request is open",
         hint: prHub
-          ? `${prHub.headRef || "branch"} → ${prHub.baseRef || "main"} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
+          ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
           : "Its checks and its review are in the next stage.",
         primaryLabel: "Review and CI",
         onPrimary: () => jump("review_ci"),

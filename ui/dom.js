@@ -168,8 +168,8 @@ export function plainButton(className, text) {
 // Appends code `text` to `node`, each character that is not drawn (unseen.js) in a mark, which
 // draws its name and keeps it from changing how the rest is drawn. The text stays what it is, for
 // what copies it or counts in it. `goesOn` when more follows on its line. Returns `node`.
-export function appendSeen(node, text, goesOn = false) {
-  for (const part of seenParts(text, goesOn)) {
+export function appendSeen(node, text, goesOn = false, isProse = false) {
+  for (const part of seenParts(text, goesOn, isProse)) {
     if (part.code === undefined) {
       node.append(part);
       continue;

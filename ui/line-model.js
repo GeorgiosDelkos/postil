@@ -7,13 +7,19 @@ import { blockerOf } from "./blocked.js";
 import { closedWords } from "./hub.js";
 import { planTag } from "./plan-helpers.js";
 import { isLive } from "./run.js";
+import { written } from "./unseen.js";
 import { prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
 // A title without the marks of its inline code, for where Markdown is not drawn. A note's first
-// line is its work's title, and an issue's may name code as well.
+// line is its work's title, and an issue's may name code as well. A character that is not drawn
+// is written out: anyone can name a pull request, and its title is what is read first.
 export function plainTitle(title) {
-  return String(title ?? "").replace(/(`+)([^`]+)\1(?!`)/g, (_, _ticks, code) => code.trim());
+  const plain = String(title ?? "").replace(/(`+)([^`]+)\1(?!`)/g, (_, _ticks, code) =>
+    code.trim(),
+  );
+
+  return written(plain, true);
 }
 
 // The spans the axis can show, in minutes, with the ages its ticks name.
@@ -473,7 +479,7 @@ function notesBehind(lane, runById) {
     id: run.id,
     kind: "note",
     tag: run.id,
-    title: run.title?.trim() || run.notes?.join(" · ") || run.id,
+    title: plainTitle(run.title?.trim() || run.notes?.join(" · ") || run.id),
     past: from
       ? [
           {
@@ -507,7 +513,7 @@ function planBehind(lane) {
     id: plan.id,
     kind: "plan",
     tag: planTag(plan.id),
-    title: plan.title || `Plan ${plan.id}`,
+    title: plainTitle(plan.title || `Plan ${plan.id}`),
     born,
     ended: lane.born ?? secondsOf(plan.updatedAt) ?? born,
   });

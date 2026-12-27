@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { longest } from "./mermaid-text.js";
 import { parseMermaid, renderMermaidSvg } from "./mermaid.js";
 
 const dagre = runInNewContext(
@@ -29,6 +30,10 @@ function makeFakeDocument() {
     },
   };
 }
+
+test("a label's length counts the names of its hidden characters, as it is drawn", () => {
+  assert.equal(longest(["ab", "a\u202eb"]), "a[U+202E]b".length);
+});
 
 test("dagre lays a flowchart out, and not the simple layout it falls back to", () => {
   const previous = globalThis.document;

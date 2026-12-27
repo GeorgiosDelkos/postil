@@ -1,6 +1,8 @@
 // What the drawings of a Mermaid diagram share: SVG elements, built node by node and never from
 // text read as markup.
 
+import { written } from "./unseen.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 // How many arrowheads were drawn: each has an id of its own, one page holding many diagrams.
 let markers = 0;
@@ -8,7 +10,7 @@ let markers = 0;
 export function svgEl(tag, attrs = {}, text = "") {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
-  if (text) node.textContent = text;
+  if (text) node.textContent = written(text, true);
 
   return node;
 }

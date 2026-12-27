@@ -317,7 +317,8 @@ Rules for this app:
   file says where it was, one whose mode changed both modes), whose row stays in sight while its
   diff is read and says when what it adds holds characters that are not drawn, whose names every
   diff and the code view draw in their place (`ui/unseen.js`; a direction mark makes code read as
-  other code), and can be ticked Viewed, which folds it and lasts until its own changes are
+  other code; a title, a description and a comment show them too, but for one alone that only
+  says where a word may break, as bots put after an "@"), and can be ticked Viewed, which folds it and lasts until its own changes are
   others (`ui/pr-viewed.js`; after a push such a file says so); its labels, branches,
   author and own words, a long text folded; and last the engineer's own review (`ui/pr-own-review.js`): a
   comment, a request for changes or an approval, in their words and under their name, with what

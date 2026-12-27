@@ -3,7 +3,7 @@
 // their elements node by node: the text is never parsed as HTML. ui/styles/ styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
-import { el, seenCode } from "./dom.js";
+import { appendSeen, el, seenCode } from "./dom.js";
 import { codeNode } from "./markdown-code.js";
 import { inline, inlinePlainText } from "./markdown-inline.js";
 import {
@@ -432,6 +432,7 @@ function imageLabel(part, ctx, links) {
 function appendInline(node, parts, ctx, links = true) {
   for (const part of parts) {
     if (part.type === "span") appendInline(node, part.parts, ctx, links);
+    else if (part.type === "text") appendSeen(node, part.text, false, true);
     else node.append(inlineNode(part, ctx, links));
   }
 
@@ -440,8 +441,6 @@ function appendInline(node, parts, ctx, links = true) {
 
 function inlineNode(part, ctx, links) {
   switch (part.type) {
-    case "text":
-      return part.text;
     case "br":
       return el("br");
     case "code":
