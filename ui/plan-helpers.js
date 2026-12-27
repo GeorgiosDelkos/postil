@@ -83,6 +83,33 @@ export function selectedUnpublishedSubIssues(plan) {
   return (plan?.subIssues ?? []).filter((s) => s.included !== false && !s.issueNumber);
 }
 
+// The sub-issues still to make of a plan whose split began on GitHub and stopped there: its
+// parent issue was made, these were not. None for a plan no split of which was begun.
+export function splitRemainder(plan) {
+  const begun = (plan?.publishedIssues ?? []).some((issue) => issue.role === "parent");
+
+  return begun ? selectedUnpublishedSubIssues(plan) : [];
+}
+
+// The sub-issues of a plan that are not among the issues it was published as.
+export function subIssuesNotPublished(plan) {
+  const made = new Set((plan?.publishedIssues ?? []).map((issue) => issue.number));
+
+  return (plan?.subIssues ?? []).filter((sub) => !made.has(sub.issueNumber));
+}
+
+// What the server made of a plan on GitHub, `issues` of `api/plans/publish`, in words.
+export function publishedWords(issues) {
+  const subs = issues.filter((issue) => issue.role === "sub-issue");
+  const main = issues.find((issue) => issue.role !== "sub-issue");
+  const numbers = subs.map((issue) => `#${issue.number}`).join(", ");
+  if (!main) return `Published ${numbers}.`;
+
+  return subs.length > 0
+    ? `Published #${main.number}, with ${numbers} under it.`
+    : `Published #${main.number}.`;
+}
+
 // Formats a PlanDocument as GitHub-flavored Markdown with alerts for the center Preview pane.
 export function planDocumentToMarkdown(plan) {
   const doc = plan?.document;

@@ -12,7 +12,10 @@ import {
   planDocumentToMarkdown,
   planTag,
   primaryPublishedIssue,
+  publishedWords,
   selectedUnpublishedSubIssues,
+  splitRemainder,
+  subIssuesNotPublished,
   turnState,
 } from "./plan-helpers.js";
 
@@ -83,6 +86,32 @@ test("computes selected unpublished sub-issues and primary published issue", () 
     ["S1"],
   );
   assert.equal(primaryPublishedIssue(plan)?.number, 21);
+});
+
+test("a split that stopped halfway leaves the sub-issues not made, and counts each issue once", () => {
+  const plan = {
+    subIssues: [
+      { id: "S1", included: true, issueNumber: 43 },
+      { id: "S2", included: true },
+      { id: "S3", included: false },
+    ],
+    publishedIssues: [
+      { number: 42, role: "parent" },
+      { number: 43, role: "sub-issue" },
+    ],
+  };
+  const ids = (subs) => subs.map((sub) => sub.id);
+  assert.deepEqual(ids(splitRemainder(plan)), ["S2"]);
+  assert.deepEqual(ids(subIssuesNotPublished(plan)), ["S2", "S3"]);
+  assert.deepEqual(splitRemainder({ ...plan, publishedIssues: [] }), [], "not begun");
+});
+
+test("what was published is named by number, the sub-issues under their parent", () => {
+  const parent = { number: 42, role: "parent" };
+  const subs = [43, 45].map((number) => ({ number, role: "sub-issue" }));
+  assert.equal(publishedWords([parent, ...subs]), "Published #42, with #43, #45 under it.");
+  assert.equal(publishedWords(subs.slice(1)), "Published #45.", "the rest of a split");
+  assert.equal(publishedWords([{ number: 41, role: "issue" }]), "Published #41.");
 });
 
 test("isPlanReadyToPublish requires a complete document and no active run", () => {

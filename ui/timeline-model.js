@@ -7,7 +7,7 @@ import { countText } from "./dom.js";
 import { authorOf, closedWords, formatAge, laneLabel } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
-import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
+import { isPlanReadyToPublish, planStatusLabel, splitRemainder } from "./plan-helpers.js";
 import { isLive } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { endReason, runFailure } from "./run-reply.js";
@@ -178,6 +178,9 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
       state = "failed";
       headline = "Planning turn failed";
       preview = truncateText(planSession.lastError, 140);
+    } else if (!pipeline && splitRemainder(planSession).length > 0) {
+      state = "attention";
+      headline = `${countText(splitRemainder(planSession).length, "issue")} still to publish`;
     } else if (planSession.status === "published" || pipeline) {
       state = "done";
       headline = "Plan finalized";

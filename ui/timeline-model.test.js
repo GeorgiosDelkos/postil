@@ -338,6 +338,26 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
   assert.match(actionCi.stages[1].headline, /requires action/);
 });
 
+test("an issue whose plan's split stopped halfway opens on its plan, until work began", () => {
+  const plan = {
+    id: "P2",
+    status: "published",
+    document: { summary: "Greet", approach: "By name", steps: [] },
+    publishedIssues: [{ number: 42, role: "parent" }],
+    subIssues: [{ id: "S1", title: "One", included: true }],
+  };
+  const issue = { id: "issue:/r#42", kind: "issue", number: 42, repoPath: "/r", plan };
+  const halfway = buildItemTimeline(issue);
+  const stage = halfway.stages.find((each) => each.id === "plan");
+  assert.equal(stage.state, "attention");
+  assert.equal(stage.headline, "1 issue still to publish");
+  assert.equal(halfway.defaultStageId, "plan");
+
+  plan.subIssues[0].issueNumber = 43;
+  const whole = buildItemTimeline(issue).stages.find((each) => each.id === "plan");
+  assert.equal(whole.state, "done");
+});
+
 test("draft plan uses plan.live.activity, handles empty publishedIssues, and local threads handle stopped reviews", () => {
   const activePublishedPlan = buildItemTimeline({
     id: "plan:P1",
