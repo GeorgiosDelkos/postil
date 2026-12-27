@@ -3,7 +3,7 @@
 // their elements node by node: the text is never parsed as HTML. ui/styles/ styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
-import { el } from "./dom.js";
+import { el, seenCode } from "./dom.js";
 import { codeNode } from "./markdown-code.js";
 import { inline, inlinePlainText } from "./markdown-inline.js";
 import {
@@ -466,7 +466,7 @@ function inlineNode(part, ctx, links) {
 }
 
 function codePart(part, ctx) {
-  const code = el("code", "", part.text);
+  const code = seenCode("code", "", part.text);
   // A name alone (`main`, `test`) is a word of the text far more often than a file.
   const file = ctx.files && /[./]/.test(part.text) ? fileNamed(part.text, ctx.basePath) : null;
   if (!file) return code;

@@ -55,6 +55,7 @@ export function renderTokensWithRange(span, tokens, range) {
     return;
   }
 
+  const total = tokens.reduce((sum, [, slice]) => sum + slice.length, 0);
   let pos = 0;
   for (const [cls, slice] of tokens) {
     let local = 0;
@@ -67,14 +68,15 @@ export function renderTokensWithRange(span, tokens, range) {
           ? Math.min(pos + slice.length, range.start)
           : pos + slice.length;
       const part = slice.slice(local, endAbs - pos);
+      const goesOn = endAbs < total;
       if (inHit) {
-        const mark = appendSeen(el("mark", "changes-intraline"), part);
+        const mark = appendSeen(el("mark", "changes-intraline"), part, goesOn);
         if (cls) mark.classList.add(cls);
         span.append(mark);
       } else if (cls) {
-        span.append(appendSeen(el("span", cls), part));
+        span.append(appendSeen(el("span", cls), part, goesOn));
       } else {
-        appendSeen(span, part);
+        appendSeen(span, part, goesOn);
       }
 
       local = endAbs - pos;
@@ -100,9 +102,11 @@ export function renderDiffText(text, range = null, lang = null) {
     return span;
   }
 
-  if (range.start > 0) appendSeen(span, text.slice(0, range.start));
-  span.append(appendSeen(el("mark", "changes-intraline"), text.slice(range.start, range.end)));
-  if (range.end < text.length) appendSeen(span, text.slice(range.end));
+  const isLast = range.end >= text.length;
+  const changed = el("mark", "changes-intraline");
+  if (range.start > 0) appendSeen(span, text.slice(0, range.start), true);
+  span.append(appendSeen(changed, text.slice(range.start, range.end), !isLast));
+  if (!isLast) appendSeen(span, text.slice(range.end));
 
   return span;
 }

@@ -1,7 +1,7 @@
 // The engineer's comments on a run's changes, in the changes view: a card under the line each is
 // on, and the bar that sends them all to the run's agent (run-comments.js has the rules).
 
-import { countText, el, errorText, plainButton } from "./dom.js";
+import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
 import { markdownView } from "./markdown-view.js";
 import { commentsPrompt, placeComments } from "./run-comments.js";
 
@@ -97,7 +97,7 @@ export function changesComments({
     });
     head.append(remove);
     card.append(head);
-    if (line === null) card.append(el("code", "changes-comment-line", comment.snippet));
+    if (line === null) card.append(seenCode("code", "changes-comment-line", comment.snippet));
     card.append(markdownView(comment.body));
 
     return card;

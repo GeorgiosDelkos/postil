@@ -3,7 +3,7 @@
 // run (status.js), and drawn again when either changes while it is open.
 
 import { dialogHeader, dialogSection } from "./dialog-parts.js";
-import { el, isComposing, plainButton, statusIcon } from "./dom.js";
+import { el, isComposing, plainButton, seenCode, statusIcon } from "./dom.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { noteAnswer } from "./note-dialog-answer.js";
@@ -333,7 +333,7 @@ function snippetView(note) {
     const row = el("span", "row");
     row.append(
       el("span", "number", String(note.lines.start + index)),
-      el("span", "text", text || " "),
+      seenCode("span", "text", text || " "),
     );
     view.append(row);
   });

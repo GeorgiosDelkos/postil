@@ -4,7 +4,7 @@
 
 import { hero, pill } from "./cockpit-parts.js";
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
-import { countText, el, errorText, plainButton } from "./dom.js";
+import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
 import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
@@ -431,7 +431,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const head = el("summary", `tone-${tone}`);
     head.dataset.focusKey = `brief-file:${file.path}`;
     const moved = movedSays(file);
-    head.title = [`${word}: ${file.path}`, moved].filter(Boolean).join("\n");
+    head.title = [`${word}: ${written(file.path)}`, moved].filter(Boolean).join("\n");
     const cut = file.path.lastIndexOf("/") + 1;
     const path = el("span", "brief-file-path");
     path.append(
@@ -508,10 +508,17 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return row;
   }
 
-  // Whether what `file` adds, or its name, holds a character that is not drawn.
+  // Whether what `file` adds, or its name, holds a character that is not drawn, but for the mark
+  // of its encoding that a file may start with.
   const hidesText = ({ path, hunks }) =>
     hasUnseen(path) ||
-    hunks.some(({ lines }) => lines.some(({ kind, text }) => kind === "add" && hasUnseen(text)));
+    hunks.some(({ lines }) =>
+      lines.some((line) => {
+        const text = line.new === 1 ? line.text.replace(/^\ufeff/u, "") : line.text;
+
+        return line.kind === "add" && hasUnseen(text);
+      }),
+    );
 
   // The button that ticks `file` of `pull` Viewed, or takes that back, and before it, when the
   // file has other changes than those viewed, a word of that. `onTick(isViewed)` runs after.
@@ -582,7 +589,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     requestAnimationFrame(() => void highlightDiffContainer(part));
   }
 
-  const hunkRow = ({ header }) => el("div", "changes-hunk", header);
+  const hunkRow = ({ header }) => seenCode("div", "changes-hunk", header);
 
   // A line of `file`: its number, on the side it is on, takes a comment.
   function lineRow(item, file, entry, lang) {

@@ -2,7 +2,7 @@
 // the agents' findings and the comments written stand under their lines.
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
-import { countText, el, plainButton } from "./dom.js";
+import { countText, el, plainButton, seenCode } from "./dom.js";
 import { movedSays, noLinesSays } from "./patch.js";
 import { reviewEditor } from "./pr-review-editor.js";
 import { movedSinceReview, shownCommit } from "./reviews-overview.js";
@@ -198,7 +198,7 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
 
       if (isHeader) {
         const head = el("div", "changes-hunk");
-        head.append(el("span", "changes-hunk-header", entry.header));
+        head.append(seenCode("span", "changes-hunk-header", entry.header));
         block.append(head);
         continue;
       }
@@ -257,7 +257,7 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
     fileBox.dataset.read = `diff:${file.path}`;
     const head = el("header", "changes-file-head");
     head.append(
-      el("span", "changes-path", file.path),
+      seenCode("span", "changes-path", file.path),
       el("span", "changes-stats", `+${file.added} -${file.removed}`),
     );
     fileBox.append(head);

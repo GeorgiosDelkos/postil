@@ -4,7 +4,7 @@
 
 import { confirmPill, hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
-import { el, errorText } from "./dom.js";
+import { el, errorText, seenCode } from "./dom.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
@@ -270,7 +270,7 @@ export function notesPanel({
 
     if (note.snippet) {
       const section = el("section", "runs-detail-section");
-      section.append(el("pre", "run-code reviews-snippet", note.snippet));
+      section.append(seenCode("pre", "run-code reviews-snippet", note.snippet));
       sections.push(section);
     }
 

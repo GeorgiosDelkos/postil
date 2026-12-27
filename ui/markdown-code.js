@@ -1,7 +1,7 @@
 // The code blocks of a drawn Markdown text: colored as the code pane colors a file, a `diff` by
 // its lines, and a Mermaid block as its diagram.
 
-import { appendTokens, copyText, el, plainButton } from "./dom.js";
+import { appendSeen, appendTokens, copyText, el, plainButton } from "./dom.js";
 import { renderMermaidBlock } from "./mermaid.js";
 
 // Code blocks already colored, by language and text, the one used longest ago first: a view
@@ -203,7 +203,7 @@ function codeBlock(block) {
   if (language === "diff" || language === "patch") {
     paintLines(pre, diffLines(block.text));
   } else {
-    pre.textContent = block.text;
+    appendSeen(pre, block.text);
     if (!PLAIN.has(language)) colorCode(pre, language, block.text);
   }
 

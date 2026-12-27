@@ -3,28 +3,57 @@
 // it is, so the page writes them out.
 
 // Unicode's format characters and those it has renderers leave out, and the control characters
-// but for a tab and the ends of lines.
-const UNSEEN = /(?![\t\r\n])[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu;
+// and line separators but for a tab and the ends of lines: a carriage return alone, and U+2028,
+// end a line for a compiler and not for git.
+const UNSEEN = /(?![\t\n])[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+const JOINERS = "\u200c\u200d";
 const EMOJI_BEFORE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u;
+// The scripts that write with joiners, which shape the letters around them, and those of their
+// signs that are format characters and drawn all the same.
+const JOINED =
+  "\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Mongolian}\\p{Script=Devanagari}" +
+  "\\p{Script=Bengali}\\p{Script=Gurmukhi}\\p{Script=Gujarati}\\p{Script=Oriya}" +
+  "\\p{Script=Tamil}\\p{Script=Telugu}\\p{Script=Kannada}\\p{Script=Malayalam}" +
+  "\\p{Script=Sinhala}\\p{Script=Khmer}\\p{Script=Myanmar}";
+const JOINED_BEFORE = new RegExp(`[${JOINED}]$`, "u");
+const JOINED_AFTER = new RegExp(`^[${JOINED}]`, "u");
+const DRAWN_SIGN = /[\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2]/u;
+// What picks a form of the character before it.
+const SELECTOR = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const HAN_BEFORE = /\p{Script=Han}$/u;
 
-// Whether the character of `text` at `at` joins or colors an emoji, which is drawn.
-function isOfEmoji(text, at) {
-  const char = text[at];
-  if (char !== "\u200d" && char !== "\ufe0f") return false;
+// Whether `char`, the character of `text` at `at` that `UNSEEN` found, does no more than writing
+// needs. `goesOn` when more follows `text` on its line.
+function isOfWriting(text, at, char, goesOn) {
+  const next = at + char.length;
+  if (char === "\r") return text[next] === "\n" || (next === text.length && !goesOn);
 
-  // A keycap is a digit, this and U+20E3.
-  if (char === "\ufe0f" && text[at + 1] === "\u20e3") return true;
+  if (DRAWN_SIGN.test(char)) return true;
 
-  return EMOJI_BEFORE.test(text.slice(Math.max(0, at - 2), at));
+  const before = text.slice(Math.max(0, at - 2), at);
+  if (SELECTOR.test(char)) {
+    // A keycap is a digit, U+FE0F and U+20E3.
+    return (
+      HAN_BEFORE.test(before) ||
+      (/[\ufe0e\ufe0f]/u.test(char) && (EMOJI_BEFORE.test(before) || text[next] === "\u20e3"))
+    );
+  }
+
+  if (!JOINERS.includes(char)) return false;
+
+  return (
+    (char === "\u200d" && EMOJI_BEFORE.test(before)) ||
+    (JOINED_BEFORE.test(before) && JOINED_AFTER.test(text.slice(next, next + 2)))
+  );
 }
 
 // `text` in parts, in its order: a string, or `{ char, code }` for a character that is not drawn,
-// `code` its name ("U+202E").
-export function seenParts(text) {
+// `code` its name ("U+202E"). `goesOn` when more follows `text` on its line.
+export function seenParts(text, goesOn = false) {
   const parts = [];
   let from = 0;
   for (const { 0: char, index } of text.matchAll(UNSEEN)) {
-    if (isOfEmoji(text, index)) continue;
+    if (isOfWriting(text, index, char, goesOn)) continue;
 
     if (index > from) parts.push(text.slice(from, index));
     const code = `U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
