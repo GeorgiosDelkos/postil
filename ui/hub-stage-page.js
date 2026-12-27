@@ -27,6 +27,7 @@ import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
+import { runToShowOf } from "./hub-model-pipelines.js";
 import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
@@ -142,7 +143,9 @@ export function stagePages({
       lane: ui.chosenLane ?? item.recommendedLane,
       jump: (stageId) => selectStageForItem(selected.id, stageId),
       switchRepo: () => {
-        if (pipe) goToPipeline(selected.repoPath, pipe.id, pipe.activeRunId ?? null);
+        if (!pipe) return;
+
+        goToPipeline(selected.repoPath, pipe.id, runToShowOf(pipe));
       },
       stop: (runId) => void stopElsewhere(selected, runId),
     };

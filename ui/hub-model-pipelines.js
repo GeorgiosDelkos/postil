@@ -137,3 +137,9 @@ export function opensHere(pipeline, thread) {
   if (!pipeline?.id || pipeline.runsElsewhere || thread?.id !== pipeline.id) return false;
   return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
 }
+
+// The run to open with `pipe`, or null for the pipeline as a whole. Work that is done is shown
+// whole, with what is asked of the engineer about it, not as the last run of it.
+export function runToShowOf(pipe) {
+  return pipe.status === "completed" ? null : (pipe.activeRunId ?? null);
+}
