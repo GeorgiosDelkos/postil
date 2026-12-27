@@ -2333,6 +2333,52 @@ test("a plan that failed is deleted from its card, after one more click", async 
   assert.equal(await laneOf(page, "plan:").count(), 0, "its lane is gone");
 });
 
+test("a plan's Delete asks anew once refused, and a late save does not bring the plan back", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-item");
+  const remove = item.locator('[data-focus-key^="plan-delete:"]');
+  const removeTwice = async () => {
+    await remove.click();
+    await remove.filter({ hasText: "Confirm delete" }).waitFor();
+    await page.waitForTimeout(450);
+    await remove.click();
+  };
+
+  const isDelete = /\/api\/plans\?id=/;
+  await page.route(isDelete, (route) => route.fulfill({ status: 400, body: "not now" }));
+  await removeTwice();
+  await page.getByText("not now").waitFor();
+  await remove.filter({ hasText: /^Delete$/ }).waitFor();
+  await page.unroute(isDelete);
+
+  // The save reaches the server, and its answer the page only once the plan is deleted.
+  const saved = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await page.route("**/api/plans/update", async (route) => {
+    const response = await route.fetch();
+    saved.resolve();
+    await answer.promise;
+    await route.fulfill({ response });
+  });
+  await item.locator('[data-focus-key="peek:edit"]').click();
+  await item.locator(".plan-edit-card input").first().fill("Faster start, twice");
+  await item.locator('[data-focus-key="dock-main"]').click();
+  await saved.promise;
+  await removeTwice();
+  await item.waitFor({ state: "hidden" });
+  answer.resolve();
+  await page.getByText("Plan saved.").waitFor();
+  assert.equal(await laneOf(page, "plan:").count(), 0, "it stays deleted");
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

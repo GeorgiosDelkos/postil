@@ -215,8 +215,11 @@ export function planActions({
   }
 
   async function deletePlan(plan) {
-    try {
+    if (ui.deleting.has(plan.id)) return;
+
+    await during(ui.deleting, plan, async () => {
       await fetchJson(`api/plans?id=${encodeURIComponent(plan.id)}`, { method: "DELETE" });
+      ui.deleted.add(plan.id);
       ui.loadEpoch += 1;
       ui.lastJson = null;
       ui.plans = ui.plans.filter((p) => p.id !== plan.id);
@@ -225,15 +228,13 @@ export function planActions({
       ui.selectedProposals.delete(plan.id);
       syncActiveBadge();
       syncPoll();
-      render();
       onNotice?.(`Deleted ${planTag(plan.id)}.`);
-    } catch (error) {
-      onError?.(errorText(error));
-    }
+    });
   }
 
-  // Whether something is under way that saving, publishing or starting `plan` waits for.
+  // Whether something is under way that saving, publishing, starting or deleting `plan` waits for.
   const handoffBusy = (plan) =>
+    ui.deleting.has(plan.id) ||
     ui.exporting.has(plan.id) ||
     ui.publishing.has(plan.id) ||
     ui.launching.has(plan.id) ||

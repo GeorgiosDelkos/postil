@@ -76,6 +76,9 @@ export function planView({
     exporting: new Set(),
     publishing: new Set(),
     launching: new Set(),
+    deleting: new Set(),
+    // The plans deleted here: the server gives no other plan the id of one.
+    deleted: new Set(),
     startingTurn: new Set(),
     openingIssues: new Set(),
     pollTimer: null,
@@ -235,7 +238,8 @@ export function planView({
   }
 
   function upsertPlan(plan) {
-    if (!plan?.id) return;
+    // An answer that comes after its plan was deleted, as of a save, does not bring it back.
+    if (!plan?.id || ui.deleted.has(plan.id)) return;
 
     ui.loadEpoch += 1;
     ui.lastJson = null;
@@ -475,6 +479,7 @@ export function planView({
       ui.exporting.has(plan.id),
       ui.publishing.has(plan.id),
       ui.launching.has(plan.id),
+      ui.deleting.has(plan.id),
       ui.startingTurn.has(plan.id),
       [...(ui.selectedProposals.get(plan.id) ?? [])],
       ui.modelsSeq,
