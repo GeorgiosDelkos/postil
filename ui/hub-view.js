@@ -530,7 +530,7 @@ export function hubView({
 
       return repos.find((r) => r.exists)?.path ?? null;
     },
-    issueStanding: (repoPath, number, since) => issueStanding(ui.model, repoPath, number, since),
+    issueStanding: (repoPath, number) => issueStanding(ui.model, repoPath, number),
     monitoredRepos() {
       return ui.data?.repos ?? [];
     },

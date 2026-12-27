@@ -190,9 +190,10 @@ Rules for this app:
   sub-issues still to make, such as a split that stopped halfway on GitHub, keeps its issue at
   Plan, saying how many are still to publish, until they are made, left out, or a lane or a pull
   request began the work (`issuesToPublish`). A plan with sub-issues starts them one at a time
-  (`planStart`), each a pull request of its own: the first that is open, not started, and waits
-  for no other still open, with its own steps under the plan's invariants. Its parent issue is
-  not started from the plan, or the same work would be done twice; its own page still can.
+  (`planStart`), each a pull request of its own: the first that is open and waits for no other
+  still listed, with its own steps under the plan's invariants. None starts while a lane is at
+  the parent issue, which builds the whole plan, and the parent starts only from its own page:
+  the same work would be done twice.
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the

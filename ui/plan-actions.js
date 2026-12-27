@@ -279,14 +279,11 @@ export function planActions({
       render();
       if (!launch) return;
 
-      // Those just made are open, though the page may not have read them yet.
+      // One not listed yet was made just now.
       const standingOf = issueStandings(updated);
-      const start = planStart(updated, (number) => {
-        const standing = standingOf(number);
-
-        return standing === "unknown" ? "open" : standing;
-      });
+      const start = planStart(updated, (number) => standingOf(number) ?? "open");
       if (start.issue) await launchIssueLane(updated, start);
+      else if (start.why) onNotice?.(`Published, not started: ${start.why}.`);
     });
   }
 
@@ -296,7 +293,8 @@ export function planActions({
     if (!onLaunchLane || ui.launching.has(plan.id) || editsHold(plan)) return;
 
     const document = sub ? subIssueDocument(plan, sub) : (plan.document ?? null);
-    const goal = sub ? sub.summary || sub.title : plan.goal || "";
+    // A sub-issue without steps is still to be planned.
+    const isPlanned = !sub || document.steps.length > 0;
     const labels = sub?.labels?.length ? sub.labels : (plan.labels ?? []);
     await during(ui.launching, plan, () =>
       onLaunchLane({
@@ -305,10 +303,10 @@ export function planActions({
         kind: "issue",
         number: issue.number,
         title: issue.title || plan.title,
-        body: planDocumentToMarkdown({ document }) || goal,
+        body: planDocumentToMarkdown({ document }) || plan.goal || "",
         url: issue.url || "",
         labels,
-        approvedPlan: document,
+        approvedPlan: isPlanned ? document : null,
       }),
     );
   }

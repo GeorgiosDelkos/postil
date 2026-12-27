@@ -31,22 +31,14 @@ export function planIssueNumbers(plan) {
 // and may lack an open one. An issue it was published as may also not be listed yet just after.
 export function planIsOver(plan, repo) {
   const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
+  const listed = () => listsAll(repo, "issue");
   // Its issue was open before the plan was made: not listed by a read since, it closed
   // (#297). A read from before the plan may predate the issue itself.
-  if (plan.sourceIssue?.number != null) {
-    return read > (plan.createdAt ?? Infinity) && listsAll(repo, "issue");
-  }
+  if (plan.sourceIssue?.number != null) return read > (plan.createdAt ?? Infinity) && listed();
   if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
+  if (read <= (plan.updatedAt ?? 0) + PUBLISHED_GRACE_SECS) return false;
 
-  return listsIssuesSince(repo, plan.updatedAt ?? 0);
-}
-
-// Whether `repo` was read since an issue was made at `since` (seconds), long enough after for
-// GitHub to list it, and lists every open issue: one it lacks is closed.
-export function listsIssuesSince(repo, since) {
-  const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
-
-  return read > since + PUBLISHED_GRACE_SECS && listsAll(repo, "issue");
+  return listed();
 }
 
 // Whether work of the repository at `path` shows on the Hub: the open project's (`active`), and

@@ -44,7 +44,7 @@ export function planView({
   canCreateIssue = () => false,
   onOpenHubIssue,
   // Where issue `number` of a repository stands, as the Hub last read it (hub-model.js).
-  issueStanding = () => "unknown",
+  issueStanding = () => null,
   onLaunchLane,
   onError,
   onNotice,
@@ -106,8 +106,7 @@ export function planView({
   const agents = planAgents({ onChange: () => render() });
   const { plannerOf } = agents;
 
-  const issueStandings = (plan) => (number) =>
-    issueStanding(plan.repoPath, number, plan.updatedAt ?? 0);
+  const issueStandings = (plan) => (number) => issueStanding(plan.repoPath, number);
 
   const actions = planActions({
     ui,

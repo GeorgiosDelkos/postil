@@ -526,23 +526,25 @@ test("a plan leaves with the issue it was published as, once that is read as clo
   assert.equal(plansShown({}, 2000, [], ["pullRequest"]), 0);
 });
 
-test("an issue stands open, started or closed, as far as GitHub's list was read", () => {
-  const standing = (item, { lastSynced = 2000, pipelines = [], cutLists = [] } = {}) => {
-    const repos = [{ path: "/r", name: "r", selected: true, lastSynced, cutLists }];
+test("an issue stands open, under a lane or a pull request, or is not listed", () => {
+  const standing = (item, pipelines = [], threads = {}) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }];
     const items = item ? [{ kind: "issue", repoPath: "/r", number: 7, title: "x", ...item }] : [];
     const hubView = { repos, items, events: [] };
-    const model = buildUnifiedHubModel({ hubView, pipelines, activeRepoPath: "/r" });
+    const model = buildUnifiedHubModel({ hubView, pipelines, threads, activeRepoPath: "/r" });
 
-    return issueStanding(model, "/r", 7, 1000);
+    return issueStanding(model, "/r", 7);
   };
-  const lane = { id: "R1", kind: "issue", number: 7, lane: "easy", status: "running", stages: [] };
+  const of = { kind: "issue", number: 7, createdAt: 10 };
+  const lane = { ...of, id: "R1", lane: "easy", status: "failed", stages: [] };
   assert.equal(standing({}), "open");
-  assert.equal(standing({}, { pipelines: [lane] }), "started");
-  assert.equal(standing({ linkedPr: { number: 9 } }), "started");
-  assert.equal(standing(null), "closed");
-  assert.equal(standing(null, { lastSynced: 1030 }), "unknown", "too soon after it was made");
-  assert.equal(standing(null, { cutLists: ["issue"] }), "unknown", "the list was cut");
-  assert.equal(issueStanding(null, "/r", 7, 0), "unknown", "nothing read");
+  assert.equal(standing({}, [lane]), "lane");
+  assert.equal(standing({}, [lane], { R1: { id: "R1", state: "discarded" } }), "open");
+  assert.equal(standing({ linkedPr: { number: 9 } }), "pull");
+  assert.equal(standing(null), null);
+  const open = { R1: { id: "R1", state: "open", fork: "a", tip: "b" } };
+  assert.equal(standing(null, [lane], open), null, "closed on GitHub, its lane left over");
+  assert.equal(issueStanding(null, "/r", 7), null, "nothing read");
 });
 
 // #297: merging an issue's pull request takes the issue off the Hub at once, and the server

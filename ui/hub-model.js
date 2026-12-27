@@ -13,13 +13,7 @@ import {
   showsWithoutItem,
   unpushedFixOf,
 } from "./hub-model-pipelines.js";
-import {
-  listsAll,
-  listsIssuesSince,
-  planIsOver,
-  planIssueNumbers,
-  shownOnHub,
-} from "./hub-model-plans.js";
+import { listsAll, planIsOver, planIssueNumbers, shownOnHub } from "./hub-model-plans.js";
 import {
   followUpParentOf,
   indexRuns,
@@ -45,20 +39,15 @@ export function hubItemId({ kind, repoPath, number }) {
   return unifiedItemId(kind === "pullRequest" ? "pr" : "issue", repoPath, number);
 }
 
-// Where issue `number` of the repository at `repoPath` stands in `model`: "started" once a lane
-// not discarded or a pull request works on it, "open" before that, and "closed" when GitHub's whole
-// list, read well after `since` (seconds, when it was surely there), lacks it. "unknown" otherwise.
-export function issueStanding(model, repoPath, number, since) {
+// Where issue `number` of the repository at `repoPath` stands in `model`: "lane" while a lane not
+// discarded works on it, "pull" when a pull request does, "open" before either, and null when the
+// Hub does not list it as open: closed, or not read yet.
+export function issueStanding(model, repoPath, number) {
   const item = model?.byId.get(unifiedItemId("issue", repoPath, number));
-  if (item) {
-    const isAtWork = item.pipeline && !isItemLaneDiscarded(item);
+  if (!item || item.hubItem?.closedOnGitHub) return null;
+  if (item.pipeline && !isItemLaneDiscarded(item)) return "lane";
 
-    return isAtWork || item.linkedPrItem || item.hubItem?.linkedPr ? "started" : "open";
-  }
-
-  const repo = model?.repos.find((each) => each.path === repoPath);
-
-  return repo && listsIssuesSince(repo, since) ? "closed" : "unknown";
+  return item.linkedPrItem || item.hubItem?.linkedPr ? "pull" : "open";
 }
 
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.
