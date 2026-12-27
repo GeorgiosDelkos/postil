@@ -19,7 +19,7 @@ import {
   isPlanReadyToPublish,
   planStart,
   planTag,
-  primaryPublishedIssue,
+  publishedTitle,
   splitRemainder,
   turnState,
 } from "./plan-helpers.js";
@@ -359,11 +359,8 @@ export function planView({
     if (left > 0) {
       return { tone: "you", icon: "issue", title: `${countText(left, "issue")} still to publish` };
     }
-    if (plan.publishedIssues?.length) {
-      const number = primaryPublishedIssue(plan)?.number ?? "";
-
-      return { tone: "done", title: `Published as #${number}` };
-    }
+    const onGithub = publishedTitle(plan);
+    if (onGithub) return { tone: "done", title: onGithub };
     if (isJudged(plan) && plan.judge.verdict !== "approve") {
       return { tone: "you", icon: "scale", title: "The judge asks for changes" };
     }

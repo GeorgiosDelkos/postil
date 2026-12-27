@@ -2330,11 +2330,16 @@ test("a plan's page stays open as its issue's once it is published", async (t) =
     body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
   });
   let published = false;
+  let posted = false;
   const issue = { number: 12, title: "Faster start", url: "https://github.com/o/r/issues/12" };
   await page.route(/\/api\/plans$/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     if (published) for (const plan of body.plans) plan.publishedIssues = [issue];
+    const document = { summary: "Start faster", approach: "Read less", steps: [] };
+    const asComment = { document, sourceIssue: issue };
+    asComment.publishedIssues = [{ ...issue, role: "commented" }];
+    if (posted) for (const plan of body.plans) Object.assign(plan, asComment);
     await route.fulfill({ response, json: body });
   });
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
@@ -2373,6 +2378,16 @@ test("a plan's page stays open as its issue's once it is published", async (t) =
   const item = page.locator("#hub .hub-item");
   await item.getByText("#12").first().waitFor();
   await item.getByText("Faster start").first().waitFor();
+
+  // One made for the issue and posted to it says so, and that posting it again adds a comment.
+  posted = true;
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, `issue:${repo.root}::12`);
+  await stageOf(page, "plan").click();
+  await item.locator(".hero", { hasText: "Posted to #12" }).waitFor();
+  const again = item.getByRole("button", { name: "Post again to #12" });
+  assert.match(await again.getAttribute("title"), /adds another comment/);
 });
 
 // A plan split into issues starts them one at a time: the first that waits for no other, with its
