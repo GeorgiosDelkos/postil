@@ -81,7 +81,7 @@ export function stagePages({
 }) {
   const { startSelected, resolveConflictsOf } = lanes;
   const { triagePeeks, factsOf, buildLastRun } = triage;
-  const { briefParts } = prBriefs({
+  const { briefParts, isUnposted } = prBriefs({
     ui,
     reEvaluate: lanes.reEvaluate,
     factsOf,
@@ -461,6 +461,7 @@ export function stagePages({
       launching: ui.launching,
       canOpenEmbedded: Boolean(mergeKey),
       merge: stageMerge(selected, mergeKey),
+      isUnposted: () => prItem?.kind === "pullRequest" && isUnposted(prItem),
       onMarkReady: markHubPrReady,
       onReview: () => jump("review_ci"),
       onFixConflicts: (prHub) => void resolveConflictsOf(prHub, lane),

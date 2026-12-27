@@ -96,6 +96,7 @@ export function buildMergeChecklistStage(
     launching = false,
     canOpenEmbedded = false,
     merge = null,
+    isUnposted = () => false,
     onMarkReady,
     onReview,
     onFixConflicts,
@@ -173,6 +174,8 @@ export function buildMergeChecklistStage(
       tone: lead ? "cyan" : null,
       disabled: isDraft || busy || launching,
       icon: "gitMerge",
+      // Its page goes with the merge, and what the engineer wrote on it.
+      ask: () => (isUnposted() ? "Your review is not posted · merge" : null),
     });
     if (lead) button.classList.add("dock-main");
     if (isDraft) button.title = "A draft is marked ready before it is merged";

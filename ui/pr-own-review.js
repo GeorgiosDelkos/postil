@@ -389,5 +389,12 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     return isPosted ? POSTED[posted.verdict] : "";
   }
 
-  return { ownReviewSection, numberButton, writtenOn, isCommented };
+  // Whether the engineer wrote something of `item` that is not posted yet.
+  function isUnposted(item) {
+    const { text, comments } = draftOf(keyOf(item));
+
+    return Boolean(text.trim()) || comments.some(isWritten);
+  }
+
+  return { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted };
 }

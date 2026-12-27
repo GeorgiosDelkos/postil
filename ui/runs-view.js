@@ -157,6 +157,8 @@ export function runsView({
   nextButton,
   nextKey,
   hubPrOf,
+  // `(pull, threadId)`: the merge of pull request `pull` was asked for, by that thread.
+  onMergeAsked = () => {},
   // Where the review of an open draft pull request stands and the way to mark it ready
   // (hub-item-actions.js, `draftReviewStep`), or null.
   draftReviewStepOf = () => null,
@@ -335,7 +337,16 @@ export function runsView({
     mergeThreadPr,
     threadStanding,
     threadParts,
-  } = threadWork({ ui, runs, pipelineGate, hubPrOf, redrawDetail, latestAfter, onError });
+  } = threadWork({
+    ui,
+    runs,
+    pipelineGate,
+    hubPrOf,
+    redrawDetail,
+    latestAfter,
+    onMergeAsked,
+    onError,
+  });
 
   const summary = workSummary({ repoRoot, showChanges, onRead: redrawDetail });
 

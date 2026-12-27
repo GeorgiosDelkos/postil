@@ -510,10 +510,10 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     );
 
     // While it merges, it says so, and Merge waits.
-    const merging = build(pr(), merge({ record: { pullRequestWork: { kind: "updating" } } }));
+    const merging = build(pr(), merge({ record: { pullRequestWork: { kind: "merging" } } }));
     assert.deepEqual(
       banners(merging).map((node) => node.textContent),
-      ["Updating the pull request on GitHub…"],
+      ["Merging the pull request on GitHub…"],
     );
     assert.equal(mergeOf(merging).disabled, true);
   });

@@ -91,8 +91,10 @@ pub(crate) enum PullWork {
     Opening,
     /// Pushing new commits to an existing pull request.
     Pushing,
-    /// Updating the pull request on GitHub (marking ready or merging).
+    /// Updating the pull request on GitHub (marking ready).
     Updating,
+    /// Merging the pull request on GitHub, and cleaning up its thread.
+    Merging,
     /// Reading the pull request's state.
     Checking,
     /// Reading the failing checks and their logs for a Fix CI follow-up.
@@ -929,7 +931,7 @@ impl Runner {
             (pull, thread.branch, tip, held)
         };
 
-        self.begin_pull_work(id, PullWork::Updating)?;
+        self.begin_pull_work(id, PullWork::Merging)?;
 
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();

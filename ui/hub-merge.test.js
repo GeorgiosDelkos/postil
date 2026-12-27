@@ -30,7 +30,7 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
 
     return Promise.resolve(answer());
   });
-  const { stageMerge, tellEnded } = stageMerges({
+  const { stageMerge, tellEnded, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath: () => "/repo",
     getThreads: () => threads,
@@ -45,7 +45,7 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
     say: (text) => log.push(["say", text]),
   });
 
-  return { stageMerge, tellEnded, log };
+  return { stageMerge, tellEnded, awaitMerge, log };
 }
 
 test("a pull request no thread merges is merged once by its number, at the head drawn, in its own repository", async (t) => {
@@ -55,7 +55,7 @@ test("a pull request no thread merges is merged once by its number, at the head 
   const first = merge.run();
 
   // Under way, on whatever is drawn of it since: another click asks for nothing.
-  assert.equal(stageMerge(item, null).record.pullRequestWork.kind, "updating");
+  assert.equal(stageMerge(item, null).record.pullRequestWork.kind, "merging");
   await stageMerge(item, null).run();
   await first;
 
@@ -101,28 +101,53 @@ test("a refused merge whose pull request left the Hub meanwhile is told, once", 
   ]);
 });
 
+test("a merge asked for here is told once its pull request leaves the Hub, once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const threads = {};
+  const { stageMerge, tellEnded, awaitMerge, log } = mergesOver(t, { threads });
+  const pull = { ...PULL, repoPath: "/repo", title: "Bump serde" };
+  const told = () => log.filter(([what]) => what === "say").map(([, text]) => text);
+  const listed = { repos: [{ path: "/repo", selected: true }], items: [pull] };
+  const left = { ...listed, items: [] };
+  await stageMerge(pullItem({ hubItem: pull }), null).run();
+  tellEnded(listed);
+  assert.deepEqual(told(), []);
+
+  tellEnded(left);
+  tellEnded(left);
+  assert.deepEqual(told(), ["PR #23 is merged: Bump serde"]);
+
+  // One whose thread could not merge it, or that left long after, ended in its own way.
+  threads.R1 = { pullRequestWork: { kind: "failed" } };
+  awaitMerge(pull, "R1");
+  tellEnded(left);
+  awaitMerge(pull);
+  t.mock.timers.tick(121_000);
+  tellEnded(left);
+  assert.equal(told().length, 1);
+});
+
 test("a refusal is not told of a pull request merged since, from any item that shows it", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   let status = 502;
   const answer = () => new Response("refused", { status });
   const { stageMerge, tellEnded, log } = mergesOver(t, { answer });
-  const pull = { ...PULL, repoPath: "/repo" };
+  const pull = { ...PULL, repoPath: "/repo", title: "Close the reader" };
   const issue = pullItem({ id: "issue:/repo::5", kind: "issue", linkedPrItem: pull });
   const left = { repos: [{ path: "/repo", selected: true }], items: [] };
   await stageMerge(issue, null).run();
   status = 200;
   await stageMerge(pullItem({ hubItem: pull }), null).run();
   tellEnded(left);
+  const told = () => log.filter(([what]) => what === "say").map(([, text]) => text);
+  assert.deepEqual(told(), ["PR #23 is merged: Close the reader"]);
 
   // Refused long ago, it was merged or closed by someone else.
   status = 502;
   await stageMerge(issue, null).run();
   t.mock.timers.tick(61_000);
   tellEnded(left);
-  assert.deepEqual(
-    log.filter(([what]) => what === "say"),
-    [],
-  );
+  assert.equal(told().length, 1);
 });
 
 test("the thread that opened the pull request merges it, never one that holds another or none", async (t) => {

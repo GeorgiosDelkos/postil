@@ -88,14 +88,19 @@ export function mainPill(label, icon, run, tone = null) {
 
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
 // `options` are `pill`'s, and `armKey`, as `holdButton` takes it, and `confirmAfter`, how long
-// a second click does not yet confirm (second-click.js, `actOnSecondClick`).
-export function confirmPill(label, act, { armKey = null, confirmAfter = 0, ...options } = {}) {
+// a second click does not yet confirm (second-click.js, `actOnSecondClick`). `ask()` is what it
+// asks as it is armed, null for "Confirm" and its label.
+export function confirmPill(
+  label,
+  act,
+  { armKey = null, confirmAfter = 0, ask = () => null, ...options } = {},
+) {
   const button = pill(label, null, options);
   const text = button.lastChild;
   button.title = `${label} (hold, or click twice)`;
 
   return askFirst(button, act, { armKey, confirmAfter }, (armed) => {
-    text.textContent = armed ? `Confirm ${label.toLowerCase()}` : label;
+    text.textContent = armed ? (ask() ?? `Confirm ${label.toLowerCase()}`) : label;
   });
 }
 
