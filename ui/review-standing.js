@@ -175,10 +175,12 @@ export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}
   if (!prItem) return false;
   // The engineer's own request for changes is newer than all that is known otherwise.
   if (standing?.source === "you" && standing.state === "open") return true;
+  // Whoever asks for their review waits, whatever was said before.
+  if (isReviewAsked(prItem)) return true;
   if (fixed || prItem.reviewDecision === "APPROVED") return false;
   if (standing?.state === "done") return false;
 
-  return standing?.state === "open" || isReviewAsked(prItem) || reviewNeed(prItem) !== "trivial";
+  return standing?.state === "open" || reviewNeed(prItem) !== "trivial";
 }
 
 // What leads the dock of a pull request that is open, from where its review stands

@@ -377,9 +377,10 @@ export function doneLaneOf(node, runById = new Map()) {
 
 // The lanes in the order they are drawn: what waits for the engineer first (what waits for an
 // answer, as `waitsForAnswer` reads it, then broken before waiting, then what someone asks the
-// engineer to review, then by priority, then by how long), the agents' work by when it began, what could start by priority (the blocked
-// after the ready, #296), and what is done by when it ended, newest first. Space and Next
-// step through `nextLanes` instead, which puts every repository's answers first.
+// engineer to review, then by priority, then by how long), the agents' work by when it began,
+// what could start by priority (the blocked after the ready, #296), and what is done by when it
+// ended, newest first. Space and Next step through `nextLanes` instead, which puts every
+// repository's answers first.
 export function orderLanes(lanes) {
   const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
   const compare = (a, b) => {
@@ -388,7 +389,7 @@ export function orderLanes(lanes) {
     if (a.group === "work") return (a.liveFrom ?? 0) - (b.liveFrom ?? 0);
     if (Boolean(a.blocked) !== Boolean(b.blocked)) return a.blocked ? 1 : -1;
     if (waitsForAnswer(a) !== waitsForAnswer(b)) return waitsForAnswer(a) ? -1 : 1;
-    if (a.tone !== b.tone) return a.tone === "fail" ? -1 : 1;
+    if ((a.tone === "fail") !== (b.tone === "fail")) return a.tone === "fail" ? -1 : 1;
     if (Boolean(a.isAsked) !== Boolean(b.isAsked)) return a.isAsked ? -1 : 1;
 
     return b.score - a.score || (a.since ?? Infinity) - (b.since ?? Infinity);

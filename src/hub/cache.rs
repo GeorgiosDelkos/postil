@@ -206,6 +206,8 @@ pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at:
         .collect();
     for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
         let known = said.get(&item.number).copied().cloned();
+        // GitHub was read before that review reached it, and still lists them as asked.
+        item.review_asked &= known.as_ref().is_none_or(|own| own.at < read_at);
         item.own_review = item
             .own_review
             .take()

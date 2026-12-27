@@ -1288,24 +1288,33 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const reviewSays = ({ stages }) => stages.find((s) => s.id === "review_ci").headline;
   const askedOf = (needsReview, extra) => evaluated(needsReview, { reviewAsked: true, ...extra });
   const evaluating = { brief: null, aiEvaluating: true };
-  const waits = ["attention", "rest", "review", "review_ci"];
+  const waits = ["attention", null, "review", "review_ci"];
   assert.deepEqual(says(askedOf(false)), waits);
   assert.deepEqual(says(askedOf(false, evaluating)), waits);
   assert.deepEqual(says(askedOf(true)), ["attention", "fail", "review", "review_ci"]);
-  assert.match(reviewSays(askedOf(false)), /^Your review is asked for · Found trivial · /);
+  assert.equal(reviewSays(askedOf(false)), "Your review is asked for · Found trivial");
   assert.equal(
     reviewSays(askedOf(true)),
     "Your review is asked for · Needs a review · Changes a workflow",
   );
-  assert.deepEqual(says(askedOf(false, trivial)).slice(0, 3), ["attention", null, "review"]);
-  assert.match(
-    reviewSays(askedOf(false, trivial)),
-    /^Your review is asked for · Needs an approving/,
-  );
-  // Approved by someone else, it can be merged all the same; a draft is not to be reviewed yet.
-  const approvedByAnother = askedOf(false, { reviewDecision: "APPROVED" });
-  assert.deepEqual(says(approvedByAnother), ["done", null, "merge", "merge"]);
-  assert.match(reviewSays(approvedByAnother), /^Your review is asked for · All clear/);
+
+  // So it does whatever was said before, by them or by others, and whatever else holds it back.
+  const saidBefore = { headOid: "abc", verdict: "requestChanges", at: 100 };
+  for (const [extra, why] of [
+    [trivial, "Needs an approving review on GitHub"],
+    [{ ...trivial, ownReview: saidBefore }, "Needs an approving review on GitHub"],
+    [{ reviewDecision: "CHANGES_REQUESTED" }, "Changes requested on GitHub"],
+    [{ reviewDecision: "APPROVED" }, "Approved on GitHub already"],
+    [{ mergeState: "BEHIND" }, "Behind its base branch: update it on GitHub before the merge"],
+    [{ autoMerge: true }, "GitHub merges it once its rules allow it"],
+  ]) {
+    const item = askedOf(false, extra);
+    assert.deepEqual(says(item), waits, why);
+    assert.equal(reviewSays(item), `Your review is asked for · ${why}`);
+    assert.equal(item.stages.find((s) => s.id === "review_ci").reviewed, false, why);
+  }
+
+  // Failing checks come first, and a draft is not to be reviewed yet.
   assert.doesNotMatch(reviewSays(askedOf(false, { isDraft: true })), /asked for/);
   assert.equal(says(askedOf(false, { checks: failing }))[2], "fix-ci");
 

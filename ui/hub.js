@@ -842,8 +842,8 @@ export function ownReviewOf(item) {
   return own?.headOid && own.headOid === item.headOid ? own : null;
 }
 
-// Whether someone waits for the engineer's own review of pull request `item`, asked by name. A draft
-// is not to be reviewed yet.
+// Whether someone waits for the engineer's own review of pull request `item`, asked by name. A
+// draft is not to be reviewed yet.
 export const isReviewAsked = (item) => Boolean(item?.reviewAsked && !item.isDraft);
 
 // Whether pull request `item` needs a review, as its evaluation found: "review", "trivial" for one

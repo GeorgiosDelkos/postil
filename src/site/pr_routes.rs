@@ -110,8 +110,8 @@ impl Site {
     }
 
     /// Has the Hub read the pull requests of the repository at `root` again, of which `number` was
-    /// just reviewed from here: nobody waits for that review any more, and whether GitHub lets it be merged now is its to say, and the next
-    /// sync may be an hour away.
+    /// just reviewed from here: nobody waits for that review any more, whether GitHub lets it be
+    /// merged now is its to say, and the next sync may be an hour away.
     fn read_after_review(&self, root: &Path, number: u64) {
         let root = root.to_string_lossy();
         self.hub.note_reviewed(&root, number);
