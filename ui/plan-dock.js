@@ -41,7 +41,6 @@ export function planDock({
     sendTurn,
     triggerJudge,
     stopRun,
-    deletePlan,
     exportPlanToDocs,
     publishPlan,
     launchIssueLane,
@@ -99,13 +98,7 @@ export function planDock({
       key: "plan-export",
     });
     save.title = "Save it as Markdown in docs/plans/ of the repository";
-    const remove = confirmPill("Delete", () => void deletePlan(plan), {
-      icon: "trash",
-      disabled: Boolean(plan.activeRunId),
-      key: `plan-delete:${plan.id}`,
-      ...confirmOf.planDelete(plan.repoPath, plan.id),
-    });
-    nodes.push(lanes, save, remove);
+    nodes.push(lanes, save);
 
     return nodes;
   }

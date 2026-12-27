@@ -2,8 +2,9 @@
 // document, its editor, the judge, the issues, the talk with the planner), and the dock to talk,
 // judge and publish.
 
-import { hero, peekRow, pill } from "./cockpit-parts.js";
+import { confirmPill, hero, peekRow, pill } from "./cockpit-parts.js";
 import { countText, el, errorText, keepFocus, webUrl } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { forgetArmed } from "./second-click.js";
 import { carriedEffort, effortAsk, effortView, effortWord } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
@@ -75,6 +76,9 @@ export function planView({
     exporting: new Set(),
     publishing: new Set(),
     launching: new Set(),
+    deleting: new Set(),
+    // The plans deleted here: the server gives no other plan the id of one.
+    deleted: new Set(),
     startingTurn: new Set(),
     openingIssues: new Set(),
     pollTimer: null,
@@ -124,7 +128,7 @@ export function planView({
     onError,
     onNotice,
   });
-  const { queuePlanPatch, sendTurn, triggerJudge } = actions;
+  const { deletePlan, handoffBusy, queuePlanPatch, sendTurn, triggerJudge } = actions;
   const { peeksOf } = planParts({
     ui,
     mdOptsFor,
@@ -234,7 +238,8 @@ export function planView({
   }
 
   function upsertPlan(plan) {
-    if (!plan?.id) return;
+    // An answer that comes after its plan was deleted, as of a save, does not bring it back.
+    if (!plan?.id || ui.deleted.has(plan.id)) return;
 
     ui.loadEpoch += 1;
     ui.lastJson = null;
@@ -398,6 +403,19 @@ export function planView({
       }
     }
 
+    // Here and not in the dock's drawer: one that failed, or is not wanted, is to be got rid of
+    // at sight. One at work is stopped first.
+    if (!plan.activeRunId) {
+      end.push(
+        confirmPill("Delete", () => void deletePlan(plan), {
+          icon: "trash",
+          disabled: isBusy(plan) || handoffBusy(plan),
+          key: `plan-delete:${plan.id}`,
+          ...confirmOf.planDelete(plan.repoPath, plan.id),
+        }),
+      );
+    }
+
     const head = hero({ icon: "plan", ...stateOf(plan), sub, end });
     head.classList.add("runs-detail-title-group");
     if (plan.goal) head.title = plan.goal;
@@ -461,6 +479,7 @@ export function planView({
       ui.exporting.has(plan.id),
       ui.publishing.has(plan.id),
       ui.launching.has(plan.id),
+      ui.deleting.has(plan.id),
       ui.startingTurn.has(plan.id),
       [...(ui.selectedProposals.get(plan.id) ?? [])],
       ui.modelsSeq,
