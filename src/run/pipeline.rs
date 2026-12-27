@@ -3879,6 +3879,22 @@ impl Runner {
         Self::refresh_pipelines_from_disk(&file, &mut map);
     }
 
+    /// Takes the pipelines another window started or moved on since this one last read or wrote
+    /// `pipelines.json`, for the page's list. The file is read only when it changed.
+    pub(crate) fn follow_pipelines(&self) {
+        let Some(now) = crate::repo::FileStamp::at(&self.repo.pipelines_file()) else {
+            return;
+        };
+        if *lock(&self.pipelines_stamp) == Some(now) || *lock(&self.pipelines_followed) == Some(now)
+        {
+            return;
+        }
+
+        // The stamp is of before the read: a write between the two is read the next time.
+        self.refresh_pipelines();
+        *lock(&self.pipelines_followed) = Some(now);
+    }
+
     /// Lists finished pipelines eligible for bulk `Clear Done` without mutating state yet,
     /// returning `(candidates, kept_unapplied)`.
     ///

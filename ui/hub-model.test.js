@@ -8,7 +8,7 @@ import {
   staleText,
   unifiedItemId,
 } from "./hub-model.js";
-import { unpushedFixOf } from "./hub-model-pipelines.js";
+import { pipelinesToRead, unpushedFixOf } from "./hub-model-pipelines.js";
 import { shownOnHub } from "./hub-model-plans.js";
 import { waitingRunOf } from "./hub-model-runs.js";
 import { reviewSubModeFor, resolveEmbeddedTarget } from "./hub-stages.js";
@@ -656,6 +656,23 @@ test("a fix a later review took the place of is still known not to be pushed", (
   moved.R5.pullRequest = { ...moved.R5.pullRequest, lastPushed: "ddd" };
   const older = unpushedFixOf([fix("R5", 100), fix("R6", 200)], moved, review, read("ddd"));
   assert.deepEqual([older.pipelineId, older.outdated], ["R5", false]);
+
+  // A newer fix pushed from here moved the pull request on, which the Hub reads only later: not
+  // while the push settles, nor from a sync before it. One read after it is believed instead.
+  const pushedAt = (id, tip, lastPushed, lastPushedAt) => {
+    const made = thread(id, tip);
+
+    return { ...made, pullRequest: { ...made.pullRequest, lastPushed, lastPushedAt } };
+  };
+  const since = { R3: pushedAt("R3", "bbb", "aaa", 10), R4: pushedAt("R4", "ccc", "ccc", 20) };
+  const newer = fix("R4", 200);
+  const outdated = (item) =>
+    unpushedFixOf([fix("R3", 100), newer], since, newer, item)?.outdated ?? null;
+  assert.equal(outdated({ headOid: "aaa", headAsOf: 15 }), true);
+  assert.equal(outdated({ headOid: "aaa", headAsOf: 25, settling: true }), true);
+  assert.equal(outdated(null), true);
+  assert.equal(outdated({ headOid: "aaa", headAsOf: 25 }), false);
+  assert.equal(outdated({ headOid: "bbb", headAsOf: 25 }), null);
 
   // The newest of two that wait, and no agent named when no stage that writes names one.
   const two = { ...threads, R4: thread("R4", "ccc") };
@@ -1348,4 +1365,24 @@ test("what runs or waits on a pull request that left GitHub's list still says so
 
   // A fix at work on one that closed is for the engineer to see, not hidden while it runs.
   assert.equal(laneWith({ status: "running" }, [threadOn69({ tip: "a" })]), "you");
+});
+
+test("a pipeline another window started or moved on is read, of the open project alone", () => {
+  const item = (repoPath, id, status) => ({ repoPath, pipeline: id ? { id, status } : null });
+  const hub = {
+    items: [
+      item("/r", "R1", "completed"),
+      item("/r", "R2", "completed"),
+      item("/r", "R8", "running"),
+      item("/r", null),
+      item("/other", "R9", "running"),
+    ],
+  };
+  const known = [
+    { id: "R1", status: "completed" },
+    { id: "R2", status: "running" },
+  ];
+  assert.equal(pipelinesToRead(hub, "/r", known), "R2 completed, R8 running");
+  assert.equal(pipelinesToRead({ items: hub.items.slice(0, 1) }, "/r", known), "");
+  assert.equal(pipelinesToRead(null, "/r", null), "");
 });

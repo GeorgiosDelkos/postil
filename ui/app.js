@@ -48,6 +48,7 @@ import {
   takePending,
 } from "./pending-open.js";
 import { readChoice, saveChoice } from "./storage.js";
+import { pipelinesToRead } from "./hub-model-pipelines.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
@@ -806,6 +807,17 @@ const welcome = welcomeScreen({
 
 const pipelineGate = planGateView();
 
+// Reads the project's pipelines and runs again when the Hub tells of one another window started
+// or moved on: once for each such change, as the Hub's word may also be the older one.
+let pipelinesAsked = "";
+function followPipelines(hub, root) {
+  const toRead = root ? pipelinesToRead(hub, root, pipelineGate.pipelines()) : "";
+  if (toRead === pipelinesAsked) return;
+
+  pipelinesAsked = toRead;
+  if (toRead) void Promise.all([runs.sync(), pipelineGate.sync()]);
+}
+
 async function startLaneInCurrentRepo(payload) {
   const { path, body } = laneRoute(payload);
   const response = await fetch(path, { method: "POST", body: JSON.stringify(body) });
@@ -981,8 +993,11 @@ const hub = hubView({
   clearDone: (id, label) => runsMain.deleteWorkItem(id, label),
   onBadgeChange: updateHubBadge,
   // A pull request marked ready, back to draft, closed or merged elsewhere than in its thread.
-  onItems: (hub) =>
-    runs.followPullRequests(hub, state.projectOpen ? (state.repo?.root ?? null) : null),
+  onItems: (hub) => {
+    const root = state.projectOpen ? (state.repo?.root ?? null) : null;
+    runs.followPullRequests(hub, root);
+    followPipelines(hub, root);
+  },
   onHiddenChange: () => dock.draw(),
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
