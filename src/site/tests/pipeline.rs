@@ -187,7 +187,7 @@ fn the_page_is_told_which_pipelines_another_window_holds() {
     ] {
         assert!(told(status), "{status}");
     }
-    assert!(!told("completed"), "either window goes on with its work");
+    assert!(!told("completed"), "its work goes on in either window");
 
     // That window is closed: what waits there waits here.
     drop(held);

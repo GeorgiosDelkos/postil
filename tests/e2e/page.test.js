@@ -631,6 +631,26 @@ test("a pipeline at work in another window says so, and offers no Stop", async (
   await hub.getByPlaceholder("Say what to change").waitFor();
 });
 
+// So is the review of a pull request that failed there.
+test("a pull request's review that failed in another window is retried and deleted there", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const review = { ...PR_REVIEW, status: "failed", inOtherWindow: true };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [review] }));
+  await page.evaluate(() => window.postil.runChanged());
+  await openWorkView(page);
+  await openLane(page, { hasText: PR_REVIEW.title });
+  const hub = page.locator("#hub");
+  const button = (name) => hub.getByRole("button", { name, exact: true });
+  await hub.getByText("Open in another window: act on it there").waitFor();
+  assert.equal(await button("Retry").count(), 0);
+  assert.equal(await button("Delete").count(), 0);
+
+  review.inOtherWindow = false;
+  await page.evaluate(() => window.postil.runChanged());
+  await button("Retry").waitFor();
+  await button("Delete").waitFor();
+});
+
 test("a stage of the row leaves a stage pill's run, whose dock leads to the item's own work (#268)", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
@@ -4588,6 +4608,7 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   });
   const pipeline = () => ({
     ...summary(),
+    inOtherWindow: Boolean(state.inOtherWindow),
     kind: "issue",
     number: 6,
     title: "Split the slot lock",
@@ -4693,6 +4714,16 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   assert.equal(discards.length, 1);
   assert.equal(discards[0].repo, null, "the body names the repository");
   assert.deepEqual(JSON.parse(discards[0].body), { repo: "/api", pipeline: "R40" });
+
+  // Held by another window, it is answered there alone.
+  state.inOtherWindow = true;
+  await openLane(page, "issue:/api::6");
+  await read.click();
+  await sheet.getByText("Open in another window: act on it there").waitFor();
+  assert.equal(await sheet.getByRole("button", { name: "Approve" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+  state.inOtherWindow = false;
 
   // Opened again, and decided in another window while it is open: the Hub's next read says
   // so, and the sheet says it waits no more, with nothing left to approve or discard.

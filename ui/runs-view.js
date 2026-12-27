@@ -1123,6 +1123,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      Boolean(pipeline.inOtherWindow),
       failed?.error ?? null,
       // A thread discarded since takes Retry away.
       runs.thread(pipeline.id)?.state ?? null,
@@ -1135,10 +1136,11 @@ export function runsView({
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
-    const canRetry = canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
+    const isHeld = Boolean(pipeline.inOtherWindow);
+    const canRetry = !isHeld && canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
 
     const tools = [];
-    if (!busy) {
+    if (!busy && !isHeld) {
       tools.push(makeDeleteActionButton(pipeline.id, `PR #${pipeline.number}: ${pipeline.title}`));
     }
 
@@ -1167,6 +1169,7 @@ export function runsView({
       sections.push(banner(failed.error, "error"));
     }
 
+    if (isHeld && !liveRun && pipeline.status !== "running") sections.push(banner(ACT_THERE));
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
@@ -1349,7 +1352,7 @@ export function runsView({
       more.push(...thread.more);
     }
 
-    if (!busy) {
+    if (!busy && !pipeline.inOtherWindow) {
       tools.push(
         makeDeleteActionButton(pipeline.id, `${pipelineName(pipeline)}: ${pipeline.title}`),
       );
