@@ -113,6 +113,7 @@ export function planView({
     isEditDraftDirty,
     isBusy,
     render,
+    reread: () => void load({ background: true }),
     onLaunchLane,
     onError,
     onNotice,

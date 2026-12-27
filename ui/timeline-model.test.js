@@ -353,6 +353,13 @@ test("an issue whose plan's split stopped halfway opens on its plan, until work 
   assert.equal(stage.headline, "1 issue still to publish");
   assert.equal(halfway.defaultStageId, "plan");
 
+  const planOf = (item) => buildItemTimeline(item).stages.find((each) => each.id === "plan");
+  const linkedPr = { number: 50, url: "https://github.com/o/r/pull/50" };
+  assert.equal(planOf({ ...issue, hubItem: { linkedPr } }).state, "done", "a pull request");
+  const pipeline = { id: "R9", lane: "easy", status: "running", currentStage: 0, stages: [] };
+  assert.notEqual(planOf({ ...issue, pipeline }).state, "attention", "a lane at work");
+  assert.equal(planOf({ ...issue, number: 44 }).state, "done", "a sub-issue of a closed parent");
+
   plan.subIssues[0].issueNumber = 43;
   const whole = buildItemTimeline(issue).stages.find((each) => each.id === "plan");
   assert.equal(whole.state, "done");

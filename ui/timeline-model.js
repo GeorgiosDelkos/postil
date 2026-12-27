@@ -7,7 +7,12 @@ import { countText } from "./dom.js";
 import { authorOf, closedWords, formatAge, laneLabel } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
-import { isPlanReadyToPublish, planStatusLabel, splitRemainder } from "./plan-helpers.js";
+import {
+  isPlanReadyToPublish,
+  planStatusLabel,
+  primaryPublishedIssue,
+  splitRemainder,
+} from "./plan-helpers.js";
 import { isLive } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { endReason, runFailure } from "./run-reply.js";
@@ -124,7 +129,16 @@ function buildIssueTriageStage(hubItem, started, nowMs) {
   };
 }
 
-function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
+// How many issues of the plan behind issue `item` are still to publish, while no work on it began.
+// The plan of a parent since closed is on one of its sub-issues, which has nothing to publish.
+function issuesToPublish(item, pipeline, planSession, hasPr) {
+  const main = primaryPublishedIssue(planSession);
+
+  return pipeline || hasPr || main?.number !== item.number ? 0 : splitRemainder(planSession).length;
+}
+
+function buildIssuePlanStage(item, pipeline, planSession, liveRun, hasPr, nowMs) {
+  const toPublish = issuesToPublish(item, pipeline, planSession, hasPr);
   const pipeStages = pipeline?.stages ?? [];
   const planStage = pipeStages.find(isPlanStageEntry) ?? null;
   const judgeStage = pipeStages.find(isPlanJudgeStageEntry) ?? null;
@@ -178,9 +192,9 @@ function buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs) {
       state = "failed";
       headline = "Planning turn failed";
       preview = truncateText(planSession.lastError, 140);
-    } else if (!pipeline && splitRemainder(planSession).length > 0) {
+    } else if (toPublish > 0) {
       state = "attention";
-      headline = `${countText(splitRemainder(planSession).length, "issue")} still to publish`;
+      headline = `${countText(toPublish, "issue")} still to publish`;
     } else if (planSession.status === "published" || pipeline) {
       state = "done";
       headline = "Plan finalized";
@@ -372,7 +386,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const skippedByLocalEnd = !hasPr && (threadState === "applied" || threadState === "discarded");
 
   const triage = buildIssueTriageStage(hubItem, Boolean(pipeline || hasPr || planSession), nowMs);
-  const plan = buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs);
+  const plan = buildIssuePlanStage(item, pipeline, planSession, liveRun, hasPr, nowMs);
   const what = discarded ? `(${laneLabel(discarded.lane)} lane, ${discarded.id})` : "";
   if (discarded && isPlanningPhase(discarded) && plan.state === "upcoming") {
     plan.headline = `Plan discarded ${what}`;

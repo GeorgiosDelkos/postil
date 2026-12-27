@@ -46,6 +46,8 @@ export function planActions({
   isEditDraftDirty,
   isBusy,
   render,
+  // Reads the plans again as the server has them.
+  reread,
   onLaunchLane,
   onError,
   onNotice,
@@ -258,7 +260,11 @@ export function planActions({
 
     await during(ui.publishing, plan, async () => {
       const asked = { id: plan.id, publishSubIssues, createNew };
-      const reply = await sendJson("api/plans/publish", asked);
+      const reply = await sendJson("api/plans/publish", asked).catch((error) => {
+        // Some of its issues may be made all the same, also when its page was left meanwhile.
+        reread();
+        throw error;
+      });
       const updated = reply?.plan ?? plan;
       upsertPlan(updated);
       if (reply?.mode === "comment") {

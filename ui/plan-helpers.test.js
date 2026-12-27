@@ -104,6 +104,8 @@ test("a split that stopped halfway leaves the sub-issues not made, and counts ea
   assert.deepEqual(ids(splitRemainder(plan)), ["S2"]);
   assert.deepEqual(ids(subIssuesNotPublished(plan)), ["S2", "S3"]);
   assert.deepEqual(splitRemainder({ ...plan, publishedIssues: [] }), [], "not begun");
+  const single = { ...plan, publishedIssues: [{ number: 41, role: "issue" }] };
+  assert.deepEqual(ids(splitRemainder(single)), ["S2"], "split after it was one issue");
 });
 
 test("what was published is named by number, the sub-issues under their parent", () => {

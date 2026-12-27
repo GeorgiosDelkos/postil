@@ -10,6 +10,7 @@ import {
   PLAN_QUICK_ACTIONS,
   isPlanReadyToPublish,
   primaryPublishedIssue,
+  publishedParent,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
 import { plannerSelect } from "./plan-agents.js";
@@ -149,12 +150,10 @@ export function planDock({
     const ready = isPlanReadyToPublish(plan);
     const busy = handoffBusy(plan);
     const subs = selectedUnpublishedSubIssues(plan);
-    const published = plan.publishedIssues ?? [];
-    const hasParent = published.some((issue) => issue.role === "parent");
-    const hasSingle = published.some((issue) => issue.role === "issue");
+    const hasParent = publishedParent(plan) !== null;
     const needsParent = !hasParent && (plan.subIssues ?? []).some((s) => s.included !== false);
     const split = subs.length > 0 || needsParent;
-    const done = !split && (hasParent || hasSingle);
+    const done = !split && hasParent;
     const count = subs.length + (needsParent ? 1 : 0);
     const label = split
       ? `Publish ${countText(count, "issue")}`

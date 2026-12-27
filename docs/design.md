@@ -186,10 +186,10 @@ Rules for this app:
   and a Plan Judge's proposals are a numbered list, not their P-ids. A plan made for an issue
   leaves the timeline once a read of its repository made after the plan no longer lists the
   issue, as the server retires it (`planIsOver`); never while a planner is at it, the
-  repository was never read, or the list may be cut at 100. A plan whose split stopped
-  halfway on GitHub (its parent issue made, some sub-issues not) keeps its issue at Plan,
-  saying how many are still to publish, until they are made, left out or work began
-  (`splitRemainder`).
+  repository was never read, or the list may be cut at 100. A plan published with
+  sub-issues still to make, such as a split that stopped halfway on GitHub, keeps its issue at
+  Plan, saying how many are still to publish, until they are made, left out, or a lane or a pull
+  request began the work (`issuesToPublish`).
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
