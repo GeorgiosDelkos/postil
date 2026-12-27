@@ -5234,6 +5234,18 @@ fn a_pipeline_read_again_that_a_closed_postil_left_under_way_replaces_this_copy(
     assert_eq!(map["R3"].autopilot_end, Some(AutopilotEnd::Done));
 }
 
+/// Only a pipeline at work in another process is said to run elsewhere.
+#[test]
+fn a_pipeline_runs_elsewhere_while_another_process_has_it_at_work() {
+    let other = running("R1", std::process::id() + 7);
+    assert!(other.runs_elsewhere());
+    assert!(!running("R1", std::process::id()).runs_elsewhere());
+
+    let mut done = other;
+    done.status = PipelineStatus::Completed;
+    assert!(!done.runs_elsewhere());
+}
+
 /// The page's list follows what another window does to a pipeline: each stage it moves on to,
 /// and that it stopped when that window closed without writing so.
 #[test]

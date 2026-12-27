@@ -1471,6 +1471,14 @@ export function runsView({
       });
     }
 
+    // Its runs are the other window's, which alone stops and answers them.
+    if (pipeline.inOtherWindow) {
+      const { agent, label } = pipeline.stages?.[pipeline.currentStage] ?? {};
+      const title = `${label ?? "It"} runs in another window`;
+
+      return hero({ tone: "work", icon: "bolt", agent, title, sub: said, busy: true });
+    }
+
     if (pipeline.status === "running") {
       const state = { title: "Starting the next stage", tone: "work", icon: "bolt" };
 
