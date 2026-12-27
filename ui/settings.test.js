@@ -33,6 +33,8 @@ import {
   setHardHumanGate,
   setPlanner,
   setPlannerModel,
+  setPlanJudge,
+  setPlanJudgeModel,
   setReviewerModel,
   setTierSlotModel,
   settingsEffects,
@@ -174,9 +176,17 @@ test("the planner is an enabled agent with a model of its own, and none is Posti
   assert.equal(setPlanner(chosen, null).settings.planner, null);
   assert.match(setPlannerModel(settings(), "x").error, /Choose the planner/);
 
+  const judged = setPlanJudgeModel(setPlanJudge(settings(), "Claude").settings, "opus").settings;
+  assert.deepEqual(judged.planJudge, slot("Claude", "opus"));
+  assert.match(setEnabled(judged, "Claude", false).error, /while it judges the plans/);
+  assert.deepEqual(setPlanJudge(judged, "Grok").settings.planJudge, slot("Grok"));
+  assert.match(setPlanJudgeModel(settings(), "x").error, /Choose the plan judge/);
+
   const mine = { name: "Mine", command: "mine --acp" };
-  const renamed = saveCustomAgent(chosen, mine, "Local", BUILT_IN).settings;
+  const both = setPlanJudge(chosen, "Local").settings;
+  const renamed = saveCustomAgent(both, mine, "Local", BUILT_IN).settings;
   assert.deepEqual(renamed.planner, slot("Mine", "big"));
+  assert.deepEqual(renamed.planJudge, slot("Mine"));
 });
 
 test("a new custom agent is trimmed, enabled, and checked as the Rust process checks it", () => {

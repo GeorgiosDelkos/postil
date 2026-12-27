@@ -8,11 +8,12 @@
 //! way, so running an older build cannot drop a newer build's settings. A missing file is the
 //! defaults, and the first save creates it.
 //!
-//! The agent notes are sent to, the analyzer, the planner, each reviewer and each entry of a
-//! capability tier is a slot: an agent's name and the model it runs
+//! The agent notes are sent to, the analyzer, the planner, the plan judge, each reviewer and each
+//! entry of a capability tier is a slot: an agent's name and the model it runs
 //! (`{"name": "Claude", "model": "opus"}`, `null` for the agent's own default). With no
 //! analyzer, analyses go to the agent notes are sent to (docs/review-assist.md, "An analysis
-//! run"); with no planner, plans go to the agent a Hard lane plans with.
+//! run"); with no planner or plan judge, plans go to the agents a Hard lane plans and judges
+//! with.
 //!
 //! How hard the agent thinks is no part of a slot: `effort` gives each job a word, for every
 //! model ([`EffortSettings`]).
@@ -24,9 +25,9 @@
 //!   whatever the case, built-in ones included, and a command of plain words (no quotes)
 //!   whose program is a name on the search path or an absolute path;
 //! - the enabled agents are known agents, each once;
-//! - the agent notes are sent to, the analyzer, the planner, every reviewer, and every slot of a
-//!   capability tier (fast, standard, frontier), is an enabled agent. A reviewer may be
-//!   listed more than once: each entry is one independent review;
+//! - the agent notes are sent to, the analyzer, the planner, the plan judge, every reviewer, and
+//!   every slot of a capability tier (fast, standard, frontier), is an enabled agent. A reviewer
+//!   may be listed more than once: each entry is one independent review;
 //! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, launches 1 to 100 a day
 //!   at most when limited, and pauses at a quota threshold of 10 to 100 %; the command that checks
 //!   a repository is one line of at most 1000 characters, and its repository an absolute path;
@@ -48,13 +49,13 @@ use crate::error::{Error, Result};
 use crate::files::{Versioned, other_version, parse_versioned, save_json};
 
 /// The format version this build writes.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
-/// The older versions read too: they lack only `effort` (6) and `planner` (6 and 7), which take
-/// their defaults, and the next save writes the file as [`VERSION`] (decided by the owner on
-/// 2026-12-23, for `effort`). An older Postil refuses a newer file by its version, where the
-/// field it does not know would fail it.
-const VERSIONS_BEFORE: RangeInclusive<u32> = 6..=7;
+/// The older versions read too: they lack only `effort` (6), `planner` (up to 7) and `planJudge`
+/// (up to 8), which take their defaults, and the next save writes the file as [`VERSION`]
+/// (decided by the owner on 2026-12-23, for `effort`). An older Postil refuses a newer file by its
+/// version, where the field it does not know would fail it.
+const VERSIONS_BEFORE: RangeInclusive<u32> = 6..=8;
 
 /// The code font sizes offered, in CSS px. 11 is the smallest Geist Mono size that stays
 /// legible on a non-Retina display; 20 fits about 100 columns in the code pane of a 1440 px
@@ -357,6 +358,9 @@ pub(crate) struct RawSettings {
     /// The agent that writes the plans of plan mode, and its model; `None` for the one a Hard
     /// lane plans with.
     planner: Option<AgentSlot>,
+    /// The agent that judges the plans of plan mode, and its model; `None` for the one a Hard
+    /// lane judges with, another than the planner when there is one.
+    plan_judge: Option<AgentSlot>,
     /// The agents that review the agent's work, in order, each with its model.
     reviewers: Vec<AgentSlot>,
 
@@ -485,6 +489,13 @@ impl Settings {
         self.slot_choice(slot).ok()
     }
 
+    /// The agent chosen to judge plans, as [`Settings::planner`].
+    pub(crate) fn plan_judge(&self) -> Option<AgentChoice> {
+        let slot = self.0.plan_judge.as_ref()?;
+
+        self.slot_choice(slot).ok()
+    }
+
     /// Ordered candidate agents for background read-only Hub issue evaluation: every enabled
     /// `Fast` capability-tier slot first, then the Analyzer, then the default agent, deduplicated
     /// by `(name, model)`.
@@ -574,6 +585,7 @@ impl Settings {
         }
 
         raw.planner = raw.planner.take().filter(is_here);
+        raw.plan_judge = raw.plan_judge.take().filter(is_here);
         if !raw.agent.as_ref().is_some_and(is_here) {
             raw.agent = Some(AgentSlot {
                 name: first.clone(),
@@ -840,6 +852,10 @@ impl RawSettings {
             self.check_slot(planner, |name| format!("{name:?} cannot plan"))?;
         }
 
+        if let Some(judge) = &self.plan_judge {
+            self.check_slot(judge, |name| format!("{name:?} cannot judge plans"))?;
+        }
+
         for reviewer in &self.reviewers {
             self.check_slot(reviewer, |name| format!("{name:?} cannot review"))?;
         }
@@ -941,6 +957,7 @@ impl Default for RawSettings {
             agent: None,
             analyzer: None,
             planner: None,
+            plan_judge: None,
             reviewers: Vec::new(),
             agent_memory: None,
             model_tiers: ModelTiers::default(),
@@ -1146,7 +1163,7 @@ mod tests {
         save(&file, &settings, "").unwrap();
 
         let expected = r#"{
-  "version": 8,
+  "version": 9,
   "settings": {
     "theme": "dark",
     "codeFontSize": 14,
@@ -1172,6 +1189,7 @@ mod tests {
       "model": "sonnet"
     },
     "planner": null,
+    "planJudge": null,
     "reviewers": [
       {
         "name": "Claude",

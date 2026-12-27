@@ -97,11 +97,13 @@ test("toggling an agent in the wizard reconciles the default agent and reviewers
     agent: slot("Claude", "opus"),
     analyzer: slot("Antigravity", "gemini-4-carbon"),
     planner: slot("Antigravity"),
+    planJudge: slot("Antigravity"),
     reviewers: [slot("Claude"), slot("Antigravity", "gemini-4-neon"), slot("Claude", "haiku")],
   };
   const analyzerOff = toggleWizardAgent(draft, "Antigravity", false);
   assert.equal(analyzerOff.analyzer, null, "analyses go to the default agent then");
   assert.equal(analyzerOff.planner, null, "Postil chooses who plans then");
+  assert.equal(analyzerOff.planJudge, null);
   draft = toggleWizardAgent(draft, "Claude", false);
   assert.deepEqual(draft.analyzer, slot("Antigravity", "gemini-4-carbon"), "another's stays");
   assert.deepEqual(draft.planner, slot("Antigravity"));
@@ -216,6 +218,7 @@ test("wizardSummary and readinessItems describe the chosen settings and tools", 
     enabledAgents: ["Claude", "Antigravity"],
     agent: slot("Claude", "opus"),
     planner: slot("Antigravity"),
+    planJudge: slot("Claude", "opus"),
     reviewers: [slot("Antigravity", "gemini-4-neon"), slot("Claude")],
   };
 
@@ -229,6 +232,7 @@ test("wizardSummary and readinessItems describe the chosen settings and tools", 
     [
       ["Agents", "Claude, Antigravity"],
       ["Plans", "Antigravity"],
+      ["Judges plans", "Claude · Opus 5.5"],
       ["Builds", "Claude · Opus 5.5"],
       ["Reviews", "Antigravity · gemini-4-neon → Claude"],
       ["Look", "Dark · 15 px · 2-space tabs"],
@@ -241,6 +245,7 @@ test("wizardSummary and readinessItems describe the chosen settings and tools", 
     [
       ["Agents", "None"],
       ["Plans", "Automatic"],
+      ["Judges plans", "Automatic"],
       ["Builds", "Not chosen yet"],
       ["Reviews", "You"],
     ],

@@ -28,6 +28,7 @@ import {
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
   PLANNER_HINT,
+  PLAN_JUDGE_HINT,
   addReviewer,
   moveReviewer,
   removeReviewer,
@@ -36,6 +37,8 @@ import {
   setAgentModel,
   setPlanner,
   setPlannerModel,
+  setPlanJudge,
+  setPlanJudgeModel,
   setReviewerModel,
 } from "./settings.js";
 import {
@@ -449,6 +452,21 @@ export function wizardDialog(
     const plans = settingSection("Plans", planner);
     plans.firstChild.title = PLANNER_HINT;
     parts.push(plans);
+
+    const planJudge = agentSlotControl("wizard-plan-judge", ui.draft, models.models, {
+      slot: ui.draft.planJudge,
+      label: "Plan judge",
+      emptyLabel: "Automatic",
+      disabled: ui.saving,
+      onAgent: (name) => {
+        const next = setPlanJudge(ui.draft, name);
+        if (next.settings) updateDraft(next.settings);
+      },
+      onModel: (model) => updateDraft(setPlanJudgeModel(ui.draft, model).settings),
+    });
+    const judges = settingSection("Judges plans", planJudge);
+    judges.firstChild.title = PLAN_JUDGE_HINT;
+    parts.push(judges);
 
     const slot = agentSlotControl("wizard-agent", ui.draft, models.models, {
       disabled: ui.saving,

@@ -43,10 +43,10 @@ export function sameJson(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-// The agent notes are sent to, the analyzer, the planner and each reviewer are slots,
+// The agent notes are sent to, the analyzer, the planner, its judge and each reviewer are slots,
 // `{ name, model }`: an agent and the model it runs, `model` null for the agent's own default
 // (src/settings.rs, AgentSlot). The analyzer is null when analyses go to the agent notes are
-// sent to, the planner when Postil chooses who plans (`Site::resolve_plan_agent`,
+// sent to, the planner and its judge when Postil chooses them (`Site::resolve_plan_agent`,
 // src/site/plan_routes.rs).
 
 export const CAPABILITY_TIERS = [
@@ -84,6 +84,7 @@ export function usage(settings, name) {
   if (settings.agent?.name === name) return "notes are sent to it";
   if (settings.analyzer?.name === name) return "it analyzes the repository";
   if (settings.planner?.name === name) return "it writes the plans";
+  if (settings.planJudge?.name === name) return "it judges the plans";
   if (settings.reviewers.some((slot) => slot.name === name)) return "it reviews the agent's work";
 
   const tiers = tiersOf(settings);
@@ -237,6 +238,7 @@ export function saveCustomAgent(settings, agent, previous, builtInNames) {
       agent: settings.agent === null ? null : renameSlot(settings.agent),
       analyzer: settings.analyzer ? renameSlot(settings.analyzer) : null,
       planner: settings.planner ? renameSlot(settings.planner) : null,
+      planJudge: settings.planJudge ? renameSlot(settings.planJudge) : null,
       reviewers: settings.reviewers.map(renameSlot),
       ...(modelTiers ? { modelTiers } : {}),
     },
@@ -310,6 +312,26 @@ export function setPlanner(settings, name) {
 export function setPlannerModel(settings, model) {
   if (!settings.planner) return { error: "Choose the planner first." };
   return { settings: { ...settings, planner: { ...settings.planner, model } } };
+}
+
+// What the plan judge does, as `PLANNER_HINT`.
+export const PLAN_JUDGE_HINT =
+  "Checks a plan when you ask the judge. Automatic takes another agent than the planner, if there is one.";
+
+// The agent that judges the plans of plan mode, as `setPlanner`.
+export function setPlanJudge(settings, name) {
+  if (name === null) return { settings: { ...settings, planJudge: null } };
+  if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
+
+  const model = settings.planJudge?.name === name ? settings.planJudge.model : null;
+
+  return { settings: { ...settings, planJudge: { name, model } } };
+}
+
+// The plan judge's model; null for the agent's default.
+export function setPlanJudgeModel(settings, model) {
+  if (!settings.planJudge) return { error: "Choose the plan judge first." };
+  return { settings: { ...settings, planJudge: { ...settings.planJudge, model } } };
 }
 
 // Adds a reviewer at the end, on its default model. The same agent may review more than once:

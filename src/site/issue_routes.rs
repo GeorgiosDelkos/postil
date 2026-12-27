@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::Site;
 use super::http::{given, parse_body, to_json};
+use super::plan_routes::PlanRole;
 use crate::error::{Error, Result};
 use crate::github::NewIssue;
 use crate::hub::HubItem;
@@ -97,7 +98,7 @@ impl Site {
         }
 
         let settings = self.current_settings();
-        let choice = self.plan_agent(&settings, None, None, None)?;
+        let choice = self.plan_agent(&settings, None, None, PlanRole::Planner)?;
         // The planner's agent, for a job that is no planning: it asks for no effort.
         let choice = crate::agents::AgentChoice {
             effort: crate::effort::EffortChoice::default(),

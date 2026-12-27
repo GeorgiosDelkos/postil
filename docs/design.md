@@ -3721,16 +3721,17 @@ height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start wit
 reopens the last project, the agents above, and whether agents get team memory
 (`agentMemory`, docs/review-assist.md, "Milestone 9: team memory").
 
-The file is format version 8: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
+The file is format version 9: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
 `null` for the agent's default), `analyzer` a slot or `null` (analyses then go to `agent`, on
 its model), `planner` a slot or `null` (plans then go to the agent a Hard lane plans with),
+`planJudge` the same for who judges them (then another agent than the planner, if there is one),
 `reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
 tiers, the word of each job (`effort`, section "Effort per job"), the lane and Hub settings, and the proactive Hub and Autopilot settings,
 `autopilot`. Each slot names an enabled agent, so an agent in use cannot be turned
-off or removed. A file of version 6, from before `effort`, or 7, from before `planner`, is
-read with their defaults and written as version 8 by the next save (decided by the owner on
-2026-12-23, for `effort`). A file of any other
-version, older or newer, is not read and not written over:
+off or removed. A file of version 6, from before `effort`, 7, from before `planner`, or 8, from
+before `planJudge`, is read with their defaults and written as version 9 by the next save
+(decided by the owner on 2026-12-23, for `effort`). A file of any other version, older or newer,
+is not read and not written over:
 the defaults are in effect and saving is off until Reset. A model id is 1 to 200 characters with no space at either end and no control
 character; whether the agent offers it is checked when a run starts (section "Runs").
 
