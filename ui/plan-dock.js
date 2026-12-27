@@ -22,7 +22,7 @@ export function planDock({
   models,
   getSettingsView,
   dockLinks,
-  plannerOf,
+  agents,
   pickModel,
   pickEffort,
   partOf,
@@ -46,7 +46,7 @@ export function planDock({
 
   // Who plans, how much care the work gets once it starts, and what is rarely wanted.
   function buildDrawer(plan) {
-    const planner = plannerOf(plan);
+    const planner = agents.plannerOf(plan);
     const { agent, model } = planner;
     const nodes = [];
     if (agent) {
@@ -72,6 +72,8 @@ export function planDock({
       );
       controls.append(agentCell, modelCell, effortCell);
       nodes.push(controls);
+    } else {
+      nodes.push(el("span", "sheet-hint", agents.missing()));
     }
 
     const lanes = el("div", "mode-pills");
@@ -207,6 +209,8 @@ export function planDock({
       "Planner, lane and more",
       () => {
         ui.drawerFor = open ? null : plan.id;
+        // One may have been installed since the page was opened.
+        if (!open) agents.reload();
         render();
       },
       { key: "plan-more" },

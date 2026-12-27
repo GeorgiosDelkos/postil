@@ -16,6 +16,7 @@ export function planParts({
   editDraftFor,
   queuePlanPatch,
   isBusy,
+  plannerOf,
   sendTurn,
   onOpenHubIssue,
   render,
@@ -277,8 +278,9 @@ export function planParts({
       return button;
     };
     const ask = (index) => () => void sendTurn(plan, PLAN_QUICK_ACTIONS[index].prompt);
+    const planner = plannerOf(plan).agent || "The planner";
     cards.append(
-      card("sparkles", "Draft it", "The planner reads the code", ask(0), busy),
+      card("sparkles", "Draft it", `${planner} reads the code`, ask(0), busy),
       card("ask", "Ask me first", "Questions before a plan", ask(1), busy),
       card("note", "Write it", "By hand", () => showPart(plan, "edit"), false),
     );

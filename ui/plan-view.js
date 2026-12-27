@@ -101,8 +101,6 @@ export function planView({
 
   const agents = planAgents({ onChange: () => render() });
   const { plannerOf } = agents;
-  // The plan can be read without them: what asks for an agent says what is wrong.
-  const loadAgents = () => void agents.load().catch(() => {});
 
   const actions = planActions({
     ui,
@@ -126,6 +124,7 @@ export function planView({
     editDraftFor,
     queuePlanPatch,
     isBusy,
+    plannerOf,
     sendTurn,
     onOpenHubIssue,
     render,
@@ -135,7 +134,7 @@ export function planView({
     models,
     getSettingsView,
     dockLinks,
-    plannerOf,
+    agents,
     pickModel,
     pickEffort,
     partOf,
@@ -356,6 +355,10 @@ export function planView({
       return { tone: "you", icon: "scale", title: "The judge asks for changes" };
     }
     if (isPlanReadyToPublish(plan)) return { tone: "you", title: "The plan is ready" };
+    // Asked first, or told something: what it said waits in the talk.
+    if (!plan.document && plan.turns?.at(-1)?.role === "planner") {
+      return { tone: "you", icon: "ask", title: "The planner answered" };
+    }
 
     return { tone: "rest", title: "No plan yet" };
   }
@@ -452,6 +455,7 @@ export function planView({
       [...(ui.selectedProposals.get(plan.id) ?? [])],
       ui.modelsSeq,
       plannerOf(plan),
+      agents.missing(),
       effortWord(getSettingsView?.()?.settings, "plan"),
       mdOptsFor(plan).files,
     ]);
@@ -522,17 +526,18 @@ export function planView({
         repos[0].path;
       const planner = plannerField({
         customAgents: getSettingsView?.()?.settings?.customAgents,
+        pick: typed.pick,
       });
       createDialogEl.addEventListener("close", planner.close, { once: true });
       openNewSheet({
         dialog: createDialogEl,
         kind: "plan",
-        planner: planner.node,
+        planner,
         repos,
         ...typed,
         repo: initialRepo,
         switchKind: canCreateIssue() ? newIssue : null,
-        async create({ repo, title, body, labels, start }) {
+        async create({ repo, title, body, labels, pick, start }) {
           const goal = body.trim();
           const created = await createPlan({
             repoPath: repo,
@@ -540,7 +545,7 @@ export function planView({
             title,
             goal,
             labels,
-            ...planner.picked(),
+            ...pick,
           });
           onPlanCreated?.(created);
           render();
@@ -619,7 +624,7 @@ export function planView({
     }
 
     render();
-    if (hostChanged) loadAgents();
+    if (hostChanged) agents.reload();
     if (!ui.loaded || ui.dirtyWhenHidden) {
       ui.dirtyWhenHidden = false;
       void load({ background: ui.loaded });
@@ -703,7 +708,7 @@ export function planView({
     invalidateModels() {
       models.reset();
       ui.modelsSeq += 1;
-      if (isRendered()) loadAgents();
+      if (isRendered()) agents.reload();
       render();
     },
     hasDraft: () => draftTargetPlanId() !== null,

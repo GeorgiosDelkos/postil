@@ -12751,9 +12751,25 @@ test("a new plan says who plans it: the settings' planner, or the agent and mode
   const { plans } = await api("api/plans");
   assert.deepEqual([plans[0].agent, plans[0].model], ["Fake", "fast"]);
 
+  // A planner that asks first writes no plan: its words wait for the engineer.
+  await page.route("**/api/plans", async (route) => {
+    const response = await route.fetch();
+    const reply = await response.json();
+    reply.plans[0].document = null;
+    const turn = { id: "T2", role: "planner", reply: "Which start?", createdAt: 1 };
+    reply.plans[0].turns = [reply.plans[0].turns[0], turn];
+    delete reply.plans[0].activeRunId;
+    await route.fulfill({ response, json: reply });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  await page.locator("#hub .hub-item").getByText("The planner answered").waitFor();
+  await page.unroute("**/api/plans");
+
   // With no agent on the computer the sheet says so, before anything is asked of one.
   await page.route("**/api/plans/agents", (route) =>
-    route.fulfill({ json: { agents: [], planner: null } }),
+    route.fulfill({ json: { agents: [], on: [], planner: null } }),
   );
   await page.reload();
   await openSheet();
@@ -12787,6 +12803,9 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   const before = await size();
   await sheet.locator("input").first().fill("Keep this");
   await sheet.locator("textarea").fill("And this");
+  const model = sheet.getByLabel("Model for Fake");
+  await model.locator('option[value="fast"]').waitFor({ state: "attached" });
+  await model.selectOption("fast");
   await sheet.getByRole("button", { name: "Issue", exact: true }).click();
   await sheet.getByRole("heading", { name: "New issue" }).waitFor();
 
@@ -12795,6 +12814,14 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   assert.equal(await said.inputValue(), "Keep this\n\nAnd this");
   assert.equal(await sheet.locator("input:visible").count(), 0);
   assert.deepEqual(await size(), before, "no edge moves");
+
+  // Back and forth, who plans stays as picked.
+  await sheet.getByRole("button", { name: "Plan", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New plan" }).waitFor();
+  await model.waitFor();
+  assert.equal(await model.inputValue(), "fast");
+  await sheet.getByRole("button", { name: "Issue", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New issue" }).waitFor();
 
   // The agent writes it behind the page: a lane says so until the issue is open.
   let view = null;

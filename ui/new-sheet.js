@@ -23,7 +23,8 @@ const KINDS = {
 // one chosen. `create({ repo, title, body, labels, start })` makes it, `start` whether a plan is
 // to be drafted at once, and `switchKind(typed)` opens the sheet again as the other kind with
 // what was typed, `{ repo, title, body, labels }`. An issue has no title: all of it is `body`.
-// `planner` is the plan's row for who plans it (`plannerField`, plan-agents.js).
+// `planner` is the plan's row for who plans it (`plannerField`, plan-agents.js), and `pick` what
+// was picked there, which an issue's sheet keeps for the way back.
 export function openNewSheet({
   dialog,
   kind,
@@ -35,6 +36,7 @@ export function openNewSheet({
   create,
   switchKind = null,
   planner = null,
+  pick = null,
 }) {
   const now = KINDS[kind];
   const whole = kind === "issue";
@@ -63,13 +65,25 @@ export function openNewSheet({
     title: whole ? "" : titleField.value,
     body: bodyField.value,
     labels: parseIssueLabels(labelsField.value),
+    pick: planner ? planner.picked() : pick,
   });
 
   const middle = switchKind
     ? Object.entries(KINDS).map(([key, { icon, label }]) =>
-        iconButton(icon, label, () => key !== kind && switchKind(typed()), {
-          pressed: key === kind,
-        }),
+        iconButton(
+          icon,
+          label,
+          () => {
+            if (key === kind) return;
+
+            const kept = typed();
+            planner?.close();
+            switchKind(kept);
+          },
+          {
+            pressed: key === kind,
+          },
+        ),
       )
     : [];
 
@@ -126,7 +140,7 @@ export function openNewSheet({
     middle,
     fields: whole
       ? [bodyField, said, labelsField]
-      : [titleField, bodyField, ...(planner ? [planner] : []), labelsField],
+      : [titleField, bodyField, ...(planner ? [planner.node] : []), labelsField],
     tools,
     action: whole ? "Write it" : "Create",
     actionBusy: whole ? "Starting…" : "Creating…",

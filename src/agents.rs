@@ -109,22 +109,6 @@ pub(crate) fn built_in(name: &str) -> Option<&'static BuiltIn> {
     BUILT_IN.iter().find(|agent| agent.name == name)
 }
 
-/// The names of the catalog's agents that `installed` finds, in the catalog's order.
-pub(crate) fn built_in_found(installed: &dyn Fn(&AgentChoice) -> bool) -> Vec<&'static str> {
-    BUILT_IN
-        .iter()
-        .filter(|agent| {
-            installed(&AgentChoice {
-                name: agent.name.to_owned(),
-                command: agent.command.to_owned(),
-                model: None,
-                effort: EffortChoice::default(),
-            })
-        })
-        .map(|agent| agent.name)
-        .collect()
-}
-
 /// The agent a run goes to: its name in the settings, the command that starts it, and the
 /// model its session is set to. A follow-up that goes on with a kept agent takes that agent's
 /// own choice (`run.rs`, `Runner::follow_up`), so the model it runs stays the same.

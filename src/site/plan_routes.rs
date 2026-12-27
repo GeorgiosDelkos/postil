@@ -79,8 +79,10 @@ struct PlanPublishRequest {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct PlannersView {
     /// The names of the agents that can start here: those turned on in the settings, then the
-    /// built-in ones found that are not.
+    /// ones found that are not.
     agents: Vec<String>,
+    /// The names of the agents that plan without being picked, found or not.
+    on: Vec<String>,
     /// The one that plans when none is picked, as [`Site::resolve_plan_agent`] has it; `None`
     /// when no agent is found.
     planner: Option<PlannerView>,
@@ -274,7 +276,7 @@ impl Site {
             .map(ToOwned::to_owned);
         let settings = &settings.for_planning(req_agent, installed);
         if let Some(name) = req_agent {
-            if agents::built_in(name).is_some() && !settings.is_enabled(name) {
+            if !settings.is_enabled(name) {
                 return Err(Error::BadRequest(format!(
                     "{name} was not found on this computer: pick another planner"
                 )));
@@ -477,6 +479,11 @@ impl Site {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let same_agent = req_agent.is_none() || req_agent == plan.agent.as_deref();
+        // The settings chose it, and it was turned off since: they choose again.
+        let is_let_go = same_agent && !plan.agent_picked && {
+            let on = settings.enabled_agent_names();
+            !on.is_empty() && plan.agent.as_ref().is_some_and(|name| !on.contains(name))
+        };
         let model_hint = req
             .model
             .as_deref()
@@ -484,8 +491,8 @@ impl Site {
 
         let choice = self.plan_agent(
             &settings,
-            req_agent.or(plan.agent.as_deref()),
-            model_hint,
+            req_agent.or(plan.agent.as_deref()).filter(|_| !is_let_go),
+            model_hint.filter(|_| !is_let_go),
             None,
         )?;
         let choice = AgentChoice {
@@ -929,9 +936,9 @@ fn planners_view(settings: &Settings, installed: lane::Installed<'_>) -> Planner
         .filter(|name| all.choice(name, None).is_ok_and(|it| installed(&it)))
         .cloned()
         .collect();
-    for name in agents::built_in_found(installed) {
-        if !agents.iter().any(|listed| listed == name) {
-            agents.push(name.to_owned());
+    for name in settings.found_agents(installed) {
+        if !agents.contains(&name) {
+            agents.push(name);
         }
     }
 
@@ -942,7 +949,11 @@ fn planners_view(settings: &Settings, installed: lane::Installed<'_>) -> Planner
             model: choice.model,
         });
 
-    PlannersView { agents, planner }
+    PlannersView {
+        agents,
+        on: all.enabled_agent_names().to_vec(),
+        planner,
+    }
 }
 
 /// Whether `run_id` names a run: not the token a launch holds the session by until its run has a
@@ -1103,6 +1114,7 @@ mod tests {
         let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
         let view = planners_view(&set, &installed);
         assert_eq!(view.agents, here);
+        assert_eq!(view.on, ["Claude"]);
         assert_eq!(view.planner.unwrap().name, "Claude");
     }
 }

@@ -508,10 +508,31 @@ impl Settings {
         out
     }
 
+    /// The names of the agents `installed` finds, turned on or not: the built-in ones, then the
+    /// engineer's own.
+    pub(crate) fn found_agents(&self, installed: &dyn Fn(&AgentChoice) -> bool) -> Vec<String> {
+        let built_in = BUILT_IN.iter().map(|agent| (agent.name, agent.command));
+        let custom = self.custom_agents().iter();
+        let custom = custom.map(|agent| (agent.name.as_str(), agent.command.as_str()));
+
+        built_in
+            .chain(custom)
+            .filter(|(name, command)| {
+                installed(&AgentChoice {
+                    name: (*name).to_owned(),
+                    command: (*command).to_owned(),
+                    model: None,
+                    effort: EffortChoice::default(),
+                })
+            })
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    }
+
     /// These settings as planning reads them, so that it takes an agent found here with nothing
-    /// set up first: with no agent turned on, the built-in ones `installed` finds are, the first
-    /// as the default. `picked`, the planner the engineer chose for one plan, is turned on too
-    /// when it is a built-in one found here. The slots of agents that are not here go, unless
+    /// set up first: with no agent turned on, the ones `installed` finds are, the first as the
+    /// default. `picked`, the planner the engineer chose for one plan, is turned on too when it
+    /// is found here. The slots of agents that are not here go, unless
     /// none is: starting one then says what is missing.
     pub(crate) fn for_planning(
         &self,
@@ -519,11 +540,11 @@ impl Settings {
         installed: &dyn Fn(&AgentChoice) -> bool,
     ) -> Self {
         let mut raw = self.0.clone();
-        let found = agents::built_in_found(installed);
+        let found = self.found_agents(installed);
         if raw.enabled_agents.is_empty() {
-            raw.enabled_agents = found.into_iter().map(str::to_owned).collect();
+            raw.enabled_agents = found;
         } else if let Some(name) = picked
-            && found.contains(&name)
+            && found.iter().any(|agent| agent == name)
             && !self.is_enabled(name)
         {
             raw.enabled_agents.push(name.to_owned());
