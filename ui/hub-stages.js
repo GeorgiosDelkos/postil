@@ -5,6 +5,7 @@ import { laneLabel, prQuickFixAction, unpushedState } from "./hub.js";
 import { canRetryPipeline, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
 import { isEmbeddablePipeline, issueStageOfPipeline, prMergeKey } from "./pipeline-rules.js";
+import { summarizePostFixReview } from "./review-standing.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -289,19 +290,34 @@ export function reviewEmbedsBuild(item, { localPipelineIds = null } = {}) {
 // Whether the embedded side of the Review stage is work, that built the pull request or fixed
 // it, not a review of it: the stage's own page is then the review.
 export function reviewEmbedsWork(item, { localPipelineIds = null } = {}) {
-  if (reviewEmbedsBuild(item, { localPipelineIds })) return true;
+  if (item?.kind === "pr") return Boolean(reviewPipeOf(item, localPipelineIds)?.writablePr);
 
-  return Boolean(reviewPipeOf(item, localPipelineIds)?.writablePr);
+  return reviewEmbedsBuild(item, { localPipelineIds });
+}
+
+// Whether GitHub has all that the fix of pull request `item`, done here, made, and nothing of it
+// is left to deal with: no run after it that did not end well, and no review of it, made here,
+// that did not or that found something.
+function isFixOver(item, localPipelineIds) {
+  const { latestRun, postFixReview } = item;
+  const fix = reviewPipeOf(item, localPipelineIds);
+  if (!reviewEmbedsWork(item, { localPipelineIds }) || fix.status !== "completed") return false;
+  if (latestRun && latestRun.status !== "ended") return false;
+  if ((latestRun?.endReason ?? "end_turn") !== "end_turn") return false;
+
+  const review = summarizePostFixReview(postFixReview);
+  if (review.live || review.failed || review.stopped || review.findings > 0) return false;
+
+  return Boolean(effectiveStagePr(item, fix)) && stageCommitsState(item) === "none";
 }
 
 // Which side of the Review stage opens: "embedded", a pipeline of the pull request, or "ci",
 // the stage's own page: the pull request, how ready it is and its checks, whose Fix is what one
 // in conflict or with a red check waits for. An issue whose embedded side would be the work
 // that built it opens on its own page, so that a pull request once open is what shows, not the
-// build again; so does one a finished fix is of, once the fix is pushed and no review of it, made
-// there, is to be read. A pipeline of the pull request that failed keeps its run in view, with its
-// error and Retry, and so does a run that asks something or still changes the work: its own page
-// would have nothing to answer it with.
+// build again; so does a pull request whose fix is over (`isFixOver`). A pipeline of the pull
+// request that failed keeps its run in view, with its error and Retry, and so does a run that
+// asks something or still changes the work: its own page would have nothing to answer it with.
 export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) {
   if (stage?.id !== "review_ci") return "embedded";
 
@@ -311,10 +327,7 @@ export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) 
 
   if (reviewEmbedsBuild(item, { localPipelineIds })) return "ci";
 
-  const own = reviewPipeOf(item, localPipelineIds);
-  const isFixed = own?.writablePr && own.status === "completed" && stage.next !== "push";
-
-  return isFixed && stage.review?.source !== "here" ? "ci" : "embedded";
+  return item.kind === "pr" && isFixOver(item, localPipelineIds) ? "ci" : "embedded";
 }
 
 // The pipeline of issue `item` that built the pull request it has, when it can be embedded.
