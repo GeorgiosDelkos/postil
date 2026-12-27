@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
+import {
+  buildUnifiedHubModel,
+  issueStanding,
+  openProjectOffHub,
+  staleText,
+  unifiedItemId,
+} from "./hub-model.js";
 import { unpushedFixOf } from "./hub-model-pipelines.js";
 import { shownOnHub } from "./hub-model-plans.js";
 import { waitingRunOf } from "./hub-model-runs.js";
@@ -518,6 +524,25 @@ test("a plan leaves with the issue it was published as, once that is read as clo
   assert.equal(plansShown({ subIssues: left }), 1, "part of it is not published");
   assert.equal(plansShown({}, 2000, [], ["issue"]), 1, "the list was cut");
   assert.equal(plansShown({}, 2000, [], ["pullRequest"]), 0);
+});
+
+test("an issue stands open, started or closed, as far as GitHub's list was read", () => {
+  const standing = (item, { lastSynced = 2000, pipelines = [], cutLists = [] } = {}) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced, cutLists }];
+    const items = item ? [{ kind: "issue", repoPath: "/r", number: 7, title: "x", ...item }] : [];
+    const hubView = { repos, items, events: [] };
+    const model = buildUnifiedHubModel({ hubView, pipelines, activeRepoPath: "/r" });
+
+    return issueStanding(model, "/r", 7, 1000);
+  };
+  const lane = { id: "R1", kind: "issue", number: 7, lane: "easy", status: "running", stages: [] };
+  assert.equal(standing({}), "open");
+  assert.equal(standing({}, { pipelines: [lane] }), "started");
+  assert.equal(standing({ linkedPr: { number: 9 } }), "started");
+  assert.equal(standing(null), "closed");
+  assert.equal(standing(null, { lastSynced: 1030 }), "unknown", "too soon after it was made");
+  assert.equal(standing(null, { cutLists: ["issue"] }), "unknown", "the list was cut");
+  assert.equal(issueStanding(null, "/r", 7, 0), "unknown", "nothing read");
 });
 
 // #297: merging an issue's pull request takes the issue off the Hub at once, and the server

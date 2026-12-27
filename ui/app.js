@@ -961,6 +961,7 @@ const plan = planView({
     showHub();
     hub.selectIssue(repoPath, number);
   },
+  issueStanding: (...asked) => hub.issueStanding(...asked),
   onLaunchLane: launchLaneForRepo,
   onError: showError,
   onNotice: (msg) => showToast(msg),

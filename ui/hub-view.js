@@ -3,6 +3,7 @@
 // them what the stage shown needs. The dock at the bottom holds the actions of what is on screen,
 // the main one at its right end. This file joins the Hub's parts and draws them.
 
+import { issueStanding } from "./hub-model.js";
 import { errorText, nothingFocused } from "./dom.js";
 import { effortAsk, settleEfforts } from "./effort.js";
 import { itemKey, syncRecommendedLane } from "./hub.js";
@@ -381,6 +382,7 @@ export function hubView({
 
     const nowMs = Date.now();
     const model = work.buildModel(nowMs);
+    ui.model = model;
     work.followNewPrs(model, localPipelineIds);
     if (!ui.shown) {
       ui.lanes = currentLanes(model, nowMs);
@@ -528,6 +530,7 @@ export function hubView({
 
       return repos.find((r) => r.exists)?.path ?? null;
     },
+    issueStanding: (repoPath, number, since) => issueStanding(ui.model, repoPath, number, since),
     monitoredRepos() {
       return ui.data?.repos ?? [];
     },

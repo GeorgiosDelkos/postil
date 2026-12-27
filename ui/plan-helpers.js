@@ -199,6 +199,60 @@ export function primaryPublishedIssue(plan) {
   return publishedParent(plan) ?? plan.publishedIssues?.[0] ?? null;
 }
 
+// What starting `plan` starts. `issue` is the one to build, null when there is none on GitHub yet
+// or none can start, which `why` says then. A plan with sub-issues starts them one at a time, each
+// a pull request of its own: `sub` is the first that is open, not started, and after no other that
+// is still open. `standingOf(number)` is where an issue stands (hub-model.js, `issueStanding`).
+export function planStart(plan, standingOf) {
+  const subs = (plan.subIssues ?? []).filter((sub) => sub.included !== false);
+  if (subs.length === 0) return { issue: primaryPublishedIssue(plan), sub: null, why: null };
+
+  const made = subs.filter((sub) => sub.issueNumber);
+  if (made.length === 0) return { issue: null, sub: null, why: null };
+
+  const isOver = (sub) => Boolean(sub.issueNumber) && standingOf(sub.issueNumber) === "closed";
+  const waitsFor = (sub) =>
+    subs.find((other) => other !== sub && sub.dependsOn?.includes(other.id) && !isOver(other));
+  const open = made.filter((sub) => standingOf(sub.issueNumber) === "open");
+  const next = open.find((sub) => !waitsFor(sub));
+  if (next) {
+    const issue = { number: next.issueNumber, title: next.title, url: next.issueUrl ?? "" };
+
+    return { issue, sub: next, why: null };
+  }
+
+  const no = (why) => ({ issue: null, sub: null, why });
+  if (open.length > 0) {
+    const first = waitsFor(open[0]);
+
+    return no(
+      first.issueNumber ? `#${first.issueNumber} is to be done first` : "Publish the rest first",
+    );
+  }
+  if (made.some((sub) => standingOf(sub.issueNumber) === "unknown")) {
+    return no("Its issues are not read from GitHub yet");
+  }
+
+  return no(
+    made.length < subs.length ? "Publish the rest first" : "Its issues are all started or done",
+  );
+}
+
+// The part of `plan` that its sub-issue `sub` is: its own steps, under the whole plan's
+// invariants. Null for one without steps, which is still to be planned.
+export function subIssueDocument(plan, sub) {
+  if (!sub.steps?.length) return null;
+
+  return {
+    summary: sub.summary || sub.title,
+    approach: `This is one part of a larger plan, "${plan.title}". Do only this part.`,
+    steps: sub.steps,
+    invariants: plan.document?.invariants ?? [],
+    risks: [],
+    tests: [],
+  };
+}
+
 // A plan's name where it stands beside issues and their priorities: its id is `P<n>`
 // (src/plans.rs), the shape of a priority tier, so "P2" alone over issue #2 reads as its
 // priority (#297).

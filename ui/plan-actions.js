@@ -7,8 +7,9 @@ import {
   draftDocument,
   planDocumentToMarkdown,
   planTag,
-  primaryPublishedIssue,
+  planStart,
   publishedWords,
+  subIssueDocument,
 } from "./plan-helpers.js";
 
 async function fetchJson(url, options) {
@@ -48,6 +49,8 @@ export function planActions({
   render,
   // Reads the plans again as the server has them.
   reread,
+  // `issueStandings(plan)` gives where the issue of a number stands (hub-model.js).
+  issueStandings,
   onLaunchLane,
   onError,
   onNotice,
@@ -274,14 +277,27 @@ export function planActions({
       }
 
       render();
-      const target = launch && primaryPublishedIssue(updated);
-      if (target) await launchIssueLane(updated, target);
+      if (!launch) return;
+
+      // Those just made are open, though the page may not have read them yet.
+      const standingOf = issueStandings(updated);
+      const start = planStart(updated, (number) => {
+        const standing = standingOf(number);
+
+        return standing === "unknown" ? "open" : standing;
+      });
+      if (start.issue) await launchIssueLane(updated, start);
     });
   }
 
-  async function launchIssueLane(plan, issue) {
+  // Starts what `planStart` said to: the plan's issue with the whole plan, or a sub-issue with its
+  // part of it.
+  async function launchIssueLane(plan, { issue, sub }) {
     if (!onLaunchLane || ui.launching.has(plan.id) || editsHold(plan)) return;
 
+    const document = sub ? subIssueDocument(plan, sub) : (plan.document ?? null);
+    const goal = sub ? sub.summary || sub.title : plan.goal || "";
+    const labels = sub?.labels?.length ? sub.labels : (plan.labels ?? []);
     await during(ui.launching, plan, () =>
       onLaunchLane({
         repoPath: plan.repoPath,
@@ -289,10 +305,10 @@ export function planActions({
         kind: "issue",
         number: issue.number,
         title: issue.title || plan.title,
-        body: planDocumentToMarkdown(plan) || plan.goal || "",
+        body: planDocumentToMarkdown({ document }) || goal,
         url: issue.url || "",
-        labels: plan.labels ?? [],
-        approvedPlan: plan.document ?? null,
+        labels,
+        approvedPlan: document,
       }),
     );
   }

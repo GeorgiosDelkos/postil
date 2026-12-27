@@ -2375,6 +2375,80 @@ test("a plan's page stays open as its issue's once it is published", async (t) =
   await item.getByText("Faster start").first().waitFor();
 });
 
+// A plan split into issues starts them one at a time: the first that waits for no other, with its
+// own part of the plan.
+test("a split plan starts its first sub-issue with that one's steps", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const document = { summary: "Greet", approach: "By name", steps: [], invariants: ["One line"] };
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Greet by name" }),
+  });
+  const urlOf = (number) => `https://github.com/o/r/issues/${number}`;
+  const step = (path) => [{ path, change: "Change it" }];
+  const split = {
+    document,
+    publishedIssues: [{ number: 42, title: "Greet by name", url: urlOf(42), role: "parent" }],
+    subIssues: [
+      { id: "S2", title: "Use it", steps: step("b.rs"), dependsOn: ["S1"], issueNumber: 44 },
+      { id: "S1", title: "Hold it", steps: step("a.rs"), dependsOn: [], issueNumber: 43 },
+    ].map((sub) => ({ summary: "", labels: [], issueUrl: urlOf(sub.issueNumber), ...sub })),
+  };
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const plan of body.plans) Object.assign(plan, split);
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const items = [42, 43, 44].map((number) => ({
+      number,
+      title: `Issue ${number}`,
+      url: urlOf(number),
+      repoPath: repo.root,
+      repoName: "repo",
+      kind: "issue",
+      body: "",
+      labels: [],
+      assignees: [],
+      author: "someone",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      checks: [],
+      priority: "P2",
+      priorityScore: 1,
+      priorityReason: "",
+      recommendedLane: "easy",
+      laneReason: "",
+      memories: [],
+      affectedComponents: [],
+      revision: "1",
+      memoriesChecked: true,
+    }));
+    const of = { path: repo.root, name: "repo", selected: true, exists: true, lastSynced: 1 };
+    await route.fulfill({ response, json: { ...(await response.json()), repos: [of], items } });
+  });
+  let asked = null;
+  await page.route("**/api/lane/start", (route) => {
+    asked = route.request().postDataJSON();
+
+    return route.fulfill({ status: 400, body: "not in this test" });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, `issue:${repo.root}::42`);
+  await page.locator("#hub").getByRole("button", { name: "Plan", exact: true }).first().click();
+  await page.locator("#hub .dock-main:enabled", { hasText: "Start #43" }).click();
+  await page.locator("#toast", { hasText: "not in this test" }).waitFor();
+  assert.equal(asked.number, 43);
+  assert.equal(asked.title, "Hold it");
+  assert.deepEqual(asked.approvedPlan.steps, step("a.rs"));
+  assert.deepEqual(asked.approvedPlan.invariants, ["One line"]);
+  assert.doesNotMatch(asked.body, /b\.rs/);
+});
+
 // Its issue closed, a published plan leaves the timeline, but not with text of the engineer's in
 // it: that holds Quit, and could then be neither read nor cleared.
 test("a plan over with unsaved text in it stays until that is cleared", async (t) => {
