@@ -810,12 +810,20 @@ const pipelineGate = planGateView();
 // Reads the project's pipelines and runs again when the Hub tells of one another window started
 // or moved on: once for each such change, as the Hub's word may also be the older one.
 let pipelinesAsked = "";
-function followPipelines(hub, root) {
-  const toRead = root ? pipelinesToRead(hub, root, pipelineGate.pipelines()) : "";
+async function followPipelines(hub, root) {
+  const had = pipelineGate.pipelines();
+  const toRead = root ? pipelinesToRead(hub, root, had) : "";
   if (toRead === pipelinesAsked) return;
 
   pipelinesAsked = toRead;
-  if (toRead) void Promise.all([runs.sync(), pipelineGate.sync()]);
+  if (!toRead) return;
+
+  await pipelineGate.sync();
+  if (pipelineGate.pipelines() === had) return;
+
+  // Their runs and their threads moved on with them.
+  runs.forget();
+  await runs.sync();
 }
 
 async function startLaneInCurrentRepo(payload) {
@@ -996,7 +1004,7 @@ const hub = hubView({
   onItems: (hub) => {
     const root = state.projectOpen ? (state.repo?.root ?? null) : null;
     runs.followPullRequests(hub, root);
-    followPipelines(hub, root);
+    void followPipelines(hub, root);
   },
   onHiddenChange: () => dock.draw(),
   getSettingsView: () => settings.view(),
@@ -1788,6 +1796,9 @@ async function refresh() {
   }
 
   if (!state.projectOpen) return;
+
+  // Another window may have started a pipeline or moved one on.
+  void pipelineGate.sync();
 
   // The definitions index looks at the files again on its own thread (src/definitions.rs);
   // nothing here waits for it. Even with the composer open: the index moves no line.

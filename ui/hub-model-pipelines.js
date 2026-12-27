@@ -70,15 +70,16 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
 }
 
 // The pipelines of the open project, at `root`, that the Hub's list `hub` tells of and `known`,
-// the project's own, lacks or has at another status, as one text: another window started or moved
-// them on, which tells this one nothing. Empty when there is none.
+// the project's own, lacks or has at another status or stage, as one text: another window
+// started or moved them on, which tells this one nothing. Empty when there is none.
 export function pipelinesToRead(hub, root, known) {
-  const status = new Map((known ?? []).map((pipe) => [pipe.id, pipe.status]));
+  const standing = (pipe) => `${pipe.status} ${pipe.currentStage ?? 0}`;
+  const had = new Map((known ?? []).map((pipe) => [pipe.id, standing(pipe)]));
 
   return (hub?.items ?? [])
     .filter((item) => item.repoPath === root && item.pipeline?.id)
-    .filter(({ pipeline }) => status.get(pipeline.id) !== pipeline.status)
-    .map(({ pipeline }) => `${pipeline.id} ${pipeline.status}`)
+    .filter(({ pipeline }) => had.get(pipeline.id) !== standing(pipeline))
+    .map(({ pipeline }) => `${pipeline.id} ${standing(pipeline)}`)
     .join(", ");
 }
 

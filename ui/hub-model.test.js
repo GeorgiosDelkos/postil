@@ -1382,7 +1382,13 @@ test("a pipeline another window started or moved on is read, of the open project
     { id: "R1", status: "completed" },
     { id: "R2", status: "running" },
   ];
-  assert.equal(pipelinesToRead(hub, "/r", known), "R2 completed, R8 running");
+  assert.equal(pipelinesToRead(hub, "/r", known), "R2 completed 0, R8 running 0");
+
+  // The next stage of one that goes on is read too.
+  const at = (currentStage) => ({ id: "R8", status: "running", currentStage });
+  const moved = { items: [{ repoPath: "/r", pipeline: at(1) }] };
+  assert.equal(pipelinesToRead(moved, "/r", [at(0)]), "R8 running 1");
+  assert.equal(pipelinesToRead(moved, "/r", [at(1)]), "");
   assert.equal(pipelinesToRead({ items: hub.items.slice(0, 1) }, "/r", known), "");
   assert.equal(pipelinesToRead(null, "/r", null), "");
 });

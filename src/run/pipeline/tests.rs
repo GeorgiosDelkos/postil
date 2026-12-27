@@ -5234,6 +5234,40 @@ fn a_pipeline_read_again_that_a_closed_postil_left_under_way_replaces_this_copy(
     assert_eq!(map["R3"].autopilot_end, Some(AutopilotEnd::Done));
 }
 
+/// The page's list follows what another window does to a pipeline: each stage it moves on to,
+/// and that it stopped when that window closed without writing so.
+#[test]
+fn the_page_s_list_follows_a_pipeline_of_another_window_to_its_end() {
+    let dir = TempDir::new("pipeline-follow");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let gone = std::process::id() + 7;
+    let mut ran = running("R1", gone);
+    write_file(&file, std::slice::from_ref(&ran));
+
+    // As this window read it while the other one lived.
+    ran.seen = Some(fingerprint(&ran));
+    insert(&runner, ran.clone());
+    *lock(&runner.pipelines_followed) = crate::repo::FileStamp::at(&file);
+    runner.follow_pipelines();
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Stopped
+    );
+    assert_eq!(runner.running_pipeline_count(), 0);
+
+    // Gone on with in a third window, and finished there.
+    let mut done = ran;
+    done.status = PipelineStatus::Completed;
+    done.title = "Finished in another window".to_owned();
+    write_file(&file, &[done]);
+    runner.follow_pipelines();
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Completed
+    );
+}
+
 /// The pipelines another window saved are merged in with a step a closed Postil left under
 /// way said failed.
 #[test]

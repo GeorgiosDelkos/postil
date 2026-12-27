@@ -29,7 +29,7 @@ use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::panics;
 use crate::profile::PromptProfile;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
-use crate::run::check::{Checked, OwnCheck};
+use crate::run::check::{CheckState, Checked, OwnCheck};
 use crate::run::events::checked_run_number;
 use crate::run::evidence;
 use crate::run::log::{
@@ -424,6 +424,16 @@ impl PipelineRun {
     /// Whether Autopilot's step for it is being taken.
     fn step_under_way(&self) -> bool {
         self.autopilot_end == Some(AutopilotEnd::UnderWay)
+    }
+
+    /// Whether anything of it goes on that ends with the Postil it goes on in
+    /// ([`mark_interrupted`]).
+    fn under_way(&self) -> bool {
+        let checked = self.own_check.as_ref();
+
+        self.status == PipelineStatus::Running
+            || self.step_under_way()
+            || checked.is_some_and(|check| check.state == CheckState::UnderWay)
     }
 
     /// Whether its stages' agents get team memory, as decided when it started.
@@ -3660,8 +3670,7 @@ impl Runner {
                 return;
             }
 
-            let was_under_way = mine.status == PipelineStatus::Running || mine.step_under_way();
-            if mine.seen == Some(print) && !(interrupted && was_under_way) {
+            if mine.seen == Some(print) && !(interrupted && mine.under_way()) {
                 return;
             }
 
@@ -3762,13 +3771,15 @@ impl Runner {
         for mut theirs in stored.pipelines {
             let print = fingerprint(&theirs);
             theirs.seen = Some(print);
-            mark_interrupted(file, &mut theirs);
+            let interrupted = mark_interrupted(file, &mut theirs);
 
             let replace = match map.get(&theirs.id) {
                 None => true,
                 Some(mine) => {
                     mine.owner_pid != Some(ours)
-                        && (mine.seen != Some(print) || theirs.owned_elsewhere(file))
+                        && (mine.seen != Some(print)
+                            || theirs.owned_elsewhere(file)
+                            || (interrupted && mine.under_way()))
                 }
             };
             if replace {
@@ -3880,19 +3891,31 @@ impl Runner {
     }
 
     /// Takes the pipelines another window started or moved on since this one last read or wrote
-    /// `pipelines.json`, for the page's list. The file is read only when it changed.
+    /// `pipelines.json`, for the page's list. The file is read only when it changed, or when a
+    /// window that closed left one under way, which it may not have written.
     pub(crate) fn follow_pipelines(&self) {
-        let Some(now) = crate::repo::FileStamp::at(&self.repo.pipelines_file()) else {
+        let file = self.repo.pipelines_file();
+        let Some(now) = crate::repo::FileStamp::at(&file) else {
             return;
         };
-        if *lock(&self.pipelines_stamp) == Some(now) || *lock(&self.pipelines_followed) == Some(now)
-        {
+        let is_read = *lock(&self.pipelines_stamp) == Some(now)
+            || *lock(&self.pipelines_followed) == Some(now);
+        if is_read && !self.holds_abandoned(&file) {
             return;
         }
 
         // The stamp is of before the read: a write between the two is read the next time.
         self.refresh_pipelines();
         *lock(&self.pipelines_followed) = Some(now);
+    }
+
+    /// Whether a pipeline of another window's is under way here though that window is gone.
+    fn holds_abandoned(&self, file: &Path) -> bool {
+        let ours = Some(std::process::id());
+
+        lock(&self.pipelines).values().any(|pipeline| {
+            pipeline.owner_pid != ours && pipeline.under_way() && !pipeline.owned_elsewhere(file)
+        })
     }
 
     /// Lists finished pipelines eligible for bulk `Clear Done` without mutating state yet,
