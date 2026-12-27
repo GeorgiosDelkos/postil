@@ -16024,7 +16024,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
 
     return said
       ? route.fulfill({
-          json: { comments: said, reviews, awaited: ["mira", "leo"], awaitedOthers: 0 },
+          json: { head, comments: said, reviews, awaited: ["mira", "leo"], awaitedOthers: 0 },
         })
       : route.fulfill({ status: 502, body: "gh is offline" });
   });
@@ -16113,6 +16113,15 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const pointed = hub.locator(".brief-file[open] .is-pointed");
   assert.equal(await pointed.getAttribute("data-new"), "40");
 
+  // What was said stands under that line too, and Answer goes to where it is answered.
+  const longFile = hub.locator('.brief-file[data-path="long.txt"]');
+  const talkedOf = longFile.locator('.changes-line[data-new="40"] + .brief-said');
+  assert.match(await talkedOf.innerText(), /@ann[\s\S]*Why here\?[\s\S]*@bob[\s\S]*Because\./);
+  assert.match(await longFile.locator("summary").first().innerText(), /3 comments/);
+  await talkedOf.getByRole("button", { name: "Answer" }).click();
+  const answered = () => document.activeElement.closest(".brief-thread")?.dataset.talk;
+  assert.equal(await page.evaluate(answered), "c1");
+
   // So it does past the lines drawn at first, on the old side, and in a file past those listed;
   // an outdated one opens the file alone.
   await talk.locator(".brief-path", { hasText: "long.txt:590" }).click();
@@ -16156,7 +16165,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     said =
       sent.thread === undefined
         ? [...said, comment("c12", sent.body, ofTheFirst)]
-        : said.map((each) => (each.id === "c1" ? { ...each, resolved: true } : each));
+        : said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved: true } : each));
 
     return route.fulfill({ json: { ok: true } });
   });
@@ -16195,6 +16204,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const settled = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
   await settled.locator("button", { hasText: "Open again" }).waitFor();
   assert.deepEqual(answers.at(-1), { number: 55, thread: "T1", resolved: true });
+  await talkedOf.waitFor({ state: "detached" });
 
   await step("merge").click();
   const dock = hub.locator(".dock-acts");
@@ -16298,6 +16308,17 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("postil.own-reviews")));
   assert.deepEqual(kept[0][1].comments, [theirs, { ...line, body: "Mine" }]);
 
+  assert.equal(await ci.locator(".changes-line.del + .brief-said").count(), 1);
+
+  // What is read under the changes stays where it is when more is said on a line above it.
+  const topOfReview = () => own.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  await own.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const stood = await topOfReview();
+  said = [...said, comment("c20", "And\n\nthis?", { path: "ci.yml", line: 1, before: true })];
+  await hub.locator('[data-focus-key="brief-talk-again"]').evaluate((button) => button.click());
+  await ci.locator(".brief-said", { hasText: "this?" }).waitFor({ state: "attached" });
+  assert.ok(Math.abs((await topOfReview()) - stood) <= 2);
+
   // Pushed to while it is typed: it is of an earlier commit, and is typed on in the review. The
   // changes read are of a commit newer still, which what is written next is of.
   shownHead = "d".repeat(40);
@@ -16306,6 +16327,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   );
   await page.evaluate(() => window.postil.hubChanged());
   await own.getByText("on an earlier commit").waitFor();
+  assert.equal(await hub.locator(".brief-said").count(), 0, "the comments read are of other lines");
   await page.keyboard.type(" too");
   const past = own.locator(".brief-own-comment textarea");
   assert.equal(await past.inputValue(), "Mine too");

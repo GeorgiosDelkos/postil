@@ -1872,6 +1872,7 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         (talk.awaited, talk.awaited_others),
         (vec!["mira".to_owned()], 2)
     );
+    assert_eq!(talk.head, "new");
     assert!(talk.is_own);
 
     // What is read of the reply is asked for.

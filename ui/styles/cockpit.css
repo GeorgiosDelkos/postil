@@ -2571,6 +2571,36 @@ button.sheet-row:hover {
   color: var(--attention);
 }
 
+.brief-file-said {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.brief-file-said[hidden] {
+  display: none;
+}
+
+.brief-file-said .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* What others said, under the line they said it on. */
+.brief-said {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-block: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.brief-said > .pill {
+  justify-self: start;
+}
+
 .brief-note {
   display: flex;
   align-items: flex-start;

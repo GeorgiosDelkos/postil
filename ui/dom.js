@@ -51,9 +51,14 @@ export function composingGate(dialogEl, redraw) {
  * `data-focus-key`. A replaced element without a key, or whose key is not drawn again, is left
  * as the rebuild leaves it; with `byLook`, one without a key goes to the element drawn with
  * the same class and text (or the only one with its class), else to `otherwise` when given,
- * unless the rebuild has put the focus somewhere.
+ * unless the rebuild has put the focus somewhere. With `preventScroll` the box is not brought into
+ * view: for a container that keeps its place itself, whose reader may be far from the box.
  */
-export function keepFocus(container, rebuild, { byLook = false, otherwise = null } = {}) {
+export function keepFocus(
+  container,
+  rebuild,
+  { byLook = false, otherwise = null, preventScroll = false } = {},
+) {
   const doc = globalThis.document;
   const active = doc?.activeElement;
   const held = active && container.contains(active) ? active : null;
@@ -63,7 +68,7 @@ export function keepFocus(container, rebuild, { byLook = false, otherwise = null
       : null;
   rebuild();
   const restore = (box) => {
-    box.focus();
+    box.focus({ preventScroll });
     if (caret && typeof box.setSelectionRange === "function") {
       const end = box.value?.length ?? 0;
       box.setSelectionRange(Math.min(caret[0], end), Math.min(caret[1], end), caret[2]);

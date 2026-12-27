@@ -22,6 +22,10 @@ const READ_FOR = 5 * 60_000;
 // The pull requests whose comments are kept, the last read first to stay.
 const READS_KEPT = 12;
 
+const NO_TALKS = { got: null, talks: [], head: null };
+
+const keyOf = (item) => `${item.repoPath}\n${item.number}`;
+
 // Where review comment `comment` was made, in words.
 export function commentPlace({ path, line, outdated, before }) {
   if (!path) return "General";
@@ -116,7 +120,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
   function commentsOf(item) {
-    const key = `${item.repoPath}\n${item.number}`;
+    const key = keyOf(item);
     let read = reads.get(key);
     if (!read) {
       read = {
@@ -132,6 +136,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
         unfolded: new Set(),
         section: null,
         drawnFor: null,
+        onLines: NO_TALKS,
       };
       reads.set(key, read);
       if (reads.size > READS_KEPT) reads.delete(reads.keys().next().value);
@@ -330,6 +335,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   function talkBox(item, read, talk) {
     const box = el("article", "brief-thread");
+    box.dataset.talk = talk[0].id;
     if (talk[0].path) box.append(placeRow(item, talk[0]));
     box.append(...talk.map((comment) => commentBox(read, comment)));
     const answer = answerRow(item, talk);
@@ -361,7 +367,53 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return open;
   }
 
-  function commentBox(read, comment) {
+  // What is known of the conversations of `item`, which is not read for that.
+  const knownOf = (item) => reads.get(keyOf(item));
+
+  // The open conversations on lines of the changes of `item`, and the commit those lines are of,
+  // `{ talks, head }`: the same while GitHub says the same.
+  function talksOnLines(item) {
+    const read = knownOf(item);
+    if (!read) return NO_TALKS;
+
+    if (read.onLines.got !== read.got) {
+      const { open } = conversationsOf(read.talk?.comments ?? []);
+      const talks = open.filter(([{ path, line, outdated }]) => path && line && !outdated);
+      read.onLines = { got: read.got, talks, head: read.talk?.head };
+    }
+
+    return read.onLines;
+  }
+
+  // Conversation `talk` as its line in the changes shows it: what was said, and the way to where
+  // it is answered.
+  function lineTalk(item, talk) {
+    const read = knownOf(item);
+    const [{ id }] = talk;
+    const box = el("div", "brief-said");
+    const go = pill("Answer", () => showTalk(read, id), { icon: "ask", key: `line:talk:${id}` });
+    go.title = "Show it in the conversation, to reply or resolve it";
+    box.append(...talk.map((comment) => commentBox(read, comment, "line:")), go);
+
+    return box;
+  }
+
+  // Brings the conversation whose first comment is `id` into view, the keyboard with it.
+  function showTalk(read, id) {
+    const find = () => read.section.querySelector(`[data-talk="${CSS.escape(id)}"]`);
+    if (!find()) {
+      read.isAll = true;
+      redraw();
+    }
+
+    const box = find();
+    const answer = box?.querySelector(".brief-answer button") ?? box?.querySelector("button, a");
+    answer?.focus({ preventScroll: true });
+    box?.scrollIntoView({ block: "center" });
+  }
+
+  // `at` starts the names of its controls, which are those of the same comment elsewhere.
+  function commentBox(read, comment, at = "") {
     const { says, ours } = commenterOf(comment);
     const box = el("div", `brief-comment${comment.replyTo ? " is-reply" : ""}`);
     const head = el("div", "brief-comment-head");
@@ -374,7 +426,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
     const link = commentLink(comment);
     if (link) {
-      link.dataset.focusKey = `brief-comment-link:${comment.id}`;
+      link.dataset.focusKey = `${at}brief-comment-link:${comment.id}`;
       head.append(link);
     }
 
@@ -382,12 +434,12 @@ export function prConversations({ filesOf, showFile, redraw }) {
     const text = wordsOf(comment.body);
     const body = markdownView(text.slice(0, MAX_COMMENT), "md-small", { files: false });
     box.append(head, text ? body : el("p", "brief-quiet", "Nothing written."));
-    if (isLongText(text, LONG_COMMENT)) box.append(unfoldPill(read, comment, box));
+    if (isLongText(text, LONG_COMMENT)) box.append(unfoldPill(read, `${at}${comment.id}`, box));
 
     return box;
   }
 
-  function unfoldPill(read, { id }, box) {
+  function unfoldPill(read, id, box) {
     const unfold = pill(
       "",
       () => {
@@ -422,5 +474,5 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // What was just posted is in no read under way.
   const readNow = (item) => void readAgain(item, commentsOf(item));
 
-  return { conversationSection, talkOf, readNow };
+  return { conversationSection, talksOnLines, lineTalk, talkOf, readNow };
 }

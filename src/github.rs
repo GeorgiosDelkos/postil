@@ -352,6 +352,8 @@ pub(crate) struct GhPrComment {
 /// What others said of a pull request, for the one who reviews it.
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct GhPrTalk {
+    /// The commit the pull request is at, which the lines of its comments are of.
+    pub(crate) head: String,
     pub(crate) comments: Vec<GhPrComment>,
     /// The last approval or request for changes of each reviewer, when it still stands.
     pub(crate) reviews: Vec<GhPrReview>,
@@ -1595,6 +1597,7 @@ fn reviews_of(pull: &Value) -> GhPrTalk {
     let awaited_others = nodes("reviewRequests").count() - awaited.len();
 
     GhPrTalk {
+        head: text(pull, "headRefOid"),
         comments: Vec::new(),
         reviews,
         awaited,
