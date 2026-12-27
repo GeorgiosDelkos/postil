@@ -129,7 +129,10 @@ export function reviewStanding({
   const isSettled = own?.verdict === "approve" && lastRead <= own.at;
   const movedOn = Boolean(read?.headOid && head && read.headOid !== head);
   const readStale = fixNewer || movedOn || (readAt > 0 && workAt > readAt);
-  if (own) mark("you", own.verdict === "approve" ? "done" : "open", 0, "changes");
+  // One posted with findings asks for changes by them.
+  const isCounted = own?.verdict === "requestChanges" && posted?.postedUnfixedFindingsCount > 0;
+  const markOwn = () => mark("you", own.verdict === "approve" ? "done" : "open", 0, "changes");
+  if (own && !isCounted) markOwn();
   if (submitted && !isSettled) {
     const found = posted?.postedUnfixedFindingsCount ?? 0;
     const asked = Boolean(posted?.changesRequestedLocally);
@@ -141,6 +144,7 @@ export function reviewStanding({
     mark("pr", readStale ? "stale" : found > 0 ? "open" : "done", found, "findings");
   }
 
+  if (isCounted) markOwn();
   if (prItem?.reviewDecision === "APPROVED") mark("github", "done");
   if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
     mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");

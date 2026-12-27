@@ -331,7 +331,11 @@ export function buildReviewAndCiStage({
         state = "attention";
         headline = `${hold.says} · yours counts`;
       } else if (engineerSays === "done") {
-        headline = "You approved it · GitHub asks for another approval";
+        // Until GitHub was read after it, what GitHub makes of the approval is not known.
+        const isRead = (prItem.headAsOf ?? 0) >= prItem.ownReview.at;
+        headline = isRead
+          ? "You approved it · GitHub asks for another approval"
+          : "You approved it";
       }
     } else if (prOpen && hold) {
       state = hold.waits ? "active" : "attention";

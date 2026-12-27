@@ -819,6 +819,13 @@ test("the engineer's own review of a pull request counts for the commit it is of
   assert.deepEqual(says(approve), ["merge", "done"]);
   assert.deepEqual(says(approve, { headOid: "b" }), ["review", "attention"]);
   assert.deepEqual(says({ verdict: "requestChanges" }), ["fix", "attention"]);
+  // Posted with a review's findings, it is those that are to be fixed.
+  const withFindings = reviewStanding({
+    prItem: { headOid: "a", ownReview: { headOid: "a", at: 100, verdict: "requestChanges" } },
+    submitted: { verdict: "requestChanges", submittedAt: 100 },
+    posted: { postedUnfixedFindingsCount: 3 },
+  });
+  assert.deepEqual([withFindings.source, withFindings.findings], ["posted", 3]);
   // Another's request for changes stands beside an approval.
   assert.deepEqual(says(approve, { reviewDecision: "CHANGES_REQUESTED" }), ["fix", "attention"]);
 
@@ -1281,8 +1288,10 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const ownReview = { headOid: "abc", verdict: "approve", at: 100 };
   const approvedByYou = evaluated(false, { ...trivial, canApprove: true, ownReview });
   assert.deepEqual(says(approvedByYou).slice(0, 3), ["upcoming", null, "wait"]);
+  const reviewSays = ({ stages }) => stages.find((s) => s.id === "review_ci").headline;
+  assert.equal(reviewSays(approvedByYou), "You approved it", "GitHub was not read since");
   assert.equal(
-    approvedByYou.stages.find((s) => s.id === "review_ci").headline,
+    reviewSays(evaluated(false, { ...trivial, ownReview, headAsOf: 101 })),
     "You approved it · GitHub asks for another approval",
   );
 
