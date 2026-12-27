@@ -1230,6 +1230,47 @@ fn an_issue_someone_else_opened_is_planned_only_once_it_is_assigned_to_the_user(
     assert_eq!(said[0].0, "deferredPlanGate", "{said:?}");
 }
 
+/// An issue someone else opened is built once it is assigned to the user, and one handed on while
+/// it waits in the queue is not.
+#[test]
+fn an_assigned_issue_is_built_unless_it_is_handed_on_while_it_waits() {
+    let repo = TempRepo::new("autopilot-build-assigned");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let given = |number: u64, login: &str| {
+        let mut issue = sample_auto_issue(&path, number, "Fix the typo");
+        issue.author = "bob".to_owned();
+        issue.assignees = vec![login.to_owned()];
+
+        issue
+    };
+    let (built, waits) = (given(5, "alice"), given(6, "alice"));
+    let comes = |issue: &crate::hub::HubItem| {
+        site.process_autopilot_events(
+            &[sample_opened_event("ev", issue)],
+            std::slice::from_ref(issue),
+        );
+    };
+    site.hub
+        .seed_snapshot(&path, vec![built.clone(), waits.clone()]);
+
+    site.autopilot.set_gh_user("github.com", None);
+    comes(&waits);
+    assert_eq!(said_of(&site, 6)[0].0, "deferredUnknownUser");
+    site.hub
+        .seed_snapshot(&path, vec![built.clone(), given(6, "carol")]);
+
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    assert!(!site.drain_pending_autopilot(), "nothing waits");
+    assert_eq!(said_of(&site, 6)[0].0, "skippedNotMyIssue");
+
+    comes(&built);
+    assert_eq!([5, 6].map(|number| launches_of(&site, number)), [1, 0]);
+}
+
 /// A retry of the queue does not wait for a launch under way, which holds Autopilot's lock
 /// while `gh` fetches: it runs on the Hub's scheduler thread, which would start no sync
 /// meanwhile. The plan keeps waiting, and the scheduler is told to retry it.

@@ -248,7 +248,7 @@ export function autopilotSettings({ ui, save, locked }) {
           ),
           rule(
             "Plan urgent issues",
-            "Plans your P0 and P1 issues, by you or assigned to you, then waits for your approval",
+            "Plans P0 and P1 issues assigned to you, or yours and unassigned, then waits for approval",
             "note",
             "plan-issues",
             "autoPlanHighPriorityIssues",
@@ -262,7 +262,7 @@ export function autopilotSettings({ ui, save, locked }) {
           ),
           settingRow(
             "Build issues labelled",
-            "Writes code: builds your Easy issues, by you or assigned to you, with this label. Empty is off.",
+            "Writes code: builds Easy issues with this label, assigned to you, or yours and unassigned. Empty is off.",
             implLabelInput,
             { icon: "tag" },
           ),

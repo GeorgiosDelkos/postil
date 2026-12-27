@@ -2966,7 +2966,10 @@ engineer turns on one by one.
 
   **Only the user's own.** An issue is the user's when it is assigned to them, whoever opened it,
   or when they opened it and it is assigned to nobody (owner, 2026-12-27); a pull request is its
-  author's. The issue rules and the CI fix pass over the others (`skippedNotMyIssue`,
+  author's. One assigned to several is taken up by the Autopilot of each who runs one, as they do
+  not know of each other until a pull request is open. An issue template can assign and label what
+  anyone opens, which GitHub does not tell apart from a person doing so. The issue rules and the
+  CI fix pass over the others (`skippedNotMyIssue`,
   `skippedNotMyPr`), and queue one that comes while the signed-in user is
   not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
   often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is
