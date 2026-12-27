@@ -8,7 +8,7 @@ import {
   staleText,
   unifiedItemId,
 } from "./hub-model.js";
-import { pipelinesToRead, unpushedFixOf } from "./hub-model-pipelines.js";
+import { pipelinesToRead, runToShowOf, unpushedFixOf } from "./hub-model-pipelines.js";
 import { shownOnHub } from "./hub-model-plans.js";
 import { waitingRunOf } from "./hub-model-runs.js";
 import { reviewSubModeFor, resolveEmbeddedTarget } from "./hub-stages.js";
@@ -1393,4 +1393,12 @@ test("a pipeline another window started or moved on is read, of the open project
   assert.equal(pipelinesToRead(moved, "/r", [at(1)]), "");
   assert.equal(pipelinesToRead({ items: hub.items.slice(0, 1) }, "/r", known), "");
   assert.equal(pipelinesToRead(null, "/r", null), "");
+});
+
+test("a switch to another project's work shows the run under way, any other work whole", () => {
+  assert.equal(runToShowOf({ status: "running", activeRunId: "R3" }), "R3");
+  for (const status of ["awaitingGate", "needsDecision", "failed", "stopped", "completed"]) {
+    assert.equal(runToShowOf({ status, activeRunId: "R3" }), null, status);
+  }
+  assert.equal(runToShowOf({ status: "running" }), null);
 });
