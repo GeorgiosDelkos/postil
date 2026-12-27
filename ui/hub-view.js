@@ -383,7 +383,7 @@ export function hubView({
     const nowMs = Date.now();
     const model = work.buildModel(nowMs);
     ui.model = model;
-    work.followNewPrs(model, localPipelineIds);
+    work.followPrs(model, localPipelineIds);
     if (!ui.shown) {
       ui.lanes = currentLanes(model, nowMs);
       onHiddenChange?.();

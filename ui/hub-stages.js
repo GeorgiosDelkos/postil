@@ -131,6 +131,26 @@ export function prArrivals(had, items, isPending = () => false) {
   return arrived;
 }
 
+// The ids of `items`, pull requests, whose fix GitHub took since `had`, a Map of id to the
+// pipeline whose commits waited to be pushed, which is brought up to date. Another pipeline in
+// its place is no push, nor is a thread discarded; one read again (`isPending`) says nothing.
+export function pushesLanded(had, items, isPending = () => false) {
+  const landed = [];
+  for (const item of items) {
+    if (item?.kind !== "pr" || isPending(item)) continue;
+
+    const pipelineId = item.pipeline?.id ?? null;
+    const state = stageCommitsState(item);
+    const isPushed = state === "none" && item.thread?.state !== "discarded";
+    if (isPushed && pipelineId && had.get(item.id) === pipelineId) landed.push(item.id);
+
+    if (state === "push" && pipelineId) had.set(item.id, pipelineId);
+    else had.delete(item.id);
+  }
+
+  return landed;
+}
+
 export const NO_REVIEW = { state: "none", source: null, findings: 0, why: null };
 
 // The Review stage of `item`'s timeline, or null: what it waits for (`next`) and where the

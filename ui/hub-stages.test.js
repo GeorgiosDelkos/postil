@@ -16,6 +16,7 @@ import {
   lastRunSummary,
   planGateOf,
   prArrivals,
+  pushesLanded,
   resolveEmbeddedTarget,
   runToStopOf,
   reviewEmbedsBuild,
@@ -820,6 +821,39 @@ test("a pull request that opens for an issue is noticed once, and not on first s
   // An item gone from the Hub is forgotten, and a pull request's own item never arrives.
   assert.deepEqual(prArrivals(had, [{ id: "pr:/r::9", kind: "pr" }]), []);
   assert.equal(had.size, 0);
+});
+
+test("a pull request whose fix was pushed is told of once", () => {
+  const pull = (tip, { id = "R3", ...thread } = {}) => ({
+    id: "pr:/r::9",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 9 },
+    pipeline: { id, writablePr: true, status: "completed" },
+    thread: {
+      id,
+      state: "open",
+      tip,
+      pullRequest: { url: "https://github.com/o/r/pull/9", state: "open", lastPushed: "a" },
+      ...thread,
+    },
+  });
+  const had = new Map();
+  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "nothing waited");
+  assert.deepEqual(pushesLanded(had, [pull("b")]), []);
+  assert.deepEqual(
+    pushesLanded(had, [{ ...pull("b"), thread: null }], () => true),
+    [],
+    "read again",
+  );
+  assert.deepEqual(pushesLanded(had, [pull("a")]), ["pr:/r::9"]);
+  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "once");
+
+  // Another fix in its place, or its thread discarded, is no push.
+  pushesLanded(had, [pull("b")]);
+  assert.deepEqual(pushesLanded(had, [pull("a", { id: "R5" })]), []);
+  pushesLanded(had, [pull("b")]);
+  assert.deepEqual(pushesLanded(had, [pull("b", { state: "discarded" })]), []);
 });
 
 const PR9 = "https://github.com/o/r/pull/9";
