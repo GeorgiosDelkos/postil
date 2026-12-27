@@ -2001,6 +2001,39 @@ test("a lane whose decision is answered says it works until the answer is carrie
   await main.filter({ hasText: "Answer Decision" }).waitFor();
 });
 
+// The page listed the options as plain text and led with the next item of the Hub.
+test("a decision is answered by picking an option, from the page that asks", async (t) => {
+  const { page, asked } = await openWorkedLane(t, {
+    pipe: {
+      status: "needsDecision",
+      humanGate: false,
+      decision: {
+        reason: "Two ways.",
+        questions: [],
+        options: ["By year", { option: "By member", tradeoffs: "Exact" }],
+      },
+    },
+    listed: {},
+  });
+  const hub = page.locator("#hub");
+  const box = hub.locator(".runs-followup-input:enabled");
+  const answer = hub.getByRole("button", { name: "Answer", exact: true });
+
+  // Nothing to send yet: it leads to the box.
+  await answer.click();
+  await page.waitForFunction(() => document.activeElement?.matches(".runs-followup-input"));
+  assert.equal(asked(), null);
+
+  await hub.locator(".decision-option", { hasText: "By year" }).click();
+  await hub.locator(".decision-option", { hasText: "By member" }).click();
+  assert.equal(await box.inputValue(), "Go with: By member");
+
+  const sent = page.waitForResponse("**/api/run/follow");
+  await answer.click();
+  await sent;
+  assert.deepEqual(asked(), { of: "R2", text: "Go with: By member" });
+});
+
 test("a lane's findings being read stay where they are as a review starts over them", async (t) => {
   const findings = [{ id: "F1", severity: "high", text: "It leaks.", path: "src/a.rs", line: 1 }];
   const lane = await openWorkedLane(t, { findings });

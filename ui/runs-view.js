@@ -3,6 +3,7 @@
 // Follow-ups, Peer Reviews + reviewer stages), individual stage/turn run logs inline, and Open
 // Margin Notes without a second sidebar or forced modals.
 
+import { answerWith } from "./decision-options.js";
 import { planGate } from "./runs-view-gate.js";
 import {
   ACT_THERE,
@@ -26,6 +27,7 @@ import {
   hero,
   holdButton,
   iconButton,
+  mainPill,
   pill,
   stepsCard,
   toneOf,
@@ -1375,17 +1377,22 @@ export function runsView({
       gone,
       said: [openFindings, ...(thread?.info ?? [])],
     });
+    const answer = liveRun ? null : answerParts(pipeline, root, newestId, busyReason, canFollowUp);
+    if (answer?.act) {
+      // Nothing leads before the answer: what the work holds yet is not the whole of it.
+      for (const act of acts) act.classList.remove("is-main", "dock-main", "tone-cyan");
+      acts.push(answer.act);
+    }
+
     drawFrame(head, { tools, acts, more, drawer });
     if (canFollowUp) {
-      drawFollowUp(root, newestId, busyReason);
+      drawFollowUp(root, newestId, busyReason, Boolean(answer));
     } else {
       ui.dom.drawFind();
       if (record) ui.followDrafts.delete(root.id);
     }
 
-    if (pipeline.status === "needsDecision" && pipeline.decision && !liveRun) {
-      sections.push(buildDecisionSection(pipeline.decision));
-    }
+    if (answer) sections.push(answer.section);
 
     if (failed?.error) {
       sections.push(banner(failed.error, stopped ? null : "error"));
@@ -1625,16 +1632,16 @@ export function runsView({
           sub: [implStages[0]?.label, implStages[0]?.agent],
           busy: pipeline.status === "running",
         });
-    drawFrame(head, { tools });
-
     const canFollowUp = takesFollowUp(pipeline, record);
-    if (canFollowUp) drawFollowUp(root, newestId, busyReason);
+    const answer = answering
+      ? null
+      : answerParts(pipeline, root, newestId, busyReason, canFollowUp);
+    drawFrame(head, { tools, acts: answer?.act ? [answer.act] : [] });
+    if (canFollowUp) drawFollowUp(root, newestId, busyReason, Boolean(answer));
     else ui.dom.drawFind();
 
     const sections = canFollowUp ? notStartedBanner(latest) : [];
-    if (pipeline.status === "needsDecision" && pipeline.decision && !answering) {
-      sections.push(buildDecisionSection(pipeline.decision));
-    }
+    if (answer) sections.push(answer.section);
 
     if (implStages.length > 0) {
       sections.push(buildStageCards(pipeline, implStages, null));
@@ -2260,11 +2267,59 @@ export function runsView({
     return warning ? [banner(warning)] : [];
   }
 
+  // What answers the decision `pipeline`, whose thread is `root`, asks for, or null when it asks
+  // for none: `{ section, act }`, the question with its options and the main button, null while
+  // nothing can be sent. A picked option goes into the box, for the engineer to add to and send.
+  function answerParts(pipeline, root, latestId, busy, canFollowUp) {
+    const { decision } = pipeline;
+    if (pipeline.status !== "needsDecision" || !decision) return null;
+    if (!canFollowUp || busy) return { section: buildDecisionSection(decision), act: null };
+
+    const toBox = () => ui.dom.shell.querySelector(".runs-followup-input")?.focus();
+    const section = buildDecisionSection(decision, (option) => {
+      const draft = ui.followDrafts.get(root.id) ?? "";
+      ui.followDrafts.set(root.id, answerWith(decision, option, draft));
+      drawFollowUp(root, latestId, busy, true);
+      toBox();
+    });
+    const act = mainPill("Answer", "arrowUp", () => {
+      const text = (ui.followDrafts.get(root.id) ?? "").trim();
+      if (text) void sendFollowUp(root, latestId, text);
+      else toBox();
+    });
+    act.title = "Send your answer: pick an option, or write your own";
+    // What is sent is not changed any more.
+    if (ui.followSending.has(root.id)) {
+      act.disabled = true;
+      for (const button of section.querySelectorAll(".decision-option")) button.disabled = true;
+    }
+
+    return { section, act };
+  }
+
+  async function sendFollowUp(root, latestId, text) {
+    if (ui.followSending.has(root.id)) return;
+
+    ui.followSending.add(root.id);
+    const key = ui.selectedKey;
+    redrawDetail();
+    try {
+      const after = await followUp(latestId, text);
+      ui.followDrafts.delete(root.id);
+      ui.followSent = { key, after, turn: null, at: null };
+    } catch (error) {
+      onError(errorText(error));
+    } finally {
+      ui.followSending.delete(root.id);
+      redrawDetail();
+    }
+  }
+
   // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null or
-  // empty (`busyThread`) when it can.
-  function drawFollowUp(root, latestId, busy) {
+  // empty (`busyThread`) when it can; `asks` when the agent waits for an answer.
+  function drawFollowUp(root, latestId, busy, asks = false) {
     const sending = ui.followSending.has(root.id);
-    const label = `Write to ${root.agent}`;
+    const label = `${asks ? "Answer" : "Write to"} ${root.agent}`;
     ui.dom.drawSay({
       key: `follow:${root.id}`,
       placeholder: busy || (sending ? "Sending…" : label),
@@ -2275,23 +2330,7 @@ export function runsView({
       send: {
         label: "Send",
         busy: Boolean(busy) || sending,
-        async run(text) {
-          if (ui.followSending.has(root.id)) return;
-
-          ui.followSending.add(root.id);
-          const key = ui.selectedKey;
-          redrawDetail();
-          try {
-            const after = await followUp(latestId, text);
-            ui.followDrafts.delete(root.id);
-            ui.followSent = { key, after, turn: null, at: null };
-          } catch (error) {
-            onError(errorText(error));
-          } finally {
-            ui.followSending.delete(root.id);
-            redrawDetail();
-          }
-        },
+        run: (text) => sendFollowUp(root, latestId, text),
       },
     });
   }

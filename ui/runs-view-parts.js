@@ -2,7 +2,7 @@
 // stands, the plan, the decision asked for, and the context meter.
 
 import { decisionChoices } from "./decision-options.js";
-import { el } from "./dom.js";
+import { el, plainButton } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 
 // Of a pipeline another Postil window holds (`inOtherWindow`), which only that one goes on with.
@@ -103,7 +103,9 @@ export function readyState(
 export const wasSettled = (record) =>
   Boolean(record?.pullRequest) || record?.state === "applied" || record?.state === "discarded";
 
-export function buildDecisionSection(decision) {
+// What the implementer asks the engineer. `onPick(option)` takes an option clicked; without it, as
+// when no answer can be sent now, they are only listed.
+export function buildDecisionSection(decision, onPick = null) {
   const card = el("div", "work-prose-card hub-prose");
   if (decision.reason) card.append(prose(decision.reason));
 
@@ -117,10 +119,18 @@ export function buildDecisionSection(decision) {
   const choices = decisionChoices(decision);
   if (choices.length) {
     card.append(el("div", "plan-verdict", "Options"));
-    const oList = el("ul", "plan-steps");
+    const oList = el("ul", onPick ? "decision-options" : "plan-steps");
     for (const { option, tradeoffs } of choices) {
-      const li = el("li", "", option);
-      if (tradeoffs) li.append(el("div", "decision-tradeoffs", tradeoffs));
+      const li = el("li");
+      const named = onPick ? plainButton("decision-option") : li;
+      named.append(option);
+      if (tradeoffs) named.append(el("span", "decision-tradeoffs", tradeoffs));
+      if (onPick) {
+        named.dataset.focusKey = `decision:${option}`;
+        named.addEventListener("click", () => onPick(option));
+        li.append(named);
+      }
+
       oList.append(li);
     }
 

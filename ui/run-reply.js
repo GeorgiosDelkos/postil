@@ -192,12 +192,37 @@ export function pullTextOf(run) {
 // The reply as the run dialog shows it: without the report block when the run has a report,
 // and with the pull request its agent wrote drawn as a title and its text, once, where the
 // marks were, rather than the marks themselves.
+//
+// The server reads those marks when the turn ends: until then they are drawn from the text itself.
 export function replyShown(run) {
   let text = replyText(run);
   const report = reportOf(run)?.report;
   if (report) text = withoutReport(text, report.block);
   const pull = pullTextOf(run);
-  if (pull) text = withBlockAs(text, pull.block, `**Pull request: ${pull.title}**\n\n${pull.body}`);
+  if (pull) {
+    return withBlockAs(text, pull.block, `**Pull request: ${pull.title}**\n\n${pull.body}`);
+  }
 
-  return text;
+  return UNDER_WAY.has(run.status) ? withoutOpenMarks(text) : text;
+}
+
+const UNDER_WAY = new Set(["starting", "running", "waiting", "cancelling"]);
+
+// `text` of a reply still being written, with the marks of a pull request's text, each at the start
+// of a line, drawn as `replyShown` draws a whole block; the last of them may not be there yet.
+function withoutOpenMarks(text) {
+  const open = /^<pull-request>\s*(?:<title>([^\n]*?)(?:<\/title>|$)\s*)?(?:<body>\s*)?/m.exec(
+    text,
+  );
+  if (!open) return text;
+
+  const title = open[1] ? `**Pull request: ${open[1]}**\n\n` : "";
+  const rest = text.slice(open.index + open[0].length);
+  // The last pair closes it, as the server reads it: the text itself can hold a `</body>`.
+  const close = [...rest.matchAll(/^<\/body>\s*<\/pull-request>/gm)].at(-1);
+  const body = close
+    ? `${rest.slice(0, close.index).trimEnd()}\n\n${rest.slice(close.index + close[0].length)}`
+    : `\n${rest}`.replace(/\n(?:<\/body>\s*)?(?:<\/?[a-z-]*)?$/, "").replace(/^\n/, "");
+
+  return (text.slice(0, open.index) + title + body).trimEnd();
 }

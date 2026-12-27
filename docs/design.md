@@ -3087,7 +3087,8 @@ engineer turns on one by one.
   2026-12-23; before, every lane was told to implement only trivial fixes, one with an approved
   plan too). It then leaves no edits behind and returns a structured `needsDecision`
   escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
-  holding a concurrency slot). The stages after the implementer's wait. Once a follow-up that may
+  holding a concurrency slot). The pipeline's page lists the options as buttons: one picked goes
+  into the box, to add to, and Answer, the main button, sends it. The stages after the implementer's wait. Once a follow-up that may
   write carries out the engineer's answer, the lane's remaining stages run on every change since
   the run that asked started, an answer cut short before it included, as they would have without the
   question (2026-12-23; until then the answer completed the pipeline and nobody reviewed it). The

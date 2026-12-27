@@ -15,3 +15,20 @@ export function decisionChoices(decision) {
   }
   return choices;
 }
+
+// The engineer's answer once they pick `option` of `decision`, with `draft` in the box: it takes
+// the place of the option picked before, whatever they wrote around it, or goes under their words.
+export function answerWith(decision, option, draft = "") {
+  const picked = (each) => `Go with: ${each}`;
+  const kept = draft.trim();
+  // The longest first: an option can begin with the words of another.
+  const before = decisionChoices(decision)
+    .map((each) => picked(each.option))
+    .toSorted((a, b) => b.length - a.length)
+    .find((each) => `\n${kept}`.includes(`\n${each}`));
+  if (!before) return kept ? `${kept}\n${picked(option)}` : picked(option);
+
+  const at = `\n${kept}`.indexOf(`\n${before}`);
+
+  return kept.slice(0, at) + picked(option) + kept.slice(at + before.length);
+}
