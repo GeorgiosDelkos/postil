@@ -211,11 +211,18 @@ const UNDER_WAY = new Set(["starting", "running", "waiting", "cancelling"]);
 // `text` of a reply still being written, with the marks of a pull request's text, each at the start
 // of a line, drawn as `replyShown` draws a whole block; the last of them may not be there yet.
 function withoutOpenMarks(text) {
-  const open = /^<pull-request>\s*(?:<title>([^\n]*?)(?:<\/title>|$)\s*)?(?:<body>\s*)?/m;
-  if (!open.test(text)) return text;
+  const open = /^<pull-request>\s*(?:<title>([^\n]*?)(?:<\/title>|$)\s*)?(?:<body>\s*)?/m.exec(
+    text,
+  );
+  if (!open) return text;
 
-  return text
-    .replace(open, (_, title) => (title ? `**Pull request: ${title}**\n\n` : ""))
-    .replace(/\n?^<\/body>\s*(?:<\/pull-request>)?/m, "\n\n")
-    .trimEnd();
+  const title = open[1] ? `**Pull request: ${open[1]}**\n\n` : "";
+  const rest = text.slice(open.index + open[0].length);
+  // The last pair closes it, as the server reads it: the text itself can hold a `</body>`.
+  const close = [...rest.matchAll(/^<\/body>\s*<\/pull-request>/gm)].at(-1);
+  const body = close
+    ? `${rest.slice(0, close.index).trimEnd()}\n\n${rest.slice(close.index + close[0].length)}`
+    : `\n${rest}`.replace(/\n(?:<\/body>\s*)?(?:<\/?[a-z-]*)?$/, "").replace(/^\n/, "");
+
+  return (text.slice(0, open.index) + title + body).trimEnd();
 }

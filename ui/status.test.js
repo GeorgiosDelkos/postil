@@ -731,6 +731,12 @@ test("the marks of a pull request's text are not shown while the reply is writte
   assert.equal(shown(`${whole}</pull-request>And more.`), `${drawn}\n\nAnd more.`);
   assert.equal(shown("Done.\n\n<pull-request>\n<title>Cap"), "Done.\n\n**Pull request: Cap**");
   assert.equal(shown("Done.\n\n<pull-request>"), "Done.");
+  assert.equal(shown(`${whole}</pull-req`), drawn, "a closing mark half written");
+  const html = "```html\n</body>\n```";
+  const holds = `${html}\n\n<pull-request>\n<title>Cap it</title>\n<body>\n${html}\n</body>\n`;
+  const kept = `${html}\n\n**Pull request: Cap it**\n\n${html}`;
+  assert.equal(shown(`${holds}</pull-request>`), kept, "the text's own </body> stays");
+  assert.equal(shown(holds), kept);
   assert.equal(shown("See <pull-request> there."), "See <pull-request> there.");
   assert.equal(
     shown(whole, "ended"),

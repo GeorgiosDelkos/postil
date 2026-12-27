@@ -2288,6 +2288,11 @@ export function runsView({
       else toBox();
     });
     act.title = "Send your answer: pick an option, or write your own";
+    // What is sent is not changed any more.
+    if (ui.followSending.has(root.id)) {
+      act.disabled = true;
+      for (const button of section.querySelectorAll(".decision-option")) button.disabled = true;
+    }
 
     return { section, act };
   }
