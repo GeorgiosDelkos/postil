@@ -33,6 +33,8 @@ import {
   setHardHumanGate,
   setPlanner,
   setPlannerModel,
+  setPlanJudge,
+  setPlanJudgeModel,
   setReviewerModel,
   setTierSlotModel,
   settingsEffects,
@@ -173,6 +175,12 @@ test("the planner is an enabled agent with a model of its own, and none is Posti
   assert.deepEqual(setPlanner(chosen, "Grok").settings.planner, slot("Grok"));
   assert.equal(setPlanner(chosen, null).settings.planner, null);
   assert.match(setPlannerModel(settings(), "x").error, /Choose the planner/);
+
+  const judged = setPlanJudgeModel(setPlanJudge(settings(), "Claude").settings, "opus").settings;
+  assert.deepEqual(judged.planJudge, slot("Claude", "opus"));
+  assert.match(setEnabled(judged, "Claude", false).error, /while it judges the plans/);
+  assert.deepEqual(setPlanJudge(judged, "Grok").settings.planJudge, slot("Grok"));
+  assert.match(setPlanJudgeModel(settings(), "x").error, /Choose the plan judge/);
 
   const mine = { name: "Mine", command: "mine --acp" };
   const renamed = saveCustomAgent(chosen, mine, "Local", BUILT_IN).settings;

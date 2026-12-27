@@ -21,6 +21,7 @@ fn custom_settings() -> serde_json::Value {
         "agent": { "name": "Local", "model": null },
         "analyzer": { "name": "Grok", "model": "grok-4.7-fast" },
         "planner": { "name": "Grok", "model": null },
+        "planJudge": { "name": "Local", "model": "big" },
         "reviewers": [
             { "name": "Grok", "model": "grok-4.7" },
             { "name": "Grok", "model": null },
@@ -95,7 +96,7 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
 
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 8);
+    assert_eq!(stored["version"], 9);
     assert_eq!(stored["settings"], custom_settings());
 }
 
@@ -125,7 +126,7 @@ fn a_settings_file_from_before_effort_loads_with_its_defaults_and_is_saved_anew(
     let (status, reply) = save(&site, &view["settings"].to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 8);
+    assert_eq!(stored["version"], 9);
     assert_eq!(stored["settings"]["effort"], defaults);
 }
 
@@ -274,6 +275,10 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
             with("reviewers", serde_json::json!([{ "name": "Claude" }])),
             "\"Claude\" cannot review",
         ),
+        (
+            with("planJudge", serde_json::json!({ "name": "Claude" })),
+            "\"Claude\" cannot judge plans",
+        ),
         (with("colour", "red".into()), "unknown field `colour`"),
         ("not json".to_owned(), "unreadable request"),
     ];
@@ -303,6 +308,7 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
     at_limits["enabledAgents"] = serde_json::json!([longest, "Grok"]);
     at_limits["agent"] = serde_json::json!({ "name": longest, "model": "m".repeat(200) });
     at_limits["reviewers"] = serde_json::json!([]);
+    at_limits["planJudge"] = serde_json::Value::Null;
     for size in [11, 20] {
         at_limits["codeFontSize"] = size.into();
         let (status, reply) = save(&site, &at_limits.to_string());
@@ -330,8 +336,8 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
             "is not valid settings JSON",
         ),
         (
-            "{\"version\": 9, \"settings\": {}}",
-            "is version 9, and this build of Postil reads version 8",
+            "{\"version\": 10, \"settings\": {}}",
+            "is version 10, and this build of Postil reads version 9",
         ),
         (
             "{\"version\": 6, \"settings\": {\"agent\": 7}}",
@@ -339,11 +345,11 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         ),
         (
             "{\"version\": 0, \"settings\": {}}",
-            "is version 0, and this build of Postil reads version 8",
+            "is version 0, and this build of Postil reads version 9",
         ),
         (
             "{\"version\": 5, \"settings\": {}}",
-            "is version 5, and this build of Postil reads version 8",
+            "is version 5, and this build of Postil reads version 9",
         ),
         (
             "{\"version\": 6, \"settings\": {\"tabWidth\": 5}}",

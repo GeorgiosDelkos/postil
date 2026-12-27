@@ -289,10 +289,13 @@ impl Site {
             return Err(Error::BadRequest(no_agent_found()));
         }
 
-        if judge_avoid_agent.is_none()
-            && let Some(planner) = settings.planner()
-        {
-            return settings.choice(&planner.name, req_model.or(planner.model));
+        let chosen = if judge_avoid_agent.is_some() {
+            settings.plan_judge()
+        } else {
+            settings.planner()
+        };
+        if let Some(chosen) = chosen {
+            return settings.choice(&chosen.name, req_model.or(chosen.model));
         }
 
         // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
@@ -1101,6 +1104,28 @@ mod tests {
         let installed = |_: &AgentChoice| true;
         let judge = Site::resolve_plan_agent(&set, None, None, Some("Grok"), &installed);
         assert_eq!(judge.unwrap().name, "Claude");
+    }
+
+    #[test]
+    fn the_settings_judge_judges_even_the_planner_s_own_agent_and_never_plans() {
+        let set = settings(serde_json::json!({
+            "enabledAgents": ["Claude", "Grok"],
+            "agent": { "name": "Claude" },
+            "planJudge": { "name": "Grok", "model": "big" },
+        }));
+        let judge = |here: &[&str]| {
+            let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
+            let choice = Site::resolve_plan_agent(&set, None, None, Some("Grok"), &installed);
+
+            choice.unwrap()
+        };
+        let chosen = judge(&["Claude", "Grok"]);
+        assert_eq!(
+            (chosen.name, chosen.model),
+            ("Grok".to_owned(), Some("big".to_owned()))
+        );
+        assert_eq!(judge(&["Claude"]).name, "Claude", "gone from this computer");
+        assert_eq!(planner(&set, None, &["Claude", "Grok"]), slot("Claude", ""));
     }
 
     #[test]

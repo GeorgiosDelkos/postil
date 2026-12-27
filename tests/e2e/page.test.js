@@ -7839,6 +7839,7 @@ async function openLongNameProject(t) {
     enabledAgents: [...settings.enabledAgents, LONG_NAME],
     analyzer: { name: "OpenCode", model: null },
     planner: { name: "OpenCode", model: null },
+    planJudge: { name: "OpenCode", model: null },
     reviewers: [
       { name: "OpenCode", model: null },
       { name: LONG_NAME, model: null },
@@ -7977,6 +7978,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
   // Settings has the Analyzer's row, which the wizard does not.
   await assertSlotsAligned(settings, [
     "planner-model",
+    "plan-judge-model",
     "agent-model",
     "analyzer-model",
     "reviewer-model-0",
@@ -7990,6 +7992,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
   await wizard.locator('[data-key="reviewer-model-1"]').waitFor();
   await assertSlotsAligned(wizard, [
     "wizard-planner-model",
+    "wizard-plan-judge-model",
     "wizard-agent-model",
     "reviewer-model-0",
     "reviewer-model-1",
@@ -8067,6 +8070,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
   await wizard.getByRole("heading", { name: "Who does what?" }).waitFor();
   assert.equal(await wizard.locator('[data-key="wizard-agent"]').inputValue(), "Local");
   await wizard.locator('[data-key="wizard-planner"]').selectOption("Local");
+  await wizard.locator('[data-key="wizard-plan-judge"]').selectOption("Local");
   await wizard.getByRole("button", { name: "Next" }).click();
 
   await wizard.getByRole("heading", { name: "How should it look?" }).waitFor();
@@ -8083,6 +8087,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
   assert.equal(saved.settings.theme, "dark");
   assert.deepEqual(saved.settings.agent, { name: "Local", model: null });
   assert.deepEqual(saved.settings.planner, { name: "Local", model: null });
+  assert.deepEqual(saved.settings.planJudge, { name: "Local", model: null });
 
   // Reloading after setup shows the Agentic Developer Hub without reopening the wizard.
   await page.reload();

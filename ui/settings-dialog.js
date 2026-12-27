@@ -45,6 +45,7 @@ import {
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
   PLANNER_HINT,
+  PLAN_JUDGE_HINT,
   CAPABILITY_TIERS,
   addReviewer,
   addTierSlot,
@@ -61,6 +62,8 @@ import {
   setAnalyzerModel,
   setPlanner,
   setPlannerModel,
+  setPlanJudge,
+  setPlanJudgeModel,
   setAgentMemory,
   updateAutopilot,
   setCheckCommands,
@@ -479,7 +482,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       );
     }
 
-    parts.push(planner(), chosenAgent(), reviewers(), analyzer());
+    parts.push(planner(), planJudge(), chosenAgent(), reviewers(), analyzer());
 
     return parts;
   }
@@ -572,6 +575,19 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     });
 
     return slotSection("Plans", PLANNER_HINT, control);
+  }
+
+  function planJudge() {
+    const control = agentSlotControl("plan-judge", ui.view.settings, models.models, {
+      slot: ui.view.settings.planJudge,
+      label: "Plan judge",
+      emptyLabel: "Automatic",
+      disabled: locked(),
+      onAgent: (name) => save(setPlanJudge(ui.view.settings, name)),
+      onModel: (model) => save(setPlanJudgeModel(ui.view.settings, model)),
+    });
+
+    return slotSection("Judges plans", PLAN_JUDGE_HINT, control);
   }
 
   function analyzer() {
