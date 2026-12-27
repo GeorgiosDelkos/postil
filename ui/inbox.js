@@ -159,16 +159,17 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       (node.kind === "pipeline" || node.kind === "thread") &&
       itemId
     ) {
+      const name = plainTitle(node.label);
       const del = plainButton("inbox-row-delete");
-      del.title = `Delete ${node.label}`;
-      del.setAttribute("aria-label", `Delete ${node.label}`);
+      del.title = `Delete ${name}`;
+      del.setAttribute("aria-label", `Delete ${name}`);
       del.dataset.deleteId = itemId;
       del.dataset.focusKey = `inbox-del:${itemId}`;
       del.append(uiIcon("trash"));
       const resetDel = () => {
         del.classList.remove("armed");
         del.replaceChildren(uiIcon("trash"));
-        del.setAttribute("aria-label", `Delete ${node.label}`);
+        del.setAttribute("aria-label", `Delete ${name}`);
       };
       actOnSecondClick(del, {
         ...confirmOf.inboxDelete(itemId),
@@ -176,12 +177,12 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         arm: () => {
           del.classList.add("armed");
           del.textContent = "Delete?";
-          del.setAttribute("aria-label", `Confirm delete ${node.label}`);
+          del.setAttribute("aria-label", `Confirm delete ${name}`);
         },
         disarm: resetDel,
         act: () => {
           resetDel();
-          void onDeleteItem(itemId, node.label);
+          void onDeleteItem(itemId, name);
         },
       });
       wrap.append(del);

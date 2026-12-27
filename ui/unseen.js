@@ -6,7 +6,8 @@
 // and line separators but for a tab and the ends of lines: a carriage return alone, and U+2028,
 // end a line for a compiler and not for git.
 const UNSEEN = /(?![\t\n])[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-const UNSEEN_ONE = new RegExp(UNSEEN.source.replace("\\t", "\\t\\r"), "u");
+// One of them, but for what ends a line and what picks the form of a sign.
+const HIDDEN = new RegExp(UNSEEN.source.replace("\\t", "\\t\\r\\ufe0e\\ufe0f"), "u");
 const JOINERS = "\u200c\u200d";
 const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]/u;
 // The scripts that write with joiners, which shape the letters around them, and those of their
@@ -26,6 +27,10 @@ const HAN = /\p{Script=Han}/u;
 // What prose holds now and then: a place where a word may break or may not, and a mark that sets
 // the direction of what is next to it. Bots put one after an "@" so that nobody is notified.
 const OF_PROSE = /[\u00ad\u200b-\u200f\u2060\ufeff]/u;
+// Letters written from right to left. Away from them U+200F only turns what follows around:
+// "10 - 20" after one reads "20 - 10".
+const FROM_RIGHT =
+  /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
 
 // Whether `char`, the character of `text` at `at` that `UNSEEN` found, does no more than writing
 // needs. `goesOn` when more follows `text` on its line.
@@ -58,8 +63,17 @@ function isAloneInProse(text, at, char) {
 
   const before = Array.from(text.slice(Math.max(0, at - 2), at)).at(-1) ?? "";
   const after = Array.from(text.slice(at + 1, at + 3))[0] ?? "";
+  if (HIDDEN.test(before) || HIDDEN.test(after)) return false;
+  if (char !== "\u200f") return true;
 
-  return !UNSEEN_ONE.test(before) && !UNSEEN_ONE.test(after);
+  // It follows such a letter, or the signs after one, or leads one.
+  const last =
+    text
+      .slice(Math.max(0, at - 32), at)
+      .match(/\p{L}/gu)
+      ?.at(-1) ?? "";
+
+  return FROM_RIGHT.test(last) || FROM_RIGHT.test(after);
 }
 
 // `text` in parts, in its order: a string, or `{ char, code }` for a character that is not drawn,

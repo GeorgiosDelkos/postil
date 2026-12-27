@@ -5,6 +5,7 @@ import { checkLog } from "./check-log.js";
 import { el, plainButton, webUrl } from "./dom.js";
 import { plainTitle } from "./line-model.js";
 import { uiIcon } from "./ui-icons.js";
+import { written } from "./unseen.js";
 import {
   briefOf,
   checkBucket,
@@ -226,7 +227,7 @@ export function buildReviewStage(item, stage, can = {}) {
     // A thread's pull request whose state is not known yet counts as a draft.
     isDraft: prHub ? Boolean(prHub.isDraft) : Boolean(pr) && pr.isDraft !== false,
     branch: prHub?.headRef
-      ? `${prHub.headRef} → ${prHub.baseRef || "main"}`
+      ? written(`${prHub.headRef} → ${prHub.baseRef || "main"}`)
       : (item.thread?.branch ?? null),
     review: item.prPostFixReview ?? item.postFixReview ?? null,
     standing: stage?.review ?? NO_REVIEW,

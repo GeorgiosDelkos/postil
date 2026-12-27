@@ -9,6 +9,7 @@ import { isLongText, markdownView, wordsOf } from "./markdown-view.js";
 import { prAnswers } from "./pr-answer.js";
 import { commenterOf, commentThreads } from "./reviews-overview.js";
 import { uiIcon } from "./ui-icons.js";
+import { written } from "./unseen.js";
 
 // How many open conversations are listed at first.
 const THREADS_SHOWN = 5;
@@ -341,7 +342,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
   function placeRow(item, comment) {
     const { path, line, outdated, before } = comment;
     const { files, error } = filesOf(item);
-    const says = commentPlace(comment);
+    const says = written(commentPlace(comment));
     const isMissing = error || (files && !files.some((file) => file.path === path));
     if (isMissing) {
       const name = el("span", "brief-path is-missing", says);
@@ -352,7 +353,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
     const open = plainButton("brief-path", says);
     open.dataset.focusKey = `brief-talk:${comment.id}`;
-    open.title = `Show the changes of ${path}`;
+    open.title = `Show the changes of ${written(path)}`;
     // An outdated line is one of an older version of the file.
     const place = line && !outdated ? { line, before } : null;
     open.addEventListener("click", () => showFile(item, path, place));

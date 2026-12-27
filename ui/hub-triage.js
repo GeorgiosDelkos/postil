@@ -4,7 +4,7 @@
 import { pill } from "./cockpit-parts.js";
 import { lastRunSummary } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import { el, plainButton } from "./dom.js";
+import { el, plainButton, seenCode } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import {
   authorOf,
@@ -95,7 +95,7 @@ export function triageParts({
       // One GitHub's list lacks is made up of its pipeline, which knows neither.
       if (!item.synthetic) {
         const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
-        facts.append(el("code", "", branches));
+        facts.append(seenCode("code", "", branches));
       }
     }
 
