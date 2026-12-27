@@ -569,16 +569,18 @@ impl Site {
     /// keeps what it held, until the next fetch.
     ///
     /// The threads there whose open pull request the list lacks read how it ended
-    /// ([`Runner::follow_unlisted_pulls`]).
+    /// ([`Runner::follow_unlisted_pulls`]), and those whose closed one it holds that it is open
+    /// again ([`Runner::follow_reopened_pulls`]).
     pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[HubItem], read_at: u64) {
         let pulls = items
             .iter()
             .filter(|item| item.kind == crate::lane::WorkKind::PullRequest);
         let listed: Vec<u64> = pulls.map(|item| item.number).collect();
-        if listed.len() < crate::github::LIST_LIMIT
-            && let Some(runner) = self.live_runner_at(Path::new(repo_path))
-        {
-            runner.follow_unlisted_pulls(&listed);
+        if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
+            runner.follow_reopened_pulls(&listed);
+            if listed.len() < crate::github::LIST_LIMIT {
+                runner.follow_unlisted_pulls(&listed);
+            }
         }
 
         let drafts: Vec<(&str, bool)> = items

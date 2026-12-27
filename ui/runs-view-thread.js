@@ -569,7 +569,9 @@ export function threadWork({
       ended,
     };
     const stepNote = autopilotStepNote(pipeline, standsAt);
-    const prError = work?.kind === "failed" ? work.error : null;
+    // A push that failed is of no more use to know once what it was to send is dropped.
+    const dropped = record.state === "discarded" && record.pullRequest?.state === "open";
+    const prError = work?.kind === "failed" && !dropped ? work.error : null;
     if (prError !== null && prError !== stepNote?.why) {
       const failed = banner(`PR error: ${prError}`, "error");
       // What the failing command said, when the error says it in plain words.

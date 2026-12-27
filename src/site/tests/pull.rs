@@ -1058,6 +1058,33 @@ fn a_pull_request_closed_on_github_keeps_its_work_and_a_merged_one_does_not() {
     retired(&site, &nudges, "R1");
 }
 
+/// A closed pull request that GitHub lists as open again is read again, with no window having to
+/// get the focus; one the list lacks stays closed.
+#[test]
+fn a_pull_request_reopened_on_github_is_open_in_its_thread_again() {
+    let (repo, site, nudges, gh, _bare) = published("pull-reopened-elsewhere");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+
+    fs::write(gh.join("state"), "CLOSED\n").unwrap();
+    site.runner().unwrap().follow_closed_pull(7);
+    settled(&site, &nudges, "R1");
+
+    let root = site_root(&repo.root);
+    fs::write(gh.join("state"), "OPEN\n").unwrap();
+    site.follow_pull_drafts(&root, &[], crate::usage::now_secs());
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "closed", "{record}");
+
+    let mut pr = sample_auto_issue(&root, 7, "one");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
+    site.follow_pull_drafts(&root, &[pr], crate::usage::now_secs());
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+}
+
 /// A read of GitHub that fails right after a merge does not make the merge a failure.
 #[test]
 fn a_merge_is_recorded_though_the_first_read_after_it_fails() {

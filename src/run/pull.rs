@@ -1210,6 +1210,14 @@ impl Runner {
         self.check_pull_requests(&missing);
     }
 
+    /// Reads again the pull requests that threads here hold as closed and GitHub `listed` as
+    /// open: someone reopened them. The page asks on its own only as its window gets the focus.
+    pub(crate) fn follow_reopened_pulls(self: &Arc<Self>, listed: &[u64]) {
+        let reopened = self
+            .threads_with_pull(|state, held| state == PullState::Closed && listed.contains(&held));
+        self.check_pull_requests(&reopened);
+    }
+
     /// The threads whose pull request, by its state as recorded and its number, `is_wanted`.
     fn threads_with_pull(&self, is_wanted: impl Fn(PullState, u64) -> bool) -> Vec<String> {
         let holds = |thread: &Thread| {

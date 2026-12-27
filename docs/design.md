@@ -2160,7 +2160,8 @@ Three things end a thread, each one of the engineer's clicks:
     be opened again, unless the Hub knows their issue is closed too. Its read-only reviews are
     retired either way. Each full fetch reads again the threads whose open pull request a
     complete list lacks (`Runner::follow_unlisted_pulls`), so a read that failed, or came while
-    other work on it was under way, is made up for.
+    other work on it was under way, is made up for, and those whose closed one a
+    list holds again (`Runner::follow_reopened_pulls`).
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
     With cleanup, it is refused while the thread has commits the pull request lacks; once

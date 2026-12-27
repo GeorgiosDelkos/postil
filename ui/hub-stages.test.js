@@ -4,6 +4,7 @@ import test from "node:test";
 import { ARMED_FOR_MS, forgetArmed } from "./second-click.js";
 import {
   availableEmbeddedKeyForStage,
+  commitsSettled,
   endedStageError,
   endedBeforeElsewhere,
   endedElsewhere,
@@ -17,7 +18,6 @@ import {
   ownFixNoticeOf,
   planGateOf,
   prArrivals,
-  pushesLanded,
   resolveEmbeddedTarget,
   runToStopOf,
   reviewEmbedsBuild,
@@ -840,25 +840,32 @@ test("commits GitHub took are told of once, by the thread that held them", () =>
     },
   });
   const had = new Map();
-  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "nothing waited");
-  assert.deepEqual(pushesLanded(had, [pull("b")]), []);
-  assert.deepEqual(pushesLanded(had, [{ ...pull("b"), thread: null }]), [], "read again");
-  assert.deepEqual(pushesLanded(had, [pull("a")]), ["pr:/r::9"]);
-  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "once");
+  assert.deepEqual(commitsSettled(had, [pull("a")]), [], "nothing waited");
+  assert.deepEqual(commitsSettled(had, [pull("b")]), []);
+  assert.deepEqual(commitsSettled(had, [{ ...pull("b"), thread: null }]), [], "read again");
+  assert.deepEqual(commitsSettled(had, [pull("a")]), ["pr:/r::9"]);
+  assert.deepEqual(commitsSettled(had, [pull("a")]), [], "once");
 
-  // Another thread in its place says nothing of it, and one discarded was not pushed.
-  pushesLanded(had, [pull("b")]);
-  assert.deepEqual(pushesLanded(had, [pull("a", { id: "R5" })]), []);
-  assert.deepEqual(pushesLanded(had, [pull("a")]), ["pr:/r::9"]);
-  pushesLanded(had, [pull("b")]);
-  assert.deepEqual(pushesLanded(had, [pull("b", { state: "discarded" })]), []);
+  // Another thread in its place says nothing of it; one discarded has nothing left to push.
+  commitsSettled(had, [pull("b")]);
+  assert.deepEqual(commitsSettled(had, [pull("a", { id: "R5" })]), []);
+  assert.deepEqual(commitsSettled(had, [pull("a")]), ["pr:/r::9"]);
+  commitsSettled(had, [pull("b")]);
+  assert.deepEqual(commitsSettled(had, [pull("b", { state: "discarded" })]), ["pr:/r::9"]);
+
+  // So does one that was out of date all along.
+  const hubItem = { headOid: "c", headAsOf: 1 };
+  assert.deepEqual(commitsSettled(had, [{ ...pull("b"), hubItem }]), []);
+  assert.deepEqual(commitsSettled(had, [{ ...pull("b", { state: "discarded" }), hubItem }]), [
+    "pr:/r::9",
+  ]);
 
   // The commits are of the thread that opened the pull request, whatever became of its review.
   const review = { id: "R5", state: "discarded" };
   const opened = (tip) => ({ ...pull(tip), thread: review, prThread: pull(tip).thread });
-  assert.deepEqual(pushesLanded(had, [opened("b")]), []);
-  assert.deepEqual(pushesLanded(had, [{ ...opened("b"), prThread: null }]), [], "read again");
-  assert.deepEqual(pushesLanded(had, [opened("a")]), ["pr:/r::9"]);
+  assert.deepEqual(commitsSettled(had, [opened("b")]), []);
+  assert.deepEqual(commitsSettled(had, [{ ...opened("b"), prThread: null }]), [], "read again");
+  assert.deepEqual(commitsSettled(had, [opened("a")]), ["pr:/r::9"]);
 
   // Of another repository there is the summary alone, and an issue's work is pushed too.
   const away = (hasUnpushedCommits) => ({
@@ -867,8 +874,8 @@ test("commits GitHub took are told of once, by the thread that held them", () =>
     isActiveRepo: false,
     pipeline: { id: "R7", pullRequest: { url: "u", state: "open", hasUnpushedCommits } },
   });
-  assert.deepEqual(pushesLanded(had, [away(true)]), []);
-  assert.deepEqual(pushesLanded(had, [away(false)]), ["issue:/api::4"]);
+  assert.deepEqual(commitsSettled(had, [away(true)]), []);
+  assert.deepEqual(commitsSettled(had, [away(false)]), ["issue:/api::4"]);
 });
 
 const PR9 = "https://github.com/o/r/pull/9";

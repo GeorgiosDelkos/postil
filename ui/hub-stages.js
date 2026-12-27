@@ -136,11 +136,12 @@ export function prArrivals(had, items, isPending = () => false) {
   return arrived;
 }
 
-// The ids of `items` whose unpushed commits GitHub took since `had`, a Map of id to the thread
-// (of another repository, the pipeline) whose commits waited, which is brought up to date. Only
-// that one tells of its push: not another in its place, nor its record while that is read again.
-export function pushesLanded(had, items) {
-  const landed = [];
+// The ids of `items` whose unpushed commits wait no more since `had`, as GitHub took them or they
+// were discarded: a Map of id to the thread (of another repository, the pipeline) whose commits
+// waited, which is brought up to date. Only that one tells of it: not another in its place, nor
+// its record while that is read again.
+export function commitsSettled(had, items) {
+  const settled = [];
   for (const item of items) {
     if (!["issue", "pr"].includes(item?.kind)) continue;
 
@@ -149,15 +150,15 @@ export function pushesLanded(had, items) {
     if (!from) continue;
 
     const state = stageCommitsState(item);
-    if (state === "push") {
+    if (state !== "none") {
       had.set(item.id, from);
     } else if (had.get(item.id) === from) {
       had.delete(item.id);
-      if (state === "none" && thread?.state !== "discarded") landed.push(item.id);
+      settled.push(item.id);
     }
   }
 
-  return landed;
+  return settled;
 }
 
 export const NO_REVIEW = { state: "none", source: null, findings: 0, why: null };
