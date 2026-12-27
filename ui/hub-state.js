@@ -62,6 +62,7 @@ export function hubState() {
     baseLaneCustomized: false,
     laneEditSeq: 0,
     prMode: "review",
+    prModeChosen: false,
     customStages: null,
     humanGate: true,
     stagePreview: null,

@@ -13,6 +13,7 @@ import {
   itemKey,
   prQuickFixAction,
   reEvaluatedLaneState,
+  syncPrMode,
   syncRecommendedLane,
 } from "./hub.js";
 
@@ -34,7 +35,15 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     ui.baseLaneCustomized = next.baseLaneCustomized;
     ui.customStages = next.customStages;
     ui.prMode = next.prMode;
+    ui.prModeChosen = next.prModeChosen;
     if (userEdit) ui.laneEditSeq += 1;
+  }
+
+  // What was chosen for `item`, the one inspected, as the item now stands: its recommended lane
+  // and whether it needs a fix, where the engineer picked neither.
+  function follow(item) {
+    const needsFix = Boolean(prQuickFixAction(item));
+    applyLaneState(syncPrMode(syncRecommendedLane(ui, item.recommendedLane), needsFix));
   }
 
   // Makes `item` the one inspected, with its recommended lane and the settings' gate, or with
@@ -45,7 +54,7 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     const key = itemKey(item);
     ui.selectedKey = key;
     if (ui.choicesFor === key) {
-      applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
+      follow(item);
 
       return;
     }
@@ -274,6 +283,7 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
   return {
     applyLaneState,
     choose,
+    follow,
     retryFailedPreview,
     autoEvaluateIfStale,
     fetchStagePreview,
