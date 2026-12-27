@@ -1153,10 +1153,11 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     assert_eq!(view["entries"][0]["outcome"], "skippedNotMyPr", "{view}");
 }
 
-/// Autopilot plans only issues the signed-in user opened, with the planning rule alone on: as
-/// they come, from the queue once the user is known, and on catching up.
+/// Autopilot plans only the signed-in user's issues, with the planning rule alone on: as they
+/// come, from the queue once the user is known, and on catching up. One someone else opened is
+/// theirs once it is assigned to them.
 #[test]
-fn an_issue_someone_else_opened_is_never_planned() {
+fn an_issue_someone_else_opened_is_planned_only_once_it_is_assigned_to_the_user() {
     let repo = TempRepo::new("autopilot-plan-mine");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "pipeline");
@@ -1218,6 +1219,15 @@ fn an_issue_someone_else_opened_is_never_planned() {
     assert!(!site.drain_pending_autopilot(), "nothing waits");
     assert_eq!(said_of(&site, 31)[0].0, "skippedNotMyIssue");
     assert_eq!(launches_of(&site, 30) + launches_of(&site, 31), 0);
+
+    // Given to the user, it is taken up, though it was passed over before: it waits only for the
+    // plan at its gate.
+    let mut given = theirs;
+    given.revision = format!("{}-assigned", given.revision);
+    given.assignees = vec!["alice".to_owned()];
+    comes(&given);
+    let said = said_of(&site, 30);
+    assert_eq!(said[0].0, "deferredPlanGate", "{said:?}");
 }
 
 /// A retry of the queue does not wait for a launch under way, which holds Autopilot's lock
