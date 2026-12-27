@@ -1929,7 +1929,7 @@ fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
     let merge = serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false });
     let (status, body) = ask_with(&site, "pr/merge", &merge);
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "updating");
+    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "merging");
 
     for (route, request) in [
         ("pr/push", thread_body.clone()),
@@ -2830,7 +2830,7 @@ fn a_followed_repository_s_pull_request_is_merged_in_place_with_the_same_refusal
 
     let (status, body) = post(&site, &merge_uri(&root), &merge.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(record(&site)["pullRequestWork"]["kind"], "updating");
+    assert_eq!(record(&site)["pullRequestWork"]["kind"], "merging");
 
     let (status, body) = post(&site, &merge_uri(&root), &merge.to_string());
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

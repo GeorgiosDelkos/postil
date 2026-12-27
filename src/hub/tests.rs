@@ -911,6 +911,7 @@ fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() 
         vec![(WorkKind::Issue, 99)],
         "PR #90 and its closing issue #42 were pruned; #99 remains"
     );
+    assert_eq!(state.merged_here, [90], "what the page says it merged");
     assert!(
         state
             .pending_closed

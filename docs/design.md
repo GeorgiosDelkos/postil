@@ -250,7 +250,11 @@ Rules for this app:
   its head moved since the last push: `--match-head-commit`), and the stage reads the thread
   with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
-  home. The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
+  home, and the signal over the dock says that the pull request is merged, from whichever Merge
+  it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
+  `tellMerged`), as one that left the list may have been closed. With words of the engineer's own
+  review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
+  and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
 - **A pull request no such work opened is merged from Postil too** (owner, 2026-12-25), from the
@@ -314,7 +318,8 @@ Rules for this app:
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
   where to look first; the open issues it closes or is linked to, each with its own words at a
-  click; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
+  click; its own labels, branches, author and words, a long text folded, before the changes they
+  explain; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
   asked for changes (green only for an approval of the commit it is at, by one who may write to
   the repository, not asked to review again), whose review is awaited, the open
   conversations first, the last written in on top, and the resolved ones folded, each with its
@@ -328,8 +333,7 @@ Rules for this app:
   says where a word may break, as bots put after an "@"), and can be ticked Viewed, which folds it and lasts until its own changes are
   others (`ui/pr-viewed.js`; after a push such a file says so), with the open conversations of
   others under the lines they are on and their number on its row, Answer going to where one is
-  answered; its labels, branches,
-  author and own words, a long text folded; and last the engineer's own review (`ui/pr-own-review.js`): a
+  answered; and last the engineer's own review (`ui/pr-own-review.js`): a
   comment, a request for changes or an approval, in their words and under their name, with what
   they wrote on lines of the changes (a click on a line's number; the page keeps it until it is
   posted, and one of an earlier commit goes into the review's words, naming it), a comment

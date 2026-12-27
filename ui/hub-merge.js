@@ -77,6 +77,47 @@ export function stageMerges({
     return id ? (getThreads()[id] ?? null) : null;
   }
 
+  // The pull requests whose merge was asked for here and not told of yet, by address.
+  const awaited = new Map();
+
+  // The merge of `pull` was asked for: once the Hub says it is merged, so does the page.
+  function awaitMerge(pull) {
+    if (pull) awaited.set(pull.url, pull);
+  }
+
+  const repoOf = (hub, pull) => hub.repos?.find(({ path }) => path === pull.repoPath);
+
+  // Whether `hub`, just read, lists `pull` no more, with its repository still followed.
+  function hasLeft(hub, pull) {
+    const repo = repoOf(hub, pull);
+
+    return (
+      Boolean(repo) && repo.selected !== false && !hub.items?.some(({ url }) => url === pull.url)
+    );
+  }
+
+  // Says which merges asked for here `hub`, just read, holds as done (`mergedHere`): their pages
+  // leave with them, and nothing else tells the engineer that they went through. One that left
+  // the list without it closed or merged on GitHub, which the bell tells.
+  function tellMerged(hub) {
+    const merged = [];
+    for (const [url, pull] of awaited) {
+      if (repoOf(hub, pull)?.mergedHere?.includes(pull.number)) merged.push(pull);
+      else if (!hasLeft(hub, pull)) continue;
+
+      awaited.delete(url);
+    }
+    if (merged.length === 0) return;
+
+    // Together, as a second signal would take the place of the first.
+    const [one, ...others] = merged;
+    const words =
+      others.length === 0
+        ? `PR #${one.number} is merged: ${one.title}`
+        : `Merged: ${merged.map(({ repoName, number }) => `${repoName} #${number}`).join(", ")}`;
+    say(words, "done");
+  }
+
   // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
   // `pull` is the pull request, when only the Hub's list holds it.
   function refuse(selected, message, at, pull = null) {
@@ -87,12 +128,10 @@ export function stageMerges({
   // Says what became of a refused merge whose pull request `hub`, just read, lists no more (closed
   // or merged on GitHub meanwhile): its page leaves with it, as after a merge that went through.
   function tellEnded(hub) {
+    tellMerged(hub);
     for (const [id, { message, pull, refusedAt }] of ui.mergeRefusedByItem) {
       if (Date.now() - refusedAt > REFUSAL_FRESH_MS) continue;
-
-      const repo = pull && hub.repos?.find(({ path }) => path === pull.repoPath);
-      if (!repo || repo.selected === false || hub.items?.some(({ url }) => url === pull.url))
-        continue;
+      if (!pull || !hasLeft(hub, pull)) continue;
 
       ui.mergeRefusedByItem.delete(id);
       say(`PR #${pull.number} is no longer open. The merge asked for here: ${message}`, "you");
@@ -169,7 +208,8 @@ export function stageMerges({
       run: async () => {
         ui.mergeRefusedByItem.delete(selected.id);
         // Under way from the click: the stage's Merge waits, as the thread's does.
-        ui.elsewhereThreads.set(at, { id, pullRequestWork: { kind: "updating" } });
+        ui.elsewhereThreads.set(at, { id, pullRequestWork: { kind: "merging" } });
+        awaitMerge(pullItemOf(selected));
         render();
         try {
           await postText(repoRoute("api/thread/pr/merge", repoPath), {
@@ -210,7 +250,8 @@ export function stageMerges({
         if (ui.elsewhereThreads.has(at)) return;
 
         ui.mergeRefusedByItem.delete(selected.id);
-        ui.elsewhereThreads.set(at, { pullRequestWork: { kind: "updating" } });
+        ui.elsewhereThreads.set(at, { pullRequestWork: { kind: "merging" } });
+        awaitMerge(pull);
         render();
         try {
           await postText(repoRoute("api/pr/merge", repoPath), {
@@ -284,5 +325,5 @@ export function stageMerges({
     ];
   }
 
-  return { stageMerge, mergeSays, tellEnded };
+  return { stageMerge, mergeSays, tellEnded, awaitMerge };
 }

@@ -35,6 +35,8 @@ export function threadWork({
   hubPrOf,
   redrawDetail,
   latestAfter,
+  onMergeAsked,
+  mergeQuestion,
   onError,
 }) {
   // What the Hub last read of the pull request `pr` of a thread.
@@ -187,10 +189,11 @@ export function threadWork({
   // its own Merge, and the Merge of the Hub item's Merge stage. A refusal goes to `fail`.
   function mergeThreadPr(threadId, fail = onError) {
     const pr = runs.thread(threadId)?.pullRequest;
-    const method = methodOf(pr && hubPrOf(pr));
-    const payload = { thread: threadId, method, cleanup: true };
+    const pull = pr ? hubItemOf(pr) : null;
+    const payload = { thread: threadId, method: methodOf(pull), cleanup: true };
+    const sent = () => pull && onMergeAsked(pull);
 
-    return runThreadPrAction(threadId, "api/thread/pr/merge", payload, null, fail);
+    return runThreadPrAction(threadId, "api/thread/pr/merge", payload, sent, fail);
   }
 
   function applyThreadWithConflictRecovery(threadId, { threeWay = false } = {}) {
@@ -427,6 +430,7 @@ export function threadWork({
               tone: next === "merge" && !held ? "cyan" : null,
               disabled,
               icon: "gitMerge",
+              ask: () => mergeQuestion(pr && hubItemOf(pr)),
             }),
       };
       for (const [id, button] of Object.entries(buttons)) {

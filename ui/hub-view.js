@@ -275,7 +275,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, mergeSays, tellEnded } = stageMerges({
+  const { stageMerge, mergeSays, tellEnded, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -285,7 +285,7 @@ export function hubView({
     render,
     say: showToast,
   });
-  const { renderStagePage, itemLinks } = stagePages({
+  const { renderStagePage, itemLinks, mergeQuestion } = stagePages({
     ui,
     getRunsMain,
     openRepo,
@@ -550,6 +550,8 @@ export function hubView({
     changed: refreshInBackground,
     recentRemoved: loading.recentRemoved,
     findPrItem: work.findPrItem,
+    awaitMerge,
+    mergeQuestion,
     draftReviewStep: actions.draftReviewStep,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });

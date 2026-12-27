@@ -33,6 +33,36 @@ test("the first click arms and the second acts", () => {
   assert.deepEqual(calls, ["arm", "act"]);
 });
 
+test("a question that changed between the clicks is asked again, by a hold too", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const button = new EventTarget();
+  const calls = [];
+  let question = null;
+  actOnSecondClick(button, {
+    asks: () => question,
+    arm: () => calls.push(question),
+    disarm: () => {},
+    act: () => calls.push("act"),
+  });
+  const click = () => button.dispatchEvent(new Event("click"));
+  const press = () => button.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+  click();
+  question = "not posted";
+  click();
+  assert.deepEqual(calls, [null, "not posted"]);
+  click();
+  assert.deepEqual(calls.splice(0), [null, "not posted", "act"]);
+
+  // Held down it asks as well, and the click of its release answers nothing.
+  press();
+  t.mock.timers.tick(HOLD_MS);
+  click();
+  assert.deepEqual(calls, ["not posted"]);
+  press();
+  t.mock.timers.tick(HOLD_MS);
+  assert.deepEqual(calls, ["not posted", "act"]);
+});
+
 test("a button held down acts once, and the click of its release counts for nothing", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { button, calls, fire } = setUp({ withArea: false });

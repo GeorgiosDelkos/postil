@@ -36,15 +36,30 @@ export const HOLD_MS = 700;
 // `confirmAfter` ms after the first click, a second one does nothing yet: a double click must
 // not answer the question it asks ([`CONFIRM_AFTER_MS`] for a merge). Enter held down clicks
 // once: the clicks its repeats send would answer too. `hold: false` takes the hold away, for a
-// question that is to be read before it is answered. `clock` tells the time, `Date.now`.
+// question that is to be read before it is answered. `asks()` is a question of its own that the
+// first click asks now, or null: a hold then asks it too, and a second click that would answer
+// another than was asked asks again. `clock` tells the time, `Date.now`.
 export function actOnSecondClick(
   button,
-  { area = null, armKey = null, confirmAfter = 0, hold = true, clock = Date.now, arm, disarm, act },
+  {
+    area = null,
+    armKey = null,
+    confirmAfter = 0,
+    hold = true,
+    asks = () => null,
+    clock = Date.now,
+    arm,
+    disarm,
+    act,
+  },
 ) {
   let armed = false;
 
   // When it was armed, by `clock()`.
   let armedAt = 0;
+
+  // What it asked then (`asks`).
+  let asked = null;
   let timer = null;
   let holding = null;
 
@@ -70,6 +85,19 @@ export function actOnSecondClick(
 
     disarm();
   };
+  const askNow = () => {
+    clearTimeout(timer);
+    armed = true;
+    armedAt = clock();
+    asked = asks();
+    timer = setTimeout(reset, ARMED_FOR_MS);
+    if (armKey !== null) {
+      armedUntil.set(armKey, { at: armedAt, until: armedAt + ARMED_FOR_MS, asked });
+    }
+
+    arm();
+  };
+  const isAnswered = () => armed && asks() === asked;
   button.addEventListener("pointerdown", (event) => {
     held = false;
 
@@ -83,6 +111,12 @@ export function actOnSecondClick(
       if (button.isConnected === false || button.disabled) return;
 
       held = true;
+      if (asks() !== null && !isAnswered()) {
+        askNow();
+
+        return;
+      }
+
       stop();
       act();
     }, HOLD_MS);
@@ -101,7 +135,7 @@ export function actOnSecondClick(
       return;
     }
 
-    if (armed) {
+    if (isAnswered()) {
       if (clock() - armedAt < confirmAfter) return;
 
       stop();
@@ -110,17 +144,13 @@ export function actOnSecondClick(
       return;
     }
 
-    armed = true;
-    armedAt = clock();
-    timer = setTimeout(reset, ARMED_FOR_MS);
-    if (armKey !== null) armedUntil.set(armKey, { at: armedAt, until: armedAt + ARMED_FOR_MS });
-    arm();
+    askNow();
   });
   button.addEventListener("blur", reset);
   area?.addEventListener("mouseleave", reset);
   const before = armKey === null ? null : armedUntil.get(armKey);
   const left = before ? before.until - clock() : 0;
-  if (left > 0) {
+  if (left > 0 && before.asked === asks()) {
     armed = true;
     armedAt = before.at;
     timer = setTimeout(reset, left);

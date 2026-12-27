@@ -3,9 +3,9 @@
 import { $, closeButton, el, plainButton } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 
-const SIGNAL_ICON = { work: "bell", you: "alertCircle", fail: "alertCircle" };
+const SIGNAL_ICON = { work: "bell", done: "check", you: "alertCircle", fail: "alertCircle" };
 // How long a signal stands, in ms. What went wrong stands until it is dismissed.
-const SIGNAL_MS = { work: 5000, you: 9000 };
+const SIGNAL_MS = { work: 5000, done: 5000, you: 9000 };
 
 // How long a signal with an action stands: long enough to reach its button by the keyboard.
 const ACTION_MS = 12000;

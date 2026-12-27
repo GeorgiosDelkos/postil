@@ -657,16 +657,18 @@ impl Site {
             merged.issues,
             merged.closes_issues,
         );
+        // The page is told of the merge already: before the runs, whose worktrees take a while to
+        // free, or it would offer to start the plan that was just built.
+        if self.retire_plans(repo_root, &all_closed_issues) > 0 {
+            (self.signals.hub)();
+        }
+
         if let Some(runner) = self.live_runner_at(repo_root) {
             runner.retire_for_closed_pr_or_issues_except(
                 merged.number,
                 &all_closed_issues,
                 merged.skip_id.as_slice(),
             );
-        }
-
-        if self.retire_plans(repo_root, &all_closed_issues) > 0 {
-            (self.signals.hub)();
         }
     }
 

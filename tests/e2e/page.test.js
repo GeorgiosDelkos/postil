@@ -13972,8 +13972,10 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     baseRef: "main",
     linkedIssues: [92],
     mergeable: "MERGEABLE",
+    mergeMethod: "squash",
     checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
   };
+  let items = [issue, pull];
   const build = {
     id: "R95",
     kind: "issue",
@@ -14029,8 +14031,17 @@ test("a pull request an issue's pipeline built and a review read is merged from 
       response,
       json: {
         ...real,
-        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
-        items: [issue, pull],
+        repos: [
+          {
+            path: repo.root,
+            name: repo.name,
+            selected: true,
+            exists: true,
+            lastSynced: 1,
+            mergedHere: items.length === 0 ? [93] : [],
+          },
+        ],
+        items,
         events: [],
         unreadEvents: 0,
       },
@@ -14049,9 +14060,13 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await page.route("**/api/thread/pr/merge", (route) => {
     if (refuse) {
       refuse = false;
+
       return route.fulfill({ status: 400, body: "R95 has commits its pull request does not have" });
     }
-    merged.push(JSON.parse(route.request().postData()).thread);
+    const { thread, method } = JSON.parse(route.request().postData());
+    merged.push([thread, method]);
+    items = [];
+
     return route.fulfill({ json: { ok: true } });
   });
 
@@ -14085,11 +14100,14 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await refusal.waitFor();
   assert.deepEqual(merged, []);
 
-  // Asked again, it merges by the build's thread, not the review's; the refusal is gone.
+  // Asked again, it merges by the build's thread, not the review's, in the way its repository
+  // allows, and says so; the refusal is gone.
   await twice();
   const deadline = Date.now() + WAIT;
   while (merged.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
-  assert.deepEqual(merged, ["R95"]);
+  assert.deepEqual(merged, [["R95", "squash"]]);
+  await page.evaluate(() => window.postil.hubChanged());
+  await page.locator("#toast", { hasText: "PR #93 is merged: Round the fees once" }).waitFor();
   await refusal.waitFor({ state: "detached" });
 });
 
@@ -14140,7 +14158,16 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
       response,
       json: {
         ...real,
-        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        repos: [
+          {
+            path: repo.root,
+            name: repo.name,
+            selected: true,
+            exists: true,
+            lastSynced: 1,
+            mergedHere: items.length === 0 ? [41] : [],
+          },
+        ],
         items,
         events: [],
         unreadEvents: 0,
@@ -14189,9 +14216,9 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   assert.ok(right.x + right.width <= bar.x + bar.width, "in the dock");
   await page.setViewportSize(size);
 
-  const twice = async () => {
+  const twice = async (question = "Confirm merge") => {
     await mergeBtn.click();
-    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    assert.equal((await mergeBtn.textContent()).trim(), question);
     await page.waitForTimeout(450);
     await mergeBtn.click();
   };
@@ -14202,13 +14229,16 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   assert.deepEqual(asked, [merge]);
 
   // Under way, it says so and takes no other click; done, the item is gone.
-  await twice();
-  await hub.locator(".hub-banner", { hasText: "Updating the pull request on GitHub" }).waitFor();
+  // Words of a review not posted yet go with the page, so the question names them.
+  await hub.locator(".brief-own textarea").fill("Does it close on an error?");
+  await twice("Your review is not posted · merge");
+  await hub.locator(".hub-banner", { hasText: "Merging the pull request on GitHub" }).waitFor();
   assert.equal(await mergeBtn.isDisabled(), true);
   assert.equal(await refusal.count(), 0);
   taken();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
   await laneOf(page, "pr:").waitFor({ state: "detached" });
+  await page.locator("#toast", { hasText: "PR #41 is merged: Close the reader" }).waitFor();
   assert.deepEqual(asked, [merge, merge]);
 });
 
@@ -16304,7 +16334,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await open.locator(".changes-line.add .changes-text").innerText(), "new");
   assert.match(await hub.locator(".brief-changes").innerText(), /3 more files on GitHub/);
 
+  // What it says of itself comes before the changes it explains.
   const about = hub.locator(".brief-about");
+  await hub.locator(".brief-about ~ .brief-changes").waitFor();
   assert.match(await about.innerText(), /dependencies[\s\S]*bump → main[\s\S]*@dependabot/);
   assert.doesNotMatch(await about.innerText(), /dependabot-start/);
 

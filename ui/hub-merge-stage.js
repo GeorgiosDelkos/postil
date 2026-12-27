@@ -96,6 +96,7 @@ export function buildMergeChecklistStage(
     launching = false,
     canOpenEmbedded = false,
     merge = null,
+    mergeQuestion = () => null,
     onMarkReady,
     onReview,
     onFixConflicts,
@@ -173,6 +174,7 @@ export function buildMergeChecklistStage(
       tone: lead ? "cyan" : null,
       disabled: isDraft || busy || launching,
       icon: "gitMerge",
+      ask: mergeQuestion,
     });
     if (lead) button.classList.add("dock-main");
     if (isDraft) button.title = "A draft is marked ready before it is merged";
