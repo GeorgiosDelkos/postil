@@ -3745,6 +3745,13 @@ impl Runner {
         pr_diff_of(&self.repo.pipelines_file(), pipeline)
     }
 
+    /// Whether `pipeline`, not finished, is another live Postil process's to go on with
+    /// ([`Runner::refuse_if_held_elsewhere`]).
+    pub(crate) fn is_held_elsewhere(&self, pipeline: &PipelineRun) -> bool {
+        pipeline.status != PipelineStatus::Completed
+            && pipeline.owned_elsewhere(&self.repo.pipelines_file())
+    }
+
     /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
     pub(super) fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
         if pipeline.owned_elsewhere(&self.repo.pipelines_file()) {

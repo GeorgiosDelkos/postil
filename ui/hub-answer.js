@@ -19,6 +19,7 @@ import { gateButtons, gateForm } from "./hub-answer-gate.js";
 import { keptQuestion } from "./question-form.js";
 import { foldRun } from "./run-fold.js";
 import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
+import { ACT_THERE } from "./runs-view-parts.js";
 import { sheet } from "./sheet.js";
 
 // What waits in run `run` (`GET api/run`, src/run/log.rs `RunView`) for the engineer: its open
@@ -262,6 +263,13 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     asking = null;
     if (pipe?.status !== "awaitingGate") {
       sayOnly("The plan waits no more: it was approved, sent back or discarded.", { focus });
+
+      return;
+    }
+
+    // Only the window that holds the plan can answer it.
+    if (pipe.inOtherWindow) {
+      sayOnly(ACT_THERE, { focus });
 
       return;
     }

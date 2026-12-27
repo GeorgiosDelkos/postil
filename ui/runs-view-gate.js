@@ -1,6 +1,6 @@
 // The Plan Gate of the Work view (runs-view.js): the plan to approve, to send back or to discard.
 
-import { buildArchitectPlanCard, firstLine, leads } from "./runs-view-parts.js";
+import { ACT_THERE, buildArchitectPlanCard, firstLine, leads } from "./runs-view-parts.js";
 import { hero, holdButton, peekRow, pill } from "./cockpit-parts.js";
 import { el, errorText } from "./dom.js";
 import { showToast } from "./toast.js";
@@ -76,6 +76,8 @@ export function planGate({
     const planner = pipeline.stages?.find((stage) => stage.kind === "plan");
     const steps = plan?.steps ?? [];
     const proposals = judge?.proposals ?? [];
+    // Only the window that holds the plan can answer it: here it is read.
+    const isHeld = Boolean(pipeline.inOtherWindow);
     const gone = (sent) => {
       if (sent) ui.gateState.delete(pipeline.id);
     };
@@ -126,11 +128,12 @@ export function planGate({
           steps.length ? count(steps.length, "step") : null,
           proposals.length ? count(proposals.length, "proposal") : null,
           judge?.verdict ? `Judge: ${judge.verdict}` : null,
+          isHeld ? ACT_THERE : null,
         ],
       }),
-      { tools: [discard], acts: [leads(approve)] },
+      isHeld ? {} : { tools: [discard], acts: [leads(approve)] },
     );
-    ui.dom.drawSay({
+    const say = {
       key: `gate:${pipeline.id}`,
       focusKey: `gate-extra:${pipeline.id}`,
       placeholder: "Say what to change",
@@ -153,7 +156,8 @@ export function planGate({
           );
         },
       },
-    });
+    };
+    if (!isHeld) ui.dom.drawSay(say);
 
     const prose = (text) => markdownView(text, "hub-prose");
     const sections = [];
@@ -199,7 +203,7 @@ export function planGate({
           text,
           toggleSwitch(`proposal:${pipeline.id}:${prop.id}`, on, flip, {
             label: `Include proposal ${prop.id}: ${prop.title}`,
-            disabled: ui.gateBusy,
+            disabled: ui.gateBusy || isHeld,
           }),
         );
         list.append(row);

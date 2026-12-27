@@ -5,6 +5,9 @@ import { decisionChoices } from "./decision-options.js";
 import { el } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 
+// Of a pipeline another Postil window holds (`inOtherWindow`), which only that one goes on with.
+export const ACT_THERE = "Open in another window: act on it there";
+
 export const firstLine = (text) =>
   (text ?? "")
     .trim()

@@ -30,19 +30,11 @@ const MAX_PULL_DIFF_BYTES: usize = 1024 * 1024;
 struct PagePipeline<'a> {
     #[serde(flatten)]
     pipeline: &'a PipelineRun,
-    /// Another Postil process has it at work: nothing here can stop or answer it. Not named as
-    /// the Hub's `runsElsewhere`, with which the page shows no more than a summary of it.
+    /// Another Postil process holds it, at work or waiting for the engineer: nothing here can
+    /// stop, answer or retry it. Not named as the Hub's `runsElsewhere`, with which the page
+    /// shows no more than a summary of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     in_other_window: bool,
-}
-
-impl<'a> PagePipeline<'a> {
-    fn of(pipeline: &'a PipelineRun) -> Self {
-        Self {
-            pipeline,
-            in_other_window: pipeline.runs_elsewhere(),
-        }
-    }
 }
 
 /// The body of `POST /api/lane/retry`.
@@ -686,7 +678,13 @@ impl Site {
                 runner.follow_pipelines();
 
                 Ok(runner.with_pipelines(|list| {
-                    let shown: Vec<_> = list.iter().map(|each| PagePipeline::of(each)).collect();
+                    let shown: Vec<_> = list
+                        .iter()
+                        .map(|&pipeline| PagePipeline {
+                            pipeline,
+                            in_other_window: runner.is_held_elsewhere(pipeline),
+                        })
+                        .collect();
 
                     to_json(&shown)
                 }))

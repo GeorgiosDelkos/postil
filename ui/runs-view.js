@@ -5,6 +5,7 @@
 
 import { planGate } from "./runs-view-gate.js";
 import {
+  ACT_THERE,
   banner,
   buildArchitectPlanCard,
   buildDecisionSection,
@@ -120,7 +121,9 @@ const isReadOnlyPr = (pipeline) => pipeline.kind === "pullRequest" && !pipeline.
 
 // Whether a follow-up can go on with the work of pipeline `pipeline`, whose thread is `record`.
 const takesFollowUp = (pipeline, record) =>
-  isOpenWork(record) && (pipeline.status === "completed" || pipeline.status === "needsDecision");
+  isOpenWork(record) &&
+  (pipeline.status === "completed" ||
+    (pipeline.status === "needsDecision" && !pipeline.inOtherWindow));
 
 export function runsView({
   state,
@@ -1120,6 +1123,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      Boolean(pipeline.inOtherWindow),
       failed?.error ?? null,
       // A thread discarded since takes Retry away.
       runs.thread(pipeline.id)?.state ?? null,
@@ -1132,10 +1136,11 @@ export function runsView({
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
-    const canRetry = canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
+    const isHeld = Boolean(pipeline.inOtherWindow);
+    const canRetry = !isHeld && canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null);
 
     const tools = [];
-    if (!busy) {
+    if (!busy && !isHeld) {
       tools.push(makeDeleteActionButton(pipeline.id, `PR #${pipeline.number}: ${pipeline.title}`));
     }
 
@@ -1164,6 +1169,7 @@ export function runsView({
       sections.push(banner(failed.error, "error"));
     }
 
+    if (isHeld && !liveRun && pipeline.status !== "running") sections.push(banner(ACT_THERE));
     sections.push(...built.sections);
 
     const allActs = [...acts, ...built.acts];
@@ -1305,7 +1311,7 @@ export function runsView({
       pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
     const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
     // Not beside a turn at work in its thread: the server refuses a retry until that ends.
-    if (ended && !gone && !liveRun) acts.push(retryButton(pipeline));
+    if (ended && !gone && !liveRun && !pipeline.inOtherWindow) acts.push(retryButton(pipeline));
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if (writes && pipeline.implementRunId) {
       tools.push(changesTool(pipeline.implementRunId, changesTo, `diff:${pipeline.id}`));
@@ -1346,7 +1352,7 @@ export function runsView({
       more.push(...thread.more);
     }
 
-    if (!busy) {
+    if (!busy && !pipeline.inOtherWindow) {
       tools.push(
         makeDeleteActionButton(pipeline.id, `${pipelineName(pipeline)}: ${pipeline.title}`),
       );
@@ -1438,9 +1444,12 @@ export function runsView({
   // The card on top of `pipeline`: its live run, or how it ended. `gone` is whether nothing of it
   // can run again, and `said` what its thread's work adds to the quiet line.
   function pipelineHero(pipeline, { record, liveRun, inlineRun, failed, gone, said }) {
+    // Only the window that holds it can go on with it.
+    const stands = [said, pipeline.inOtherWindow ? ACT_THERE : null].flat();
+
     // While a turn carries the answer out, that turn is what it says.
     if (pipeline.status === "needsDecision" && !liveRun) {
-      return hero({ tone: "you", icon: "ask", title: "Needs your decision", sub: said });
+      return hero({ tone: "you", icon: "ask", title: "Needs your decision", sub: stands });
     }
 
     if (liveRun) {
@@ -1468,12 +1477,12 @@ export function runsView({
         icon: "alertCircle",
         agent: failed?.agent,
         title: failed ? `${failed.label} ${stopped ? "stopped" : "failed"}` : "Stopped",
-        sub: said,
+        sub: stands,
       });
     }
 
     // Its runs are the other window's, which alone stops and answers them.
-    if (pipeline.inOtherWindow) {
+    if (pipeline.inOtherWindow && pipeline.status === "running") {
       const { agent, label } = pipeline.stages?.[pipeline.currentStage] ?? {};
       const title = `${label ?? "It"} runs in another window`;
 
@@ -1585,6 +1594,7 @@ export function runsView({
       "pipeline-run",
       pipeline.id,
       pipeline.status,
+      Boolean(pipeline.inOtherWindow),
       pipeline.decision ?? null,
       pipeline.implementRunId ?? null,
       implStages,
