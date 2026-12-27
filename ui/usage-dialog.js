@@ -20,6 +20,7 @@ import {
   formatReset,
   formatTokens,
   hasQuotaData,
+  lastReadText,
   mergeUsageView,
   quotaTone,
   summaryItems,
@@ -259,7 +260,8 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     const left = win
       ? `${formatPercent(100 - win.usedPercent)} left`
       : tightestQuotaText(agent.quota);
-    text.append(el("strong", "", left || "—"), el("span", "tile-name", agent.name));
+    const name = [agent.name, win && lastReadText(agent.quota)].filter(Boolean).join(" · ");
+    text.append(el("strong", "", left || "—"), el("span", "tile-name", name));
     card.title = [agent.quota?.plan, win?.fullLabel, agent.found ? null : "Not installed"]
       .filter(Boolean)
       .join("\n");
@@ -280,17 +282,24 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     const rows = (quota.windows ?? []).map((win) => {
       const end = el("span", "quota-end");
       end.append(quotaTrack(win.usedPercent), el("span", "num", formatPercent(win.usedPercent)));
-      return settingRow(win.label, formatReset(win.resetsAt, nowSecs), end, { icon: "clock" });
+      return settingRow(win.label, formatReset(win.resetsAt, nowSecs) || win.detail, end, {
+        icon: "clock",
+      });
     });
     if (quota.credits) {
       const value = el("span", "row-value num", formatCredits(quota.credits));
       rows.push(settingRow(quota.credits.label, null, value, { icon: "scale" }));
     }
 
-    const card = rowCard(...rows);
-    if (quota.status === "error" && quota.message) card.append(noteParagraph(quota.message, true));
+    const shown = document.createDocumentFragment();
+    shown.append(rowCard(...rows));
+    if (quota.status === "error" && quota.message) {
+      const note = noteParagraph(quota.message, true);
+      note.classList.add("sheet-note");
+      shown.append(note);
+    }
 
-    return card;
+    return shown;
   }
 
   function modelRows(activity) {

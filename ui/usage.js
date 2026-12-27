@@ -275,6 +275,18 @@ export function mergeUsageView(previousView, nextView) {
   return { ...nextView, agents };
 }
 
+// When the numbers `quota` still shows were read, as its last check failed ("as of 18:20", with the
+// day when it is not `now`'s), or "" for one that is current.
+export function lastReadText(quota, now = new Date()) {
+  if (quota?.status !== "error" || !Number.isFinite(quota.fetchedAt)) return "";
+
+  const read = new Date(quota.fetchedAt * 1000);
+  const time = `${String(read.getHours()).padStart(2, "0")}:${String(read.getMinutes()).padStart(2, "0")}`;
+  if (read.toDateString() === now.toDateString()) return `as of ${time}`;
+
+  return `as of ${read.toLocaleDateString("en", { month: "short", day: "numeric" })}, ${time}`;
+}
+
 // Whether the top bar keeps `agent`'s ring though its quota has nothing to show: its check
 // failed, or a check is under way for one it already shows (`shown`, the names in the bar).
 // Its icon would otherwise go from the bar while its quota is not known, as after an HTTP 429

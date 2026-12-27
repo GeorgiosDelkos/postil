@@ -3858,10 +3858,15 @@ or `~/.claude/.credentials.json`. The token goes to `/usr/bin/curl` on stdin (`-
 the page. Postil treats Claude Code's credentials strictly read-only: it never refreshes OAuth
 tokens or writes back to macOS Keychain or `~/.claude/.credentials.json`, so it cannot race
 with Claude Code's own token rotation or sign Claude Code out. When a stored access token is
-already past expiry, Postil reports a re-login notice immediately; when the usage call returns
-HTTP 401 on a non-expired token, Postil re-reads the stored credentials once (retrying if the
-token changed while the request was in flight) before reporting a re-login notice. In both
-cases Autopilot's quota gate stays fail-closed until Claude Code refreshes the token. HTTP
+already past expiry, or the usage call returns HTTP 401 on one that is not (after the stored
+credentials were read once more, in case the token changed meanwhile), Postil asks Claude Code
+itself (`src/usage/quota/claude_code.rs`): `claude -p /usage --safe-mode`, which renews its sign-in
+as it needs to, starts no turn and costs nothing. Offline, that command prints the numbers it
+saved without saying so, so its debug log is read as well: only an answer it says came from the
+endpoint, or from a snapshot whose age it gives, counts, as of that time. A Claude Code older than
+the first one this was checked with (2.1.358) is not asked, as a command it does not know is a
+prompt the engineer pays for. When Claude Code gives no reading either, the card says why, and
+Autopilot's quota gate stays fail-closed. HTTP
 429 responses back off per token fingerprint so multiple windows or retries do not hammer the
 endpoint. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
@@ -3871,7 +3876,9 @@ the last reading and is tried again after the error's 60 s, or the provider's co
 The report says when (`retryAt`), and the page asks again then, so the next check is made on
 time and shown, with no other ask needed (issue #346). Until then an agent whose quota is not
 known keeps its ring in the top bar, dashed and muted, instead of leaving the bar.
-Only an answer that says there is no
+The last reading of each agent is also kept in `~/.config/postil/quota.json`, so a check that
+fails after a restart still has one to show, less the windows that have reset; its card says when it
+was read ("as of 18:20"). Only an answer that says there is no
 quota to read (signed out, API-key mode, a CLI too old to tell) drops it. An error tells which
 by what it says: Grok's billing error drops the reading only when it speaks of credentials or
 signing in, and Codex is signed out when its account read names no account. Other agents show no

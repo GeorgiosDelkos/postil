@@ -1,8 +1,9 @@
 //! The Claude probe: reads Claude Code's OAuth sign-in from the Keychain or credentials file
 //! (strictly read-only so Postil never rotates or mutates Claude Code's own Keychain entry) and
-//! queries the usage endpoint.
+//! queries the usage endpoint. With a token that is of no use, Claude Code is asked instead.
 
 use std::collections::hash_map::RandomState;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{ErrorKind, Read};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::claude_code::ask_claude_code;
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaWindow, RATE_LIMIT_CACHE_TTL,
     RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, run_timed_keeping_stderr, title_case,
@@ -118,7 +120,7 @@ impl std::fmt::Debug for ClaudeCredentials {
     }
 }
 
-pub(super) fn probe_claude() -> QuotaReport {
+pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
     // Strictly read-only: Postil never rotates Claude Code's OAuth refresh token or writes to
     // its Keychain item / credentials file, avoiding cross-process token invalidation.
     let creds = match read_claude_credentials() {
@@ -138,9 +140,9 @@ pub(super) fn probe_claude() -> QuotaReport {
 
     if is_token_past_expiry(creds.expires_at_ms, now_secs()) {
         if creds.refresh_token.is_some() {
-            return QuotaReport::error(
-                "Claude access token expired — run a Claude turn to refresh it",
-            );
+            return ask_claude_code(search_path).unwrap_or_else(|why| {
+                QuotaReport::error(format!("Claude's usage could not be read: {why}"))
+            });
         }
 
         return session_expired();
@@ -160,7 +162,7 @@ pub(super) fn probe_claude() -> QuotaReport {
         return report;
     }
 
-    session_expired()
+    ask_claude_code(search_path).unwrap_or_else(|_| session_expired())
 }
 
 /// The report of a sign-in that only the engineer can renew.
