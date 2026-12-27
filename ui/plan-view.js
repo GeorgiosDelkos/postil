@@ -19,11 +19,9 @@ import {
   isPlanReadyToPublish,
   planStart,
   planTag,
-  primaryPublishedIssue,
-  publishedParent,
+  publishedTitle,
   splitRemainder,
   turnState,
-  wasPosted,
 } from "./plan-helpers.js";
 import { planParts } from "./plan-parts.js";
 import { modelReports } from "./settings-requests.js";
@@ -361,13 +359,8 @@ export function planView({
     if (left > 0) {
       return { tone: "you", icon: "issue", title: `${countText(left, "issue")} still to publish` };
     }
-    if (plan.publishedIssues?.length) {
-      const number = primaryPublishedIssue(plan)?.number ?? "";
-
-      const isPosted = wasPosted(plan) && !publishedParent(plan);
-
-      return { tone: "done", title: `${isPosted ? "Posted to" : "Published as"} #${number}` };
-    }
+    const onGithub = publishedTitle(plan);
+    if (onGithub) return { tone: "done", title: onGithub };
     if (isJudged(plan) && plan.judge.verdict !== "approve") {
       return { tone: "you", icon: "scale", title: "The judge asks for changes" };
     }

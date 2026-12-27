@@ -13,6 +13,7 @@ import {
   planTag,
   primaryPublishedIssue,
   planStart,
+  publishedTitle,
   publishedWords,
   selectedUnpublishedSubIssues,
   splitRemainder,
@@ -166,6 +167,16 @@ test("a sub-issue is built from its own steps, under the plan's invariants", () 
   assert.deepEqual(part.steps, steps);
   assert.deepEqual(part.invariants, ["One line"]);
   assert.match(part.approach, /one part of a larger plan, "Greet"/);
+});
+
+test("a plan names the issue it became, else the one it was posted to", () => {
+  const sourceIssue = { number: 12 };
+  const comment = { number: 12, role: "commented" };
+  const parent = { number: 20, role: "parent" };
+  assert.equal(publishedTitle({ sourceIssue, publishedIssues: [] }), null);
+  assert.equal(publishedTitle({ sourceIssue, publishedIssues: [comment] }), "Posted to #12");
+  const split = { sourceIssue, publishedIssues: [comment, parent] };
+  assert.equal(publishedTitle(split), "Published as #20", "split after it was posted");
 });
 
 test("what was published is named by number, the sub-issues under their parent", () => {

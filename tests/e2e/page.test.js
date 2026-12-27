@@ -2386,7 +2386,8 @@ test("a plan's page stays open as its issue's once it is published", async (t) =
   await openLane(page, `issue:${repo.root}::12`);
   await stageOf(page, "plan").click();
   await item.locator(".hero", { hasText: "Posted to #12" }).waitFor();
-  await item.getByRole("button", { name: "Post again to #12" }).waitFor();
+  const again = item.getByRole("button", { name: "Post again to #12" });
+  assert.match(await again.getAttribute("title"), /adds another comment/);
 });
 
 // A plan split into issues starts them one at a time: the first that waits for no other, with its

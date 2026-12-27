@@ -186,9 +186,8 @@ export function planDock({
         disabled: busy || !ready || !ui.ghAvailable || (done && !plan.sourceIssue),
       },
     );
-    const again =
-      !split && wasPosted(plan) ? "It is on the issue: this adds another comment" : label;
-    publish.title = why ?? (done ? "It is on GitHub" : again);
+    const adds = !split && wasPosted(plan) ? `${label}: it adds another comment` : label;
+    publish.title = why ?? (done && !plan.sourceIssue ? "It is on GitHub" : adds);
     const start = mainAct(
       ui.launching.has(plan.id) ? "Starting…" : startLabel(next),
       "play",

@@ -96,6 +96,18 @@ export function wasPosted(plan) {
   return (plan?.publishedIssues ?? []).some((issue) => issue.role === "commented");
 }
 
+// Where `plan` is on GitHub, in words: the issue it was published as, or the one it was made for
+// and posted to. Null when it is on none.
+export function publishedTitle(plan) {
+  const issue = publishedParent(plan);
+  if (issue) return `Published as #${issue.number}`;
+
+  const main = plan.publishedIssues?.length ? primaryPublishedIssue(plan) : null;
+  if (!main) return null;
+
+  return `${wasPosted(plan) ? "Posted to" : "Published as"} #${main.number}`;
+}
+
 // The sub-issues still to make of a plan whose issue is on GitHub, such as those of a split that
 // stopped halfway. None for a plan not published yet.
 export function splitRemainder(plan) {
