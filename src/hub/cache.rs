@@ -194,9 +194,10 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
     }
 }
 
-/// Keeps what the engineer said of each pull request of `items` from here (`own_review`, in `items`
-/// or in `prev`, the newer) while it is of the same commit and GitHub was read (from `read_at` on)
-/// no later: after that GitHub's own decision has it, or says it was dismissed or replaced.
+/// Keeps what the engineer said of each pull request of `items` (`own_review`) while it is of the
+/// commit the pull request is at: as GitHub had it, or as `prev` has it from here where that is
+/// newer and GitHub was read (from `read_at` on) no later. After that GitHub has it too, unless it
+/// was dismissed or replaced.
 pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at: u64) {
     let said: HashMap<u64, &super::OwnReview> = prev
         .iter()
@@ -209,8 +210,8 @@ pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at:
             .own_review
             .take()
             .into_iter()
-            .chain(known)
-            .filter(|own| own.at >= read_at && Some(&own.head_oid) == item.head_oid.as_ref())
+            .chain(known.filter(|own| own.at >= read_at))
+            .filter(|own| Some(&own.head_oid) == item.head_oid.as_ref())
             .max_by_key(|own| own.at);
     }
 }

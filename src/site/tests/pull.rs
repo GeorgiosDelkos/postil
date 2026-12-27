@@ -879,9 +879,28 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     assert_eq!(kept(), None);
     fs::remove_file(gh.join("fail")).unwrap();
 
+    // What GitHub makes of an approval is read at once, not at the next sync.
+    let listed = serde_json::json!([{
+        "number": 9, "title": "one", "body": "", "url": "https://github.com/owner/repo/pull/9",
+        "headRefOid": "def", "headRefName": "one", "baseRefName": "trunk", "state": "OPEN",
+        "reviewDecision": "APPROVED", "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z",
+    }]);
+    fs::write(gh.join("prs"), listed.to_string()).unwrap();
     let approve = crate::github::PrReviewVerdict::Approve;
     let (status, body) = ask("def", "approve", "");
     assert_eq!(status, StatusCode::OK, "{body}");
+    let decision = || {
+        let root = site_root(&other.root);
+        let item = site.hub.find_item(&root, WorkKind::PullRequest, 9);
+
+        item.and_then(|item| item.review_decision)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while decision().as_deref() != Some("APPROVED") {
+        assert!(Instant::now() < deadline, "GitHub was not read again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(kept(), Some(("def".to_owned(), approve)));
 
     let calls = fs::read_to_string(gh.join("calls")).unwrap();

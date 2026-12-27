@@ -3688,6 +3688,9 @@ fn the_engineers_own_review_stands_until_github_is_read_after_it() {
     assert_eq!(kept(approved(), pull(None, "a"), 101), None);
     assert_eq!(kept(approved(), pull(None, "b"), 90), None);
 
+    // GitHub has it too, however long ago it was posted.
+    assert_eq!(kept(pull(None, "a"), approved(), 101), Some(Approve));
+
     // Taken from another window's cache, the older word gives way to the newer.
     let asked = pull(Some((RequestChanges, 110)), "a");
     assert_eq!(kept(asked, approved(), 90), Some(RequestChanges));

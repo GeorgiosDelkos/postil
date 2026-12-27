@@ -97,6 +97,7 @@ fn unscored_item(repo_path: &str, repo_name: &str, kind: WorkKind, listed: GhIss
         in_merge_queue: false,
         github_links: Vec::new(),
         merge_method: None,
+        can_approve: false,
         review_decision: None,
         checks_state: None,
         checks: Vec::new(),

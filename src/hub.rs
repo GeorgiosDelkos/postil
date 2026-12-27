@@ -173,6 +173,10 @@ pub(crate) struct HubItem {
     /// How it is merged where its repository allows no merge commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) merge_method: Option<github::MergeMethod>,
+    /// Whether the engineer's approval of it counts on GitHub: someone else opened it, and they
+    /// can write to the repository.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) can_approve: bool,
     /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
     /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
@@ -266,8 +270,8 @@ pub(crate) struct HubItem {
     pub(crate) head_as_of: Option<u64>,
 }
 
-/// The engineer's own approval of a pull request, or request for changes to it, posted from its
-/// page. It stands until GitHub is read again, whose own decision then has it.
+/// The engineer's own approval of a pull request, or request for changes to it: posted from its
+/// page, and from the next read on as GitHub has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OwnReview {

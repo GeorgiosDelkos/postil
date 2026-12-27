@@ -1268,6 +1268,24 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const required = evaluated(true, { reviewDecision: "REVIEW_REQUIRED" });
   assert.deepEqual(says(required).slice(0, 3), ["attention", "fail", "review"]);
 
+  // Trivial, it waits for an approval all the same: the engineer's own, where it counts.
+  const trivial = { reviewDecision: "REVIEW_REQUIRED" };
+  assert.deepEqual(says(evaluated(false, trivial)).slice(0, 3), ["upcoming", null, "review"]);
+  assert.deepEqual(says(evaluated(false, { ...trivial, canApprove: true })).slice(0, 3), [
+    "attention",
+    null,
+    "review",
+  ]);
+
+  // Given already, and GitHub asks for one more: that is for someone else.
+  const ownReview = { headOid: "abc", verdict: "approve", at: 100 };
+  const approved = evaluated(false, { ...trivial, canApprove: true, ownReview });
+  assert.deepEqual(says(approved).slice(0, 3), ["upcoming", null, "wait"]);
+  assert.equal(
+    approved.stages.find((s) => s.id === "review_ci").headline,
+    "You approved it · GitHub asks for another approval",
+  );
+
   // With a review of Postil's under way or not posted, it says so too.
   const withReview = (extra) => {
     const reader = { id: "R9", kind: "pullRequest", status: "completed", stages: [], ...extra };
