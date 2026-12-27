@@ -16444,6 +16444,9 @@ test("a failed check's log is read when asked for, and shown under it", async (t
       { ...failed, name: "unit", detailsUrl: `${url}7` },
       { ...failed, name: "other", detailsUrl: "https://ci.example.com/1" },
       { name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: `${url}8` },
+      ...["build", "docs"].map((name) => ({ name, status: "COMPLETED", conclusion: "SUCCESS" })),
+      { name: "nightly", status: "COMPLETED", conclusion: "SKIPPED" },
+      { name: "bench", status: "COMPLETED", conclusion: "CANCELLED" },
     ],
     priority: "P3",
     priorityScore: 1,
@@ -16490,6 +16493,15 @@ test("a failed check's log is read when asked for, and shown under it", async (t
   assert.equal(await button.getAttribute("aria-label"), "Show log of unit");
   assert.deepEqual(asked, []);
 
+  // Those with nothing to do about them are one row, after the ones that failed or were cancelled.
+  const quiet = rows.getByText("3 passed, 1 skipped");
+  const lint = rows.getByText("lint", { exact: true });
+  await quiet.waitFor();
+  assert.equal(await lint.isVisible(), false);
+  assert.equal(await rows.getByText("bench", { exact: true }).isVisible(), true);
+  await quiet.click();
+  await lint.waitFor();
+
   await button.click();
   await rows.getByText("gh is offline").waitFor();
   isOffline = false;
@@ -16512,6 +16524,7 @@ test("a failed check's log is read when asked for, and shown under it", async (t
   await page.evaluate(() => window.postil.hubChanged());
   await page.locator("#hub .hub-label-chip", { hasText: /^bug$/ }).waitFor();
   await text.waitFor();
+  assert.equal(await lint.isVisible(), true);
   assert.deepEqual(asked, ["7", "7"]);
   await page.waitForFunction(() => document.querySelector("#hub .check-log-text").scrollTop === 40);
   assert.equal(await text.evaluate((node) => node === document.activeElement), true);

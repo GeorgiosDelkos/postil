@@ -13,6 +13,7 @@ import {
   filesLabel,
   formatAge,
   isConflictingPr,
+  isQuietCheck,
   laneLabel,
   needLight,
   prQuickFixAction,
@@ -25,10 +26,17 @@ import { openFirst } from "./runs-view-findings.js";
 import { effectiveStagePr, NO_REVIEW } from "./hub-stages.js";
 import { saysOf, markReadyPill, markReadyArmKey } from "./mark-ready.js";
 
+// From how many checks with nothing to do about them on they are one row, opened at a click: what
+// is wrong, and what the pull request is about, are not to be looked for under them.
+const QUIET_CHECKS_FOLDED = 4;
+// The pull requests whose quiet checks were opened, as `repoPath` and number.
+const openedChecks = new Set();
+
 // How ready pull request `prItem` is: `lights`, one each for its review, checks, tests and E2E
-// tests; `checks`, a row per check and why CI failed; and `ran`, whether there is anything of
-// its checks to say. `reviewHere` is what the Review light says where GitHub and the pull
-// request's own pipeline know of no review, and one is on record here (`reviewLightHere`).
+// tests; `checks`, a row per check (one for the many that passed) and why CI failed; and `ran`,
+// whether there is anything of its checks to say. `reviewHere` is what the Review light says
+// where GitHub and the pull request's own pipeline know of no review, and one is on record here
+// (`reviewLightHere`).
 function readinessOf(prItem, reviewHere = null) {
   const readiness = summarizePrReadiness(prItem);
   const { none, submitted } = readiness.review;
@@ -47,14 +55,20 @@ function readinessOf(prItem, reviewHere = null) {
     lamp("E2E", "sparkles", readiness.e2e),
   ]);
 
-  const rows = readiness.sortedChecks.flatMap((check) => {
+  const { sortedChecks } = readiness;
+  const rowsOf = (check) => {
     const bucket = checkBucket(check);
     const log = bucket === "failed" ? checkLog(prItem, check) : null;
     const url = webUrl(check.detailsUrl);
     const row = checkRow(bucket, check.name, check.workflowName, url, log?.button);
 
     return log ? [row, log.box] : [row];
-  });
+  };
+  const quiet = sortedChecks.filter(isQuietCheck);
+  const isFolded = quiet.length >= QUIET_CHECKS_FOLDED;
+  const shown = isFolded ? sortedChecks.filter((check) => !isQuietCheck(check)) : sortedChecks;
+  const rows = shown.flatMap(rowsOf);
+  if (isFolded) rows.push(quietChecks(prItem, quiet, quiet.flatMap(rowsOf)));
   if (isConflictingPr(prItem)) {
     rows.unshift(checkRow("failed", "Merge conflicts", "with the base branch"));
   }
@@ -71,6 +85,32 @@ function readinessOf(prItem, reviewHere = null) {
   }
 
   return { lights, checks, ran: rows.length > 0 };
+}
+
+// The `rows` of the `checks` of `prItem` with nothing to do about them, under one that counts them.
+function quietChecks(prItem, checks, rows) {
+  const passed = checks.filter((check) => checkBucket(check) === "passed").length;
+  const skipped = checks.length - passed;
+  const says = [passed && `${passed} passed`, skipped && `${skipped} skipped`];
+  const key = `${prItem.repoPath}\n${prItem.number}`;
+  const bucket = passed > 0 ? "passed" : "skipped";
+  const head = el("summary", `row-line tone-${CHECK_TONE[bucket]}`);
+  head.dataset.focusKey = "quiet-checks";
+  head.append(
+    uiIcon(CHECK_ICON[bucket]),
+    el("span", "row-name", says.filter(Boolean).join(", ")),
+    uiIcon("chevronDown", "check-chevron"),
+  );
+
+  const fold = el("details", "check-quiet");
+  fold.open = openedChecks.has(key);
+  fold.append(head, ...rows);
+  fold.addEventListener("toggle", () => {
+    if (fold.open) openedChecks.add(key);
+    else openedChecks.delete(key);
+  });
+
+  return fold;
 }
 
 // One check, how it stands (`bucket`, hub.js `checkBucket`), and the ways to its log: `logButton`,
