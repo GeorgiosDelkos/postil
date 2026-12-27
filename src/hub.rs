@@ -432,6 +432,8 @@ pub(crate) struct HubRepoView {
     pub(crate) open_prs: usize,
     /// The kinds whose list GitHub cut: more are open than those here.
     pub(crate) cut_lists: Vec<WorkKind>,
+    /// The pull requests merged from this Postil since it started, by number.
+    pub(crate) merged_here: Vec<u64>,
     pub(crate) syncing: bool,
     pub(crate) last_synced: Option<u64>,
     pub(crate) error: Option<String>,
@@ -775,6 +777,9 @@ struct RepoSyncState {
     /// still lists them as drafts, until one lists them ready or [`CREATED_GRACE_SECS`]
     /// passes ([`keep_ready`]).
     marked_ready: Vec<(u64, u64)>,
+    /// Pull requests merged from Postil in this process, by number: the page says so of the
+    /// ones it asked for.
+    merged_here: Vec<u64>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -2734,6 +2739,7 @@ impl HubManager {
                 let held = state.items.len();
                 if let Some(pr) = pr_number {
                     state.record_closed(WorkKind::PullRequest, pr);
+                    state.merged_here.push(pr);
                 }
                 for &issue in &closed_issues {
                     state.record_closed(WorkKind::Issue, issue);
@@ -3026,6 +3032,15 @@ impl HubManager {
         self.read_state(repo_path, past) == Some(true)
     }
 
+    /// Whether `gh` was found, and whether it is still being looked for.
+    fn gh_standing(&self) -> (bool, bool) {
+        match self.agents.find_program("gh") {
+            agents::ProgramLookup::Found(_) => (true, false),
+            agents::ProgramLookup::Scanning => (false, true),
+            agents::ProgramLookup::Missing => (false, false),
+        }
+    }
+
     /// Current view of all monitored repos and the priority-ranked queue for selected repos.
     pub(crate) fn view(&self) -> HubView {
         struct RepoSnapshot {
@@ -3036,15 +3051,12 @@ impl HubManager {
             open_issues: usize,
             open_prs: usize,
             cut_lists: Vec<WorkKind>,
+            merged_here: Vec<u64>,
             /// A selected repository's items; none for another, which shows only its counts.
             items: Vec<HubItem>,
         }
 
-        let (gh_available, gh_scanning) = match self.agents.find_program("gh") {
-            agents::ProgramLookup::Found(_) => (true, false),
-            agents::ProgramLookup::Scanning => (false, true),
-            agents::ProgramLookup::Missing => (false, false),
-        };
+        let (gh_available, gh_scanning) = self.gh_standing();
 
         self.follow_file();
 
@@ -3067,6 +3079,7 @@ impl HubManager {
                         open_issues: count(WorkKind::Issue),
                         open_prs: count(WorkKind::PullRequest),
                         cut_lists: sync.map_or_default(|s| s.list_cut.cut_kinds()),
+                        merged_here: sync.map_or_default(|s| s.merged_here.clone()),
                         items: if entry.selected {
                             sync.map_or_default(|s| s.shown_items(now_secs()))
                         } else {
@@ -3089,6 +3102,7 @@ impl HubManager {
             open_issues,
             open_prs,
             cut_lists,
+            merged_here,
             items: mut repo_items,
         } in snapshot
         {
@@ -3113,6 +3127,7 @@ impl HubManager {
                 open_issues,
                 open_prs,
                 cut_lists,
+                merged_here,
                 syncing,
                 last_synced,
                 error,

@@ -91,7 +91,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const viewed = viewedFiles();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
-  const { ownReviewSection, numberButton, writtenOn, isCommented } = ownReviews({
+  const { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted } = ownReviews({
     redraw,
     headOf,
     showFile,
@@ -153,8 +153,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
-  // look at, and `rest`, the issues it is for, what was said of it, its changes, its words
-  // and the engineer's own review.
+  // look at, and `rest`, the issues it is for, its own words, what was said of it, its
+  // changes and the engineer's own review.
   // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
   // `within` the item whose page this is, an issue's for the pull request it is built in.
   function briefParts(item, { reviewed = false, isBusy = false, within = null } = {}) {
@@ -165,8 +165,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
       rest: [
         ...issuesSection(item, within),
-        ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
         aboutSection(item),
+        ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
         ...(isOpen ? ownReviewOnceKnown(item) : []),
       ],
     };
@@ -807,5 +807,5 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return drawn;
   }
 
-  return { briefParts };
+  return { briefParts, isUnposted };
 }

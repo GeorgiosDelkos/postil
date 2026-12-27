@@ -196,6 +196,7 @@ const PULL_WORK_TEXT = {
   opening: "Pushing the branch and opening the pull request…",
   pushing: "Pushing the new commits…",
   updating: "Updating the pull request on GitHub…",
+  merging: "Merging the pull request on GitHub…",
   checking: "Reading the pull request's state…",
   fixingCi: "Reading the failing checks and their logs…",
   runningCheck: "Running your check before Autopilot goes on…",

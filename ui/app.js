@@ -1257,6 +1257,8 @@ const runsMain = runsView({
   nextKey: (options) => hub.nextKey(options),
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
+  onMergeAsked: (pull) => hub.awaitMerge(pull),
+  mergeQuestion: (pull) => hub.mergeQuestion(pull),
   draftReviewStepOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.draftReviewStep(state.repo.root, prNumber) : null,
   onError: showError,
