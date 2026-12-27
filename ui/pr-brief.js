@@ -7,6 +7,7 @@ import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-
 import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
 import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
+import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
@@ -628,8 +629,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const row = el("details", "brief-issue");
     const head = el("summary");
     head.dataset.focusKey = `brief-issue:${issue.number}`;
-    const title = el("span", "brief-issue-title", issue.title);
-    title.title = issue.title;
+    const title = el("span", "brief-issue-title", plainTitle(issue.title));
+    title.title = plainTitle(issue.title);
     head.append(
       uiIcon("issue"),
       el("span", "brief-quiet", `${closes ? "Closes" : "Linked to"} #${issue.number}`),

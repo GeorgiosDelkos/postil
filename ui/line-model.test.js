@@ -324,6 +324,7 @@ test("a title shows its code without the marks", () => {
   assert.equal(plainTitle("`<` should be ``a`` in `b c`"), "< should be a in b c");
   assert.equal(plainTitle("a ` left open"), "a ` left open");
   assert.equal(plainTitle(undefined), "");
+  assert.equal(plainTitle("Bump \u202ea"), "Bump [U+202E]a");
 });
 
 test("a lane stands under the one it came from, in the group of the most pressing", () => {

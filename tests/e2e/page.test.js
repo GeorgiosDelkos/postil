@@ -15934,7 +15934,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     ...extra,
   });
   const issue = {
-    ...pull(12, "The action leaks", false, { body: "It must **close** its files." }),
+    ...pull(12, "The action leaks", false, {
+      body: "It must **close** its files, @\u200bann.\u202e",
+    }),
     kind: "issue",
     author: "ann",
     url: "https://github.com/o/r/issues/12",
@@ -16058,6 +16060,11 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.match(await asks.innerText(), /^Closes #12\s+The action leaks$/);
   await asks.locator("summary").click();
   await asks.locator("strong", { hasText: /^close$/ }).waitFor();
+  // What turns the text around is written out there too, and not the bot's mark after an "@".
+  assert.deepEqual(
+    await asks.locator(".unseen").evaluateAll((nodes) => nodes.map((node) => node.dataset.code)),
+    ["U+202E"],
+  );
 
   // Edited on GitHub, with nothing else new, it is drawn anew and stays open.
   items = items.map((each) =>

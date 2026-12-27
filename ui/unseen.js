@@ -6,6 +6,7 @@
 // and line separators but for a tab and the ends of lines: a carriage return alone, and U+2028,
 // end a line for a compiler and not for git.
 const UNSEEN = /(?![\t\n])[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+const UNSEEN_ONE = new RegExp(UNSEEN.source.replace("\\t", "\\t\\r"), "u");
 const JOINERS = "\u200c\u200d";
 const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]/u;
 // The scripts that write with joiners, which shape the letters around them, and those of their
@@ -22,6 +23,9 @@ const DRAWN_SIGN = /[\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2]/u;
 // What picks a form of the character before it.
 const SELECTOR = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 const HAN = /\p{Script=Han}/u;
+// What prose holds now and then: a place where a word may break or may not, and a mark that sets
+// the direction of what is next to it. Bots put one after an "@" so that nobody is notified.
+const OF_PROSE = /[\u00ad\u200b-\u200f\u2060\ufeff]/u;
 
 // Whether `char`, the character of `text` at `at` that `UNSEEN` found, does no more than writing
 // needs. `goesOn` when more follows `text` on its line.
@@ -47,13 +51,26 @@ function isOfWriting(text, at, char, goesOn) {
   return (char === "\u200d" && EMOJI.test(before)) || (JOINED.test(before) && JOINED.test(after));
 }
 
+// Whether `char`, at `at` in the prose `text`, is one of `OF_PROSE` standing alone: it hides
+// nothing there, where a row of them can spell out a message.
+function isAloneInProse(text, at, char) {
+  if (!OF_PROSE.test(char)) return false;
+
+  const before = Array.from(text.slice(Math.max(0, at - 2), at)).at(-1) ?? "";
+  const after = Array.from(text.slice(at + 1, at + 3))[0] ?? "";
+
+  return !UNSEEN_ONE.test(before) && !UNSEEN_ONE.test(after);
+}
+
 // `text` in parts, in its order: a string, or `{ char, code }` for a character that is not drawn,
-// `code` its name ("U+202E"). `goesOn` when more follows `text` on its line.
-export function seenParts(text, goesOn = false) {
+// `code` its name ("U+202E"). `goesOn` when more follows `text` on its line; `isProse` when it is
+// words and not code, where one of `OF_PROSE` alone is left as it is.
+export function seenParts(text, goesOn = false, isProse = false) {
   const parts = [];
   let from = 0;
   for (const { 0: char, index } of text.matchAll(UNSEEN)) {
     if (isOfWriting(text, index, char, goesOn)) continue;
+    if (isProse && isAloneInProse(text, index, char)) continue;
 
     if (index > from) parts.push(text.slice(from, index));
     const code = `U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
@@ -66,8 +83,8 @@ export function seenParts(text, goesOn = false) {
 }
 
 // `text` with each character that is not drawn written out, "[U+202E]".
-export const written = (text) =>
-  seenParts(text)
+export const written = (text, isProse = false) =>
+  seenParts(text, false, isProse)
     .map((part) => (part.code === undefined ? part : `[${part.code}]`))
     .join("");
 

@@ -3,7 +3,7 @@
 // markup. dagre (dagre.js) lays out the flowcharts and state diagrams.
 
 import { loadDagre } from "./dagre.js";
-import { el, plainButton } from "./dom.js";
+import { el, plainButton, seenCode } from "./dom.js";
 import { directionNamed, parseFlowchart, parseStateDiagram } from "./mermaid-flowchart.js";
 import { renderFlowchartSvg } from "./mermaid-flowchart-view.js";
 import { parseSequence } from "./mermaid-sequence.js";
@@ -52,7 +52,7 @@ export function renderMermaidBlock(source) {
   bar.append(toggle);
 
   const stage = el("div", "md-mermaid-stage");
-  const pre = el("pre", "run-code", source);
+  const pre = seenCode("pre", "run-code", source);
   pre.hidden = true;
 
   let showingSource = false;

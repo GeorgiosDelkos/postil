@@ -3,6 +3,7 @@
 import { hero, lamps, pill, mainPill } from "./cockpit-parts.js";
 import { checkLog } from "./check-log.js";
 import { el, plainButton, webUrl } from "./dom.js";
+import { plainTitle } from "./line-model.js";
 import { uiIcon } from "./ui-icons.js";
 import {
   briefOf,
@@ -255,7 +256,7 @@ export function buildReviewStage(item, stage, can = {}) {
     ...changesRows(prHub, can.onChanges),
   );
   if (prHub && can.onOpenPr) {
-    const title = prHub.title || "Pull request";
+    const title = plainTitle(prHub.title) || "Pull request";
     const icon = isDraft ? "prDraft" : "pr";
     rows.append(reviewRow("pr", icon, `PR #${prHub.number}`, title, "rest", can.onOpenPr));
   }

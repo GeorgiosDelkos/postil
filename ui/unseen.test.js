@@ -35,6 +35,17 @@ test("code, other scripts and emoji are left as they are", () => {
   }
 });
 
+test("a mark alone in prose is left as it is, and a row of them is written out", () => {
+  const left = ["@\u200brenovate-bot", "\ufeff| a |", "co\u00adoperate", "a\u200b\r\nb"];
+  for (const text of left) {
+    assert.equal(written(text, true), text);
+    assert.equal(hasUnseen(text), true);
+  }
+
+  assert.equal(written("ok\u200b\u200c\u200b", true), "ok[U+200B][U+200C][U+200B]");
+  assert.equal(written("a\u202eb \u{e0041}", true), "a[U+202E]b [U+E0041]");
+});
+
 test("a carriage return ends a line only where nothing follows on it", () => {
   assert.deepEqual(seenParts("// ok\r"), ["// ok\r"]);
   assert.deepEqual(seenParts("// ok\r", true), ["// ok", { char: "\r", code: "U+000D" }]);

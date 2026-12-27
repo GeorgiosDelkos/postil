@@ -4,6 +4,7 @@
 
 import { iconButton, pill } from "./cockpit-parts.js";
 import { el, plainButton } from "./dom.js";
+import { plainTitle } from "./line-model.js";
 import { actOnSecondClick } from "./second-click.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -156,9 +157,9 @@ function eventRow(sheet, event, openEvent) {
   text.append(
     el("span", "hub-event-repo", event.repoName),
     el("span", "hub-event-number", ` #${event.number}`),
-    el("span", "hub-event-title", ` · ${event.title}`),
+    el("span", "hub-event-title", ` · ${plainTitle(event.title)}`),
   );
-  text.title = `${event.repoName} #${event.number} · ${event.title}`;
+  text.title = `${event.repoName} #${event.number} · ${plainTitle(event.title)}`;
 
   // A summary may quote an agent's command at length (#339): it is cut inside the row, so
   // the item and the age stay in sight, and given whole on hover.
