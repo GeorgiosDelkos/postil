@@ -83,6 +83,39 @@ export function selectedUnpublishedSubIssues(plan) {
   return (plan?.subIssues ?? []).filter((s) => s.included !== false && !s.issueNumber);
 }
 
+// The issue `plan` was published as: the one that holds it whole, or its sub-issues' parent, as
+// the server has it (src/site/plan_routes.rs, `published_parent`).
+export function publishedParent(plan) {
+  const holds = (issue) => issue.role === "parent" || issue.role === "issue";
+
+  return (plan?.publishedIssues ?? []).find(holds) ?? null;
+}
+
+// The sub-issues still to make of a plan whose issue is on GitHub, such as those of a split that
+// stopped halfway. None for a plan not published yet.
+export function splitRemainder(plan) {
+  return publishedParent(plan) ? selectedUnpublishedSubIssues(plan) : [];
+}
+
+// The sub-issues of a plan that are not among the issues it was published as.
+export function subIssuesNotPublished(plan) {
+  const made = new Set((plan?.publishedIssues ?? []).map((issue) => issue.number));
+
+  return (plan?.subIssues ?? []).filter((sub) => !made.has(sub.issueNumber));
+}
+
+// What the server made of a plan on GitHub, `issues` of `api/plans/publish`, in words.
+export function publishedWords(issues) {
+  const subs = issues.filter((issue) => issue.role === "sub-issue");
+  const main = issues.find((issue) => issue.role !== "sub-issue");
+  const numbers = subs.map((issue) => `#${issue.number}`).join(", ");
+  if (!main) return `Published ${numbers}.`;
+
+  return subs.length > 0
+    ? `Published #${main.number}, with ${numbers} under it.`
+    : `Published #${main.number}.`;
+}
+
 // Formats a PlanDocument as GitHub-flavored Markdown with alerts for the center Preview pane.
 export function planDocumentToMarkdown(plan) {
   const doc = plan?.document;
@@ -163,9 +196,7 @@ export function primaryPublishedIssue(plan) {
   if (!plan) return null;
   if (plan.sourceIssue) return plan.sourceIssue;
 
-  const list = plan.publishedIssues ?? [];
-
-  return list.find((i) => i.role === "parent" || i.role === "issue") ?? list[0] ?? null;
+  return publishedParent(plan) ?? plan.publishedIssues?.[0] ?? null;
 }
 
 // A plan's name where it stands beside issues and their priorities: its id is `P<n>`

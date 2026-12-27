@@ -7,7 +7,11 @@ import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { formatAge } from "./hub.js";
 import { whoRuns } from "./effort.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
-import { PLAN_QUICK_ACTIONS, planDocumentToMarkdown } from "./plan-helpers.js";
+import {
+  PLAN_QUICK_ACTIONS,
+  planDocumentToMarkdown,
+  subIssuesNotPublished,
+} from "./plan-helpers.js";
 
 export function planParts({
   ui,
@@ -48,7 +52,7 @@ export function planParts({
       box.append(row);
     }
 
-    for (const sub of plan.subIssues ?? []) box.append(buildSubIssue(plan, sub));
+    for (const sub of subIssuesNotPublished(plan)) box.append(buildSubIssue(plan, sub));
 
     const tools = el("div", "plan-tools");
     const add = pill("Add one", () => addSubIssue(plan), {
@@ -340,7 +344,7 @@ export function planParts({
   }
 
   function peeksOf(plan) {
-    const subs = (plan.subIssues ?? []).length + (plan.publishedIssues ?? []).length;
+    const issues = (plan.publishedIssues ?? []).length + subIssuesNotPublished(plan).length;
     const draw = () =>
       plan.document
         ? markdownView(planDocumentToMarkdown(plan), "hub-prose plan-preview", mdOptsFor(plan))
@@ -354,7 +358,13 @@ export function planParts({
         label: "What the judge says",
         draw: () => buildJudge(plan),
       },
-      { key: "issues", icon: "issue", label: "Issues", count: subs, draw: () => buildIssues(plan) },
+      {
+        key: "issues",
+        icon: "issue",
+        label: "Issues",
+        count: issues,
+        draw: () => buildIssues(plan),
+      },
       {
         key: "talk",
         icon: "ask",

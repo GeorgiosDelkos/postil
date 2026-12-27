@@ -19,6 +19,7 @@ import {
   isPlanReadyToPublish,
   planTag,
   primaryPublishedIssue,
+  splitRemainder,
   turnState,
 } from "./plan-helpers.js";
 import { planParts } from "./plan-parts.js";
@@ -112,6 +113,7 @@ export function planView({
     isEditDraftDirty,
     isBusy,
     render,
+    reread: () => void load({ background: true }),
     onLaunchLane,
     onError,
     onNotice,
@@ -345,6 +347,10 @@ export function planView({
       const who = plan.lastErrorRole === "judge" ? "judge" : "planner";
 
       return { tone: "fail", icon: "alertCircle", title: `The ${who} stopped` };
+    }
+    const left = splitRemainder(plan).length;
+    if (left > 0) {
+      return { tone: "you", icon: "issue", title: `${countText(left, "issue")} still to publish` };
     }
     if (plan.publishedIssues?.length) {
       const number = primaryPublishedIssue(plan)?.number ?? "";
