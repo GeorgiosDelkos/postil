@@ -10,6 +10,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   itemHasPr,
+  ownWorkNoticeOf,
   planGateOf,
   resolveEmbeddedTarget,
   reviewEmbedsWork,
@@ -84,7 +85,6 @@ export function itemPage({
     const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
     // Gone, pushed or let go of: a later fix starts from where its push leads again.
     if (!fix) ui.fixShownByItem.delete(selected.id);
-    renderFixNotice(dom, selected, fix);
     const embeddedTarget = fix?.shown
       ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
       : resolveEmbeddedTarget(selected, activeStage, {
@@ -104,6 +104,12 @@ export function itemPage({
     const showReviewToggle =
       activeStage?.id === "review_ci" && Boolean(availEmbedKey) && hasPrForSubToggle;
     const showMergeToggle = activeStage?.id === "merge" && Boolean(availEmbedKey);
+    // Whether the other side of the page is the work that built or fixed it.
+    const besideWork = showReviewToggle && reviewEmbedsWork(selected, { localPipelineIds });
+    const ownWork = besideWork
+      ? ownWorkNoticeOf(selected, activeStage, Boolean(embeddedTarget))
+      : null;
+    renderFixNotice(dom, selected, fix ?? ownWork);
 
     // The two ways to look at the stage, for one that has two.
     let modes = [];
@@ -116,7 +122,7 @@ export function itemPage({
       ]);
     } else if (showReviewToggle) {
       // Beside the work that built or fixed it, its own page is the review, and comes first.
-      const sides = reviewEmbedsWork(selected, { localPipelineIds })
+      const sides = besideWork
         ? [
             ["ci", "Review"],
             ["embedded", "Work"],
@@ -359,7 +365,8 @@ export function itemPage({
   }
 
   // The row over a pull request's page that says a fix of it is not pushed, and leads to the
-  // fix's own thread, where Push is, or back to what the page showed.
+  // fix's own thread, where Push is, or back to what the page showed. One of the page's `own`
+  // work leads to the Work side.
   function renderFixNotice(dom, selected, fix) {
     const digest = JSON.stringify([selected.id, fix]);
     if (digest === ui.noticeDigest) return;
@@ -386,7 +393,8 @@ export function itemPage({
         ? "Open the fix's thread, to read it or drop it"
         : "Open the fix's thread, where its commits are pushed from";
     row.addEventListener("click", () => {
-      ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
+      if (fix.own) ui.reviewSubModeByItem.set(selected.id, "embedded");
+      else ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
       render();
     });
     keepFocus(dom.notice, () => dom.notice.replaceChildren(row));

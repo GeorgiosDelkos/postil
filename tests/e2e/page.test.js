@@ -16203,7 +16203,8 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   await page.route("**/api/runs", (route) =>
     route.fulfill({ json: { runs: runsList.map((r) => r.id), index: runsList, live: [] } }),
   );
-  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [fix, review] }));
+  const pipelines = [fix, review];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: pipelines }));
   await page.route(/api\/thread\?id=(R3|R9)/, (route) =>
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
@@ -16316,6 +16317,23 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   // The stage of that name aside.
   assert.equal(await hub.locator("button:not(.spine-stage)", { hasText: /^Merge$/ }).count(), 0);
   await hub.locator("button", { hasText: "Discard" }).first().waitFor();
+
+  // With no review after it, the fix is the page's own work. The red check opens the review
+  // side, which says what became of the fix and leads to the Work side.
+  pipelines.pop();
+  items[1] = pull(7, "Split the slot lock", { ...failing, headOid: "ccc", headAsOf: 1 });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::7`);
+  await outdated.waitFor();
+  assert.equal(
+    await outdated.locator(".sheet-row-text").textContent(),
+    "The last fix is out of date: the pull request moved on after it",
+  );
+  await outdated.click();
+  await hub.locator('.segment[aria-pressed="true"]', { hasText: "Work" }).waitFor();
+  assert.equal(await hub.locator(".item-notice .sheet-row").count(), 0);
 });
 
 test("an issue's evaluation says which open issue it repeats, quietly, where its summary is", async (t) => {

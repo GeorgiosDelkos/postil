@@ -300,6 +300,18 @@ export function fixNoticeOf(item, stage, chose = null) {
   return { pipelineId: fix.pipelineId, text, shown, outdated: Boolean(fix.outdated) };
 }
 
+// What the Review stage says of its own work, the other side of its page, while that work is not
+// `shown`: its commits were made on a head the pull request moved on from, so no push can send
+// them and nothing else here tells of them. As `fixNoticeOf`, with `own`, or null.
+export function ownWorkNoticeOf(item, stage, shown) {
+  if (shown || stage?.id !== "review_ci" || stageCommitsState(item) !== "outdated") return null;
+
+  const work = item.kind === "pr" ? "last fix" : "last work";
+  const text = `The ${work} is out of date: the pull request moved on after it`;
+
+  return { pipelineId: item.pipeline?.id ?? null, text, shown: false, outdated: true, own: true };
+}
+
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is
 // unless a pipeline of the pull request's own, its review or its fix, is there to show, and
 // while the work's own run waits for an answer. That side is then the way back to the work, and

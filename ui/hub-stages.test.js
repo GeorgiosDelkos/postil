@@ -14,6 +14,7 @@ import {
   stageCommitsState,
   itemHasPr,
   lastRunSummary,
+  ownWorkNoticeOf,
   planGateOf,
   prArrivals,
   pushesLanded,
@@ -1634,6 +1635,38 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
   assert.equal(fixNoticeOf({ ...item, unpushedFix: null }, waits), null);
   assert.equal(fixNoticeOf({ ...item, isActiveRepo: false }, waits), null);
   assert.equal(fixNoticeOf(null, waits), null);
+});
+
+test("the Review stage says its own work is out of date, while that work is not shown", () => {
+  const stage = { id: "review_ci" };
+  const itemAt = (head, extra = {}) => ({
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { headOid: head, headAsOf: 2 },
+    pipeline: { id: "R3", status: "completed", writablePr: true },
+    thread: {
+      id: "R3",
+      state: "open",
+      tip: "b",
+      pullRequest: { state: "open", lastPushed: "a", lastPushedAt: 1 },
+    },
+    ...extra,
+  });
+  assert.deepEqual(ownWorkNoticeOf(itemAt("c"), stage, false), {
+    pipelineId: "R3",
+    text: "The last fix is out of date: the pull request moved on after it",
+    shown: false,
+    outdated: true,
+    own: true,
+  });
+  assert.equal(ownWorkNoticeOf(itemAt("c"), stage, true), null);
+  assert.equal(ownWorkNoticeOf(itemAt("c"), { id: "merge" }, false), null);
+  // Not pushed yet, or on GitHub already.
+  assert.equal(ownWorkNoticeOf(itemAt("a"), stage, false), null);
+  assert.equal(ownWorkNoticeOf(itemAt("b"), stage, false), null);
+
+  const issue = itemAt("c", { kind: "issue", hubItem: null, linkedPrItem: itemAt("c").hubItem });
+  assert.match(ownWorkNoticeOf(issue, stage, false).text, /^The last work is out of date/);
 });
 
 // #245: an issue of another repository whose pipeline waits at its Plan Gate, a Planning Mode
