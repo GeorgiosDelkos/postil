@@ -3991,6 +3991,24 @@ test("with two repositories, a review and a decision of the one not open say wha
     url: "https://github.com/o/api/pull/21",
     pipeline: { ...asking.pipeline, id: "R16", kind: "pullRequest", number: 21, writablePr: true },
   };
+  const url = "https://github.com/o/api/pull/23";
+  const fixed = {
+    ...review,
+    number: 23,
+    title: "Round the fee",
+    url,
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }],
+    pipeline: {
+      ...asking.pipeline,
+      id: "R18",
+      kind: "pullRequest",
+      number: 23,
+      writablePr: true,
+      status: "completed",
+      decision: null,
+      pullRequest: { url, state: "open", isDraft: false, hasUnpushedCommits: true },
+    },
+  };
   await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -4001,7 +4019,7 @@ test("with two repositories, a review and a decision of the one not open say wha
           { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
           { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
         ],
-        items: [review, posted, deciding, asking, fixing],
+        items: [review, posted, deciding, asking, fixing, fixed],
         events: [],
         unreadEvents: 0,
       },
@@ -4036,6 +4054,11 @@ test("with two repositories, a review and a decision of the one not open say wha
   // Fix, once picked, leads: it starts from here.
   await hub.getByRole("button", { name: "Fix", exact: true }).click();
   await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
+
+  // Fixed, its commits are pushed before another fix starts, though its checks still fail.
+  await openLane(page, "pr:/api::23");
+  await hub.getByText("Unpushed fixes ready to push").first().waitFor();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
 
   await openLane(page, "pr:/api::19");
   await hub.getByText("PR review ready · 2 findings").first().waitFor();

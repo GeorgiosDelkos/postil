@@ -173,6 +173,10 @@ pub(crate) struct HubItem {
     /// How it is merged where its repository allows no merge commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) merge_method: Option<github::MergeMethod>,
+    /// Whether the engineer's approval of it counts on GitHub: someone else opened it, and they
+    /// can write to the repository.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) can_approve: bool,
     /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
     /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
@@ -266,8 +270,8 @@ pub(crate) struct HubItem {
     pub(crate) head_as_of: Option<u64>,
 }
 
-/// The engineer's own approval of a pull request, or request for changes to it, posted from its
-/// page. It stands until GitHub is read again, whose own decision then has it.
+/// The engineer's own approval of a pull request, or request for changes to it: posted from its
+/// page, and from the next read on as GitHub has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OwnReview {
@@ -802,6 +806,9 @@ struct RepoSyncState {
     /// already syncing asked for one. Taken when a fetch starts, and set again by a sync that
     /// fails, whose fetch never landed.
     full_fetch_wanted: bool,
+    /// A sync was asked for while one was under way: another follows it, unless that one's fetch
+    /// took `full_fetch_wanted` after it was asked.
+    asked_again: bool,
     /// The pull requests Postil changed lately, whose checks are waited for ([`follow`]).
     followed: Vec<follow::Followed>,
     /// The fetch under way took `full_fetch_wanted`: a sync that fails owes it still.
@@ -2140,6 +2147,18 @@ impl HubManager {
         self.sync_paths(paths, use_memory, true);
     }
 
+    /// Whether the sync of `path` that just ended was asked for once more after its fetch began: it
+    /// may have read GitHub before the change that asked. One that failed is retried in its time.
+    fn takes_another(&self, path: &str) -> bool {
+        let mut inner = lock(&self.inner);
+        let Some(state) = inner.by_path.get_mut(path) else {
+            return false;
+        };
+        let asked = std::mem::take(&mut state.asked_again);
+
+        asked && state.full_fetch_wanted && state.error.is_none()
+    }
+
     fn sync_paths(&self, paths: Vec<String>, use_memory: bool, force: bool) {
         let jobs: Vec<(String, u64)> = {
             let mut inner = lock(&self.inner);
@@ -2149,6 +2168,7 @@ impl HubManager {
                     // One under way may take the events shortcut: the next one does not.
                     if force && let Some(entry) = inner.by_path.get_mut(&path) {
                         entry.full_fetch_wanted = true;
+                        entry.asked_again = true;
                     }
                     continue;
                 }
@@ -2193,6 +2213,9 @@ impl HubManager {
 
                             drop(inner);
                             (manager.notify)();
+                        }
+                        if manager.takes_another(&path) {
+                            manager.sync_paths(vec![path], use_memory, true);
                         }
                     }
                 });

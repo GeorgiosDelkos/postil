@@ -1160,6 +1160,38 @@ fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
     assert!(!fake.calls().is_empty(), "gh was asked");
 }
 
+/// The one under way may have read GitHub before the change that asks: an approval just posted
+/// would wait a whole interval to be read.
+#[test]
+fn a_sync_asked_for_while_one_reads_github_follows_it_at_once() {
+    let fake = synced_fake("hub-sync-asked-again");
+    monitor(&fake);
+    let lists = count_calls(&fake, "issue list");
+
+    let bin = fake.dir.path().join("bin");
+    fs::write(bin.join("issues.hold"), "").unwrap();
+    fake.hub.sync_repo(&fake.repo, false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let until = |lists: usize| {
+        while count_calls(&fake, "issue list") < lists {
+            assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    until(lists + 1);
+
+    // However often it is asked meanwhile, one follows.
+    fake.hub.sync_repo(&fake.repo, false);
+    fake.hub.sync_repo(&fake.repo, false);
+    assert_eq!(count_calls(&fake, "issue list"), lists + 1);
+    fs::remove_file(bin.join("issues.hold")).unwrap();
+
+    until(lists + 2);
+    wait_idle(&fake);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(count_calls(&fake, "issue list"), lists + 2);
+}
+
 #[test]
 fn an_item_missing_past_the_end_of_a_full_list_may_still_be_open() {
     let hub = super::tests::test_manager();
@@ -3687,6 +3719,9 @@ fn the_engineers_own_review_stands_until_github_is_read_after_it() {
     assert_eq!(kept(approved(), pull(None, "a"), 90), Some(Approve));
     assert_eq!(kept(approved(), pull(None, "a"), 101), None);
     assert_eq!(kept(approved(), pull(None, "b"), 90), None);
+
+    // GitHub has it too, however long ago it was posted.
+    assert_eq!(kept(pull(None, "a"), approved(), 101), Some(Approve));
 
     // Taken from another window's cache, the older word gives way to the newer.
     let asked = pull(Some((RequestChanges, 110)), "a");

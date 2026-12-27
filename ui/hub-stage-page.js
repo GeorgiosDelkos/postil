@@ -405,7 +405,9 @@ export function stagePages({
     const lead = readiness.acts.find(
       (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
     );
-    const there = active || lead || ui.prMode === "fix" ? null : reviewThere(at);
+    // A finished fix is pushed before another starts, though failing checks open the page on Fix.
+    const picksFix = ui.prMode === "fix" && stage.next !== "push";
+    const there = active || lead || picksFix ? null : reviewThere(at);
     if (lead || there) {
       for (const act of starts) act.classList.remove("is-main", "dock-main", "tone-cyan");
     }

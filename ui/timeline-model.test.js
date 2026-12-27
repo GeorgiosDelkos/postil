@@ -819,6 +819,13 @@ test("the engineer's own review of a pull request counts for the commit it is of
   assert.deepEqual(says(approve), ["merge", "done"]);
   assert.deepEqual(says(approve, { headOid: "b" }), ["review", "attention"]);
   assert.deepEqual(says({ verdict: "requestChanges" }), ["fix", "attention"]);
+  // Posted with a review's findings, it is those that are to be fixed.
+  const withFindings = reviewStanding({
+    prItem: { headOid: "a", ownReview: { headOid: "a", at: 100, verdict: "requestChanges" } },
+    submitted: { verdict: "requestChanges", submittedAt: 100 },
+    posted: { postedUnfixedFindingsCount: 3 },
+  });
+  assert.deepEqual([withFindings.source, withFindings.findings], ["posted", 3]);
   // Another's request for changes stands beside an approval.
   assert.deepEqual(says(approve, { reviewDecision: "CHANGES_REQUESTED" }), ["fix", "attention"]);
 
@@ -1267,6 +1274,26 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   ]);
   const required = evaluated(true, { reviewDecision: "REVIEW_REQUIRED" });
   assert.deepEqual(says(required).slice(0, 3), ["attention", "fail", "review"]);
+
+  // Trivial, it waits for an approval all the same: the engineer's own, where it counts.
+  const trivial = { reviewDecision: "REVIEW_REQUIRED" };
+  assert.deepEqual(says(evaluated(false, trivial)).slice(0, 3), ["upcoming", null, "review"]);
+  assert.deepEqual(says(evaluated(false, { ...trivial, canApprove: true })).slice(0, 3), [
+    "attention",
+    null,
+    "review",
+  ]);
+
+  // Given already, and GitHub asks for one more: that is for someone else.
+  const ownReview = { headOid: "abc", verdict: "approve", at: 100 };
+  const approvedByYou = evaluated(false, { ...trivial, canApprove: true, ownReview });
+  assert.deepEqual(says(approvedByYou).slice(0, 3), ["upcoming", null, "wait"]);
+  const reviewSays = ({ stages }) => stages.find((s) => s.id === "review_ci").headline;
+  assert.equal(reviewSays(approvedByYou), "You approved it", "GitHub was not read since");
+  assert.equal(
+    reviewSays(evaluated(false, { ...trivial, ownReview, headAsOf: 101 })),
+    "You approved it · GitHub asks for another approval",
+  );
 
   // With a review of Postil's under way or not posted, it says so too.
   const withReview = (extra) => {

@@ -322,9 +322,20 @@ export function buildReviewAndCiStage({
       state = "upcoming";
       next = standing.state === "done" ? "wait" : "review";
       headline = hold.says;
-      if (next === "review" && reviewNeed(prItem) === "review") {
+      const need = reviewNeed(prItem);
+      if (next === "review" && need === "review") {
         state = "attention";
         tone = "fail";
+      } else if (next === "review" && prItem.canApprove && need !== "evaluating") {
+        // The engineer's own approval is what it waits for, not only someone else's.
+        state = "attention";
+        headline = `${hold.says} · yours counts`;
+      } else if (engineerSays === "done") {
+        // Until GitHub was read after it, what GitHub makes of the approval is not known.
+        const isRead = (prItem.headAsOf ?? 0) >= prItem.ownReview.at;
+        headline = isRead
+          ? "You approved it · GitHub asks for another approval"
+          : "You approved it";
       }
     } else if (prOpen && hold) {
       state = hold.waits ? "active" : "attention";

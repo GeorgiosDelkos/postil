@@ -537,14 +537,16 @@ export function summarizePrReadiness(item) {
     review = { label: "Approved", detail: "Approved on GitHub", tone: "done" };
   } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
     review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
+  } else if ((pipe?.status === "running" || pipe?.status === "awaitingGate") && !pipe.writablePr) {
+    review = { label: "Reviewing…", detail: `${pipe.id} in progress`, tone: "accent" };
   } else if (own === "approve") {
-    review = { label: "Approved", detail: "Approved by you", tone: "done" };
+    // Where GitHub asks for more than one approval, it is not approved yet.
+    const label = item.reviewDecision === "REVIEW_REQUIRED" ? "Approved by you" : "Approved";
+    review = { label, detail: "Approved by you", tone: "done" };
   } else if (pipe?.prReviewSubmitted) {
     review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done", submitted: true };
   } else if (pipe?.status === "completed" && !pipe.writablePr) {
     review = { label: "Review ready", detail: `${pipe.id} ready to submit`, tone: "accent" };
-  } else if ((pipe?.status === "running" || pipe?.status === "awaitingGate") && !pipe.writablePr) {
-    review = { label: "Reviewing…", detail: `${pipe.id} in progress`, tone: "accent" };
   } else {
     review = {
       label: "Not reviewed",

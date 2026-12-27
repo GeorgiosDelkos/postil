@@ -288,7 +288,9 @@ Rules for this app:
   waits for ever for what someone must do, and a rule that waits for checks still running or
   failing is not named, as the checks are. Merge
   does not lead then, though it stays at hand: an owner may be let past a rule. What GitHub or
-  someone else goes on with waits; the rest is under You. A check that waits for a deployment to
+  someone else goes on with waits; the rest is under You, and so is a pull request that waits
+  for an approval the engineer can give: someone else's, in a repository they write to
+  (`canApprove`), until they reviewed it. A check that waits for a deployment to
   be approved is one for someone to act on, not a running one. The Checks light counts only the
   checks that passed as passed.
   - The full fetch reads this from `gh pr list` (`mergeStateStatus`, `autoMergeRequest`), and

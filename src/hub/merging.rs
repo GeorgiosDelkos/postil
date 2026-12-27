@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::github::MergeMethod;
-use crate::hub::HubItem;
+use crate::github::{MergeMethod, PrReviewVerdict};
 use crate::hub::blocked::RepoId;
+use crate::hub::{HubItem, OwnReview};
 use crate::lane::WorkKind;
+use crate::usage::parse_rfc3339_secs;
 
 /// The most of a merge queue's entries read: more than a queue builds at once.
 const MAX_QUEUED: usize = 100;
@@ -24,7 +25,8 @@ const APPROVED: &str = "APPROVED";
 const ASKED: &str = "CHANGES_REQUESTED";
 
 /// Marks each pull request of `items` with whether it is in the default branch's merge queue,
-/// with the way it is merged where the repository allows no merge commit, with what its reviews
+/// with the way it is merged where the repository allows no merge commit, with whether the
+/// engineer's approval counts and what they said of it, with what its reviews
 /// come to where GitHub gives no decision, and with the issues GitHub links it to.
 /// `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or `None`. Unread, each keeps
 /// what it had in `prev`.
@@ -43,11 +45,13 @@ pub(super) fn mark_merging(
 
     let (host, owner, name) = own.parts();
     let query = format!(
-        "query {{ repository(owner: \"{owner}\", name: \"{name}\") {{ mergeCommitAllowed \
+        "query {{ repository(owner: \"{owner}\", name: \"{name}\") {{ viewerPermission \
+         mergeCommitAllowed \
          squashMergeAllowed rebaseMergeAllowed mergeQueue {{ entries(first: {MAX_QUEUED}) {{ \
          nodes {{ pullRequest {{ number }} }} }} }} pullRequests(states: OPEN, first: {MAX_PULLS}, \
-         orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ nodes {{ number \
+         orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ nodes {{ number viewerDidAuthor \
          latestOpinionatedReviews(first: {MAX_REVIEWERS}, writersOnly: true) {{ nodes {{ state \
+         submittedAt viewerDidAuthor \
          commit {{ oid }} }} }} closingIssuesReferences(first: {MAX_LINKS}) {{ nodes {{ number repository {{ \
          nameWithOwner }} }} }} }} }} }} }}"
     );
@@ -75,6 +79,7 @@ pub(super) fn mark_merging(
         }
         item.merge_method =
             repository.map_or_else(|| before.and_then(|before| before.merge_method), method_of);
+        mark_own(item, before, repository);
         item.github_links = links
             .remove(&item.number)
             .or_else(|| before.map(|before| before.github_links.clone()))
@@ -117,6 +122,58 @@ fn reviews_in(repository: &Value) -> HashMap<u64, Vec<(&str, &str)>> {
     }
 
     out
+}
+
+/// Marks pull request `item` with what the engineer last said of it, an approval or a request for
+/// changes not dismissed since, and with whether an approval of theirs would count: GitHub lets
+/// no one approve their own, and an approval of an older commit counts already while it stands.
+/// What `repository` does not tell is as it was `before`: of one who cannot write to it, GitHub
+/// lists no review here.
+fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Value>) {
+    item.own_review = before.and_then(|before| before.own_review.clone());
+    item.can_approve = before.is_some_and(|before| before.can_approve);
+
+    let Some(repository) = repository else { return };
+    let Some(permission) = repository["viewerPermission"].as_str() else {
+        return;
+    };
+    if !matches!(permission, "ADMIN" | "MAINTAIN" | "WRITE") {
+        item.can_approve = false;
+
+        return;
+    }
+
+    let pulls = repository["pullRequests"]["nodes"].as_array();
+    let pull = pulls
+        .into_iter()
+        .flatten()
+        .find(|pull| pull["number"].as_u64() == Some(item.number));
+    let Some(pull) = pull else { return };
+    let Some(reviews) = pull["latestOpinionatedReviews"]["nodes"].as_array() else {
+        return;
+    };
+
+    let own = reviews
+        .iter()
+        .find(|review| review["viewerDidAuthor"].as_bool() == Some(true));
+    let approved = own.is_some_and(|own| own["state"].as_str() == Some(APPROVED));
+    item.own_review = own.and_then(own_review);
+    item.can_approve = !approved && pull["viewerDidAuthor"].as_bool() == Some(false);
+}
+
+/// The approval or request for changes `review` is, or `None` when it was dismissed.
+fn own_review(review: &Value) -> Option<OwnReview> {
+    let verdict = match review["state"].as_str()? {
+        APPROVED => PrReviewVerdict::Approve,
+        ASKED => PrReviewVerdict::RequestChanges,
+        _ => return None,
+    };
+
+    Some(OwnReview {
+        head_oid: review["commit"]["oid"].as_str()?.to_owned(),
+        verdict,
+        at: parse_rfc3339_secs(review["submittedAt"].as_str()?)?,
+    })
 }
 
 /// What `reviews` come to for a pull request at `head`: changes asked for, until their reviewer
@@ -196,6 +253,13 @@ mod tests {
                 query.contains("owner: \"owner\", name: \"repo\""),
                 "{query}"
             );
+            for field in [
+                "viewerPermission",
+                "number viewerDidAuthor",
+                "submittedAt viewerDidAuthor",
+            ] {
+                assert!(query.contains(field), "{field} is not asked for: {query}");
+            }
 
             reply
         });
@@ -236,6 +300,85 @@ mod tests {
             marked(reply(true, true, Value::Null), &prev)[0].merge_method,
             None
         );
+    }
+
+    /// Pull request 7 is someone else's, with `reviews` as `(whether the engineer's, state)`, and 8
+    /// is the engineer's, who has `permission` in the repository.
+    fn reviewed(permission: &str, reviews: &[(bool, &str)]) -> Value {
+        let nodes: Vec<Value> = reviews
+            .iter()
+            .map(|(own, state)| {
+                json!({
+                    "state": state, "viewerDidAuthor": own, "commit": { "oid": "a" },
+                    "submittedAt": "1970-01-01T00:01:40Z",
+                })
+            })
+            .collect();
+        let of = |number: u64, own: bool, nodes: &[Value]| {
+            json!({
+                "number": number, "viewerDidAuthor": own,
+                "latestOpinionatedReviews": { "nodes": nodes },
+            })
+        };
+        let pulls = [of(7, false, &nodes), of(8, true, &[])];
+
+        json!({ "data": { "repository": {
+            "viewerPermission": permission, "pullRequests": { "nodes": pulls },
+        } } })
+    }
+
+    fn by_number(items: Vec<HubItem>) -> HashMap<(WorkKind, u64), HubItem> {
+        items
+            .into_iter()
+            .map(|item| ((item.kind, item.number), item))
+            .collect()
+    }
+
+    #[test]
+    fn an_approval_counts_of_someone_else_s_pull_request_by_one_who_writes_to_the_repository() {
+        let counts = |items: &[HubItem]| [items[0].can_approve, items[1].can_approve];
+
+        let items = marked(Some(reviewed("WRITE", &[])), &HashMap::new());
+        assert_eq!(counts(&items), [true, false]);
+        let prev = by_number(items);
+        assert_eq!(
+            counts(&marked(Some(reviewed("READ", &[])), &prev)),
+            [false; 2]
+        );
+        assert_eq!(counts(&marked(None, &prev)), [true, false], "not read");
+
+        // Given, it counts already, be it of an older commit; dismissed, it is asked for again.
+        let own = |state: &str| Some(reviewed("ADMIN", &[(false, APPROVED), (true, state)]));
+        assert_eq!(counts(&marked(own(APPROVED), &prev)), [false; 2]);
+        assert_eq!(counts(&marked(own("DISMISSED"), &prev)), [true, false]);
+    }
+
+    /// Where two approvals are required GitHub still asks for one after the engineer's own.
+    #[test]
+    fn what_the_engineer_said_is_read_from_github_until_it_is_dismissed_and_kept_when_unread() {
+        let own = |items: &[HubItem]| items[0].own_review.clone();
+        let approved = Some(OwnReview {
+            head_oid: "a".to_owned(),
+            verdict: PrReviewVerdict::Approve,
+            at: 100,
+        });
+
+        let reviews = [(false, ASKED), (true, APPROVED)];
+        let items = marked(Some(reviewed("WRITE", &reviews)), &HashMap::new());
+        assert_eq!(own(&items), approved);
+        assert_eq!(items[1].own_review, None);
+
+        // Not told, by a reply without the reviews or to one who cannot write, it is as it was.
+        let prev = by_number(items);
+        let mut partial = reviewed("WRITE", &[]);
+        partial["data"]["repository"]["pullRequests"]["nodes"][0]["latestOpinionatedReviews"] =
+            Value::Null;
+        for unread in [None, Some(partial), Some(reviewed("READ", &[]))] {
+            assert_eq!(own(&marked(unread, &prev)), approved);
+        }
+
+        let dismissed = Some(reviewed("WRITE", &[(true, "DISMISSED")]));
+        assert_eq!(own(&marked(dismissed, &prev)), None);
     }
 
     /// An issue linked by hand in the sidebar is in no word of the pull request; one of another
