@@ -17,6 +17,7 @@ import {
   editorDraft,
   hasActivePlanRun,
   isPlanReadyToPublish,
+  planStart,
   planTag,
   primaryPublishedIssue,
   splitRemainder,
@@ -42,6 +43,8 @@ export function planView({
   newIssue = null,
   canCreateIssue = () => false,
   onOpenHubIssue,
+  // Where issue `number` of a repository stands, as the Hub last read it (hub-model.js).
+  issueStanding = () => null,
   onLaunchLane,
   onError,
   onNotice,
@@ -103,6 +106,8 @@ export function planView({
   const agents = planAgents({ onChange: () => render() });
   const { plannerOf } = agents;
 
+  const issueStandings = (plan) => (number) => issueStanding(plan.repoPath, number);
+
   const actions = planActions({
     ui,
     upsertPlan,
@@ -114,6 +119,7 @@ export function planView({
     isBusy,
     render,
     reread: () => void load({ background: true }),
+    issueStandings,
     onLaunchLane,
     onError,
     onNotice,
@@ -143,6 +149,7 @@ export function planView({
     showPart,
     render,
     isBusy,
+    issueStandings,
     actions,
   });
 
@@ -462,6 +469,7 @@ export function planView({
       ui.modelsSeq,
       plannerOf(plan),
       agents.missing(),
+      planStart(plan, issueStandings(plan)),
       effortWord(getSettingsView?.()?.settings, "plan"),
       mdOptsFor(plan).files,
     ]);

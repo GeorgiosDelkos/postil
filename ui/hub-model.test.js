@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildUnifiedHubModel, openProjectOffHub, staleText, unifiedItemId } from "./hub-model.js";
+import {
+  buildUnifiedHubModel,
+  issueStanding,
+  openProjectOffHub,
+  staleText,
+  unifiedItemId,
+} from "./hub-model.js";
 import { unpushedFixOf } from "./hub-model-pipelines.js";
 import { shownOnHub } from "./hub-model-plans.js";
 import { waitingRunOf } from "./hub-model-runs.js";
@@ -518,6 +524,27 @@ test("a plan leaves with the issue it was published as, once that is read as clo
   assert.equal(plansShown({ subIssues: left }), 1, "part of it is not published");
   assert.equal(plansShown({}, 2000, [], ["issue"]), 1, "the list was cut");
   assert.equal(plansShown({}, 2000, [], ["pullRequest"]), 0);
+});
+
+test("an issue stands open, under a lane or a pull request, or is not listed", () => {
+  const standing = (item, pipelines = [], threads = {}) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced: 2000 }];
+    const items = item ? [{ kind: "issue", repoPath: "/r", number: 7, title: "x", ...item }] : [];
+    const hubView = { repos, items, events: [] };
+    const model = buildUnifiedHubModel({ hubView, pipelines, threads, activeRepoPath: "/r" });
+
+    return issueStanding(model, "/r", 7);
+  };
+  const of = { kind: "issue", number: 7, createdAt: 10 };
+  const lane = { ...of, id: "R1", lane: "easy", status: "failed", stages: [] };
+  assert.equal(standing({}), "open");
+  assert.equal(standing({}, [lane]), "lane");
+  assert.equal(standing({}, [lane], { R1: { id: "R1", state: "discarded" } }), "open");
+  assert.equal(standing({ linkedPr: { number: 9 } }), "pull");
+  assert.equal(standing(null), null);
+  const open = { R1: { id: "R1", state: "open", fork: "a", tip: "b" } };
+  assert.equal(standing(null, [lane], open), null, "closed on GitHub, its lane left over");
+  assert.equal(issueStanding(null, "/r", 7), null, "nothing read");
 });
 
 // #297: merging an issue's pull request takes the issue off the Hub at once, and the server

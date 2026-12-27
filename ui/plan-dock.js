@@ -9,7 +9,7 @@ import { effortWord } from "./effort.js";
 import {
   PLAN_QUICK_ACTIONS,
   isPlanReadyToPublish,
-  primaryPublishedIssue,
+  planStart,
   publishedParent,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
@@ -30,6 +30,7 @@ export function planDock({
   showPart,
   render,
   isBusy,
+  issueStandings,
   actions,
 }) {
   const {
@@ -114,6 +115,13 @@ export function planDock({
     return button;
   }
 
+  // Names the sub-issue it starts, one of several.
+  function startLabel({ issue, sub, why }) {
+    if (sub) return `Start #${issue.number}`;
+
+    return issue || why ? "Start" : "Publish and start";
+  }
+
   function buildActs(plan) {
     if (plan.activeRunId) {
       // Asks once more, as every Stop of a run does (issue #364).
@@ -162,7 +170,8 @@ export function planDock({
         : done
           ? "Published"
           : "Publish";
-    const target = primaryPublishedIssue(plan);
+    const next = planStart(plan, issueStandings(plan));
+    const target = next.issue;
     const why = !ready
       ? "The plan needs a summary, and an approach or steps"
       : ui.ghAvailable
@@ -178,15 +187,17 @@ export function planDock({
     );
     publish.title = why ?? (done ? "It is on GitHub" : label);
     const start = mainAct(
-      ui.launching.has(plan.id) ? "Starting…" : target ? "Start" : "Publish and start",
+      ui.launching.has(plan.id) ? "Starting…" : startLabel(next),
       "play",
       () => {
-        if (target) void launchIssueLane(plan, target);
+        if (target) void launchIssueLane(plan, next);
         else void publishPlan(plan, { publishSubIssues: split, launch: true });
       },
-      { disabled: busy || !ready || (!target && !ui.ghAvailable) },
+      { disabled: busy || !ready || Boolean(next.why) || (!target && !ui.ghAvailable) },
     );
-    start.title = (target && ready ? null : why) ?? `In the ${laneLabel(ui.launchLane)} Lane`;
+    const inLane = `In the ${laneLabel(ui.launchLane)} Lane`;
+    const what = next.sub ? `${next.sub.title} · ${inLane}` : inLane;
+    start.title = next.why ?? (target && ready ? null : why) ?? what;
 
     return [publish, start];
   }

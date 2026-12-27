@@ -27,11 +27,27 @@ import {
 import { waitsToSend } from "./run.js";
 import { prNumberOf } from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
-import { isDecisionAnswered, keepsUnpushed, mergesElsewhere } from "./pipeline-rules.js";
+import {
+  isDecisionAnswered,
+  isItemLaneDiscarded,
+  keepsUnpushed,
+  mergesElsewhere,
+} from "./pipeline-rules.js";
 
 // The id of the Hub's item that is GitHub's `item`, an issue or a pull request.
 export function hubItemId({ kind, repoPath, number }) {
   return unifiedItemId(kind === "pullRequest" ? "pr" : "issue", repoPath, number);
+}
+
+// Where issue `number` of the repository at `repoPath` stands in `model`: "lane" while a lane not
+// discarded works on it, "pull" when a pull request does, "open" before either, and null when the
+// Hub does not list it as open: closed, or not read yet.
+export function issueStanding(model, repoPath, number) {
+  const item = model?.byId.get(unifiedItemId("issue", repoPath, number));
+  if (!item || item.hubItem?.closedOnGitHub) return null;
+  if (item.pipeline && !isItemLaneDiscarded(item)) return "lane";
+
+  return item.linkedPrItem || item.hubItem?.linkedPr ? "pull" : "open";
 }
 
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.

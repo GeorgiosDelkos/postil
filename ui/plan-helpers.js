@@ -199,6 +199,75 @@ export function primaryPublishedIssue(plan) {
   return publishedParent(plan) ?? plan.publishedIssues?.[0] ?? null;
 }
 
+// What starting `plan` starts. `issue` is the one to build, null when there is none on GitHub yet
+// or none can start, which `why` says then. A plan with sub-issues starts them one at a time, each
+// a pull request of its own: `sub` is the first that is open and after no other still under way.
+// `standingOf(number)` is where an issue stands (hub-model.js, `issueStanding`).
+export function planStart(plan, standingOf) {
+  const subs = (plan.subIssues ?? []).filter((sub) => sub.included !== false);
+  if (subs.length === 0) return { issue: primaryPublishedIssue(plan), sub: null, why: null };
+  if (!subs.some((sub) => sub.issueNumber)) return { issue: null, sub: null, why: null };
+
+  const no = (why) => ({ issue: null, sub: null, why });
+  // A lane on the issue that holds them all builds the whole plan already.
+  const whole = [plan.sourceIssue, publishedParent(plan)].find(
+    (issue) => issue && standingOf(issue.number) === "lane",
+  );
+  if (whole) return no(`#${whole.number} is at work on the whole plan`);
+
+  const next = nextSubIssue(subs, standingOf);
+  if (typeof next === "string") return no(next);
+
+  const issue = { number: next.issueNumber, title: next.title, url: next.issueUrl ?? "" };
+
+  return { issue, sub: next, why: null };
+}
+
+// The sub-issue of `subs` to start, or why none can.
+function nextSubIssue(subs, standingOf) {
+  const standing = (sub) => (sub.issueNumber ? standingOf(sub.issueNumber) : null);
+  // One made and no longer listed is done: they are made in order, so the Hub that lists the one
+  // after it has read this one too.
+  const isOver = (sub) => Boolean(sub.issueNumber) && standing(sub) === null;
+  const waitsFor = (sub) =>
+    subs.find((other) => other !== sub && sub.dependsOn?.includes(other.id) && !isOver(other));
+
+  const open = subs.filter((sub) => standing(sub) === "open");
+  const free = open.find((sub) => !waitsFor(sub));
+  if (free) return free;
+  if (open.length === 0) {
+    return subs.every((sub) => sub.issueNumber)
+      ? "None of its issues is left to start"
+      : "Publish the rest first";
+  }
+
+  // What the first of them waits for in the end. Those that wait for each other in a circle
+  // would wait for ever: one of them starts.
+  const seen = new Set();
+  let sub = open[0];
+  while (standing(sub) === "open") {
+    if (seen.has(sub)) return sub;
+
+    seen.add(sub);
+    sub = waitsFor(sub);
+  }
+
+  return sub.issueNumber ? `#${sub.issueNumber} is to be done first` : "Publish the rest first";
+}
+
+// The part of `plan` that its sub-issue `sub` is: its own steps, under the whole plan's
+// invariants.
+export function subIssueDocument(plan, sub) {
+  return {
+    summary: sub.summary || sub.title,
+    approach: `This is one part of a larger plan, "${plan.title}". Do only this part.`,
+    steps: sub.steps ?? [],
+    invariants: plan.document?.invariants ?? [],
+    risks: [],
+    tests: [],
+  };
+}
+
 // A plan's name where it stands beside issues and their priorities: its id is `P<n>`
 // (src/plans.rs), the shape of a priority tier, so "P2" alone over issue #2 reads as its
 // priority (#297).

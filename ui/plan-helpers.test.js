@@ -12,9 +12,11 @@ import {
   planDocumentToMarkdown,
   planTag,
   primaryPublishedIssue,
+  planStart,
   publishedWords,
   selectedUnpublishedSubIssues,
   splitRemainder,
+  subIssueDocument,
   subIssuesNotPublished,
   turnState,
 } from "./plan-helpers.js";
@@ -106,6 +108,64 @@ test("a split that stopped halfway leaves the sub-issues not made, and counts ea
   assert.deepEqual(splitRemainder({ ...plan, publishedIssues: [] }), [], "not begun");
   const single = { ...plan, publishedIssues: [{ number: 41, role: "issue" }] };
   assert.deepEqual(ids(splitRemainder(single)), ["S2"], "split after it was one issue");
+});
+
+test("a split plan starts its first open sub-issue that waits for no other", () => {
+  const sub = (id, issueNumber, dependsOn = [], more = {}) => ({
+    id,
+    title: id,
+    issueNumber,
+    dependsOn,
+    ...more,
+  });
+  const publishedIssues = [{ number: 42, role: "parent" }];
+  const start = (subIssues, standings = {}) => {
+    const standingOf = (number) => (number in standings ? standings[number] : "open");
+    const next = planStart({ publishedIssues, subIssues }, standingOf);
+
+    return next.issue?.number ?? next.why;
+  };
+  const both = [sub("S2", 44, ["S1"]), sub("S1", 43)];
+  assert.equal(start(both), 43, "not the one listed first, which waits");
+  assert.equal(start(both, { 43: "lane" }), "#43 is to be done first");
+  assert.equal(start(both, { 43: "pull" }), "#43 is to be done first", "not merged yet");
+  assert.equal(start(both, { 43: null }), 44, "done: the Hub lists only the other");
+  assert.equal(start(both, { 43: null, 44: "lane" }), "None of its issues is left to start");
+  assert.equal(start([sub("S1", 43), sub("S2", 44)], { 43: "lane" }), 44, "beside the first");
+  assert.equal(start(both, { 42: "lane" }), "#42 is at work on the whole plan");
+  assert.equal(start(both, { 42: "pull" }), 43, "a sub-issue's pull request may name the parent");
+
+  const left = [sub("S1", 43), sub("S2", undefined, ["S1"])];
+  assert.equal(start(left, { 43: "lane" }), "Publish the rest first");
+  assert.equal(start([sub("S1", undefined), sub("S2", 44, ["S1"])]), "Publish the rest first");
+  const out = sub("S1", undefined, [], { included: false });
+  assert.equal(start([out, sub("S2", 44, ["S1"])]), 44, "one left out holds nothing back");
+
+  assert.equal(start([]), 42, "a plan of one issue");
+  assert.equal(start([sub("S1", undefined)]), null, "to be published first");
+
+  const chain = [sub("S3", 45, ["S2"]), sub("S2", 44, ["S1"]), sub("S1", 43)];
+  assert.equal(start(chain, { 43: "lane" }), "#43 is to be done first", "what it all waits for");
+  const circle = [sub("S1", 43, ["S2"]), sub("S2", 44, ["S1"])];
+  assert.equal(start(circle), 43, "one of a circle starts");
+  assert.equal(start(circle, { 43: "lane" }), "#43 is to be done first");
+});
+
+test("a sub-issue is built from its own steps, under the plan's invariants", () => {
+  const steps = [{ path: "src/greet.rs", change: "Add it" }];
+  const plan = {
+    title: "Greet",
+    document: {
+      summary: "All",
+      steps: [{ path: null, change: "Other" }],
+      invariants: ["One line"],
+    },
+  };
+  const part = subIssueDocument(plan, { title: "Hold it", summary: "Adds greet.rs", steps });
+  assert.equal(part.summary, "Adds greet.rs");
+  assert.deepEqual(part.steps, steps);
+  assert.deepEqual(part.invariants, ["One line"]);
+  assert.match(part.approach, /one part of a larger plan, "Greet"/);
 });
 
 test("what was published is named by number, the sub-issues under their parent", () => {
