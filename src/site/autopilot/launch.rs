@@ -143,11 +143,11 @@ impl Site {
         }
     }
 
-    /// The issue whose plan waits at its Plan Gate in `item`'s repository, when `plan` would stop
+    /// The item whose plan waits at its Plan Gate in `item`'s repository, when `plan` would stop
     /// at its own there: the engineer reads one at a time, and a repository with twenty urgent
     /// issues would otherwise be planned twenty times over before the first is read. Anything
-    /// else launches there. The plan of an issue that is no longer open holds nothing: the Hub
-    /// does not list it, so nobody would answer it. The repository's runner is asked, made when
+    /// else launches there. The plan of an item closed since holds nothing: the Hub does not
+    /// list it, so nobody would answer it. The repository's runner is asked, made when
     /// none is live, as after a restart: a plan that waits outlasts the window that started it.
     pub(super) fn waits_for_a_gate(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<u64> {
         if !plan.human_gate {
@@ -156,9 +156,10 @@ impl Site {
 
         self.runner_for_repo(Path::new(&item.repo_path))
             .ok()?
-            .issues_at_gate()
+            .items_at_gate()
             .into_iter()
-            .find(|&number| self.hub.is_open_issue(&item.repo_path, number))
+            .find(|&(kind, number)| !self.hub.is_gone(&item.repo_path, kind, number))
+            .map(|(_, number)| number)
     }
 
     /// Returns a duplicate-skip reason when `plan` should not launch because `item` already

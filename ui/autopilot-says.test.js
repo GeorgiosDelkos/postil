@@ -300,6 +300,8 @@ test("the Autopilot sheet leaves out what an item has gone on from", () => {
     entryOf("taken", 47, "planIssue", "launched", { revision: "2", pipelineId: "R7" }),
     entryOf("let go", 48, "implementEasyIssue", "droppedPending", { revision: "2" }),
     entryOf("taken before", 48, "planIssue", "launched", { revision: "1", pipelineId: "R8" }),
+    entryOf("fix", 9, "fixFailingCi", "launched", { kind: "pullRequest", pipelineId: "R5" }),
+    entryOf("review lost", 9, "reviewPr", "droppedPending", { kind: "pullRequest" }),
     entryOf("same id, other project", 8, "reviewPr", "launched", {
       repoPath: "/other",
       pipelineId: "R4",
@@ -315,6 +317,8 @@ test("the Autopilot sheet leaves out what an item has gone on from", () => {
     "taken",
     "let go",
     "taken before",
+    "fix",
+    "review lost",
     "same id, other project",
   ]);
   assert.deepEqual(ids(null), []);

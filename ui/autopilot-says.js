@@ -164,13 +164,19 @@ export function autopilotRows(ap) {
 
   const isNews = (entry, at) => {
     const newer = entries.slice(0, at);
-    // Another rule started the item as it stands, noted before this one's launch was let go.
-    const taken = (other) =>
-      other.outcome === "launched" && other.revision === entry.revision && sameItem(other, entry);
-    if (entry.outcome === "droppedPending" && entries.some(taken)) return false;
+    if (waits(entry)) return ![...newer, ...pending].some((other) => sameItem(other, entry));
 
-    if (waits(entry) || entry.outcome === "droppedPending") {
-      return ![...newer, ...pending].some((other) => sameItem(other, entry));
+    if (entry.outcome === "droppedPending") {
+      // The two rules for an issue stand in for each other; a pull request's review and its fix
+      // are different work, so one of them lost is said whatever the other did.
+      const instead = (other) =>
+        sameItem(other, entry) && (other.rule === entry.rule || entry.kind === "issue");
+      const taken = (other) => other.outcome === "launched" && other.revision === entry.revision;
+
+      return !(
+        [...newer, ...pending].some(instead) ||
+        entries.some((other) => instead(other) && taken(other))
+      );
     }
 
     const ended = ({ repoPath, pipelineId }) =>

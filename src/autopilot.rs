@@ -2268,7 +2268,13 @@ fn repeats(state: &HistoryState, item: &Subject, rec: &AutopilotRecord) -> bool 
                     && e.number == item.number
                     && e.revision == item.revision
             })
-            .is_some_and(|latest| latest.outcome == rec.outcome)
+            .is_some_and(|latest| {
+                // Behind another plan than before, it is news: the entry names the plan to
+                // answer.
+                latest.outcome == rec.outcome
+                    && (rec.outcome != AutopilotOutcome::DeferredPlanGate
+                        || latest.detail == rec.detail)
+            })
 }
 
 /// Whether `recorded`, a repository's path as an entry holds it, is the repository at

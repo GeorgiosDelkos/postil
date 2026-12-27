@@ -3299,7 +3299,7 @@ engineer turns on one by one.
     (the planning rule's) waits while a plan of its repository waits there, queued as
     `deferredPlanGate` with "Deferred: the plan of #12 waits for your approval first",
     and launches once that gate is answered: plans waiting there do not pile up faster than
-    they are read, however many urgent issues a repository has. The plan of an issue closed
+    they are read, however many urgent issues a repository has. The plan of an item closed
     since holds nothing: the Hub no longer lists it, so nobody would answer it. Reviews, CI fixes and
     labelled issues stop at no gate, and are not held by one.
   - **Its own item.** The plan owns its issue until it ends, so a launch for that very issue
@@ -3449,7 +3449,8 @@ engineer turns on one by one.
   catch-up's start, as nothing of them is recorded; an issue's evaluation is asked for once
   per catch-up, and never pushes out of the urgent queue (8) one the engineer or an event
   asked for: while it is full, the issue waits to ask again. What still waits 15 minutes
-  after the catch-up started (a fix of the checks, a gate, the signed-in user) is given up.
+  after the catch-up started (a fix of the checks, the signed-in user) is given up, but not a
+  plan behind another at its gate.
   A plan that finds another window checking the repository's pipelines is left for the next
   tick too. The failed job's log of a CI fix is fetched only for a fix the catch-up takes
   up. A backlog longer than the queue so never pushes out a plan an event queued, which

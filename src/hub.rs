@@ -3055,6 +3055,18 @@ impl HubManager {
         self.read_state(repo_path, past) == Some(true)
     }
 
+    /// Whether the last sync says that `number` of `repo_path` is not open: its list, given
+    /// whole, does not hold it. `false` while there is no snapshot to tell by.
+    pub(crate) fn is_gone(&self, repo_path: &str, kind: WorkKind, number: u64) -> bool {
+        let gone = |state: &RepoSyncState| {
+            state.has_synced_once
+                && state.list_cut.is_whole(kind)
+                && !state.items.iter().any(|item| item.is(kind, number))
+        };
+
+        self.read_state(repo_path, gone) == Some(true)
+    }
+
     /// Whether `gh` was found, and whether it is still being looked for.
     fn gh_standing(&self) -> (bool, bool) {
         match self.agents.find_program("gh") {

@@ -32,7 +32,7 @@ use crate::usage::now_secs;
 const STANDING: &str = "Open when Autopilot was turned on";
 
 /// How long a catch-up, or an evaluated issue, looks again at what waits (its checks, a fix,
-/// a gate, the signed-in user): past it, what still waits is given up. As long as the wait
+/// the signed-in user): past it, what still waits is given up. As long as the wait
 /// for a pull request's checks, which a catch-up's start begins, as the wait for an issue's
 /// evaluation does.
 const GIVE_UP_SECS: u64 = crate::autopilot::CHECKS_HOLD_SECS;
@@ -159,8 +159,8 @@ impl CatchUp {
 pub(super) enum Taken {
     /// Passed over, given up, or launched; `true` when the page has anything new to show.
     Recorded(bool),
-    /// Waits for something to come of it (its checks, a fix, its evaluation, a gate, the gh
-    /// user): considered again at the next tick.
+    /// Waits for something to come of it (its checks, a fix, its evaluation, the gh user):
+    /// considered again at the next tick.
     Waits,
     /// Waits for the engineer to answer another plan of the repository, however long: as
     /// [`Self::Waits`], but never given up.
@@ -568,12 +568,6 @@ impl Site {
             return Taken::NoRoom;
         }
 
-        if let Some(planned) = self.waits_for_a_gate(item, &plan) {
-            self.note_held(item, plan.rule, Some(planned));
-
-            return Taken::ForThePlanBefore;
-        }
-
         if plan.rule == AutopilotRule::ReviewPr
             && self
                 .review_waits(item, settings.autopilot(), Some(since))
@@ -586,6 +580,14 @@ impl Site {
             Some(IssueWaits::AsADuplicateOf(_)) => return Taken::Recorded(false),
             Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
             None => {}
+        }
+
+        // After its evaluation, which is asked for while it waits here: the plan before may be
+        // answered long after the wait for an evaluation is over.
+        if let Some(planned) = self.waits_for_a_gate(item, &plan) {
+            self.note_held(item, plan.rule, Some(planned));
+
+            return Taken::ForThePlanBefore;
         }
 
         // Low on disk, nothing launches: what is left waits for room, and the sheet lists

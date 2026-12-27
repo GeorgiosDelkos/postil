@@ -2500,7 +2500,11 @@ fn a_catch_up_waits_for_the_plan_at_the_gate_until_its_issue_closes() {
     assert_eq!(held[0]["behindPlanOf"], 301, "{view}");
     assert_eq!(launches_of(&site, 302), 0);
 
+    // The plan of #301 waits on while the Hub cannot say that it is closed.
+    assert!(!site.hub.is_gone("/elsewhere", WorkKind::Issue, 301));
+
     site.hub.seed_snapshot(&path, vec![second]);
+    assert!(site.hub.is_gone(&path, WorkKind::Issue, 301));
     site.catch_up_autopilot();
     assert_eq!(launches_of(&site, 302), 1, "{}", get_json(&site, AUTOPILOT));
 

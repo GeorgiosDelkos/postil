@@ -1879,16 +1879,15 @@ fn a_pipeline_at_its_gate_is_active_and_not_counted_as_running() {
     let dir = TempDir::new("pipeline-running-count");
     let runner = runner(&dir);
     assert_eq!(runner.running_pipeline_count(), 0);
-    assert_eq!(runner.issues_at_gate(), [0_u64; 0]);
+    assert!(runner.items_at_gate().is_empty());
     insert(&runner, running("R0", std::process::id()));
-    assert_eq!(
-        runner.issues_at_gate(),
-        [0_u64; 0],
+    assert!(
+        runner.items_at_gate().is_empty(),
         "a running one waits at no gate"
     );
     lock(&runner.pipelines).remove("R0");
     insert(&runner, gated("R1"));
-    assert_eq!(runner.issues_at_gate().len(), 1);
+    assert_eq!(runner.items_at_gate().len(), 1);
     insert(
         &runner,
         sample("R2", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]),
