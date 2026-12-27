@@ -2,6 +2,7 @@
 // Kept free of DOM globals so `node --test ui/reviews-overview.test.js` runs them directly.
 
 import { fenceOpen } from "./markdown-lines.js";
+import { written } from "./unseen.js";
 
 // What the diff section says when the pull request moved on since its review (`detail` from
 // `GET api/pr/diff`, src/site.rs `pr_diff_detail`): the diff shown is the one the review read,
@@ -125,18 +126,9 @@ export function commentThreads(comments) {
   };
 }
 
-// What a comment may hold that no page draws: format characters (zero-width spaces, direction
-// marks, tag characters) and variation selectors, but for the two that join and color emoji.
-const UNSEEN = /(?!\u200d|\ufe0f)(?:\p{Cf}|\p{Variation_Selector})/gu;
-
 // A comment's `text` as the agent is sent it, with what cannot be seen written out: a comment
 // drawn as Markdown leaves out what it hides (`<!-- -->`, a link's definition).
-export function asSent(text) {
-  return text.replace(
-    UNSEEN,
-    (unseen) => `[U+${unseen.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`,
-  );
-}
+export const asSent = (text) => written(text);
 
 // How many of the files left out of a review's diff are named on the page.
 const LEFT_OUT_NAMED = 5;

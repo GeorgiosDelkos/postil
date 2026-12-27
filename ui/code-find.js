@@ -1,6 +1,6 @@
 // Find in file (Cmd-F) and go to line (Cmd-G) over the code.
 
-import { $, appendTokens, el, isComposing } from "./dom.js";
+import { $, appendSeen, appendTokens, el, isComposing } from "./dom.js";
 import { lineText } from "./note-place.js";
 
 // Each line of a file read, as find in file compares it: its text, lowercased. Made once per
@@ -237,7 +237,7 @@ export function codeFind({ state, lineCount, redecorateRows, showLine, showSourc
         const until = Math.min(end, hit ? to : from);
         const part = slice.slice(at - start, until - start);
         if (hit) {
-          const mark = el("mark", isCurrent ? "find-hit current" : "find-hit", part);
+          const mark = appendSeen(el("mark", isCurrent ? "find-hit current" : "find-hit"), part);
           if (cls) mark.classList.add(cls);
           codeSpan.append(mark);
         } else {

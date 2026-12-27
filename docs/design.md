@@ -315,7 +315,9 @@ Rules for this app:
   where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`); its changes, a row a file with the diff under it (all
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes), whose row stays in sight while its
-  diff is read and can be ticked Viewed, which folds it and lasts until its own changes are
+  diff is read and says when what it adds holds characters that are not drawn, whose names every
+  diff and the code view draw in their place (`ui/unseen.js`; a direction mark makes code read as
+  other code), and can be ticked Viewed, which folds it and lasts until its own changes are
   others (`ui/pr-viewed.js`; after a push such a file says so); its labels, branches,
   author and own words, a long text folded; and last the engineer's own review (`ui/pr-own-review.js`): a
   comment, a request for changes or an approval, in their words and under their name, with what
@@ -587,7 +589,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-only-here.js`, `ui/run-tab.js`, `ui/run-dialog.js`, `ui/run-dialog-actions.js`, `ui/run-dialog-follow.js`, `ui/run-dialog-parts.js`, `ui/run-dialog-review.js`, `ui/run-dialog-steps.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The work in the rail in place of the files: the runs and pipelines as You, Agents and Done. |
-| `ui/changes-view.js`, `ui/changes-comments.js`, `ui/run-comments.js`, `ui/changes-composer.js`, `ui/changes-find.js`, `ui/changes-hunks.js`, `ui/changes-walkthrough.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
+| `ui/changes-view.js`, `ui/changes-comments.js`, `ui/run-comments.js`, `ui/changes-composer.js`, `ui/changes-find.js`, `ui/changes-hunks.js`, `ui/changes-walkthrough.js`, `ui/diff-parts.js`, `ui/unseen.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |

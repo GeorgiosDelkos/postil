@@ -13,6 +13,7 @@ import { prConversations } from "./pr-comments.js";
 import { ownReviews } from "./pr-own-review.js";
 import { viewedFiles } from "./pr-viewed.js";
 import { uiIcon } from "./ui-icons.js";
+import { hasUnseen, written } from "./unseen.js";
 
 // A change of this many lines at most is shown whole at once; of a longer one, each file opens
 // with a click.
@@ -434,8 +435,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const cut = file.path.lastIndexOf("/") + 1;
     const path = el("span", "brief-file-path");
     path.append(
-      el("span", "brief-quiet", file.path.slice(0, cut)),
-      el("span", "", file.path.slice(cut)),
+      el("span", "brief-quiet", written(file.path.slice(0, cut))),
+      el("span", "", written(file.path.slice(cut))),
     );
     const size = el("span", "brief-size num");
     size.append(
@@ -447,6 +448,13 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (notes.length > 0) {
       const flag = el("span", "brief-flag");
       flag.append(uiIcon("eye"), el("span", "", "Look here"));
+      head.append(flag);
+    }
+
+    if (hidesText(file)) {
+      const flag = el("span", "brief-flag");
+      flag.append(uiIcon("alertTriangle"), el("span", "", "Hidden characters"));
+      flag.title = "It adds characters that are not drawn, and may hide what the text says";
       head.append(flag);
     }
 
@@ -499,6 +507,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     return row;
   }
+
+  // Whether what `file` adds, or its name, holds a character that is not drawn.
+  const hidesText = ({ path, hunks }) =>
+    hasUnseen(path) ||
+    hunks.some(({ lines }) => lines.some(({ kind, text }) => kind === "add" && hasUnseen(text)));
 
   // The button that ticks `file` of `pull` Viewed, or takes that back, and before it, when the
   // file has other changes than those viewed, a word of that. `onTick(isViewed)` runs after.

@@ -1201,6 +1201,21 @@
   }
 }
 
+/* A character that is not drawn (unseen.js): its name is, and what it does ends with it. */
+.unseen {
+  font-size: 0;
+  unicode-bidi: isolate;
+}
+
+.unseen::before {
+  content: attr(data-code);
+  font-size: var(--code-font-size);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--attention) 18%, transparent);
+  color: var(--attention);
+}
+
 .changes-intraline {
   background: var(--selection);
   color: inherit;
