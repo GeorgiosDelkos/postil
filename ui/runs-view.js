@@ -1242,6 +1242,7 @@ export function runsView({
       "pipeline",
       pipeline.id,
       pipeline.status,
+      Boolean(pipeline.inOtherWindow),
       pipeline.stages,
       pipeline.plan,
       pipeline.planJudge,
