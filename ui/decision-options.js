@@ -15,3 +15,13 @@ export function decisionChoices(decision) {
   }
   return choices;
 }
+
+// The engineer's answer once they pick `option` of `decision`, with `draft` in the box: it takes
+// the place of another option picked before, and goes under words of their own.
+export function answerWith(decision, option, draft = "") {
+  const picked = (each) => `Go with: ${each}`;
+  const kept = draft.trim();
+  const isPick = decisionChoices(decision).some((each) => picked(each.option) === kept);
+
+  return kept && !isPick ? `${kept}\n${picked(option)}` : picked(option);
+}

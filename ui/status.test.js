@@ -723,6 +723,22 @@ test("the pull request an agent wrote is drawn once, as its title and text, not 
   assert.equal(replyShown(inline), `See ${block} there.`);
 });
 
+test("the marks of a pull request's text are not shown while the reply is written", () => {
+  const shown = (text, status = "running") => replyShown(streaming("R1", status, [said(text)]));
+  const whole = "Done.\n\n<pull-request>\n<title>Cap it</title>\n<body>\nNever capped.\n</body>\n";
+  const drawn = "Done.\n\n**Pull request: Cap it**\n\nNever capped.";
+  assert.equal(shown(`${whole}</pull-request>`), drawn);
+  assert.equal(shown(`${whole}</pull-request>And more.`), `${drawn}\n\nAnd more.`);
+  assert.equal(shown("Done.\n\n<pull-request>\n<title>Cap"), "Done.\n\n**Pull request: Cap**");
+  assert.equal(shown("Done.\n\n<pull-request>"), "Done.");
+  assert.equal(shown("See <pull-request> there."), "See <pull-request> there.");
+  assert.equal(
+    shown(whole, "ended"),
+    whole.trim(),
+    "ended without its entry, as the agent wrote it",
+  );
+});
+
 test("a run's closing words are its last message, without its report", () => {
   const report = fenced('{"steps": [], "checks": []}');
   const call = { kind: "tool", id: "t1", tool: "edit", title: "Edit", status: "completed" };

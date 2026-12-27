@@ -1557,8 +1557,32 @@ body.hub-mode > .divider {
 
 /* What an option of an implementer's decision costs, under the option it names. */
 .decision-tradeoffs {
+  display: block;
   margin-top: 2px;
   color: var(--text-muted);
+}
+
+/* The options as buttons: one picked goes into the box the answer is sent from. */
+.hub-prose .decision-options {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.decision-option {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: inherit;
+  text-align: left;
+}
+
+.decision-option:hover {
+  border-color: var(--attention);
 }
 
 .plan-verdict {
