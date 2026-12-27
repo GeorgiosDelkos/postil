@@ -337,6 +337,8 @@ Rules for this app:
   of the commit they were shown; the comments from
   `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was
   updated, after five minutes (resolving a conversation may be no update), or when asked.
+- **The checks that need nothing are one row** ("12 passed, 2 skipped"), from four on, which a
+  click opens: what failed, waits or runs, and what the pull request is about, come before them.
 - **A failed check says why on the page** (`ui/check-log.js`): Show log reads the log of its
   GitHub Actions job (`GET /api/hub/pull/check-log`, with `job=<id>`), and only then. A log is
   shown, kept as the Hub's excerpt and given to an agent without the runner's cleanup, which is

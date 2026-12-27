@@ -2027,6 +2027,29 @@ button.sheet-row:hover {
   padding-block: 8px;
 }
 
+.row-line + .check-quiet,
+.check-log + .check-quiet {
+  border-top: 1px solid var(--border);
+}
+
+.check-quiet > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.check-quiet > summary::-webkit-details-marker {
+  display: none;
+}
+
+.check-quiet > .row-line > .ui-icon.check-chevron {
+  color: var(--text-muted);
+  transition: transform 160ms;
+}
+
+.check-quiet:not([open]) > summary > .check-chevron {
+  transform: rotate(-90deg);
+}
+
 .check-log {
   padding: 0 16px 16px;
   scroll-margin-bottom: 96px;
