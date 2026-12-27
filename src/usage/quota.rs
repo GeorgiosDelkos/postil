@@ -72,11 +72,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
 /// Covers the six subprocesses Claude's probe runs at most, each at its limit.
-const LOADING_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() * 6 + 10);
+const LOADING_TIMEOUT: Duration =
+    Duration::from_secs(PROBE_TIMEOUT.as_secs() * 5 + claude_code::USAGE_TIMEOUT.as_secs() + 10);
 
-/// How long a saved reading's window counts when it does not say when it resets: the shortest
-/// window a provider has.
-const SAVED_WINDOW_AGE: Duration = Duration::from_hours(5);
+/// How long a saved reading's window counts when it does not say when it resets: a 5-hour one no
+/// longer than it lasts, any other a day.
+const SAVED_SESSION_AGE: Duration = Duration::from_hours(5);
+const SAVED_WINDOW_AGE: Duration = Duration::from_hours(24);
+
+/// Most bytes of the saved readings read. Arbitrary: a few agents' numbers take under 10 KB.
+const MAX_SAVED_BYTES: u64 = 1 << 20;
 
 /// Result of checking Autopilot's quota gate for a pipeline's agents.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,6 +202,10 @@ pub(crate) struct QuotaReport {
     /// preserves any prior `last_ok` reading.
     #[serde(skip)]
     pub(crate) unverified_unavailable: bool,
+    /// Read by an earlier Postil ([`read_saved`]): shown until a check of this one gets through,
+    /// but never acted on, as the engineer may have signed in to another account since.
+    #[serde(skip)]
+    pub(crate) is_saved: bool,
 }
 
 impl QuotaReport {
@@ -212,6 +221,7 @@ impl QuotaReport {
             retry_after: None,
             retry_at: None,
             unverified_unavailable: false,
+            is_saved: false,
         }
     }
 
@@ -373,7 +383,7 @@ impl CachedQuota {
         } else {
             self.last_ok.as_ref()
         };
-        report.filter(|report| report.is_current(now))
+        report.filter(|report| !report.is_saved && report.is_current(now))
     }
 }
 
@@ -647,6 +657,8 @@ fn store(
     mut report: QuotaReport,
     error_ttl: Duration,
 ) {
+    // What the file is to hold of `name` from now on, written once the state is free again.
+    let mut to_save: Option<Option<QuotaReport>> = None;
     if report.status == QuotaStatus::Error {
         let wait = error_wait(&report, error_ttl);
         report.retry_at = Some(now_secs().saturating_add(wait.as_secs()));
@@ -661,7 +673,7 @@ fn store(
             QuotaStatus::Ok => {
                 entry.last_ok = Some(report.clone());
                 entry.report = report.clone();
-                keep_saved(state.file.as_deref(), name, Some(report));
+                to_save = Some(Some(report));
             }
             QuotaStatus::Error => {
                 if let Some(ok) = &entry.last_ok {
@@ -680,7 +692,7 @@ fn store(
                 entry.report = report;
                 if is_verified {
                     entry.last_ok = None;
-                    keep_saved(state.file.as_deref(), name, None);
+                    to_save = Some(None);
                 }
             }
             QuotaStatus::Loading => {
@@ -688,35 +700,52 @@ fn store(
             }
         }
     }
+
+    let file = state.file.clone();
+    drop(guard);
+    if let Some((file, reading)) = file.zip(to_save) {
+        keep_saved(&file, name, reading);
+    }
 }
 
 /// The readings `file` holds of when Postil last ran, by agent, with only the windows that did not
 /// reset by `now`. None from a file that is not there or cannot be read: each is asked for again.
 fn read_saved(file: &Path, now: u64) -> HashMap<String, QuotaReport> {
-    let mut saved: HashMap<String, QuotaReport> = fs::read(file)
-        .ok()
+    // Looked at before it is opened: a FIFO would hold the start up.
+    let is_readable =
+        fs::metadata(file).is_ok_and(|found| found.is_file() && found.len() <= MAX_SAVED_BYTES);
+    let bytes = is_readable.then(|| fs::read(file).ok()).flatten();
+    let mut saved: HashMap<String, QuotaReport> = bytes
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     saved.retain(|_, report| {
+        report.is_saved = true;
         let read_at = report.fetched_at.unwrap_or(0);
-        let ends = read_at.saturating_add(SAVED_WINDOW_AGE.as_secs());
-        report
-            .windows
-            .retain(|window| window.resets_at.unwrap_or(ends) > now);
+        report.windows.retain(|window| {
+            let is_session = window.short_label.as_deref() == Some("5h");
+            let lasts = if is_session {
+                SAVED_SESSION_AGE
+            } else {
+                SAVED_WINDOW_AGE
+            };
+            let ends = read_at.saturating_add(lasts.as_secs());
 
-        !report.windows.is_empty()
+            window.resets_at.unwrap_or(ends) > now
+        });
+
+        !report.windows.is_empty() || report.credits.is_some()
     });
 
     saved
 }
 
 /// Keeps `reading` as agent `name`'s in `file`, or takes the one there out. The others stay as the
-/// file has them, which another window may have written. What cannot be written is asked for again
+/// file has them, which another window may have written; of two windows that write at once, one's
+/// is lost, and is read again at its next check. What cannot be written is asked for again
 /// at the next start.
-fn keep_saved(file: Option<&Path>, name: &str, reading: Option<QuotaReport>) {
-    let Some(file) = file else {
-        return;
-    };
+fn keep_saved(file: &Path, name: &str, reading: Option<QuotaReport>) {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _writing = lock(&WRITES);
     let mut saved = read_saved(file, now_secs());
     match reading {
         Some(reading) => saved.insert(name.to_owned(), reading),

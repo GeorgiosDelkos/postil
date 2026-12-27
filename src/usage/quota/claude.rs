@@ -162,7 +162,12 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
         return report;
     }
 
-    ask_claude_code(search_path).unwrap_or_else(|_| session_expired())
+    ask_claude_code(search_path).unwrap_or_else(|why| {
+        QuotaReport::error(format!(
+            "Claude refused its stored sign-in, and {why}. If this stays, run `claude /login` in a \
+             terminal"
+        ))
+    })
 }
 
 /// The report of a sign-in that only the engineer can renew.

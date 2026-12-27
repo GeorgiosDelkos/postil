@@ -5,6 +5,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -18,14 +20,26 @@ use crate::usage::now_secs;
 /// know is a prompt to it, which starts a turn the engineer pays for, so an older one is not asked.
 const FIRST_VERSION: [u64; 3] = [2, 1, 358];
 
+/// The limit of the `/usage` run, which takes about 3 s. Longer than a call to the network lasts:
+/// Claude Code may renew its sign-in meanwhile, and one killed before it kept the new one could
+/// leave the engineer signed out.
+pub(super) const USAGE_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Set once Claude Code took `/usage` for a prompt, as a later one may: it is not asked again.
+static TAKES_IT_FOR_A_PROMPT: AtomicBool = AtomicBool::new(false);
+
 /// The account's quota from Claude Code on `search_path`, or why it did not give one.
 pub(super) fn ask_claude_code(search_path: &OsStr) -> Result<QuotaReport, String> {
+    if TAKES_IT_FOR_A_PROMPT.load(Ordering::Relaxed) {
+        return Err(NOT_THE_COMMAND.to_owned());
+    }
+
     let program = agents::find_program("claude", search_path)
         .ok_or("Claude Code (`claude`) is not on PATH")?;
     let folder = QuotaProbeDir::create()
         .map_err(|error| format!("cannot make the probe folder: {error}"))?;
     // The account Claude Code is signed in to is asked about, not an API key's.
-    let claude = |args: &[&OsStr]| {
+    let claude = |args: &[&OsStr], timeout| {
         run_timed(
             Command::new(&program)
                 .args(args)
@@ -33,11 +47,11 @@ pub(super) fn ask_claude_code(search_path: &OsStr) -> Result<QuotaReport, String
                 .env("PATH", search_path)
                 .env_remove("ANTHROPIC_API_KEY"),
             None,
-            PROBE_TIMEOUT,
+            timeout,
         )
     };
 
-    let version = claude(&["--version".as_ref()])?;
+    let version = claude(&["--version".as_ref()], PROBE_TIMEOUT)?;
     if !is_new_enough(&String::from_utf8_lossy(&version.stdout)) {
         return Err("this Claude Code is too old to be asked: update it".to_owned());
     }
@@ -48,17 +62,25 @@ pub(super) fn ask_claude_code(search_path: &OsStr) -> Result<QuotaReport, String
         .to_vec();
     args.extend(["--output-format", "json", "--debug-file"].map(OsStr::new));
     args.push(log.as_os_str());
-    let output = claude(&args)?;
+    let output = claude(&args, USAGE_TIMEOUT)?;
     if !output.status.success() {
         return Err("Claude Code could not read it".to_owned());
     }
 
-    parse_usage(
+    let read = parse_usage(
         &String::from_utf8_lossy(&output.stdout),
         &read_log(&log),
         now_secs(),
-    )
+    );
+    if read.as_ref().is_err_and(|why| why == NOT_THE_COMMAND) {
+        TAKES_IT_FOR_A_PROMPT.store(true, Ordering::Relaxed);
+    }
+
+    read
 }
+
+/// Why an answer that is not of the command itself is no reading.
+const NOT_THE_COMMAND: &str = "this Claude Code does not know `/usage`";
 
 /// What Claude Code logged, or nothing when it cannot be read: its answer then counts as saved.
 fn read_log(log: &Path) -> String {
@@ -87,9 +109,12 @@ fn parse_usage(printed: &str, log: &str, now: u64) -> Result<QuotaReport, String
         .unwrap_or(&answer);
     let is_usage = result.get("local_command").and_then(Value::as_str) == Some("usage");
     let text = result.get("result").and_then(Value::as_str);
-    let Some(text) = text.filter(|_| is_usage) else {
+    let Some(text) = text else {
         return Err("unreadable reply from Claude Code".to_owned());
     };
+    if !is_usage {
+        return Err(NOT_THE_COMMAND.to_owned());
+    }
 
     let windows: Vec<QuotaWindow> = text.lines().filter_map(window_of).collect();
     if windows.is_empty() {
@@ -218,7 +243,8 @@ mod tests {
         assert!(signed_out.contains("`claude /login`"), "{signed_out}");
 
         let turn = r#"{"type":"result","result":"Current session: 1% used"}"#;
-        for text in [turn, "not JSON", "[]"] {
+        assert_eq!(parse_usage(turn, LIVE, 1).unwrap_err(), NOT_THE_COMMAND);
+        for text in ["not JSON", "[]"] {
             assert!(parse_usage(text, LIVE, 1).is_err(), "{text}");
         }
     }

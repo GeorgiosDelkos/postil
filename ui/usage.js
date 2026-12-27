@@ -275,10 +275,14 @@ export function mergeUsageView(previousView, nextView) {
   return { ...nextView, agents };
 }
 
-// When the numbers `quota` still shows were read, as its last check failed ("as of 18:20", with the
-// day when it is not `now`'s), or "" for one that is current.
+// Numbers a check under way still shows count as current for this long after they were read.
+const CURRENT_SECS = 15 * 60;
+
+// When the numbers `quota` still shows were read, as its last check failed or they are old ("as of
+// 18:20", with the day when it is not `now`'s), or "" for current ones.
 export function lastReadText(quota, now = new Date()) {
-  if (quota?.status !== "error" || !Number.isFinite(quota.fetchedAt)) return "";
+  if (!["error", "loading"].includes(quota?.status) || !Number.isFinite(quota.fetchedAt)) return "";
+  if (quota.status === "loading" && now / 1000 - quota.fetchedAt < CURRENT_SECS) return "";
 
   const read = new Date(quota.fetchedAt * 1000);
   const time = `${String(read.getHours()).padStart(2, "0")}:${String(read.getMinutes()).padStart(2, "0")}`;

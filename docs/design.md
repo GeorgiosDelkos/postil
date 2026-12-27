@@ -3865,7 +3865,8 @@ as it needs to, starts no turn and costs nothing. Offline, that command prints t
 saved without saying so, so its debug log is read as well: only an answer it says came from the
 endpoint, or from a snapshot whose age it gives, counts, as of that time. A Claude Code older than
 the first one this was checked with (2.1.358) is not asked, as a command it does not know is a
-prompt the engineer pays for. When Claude Code gives no reading either, the card says why, and
+prompt the engineer pays for; nor is one again that took it for a prompt. It has a minute, not the
+other probes' 15 s, as one killed while it renews its sign-in could be left signed out. When Claude Code gives no reading either, the card says why, and
 Autopilot's quota gate stays fail-closed. HTTP
 429 responses back off per token fingerprint so multiple windows or retries do not hammer the
 endpoint. The endpoint (Anthropic's
@@ -3878,7 +3879,7 @@ time and shown, with no other ask needed (issue #346). Until then an agent whose
 known keeps its ring in the top bar, dashed and muted, instead of leaving the bar.
 The last reading of each agent is also kept in `~/.config/postil/quota.json`, so a check that
 fails after a restart still has one to show, less the windows that have reset; its card says when it
-was read ("as of 18:20"). Only an answer that says there is no
+was read ("as of 18:20"). Autopilot never acts on such a reading, as it may be of another account. Only an answer that says there is no
 quota to read (signed out, API-key mode, a CLI too old to tell) drops it. An error tells which
 by what it says: Grok's billing error drops the reading only when it speaks of credentials or
 signing in, and Codex is signed out when its account read names no account. Other agents show no

@@ -171,6 +171,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                is_saved: false,
                 retry_at: None,
             },
             2 => QuotaReport::error("Claude usage endpoint returned HTTP 429"),
@@ -190,6 +191,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 fetched_at: Some(1_795_000_300),
                 retry_after: None,
                 unverified_unavailable: false,
+                is_saved: false,
                 retry_at: None,
             },
             _ => QuotaReport::unavailable("Session expired"),
@@ -269,6 +271,7 @@ fn poller_respects_cache_ttl_and_shorter_error_ttl() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                is_saved: false,
                 retry_at: None,
             }
         }
@@ -318,6 +321,7 @@ fn poller_honors_retry_after_on_rate_limited_errors() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                is_saved: false,
                 retry_at: None,
             },
             2 => QuotaReport::rate_limited("rate limited", Duration::from_mins(5)),
@@ -1309,6 +1313,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             fetched_at: Some(1),
             retry_after: None,
             unverified_unavailable: false,
+            is_saved: false,
             retry_at: None,
         },
         "Codex" => QuotaReport {
@@ -1327,6 +1332,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             fetched_at: Some(1),
             retry_after: None,
             unverified_unavailable: false,
+            is_saved: false,
             retry_at: None,
         },
         _ => QuotaReport::unavailable("none"),
@@ -1375,6 +1381,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         fetched_at: Some(900),
         retry_after: None,
         unverified_unavailable: false,
+        is_saved: false,
         retry_at: None,
     });
 
@@ -1424,6 +1431,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         fetched_at: Some(now_secs()),
         retry_after: None,
         unverified_unavailable: false,
+        is_saved: false,
         retry_at: None,
     });
     let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
@@ -1493,8 +1501,9 @@ fn the_last_reading_outlives_a_restart() {
         None,
         vec![
             window("wk", Some(now + 900)),
-            window("5h", Some(now - 1)),
-            window("unsaid", None),
+            window("1d", Some(now - 1)),
+            window("5h", None),
+            window("mo", None),
         ],
         None,
     );
@@ -1504,16 +1513,25 @@ fn the_last_reading_outlives_a_restart() {
         let poller = QuotaPoller::new(move |_, _| report.clone()).keeping(Some(file.clone()));
         poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Cached);
         poller.join_probes();
-        assert_ne!(poller.check_gate(&["Claude"], 90.0), QuotaGate::Allowed);
 
-        poller.cached("Claude").unwrap()
+        (
+            poller.cached("Claude").unwrap(),
+            poller.check_gate(&["Claude"], 90.0),
+        )
     };
+    // Read a moment ago, perhaps of another account: shown, and not acted on.
+    let (_, gate) = ask(QuotaReport::ok(None, vec![window("wk", None)], None));
+    assert_eq!(gate, QuotaGate::Allowed);
+    let (failed, gate) = ask(QuotaReport::error("offline"));
+    assert_eq!(failed.windows.len(), 1);
+    assert_eq!(gate, QuotaGate::NeedsRefresh(vec!["Claude".to_owned()]));
+
     ask(read);
 
-    let failed = ask(QuotaReport::error("offline"));
+    let (failed, _) = ask(QuotaReport::error("offline"));
     assert_eq!(failed.status, QuotaStatus::Error);
     let labels: Vec<&str> = failed.windows.iter().map(|w| w.label.as_str()).collect();
-    assert_eq!(labels, ["wk"]);
+    assert_eq!(labels, ["wk", "mo"]);
     assert_eq!(failed.fetched_at, Some(now - 6 * 3600));
 
     // Signed out, there is nothing to show at the next start.
@@ -1521,5 +1539,8 @@ fn the_last_reading_outlives_a_restart() {
         .keeping(Some(file.clone()));
     poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Cached);
     poller.join_probes();
-    assert_eq!(ask(QuotaReport::error("offline")).windows, []);
+    assert_eq!(ask(QuotaReport::error("offline")).0.windows, []);
+
+    fs::write(&file, "{ not JSON").unwrap();
+    assert_eq!(ask(QuotaReport::error("offline")).0.windows, []);
 }

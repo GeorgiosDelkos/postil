@@ -11,6 +11,7 @@ import { isReading, usagePoll } from "./usage-poll.js";
 import { ringSvg, ringTone } from "./usage-ring.js";
 import {
   hiddenQuotaWarning,
+  lastReadText,
   mergeUsageView,
   nextQuotaRetry,
   quotaUnknown,
@@ -155,7 +156,9 @@ export function usageBar({ stripEl, openUsage }) {
         left: win ? 100 - win.usedPercent : text ? null : 0,
         tone: ringTone(tones.includes("critical") ? "critical" : (hidden?.tone ?? win?.tone)),
         isUnknown: !text,
-        says: [text || unknownSays(agent), hidden?.text].filter(Boolean).join(" · "),
+        says: [text || unknownSays(agent), text && lastReadText(agent.quota), hidden?.text]
+          .filter(Boolean)
+          .join(" · "),
       };
     });
     const key = JSON.stringify(rings);
@@ -188,6 +191,7 @@ export function usageBar({ stripEl, openUsage }) {
     const win = tightestQuotaWindow(quota);
     if (win) badge.append(meter(win));
     badge.append(el("span", "menu-quota-text", text));
+    badge.title = lastReadText(quota);
 
     return badge;
   }

@@ -260,9 +260,10 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     const left = win
       ? `${formatPercent(100 - win.usedPercent)} left`
       : tightestQuotaText(agent.quota);
-    const name = [agent.name, win && lastReadText(agent.quota)].filter(Boolean).join(" · ");
+    const asOf = win ? lastReadText(agent.quota) : "";
+    const name = [agent.name, asOf].filter(Boolean).join(" · ");
     text.append(el("strong", "", left || "—"), el("span", "tile-name", name));
-    card.title = [agent.quota?.plan, win?.fullLabel, agent.found ? null : "Not installed"]
+    card.title = [agent.quota?.plan, win?.fullLabel, asOf, agent.found ? null : "Not installed"]
       .filter(Boolean)
       .join("\n");
     card.append(gauge, text);
