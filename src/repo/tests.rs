@@ -978,6 +978,61 @@ fn changed_paths_lists_added_deleted_modified_and_type_changed_files() {
     assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
 }
 
+/// A push sends every commit, so a file one of them adds and a later one deletes is told, as is
+/// a submodule.
+#[test]
+fn changed_with_submodules_tells_what_each_commit_changed() {
+    let dir = TempDir::new("repo-changed-each");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+
+    let commit = || {
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+        Repo::open(root).unwrap().head().unwrap().unwrap()
+    };
+
+    fs::write(root.join("kept.txt"), "one\n").unwrap();
+    let from = commit();
+    fs::write(root.join("secret.pem"), "key\n").unwrap();
+    commit();
+    fs::remove_file(root.join("secret.pem")).unwrap();
+    fs::write(root.join("kept.txt"), "two\n").unwrap();
+    let to = commit();
+
+    let repo = Repo::open(root).unwrap();
+    assert_eq!(repo.changed_paths(&from, &to).unwrap().len(), 1);
+
+    let changed = repo.changed_with_submodules(&from, &to).unwrap();
+    assert!(
+        changed.contains(&("kept.txt".to_owned(), false)),
+        "{changed:?}"
+    );
+    assert!(
+        changed.contains(&("secret.pem".to_owned(), false)),
+        "{changed:?}"
+    );
+
+    let gitlink = format!("160000,{to},vendor/sub");
+    git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "sub"]).unwrap();
+    let with_sub = repo.head().unwrap().unwrap();
+    let changed = repo.changed_with_submodules(&to, &with_sub).unwrap();
+    assert!(
+        changed.contains(&("vendor/sub".to_owned(), true)),
+        "{changed:?}"
+    );
+
+    let named = repo.changed_with_submodules("HEAD~1", &to).unwrap_err();
+    assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+}
+
 #[test]
 fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
     let dir = TempDir::new("repo-grep");

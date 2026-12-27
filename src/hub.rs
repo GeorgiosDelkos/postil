@@ -1646,7 +1646,8 @@ impl HubManager {
 
     /// Tells the engineer, in the Activity bell and by a desktop notification at `level`, that
     /// Autopilot stopped `pipeline` of the repository at `repo_root` to ask them, as `summary`
-    /// says. It goes to no listener, as [`Self::raise_for_engineer`].
+    /// says; by the notification alone when the Hub does not show its item. It goes to no
+    /// listener, as [`Self::raise_for_engineer`], and is read once [`Self::close_autopilot_asks`].
     pub(crate) fn raise_autopilot_asks(
         &self,
         repo_root: &Path,
@@ -1659,7 +1660,17 @@ impl HubManager {
         let kind = HubEventKind::AgentWaits;
         if let Some((event, _)) = self.add_event(&root, item, kind, Some(summary.to_owned())) {
             crate::autopilot::notify_events(&[event], level);
+        } else {
+            let name = repo_root.file_name().unwrap_or(repo_root.as_os_str());
+            let name = name.to_string_lossy();
+            crate::autopilot::notify_request(&name, &pipeline.id, summary, level);
         }
+    }
+
+    /// The engineer dealt with what Autopilot asked them of `item` of `repo_path`: the entry that
+    /// said so ([`Self::raise_autopilot_asks`]) is marked read.
+    pub(crate) fn close_autopilot_asks(&self, repo_path: &str, item: (WorkKind, u64)) {
+        self.read_waits(repo_path, item, crate::autopilot::tells_autopilot_asks);
     }
 
     /// Tells the engineer that Postil merged pull request `number` of `repo_path` though someone
@@ -1699,17 +1710,32 @@ impl HubManager {
     /// [`Self::close_request`] knew no entry that said so: each kept from before Postil last
     /// started is marked read. Not those of an agent's own request, nor one raised since, which
     /// tells of another pipeline of the item.
-    pub(crate) fn close_pipeline_waits(&self, repo_path: &str, (kind, number): (WorkKind, u64)) {
+    pub(crate) fn close_pipeline_waits(&self, repo_path: &str, item: (WorkKind, u64)) {
+        self.read_waits(
+            repo_path,
+            item,
+            crate::autopilot::tells_of_a_pipeline_s_wait,
+        );
+    }
+
+    /// Marks read each unread entry of an item of `repo_path` that `tells` picks, but those of a
+    /// request that still waits.
+    fn read_waits(
+        &self,
+        repo_path: &str,
+        (kind, number): (WorkKind, u64),
+        tells: fn(&HubEvent) -> bool,
+    ) {
         let canonical = canonical_or_raw(repo_path);
         let ids: Vec<String> = {
             let inner = lock(&self.inner);
-            let of_repo = |path: &str| path == repo_path || path == canonical;
+            // An entry keeps the path as its item writes it, which may not be the canonical one.
+            let of_repo = |path: &str| path == repo_path || canonical_or_raw(path) == canonical;
             inner
                 .events
                 .iter()
                 .filter(|event| !event.read && event.kind == kind && event.number == number)
-                .filter(|event| of_repo(&event.repo_path))
-                .filter(|event| crate::autopilot::tells_of_a_pipeline_s_wait(event))
+                .filter(|event| tells(event) && of_repo(&event.repo_path))
                 .filter(|event| !inner.waits.values().any(|raised| *raised == event.id))
                 .map(|event| event.id.clone())
                 .collect()

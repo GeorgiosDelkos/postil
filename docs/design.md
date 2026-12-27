@@ -3286,10 +3286,13 @@ engineer turns on one by one.
   it changes a file a pull request's evaluation always has a person read (`sensitive_kind`: what
   CI runs, permissions and repository rules, files for secrets) or a submodule, since a push alone
   can start a changed workflow with the repository's secrets; nor when what it changes cannot be
-  read. Of a fix, only what the pull request does not have yet counts. That one step then ends
+  read. Every commit counts, as each is sent: a secret one adds and a later one deletes is in the
+  history. Of a fix, only what the pull request does not have yet counts. That one step then ends
   as `asks` (`askedFirst` in the history), with an unread entry in the Activity bell and a desktop
   notification, and the engineer opens the pull request or pushes once they read it. Only that
-  work waits: it holds no slot, and its repository's other issues, fixes and reviews go on.
+  work waits: it holds no slot, and its repository's other issues, fixes and reviews go on. A
+  review of the same pull request waits, as for any fix not pushed yet. Once the engineer opens,
+  pushes, applies or discards the work the question is answered (`done`), and its entry is read.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left or
   asking with the reason, or failed with the reason) and recorded in Autopilot's history (opened,

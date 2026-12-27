@@ -716,6 +716,20 @@ fn autopilot_asks_before_it_sends_a_workflow_and_goes_on_with_the_rest() {
     assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
     settled(&site, &nudges, id);
     assert_eq!(opened(&gh), 2);
+    assert_answered(&site, 5);
+}
+
+/// What Autopilot asked about the work of item `number` is answered: its pipeline says no more
+/// that it asks, and no entry of it waits in the Activity bell.
+fn assert_answered(site: &Site, number: u64) {
+    assert_eq!(stepped(site, number)["autopilotEnd"]["state"], "done");
+
+    let hub = get_json(site, "postil://localhost/api/hub");
+    let mut events = hub["events"].as_array().unwrap().iter();
+    let asked = events.find(|event| {
+        event["number"] == number && event["summary"].as_str().unwrap().starts_with("Stopped")
+    });
+    assert_eq!(asked.expect("it was told")["read"], true, "{hub}");
 }
 
 /// Whatever the agent says of its checks, Autopilot opens nothing when its log shows one that
@@ -1113,6 +1127,7 @@ fn a_fix_that_changes_a_workflow_asks_before_it_is_pushed() {
     assert_eq!(ask(&site, "pr/push", id).0, StatusCode::OK);
     let record = settled(&site, &nudges, id);
     assert_eq!(on_remote(), record["tip"].as_str().unwrap());
+    assert_answered(&site, 12);
 }
 
 /// The pull request's branch moved on the remote since the fix started from it: the push is

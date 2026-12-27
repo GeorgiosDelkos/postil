@@ -23,6 +23,14 @@ pub(crate) fn tells_of_a_pipeline_s_wait(event: &HubEvent) -> bool {
         && (event.summary == PLAN_WAITS || event.summary.starts_with(DECISION_WAITS))
 }
 
+/// How an entry of work Autopilot asks the engineer about before it sends it begins.
+pub(crate) const AUTOPILOT_ASKS: &str = "Stopped to ask you before it could";
+
+/// Whether `event` says that Autopilot asks the engineer about its work.
+pub(crate) fn tells_autopilot_asks(event: &HubEvent) -> bool {
+    event.event_kind == HubEventKind::AgentWaits && event.summary.starts_with(AUTOPILOT_ASKS)
+}
+
 /// What the Activity feed and the notification say of `request`, and as which event; `None`
 /// for one closed, which is news of nothing.
 pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEventKind, String)> {

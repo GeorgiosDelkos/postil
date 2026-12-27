@@ -447,7 +447,7 @@ pub(super) fn step_outcome(pipeline: &PipelineRun) -> Option<(AutopilotOutcome, 
         ),
         AutopilotEnd::Asks { why } => (
             AutopilotOutcome::AskedFirst,
-            format!("Stopped to ask you before it could {to_open}: {why}"),
+            format!("{} {to_open}: {why}", crate::autopilot::AUTOPILOT_ASKS),
         ),
         AutopilotEnd::Failed { why } => (
             AutopilotOutcome::Failed,

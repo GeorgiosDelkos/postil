@@ -271,7 +271,8 @@ pub(crate) enum AutopilotEnd {
     /// Being taken. One a load finds with no live Postil behind it was cut short
     /// ([`store::end_if_interrupted`]).
     UnderWay,
-    /// The pull request was opened, or the fix pushed.
+    /// The pull request was opened, or the fix pushed; or the engineer it asked ([`Self::Asks`])
+    /// did so, or applied or discarded the work.
     Done,
     /// Not taken, and why: the work is left for the engineer as a pipeline of their own is.
     Left { why: String },
@@ -4565,7 +4566,8 @@ impl Runner {
     /// to GitHub (owner's choice, 2026-12-27), or `None` when it may go: it changes what runs with
     /// the repository's rights or who may do what ([`sensitive_kind`]), which a push alone can
     /// start, or a submodule, whose changes are not in it. Work that cannot be read is not known to
-    /// be safe. Of a fix, only what the pull request does not have yet counts.
+    /// be safe. Every commit counts, as each is sent, but of a fix only what the pull request does
+    /// not have yet.
     fn risk_of_sending(&self, id: &str, step: AutopilotStep, tip: &str) -> Option<String> {
         let changed = self.thread_record(id).map(|thread| {
             let pushed = thread
@@ -4720,6 +4722,33 @@ impl Runner {
         if let Some(tell) = told {
             tell(self.repo.root(), ended);
         }
+    }
+
+    /// The engineer dealt with the work of pipeline `id`: what Autopilot asked them of it
+    /// ([`AutopilotEnd::Asks`]) is answered, and is not said again of work added to it later.
+    pub(super) fn answer_autopilot(&self, id: &str) {
+        let answered = {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(id) else {
+                return;
+            };
+            if !matches!(pipeline.autopilot_end, Some(AutopilotEnd::Asks { .. })) {
+                return;
+            }
+
+            pipeline.autopilot_end = Some(AutopilotEnd::Done);
+            let answered = pipeline.clone();
+            self.persist_pipelines(&mut map);
+
+            answered
+        };
+
+        let told = lock(&self.autopilot_answered_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), &answered);
+        }
+
+        self.pipeline_changed();
     }
 
     /// Records what came of Autopilot's step for pipeline `id`, and tells Autopilot's history

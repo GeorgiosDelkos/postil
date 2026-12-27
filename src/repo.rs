@@ -2358,8 +2358,9 @@ impl Repo {
         Ok(changed)
     }
 
-    /// The paths that differ between commits `from` and `to`, each with whether it is or was a
-    /// submodule, in git's order. As [`Repo::changed_paths`], but a submodule is told too.
+    /// The paths that differ between commits `from` and `to`, then those each commit of `to` that
+    /// `from` lacks changed, each with whether it is or was a submodule: what a push of `to`
+    /// sends, a file one commit adds and a later one deletes among it. A path can come twice.
     ///
     /// # Errors
     ///
@@ -2372,18 +2373,23 @@ impl Repo {
         check_object_id("commit", from)?;
         check_object_id("commit", to)?;
 
-        let args = [
-            "diff",
+        let raw = [
             "--raw",
             "-z",
             "--no-renames",
             "--ignore-submodules=none",
             "--no-ext-diff",
-            from,
-            to,
-            "--",
         ];
-        let listed = git(self.place(), &args)?;
+        let between = [&["diff"], &raw[..], &[from, to, "--"]].concat();
+        let range = format!("{from}..{to}");
+        // A merge as its first parent sees it, so what it changes itself is told as well.
+        let each = [
+            "--format=",
+            "--no-show-signature",
+            "--diff-merges=first-parent",
+        ];
+        let args = [&["log"], &raw[..], &each[..], &[&range, "--"]].concat();
+        let listed = git(self.place(), &between)? + &git(self.place(), &args)?;
 
         // `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0` for each path.
         let mut fields = listed.split_terminator('\0');

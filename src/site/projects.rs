@@ -404,6 +404,12 @@ impl Site {
             }
         }));
 
+        let hub = self.hub.clone();
+        runner.set_autopilot_answered_callback(Arc::new(move |repo_root, pipeline| {
+            let item = (pipeline.kind, pipeline.number);
+            hub.close_autopilot_asks(&repo_root.to_string_lossy(), item);
+        }));
+
         // Read from the file at each step, which is rare: Autopilot turned off since its launch
         // takes no step. Paused, it is still on: a pause holds launches back, not the step of
         // a pipeline already launched.

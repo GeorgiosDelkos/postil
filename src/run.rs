@@ -501,6 +501,7 @@ pub(crate) struct Runner {
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
     autopilot_ended_callback: Mutex<Option<AutopilotEndedCallback>>,
+    autopilot_answered_callback: Mutex<Option<AutopilotEndedCallback>>,
     /// Asked before Autopilot's step of a pipeline it launched is taken; none wired reads as
     /// on ([`Runner::set_autopilot_on_check`]).
     autopilot_on: Mutex<Option<AutopilotOnCheck>>,
@@ -647,6 +648,7 @@ impl Runner {
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
             autopilot_ended_callback: Mutex::new(None),
+            autopilot_answered_callback: Mutex::new(None),
             autopilot_on: Mutex::new(None),
             issue_closed: Mutex::new(None),
             request_callback: Mutex::new(None),
@@ -712,6 +714,12 @@ impl Runner {
             cb(self.repo.root(), ended);
         }
         *lock(&self.autopilot_ended_callback) = Some(cb);
+    }
+
+    /// Wires the callback told of a pipeline whose question of Autopilot's the engineer answered
+    /// (`Runner::answer_autopilot`), which closes its entry in the Activity bell.
+    pub(crate) fn set_autopilot_answered_callback(&self, cb: AutopilotEndedCallback) {
+        *lock(&self.autopilot_answered_callback) = Some(cb);
     }
 
     /// Wires what says whether Autopilot is on: a pipeline it launched that completes while it
