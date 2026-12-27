@@ -106,7 +106,9 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
   function remove(key, comment) {
     // The keyboard goes on from the comment's line, or from the review without one.
-    const row = boxes.get(comment)?.previousElementSibling;
+    let row = boxes.get(comment)?.previousElementSibling;
+    // What others said on the line stands between.
+    while (row?.matches(".brief-said")) row = row.previousElementSibling;
     const line = row?.querySelector("button.changes-number");
     boxes.get(comment)?.remove();
     keep(key, (draft) => {
@@ -153,7 +155,10 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       if (!comment) {
         comment = { path, ...at, body: "", commit: headOf(item) };
         draftOf(keyOf(item)).comments.push(comment);
-        row.after(commentBox(item, comment));
+        // Under what others said on the line.
+        let last = row;
+        while (last.nextElementSibling?.matches(".brief-said")) last = last.nextElementSibling;
+        last.after(commentBox(item, comment));
       }
 
       boxes.get(comment).querySelector("textarea").focus();

@@ -166,14 +166,24 @@ export function itemPage({
     const prevScroll = stageKey === ui.lastStageKey ? dom.wbScroll.scrollTop : 0;
     ui.lastStageKey = stageKey;
     const inView = prevScroll > 0 ? sectionInView(dom.wbScroll) : null;
-    keepFocus(dom.workbenchCol, () =>
-      renderStagePage(dom, selected, activeStage, settingsView, localPipelineIds),
+    keepFocus(
+      dom.workbenchCol,
+      () => renderStagePage(dom, selected, activeStage, settingsView, localPipelineIds),
+      { preventScroll: true },
     );
     dom.wbScroll.scrollTop = prevScroll;
     // What is read stays where it was when what stands above it grew.
-    if (inView?.node.isConnected) {
-      dom.wbScroll.scrollTop += inView.node.getBoundingClientRect().top - inView.top;
-    }
+    const read = inView && drawnNow(dom.wbScroll, inView.node);
+    if (read) dom.wbScroll.scrollTop += read.getBoundingClientRect().top - inView.top;
+  }
+
+  // The section `node` of the page `scroll` shows as it is drawn now, some being made anew.
+  function drawnNow(scroll, node) {
+    if (node.isConnected) return node;
+
+    const sections = [...(scroll.firstElementChild?.children ?? [])];
+
+    return sections.find(({ className }) => className === node.className) ?? null;
   }
 
   // The section of the stage's page at the top of what `scroll` shows, and where it stands.

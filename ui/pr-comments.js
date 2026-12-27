@@ -22,6 +22,10 @@ const READ_FOR = 5 * 60_000;
 // The pull requests whose comments are kept, the last read first to stay.
 const READS_KEPT = 12;
 
+const NO_TALKS = { got: null, talks: [], head: null };
+
+const keyOf = (item) => `${item.repoPath}\n${item.number}`;
+
 // Where review comment `comment` was made, in words.
 export function commentPlace({ path, line, outdated, before }) {
   if (!path) return "General";
@@ -116,7 +120,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
   function commentsOf(item) {
-    const key = `${item.repoPath}\n${item.number}`;
+    const key = keyOf(item);
     let read = reads.get(key);
     if (!read) {
       read = {
@@ -132,7 +136,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
         unfolded: new Set(),
         section: null,
         drawnFor: null,
-        onLines: { got: null, talks: [] },
+        onLines: NO_TALKS,
       };
       reads.set(key, read);
       if (reads.size > READS_KEPT) reads.delete(reads.keys().next().value);
@@ -363,23 +367,28 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return open;
   }
 
-  // The open conversations on lines of the changes of `item` as they are now: the same list while
-  // GitHub says the same.
+  // What is known of the conversations of `item`, which is not read for that.
+  const knownOf = (item) => reads.get(keyOf(item));
+
+  // The open conversations on lines of the changes of `item`, and the commit those lines are of,
+  // `{ talks, head }`: the same while GitHub says the same.
   function talksOnLines(item) {
-    const read = commentsOf(item);
+    const read = knownOf(item);
+    if (!read) return NO_TALKS;
+
     if (read.onLines.got !== read.got) {
       const { open } = conversationsOf(read.talk?.comments ?? []);
       const talks = open.filter(([{ path, line, outdated }]) => path && line && !outdated);
-      read.onLines = { got: read.got, talks };
+      read.onLines = { got: read.got, talks, head: read.talk?.head };
     }
 
-    return read.onLines.talks;
+    return read.onLines;
   }
 
   // Conversation `talk` as its line in the changes shows it: what was said, and the way to where
   // it is answered.
   function lineTalk(item, talk) {
-    const read = commentsOf(item);
+    const read = knownOf(item);
     const [{ id }] = talk;
     const box = el("div", "brief-said");
     const go = pill("Answer", () => showTalk(read, id), { icon: "ask", key: `line:talk:${id}` });

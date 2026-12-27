@@ -86,6 +86,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // `open` with how many of their entries are drawn, those `asked` for, and the control that had
   // the focus (`held`) when they began to be read again.
   const places = new Map();
+  // The changes to which lines were added since what others said on them was last shown.
+  const linesAdded = new Set();
   const viewed = viewedFiles();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
@@ -361,7 +363,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     for (const each of others) each.section = null;
 
     Object.assign(read, { section, drawnFor, said: { talks: null, boxes: new Map() } });
-    requestAnimationFrame(() => showSaid(item));
+    // Before the page puts the focus back, which may have been in one.
+    showSaid(item);
     if (read.files && read.wanted) {
       requestAnimationFrame(() => {
         if (!section.isConnected || !read.wanted) return;
@@ -377,19 +380,21 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // line where that is drawn, and how many comments each file has. `isMore` once lines were added.
   function showSaid(item, isMore = false) {
     const read = diffs.get(diffKey(item));
-    if (!read?.files || !read.section?.isConnected) return;
+    if (!read?.files || !read.section) return;
 
-    const talks = talksOnLines(item);
-    const { said } = read;
-    for (const age of read.section.querySelectorAll(".brief-said time")) {
+    const { talks, head } = talksOnLines(item);
+    const { said, section } = read;
+    for (const age of section.querySelectorAll(".brief-said time")) {
       age.textContent = formatAge(age.dateTime);
     }
     if (said.talks === talks && !isMore) return;
 
-    holdPlace(read.section, () => {
+    // Just after a push, the lines of one are not those of the other.
+    const isOfDiff = !head || !read.head || head === read.head;
+    holdPlace(section, () => {
       const boxes = new Map();
-      for (const row of read.section.querySelectorAll(".brief-file")) {
-        const here = talks.filter(([{ path }]) => path === row.dataset.path);
+      for (const row of section.querySelectorAll(".brief-file")) {
+        const here = isOfDiff ? talks.filter(([{ path }]) => path === row.dataset.path) : [];
         const flag = row.querySelector(".brief-file-said");
         flag.hidden = here.length === 0;
         flag.lastChild.textContent = countText(here.flat().length, "comment");
@@ -397,6 +402,18 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       }
       for (const [id, { box }] of said.boxes) if (boxes.get(id)?.box !== box) box.remove();
       read.said = { talks, boxes };
+    });
+  }
+
+  // The same once the page is drawn, one time for all the lines that were added until then.
+  function showSaidSoon(item) {
+    const key = diffKey(item);
+    if (linesAdded.has(key)) return;
+
+    linesAdded.add(key);
+    requestAnimationFrame(() => {
+      linesAdded.delete(key);
+      showSaid(item, true);
     });
   }
 
@@ -420,15 +437,26 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
   }
 
-  // Runs `change` on `section`, and leaves the line that is read where it is on the screen.
+  // Runs `change` on `section`, and leaves what is read where it is on the screen, a line of it or
+  // what follows it, and the focus on the control of that name.
   function holdPlace(section, change) {
     const scroller = section.closest(".hub-stage-wb-body");
     const from = scroller?.getBoundingClientRect().top ?? 0;
-    const topOf = (line) => line.getBoundingClientRect().top;
-    const line = [...section.querySelectorAll(".changes-line")].find((each) => topOf(each) >= from);
-    const top = line && topOf(line);
+    const topOf = (node) => node.getBoundingClientRect().top;
+    const isLeft = (node) => node.getBoundingClientRect().bottom <= from;
+    let read = [...section.querySelectorAll(".changes-line")].find((line) => topOf(line) >= from);
+    if (!read) {
+      read = section.nextElementSibling;
+      while (read && isLeft(read)) read = read.nextElementSibling;
+    }
+    const top = read && topOf(read);
+    const held = section.contains(document.activeElement)
+      ? document.activeElement.dataset.focusKey
+      : null;
+
     change();
-    if (line && scroller) scroller.scrollTop += topOf(line) - top;
+    if (read && scroller) scroller.scrollTop += topOf(read) - top;
+    if (held && document.activeElement === document.body) focusOn(section, held);
   }
 
   // How many entries of its diff the row `file` shows.
@@ -441,9 +469,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     place.held = null;
     if (document.activeElement !== document.body) return;
 
-    const node = section.querySelector(`[data-focus-key="${CSS.escape(held)}"]`);
-    node?.focus({ preventScroll: true });
+    focusOn(section, held);
   }
+
+  const focusOn = (section, key) =>
+    section.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 
   function changesHead(item, count) {
     const head = el("header", "brief-section-head");
@@ -657,10 +687,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     // Once the section is on the page: what is not there is not coloured.
-    requestAnimationFrame(() => {
-      showSaid(item, true);
-      void highlightDiffContainer(part);
-    });
+    requestAnimationFrame(() => void highlightDiffContainer(part));
+    showSaidSoon(item);
   }
 
   const hunkRow = ({ header }) => seenCode("div", "changes-hunk", header);

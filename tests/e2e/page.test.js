@@ -16024,7 +16024,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
 
     return said
       ? route.fulfill({
-          json: { comments: said, reviews, awaited: ["mira", "leo"], awaitedOthers: 0 },
+          json: { head, comments: said, reviews, awaited: ["mira", "leo"], awaitedOthers: 0 },
         })
       : route.fulfill({ status: 502, body: "gh is offline" });
   });
@@ -16308,6 +16308,17 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("postil.own-reviews")));
   assert.deepEqual(kept[0][1].comments, [theirs, { ...line, body: "Mine" }]);
 
+  assert.equal(await ci.locator(".changes-line.del + .brief-said").count(), 1);
+
+  // What is read under the changes stays where it is when more is said on a line above it.
+  const topOfReview = () => own.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  await own.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const stood = await topOfReview();
+  said = [...said, comment("c20", "And\n\nthis?", { path: "ci.yml", line: 1, before: true })];
+  await hub.locator('[data-focus-key="brief-talk-again"]').evaluate((button) => button.click());
+  await ci.locator(".brief-said", { hasText: "this?" }).waitFor({ state: "attached" });
+  assert.ok(Math.abs((await topOfReview()) - stood) <= 2);
+
   // Pushed to while it is typed: it is of an earlier commit, and is typed on in the review. The
   // changes read are of a commit newer still, which what is written next is of.
   shownHead = "d".repeat(40);
@@ -16316,6 +16327,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   );
   await page.evaluate(() => window.postil.hubChanged());
   await own.getByText("on an earlier commit").waitFor();
+  assert.equal(await hub.locator(".brief-said").count(), 0, "the comments read are of other lines");
   await page.keyboard.type(" too");
   const past = own.locator(".brief-own-comment textarea");
   assert.equal(await past.inputValue(), "Mine too");
