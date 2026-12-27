@@ -207,14 +207,23 @@ export function pullWorkText(work) {
   return Object.hasOwn(PULL_WORK_TEXT, work?.kind ?? "") ? PULL_WORK_TEXT[work.kind] : "";
 }
 
+// Why Autopilot stopped `pipeline` to ask the engineer before it sent the work to GitHub, as the
+// project's own list has it or the Hub's (`autopilotAsks`), or null when it did not.
+export function autopilotAsksWhy(pipeline) {
+  const end = pipeline?.autopilotEnd;
+
+  return (end?.state === "asks" ? end.why : pipeline?.autopilotAsks) ?? null;
+}
+
 // What a pipeline Autopilot launched says of the step Autopilot took when it completed
 // (`autopilotEnd`, src/run/pipeline.rs), while that still matters: `{ text, tone, why }` for a
 // draft pull request it did not open (until one is open, `hasPr`) or a fix it did not push
-// (while the thread is `ahead` of its pull request); null for one taken, one being taken, a
-// pipeline of the engineer's, and once the engineer has done it, or `ended` the thread.
+// (while the thread is `ahead` of its pull request), as it failed, left it or `asks` first; null
+// for one taken, one being taken, a pipeline of the engineer's, and once the engineer has done it,
+// or `ended` the thread.
 export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
   const end = pipeline?.autopilotEnd;
-  if (end?.state !== "left" && end?.state !== "failed") return null;
+  if (!["left", "asks", "failed"].includes(end?.state)) return null;
   // Left as the engineer answered its decision: its reviews still run, or did not get through.
   if (pipeline.status !== "completed" || ended) return null;
 
@@ -222,6 +231,15 @@ export function autopilotStepNote(pipeline, { hasPr, ahead, ended = false }) {
   if (opens ? hasPr : !ahead) return null;
 
   const step = opens ? "open the draft pull request" : "push the fix";
+  if (end.state === "asks") {
+    const then = opens ? "Read it, then open the pull request" : "Read it, then push it";
+
+    return {
+      text: `Autopilot stopped to ask you: ${end.why}. ${then}.`,
+      tone: "info",
+      why: end.why,
+    };
+  }
 
   return end.state === "left"
     ? { text: `Autopilot left this for you to ${step}: ${end.why}`, tone: "info", why: end.why }

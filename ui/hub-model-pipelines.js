@@ -3,7 +3,7 @@
 
 import { unpushedState } from "./hub.js";
 import { THREAD_ENDED, keepsUnpushed } from "./pipeline-rules.js";
-import { isPipelineActive } from "./runs-overview.js";
+import { autopilotAsksWhy, isPipelineActive } from "./runs-overview.js";
 
 const byNewest = (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0);
 
@@ -65,8 +65,9 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
 
   const { pipe, outdated } = waiting[0];
   const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
+  const asks = autopilotAsksWhy(pipe);
 
-  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated };
+  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated, asks };
 }
 
 // The pipelines of the open project, at `root`, that the Hub's list `hub` tells of and `known`,

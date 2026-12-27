@@ -643,6 +643,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
     threadId: "R3",
     agent: "Claude",
     outdated: false,
+    asks: null,
   });
 
   // GitHub's head is the one last pushed: the fix may be pushed. Moved on from it since, the
@@ -730,6 +731,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
     threadId: "R3",
     agent: "Claude",
     outdated: false,
+    asks: null,
   });
   const stage = pr.timeline.stages.find((each) => each.id === "review_ci");
   assert.deepEqual(

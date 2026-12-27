@@ -1644,6 +1644,24 @@ impl HubManager {
         Some(event)
     }
 
+    /// Tells the engineer, in the Activity bell and by a desktop notification at `level`, that
+    /// Autopilot stopped `pipeline` of the repository at `repo_root` to ask them, as `summary`
+    /// says. It goes to no listener, as [`Self::raise_for_engineer`].
+    pub(crate) fn raise_autopilot_asks(
+        &self,
+        repo_root: &Path,
+        pipeline: &crate::run::pipeline::PipelineRun,
+        summary: &str,
+        level: crate::settings::NotificationLevel,
+    ) {
+        let root = repo_root.to_string_lossy();
+        let item = (pipeline.kind, pipeline.number);
+        let kind = HubEventKind::AgentWaits;
+        if let Some((event, _)) = self.add_event(&root, item, kind, Some(summary.to_owned())) {
+            crate::autopilot::notify_events(&[event], level);
+        }
+    }
+
     /// Tells the engineer that Postil merged pull request `number` of `repo_path` though someone
     /// had just closed it on GitHub. Unread, it counts in the Activity bell; it goes to no
     /// listener, as [`Self::raise_for_engineer`].

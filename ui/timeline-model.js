@@ -14,7 +14,7 @@ import {
   splitRemainder,
 } from "./plan-helpers.js";
 import { isLive } from "./run.js";
-import { prNumberOf } from "./runs-overview.js";
+import { autopilotAsksWhy, prNumberOf } from "./runs-overview.js";
 import { endReason, runFailure } from "./run-reply.js";
 import { summarizePostFixReview } from "./review-standing.js";
 import {
@@ -349,7 +349,8 @@ function buildIssueOpenPrStage(item, pipeline, thread, hasPr, implState, postFix
       headline = `Pre-PR review found ${countText(postFix.findings, "issue")}`;
     } else {
       state = "attention";
-      headline = "Ready to open draft PR";
+      const asks = autopilotAsksWhy(pipeline);
+      headline = asks ? `Autopilot stopped to ask you: ${asks}` : "Ready to open draft PR";
       subline = thread?.branch ? `Branch ${thread.branch}` : "Structured PR description ready";
     }
   }

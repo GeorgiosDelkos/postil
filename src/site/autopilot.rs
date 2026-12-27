@@ -445,6 +445,10 @@ pub(super) fn step_outcome(pipeline: &PipelineRun) -> Option<(AutopilotOutcome, 
             AutopilotOutcome::SkippedPullRequest,
             format!("Left for you to {to_open}: {why}"),
         ),
+        AutopilotEnd::Asks { why } => (
+            AutopilotOutcome::AskedFirst,
+            format!("Stopped to ask you before it could {to_open}: {why}"),
+        ),
         AutopilotEnd::Failed { why } => (
             AutopilotOutcome::Failed,
             format!("Could not {to_open}: {why}"),

@@ -118,6 +118,9 @@ pub(crate) enum AutopilotOutcome {
     /// A pipeline Autopilot launched completed, and its pull request was not opened or
     /// pushed to: the work waits for the engineer, and the detail says why.
     SkippedPullRequest,
+    /// As [`Self::SkippedPullRequest`], as the engineer is to read what the work changes before it
+    /// goes to GitHub ([`crate::run::pipeline::AutopilotEnd::Asks`]).
+    AskedFirst,
     Failed,
 }
 
@@ -143,7 +146,11 @@ impl AutopilotOutcome {
     fn ends_a_step(self) -> bool {
         matches!(
             self,
-            Self::OpenedPullRequest | Self::PushedFix | Self::SkippedPullRequest | Self::Failed
+            Self::OpenedPullRequest
+                | Self::PushedFix
+                | Self::SkippedPullRequest
+                | Self::AskedFirst
+                | Self::Failed
         )
     }
 }

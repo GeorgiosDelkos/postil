@@ -14,7 +14,7 @@ import {
   unpushedState,
 } from "./hub.js";
 import { isLive } from "./run.js";
-import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
+import { autopilotAsksWhy, checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 import {
   evaluatePostedPrReview,
   findingsCountOf,
@@ -62,6 +62,11 @@ export function buildReviewAndCiStage({
   // Another pipeline's fix that may still be pushed; one out of date leads nothing.
   const fixToPush = unpushedFix && !unpushedFix.outdated ? unpushedFix : null;
   const readiness = prItem ? summarizePrReadiness(prItem) : null;
+  // Why Autopilot asks the engineer first, of the fix that is still to be pushed.
+  const pushAsks = ahead
+    ? (autopilotAsksWhy(ownerPipeline) ?? autopilotAsksWhy(prPipeline))
+    : fixToPush?.asks;
+  const askedFirst = pushAsks ? `Autopilot stopped to ask you: ${pushAsks}` : null;
   const hasConflicts = isConflictingPr(prItem);
 
   // Just pushed to or marked ready: the checks the Hub holds are of before.
@@ -228,11 +233,11 @@ export function buildReviewAndCiStage({
     } else if (ahead && olderReadOnlyReview) {
       state = "attention";
       next = "push";
-      headline = "Unpushed fixes ready to push";
+      headline = askedFirst ?? "Unpushed fixes ready to push";
     } else if (fixToPush && !ahead) {
       state = "attention";
       next = "push";
-      headline = `A fix by ${fixToPush.agent || "an agent"} is not pushed yet`;
+      headline = askedFirst ?? `A fix by ${fixToPush.agent || "an agent"} is not pushed yet`;
       subline = "Its commits wait in the fix's own thread";
     } else if (prReviewFailed && !olderReadOnlyReview && !checksLead) {
       const failed = prPipeline.stages?.find((st) => st.status === "failed");
@@ -272,7 +277,7 @@ export function buildReviewAndCiStage({
     } else if (ahead) {
       state = "attention";
       next = "push";
-      headline = "Unpushed fixes ready to push";
+      headline = askedFirst ?? "Unpushed fixes ready to push";
     } else if (hasConflicts || hasFailingCi) {
       state = "failed";
       byChecks = true;

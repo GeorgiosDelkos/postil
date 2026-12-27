@@ -1718,3 +1718,25 @@ test("a pull request's fix that ended while it planned says so on its Fix stage"
     assert.equal(timeline.defaultStageId, "fix");
   }
 });
+
+test("work Autopilot asks about first says why where it waits, in any project", () => {
+  const why = "it changes a workflow: ci.yml";
+  const says = `Autopilot stopped to ask you: ${why}`;
+  const built = { id: "R1", kind: "issue", status: "completed", stages: [] };
+  for (const asks of [{ autopilotEnd: { state: "asks", why } }, { autopilotAsks: why }]) {
+    const { stages } = buildItemTimeline(issueItem({ pipeline: { ...built, ...asks } }));
+    const stage = stages.find((each) => each.id === "open_pr");
+    assert.deepEqual([stage.state, stage.headline], ["attention", says]);
+  }
+
+  const fix = { pipelineId: "R2", threadId: "R2", agent: "Grok", outdated: false, asks: why };
+  const review = (unpushedFix) =>
+    buildItemTimeline({
+      kind: "pr",
+      number: 7,
+      hubItem: { kind: "pullRequest", number: 7, headOid: "abc", checks: [] },
+      unpushedFix,
+    }).stages.find((each) => each.id === "review_ci").headline;
+  assert.equal(review(fix), says);
+  assert.equal(review({ ...fix, asks: null }), "A fix by Grok is not pushed yet");
+});

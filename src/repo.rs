@@ -2358,6 +2358,54 @@ impl Repo {
         Ok(changed)
     }
 
+    /// The paths that differ between commits `from` and `to`, each with whether it is or was a
+    /// submodule, in git's order. As [`Repo::changed_paths`], but a submodule is told too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::changed_paths`].
+    pub(crate) fn changed_with_submodules(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(String, bool)>> {
+        check_object_id("commit", from)?;
+        check_object_id("commit", to)?;
+
+        let args = [
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--no-ext-diff",
+            from,
+            to,
+            "--",
+        ];
+        let listed = git(self.place(), &args)?;
+
+        // `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0` for each path.
+        let mut fields = listed.split_terminator('\0');
+        let mut changed = Vec::new();
+        while let Some(entry) = fields.next() {
+            let Some(path) = fields.next() else {
+                return Err(Error::Git {
+                    command: args.join(" "),
+                    stderr: format!("(no error output, and {entry:?} has no path)"),
+                });
+            };
+            let is_submodule = entry
+                .trim_start_matches(':')
+                .split(' ')
+                .take(2)
+                .any(|mode| mode == "160000");
+            changed.push((path.to_owned(), is_submodule));
+        }
+
+        Ok(changed)
+    }
+
     /// Which of `paths` (relative to the root) git ignores in this working tree, by its own
     /// `.gitignore` files and the repository's exclude rules, asked in one `git check-ignore`.
     /// A path git cannot judge counts as not ignored: its callers then leave the folder

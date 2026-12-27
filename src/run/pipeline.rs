@@ -21,6 +21,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
+use crate::hub::brief::sensitive_kind;
 use crate::lane::{
     self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
     PlanStanding, ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
@@ -274,6 +275,9 @@ pub(crate) enum AutopilotEnd {
     Done,
     /// Not taken, and why: the work is left for the engineer as a pipeline of their own is.
     Left { why: String },
+    /// Not taken until the engineer, who is told at once, has read what the work changes, and why:
+    /// it is theirs to open or push then. Only this work waits; nothing else is held for it.
+    Asks { why: String },
     /// Taken, and refused or failed, saying why.
     Failed { why: String },
 }
@@ -4543,7 +4547,10 @@ impl Runner {
                 self.pipeline(id)
                     .and_then(|pipeline| self.issue_closed_meanwhile(&pipeline, step))
             }) {
-                None => return self.send_checked(id, step, &tip),
+                None => match self.risk_of_sending(id, step, &tip) {
+                    None => return self.send_checked(id, step, &tip),
+                    Some(why) => AutopilotEnd::Asks { why },
+                },
                 Some(why) => AutopilotEnd::Left { why },
             },
             Some(Checked::Not(why)) => AutopilotEnd::Left { why },
@@ -4552,6 +4559,39 @@ impl Runner {
             },
         };
         self.end_autopilot_step(id, end);
+    }
+
+    /// Why the engineer is to read the work of thread `id` at commit `tip` before `step` sends it
+    /// to GitHub (owner's choice, 2026-12-27), or `None` when it may go: it changes what runs with
+    /// the repository's rights or who may do what ([`sensitive_kind`]), which a push alone can
+    /// start, or a submodule, whose changes are not in it. Work that cannot be read is not known to
+    /// be safe. Of a fix, only what the pull request does not have yet counts.
+    fn risk_of_sending(&self, id: &str, step: AutopilotStep, tip: &str) -> Option<String> {
+        let changed = self.thread_record(id).map(|thread| {
+            let pushed = thread
+                .pull_request
+                .and_then(|pr| pr.last_pushed)
+                .filter(|_| step == AutopilotStep::Push);
+
+            self.repo
+                .changed_with_submodules(&pushed.unwrap_or(thread.fork), tip)
+        });
+        let Some(Ok(changed)) = changed else {
+            return Some("what it changes could not be read".to_owned());
+        };
+
+        changed.iter().find_map(|(path, is_submodule)| {
+            let kind = if *is_submodule {
+                "a submodule"
+            } else {
+                sensitive_kind(path)?
+            };
+
+            Some(format!(
+                "it changes {kind}: {}",
+                crate::review::one_line(path)
+            ))
+        })
     }
 
     /// Why Autopilot takes no further step, when it was turned off.

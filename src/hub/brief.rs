@@ -210,7 +210,7 @@ fn rule_for_review(item: &HubItem, parts: &[&str], read: &ReadDiff) -> Option<St
 }
 
 /// What the file at `path` holds that a person is to read every change of, or `None`.
-fn sensitive_kind(path: &str) -> Option<&'static str> {
+pub(crate) fn sensitive_kind(path: &str) -> Option<&'static str> {
     let path = path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or(&path);
     let under = |dir: &str| path.starts_with(dir) || path.contains(&format!("/{dir}"));
