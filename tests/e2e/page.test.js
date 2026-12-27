@@ -4068,6 +4068,79 @@ test("with two repositories, a review and a decision of the one not open say wha
   assert.equal(JSON.parse((await asked).postData()).path, "/api");
 });
 
+// Right after a push the checks GitHub gave are of before it: they are waited for, and no other fix
+// is offered until they fail again.
+test("a pull request just pushed to waits for its checks and offers no other fix", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const pull = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 24,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    priority: "P2",
+    memories: [],
+    affectedComponents: [],
+    linkedIssues: [],
+    revision: "1",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    headRef: "fees",
+    baseRef: "main",
+    isDraft: false,
+    title: "Charge the fee once",
+    url: "https://github.com/acme/fees/pull/24",
+    mergeable: "MERGEABLE",
+    recommendedLane: "easy",
+    checksState: "failing",
+    checks: [{ name: "unit tests", status: "COMPLETED", conclusion: "FAILURE" }],
+    ciFailureExcerpt: "assertion failed: one fee",
+  };
+  let settling = false;
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [{ ...pull, settling }],
+        events: [],
+        unreadEvents: 0,
+        // The page reads the Hub again and again while it syncs.
+        syncing: true,
+      },
+    });
+  });
+
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::24`);
+  const hub = page.locator("#hub");
+  const main = (text) => hub.locator(".dock-main", { hasText: text });
+  await main("Fix PR").waitFor();
+  await hub.getByText("1 failing").waitFor();
+  await hub.getByText(pull.ciFailureExcerpt).waitFor();
+
+  settling = true;
+  await main("Review PR").waitFor();
+  assert.equal(await hub.getByText("Waiting", { exact: true }).count(), 2);
+  assert.equal(await hub.getByText(pull.ciFailureExcerpt).count(), 0);
+  assert.equal(await hub.locator(".check-rows").count(), 0);
+
+  settling = false;
+  await main("Fix PR").waitFor();
+
+  // The mode the engineer picks stays.
+  await hub.getByRole("button", { name: "Fix", exact: true }).click();
+  settling = true;
+  await hub.getByText("Waiting", { exact: true }).first().waitFor();
+  await main("Fix PR").waitFor();
+});
+
 // #359, #360: with two repositories, lanes of the one not open that failed or stopped there.
 // The stages after the one where a lane ended say nothing reached them and lead back to it,
 // never that a draft is ready or that it runs; a pull request's fix that stopped says so on its

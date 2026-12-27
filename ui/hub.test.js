@@ -32,6 +32,7 @@ import {
   resetCustomLane,
   selectLaneOption,
   switchPrMode,
+  syncPrMode,
   syncRecommendedLane,
 } from "./hub.js";
 
@@ -256,6 +257,34 @@ test("a pull request that needs a fix starts in Fix, any other in Review", () =>
   assert.equal(initialLaneState("hard", { needsFix: true }).prMode, "fix");
 });
 
+test("Fix or Review follows whether a fix is needed, until the engineer picks one", () => {
+  const pull = (extra) => ({ kind: "pullRequest", number: 8, mergeable: "MERGEABLE", ...extra });
+  const failing = pull({ checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }] });
+  const started = initialLaneState("hard", { needsFix: true });
+  assert.equal(syncPrMode(started, failing), started);
+
+  // A fix was pushed; its checks then fail too.
+  const pushed = syncPrMode(started, { ...failing, settling: true });
+  assert.equal(pushed.prMode, "review");
+  assert.equal(syncPrMode(pushed, failing).prMode, "fix");
+
+  // Its base moved: whether it still conflicts is not known, until it is.
+  assert.equal(syncPrMode(started, pull({ mergeable: "UNKNOWN" })), started);
+  assert.equal(
+    syncPrMode(started, pull({ mergeable: "UNKNOWN", settling: true })).prMode,
+    "review",
+  );
+  assert.equal(syncPrMode(started, pull()).prMode, "review");
+
+  // Picked, the mode shown already included, or in the Custom lane, it stays.
+  const fix = switchPrMode(pushed, "fix", "hard");
+  assert.equal(syncPrMode(fix, pull()), fix);
+  const review = switchPrMode(pushed, "review", "hard");
+  assert.equal(syncPrMode(review, failing), review);
+  const custom = selectLaneOption(started, "custom", "hard");
+  assert.equal(syncPrMode(custom, pull()), custom);
+});
+
 test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
   let state = initialLaneState("middle");
   state = selectLaneOption(state, "hard", "middle");
@@ -441,6 +470,23 @@ test("summarizePrReadiness reports review, failures, tests, e2e, and failure-fir
   assert.equal(summary.e2e.tone, "failed");
   assert.equal(summary.sortedChecks[0].name, "macos / page e2e");
   assert.equal(summary.sortedChecks.at(-1).name, "cargo mutants");
+
+  // Just pushed to: how the checks ended is of before, and none is told yet.
+  const e2eCheck = { name: "page e2e", status: "COMPLETED", conclusion: "FAILURE" };
+  const pushed = summarizePrReadiness({
+    kind: "pullRequest",
+    settling: true,
+    checks: [e2eCheck, { name: "unit test", status: "COMPLETED", conclusion: "SUCCESS" }],
+  });
+  assert.deepEqual(
+    [pushed.failures, pushed.tests, pushed.e2e].map(({ label, tone }) => `${label} ${tone}`),
+    ["Waiting attention", "Waiting attention", "Waiting attention"],
+  );
+  assert.deepEqual([pushed.sortedChecks, pushed.counts.failed], [[], 0]);
+
+  // Tests the pull request has none of are not waited for.
+  const without = summarizePrReadiness({ kind: "pullRequest", settling: true, checks: [] });
+  assert.deepEqual([without.tests.label, without.e2e.label], ["Not run", "No E2E"]);
 
   const unreviewed = summarizePrReadiness({
     kind: "pullRequest",

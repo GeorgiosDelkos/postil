@@ -34,9 +34,9 @@ const openedChecks = new Set();
 
 // How ready pull request `prItem` is: `lights`, one each for its review, checks, tests and E2E
 // tests; `checks`, a row per check (one for the many that passed) and why CI failed; and `ran`,
-// whether there is anything of its checks to say. `reviewHere` is what the Review light says
-// where GitHub and the pull request's own pipeline know of no review, and one is on record here
-// (`reviewLightHere`).
+// whether there is anything of its checks to say, those it waits for included. `reviewHere` is
+// what the Review light says where GitHub and the pull request's own pipeline know of no review,
+// and one is on record here (`reviewLightHere`).
 function readinessOf(prItem, reviewHere = null) {
   const readiness = summarizePrReadiness(prItem);
   const { none, submitted } = readiness.review;
@@ -80,11 +80,13 @@ function readinessOf(prItem, reviewHere = null) {
     checks.push(card);
   }
 
-  if (prItem.ciFailureExcerpt) {
+  if (prItem.ciFailureExcerpt && !prItem.settling) {
     checks.push(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
   }
 
-  return { lights, checks, ran: rows.length > 0 };
+  const awaits = Boolean(prItem.settling && prItem.checks?.length);
+
+  return { lights, checks, ran: rows.length > 0 || awaits };
 }
 
 // The `rows` of the `checks` of `prItem` with nothing to do about them, under one that counts them.

@@ -230,8 +230,8 @@ function repoPathOf(key) {
 }
 
 // Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
-// `baseLaneCustomized`, `customStages`, `prMode`), kept here so `node --test` tests every
-// transition directly.
+// `baseLaneCustomized`, `customStages`, `prMode`, `prModeChosen`), kept here so `node --test` tests
+// every transition directly.
 // The lane choices an item starts with. A pull request that `needsFix` starts in Fix: a review
 // of red checks or a merge conflict is not what it waits for.
 export function initialLaneState(recommendedLane, { needsFix = false } = {}) {
@@ -242,6 +242,7 @@ export function initialLaneState(recommendedLane, { needsFix = false } = {}) {
     baseLaneCustomized: false,
     customStages: null,
     prMode: needsFix ? "fix" : "review",
+    prModeChosen: false,
   };
 }
 
@@ -297,6 +298,19 @@ export function syncRecommendedLane(state, recommendedLane) {
   };
 }
 
+// Follows whether pull request `item`, the one open, still needs a fix: once one is pushed,
+// another is not what it waits for. Not over a mode or stages the engineer picked, and not to
+// Review while GitHub works out whether it still conflicts, as it does each time its base moves.
+export function syncPrMode(state, item) {
+  if (state.prModeChosen || state.chosenLane === "custom") return state;
+
+  const prMode = prQuickFixAction(item) ? "fix" : "review";
+  const isUnknown = !item?.settling && item?.mergeable === "UNKNOWN";
+  if (state.prMode === prMode || (prMode === "review" && isUnknown)) return state;
+
+  return { ...state, prMode };
+}
+
 // Adopts a refreshed recommendation after an explicit Re-evaluate click while keeping `prMode`.
 export function reEvaluatedLaneState(state, recommendedLane) {
   return {
@@ -323,7 +337,9 @@ export function resetCustomLane(state, recommendedLane) {
 }
 
 export function switchPrMode(state, nextMode, recommendedLane) {
-  if (state.prMode === nextMode) return state;
+  if (state.prMode === nextMode) {
+    return state.prModeChosen ? state : { ...state, prModeChosen: true };
+  }
 
   const exitingCustom = state.chosenLane === "custom";
   const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;
@@ -335,6 +351,7 @@ export function switchPrMode(state, nextMode, recommendedLane) {
   return {
     ...state,
     prMode: nextMode,
+    prModeChosen: true,
     chosenLane: nextLane,
     baseLane: nextBase,
     customStages: null,
@@ -514,10 +531,20 @@ export function checksRanOn(item) {
   return (item?.checks ?? []).some((check) => checkBucket(check) !== "skipped");
 }
 
+// The light of checks that are still to be told, as their pull request is settling.
+const AWAITED_LIGHT = {
+  label: "Waiting",
+  detail: "For the checks of what was just changed",
+  tone: "attention",
+};
+
 // Summarizes the four PR triage signals engineers check first (review state, failures/conflicts,
-// test execution, and E2E test coverage) plus counts and failure-first sorted CI checks.
+// test execution, and E2E test coverage) plus counts and failure-first sorted CI checks: none
+// while `item` is settling, as those the Hub holds are of before what was just changed.
 export function summarizePrReadiness(item) {
-  const checks = item?.checks ?? [];
+  const settling = Boolean(item?.settling);
+  const held = item?.checks ?? [];
+  const checks = settling ? [] : held;
   const counts = { failed: 0, action: 0, running: 0, passed: 0, skipped: 0, total: checks.length };
   for (const check of checks) {
     counts[checkBucket(check)] += 1;
@@ -563,7 +590,9 @@ export function summarizePrReadiness(item) {
   const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
   const firstAction = sortedChecks.find((c) => checkBucket(c) === "action");
   let failures;
-  if (counts.failed > 0 && hasConflicts) {
+  if (settling) {
+    failures = AWAITED_LIGHT;
+  } else if (counts.failed > 0 && hasConflicts) {
     failures = {
       label: `${counts.failed} failing`,
       detail: `Merge conflicts · ${firstFailed?.name ?? ""}`,
@@ -614,26 +643,22 @@ export function summarizePrReadiness(item) {
   }
 
   // 3. Tests & 4. E2E Tests
-  const e2eChecks = sortedChecks.filter((c) => classifyCheck(c) === "e2e");
-  const testChecks = sortedChecks.filter((c) => classifyCheck(c) === "test");
-  const tests =
-    testChecks.length > 0
-      ? summarizeCheckGroup(testChecks, {
-          emptyLabel: "Not run",
-          emptyDetail: "No test check in CI",
-        })
-      : e2eChecks.length > 0
-        ? summarizeCheckGroup(e2eChecks, {
-            emptyLabel: "Not run",
-            emptyDetail: "No test check in CI",
-            fallbackLabel: "Covered by E2E checks",
-          })
-        : { label: "Not run", detail: "No test check in CI", tone: "muted" };
+  const lightOf = (kind, words) => {
+    const awaits = settling && held.some((check) => classifyCheck(check) === kind);
 
-  const e2e = summarizeCheckGroup(e2eChecks, {
-    emptyLabel: "No E2E",
-    emptyDetail: "No E2E check in CI",
-  });
+    return awaits
+      ? AWAITED_LIGHT
+      : summarizeCheckGroup(
+          sortedChecks.filter((check) => classifyCheck(check) === kind),
+          words,
+        );
+  };
+  const noTests = { emptyLabel: "Not run", emptyDetail: "No test check in CI" };
+  const hasTests = held.some((check) => classifyCheck(check) === "test");
+  const tests = hasTests
+    ? lightOf("test", noTests)
+    : lightOf("e2e", { ...noTests, fallbackLabel: "Covered by E2E checks" });
+  const e2e = lightOf("e2e", { emptyLabel: "No E2E", emptyDetail: "No E2E check in CI" });
 
   return { review, failures, tests, e2e, counts, sortedChecks };
 }

@@ -6,7 +6,7 @@
 import { issueStanding } from "./hub-model.js";
 import { errorText, nothingFocused } from "./dom.js";
 import { effortAsk, settleEfforts } from "./effort.js";
-import { itemKey, syncRecommendedLane } from "./hub.js";
+import { itemKey } from "./hub.js";
 import { answerSheet } from "./hub-answer.js";
 import { hubBar } from "./hub-bar.js";
 import { RANGE_KEY, hubHome } from "./hub-home.js";
@@ -454,9 +454,7 @@ export function hubView({
       lanes.choose(item, settingsView);
       void lanes.autoEvaluateIfStale(item);
     } else {
-      // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
-      // only when the engineer has not manually overridden the lane.
-      lanes.applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
+      lanes.follow(item);
     }
 
     if (isPipelineActive(item.pipeline)) return;
