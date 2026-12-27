@@ -20,8 +20,10 @@ import {
   planStart,
   planTag,
   primaryPublishedIssue,
+  publishedParent,
   splitRemainder,
   turnState,
+  wasPosted,
 } from "./plan-helpers.js";
 import { planParts } from "./plan-parts.js";
 import { modelReports } from "./settings-requests.js";
@@ -362,7 +364,9 @@ export function planView({
     if (plan.publishedIssues?.length) {
       const number = primaryPublishedIssue(plan)?.number ?? "";
 
-      return { tone: "done", title: `Published as #${number}` };
+      const isPosted = wasPosted(plan) && !publishedParent(plan);
+
+      return { tone: "done", title: `${isPosted ? "Posted to" : "Published as"} #${number}` };
     }
     if (isJudged(plan) && plan.judge.verdict !== "approve") {
       return { tone: "you", icon: "scale", title: "The judge asks for changes" };

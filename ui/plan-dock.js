@@ -12,6 +12,7 @@ import {
   planStart,
   publishedParent,
   selectedUnpublishedSubIssues,
+  wasPosted,
 } from "./plan-helpers.js";
 import { plannerSelect } from "./plan-agents.js";
 import { effortSelect, modelSelect } from "./settings-controls.js";
@@ -166,7 +167,7 @@ export function planDock({
     const label = split
       ? `Publish ${countText(count, "issue")}`
       : plan.sourceIssue
-        ? `Post to #${plan.sourceIssue.number}`
+        ? `${wasPosted(plan) ? "Post again to" : "Post to"} #${plan.sourceIssue.number}`
         : done
           ? "Published"
           : "Publish";
@@ -185,7 +186,9 @@ export function planDock({
         disabled: busy || !ready || !ui.ghAvailable || (done && !plan.sourceIssue),
       },
     );
-    publish.title = why ?? (done ? "It is on GitHub" : label);
+    const again =
+      !split && wasPosted(plan) ? "It is on the issue: this adds another comment" : label;
+    publish.title = why ?? (done ? "It is on GitHub" : again);
     const start = mainAct(
       ui.launching.has(plan.id) ? "Starting…" : startLabel(next),
       "play",

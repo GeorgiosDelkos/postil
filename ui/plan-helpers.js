@@ -91,6 +91,11 @@ export function publishedParent(plan) {
   return (plan?.publishedIssues ?? []).find(holds) ?? null;
 }
 
+// Whether `plan`, made for an issue that was there before, was posted to it as a comment.
+export function wasPosted(plan) {
+  return (plan?.publishedIssues ?? []).some((issue) => issue.role === "commented");
+}
+
 // The sub-issues still to make of a plan whose issue is on GitHub, such as those of a split that
 // stopped halfway. None for a plan not published yet.
 export function splitRemainder(plan) {
