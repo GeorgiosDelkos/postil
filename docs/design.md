@@ -2954,19 +2954,23 @@ engineer turns on one by one.
     issue Autopilot built, or the engineer's Open PR), whose review is then read before the
     engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
     its author's work in progress, and waits until it is marked ready;
-  - plan a P0 or P1 issue the signed-in `gh` user opened, when it is opened or upgraded to
+  - plan a P0 or P1 issue of the signed-in `gh` user's (below), when it is opened or upgraded to
     P0/P1, in the Hard lane, stopping at its Plan Gate for the engineer (capped at one automatic
     plan per issue so later comments never re-plan it);
-  - implement an issue the signed-in `gh` user opened, once it is opened or updated with the
+  - implement an issue of the signed-in `gh` user's, once it is opened or updated with the
     label the engineer names, when the Hub recommends the Easy lane (excluding issues with decision/discussion signals or empty,
     underspecified bodies); this rule wins over planning. Neither issue rule takes up a
     blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
-  **Only the user's own.** The issue rules and the CI fix pass over an item someone else wrote,
-  and the issue rules one the user wrote that is assigned to others alone
-  (`skippedNotMyIssue`, `skippedNotMyPr`), and queue one that comes while the signed-in user is
+  **Only the user's own.** An issue is the user's when it is assigned to them, whoever opened it,
+  or when they opened it and it is assigned to nobody (owner, 2026-12-27); a pull request is its
+  author's. One assigned to several is taken up by the Autopilot of each who runs one, as they do
+  not know of each other until a pull request is open. An issue template can assign and label what
+  anyone opens, which GitHub does not tell apart from a person doing so. The issue rules and the
+  CI fix pass over the others (`skippedNotMyIssue`,
+  `skippedNotMyPr`), and queue one that comes while the signed-in user is
   not known (`deferredUnknownUser`). Someone else's issue is said once in the history, however
   often it changes, and its evaluation is not asked for ahead of the rest. A queued plan is
   checked again before it launches. A catch-up takes up only the user's own too, and leaves one

@@ -1153,10 +1153,11 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     assert_eq!(view["entries"][0]["outcome"], "skippedNotMyPr", "{view}");
 }
 
-/// Autopilot plans only issues the signed-in user opened, with the planning rule alone on: as
-/// they come, from the queue once the user is known, and on catching up.
+/// Autopilot plans only the signed-in user's issues, with the planning rule alone on: as they
+/// come, from the queue once the user is known, and on catching up. One someone else opened is
+/// theirs once it is assigned to them.
 #[test]
-fn an_issue_someone_else_opened_is_never_planned() {
+fn an_issue_someone_else_opened_is_planned_only_once_it_is_assigned_to_the_user() {
     let repo = TempRepo::new("autopilot-plan-mine");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "pipeline");
@@ -1218,6 +1219,56 @@ fn an_issue_someone_else_opened_is_never_planned() {
     assert!(!site.drain_pending_autopilot(), "nothing waits");
     assert_eq!(said_of(&site, 31)[0].0, "skippedNotMyIssue");
     assert_eq!(launches_of(&site, 30) + launches_of(&site, 31), 0);
+
+    // Given to the user, it is taken up, though it was passed over before: it waits only for the
+    // plan at its gate.
+    let mut given = theirs;
+    given.revision = format!("{}-assigned", given.revision);
+    given.assignees = vec!["alice".to_owned()];
+    comes(&given);
+    let said = said_of(&site, 30);
+    assert_eq!(said[0].0, "deferredPlanGate", "{said:?}");
+}
+
+/// An issue someone else opened is built once it is assigned to the user, and one handed on while
+/// it waits in the queue is not.
+#[test]
+fn an_assigned_issue_is_built_unless_it_is_handed_on_while_it_waits() {
+    let repo = TempRepo::new("autopilot-build-assigned");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let given = |number: u64, login: &str| {
+        let mut issue = sample_auto_issue(&path, number, "Fix the typo");
+        issue.author = "bob".to_owned();
+        issue.assignees = vec![login.to_owned()];
+
+        issue
+    };
+    let (built, waits) = (given(5, "alice"), given(6, "alice"));
+    let comes = |issue: &crate::hub::HubItem| {
+        site.process_autopilot_events(
+            &[sample_opened_event("ev", issue)],
+            std::slice::from_ref(issue),
+        );
+    };
+    site.hub
+        .seed_snapshot(&path, vec![built.clone(), waits.clone()]);
+
+    site.autopilot.set_gh_user("github.com", None);
+    comes(&waits);
+    assert_eq!(said_of(&site, 6)[0].0, "deferredUnknownUser");
+    site.hub
+        .seed_snapshot(&path, vec![built.clone(), given(6, "carol")]);
+
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    assert!(!site.drain_pending_autopilot(), "nothing waits");
+    assert_eq!(said_of(&site, 6)[0].0, "skippedNotMyIssue");
+
+    comes(&built);
+    assert_eq!([5, 6].map(|number| launches_of(&site, number)), [1, 0]);
 }
 
 /// A retry of the queue does not wait for a launch under way, which holds Autopilot's lock

@@ -413,7 +413,7 @@ impl Site {
     /// background evaluator. It is asked for only when what it gives may make a rule take the
     /// issue: with only the rule that builds labelled issues on, an issue without that label is not
     /// evaluated ahead of the rest, as eight such asks would fill the urgent queue and refuse the
-    /// labelled issue's. Nor is one that `user`, the signed-in one when known, did not open.
+    /// labelled issue's. Nor is one that is not `user`'s, the signed-in one when known.
     pub(super) fn await_evaluation(
         &self,
         item: &HubItem,

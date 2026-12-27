@@ -590,23 +590,25 @@ pub(crate) enum Authorship {
     Unknown,
 }
 
-/// Whose `item` is, with `current_user` the signed-in `gh` user if known.
+/// Whose `item` is, with `current_user` the signed-in `gh` user if known: an issue is of those it
+/// is assigned to, whoever opened it, and of its author while it is assigned to nobody. A pull
+/// request is its author's.
 pub(crate) fn authorship(item: &HubItem, current_user: Option<&str>) -> Authorship {
-    match current_user {
-        None => Authorship::Unknown,
-        Some(me) if !me.is_empty() && item.author.eq_ignore_ascii_case(me) => {
-            let is_me = |login: &String| login.eq_ignore_ascii_case(me);
-            let handed_on = item.kind == WorkKind::Issue
-                && !item.assignees.is_empty()
-                && !item.assignees.iter().any(is_me);
+    let Some(me) = current_user else {
+        return Authorship::Unknown;
+    };
 
-            if handed_on {
-                Authorship::Theirs
-            } else {
-                Authorship::Mine
-            }
-        }
-        Some(_) => Authorship::Theirs,
+    let is_me = |login: &String| !me.is_empty() && login.eq_ignore_ascii_case(me);
+    let is_mine = if item.kind == WorkKind::Issue && !item.assignees.is_empty() {
+        item.assignees.iter().any(is_me)
+    } else {
+        is_me(&item.author)
+    };
+
+    if is_mine {
+        Authorship::Mine
+    } else {
+        Authorship::Theirs
     }
 }
 
@@ -620,8 +622,8 @@ fn not_my_pr(item: &HubItem) -> AutopilotRecord {
     }
 }
 
-/// What is recorded of `rule`, one of the two issue rules, passing over an issue someone else
-/// opened, or that is assigned to others alone.
+/// What is recorded of `rule`, one of the two issue rules, passing over an issue that is assigned
+/// to others alone, or that someone else opened and is assigned to nobody.
 fn not_my_issue(rule: AutopilotRule, item: &HubItem) -> AutopilotRecord {
     let detail = if item.assignees.is_empty() {
         format!("Issue author `{}` is not current GitHub user", item.author)
@@ -641,7 +643,7 @@ fn not_my_issue(rule: AutopilotRule, item: &HubItem) -> AutopilotRecord {
     }
 }
 
-/// What is recorded of `rule` passing over `item`, which someone else wrote. `None` for a rule
+/// What is recorded of `rule` passing over `item`, which is someone else's. `None` for a rule
 /// that takes up anyone's.
 pub(crate) fn not_mine(rule: AutopilotRule, item: &HubItem) -> Option<AutopilotRecord> {
     match rule {
@@ -699,7 +701,7 @@ impl RuleMatch {
         )
     }
 
-    /// `plan`: launched, but for a rule that takes up only what the signed-in user wrote
+    /// `plan`: launched, but for a rule that takes up only what is the signed-in user's
     /// skipped as [`not_mine`] records when `item` is someone else's, and queued while the user
     /// is not known.
     fn if_mine(plan: AutopilotPlan, item: &HubItem, current_user: Option<&str>) -> Self {
