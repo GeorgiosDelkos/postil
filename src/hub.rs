@@ -3032,6 +3032,15 @@ impl HubManager {
         self.read_state(repo_path, past) == Some(true)
     }
 
+    /// Whether `gh` was found, and whether it is still being looked for.
+    fn gh_standing(&self) -> (bool, bool) {
+        match self.agents.find_program("gh") {
+            agents::ProgramLookup::Found(_) => (true, false),
+            agents::ProgramLookup::Scanning => (false, true),
+            agents::ProgramLookup::Missing => (false, false),
+        }
+    }
+
     /// Current view of all monitored repos and the priority-ranked queue for selected repos.
     pub(crate) fn view(&self) -> HubView {
         struct RepoSnapshot {
@@ -3047,11 +3056,7 @@ impl HubManager {
             items: Vec<HubItem>,
         }
 
-        let (gh_available, gh_scanning) = match self.agents.find_program("gh") {
-            agents::ProgramLookup::Found(_) => (true, false),
-            agents::ProgramLookup::Scanning => (false, true),
-            agents::ProgramLookup::Missing => (false, false),
-        };
+        let (gh_available, gh_scanning) = self.gh_standing();
 
         self.follow_file();
 
