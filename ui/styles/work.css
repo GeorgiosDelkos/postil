@@ -1203,7 +1203,10 @@
 
 /* A character that is not drawn (unseen.js): its name is, and what it does ends with it. */
 .unseen {
+  /* A line separator breaks the line in this box alone, which has no height for another. */
+  display: inline-block;
   font-size: 0;
+  line-height: 0;
   unicode-bidi: isolate;
 }
 
