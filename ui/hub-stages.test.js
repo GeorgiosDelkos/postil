@@ -16,6 +16,7 @@ import {
   lastRunSummary,
   planGateOf,
   prArrivals,
+  pushesLanded,
   resolveEmbeddedTarget,
   runToStopOf,
   reviewEmbedsBuild,
@@ -820,6 +821,53 @@ test("a pull request that opens for an issue is noticed once, and not on first s
   // An item gone from the Hub is forgotten, and a pull request's own item never arrives.
   assert.deepEqual(prArrivals(had, [{ id: "pr:/r::9", kind: "pr" }]), []);
   assert.equal(had.size, 0);
+});
+
+test("commits GitHub took are told of once, by the thread that held them", () => {
+  const pull = (tip, { id = "R3", ...thread } = {}) => ({
+    id: "pr:/r::9",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 9 },
+    pipeline: { id, writablePr: true, status: "completed" },
+    thread: {
+      id,
+      state: "open",
+      tip,
+      pullRequest: { url: "https://github.com/o/r/pull/9", state: "open", lastPushed: "a" },
+      ...thread,
+    },
+  });
+  const had = new Map();
+  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "nothing waited");
+  assert.deepEqual(pushesLanded(had, [pull("b")]), []);
+  assert.deepEqual(pushesLanded(had, [{ ...pull("b"), thread: null }]), [], "read again");
+  assert.deepEqual(pushesLanded(had, [pull("a")]), ["pr:/r::9"]);
+  assert.deepEqual(pushesLanded(had, [pull("a")]), [], "once");
+
+  // Another thread in its place says nothing of it, and one discarded was not pushed.
+  pushesLanded(had, [pull("b")]);
+  assert.deepEqual(pushesLanded(had, [pull("a", { id: "R5" })]), []);
+  assert.deepEqual(pushesLanded(had, [pull("a")]), ["pr:/r::9"]);
+  pushesLanded(had, [pull("b")]);
+  assert.deepEqual(pushesLanded(had, [pull("b", { state: "discarded" })]), []);
+
+  // The commits are of the thread that opened the pull request, whatever became of its review.
+  const review = { id: "R5", state: "discarded" };
+  const opened = (tip) => ({ ...pull(tip), thread: review, prThread: pull(tip).thread });
+  assert.deepEqual(pushesLanded(had, [opened("b")]), []);
+  assert.deepEqual(pushesLanded(had, [{ ...opened("b"), prThread: null }]), [], "read again");
+  assert.deepEqual(pushesLanded(had, [opened("a")]), ["pr:/r::9"]);
+
+  // Of another repository there is the summary alone, and an issue's work is pushed too.
+  const away = (hasUnpushedCommits) => ({
+    id: "issue:/api::4",
+    kind: "issue",
+    isActiveRepo: false,
+    pipeline: { id: "R7", pullRequest: { url: "u", state: "open", hasUnpushedCommits } },
+  });
+  assert.deepEqual(pushesLanded(had, [away(true)]), []);
+  assert.deepEqual(pushesLanded(had, [away(false)]), ["issue:/api::4"]);
 });
 
 const PR9 = "https://github.com/o/r/pull/9";
