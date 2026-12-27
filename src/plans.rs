@@ -178,7 +178,8 @@ pub(crate) struct PlanSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) agent: Option<String>,
     /// Whether the engineer picked `agent` for this plan, rather than the settings: one picked
-    /// plans even while it is turned off there.
+    /// plans even while it is turned off there. A model or an effort picked for the agent shown
+    /// picks the agent too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) agent_picked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

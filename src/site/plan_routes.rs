@@ -458,6 +458,18 @@ impl Site {
         Ok(())
     }
 
+    /// Whether the settings, which chose `plan`'s agent, choose again: it was turned off since,
+    /// or, with none turned on, is no longer found (`standsFor`, ui/plan-agents.js).
+    fn lets_go(&self, settings: &Settings, plan: &PlanSession) -> bool {
+        let Some(agent) = plan.agent.as_deref().filter(|_| !plan.agent_picked) else {
+            return false;
+        };
+        let search_path = self.agents.wait();
+        let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
+
+        !settings.for_planning(None, &installed).is_enabled(agent)
+    }
+
     fn start_plan_turn(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanTurnRequest = parse_body(body, Error::BadRequest)?;
         let prompt_text = req.prompt.trim();
@@ -479,11 +491,7 @@ impl Site {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let same_agent = req_agent.is_none() || req_agent == plan.agent.as_deref();
-        // The settings chose it, and it was turned off since: they choose again.
-        let is_let_go = same_agent && !plan.agent_picked && {
-            let on = settings.enabled_agent_names();
-            !on.is_empty() && plan.agent.as_ref().is_some_and(|name| !on.contains(name))
-        };
+        let is_let_go = same_agent && self.lets_go(&settings, &plan);
         let model_hint = req
             .model
             .as_deref()
@@ -497,7 +505,7 @@ impl Site {
         )?;
         let choice = AgentChoice {
             effort: EffortChoice::picked_or(
-                plan.effort.as_deref().filter(|_| same_agent),
+                plan.effort.as_deref().filter(|_| same_agent && !is_let_go),
                 settings.effort_word(EffortJob::Plan),
             ),
             ..choice
