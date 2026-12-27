@@ -92,6 +92,8 @@ pub(crate) enum AutopilotOutcome {
     /// engineer lets it.
     DeferredDailyLimit,
     SkippedDuplicate,
+    /// Left to the engineer: Autopilot tried as often as it may ([`MAX_CI_FIXES`]).
+    SkippedOutOfTries,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
     SkippedNotMyPr,
@@ -1146,8 +1148,8 @@ impl AutopilotManager {
         (rule == AutopilotRule::FixFailingCi && self.launches_for(item, rule) >= MAX_CI_FIXES).then(
             || {
                 format!(
-                    "Skipped: Autopilot tried to fix CI on #{} {MAX_CI_FIXES} times already; it \
-                     is yours to look at",
+                    "Autopilot tried to fix the checks of #{} {MAX_CI_FIXES} times, and they \
+                     still fail: it is yours to look at",
                     item.number
                 )
             },

@@ -3139,7 +3139,8 @@ engineer turns on one by one.
   read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes
   are for the new account's pull requests. A pull
   request gets at most 3 CI fixes: a fix that does not work pushes a new commit whose CI fails
-  again, and each failure would otherwise launch another fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
+  again, and each failure would otherwise launch another fix. The fourth is recorded as
+  `skippedOutOfTries`, "Left for you to fix". The history keeps 200
   entries of every repository together, letting the oldest that are not launches go first, down
   to 50 of them: what waits is timed from its entry there. The oldest launches go after that,
   and a pull request's count of fixes goes on from `autopilot-state.json`.

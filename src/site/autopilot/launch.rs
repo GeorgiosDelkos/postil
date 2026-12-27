@@ -162,34 +162,38 @@ impl Site {
             .map(|(_, number)| number)
     }
 
-    /// Returns a duplicate-skip reason when `plan` should not launch because `item` already
-    /// exhausted its retries, is an issue that already has an open pull request, or is a pull
+    /// The skip to record when `plan` should not launch because `item` already exhausted its
+    /// retries, is an issue that already has an open pull request, or is a pull
     /// request reviewed at its commit already ([`Self::reviewed_at_head`]).
     pub(super) fn autopilot_skip_reason(
         &self,
         item: &HubItem,
         plan: &AutopilotPlan,
-    ) -> Option<String> {
+    ) -> Option<(AutopilotOutcome, String)> {
         if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
-            return Some(why);
+            return Some((AutopilotOutcome::SkippedOutOfTries, why));
         }
 
         if plan.rule == AutopilotRule::ReviewPr && self.reviewed_at_head(item) {
-            return Some(format!(
+            let why = format!(
                 "Skipped: PR #{} was reviewed at this commit already",
                 item.number
-            ));
+            );
+
+            return Some((AutopilotOutcome::SkippedDuplicate, why));
         }
 
         if item.kind == WorkKind::Issue
             && let Some(pr) = self.open_pr_for_issue(&item.repo_path, item.number)
         {
-            return Some(format!(
+            let why = format!(
                 "Skipped: issue #{} already has {} {}",
                 item.number,
                 pr.label,
                 pr.verb()
-            ));
+            );
+
+            return Some((AutopilotOutcome::SkippedDuplicate, why));
         }
 
         None
@@ -459,8 +463,8 @@ impl Site {
         }
 
         let record = |outcome, detail| self.record_autopilot(item, plan.rule, outcome, detail);
-        if let Some(why) = self.autopilot_skip_reason(item, plan) {
-            return Some(record(AutopilotOutcome::SkippedDuplicate, why));
+        if let Some((outcome, why)) = self.autopilot_skip_reason(item, plan) {
+            return Some(record(outcome, why));
         }
 
         let queues = !matches!(launch, Launch::CatchUp);

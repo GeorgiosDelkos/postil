@@ -41,6 +41,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     deferredChecks: "Waiting for its checks",
     deferredDisk: "Waiting for disk space",
     skippedDuplicate: "Skipped: already covered",
+    skippedOutOfTries: "Left for you to fix",
     skippedActivePipeline: "Skipped: already under way",
     skippedIgnoredLabel: "Skipped: label",
     skippedNotMyPr: "Skipped: not your pull request",

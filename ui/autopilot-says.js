@@ -74,6 +74,7 @@ const OUTCOMES = {
   deferredDailyLimit: ["Waiting for the daily limit", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
+  skippedOutOfTries: ["Left for you to fix", "you"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
   skippedIgnoredLabel: ["Skipped: label", "rest"],
   skippedNotMyPr: ["Skipped: not your pull request", "rest"],
