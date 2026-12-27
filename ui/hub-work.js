@@ -135,8 +135,8 @@ export function hubWork({
   }
 
   // A pull request that opens for an issue takes it to its Review stage: a stage the engineer
-  // held it at, and the side of Review they chose, are of before there was one. So are those of a
-  // pull request whose fix was pushed: what it waits for next is on its Review stage.
+  // held it at, and the side of Review they chose, are of before there was one. So are the
+  // Fix stage and that side once what was fixed is pushed: what comes next is on the Review stage.
   function followPrs(model, localPipelineIds) {
     if (!ui.data) return;
 
@@ -151,7 +151,10 @@ export function hubWork({
       ui.reviewSubModeByItem.delete(id);
     }
 
-    for (const id of pushesLanded(ui.unpushedByItem, model.byId.values(), reading)) {
+    // Not from under a follow-up being written: what holds the page then holds it on.
+    const writes = Boolean(getRunsMain?.()?.hasDraft?.());
+    for (const id of pushesLanded(ui.unpushedByItem, model.byId.values())) {
+      if (writes) continue;
       if (ui.manualStageByItem.get(id) === "fix") ui.manualStageByItem.delete(id);
       ui.reviewSubModeByItem.delete(id);
     }

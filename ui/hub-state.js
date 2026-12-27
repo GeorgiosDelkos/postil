@@ -45,7 +45,7 @@ export function hubState() {
     elsewhereThreads: new Map(),
     // Whether each issue had a pull request when last drawn (`prArrivals`).
     hadPrByItem: new Map(),
-    // The pipeline whose commits wait to be pushed, of each pull request (`pushesLanded`).
+    // The thread whose commits wait to be pushed, of each item (`pushesLanded`).
     unpushedByItem: new Map(),
     // The item whose review was asked for and has not started yet.
     reviewStarting: null,

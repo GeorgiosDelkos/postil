@@ -131,21 +131,25 @@ export function prArrivals(had, items, isPending = () => false) {
   return arrived;
 }
 
-// The ids of `items`, pull requests, whose fix GitHub took since `had`, a Map of id to the
-// pipeline whose commits waited to be pushed, which is brought up to date. Another pipeline in
-// its place is no push, nor is a thread discarded; one read again (`isPending`) says nothing.
-export function pushesLanded(had, items, isPending = () => false) {
+// The ids of `items` whose unpushed commits GitHub took since `had`, a Map of id to the thread
+// (of another repository, the pipeline) whose commits waited, which is brought up to date. Only
+// that one tells of its push: not another in its place, nor its record while that is read again.
+export function pushesLanded(had, items) {
   const landed = [];
   for (const item of items) {
-    if (item?.kind !== "pr" || isPending(item)) continue;
+    if (!["issue", "pr"].includes(item?.kind)) continue;
 
-    const pipelineId = item.pipeline?.id ?? null;
+    const thread = item.prThread?.pullRequest ? item.prThread : item.thread;
+    const from = thread?.id ?? (item.isActiveRepo ? null : item.pipeline?.id);
+    if (!from) continue;
+
     const state = stageCommitsState(item);
-    const isPushed = state === "none" && item.thread?.state !== "discarded";
-    if (isPushed && pipelineId && had.get(item.id) === pipelineId) landed.push(item.id);
-
-    if (state === "push" && pipelineId) had.set(item.id, pipelineId);
-    else had.delete(item.id);
+    if (state === "push") {
+      had.set(item.id, from);
+    } else if (had.get(item.id) === from) {
+      had.delete(item.id);
+      if (state === "none" && thread?.state !== "discarded") landed.push(item.id);
+    }
   }
 
   return landed;
