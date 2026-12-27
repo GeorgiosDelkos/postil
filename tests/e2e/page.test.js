@@ -2300,6 +2300,39 @@ test("Retry of a judge that failed asks the judge again, on a page read since", 
   assert.deepEqual({ prompt, split }, { prompt: "Draft it", split: true });
 });
 
+// It was in the dock's drawer, where nobody looked for it.
+test("a plan that failed is deleted from its card, after one more click", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const plan of body.plans) {
+      Object.assign(plan, { lastError: "The agent went away", lastErrorRole: "planner" });
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+
+  const item = page.locator("#hub .hub-item");
+  await item.getByText("The planner stopped").waitFor();
+  const remove = item.locator('.hero [data-focus-key^="plan-delete:"]');
+  await remove.click();
+  await remove.filter({ hasText: "Confirm delete" }).waitFor();
+  await page.waitForTimeout(450);
+  assert.equal((await api("api/plans")).plans.length, 1, "the first click only asks");
+  await remove.click();
+  await item.waitFor({ state: "hidden" });
+  assert.deepEqual((await api("api/plans")).plans, []);
+  assert.equal(await laneOf(page, "plan:").count(), 0, "its lane is gone");
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

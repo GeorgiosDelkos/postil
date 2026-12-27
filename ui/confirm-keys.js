@@ -102,7 +102,7 @@ export const confirmOf = {
   // (run.js, `workDeletedWith`): once that changes, it asks anew.
   noteDelete: (place, note, work = "") =>
     lasting(armKey(`note-delete-${place}`, note, { ask: work })),
-  // A plan's Delete (plan-dock.js).
+  // A plan's Delete (plan-view.js).
   planDelete: (repo, plan) => lasting(armKey("plan-delete", plan, { repo: repo ?? openRepo })),
   // A trace's delete on the map (diagram-flows.js).
   traceDelete: (flow) => lasting(armKey("trace-delete", flow)),

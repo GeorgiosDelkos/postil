@@ -2,8 +2,9 @@
 // document, its editor, the judge, the issues, the talk with the planner), and the dock to talk,
 // judge and publish.
 
-import { hero, peekRow, pill } from "./cockpit-parts.js";
+import { confirmPill, hero, peekRow, pill } from "./cockpit-parts.js";
 import { countText, el, errorText, keepFocus, webUrl } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { forgetArmed } from "./second-click.js";
 import { carriedEffort, effortAsk, effortView, effortWord } from "./effort.js";
 import { itemFrame, linksKey } from "./item-frame.js";
@@ -124,7 +125,7 @@ export function planView({
     onError,
     onNotice,
   });
-  const { queuePlanPatch, sendTurn, triggerJudge } = actions;
+  const { deletePlan, handoffBusy, queuePlanPatch, sendTurn, triggerJudge } = actions;
   const { peeksOf } = planParts({
     ui,
     mdOptsFor,
@@ -396,6 +397,19 @@ export function planView({
           pill("Retry", retry, { tone: "magenta", icon: "refresh", key: "plan-retry", disabled }),
         );
       }
+    }
+
+    // Here and not in the dock's drawer: one that failed, or is not wanted, is to be got rid of
+    // at sight. One at work is stopped first.
+    if (!plan.activeRunId) {
+      end.push(
+        confirmPill("Delete", () => void deletePlan(plan), {
+          icon: "trash",
+          disabled: isBusy(plan) || handoffBusy(plan),
+          key: `plan-delete:${plan.id}`,
+          ...confirmOf.planDelete(plan.repoPath, plan.id),
+        }),
+      );
     }
 
     const head = hero({ icon: "plan", ...stateOf(plan), sub, end });
