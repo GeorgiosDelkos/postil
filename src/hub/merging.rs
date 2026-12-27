@@ -26,8 +26,8 @@ const ASKED: &str = "CHANGES_REQUESTED";
 
 /// Marks each pull request of `items` with whether it is in the default branch's merge queue,
 /// with the way it is merged where the repository allows no merge commit, with whether the
-/// engineer's approval counts and what they said of it, with what its reviews
-/// come to where GitHub gives no decision, and with the issues GitHub links it to.
+/// engineer's approval counts, what they said of it and whether they are asked to review it, with
+/// what its reviews come to where GitHub gives no decision, and with the issues GitHub links it to.
 /// `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or `None`. Unread, each keeps
 /// what it had in `prev`.
 pub(super) fn mark_merging(
@@ -52,7 +52,8 @@ pub(super) fn mark_merging(
          orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ nodes {{ number viewerDidAuthor \
          latestOpinionatedReviews(first: {MAX_REVIEWERS}, writersOnly: true) {{ nodes {{ state \
          submittedAt viewerDidAuthor \
-         commit {{ oid }} }} }} closingIssuesReferences(first: {MAX_LINKS}) {{ nodes {{ number repository {{ \
+         commit {{ oid }} }} }} reviewRequests(first: {MAX_REVIEWERS}) {{ nodes {{ \
+         requestedReviewer {{ ... on User {{ isViewer }} }} }} }} closingIssuesReferences(first: {MAX_LINKS}) {{ nodes {{ number repository {{ \
          nameWithOwner }} }} }} }} }} }} }}"
     );
     let reply = ask(host, &query);
@@ -125,15 +126,29 @@ fn reviews_in(repository: &Value) -> HashMap<u64, Vec<(&str, &str)>> {
 }
 
 /// Marks pull request `item` with what the engineer last said of it, an approval or a request for
-/// changes not dismissed since, and with whether an approval of theirs would count: GitHub lets
-/// no one approve their own, and an approval of an older commit counts already while it stands.
+/// changes not dismissed since, with whether someone asks for their review, and with whether an
+/// approval of theirs would count: GitHub lets no one approve their own, and an approval of an
+/// older commit counts already while it stands.
 /// What `repository` does not tell is as it was `before`: of one who cannot write to it, GitHub
 /// lists no review here.
 fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Value>) {
     item.own_review = before.and_then(|before| before.own_review.clone());
     item.can_approve = before.is_some_and(|before| before.can_approve);
 
+    item.review_asked = before.is_some_and(|before| before.review_asked);
+
     let Some(repository) = repository else { return };
+    let pulls = repository["pullRequests"]["nodes"].as_array();
+    let pull = pulls
+        .into_iter()
+        .flatten()
+        .find(|pull| pull["number"].as_u64() == Some(item.number));
+    if let Some(requests) = pull.and_then(|pull| pull["reviewRequests"]["nodes"].as_array()) {
+        item.review_asked = requests
+            .iter()
+            .any(|request| request["requestedReviewer"]["isViewer"].as_bool() == Some(true));
+    }
+
     let Some(permission) = repository["viewerPermission"].as_str() else {
         return;
     };
@@ -143,11 +158,6 @@ fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Va
         return;
     }
 
-    let pulls = repository["pullRequests"]["nodes"].as_array();
-    let pull = pulls
-        .into_iter()
-        .flatten()
-        .find(|pull| pull["number"].as_u64() == Some(item.number));
     let Some(pull) = pull else { return };
     let Some(reviews) = pull["latestOpinionatedReviews"]["nodes"].as_array() else {
         return;
@@ -257,6 +267,7 @@ mod tests {
                 "viewerPermission",
                 "number viewerDidAuthor",
                 "submittedAt viewerDidAuthor",
+                "requestedReviewer { ... on User { isViewer } }",
             ] {
                 assert!(query.contains(field), "{field} is not asked for: {query}");
             }
@@ -351,6 +362,31 @@ mod tests {
         let own = |state: &str| Some(reviewed("ADMIN", &[(false, APPROVED), (true, state)]));
         assert_eq!(counts(&marked(own(APPROVED), &prev)), [false; 2]);
         assert_eq!(counts(&marked(own("DISMISSED"), &prev)), [true, false]);
+    }
+
+    #[test]
+    fn a_review_asked_of_the_engineer_is_told_from_one_asked_of_others_and_kept_when_unread() {
+        // One who can only read is asked too; GitHub gives nothing of a team.
+        let asking = |requests: Value| {
+            let mut reply = reviewed("READ", &[]);
+            reply["data"]["repository"]["pullRequests"]["nodes"][0]["reviewRequests"] = requests;
+
+            Some(reply)
+        };
+        let of = |viewer: bool| json!({ "requestedReviewer": { "isViewer": viewer } });
+        let team = json!({ "requestedReviewer": null });
+        let asked = |items: &[HubItem]| [items[0].review_asked, items[1].review_asked];
+
+        let mine = asking(json!({ "nodes": [team, of(false), of(true)] }));
+        let items = marked(mine, &HashMap::new());
+        assert_eq!(asked(&items), [true, false]);
+
+        let prev = by_number(items);
+        for unread in [None, asking(Value::Null)] {
+            assert_eq!(asked(&marked(unread, &prev)), [true, false]);
+        }
+        let others = asking(json!({ "nodes": [team, of(false)] }));
+        assert_eq!(asked(&marked(others, &prev)), [false; 2]);
     }
 
     /// Where two approvals are required GitHub still asks for one after the engineer's own.

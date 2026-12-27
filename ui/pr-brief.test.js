@@ -39,5 +39,11 @@ test("the brief's head says what is known, why it is not, and ends with a review
   assert.deepEqual(titles({ brief }), ["Needs a review", "Changes a workflow"]);
   assert.deepEqual(titles({ brief }, true), ["Reviewed", ""]);
   assert.deepEqual(titles({ aiEvalError: "no agent" }), ["Not evaluated", "no agent"]);
+  const trivial = { ...brief, needsReview: false, reason: "One word" };
+  assert.deepEqual(titles({ brief: trivial }), ["Trivial, no review needed", "One word"]);
+  assert.deepEqual(titles({ brief: trivial, reviewAsked: true }), [
+    "Trivial",
+    "Your review is asked for · One word",
+  ]);
   assert.equal(titles({ brief: { ...brief, headOid: "old" } })[0], "Not evaluated yet");
 });

@@ -1284,11 +1284,44 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
     "review",
   ]);
 
+  // Asked of the engineer by name, it waits for them, trivial or still being evaluated.
+  const reviewSays = ({ stages }) => stages.find((s) => s.id === "review_ci").headline;
+  const askedOf = (needsReview, extra) => evaluated(needsReview, { reviewAsked: true, ...extra });
+  const evaluating = { brief: null, aiEvaluating: true };
+  const waits = ["attention", null, "review", "review_ci"];
+  assert.deepEqual(says(askedOf(false)), waits);
+  assert.deepEqual(says(askedOf(false, evaluating)), waits);
+  assert.deepEqual(says(askedOf(true)), ["attention", "fail", "review", "review_ci"]);
+  assert.equal(reviewSays(askedOf(false)), "Your review is asked for · Found trivial");
+  assert.equal(
+    reviewSays(askedOf(true)),
+    "Your review is asked for · Needs a review · Changes a workflow",
+  );
+
+  // So it does whatever was said before, by them or by others, and whatever else holds it back.
+  const saidBefore = { headOid: "abc", verdict: "requestChanges", at: 100 };
+  for (const [extra, why] of [
+    [trivial, "Needs an approving review on GitHub"],
+    [{ ...trivial, ownReview: saidBefore }, "Needs an approving review on GitHub"],
+    [{ reviewDecision: "CHANGES_REQUESTED" }, "Changes requested on GitHub"],
+    [{ reviewDecision: "APPROVED" }, "Approved on GitHub already"],
+    [{ mergeState: "BEHIND" }, "Behind its base branch: update it on GitHub before the merge"],
+    [{ autoMerge: true }, "GitHub merges it once its rules allow it"],
+  ]) {
+    const item = askedOf(false, extra);
+    assert.deepEqual(says(item), waits, why);
+    assert.equal(reviewSays(item), `Your review is asked for · ${why}`);
+    assert.equal(item.stages.find((s) => s.id === "review_ci").reviewed, false, why);
+  }
+
+  // Failing checks come first, and a draft is not to be reviewed yet.
+  assert.doesNotMatch(reviewSays(askedOf(false, { isDraft: true })), /asked for/);
+  assert.equal(says(askedOf(false, { checks: failing }))[2], "fix-ci");
+
   // Given already, and GitHub asks for one more: that is for someone else.
   const ownReview = { headOid: "abc", verdict: "approve", at: 100 };
   const approvedByYou = evaluated(false, { ...trivial, canApprove: true, ownReview });
   assert.deepEqual(says(approvedByYou).slice(0, 3), ["upcoming", null, "wait"]);
-  const reviewSays = ({ stages }) => stages.find((s) => s.id === "review_ci").headline;
   assert.equal(reviewSays(approvedByYou), "You approved it", "GitHub was not read since");
   assert.equal(
     reviewSays(evaluated(false, { ...trivial, ownReview, headAsOf: 101 })),

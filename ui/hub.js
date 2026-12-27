@@ -842,6 +842,10 @@ export function ownReviewOf(item) {
   return own?.headOid && own.headOid === item.headOid ? own : null;
 }
 
+// Whether someone waits for the engineer's own review of pull request `item`, asked by name. A
+// draft is not to be reviewed yet.
+export const isReviewAsked = (item) => Boolean(item?.reviewAsked && !item.isDraft);
+
 // Whether pull request `item` needs a review, as its evaluation found: "review", "trivial" for one
 // that can be merged without, "evaluating" while that is being found out, and "unknown".
 export function reviewNeed(item) {
@@ -856,6 +860,14 @@ export function reviewNeed(item) {
 export function needLight(item) {
   const need = reviewNeed(item);
   if (item?.isDraft && need === "unknown") return null;
+
+  if (isReviewAsked(item)) {
+    return {
+      label: "Asked of you",
+      detail: briefOf(item)?.reason ?? "Someone waits for your review",
+      tone: need === "review" ? "failed" : "attention",
+    };
+  }
 
   return {
     review: { label: "Needed", detail: briefOf(item)?.reason, tone: "failed" },

@@ -3,6 +3,7 @@
 import { countText } from "./dom.js";
 import {
   briefOf,
+  isReviewAsked,
   checksRanOn,
   closedWords,
   isConflictingPr,
@@ -154,6 +155,8 @@ export function buildReviewAndCiStage({
   const isReviewed =
     standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
 
+  const isAsked = isReviewAsked(prItem);
+
   // "done" or "open" once the engineer's own word on it, from its page, is what stands.
   const engineerSays = standing.source === "you" ? standing.state : null;
 
@@ -287,6 +290,8 @@ export function buildReviewAndCiStage({
         approvalOf && readiness.counts.action === 1
           ? `Waits for a deployment to be approved (${approvalOf.name})`
           : `CI requires action (${readiness?.failures.detail || "approval needed"})`;
+    } else if (isAsked && prOpen && !hasRunningCi && hold?.id !== "queue") {
+      ({ state, tone, next, headline } = askedStands(prItem, standing, hold));
     } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
       state = "attention";
       next = "fix";
@@ -364,6 +369,11 @@ export function buildReviewAndCiStage({
       next = "review";
       headline = "Awaiting review or CI checks";
     }
+
+    // Whoever asked waits for the engineer, however far an agent's review of it got.
+    if (isAsked && prOpen && ["review", "submit"].includes(next)) {
+      headline = `Your review is asked for · ${headline}`;
+    }
   }
 
   return {
@@ -380,7 +390,7 @@ export function buildReviewAndCiStage({
     // Whether a review of the work as it is now ended the question of whether it needs one. What
     // one found, and nobody dealt with, keeps it open whoever else approved.
     reviewed: Boolean(
-      hasPr && prOpen && (standing.state === "done" || (isReviewed && next !== "fix")),
+      hasPr && prOpen && !isAsked && (standing.state === "done" || (isReviewed && next !== "fix")),
     ),
     prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
     headline,
@@ -478,6 +488,25 @@ function unreviewedStands(prItem, standing) {
     next: "review",
     headline: `${unreviewedSays(standing)} · ${known}`,
   };
+}
+
+// What the Review stage of a pull request says while someone waits for the engineer's own review of
+// it: GitHub drops the request once they review, so whatever was said before, by them or by others,
+// they are to look again. `hold` is what holds its merge back (`mergeHold`).
+function askedStands(prItem, standing, hold) {
+  const need = reviewNeed(prItem);
+  const isApproved = prItem.reviewDecision === "APPROVED";
+  const isNeeded = need === "review" && !isApproved;
+  const says = isNeeded
+    ? ["Needs a review", briefOf(prItem).reason].filter(Boolean).join(" · ")
+    : (hold?.says ??
+      (isApproved
+        ? "Approved on GitHub already"
+        : need === "trivial"
+          ? "Found trivial"
+          : unreviewedSays(standing)));
+
+  return { state: "attention", tone: isNeeded ? "fail" : null, next: "review", headline: says };
 }
 
 // What the Review stage of a pull request that can be merged says of a review not done, as

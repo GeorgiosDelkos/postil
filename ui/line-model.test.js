@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { buildUnifiedHubModel } from "./hub-model.js";
 import { byRepository } from "./line-groups.js";
 import {
   clockText,
@@ -13,6 +14,7 @@ import {
   moodOf,
   nextLabel,
   nextLanes,
+  orderLanes,
   pastOf,
   placeOnLine,
   secondsOf,
@@ -618,4 +620,35 @@ test("among equals the open project's lanes come first, and nothing else is step
     ["web#2", "api#1", "web#4", "api#3"],
   );
   assert.deepEqual(nextLanes([]), []);
+});
+
+test("a pull request whose review is asked of the engineer stands before the others and is marked", () => {
+  const pull = (number, extra = {}) => ({
+    repoPath: "/web",
+    repoName: "web",
+    kind: "pullRequest",
+    number,
+    title: `Pull request ${number}`,
+    url: `https://github.com/o/web/pull/${number}`,
+    headOid: "abc",
+    checks: [],
+    priorityScore: number === 6 ? 90 : 10,
+    ...extra,
+  });
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/web", name: "web", selected: true }],
+      items: [pull(6), pull(2, { reviewAsked: true })],
+    },
+    activeRepoPath: "/web",
+  });
+  const lanes = orderLanes(lanesOf(model));
+  assert.deepEqual(
+    lanes.map((lane) => [lane.number, lane.group, lane.isAsked]),
+    [
+      [2, "you", true],
+      [6, "you", false],
+    ],
+  );
+  assert.match(lanes[0].why, /^Your review is asked for · Not reviewed/);
 });
