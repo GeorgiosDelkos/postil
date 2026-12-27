@@ -138,8 +138,9 @@ export function opensHere(pipeline, thread) {
   return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
 }
 
-// The run to open with `pipe`, or null for the pipeline as a whole. Work that is done is shown
-// whole, with what is asked of the engineer about it, not as the last run of it.
+// The run to open with `pipe`, or null for the pipeline as a whole. Only one under way is shown as
+// its run: a plan at its gate, a decision to make, a stop or finished work is shown whole, with
+// what is asked of the engineer about it, which its last run (`activeRunId` still) does not say.
 export function runToShowOf(pipe) {
-  return pipe.status === "completed" ? null : (pipe.activeRunId ?? null);
+  return pipe.status === "running" ? (pipe.activeRunId ?? null) : null;
 }
