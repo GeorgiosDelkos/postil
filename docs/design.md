@@ -250,9 +250,11 @@ Rules for this app:
   its head moved since the last push: `--match-head-commit`), and the stage reads the thread
   with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
-  home, and the signal over the dock says that the pull request is merged (`tellMerged`), from
-  whichever Merge it was asked. With words of the engineer's own review not posted, the first
-  click says so in place of "Confirm merge". The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
+  home, and the signal over the dock says that the pull request is merged, from whichever Merge
+  it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
+  `tellMerged`), as one that left the list may have been closed. With words of the engineer's own
+  review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
+  and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
 - **A pull request no such work opened is merged from Postil too** (owner, 2026-12-25), from the

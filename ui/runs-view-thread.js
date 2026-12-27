@@ -36,6 +36,7 @@ export function threadWork({
   redrawDetail,
   latestAfter,
   onMergeAsked,
+  mergeQuestion,
   onError,
 }) {
   // What the Hub last read of the pull request `pr` of a thread.
@@ -190,7 +191,7 @@ export function threadWork({
     const pr = runs.thread(threadId)?.pullRequest;
     const pull = pr ? hubItemOf(pr) : null;
     const payload = { thread: threadId, method: methodOf(pull), cleanup: true };
-    const sent = () => pull && onMergeAsked(pull, threadId);
+    const sent = () => pull && onMergeAsked(pull);
 
     return runThreadPrAction(threadId, "api/thread/pr/merge", payload, sent, fail);
   }
@@ -429,6 +430,7 @@ export function threadWork({
               tone: next === "merge" && !held ? "cyan" : null,
               disabled,
               icon: "gitMerge",
+              ask: () => mergeQuestion(pr && hubItemOf(pr)),
             }),
       };
       for (const [id, button] of Object.entries(buttons)) {

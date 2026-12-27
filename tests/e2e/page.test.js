@@ -13952,7 +13952,16 @@ test("a pull request an issue's pipeline built and a review read is merged from 
       response,
       json: {
         ...real,
-        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        repos: [
+          {
+            path: repo.root,
+            name: repo.name,
+            selected: true,
+            exists: true,
+            lastSynced: 1,
+            mergedHere: items.length === 0 ? [93] : [],
+          },
+        ],
         items,
         events: [],
         unreadEvents: 0,
@@ -14070,7 +14079,16 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
       response,
       json: {
         ...real,
-        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        repos: [
+          {
+            path: repo.root,
+            name: repo.name,
+            selected: true,
+            exists: true,
+            lastSynced: 1,
+            mergedHere: items.length === 0 ? [41] : [],
+          },
+        ],
         items,
         events: [],
         unreadEvents: 0,

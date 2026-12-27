@@ -99,7 +99,7 @@ export function confirmPill(
   const text = button.lastChild;
   button.title = `${label} (hold, or click twice)`;
 
-  return askFirst(button, act, { armKey, confirmAfter }, (armed) => {
+  return askFirst(button, act, { armKey, confirmAfter, asks: ask }, (armed) => {
     text.textContent = armed ? (ask() ?? `Confirm ${label.toLowerCase()}`) : label;
   });
 }

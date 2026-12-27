@@ -157,8 +157,10 @@ export function runsView({
   nextButton,
   nextKey,
   hubPrOf,
-  // `(pull, threadId)`: the merge of pull request `pull` was asked for, by that thread.
+  // The merge of the Hub's pull request item `pull` was asked for.
   onMergeAsked = () => {},
+  // What a Merge of it asks first in place of "Confirm merge", or null.
+  mergeQuestion = () => null,
   // Where the review of an open draft pull request stands and the way to mark it ready
   // (hub-item-actions.js, `draftReviewStep`), or null.
   draftReviewStepOf = () => null,
@@ -345,6 +347,7 @@ export function runsView({
     redrawDetail,
     latestAfter,
     onMergeAsked,
+    mergeQuestion,
     onError,
   });
 

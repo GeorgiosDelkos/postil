@@ -91,6 +91,13 @@ export function stagePages({
   });
   const { buildLaunchWorkbenchSections, launchActs } = launch;
 
+  // What a Merge of pull request `prItem` asks first in place of "Confirm merge", or null: its
+  // page goes with the merge, and what the engineer wrote on it.
+  const mergeQuestion = (prItem) =>
+    prItem?.kind === "pullRequest" && isUnposted(prItem)
+      ? "Your review is not posted · merge"
+      : null;
+
   // Draws `stage` of item `selected`, and its actions in the dock: Next with none.
   function renderStagePage(dom, selected, stage, settingsView, localPipelineIds) {
     const { nodes, acts } = stagePage(selected, stage, settingsView, localPipelineIds);
@@ -461,7 +468,7 @@ export function stagePages({
       launching: ui.launching,
       canOpenEmbedded: Boolean(mergeKey),
       merge: stageMerge(selected, mergeKey),
-      isUnposted: () => prItem?.kind === "pullRequest" && isUnposted(prItem),
+      mergeQuestion: () => mergeQuestion(prItem),
       onMarkReady: markHubPrReady,
       onReview: () => jump("review_ci"),
       onFixConflicts: (prHub) => void resolveConflictsOf(prHub, lane),
@@ -622,5 +629,5 @@ export function stagePages({
     return links;
   }
 
-  return { renderStagePage, itemLinks };
+  return { renderStagePage, itemLinks, mergeQuestion };
 }

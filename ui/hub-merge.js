@@ -16,10 +16,6 @@ const ELSEWHERE_FOLLOW_MS = 120_000;
 // later, it closed or merged for a reason of its own.
 const REFUSAL_FRESH_MS = 60_000;
 
-// How long after a merge was asked for its pull request may leave the Hub because of it. One in
-// a merge queue that takes longer is told by the bell.
-const MERGE_FRESH_MS = 120_000;
-
 // Where the record of thread `id` of the repository at `repoPath` is kept in
 // `ui.elsewhereThreads`: ids are each repository's own.
 function elsewhereAt(repoPath, id) {
@@ -81,42 +77,50 @@ export function stageMerges({
     return id ? (getThreads()[id] ?? null) : null;
   }
 
-  // The merges asked for here and not told of yet, by the pull request's address: its item
-  // `pull`, the thread `id` of the open project that merges it, or null, and when.
+  // The pull requests whose merge was asked for here and not told of yet, by address.
   const awaited = new Map();
 
-  // The merge of `pull` was asked for: once the Hub lists it no more, that it is merged is said.
-  function awaitMerge(pull, id = null) {
-    if (pull) awaited.set(pull.url, { pull, id, askedAt: Date.now() });
+  // The merge of `pull` was asked for: once the Hub says it is merged, so does the page.
+  function awaitMerge(pull) {
+    if (pull) awaited.set(pull.url, pull);
   }
+
+  const repoOf = (hub, pull) => hub.repos?.find(({ path }) => path === pull.repoPath);
 
   // Whether `hub`, just read, lists `pull` no more, with its repository still followed.
   function hasLeft(hub, pull) {
-    const repo = hub.repos?.find(({ path }) => path === pull.repoPath);
+    const repo = repoOf(hub, pull);
 
     return (
       Boolean(repo) && repo.selected !== false && !hub.items?.some(({ url }) => url === pull.url)
     );
   }
 
-  // Says of each merge asked for here that it is done, once `hub`, just read, shows it: the page
-  // of the pull request leaves with it, and nothing else tells the engineer that it went through.
+  // Says which merges asked for here `hub`, just read, holds as done (`mergedHere`): their pages
+  // leave with them, and nothing else tells the engineer that they went through. One that left
+  // the list without it closed or merged on GitHub, which the bell tells.
   function tellMerged(hub) {
-    for (const [url, { pull, id, askedAt }] of awaited) {
-      const failed = id !== null && getThreads()[id]?.pullRequestWork?.kind === "failed";
-      if (failed || Date.now() - askedAt > MERGE_FRESH_MS) {
-        awaited.delete(url);
-      } else if (hasLeft(hub, pull)) {
-        awaited.delete(url);
-        say(`PR #${pull.number} is merged: ${pull.title}`, "done");
-      }
+    const merged = [];
+    for (const [url, pull] of awaited) {
+      if (repoOf(hub, pull)?.mergedHere?.includes(pull.number)) merged.push(pull);
+      else if (!hasLeft(hub, pull)) continue;
+
+      awaited.delete(url);
     }
+    if (merged.length === 0) return;
+
+    // Together, as a second signal would take the place of the first.
+    const [one, ...others] = merged;
+    const words =
+      others.length === 0
+        ? `PR #${one.number} is merged: ${one.title}`
+        : `Merged: ${merged.map(({ repoName, number }) => `${repoName} #${number}`).join(", ")}`;
+    say(words, "done");
   }
 
   // Keeps why the merge of `selected` was refused, to be shown in place, and what it hangs on.
   // `pull` is the pull request, when only the Hub's list holds it.
   function refuse(selected, message, at, pull = null) {
-    awaited.delete(pullItemOf(selected)?.url);
     ui.mergeRefusedByItem.set(selected.id, { message, at, pull, refusedAt: Date.now() });
     render();
   }
@@ -220,8 +224,7 @@ export function stageMerges({
           return;
         }
 
-        const failed = await followElsewhereThread(repoPath, id);
-        if (failed) awaited.delete(pullItemOf(selected)?.url);
+        await followElsewhereThread(repoPath, id);
         refreshInBackground();
       },
     };
@@ -281,8 +284,7 @@ export function stageMerges({
 
   // Reads the record of thread `id` of the repository at `repoPath` there until its pull
   // request work is done: kept while it is under way, or once it failed, to say so; dropped
-  // once done, as the Hub then says how the pull request stands. Resolves to whether it
-  // failed.
+  // once done, as the Hub then says how the pull request stands.
   async function followElsewhereThread(repoPath, id) {
     const at = elsewhereAt(repoPath, id);
     const route = repoRoute(`api/thread?id=${encodeURIComponent(id)}`, repoPath);
@@ -297,14 +299,12 @@ export function stageMerges({
       if (work.kind === "failed") {
         render();
 
-        return true;
+        return;
       }
     }
 
     ui.elsewhereThreads.delete(at);
     render();
-
-    return false;
   }
 
   // What the Merge stage of `selected` says of its merge by the work of runs key `key`, for the

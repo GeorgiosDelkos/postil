@@ -285,7 +285,7 @@ export function hubView({
     render,
     say: showToast,
   });
-  const { renderStagePage, itemLinks } = stagePages({
+  const { renderStagePage, itemLinks, mergeQuestion } = stagePages({
     ui,
     getRunsMain,
     openRepo,
@@ -551,6 +551,7 @@ export function hubView({
     recentRemoved: loading.recentRemoved,
     findPrItem: work.findPrItem,
     awaitMerge,
+    mergeQuestion,
     draftReviewStep: actions.draftReviewStep,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });

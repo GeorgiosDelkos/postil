@@ -101,30 +101,31 @@ test("a refused merge whose pull request left the Hub meanwhile is told, once", 
   ]);
 });
 
-test("a merge asked for here is told once its pull request leaves the Hub, once", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"] });
-  const threads = {};
-  const { stageMerge, tellEnded, awaitMerge, log } = mergesOver(t, { threads });
-  const pull = { ...PULL, repoPath: "/repo", title: "Bump serde" };
+test("a merge asked for here is told once the Hub holds it as done, and never one that only left", (t) => {
+  const { tellEnded, awaitMerge, log } = mergesOver(t);
+  const pull = { ...PULL, repoPath: "/repo", repoName: "repo", title: "Bump serde" };
+  const other = { ...pull, number: 24, url: "https://github.com/o/r/pull/24" };
   const told = () => log.filter(([what]) => what === "say").map(([, text]) => text);
-  const listed = { repos: [{ path: "/repo", selected: true }], items: [pull] };
-  const left = { ...listed, items: [] };
-  await stageMerge(pullItem({ hubItem: pull }), null).run();
-  tellEnded(listed);
+  const read = (items, mergedHere = []) =>
+    tellEnded({ repos: [{ path: "/repo", selected: true, mergedHere }], items });
+  awaitMerge(pull);
+  read([pull]);
   assert.deepEqual(told(), []);
-
-  tellEnded(left);
-  tellEnded(left);
+  read([], [23]);
+  read([], [23]);
   assert.deepEqual(told(), ["PR #23 is merged: Bump serde"]);
 
-  // One whose thread could not merge it, or that left long after, ended in its own way.
-  threads.R1 = { pullRequestWork: { kind: "failed" } };
-  awaitMerge(pull, "R1");
-  tellEnded(left);
-  awaitMerge(pull);
-  t.mock.timers.tick(121_000);
-  tellEnded(left);
+  // Closed on GitHub meanwhile, or merged there later, it ended in its own way.
+  awaitMerge(other);
+  read([]);
+  read([], [24]);
   assert.equal(told().length, 1);
+
+  // Two at once are one signal, as the second would hide the first.
+  awaitMerge(pull);
+  awaitMerge(other);
+  read([], [23, 24]);
+  assert.deepEqual(told().slice(1), ["Merged: repo #23, repo #24"]);
 });
 
 test("a refusal is not told of a pull request merged since, from any item that shows it", async (t) => {
@@ -138,7 +139,7 @@ test("a refusal is not told of a pull request merged since, from any item that s
   await stageMerge(issue, null).run();
   status = 200;
   await stageMerge(pullItem({ hubItem: pull }), null).run();
-  tellEnded(left);
+  tellEnded({ ...left, repos: [{ ...left.repos[0], mergedHere: [23] }] });
   const told = () => log.filter(([what]) => what === "say").map(([, text]) => text);
   assert.deepEqual(told(), ["PR #23 is merged: Close the reader"]);
 
