@@ -2422,12 +2422,9 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
         .seed_snapshot(&path, vec![first.clone(), second.clone()]);
     let view = autopilot_sees(&site, &second);
     assert_eq!(view["entries"][0]["number"], 302, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "deferredPlanGate", "{view}");
     assert_eq!(
-        view["entries"][0]["outcome"], "deferredConcurrency",
-        "{view}"
-    );
-    assert_eq!(
-        view["entries"][0]["detail"], "Deferred: a plan in this repository waits for your approval",
+        view["entries"][0]["detail"], "Deferred: the plan of #301 waits for your approval first",
         "{view}"
     );
     assert_eq!(view["pendingCount"], 1, "{view}");
@@ -2462,6 +2459,57 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
         .unwrap()
         .to_owned();
     wait_for_pipeline_status(&site, &nudges, &next, "awaitingGate");
+}
+
+/// A plan may wait at its gate for days: an urgent issue open as Autopilot is turned on is
+/// not given up behind it, and the sheet says what it waits for. Once the first plan's issue is
+/// closed, the Hub lists that plan no more, and it holds nothing.
+#[test]
+fn a_catch_up_waits_for_the_plan_at_the_gate_until_its_issue_closes() {
+    let repo = TempRepo::new("autopilot-gate-catch-up");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 2, true);
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let first = sample_urgent_issue(&path, 301, "Crash on start");
+    let view = autopilot_sees(&site, &first);
+    let gated = view["entries"][0]["pipelineId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_pipeline_status(&site, &nudges, &gated, "awaitingGate");
+
+    turn_autopilot(&site, false);
+    let second = sample_urgent_issue(&path, 302, "Data lost on save");
+    let third = sample_urgent_issue(&path, 303, "Hangs on quit");
+    site.hub
+        .seed_snapshot(&path, vec![first, second.clone(), third]);
+    turn_autopilot(&site, true);
+    site.backdate_autopilot_catch_up(24 * 60 * 60);
+    assert!(site.catch_up_autopilot(), "#302 is not given up");
+    assert!(site.catch_up_autopilot(), "nor at the next tick");
+
+    let view = get_json(&site, AUTOPILOT);
+    let held = view["catchUpHeld"]
+        .as_array()
+        .expect("the held plan is listed");
+    assert_eq!(held.len(), 1, "{view}");
+    assert_eq!(held[0]["number"], 302, "{view}");
+    assert_eq!(held[0]["behindPlanOf"], 301, "{view}");
+    assert_eq!(launches_of(&site, 302), 0);
+
+    // The plan of #301 waits on while the Hub cannot say that it is closed.
+    assert!(!site.hub.is_gone("/elsewhere", WorkKind::Issue, 301));
+
+    site.hub.seed_snapshot(&path, vec![second]);
+    assert!(site.hub.is_gone(&path, WorkKind::Issue, 301));
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 302), 1, "{}", get_json(&site, AUTOPILOT));
+
+    let view = get_json(&site, AUTOPILOT);
+    assert!(view.get("catchUpHeld").is_none(), "{view}");
 }
 
 /// After a restart a plan waits at its gate still, though nothing opened its repository yet:
@@ -2500,7 +2548,7 @@ fn a_plan_that_waited_before_a_restart_holds_the_next_one() {
     let view = autopilot_sees(&restarted, &second);
     assert_eq!(view["entries"][0]["number"], 302, "{view}");
     assert_eq!(
-        view["entries"][0]["detail"], "Deferred: a plan in this repository waits for your approval",
+        view["entries"][0]["detail"], "Deferred: the plan of #301 waits for your approval first",
         "{view}"
     );
     assert_eq!(launches_of(&restarted, 302), 0);

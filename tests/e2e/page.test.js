@@ -7095,8 +7095,9 @@ test("the Autopilot sheet says the disk holds its launches back", async (t) => {
     await note.textContent(),
     "Launches are held: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free. They start once there is room; ending threads frees some.",
   );
-  const outcome = page.locator("#hub-autopilot .hub-ap-entry:not(.hub-ap-queued) .hub-ap-outcome");
-  assert.equal(await outcome.first().textContent(), "Waiting for disk space");
+  // Said by the launch's own row, and not again under it.
+  const outcomes = page.locator("#hub-autopilot .hub-ap-entry .hub-ap-outcome");
+  assert.deepEqual(await outcomes.allTextContents(), ["Waiting for disk space"]);
 });
 
 test("the Autopilot sheet lists what its catch-up holds for the disk, queued nowhere", async (t) => {

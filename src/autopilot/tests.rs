@@ -1081,6 +1081,7 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
 fn only_quota_and_concurrency_defer_a_plan() {
     assert!(AutopilotOutcome::DeferredQuota.is_deferral());
     assert!(AutopilotOutcome::DeferredConcurrency.is_deferral());
+    assert!(AutopilotOutcome::DeferredPlanGate.is_deferral());
     for outcome in [
         AutopilotOutcome::Launched,
         AutopilotOutcome::Failed,
@@ -1088,6 +1089,31 @@ fn only_quota_and_concurrency_defer_a_plan() {
     ] {
         assert!(!outcome.is_deferral(), "{outcome:?}");
     }
+}
+
+/// The entry names the plan to answer, so behind another plan than before it is news.
+#[test]
+fn a_plan_behind_another_plan_than_before_is_recorded_again() {
+    let mgr = AutopilotManager::new(None);
+    let mut issue = sample_pr("alice", &[], false);
+    issue.kind = WorkKind::Issue;
+    let behind = |number: u64| {
+        mgr.record(
+            &issue,
+            AutopilotRecord {
+                rule: AutopilotRule::PlanIssue,
+                outcome: AutopilotOutcome::DeferredPlanGate,
+                detail: format!("Deferred: the plan of #{number} waits for your approval first"),
+                pipeline_id: None,
+            },
+        );
+
+        mgr.view(true, 0).entries.len()
+    };
+
+    assert_eq!(behind(12), 1);
+    assert_eq!(behind(12), 1, "the same plan still");
+    assert_eq!(behind(13), 2);
 }
 
 #[test]

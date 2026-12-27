@@ -1270,15 +1270,23 @@ fn take_stage_output(
     ended_id: &str,
     reply_text: &str,
 ) -> std::result::Result<StageOutcome, String> {
+    let agent = pipeline.stages[current].agent.clone();
+    let unreadable = |why: String| {
+        format!(
+            "{agent} answered, but not in the form Postil can read, so nothing of it is used: \
+             Retry asks again. (What was wrong: {why}.)"
+        )
+    };
+
     match pipeline.stages[current].kind {
         StageKind::Plan => {
             pipeline.plan_reply = Some(reply_text.to_owned());
-            pipeline.plan = Some(lane::parse_plan(reply_text)?);
+            pipeline.plan = Some(lane::parse_plan(reply_text).map_err(unreadable)?);
 
             Ok(StageOutcome::Continue)
         }
         StageKind::PlanJudge => {
-            let judged = lane::parse_plan_judge(reply_text)?;
+            let judged = lane::parse_plan_judge(reply_text).map_err(unreadable)?;
             // Default-select `must` and `should` proposals for convenience at the gate.
             pipeline.accepted_proposals = judged
                 .proposals

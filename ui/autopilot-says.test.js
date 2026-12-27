@@ -11,8 +11,10 @@ import {
   autopilotDailyHoldSays,
   autopilotDiskHoldSays,
   autopilotQueueSays,
+  autopilotQueuedSays,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
+  autopilotRows,
   autopilotRule,
   autopilotTurnOnSays,
   autopilotWaiting,
@@ -32,6 +34,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     launched: "Started",
     deferredQuota: "Waiting for quota",
     deferredConcurrency: "Waiting for a free slot",
+    deferredPlanGate: "Waiting for your approval",
     deferredUnknownUser: "Waiting for your GitHub sign-in",
     deferredEvaluation: "Waiting for its evaluation",
     deferredCiFix: "Waiting for the fix of its checks",
@@ -238,6 +241,10 @@ test("the Autopilot sheet lists what its catch-up holds for the disk, while it r
   assert.deepEqual(autopilotCatchUpHeldSays(ap), [
     "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
   ]);
+  const behind = { ...ap.catchUpHeld[0], rule: "planIssue", behindPlanOf: 12 };
+  assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, catchUpHeld: [behind] }), [
+    "api #21 · Fix the typo (Plan urgent issues) waits until you answer the plan of api #12: one plan at a time in each project.",
+  ]);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, paused: true }), []);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, enabled: false }), []);
   assert.deepEqual(autopilotCatchUpHeldSays({ enabled: true }), [], "an older server says none");
@@ -266,4 +273,75 @@ test("the Autopilot sheet says whose quota holds launches back, while it runs (#
   assert.deepEqual(autopilotQuotaHoldSays({ ...ap, enabled: false }), []);
   assert.deepEqual(autopilotQuotaHoldSays({ enabled: true }), [], "an older server says none");
   assert.deepEqual(autopilotQuotaHoldSays(null), []);
+});
+
+const entryOf = (id, number, rule, outcome, more = {}) => ({
+  id,
+  repoPath: "/r",
+  kind: "issue",
+  number,
+  rule,
+  outcome,
+  ...more,
+});
+
+test("the Autopilot sheet leaves out what an item has gone on from", () => {
+  const ids = (ap) => autopilotRows(ap).done.map(({ id }) => id);
+  const entries = [
+    entryOf("ended", 8, "fixFailingCi", "skippedPullRequest", { pipelineId: "R4" }),
+    entryOf("started", 45, "planIssue", "launched", { pipelineId: "R9" }),
+    entryOf("dropped", 45, "implementEasyIssue", "droppedPending"),
+    entryOf("waited", 45, "planIssue", "deferredConcurrency"),
+    entryOf("begun", 8, "fixFailingCi", "launched", { pipelineId: "R4" }),
+    entryOf("elsewhere", 45, "planIssue", "deferredQuota", { repoPath: "/other" }),
+    entryOf("skipped", 45, "planIssue", "skippedIgnoredLabel"),
+    entryOf("gone", 46, "planIssue", "droppedPending"),
+    entryOf("let go late", 47, "implementEasyIssue", "droppedPending", { revision: "2" }),
+    entryOf("taken", 47, "planIssue", "launched", { revision: "2", pipelineId: "R7" }),
+    entryOf("let go", 48, "implementEasyIssue", "droppedPending", { revision: "2" }),
+    entryOf("taken before", 48, "planIssue", "launched", { revision: "1", pipelineId: "R8" }),
+    entryOf("fix", 9, "fixFailingCi", "launched", { kind: "pullRequest", pipelineId: "R5" }),
+    entryOf("review lost", 9, "reviewPr", "droppedPending", { kind: "pullRequest" }),
+    entryOf("same id, other project", 8, "reviewPr", "launched", {
+      repoPath: "/other",
+      pipelineId: "R4",
+    }),
+  ];
+
+  assert.deepEqual(ids({ entries }), [
+    "ended",
+    "started",
+    "elsewhere",
+    "skipped",
+    "gone",
+    "taken",
+    "let go",
+    "taken before",
+    "fix",
+    "review lost",
+    "same id, other project",
+  ]);
+  assert.deepEqual(ids(null), []);
+});
+
+test("a queued launch says what it waits for, once", () => {
+  const launch = { repoPath: "/r", kind: "issue", number: 45, rule: "planIssue", reason: "P0" };
+  const wait = entryOf("now", 45, "planIssue", "deferredConcurrency", {
+    detail: "Deferred: a pipeline already runs in this repository",
+  });
+  const earlier = entryOf("before", 45, "planIssue", "deferredEvaluation");
+  const { queued, done } = autopilotRows({ pending: [launch], entries: [wait, earlier] });
+
+  assert.deepEqual(done, []);
+  assert.deepEqual(autopilotQueuedSays("on", queued[0]), {
+    words: "Waiting for a free slot",
+    reason: "a pipeline already runs in this repository",
+  });
+  assert.deepEqual(autopilotQueuedSays("paused", queued[0]), {
+    words: "Waiting: paused",
+    reason: "P0",
+  });
+
+  const [unsaid] = autopilotRows({ pending: [launch], entries: [] }).queued;
+  assert.deepEqual(autopilotQueuedSays("on", unsaid), { words: "Waiting to start", reason: "P0" });
 });

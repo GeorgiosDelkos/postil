@@ -3491,14 +3491,19 @@ impl Runner {
             .count()
     }
 
-    /// Whether a pipeline of the repository waits at its Plan Gate for the engineer, as the file
-    /// has them now: another window may have answered it.
-    pub(crate) fn has_pipeline_at_gate(&self) -> bool {
-        self.refresh_pipelines();
+    /// The items whose pipelines wait at their Plan Gate for the engineer, by number, as the
+    /// file has them now: another window may have answered one.
+    pub(crate) fn items_at_gate(&self) -> Vec<(crate::lane::WorkKind, u64)> {
+        self.follow_pipelines();
 
-        lock(&self.pipelines)
+        let mut items: Vec<_> = lock(&self.pipelines)
             .values()
-            .any(|pipeline| pipeline.status == pipeline::PipelineStatus::AwaitingGate)
+            .filter(|pipeline| pipeline.status == pipeline::PipelineStatus::AwaitingGate)
+            .map(|pipeline| (pipeline.kind, pipeline.number))
+            .collect();
+        items.sort_unstable_by_key(|&(_, number)| number);
+
+        items
     }
 
     /// Stops every agent, running or starting, and ignores anything they would still report:

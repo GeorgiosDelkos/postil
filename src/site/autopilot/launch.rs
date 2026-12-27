@@ -143,16 +143,23 @@ impl Site {
         }
     }
 
-    /// Whether `plan` would stop at its Plan Gate while another plan of `item`'s repository waits
-    /// at its own: the engineer reads one at a time, and a repository with twenty urgent issues
-    /// would otherwise be planned twenty times over before the first is read. Anything else
-    /// launches there. The repository's runner is asked, made when none is live, as after a
-    /// restart: a plan that waits outlasts the window that started it.
-    pub(super) fn waits_for_a_gate(&self, item: &HubItem, plan: &AutopilotPlan) -> bool {
-        plan.human_gate
-            && self
-                .runner_for_repo(Path::new(&item.repo_path))
-                .is_ok_and(|runner| runner.has_pipeline_at_gate())
+    /// The item whose plan waits at its Plan Gate in `item`'s repository, when `plan` would stop
+    /// at its own there: the engineer reads one at a time, and a repository with twenty urgent
+    /// issues would otherwise be planned twenty times over before the first is read. Anything
+    /// else launches there. The plan of an item closed since holds nothing: the Hub does not
+    /// list it, so nobody would answer it. The repository's runner is asked, made when
+    /// none is live, as after a restart: a plan that waits outlasts the window that started it.
+    pub(super) fn waits_for_a_gate(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<u64> {
+        if !plan.human_gate {
+            return None;
+        }
+
+        self.runner_for_repo(Path::new(&item.repo_path))
+            .ok()?
+            .items_at_gate()
+            .into_iter()
+            .find(|&(kind, number)| !self.hub.is_gone(&item.repo_path, kind, number))
+            .map(|(_, number)| number)
     }
 
     /// Returns a duplicate-skip reason when `plan` should not launch because `item` already
@@ -405,10 +412,10 @@ impl Site {
             return Some((AutopilotOutcome::DeferredConcurrency, why));
         }
 
-        if self.waits_for_a_gate(item, plan) {
-            let why = "Deferred: a plan in this repository waits for your approval".to_owned();
+        if let Some(planned) = self.waits_for_a_gate(item, plan) {
+            let why = format!("Deferred: the plan of #{planned} waits for your approval first");
 
-            return Some((AutopilotOutcome::DeferredConcurrency, why));
+            return Some((AutopilotOutcome::DeferredPlanGate, why));
         }
 
         let daily = settings.autopilot().daily_launch_limit;
