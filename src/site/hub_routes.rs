@@ -157,7 +157,7 @@ impl Site {
         if enabled && !view.paused {
             let limit = settings.autopilot().daily_launch_limit;
             view.daily_hold = limit.and_then(|limit| self.autopilot.daily_hold(limit));
-            view.catch_up_held = self.catch_up_held_for_disk();
+            view.catch_up_held = self.catch_up_held();
         }
 
         view

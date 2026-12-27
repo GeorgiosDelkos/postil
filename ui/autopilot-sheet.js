@@ -11,12 +11,13 @@ import {
   autopilotOutcome,
   autopilotPausedSays,
   autopilotQueueSays,
+  autopilotQueuedSays,
   autopilotQuotaHoldSays,
   autopilotReasonIsMarkdown,
+  autopilotRows,
   autopilotRule,
   autopilotState,
   autopilotTurnOnSays,
-  queuedOf,
 } from "./autopilot-says.js";
 import { pill } from "./cockpit-parts.js";
 import { el, plainButton } from "./dom.js";
@@ -31,8 +32,6 @@ const HEADINGS = {
   paused: "Autopilot is paused",
   on: "Autopilot is on",
 };
-
-const QUEUED_WAITS = { off: "Waiting: off", paused: "Waiting: paused", on: "Waiting to start" };
 
 // A row about the item of `entry`, which it opens: the item, then what the rule is for and
 // `reason`, then `words` in the colour `tone`, and the time `at`. The reason is the server's text,
@@ -85,14 +84,13 @@ function doneRow(sheet, entry, openItem) {
   );
 }
 
-// One launch that waits in the queue, with why it would launch and since when it waits.
+// One launch that waits in the queue, with what it waits for and since when.
 function queuedRow(sheet, state, queued, openItem) {
   const row = itemRow(
     { sheet, entry: queued, openItem },
     {
       key: `ap-queued:${queued.repoPath ?? ""}:${queued.number ?? ""}:${queued.rule ?? ""}`,
-      reason: queued.reason,
-      words: QUEUED_WAITS[state],
+      ...autopilotQueuedSays(state, queued),
       tone: "you",
       at: queued.queuedAt,
     },
@@ -152,15 +150,16 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
 
   // What waits in the queue and what becomes of it, over the history of what was done.
   const rows = notes(ap, rules);
+  const { queued, done } = autopilotRows(ap);
   const queue = autopilotQueueSays(ap);
   if (queue) {
     rows.push(
       el("p", "hub-ap-note hub-ap-queue-note", queue),
-      ...queuedOf(ap).map((queued) => queuedRow(sheet, state, queued, openItem)),
+      ...queued.map((launch) => queuedRow(sheet, state, launch, openItem)),
     );
   }
 
-  const entries = (ap?.entries ?? []).slice(0, MAX_ENTRIES);
+  const entries = done.slice(0, MAX_ENTRIES);
   rows.push(...entries.map((entry) => doneRow(sheet, entry, openItem)));
   if (entries.length === 0 && !queue) {
     rows.push(el("p", "sheet-none", autopilotIdle(ap, rules)));

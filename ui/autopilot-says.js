@@ -65,6 +65,7 @@ const OUTCOMES = {
   launched: ["Started", "work"],
   deferredQuota: ["Waiting for quota", "you"],
   deferredConcurrency: ["Waiting for a free slot", "you"],
+  deferredPlanGate: ["Waiting for your approval", "you"],
   deferredUnknownUser: ["Waiting for your GitHub sign-in", "you"],
   deferredEvaluation: ["Waiting for its evaluation", "you"],
   deferredCiFix: ["Waiting for the fix of its checks", "you"],
@@ -145,6 +146,56 @@ export function queuedOf(ap) {
   return Array.isArray(ap?.pending) ? ap.pending : [];
 }
 
+const waits = ({ outcome }) => (outcome ?? "").startsWith("deferred");
+
+const sameItem = (a, b) => a.repoPath === b.repoPath && a.kind === b.kind && a.number === b.number;
+
+// What the sheet lists: `queued`, the launches that wait, each with `wait`, the newest entry of
+// the history that says what for, if any; and `done`, the history without what is no news any
+// more. That is a wait or a dropped launch its item has gone on from, a wait its queued launch
+// says, and the start of a pipeline whose end is said.
+export function autopilotRows(ap) {
+  const entries = ap?.entries ?? [];
+  const pending = queuedOf(ap);
+  const queued = pending.map((launch) => {
+    const last = entries.find((entry) => sameItem(entry, launch) && entry.rule === launch.rule);
+    return { ...launch, wait: last && waits(last) ? last : null };
+  });
+
+  const isNews = (entry, at) => {
+    const newer = entries.slice(0, at);
+    // Another rule started the item as it stands, noted before this one's launch was let go.
+    const taken = (other) =>
+      other.outcome === "launched" && other.revision === entry.revision && sameItem(other, entry);
+    if (entry.outcome === "droppedPending" && entries.some(taken)) return false;
+
+    if (waits(entry) || entry.outcome === "droppedPending") {
+      return ![...newer, ...pending].some((other) => sameItem(other, entry));
+    }
+
+    const ended = ({ repoPath, pipelineId }) =>
+      repoPath === entry.repoPath && pipelineId === entry.pipelineId;
+
+    return entry.outcome !== "launched" || !entry.pipelineId || !newer.some(ended);
+  };
+
+  return { queued, done: entries.filter(isNews) };
+}
+
+// What a queued launch's row says: what it waits for, or, paused or off, why it would launch.
+export function autopilotQueuedSays(state, { reason, wait }) {
+  if (state === "off") return { words: "Waiting: off", reason };
+
+  if (state === "paused") return { words: "Waiting: paused", reason };
+
+  if (!wait) return { words: "Waiting to start", reason };
+
+  return {
+    words: autopilotOutcome(wait.outcome).words,
+    reason: (wait.detail ?? "").replace(/^Deferred: /, "") || reason,
+  };
+}
+
 // How many launches wait in the queue: what the button's corner, its label and the sheet's list
 // all count.
 export function autopilotWaiting(ap) {
@@ -191,8 +242,8 @@ export function autopilotQueueSays(ap) {
     return `${launches} for Resume. Resumed, ${start} within the limits, ${checked}. Turned off, ${one ? "it waits" : "they wait"} until Autopilot is on again.`;
   }
 
-  // Running, what waits is tried again for room, quota, its checks or its evaluation; the
-  // history says what each waits for.
+  // Running, what waits is tried again for room, quota, its checks or its evaluation; each
+  // launch's own row says which (`autopilotQueuedSays`).
   return `${launches} to start, tried again until ${one ? "it can" : "they can"}, ${checked}.`;
 }
 
@@ -236,10 +287,10 @@ export function autopilotDailyHoldSays(ap, nowSecs = Date.now() / 1000) {
   return `Launches are held: Autopilot is at your daily limit of ${limit}. The next may start in ${wait}.`;
 }
 
-// What the catch-up of the rules turned on would launch first in each repository, held for
-// the disk, while Autopilot runs: a catch-up queues and records nothing, so this is where it
-// is said, for as long as the hold lasts, and that it is tried again (#381). The scheduler
-// tries it at each retry of the queue, every 30 seconds (`PENDING_RETRY`).
+// What the catch-up of the rules turned on would launch first in each repository, held for the
+// disk or behind a plan to answer, while Autopilot runs: a catch-up queues and records nothing,
+// so this is where it is said, for as long as the hold lasts, and that it is tried again (#381).
+// The scheduler tries it at each retry of the queue, every 30 seconds (`PENDING_RETRY`).
 export function autopilotCatchUpHeldSays(ap) {
   if (autopilotState(ap) !== "on") return [];
   const held = Array.isArray(ap.catchUpHeld) ? ap.catchUpHeld : [];
@@ -247,6 +298,11 @@ export function autopilotCatchUpHeldSays(ap) {
     const what = autopilotItemTitle(launch);
     const rule = autopilotRule(launch.rule);
     const by = rule ? ` (${rule})` : "";
+    if (launch.behindPlanOf) {
+      const plan = autopilotItemTitle({ repoName: launch.repoName, number: launch.behindPlanOf });
+
+      return `${what}${by} waits until you answer the plan of ${plan}: one plan at a time in each project.`;
+    }
 
     return `Catching up on what was open when Autopilot was turned on waits for disk space, from ${what}${by}. Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.`;
   });

@@ -71,6 +71,8 @@ pub(crate) enum AutopilotOutcome {
     Launched,
     DeferredQuota,
     DeferredConcurrency,
+    /// A plan waiting while another of its repository waits at its Plan Gate for the engineer.
+    DeferredPlanGate,
     /// A CI fix waiting until the signed-in `gh` user is known (offline, or not signed in
     /// yet): whether the pull request is theirs cannot be told before.
     DeferredUnknownUser,
@@ -124,6 +126,7 @@ impl AutopilotOutcome {
             self,
             Self::DeferredQuota
                 | Self::DeferredConcurrency
+                | Self::DeferredPlanGate
                 | Self::DeferredUnknownUser
                 | Self::DeferredEvaluation
                 | Self::DeferredCiFix
@@ -266,7 +269,8 @@ fn daily_hold(launches: impl Iterator<Item = u64>, limit: u8, now: u64) -> Optio
     })
 }
 
-/// A launch Autopilot's catch-up holds for the disk: the item, and the rule that would launch.
+/// A launch Autopilot's catch-up holds for the disk, or for a plan the engineer has yet to
+/// answer: the item, and the rule that would launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CatchUpHeld {
@@ -277,11 +281,14 @@ pub(crate) struct CatchUpHeld {
     pub(crate) title: String,
     pub(crate) url: String,
     pub(crate) rule: AutopilotRule,
+    /// The issue whose plan waits at its gate before this one; `None` when the disk holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) behind_plan_of: Option<u64>,
 }
 
 impl CatchUpHeld {
-    /// The launch of `rule` on `item`.
-    pub(crate) fn of(item: &HubItem, rule: AutopilotRule) -> Self {
+    /// The launch of `rule` on `item`, held behind the plan of `behind_plan_of` or for the disk.
+    pub(crate) fn of(item: &HubItem, rule: AutopilotRule, behind_plan_of: Option<u64>) -> Self {
         Self {
             repo_path: item.repo_path.clone(),
             repo_name: item.repo_name.clone(),
@@ -290,6 +297,7 @@ impl CatchUpHeld {
             title: item.title.clone(),
             url: item.url.clone(),
             rule,
+            behind_plan_of,
         }
     }
 }

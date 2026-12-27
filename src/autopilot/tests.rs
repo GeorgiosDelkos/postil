@@ -1081,6 +1081,7 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
 fn only_quota_and_concurrency_defer_a_plan() {
     assert!(AutopilotOutcome::DeferredQuota.is_deferral());
     assert!(AutopilotOutcome::DeferredConcurrency.is_deferral());
+    assert!(AutopilotOutcome::DeferredPlanGate.is_deferral());
     for outcome in [
         AutopilotOutcome::Launched,
         AutopilotOutcome::Failed,

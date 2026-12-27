@@ -280,11 +280,20 @@ fn a_plan_stage_keeps_its_reply_and_fails_on_a_reply_with_no_plan() {
 
     let outcome = apply_stage_output(&mut pipeline, 0, "R1", "I could not plan this.");
     assert_eq!(outcome, StageOutcome::Failed);
-    assert!(pipeline.stages[0].error.is_some());
+    let agent = pipeline.stages[0].agent.clone();
+    let says_who = |error: Option<&str>| {
+        error.is_some_and(|why| why.starts_with(&format!("{agent} answered, but not in the form")))
+    };
+    assert!(says_who(pipeline.stages[0].error.as_deref()));
     assert_eq!(
         pipeline.plan_reply.as_deref(),
         Some("I could not plan this.")
     );
+
+    // A judge's reply that is JSON with no verdict fails its stage the same way.
+    let outcome = apply_stage_output(&mut pipeline, 1, "R2", &reply(PLAN));
+    assert_eq!(outcome, StageOutcome::Failed);
+    assert!(says_who(pipeline.stages[1].error.as_deref()));
 }
 
 #[test]
@@ -1870,15 +1879,16 @@ fn a_pipeline_at_its_gate_is_active_and_not_counted_as_running() {
     let dir = TempDir::new("pipeline-running-count");
     let runner = runner(&dir);
     assert_eq!(runner.running_pipeline_count(), 0);
-    assert!(!runner.has_pipeline_at_gate());
+    assert_eq!(runner.issues_at_gate(), [0_u64; 0]);
     insert(&runner, running("R0", std::process::id()));
-    assert!(
-        !runner.has_pipeline_at_gate(),
+    assert_eq!(
+        runner.issues_at_gate(),
+        [0_u64; 0],
         "a running one waits at no gate"
     );
     lock(&runner.pipelines).remove("R0");
     insert(&runner, gated("R1"));
-    assert!(runner.has_pipeline_at_gate());
+    assert_eq!(runner.issues_at_gate().len(), 1);
     insert(
         &runner,
         sample("R2", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]),

@@ -3297,9 +3297,10 @@ engineer turns on one by one.
   repository, and a slot, against everything else Autopilot does. What a gate still holds:
   - **The next plan of its repository.** A launch that would itself stop at the Plan Gate
     (the planning rule's) waits while a plan of its repository waits there, queued as
-    `deferredConcurrency` with "Deferred: a plan in this repository waits for your approval",
+    `deferredPlanGate` with "Deferred: the plan of #12 waits for your approval first",
     and launches once that gate is answered: plans waiting there do not pile up faster than
-    they are read, however many urgent issues a repository has. Reviews, CI fixes and
+    they are read, however many urgent issues a repository has. The plan of an issue closed
+    since holds nothing: the Hub no longer lists it, so nobody would answer it. Reviews, CI fixes and
     labelled issues stop at no gate, and are not held by one.
   - **Its own item.** The plan owns its issue until it ends, so a launch for that very issue
     is refused, and recorded as `skippedActivePipeline`. It is not queued, and so not tried
@@ -3347,7 +3348,9 @@ engineer turns on one by one.
   Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled
   issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot
   runs." It is listed until a pass of the catch-up over that repository holds it no more,
-  or the catch-up ends (issue #381).
+  or the catch-up ends (issue #381). It lists the first plan held behind another at its gate
+  as well (`behindPlanOf`), and does not give that one up after 15 minutes, as it does what
+  waits for its checks or evaluation: a gate may wait for days.
   Meanwhile a thread of its own (one at a time) frees the idle threads' build folders and
   worktrees, this repository's then the other repositories' on the volume, as a run would
   before giving up, so that the queue's next retry may find room. It asks before each step,
@@ -3368,6 +3371,9 @@ engineer turns on one by one.
   launch that was newly queued wakes the scheduler. A catch-up runs on the scheduler's own
   tick, and it used to wake the scheduler again for any plan already waiting, so the scheduler
   ran with no pause and pushed the plan's time into the future (issue #346).
+  A queued launch's row in the sheet says what it waits for, from its newest entry in the
+  history. The history under it leaves out what is no news any more: a wait or a dropped launch
+  whose item went on, and the start of a pipeline whose end is said (`autopilotRows`).
   One item waits once per rule: a launch queued for a rule and item already waiting takes the
   older one's place in the queue, with the item as it is now. One is dropped once:
   - its repository is no longer monitored, or its item is gone (closed, merged) or carries a
