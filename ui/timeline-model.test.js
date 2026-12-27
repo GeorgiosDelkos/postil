@@ -1279,10 +1279,10 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
 
   // Given already, and GitHub asks for one more: that is for someone else.
   const ownReview = { headOid: "abc", verdict: "approve", at: 100 };
-  const approved = evaluated(false, { ...trivial, canApprove: true, ownReview });
-  assert.deepEqual(says(approved).slice(0, 3), ["upcoming", null, "wait"]);
+  const approvedByYou = evaluated(false, { ...trivial, canApprove: true, ownReview });
+  assert.deepEqual(says(approvedByYou).slice(0, 3), ["upcoming", null, "wait"]);
   assert.equal(
-    approved.stages.find((s) => s.id === "review_ci").headline,
+    approvedByYou.stages.find((s) => s.id === "review_ci").headline,
     "You approved it · GitHub asks for another approval",
   );
 
