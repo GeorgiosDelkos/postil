@@ -298,11 +298,15 @@ export function syncRecommendedLane(state, recommendedLane) {
   };
 }
 
-// Follows whether the pull request open still `needsFix`: once a fix of it is pushed, another is
-// not what it waits for. Not over a mode or stages the engineer picked.
-export function syncPrMode(state, needsFix) {
-  const prMode = needsFix ? "fix" : "review";
-  if (state.prModeChosen || state.customStages !== null || state.prMode === prMode) return state;
+// Follows whether pull request `item`, the one open, still needs a fix: once one is pushed,
+// another is not what it waits for. Not over a mode or stages the engineer picked, and not to
+// Review while GitHub works out whether it still conflicts, as it does each time its base moves.
+export function syncPrMode(state, item) {
+  if (state.prModeChosen || state.chosenLane === "custom") return state;
+
+  const prMode = prQuickFixAction(item) ? "fix" : "review";
+  const isUnknown = !item?.settling && item?.mergeable === "UNKNOWN";
+  if (state.prMode === prMode || (prMode === "review" && isUnknown)) return state;
 
   return { ...state, prMode };
 }
@@ -333,7 +337,9 @@ export function resetCustomLane(state, recommendedLane) {
 }
 
 export function switchPrMode(state, nextMode, recommendedLane) {
-  if (state.prMode === nextMode) return state;
+  if (state.prMode === nextMode) {
+    return state.prModeChosen ? state : { ...state, prModeChosen: true };
+  }
 
   const exitingCustom = state.chosenLane === "custom";
   const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;

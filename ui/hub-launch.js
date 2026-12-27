@@ -212,8 +212,6 @@ export function launchParts({
       opt.setAttribute("aria-pressed", String(active));
       opt.append(uiIcon(m.icon), el("span", "", m.label));
       opt.addEventListener("click", () => {
-        if (ui.prMode === m.id) return;
-
         applyLaneState(switchPrMode(ui, m.id, item.recommendedLane), { userEdit: true });
         retryFailedPreview();
         render();

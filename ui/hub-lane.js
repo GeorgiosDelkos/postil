@@ -42,8 +42,7 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
   // What was chosen for `item`, the one inspected, as the item now stands: its recommended lane
   // and whether it needs a fix, where the engineer picked neither.
   function follow(item) {
-    const needsFix = Boolean(prQuickFixAction(item));
-    applyLaneState(syncPrMode(syncRecommendedLane(ui, item.recommendedLane), needsFix));
+    applyLaneState(syncPrMode(syncRecommendedLane(ui, item.recommendedLane), item));
   }
 
   // Makes `item` the one inspected, with its recommended lane and the settings' gate, or with
@@ -215,6 +214,9 @@ export function laneChoices({ ui, models, launchLane, syncPoll, render, onError 
     render();
     try {
       await launchLane(request());
+
+      // The mode was picked for this start: what comes after it is for the pull request to say.
+      ui.prModeChosen = false;
     } catch (error) {
       onError(errorText(error));
     } finally {

@@ -258,18 +258,31 @@ test("a pull request that needs a fix starts in Fix, any other in Review", () =>
 });
 
 test("Fix or Review follows whether a fix is needed, until the engineer picks one", () => {
+  const pull = (extra) => ({ kind: "pullRequest", number: 8, mergeable: "MERGEABLE", ...extra });
+  const failing = pull({ checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }] });
   const started = initialLaneState("hard", { needsFix: true });
-  assert.equal(syncPrMode(started, true), started);
+  assert.equal(syncPrMode(started, failing), started);
 
   // A fix was pushed; its checks then fail too.
-  const pushed = syncPrMode(started, false);
+  const pushed = syncPrMode(started, { ...failing, settling: true });
   assert.equal(pushed.prMode, "review");
-  assert.equal(syncPrMode(pushed, true).prMode, "fix");
+  assert.equal(syncPrMode(pushed, failing).prMode, "fix");
 
-  const picked = switchPrMode(pushed, "fix", "hard");
-  assert.equal(syncPrMode(picked, false), picked);
-  const staged = { ...started, customStages: [{ agent: "Claude", model: null }] };
-  assert.equal(syncPrMode(staged, false), staged);
+  // Its base moved: whether it still conflicts is not known, until it is.
+  assert.equal(syncPrMode(started, pull({ mergeable: "UNKNOWN" })), started);
+  assert.equal(
+    syncPrMode(started, pull({ mergeable: "UNKNOWN", settling: true })).prMode,
+    "review",
+  );
+  assert.equal(syncPrMode(started, pull()).prMode, "review");
+
+  // Picked, the mode shown already included, or in the Custom lane, it stays.
+  const fix = switchPrMode(pushed, "fix", "hard");
+  assert.equal(syncPrMode(fix, pull()), fix);
+  const review = switchPrMode(pushed, "review", "hard");
+  assert.equal(syncPrMode(review, failing), review);
+  const custom = selectLaneOption(started, "custom", "hard");
+  assert.equal(syncPrMode(custom, pull()), custom);
 });
 
 test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
