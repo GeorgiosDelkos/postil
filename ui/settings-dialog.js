@@ -44,6 +44,7 @@ import {
 } from "./settings-controls.js";
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
+  PLANNER_HINT,
   CAPABILITY_TIERS,
   addReviewer,
   addTierSlot,
@@ -58,6 +59,8 @@ import {
   setAgentModel,
   setAnalyzer,
   setAnalyzerModel,
+  setPlanner,
+  setPlannerModel,
   setAgentMemory,
   updateAutopilot,
   setCheckCommands,
@@ -476,7 +479,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       );
     }
 
-    parts.push(chosenAgent(), reviewers(), analyzer());
+    parts.push(planner(), chosenAgent(), reviewers(), analyzer());
 
     return parts;
   }
@@ -556,6 +559,19 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       onModel: (model) => save(setAgentModel(ui.view.settings, model)),
     });
     return slotSection("Builds", "The agent your notes go to, and its model", control);
+  }
+
+  function planner() {
+    const control = agentSlotControl("planner", ui.view.settings, models.models, {
+      slot: ui.view.settings.planner,
+      label: "Planner",
+      emptyLabel: "Automatic",
+      disabled: locked(),
+      onAgent: (name) => save(setPlanner(ui.view.settings, name)),
+      onModel: (model) => save(setPlannerModel(ui.view.settings, model)),
+    });
+
+    return slotSection("Plans", PLANNER_HINT, control);
   }
 
   function analyzer() {

@@ -2468,7 +2468,8 @@ mod tests {
         assert!(!eval.has_active());
 
         // Manual Re-evaluate (`clear_backoff: true`) clears backoff & previous error and enqueues.
-        assert!(eval.enqueue_urgent(issue.clone(), dummy_ctx("postil-no-such-bin"), true));
+        // Its agent says nothing yet, so that no failure puts them back before they are looked at.
+        assert!(eval.enqueue_urgent(issue.clone(), dummy_ctx("sleep 5"), true));
         assert!(!lock(&eval.state).failed_until.contains_key(&key));
         assert_eq!(
             eval.error_for(&issue.repo_path, issue.kind, issue.number),

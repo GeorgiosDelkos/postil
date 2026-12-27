@@ -31,6 +31,8 @@ import {
   updateAutopilot,
   setEnabled,
   setHardHumanGate,
+  setPlanner,
+  setPlannerModel,
   setReviewerModel,
   setTierSlotModel,
   settingsEffects,
@@ -160,6 +162,21 @@ test("the analyzer is chosen among enabled agents and cannot be turned off or re
     BUILT_IN,
   ).settings;
   assert.deepEqual(renamed.analyzer, slot("Mine", "big"), "renamed, its model kept");
+});
+
+test("the planner is an enabled agent with a model of its own, and none is Postil's choice", () => {
+  const chosen = setPlannerModel(setPlanner(settings(), "Local").settings, "big").settings;
+  assert.deepEqual(chosen.planner, slot("Local", "big"));
+  const idle = setAgent(chosen, "Claude").settings;
+  assert.match(setEnabled(idle, "Local", false).error, /while it writes the plans/);
+  assert.match(setPlanner(settings(), "Gemini").error, /Turn Gemini on first/);
+  assert.deepEqual(setPlanner(chosen, "Grok").settings.planner, slot("Grok"));
+  assert.equal(setPlanner(chosen, null).settings.planner, null);
+  assert.match(setPlannerModel(settings(), "x").error, /Choose the planner/);
+
+  const mine = { name: "Mine", command: "mine --acp" };
+  const renamed = saveCustomAgent(chosen, mine, "Local", BUILT_IN).settings;
+  assert.deepEqual(renamed.planner, slot("Mine", "big"));
 });
 
 test("a new custom agent is trimmed, enabled, and checked as the Rust process checks it", () => {

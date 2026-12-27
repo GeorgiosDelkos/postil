@@ -149,8 +149,9 @@ struct ScanState {
     scan: u64,
     /// The path the latest scan found once it finished, or `None` while it runs.
     path: Option<OsString>,
-    /// Cached `program -> Option<PathBuf>` lookups for the current `path`, cleared on rescan.
-    programs: HashMap<String, Option<PathBuf>>,
+    /// Where each program looked up was found on the current `path`, cleared on rescan. One not
+    /// found is looked for again each time, so that it is there once it is installed.
+    programs: HashMap<String, PathBuf>,
 }
 
 /// The search path, found on a background thread. Asking the login shell takes about a second
@@ -209,7 +210,7 @@ impl Scanner {
         self.started().path.clone()
     }
 
-    /// Resolves `program` on the latest scan's search path, caching results per scan generation.
+    /// Resolves `program` on the latest scan's search path, caching what is found per scan.
     pub(crate) fn find_program(&self, program: &str) -> ProgramLookup {
         let (scan, search_path) = {
             let state = self.started();
@@ -218,7 +219,7 @@ impl Scanner {
             };
 
             if let Some(cached) = state.programs.get(program) {
-                return cached.clone().into();
+                return ProgramLookup::Found(cached.clone());
             }
 
             (state.scan, path.clone())
@@ -226,7 +227,9 @@ impl Scanner {
 
         let found = find_program(program, &search_path);
         let mut state = lock(&self.state);
-        if state.scan == scan {
+        if state.scan == scan
+            && let Some(found) = &found
+        {
             state.programs.insert(program.to_owned(), found.clone());
         }
 
@@ -714,6 +717,24 @@ mod tests {
             assert!(Instant::now() < deadline, "the hung command still runs");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn an_agent_installed_while_postil_runs_is_found_with_no_rescan() {
+        let dir = TempDir::new("agents-late");
+        let path = dir.path().as_os_str().to_owned();
+        let scanner = Scanner::new(move || path.clone());
+        scanner.wait();
+
+        assert!(matches!(
+            scanner.find_program("late"),
+            ProgramLookup::Missing
+        ));
+        let late = file(&dir, "late", "", 0o755);
+        assert!(matches!(
+            scanner.find_program("late"),
+            ProgramLookup::Found(found) if found == late
+        ));
     }
 
     #[test]

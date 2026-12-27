@@ -7838,6 +7838,7 @@ async function openLongNameProject(t) {
     customAgents: [...settings.customAgents, { name: LONG_NAME, command: fake.command }],
     enabledAgents: [...settings.enabledAgents, LONG_NAME],
     analyzer: { name: "OpenCode", model: null },
+    planner: { name: "OpenCode", model: null },
     reviewers: [
       { name: "OpenCode", model: null },
       { name: LONG_NAME, model: null },
@@ -7975,6 +7976,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
 
   // Settings has the Analyzer's row, which the wizard does not.
   await assertSlotsAligned(settings, [
+    "planner-model",
     "agent-model",
     "analyzer-model",
     "reviewer-model-0",
@@ -7986,7 +7988,12 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
   const wizard = page.locator("#wizard");
   await wizard.locator('[data-key="step-workflow"]').click();
   await wizard.locator('[data-key="reviewer-model-1"]').waitFor();
-  await assertSlotsAligned(wizard, ["wizard-agent-model", "reviewer-model-0", "reviewer-model-1"]);
+  await assertSlotsAligned(wizard, [
+    "wizard-planner-model",
+    "wizard-agent-model",
+    "reviewer-model-0",
+    "reviewer-model-1",
+  ]);
 });
 
 test("the workflow slots ring a picker only after a key, and Tab reaches every button", async (t) => {
@@ -8059,6 +8066,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
 
   await wizard.getByRole("heading", { name: "Who does what?" }).waitFor();
   assert.equal(await wizard.locator('[data-key="wizard-agent"]').inputValue(), "Local");
+  await wizard.locator('[data-key="wizard-planner"]').selectOption("Local");
   await wizard.getByRole("button", { name: "Next" }).click();
 
   await wizard.getByRole("heading", { name: "How should it look?" }).waitFor();
@@ -8074,6 +8082,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
   assert.equal(saved.firstRun, false);
   assert.equal(saved.settings.theme, "dark");
   assert.deepEqual(saved.settings.agent, { name: "Local", model: null });
+  assert.deepEqual(saved.settings.planner, { name: "Local", model: null });
 
   // Reloading after setup shows the Agentic Developer Hub without reopening the wizard.
   await page.reload();
@@ -12707,6 +12716,66 @@ test("a sheet's warning shows with every field open, and the second Escape close
   await sheet.waitFor({ state: "hidden" });
 });
 
+test("a new plan says who plans it: the settings' planner, or the agent and model picked", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  await openSettingsPage(page, "Agents");
+  const settings = page.locator("#settings");
+  await settings.locator('[data-key="planner"]').selectOption("Fake");
+  const chosen = settings.locator('[data-key="planner-model"]');
+  await chosen.locator('option[value="pro"]').waitFor({ state: "attached" });
+  await chosen.selectOption("pro");
+  await until(page, async () => {
+    const { settings: saved } = await (await fetch("api/settings")).json();
+
+    return saved.planner?.model === "pro";
+  });
+  await page.reload();
+
+  const sheet = page.locator("#form-sheet");
+  const openSheet = async () => {
+    await page.locator("#toggle-hub").click();
+    await page.locator("#hub .hub-new-btn").click();
+    await page.getByRole("menuitem", { name: "New plan" }).click();
+    await sheet.getByRole("heading", { name: "New plan" }).waitFor();
+  };
+  const model = sheet.getByLabel("Model for Fake");
+  await openSheet();
+  await model.locator('option[value="fast"]').waitFor({ state: "attached" });
+  assert.equal(await sheet.getByLabel("Planner agent").inputValue(), "Fake");
+  assert.equal(await model.inputValue(), "pro");
+
+  await model.selectOption("fast");
+  await sheet.getByLabel("Title").fill("Faster start");
+  await sheet.getByRole("button", { name: "Create" }).click();
+  await sheet.waitFor({ state: "hidden" });
+  const { plans } = await api("api/plans");
+  assert.deepEqual([plans[0].agent, plans[0].model], ["Fake", "fast"]);
+
+  // A planner that asks first writes no plan: its words wait for the engineer.
+  await page.route("**/api/plans", async (route) => {
+    const response = await route.fetch();
+    const reply = await response.json();
+    reply.plans[0].document = null;
+    const turn = { id: "T2", role: "planner", reply: "Which start?", createdAt: 1 };
+    reply.plans[0].turns = [reply.plans[0].turns[0], turn];
+    delete reply.plans[0].activeRunId;
+    await route.fulfill({ response, json: reply });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  await page.locator("#hub .hub-item").getByText("The planner answered").waitFor();
+  await page.unroute("**/api/plans");
+
+  // With no agent on the computer the sheet says so, before anything is asked of one.
+  await page.route("**/api/plans/agents", (route) =>
+    route.fulfill({ json: { agents: [], on: [], planner: null } }),
+  );
+  await page.reload();
+  await openSheet();
+  await sheet.getByText("No coding agent was found on this computer.").waitFor();
+});
+
 test("a new plan's sheet turns into an issue's with what was typed in it", async (t) => {
   const { page } = await openProject(t, "plain");
 
@@ -12734,6 +12803,9 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   const before = await size();
   await sheet.locator("input").first().fill("Keep this");
   await sheet.locator("textarea").fill("And this");
+  const model = sheet.getByLabel("Model for Fake");
+  await model.locator('option[value="fast"]').waitFor({ state: "attached" });
+  await model.selectOption("fast");
   await sheet.getByRole("button", { name: "Issue", exact: true }).click();
   await sheet.getByRole("heading", { name: "New issue" }).waitFor();
 
@@ -12742,6 +12814,14 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   assert.equal(await said.inputValue(), "Keep this\n\nAnd this");
   assert.equal(await sheet.locator("input:visible").count(), 0);
   assert.deepEqual(await size(), before, "no edge moves");
+
+  // Back and forth, who plans stays as picked.
+  await sheet.getByRole("button", { name: "Plan", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New plan" }).waitFor();
+  await model.waitFor();
+  assert.equal(await model.inputValue(), "fast");
+  await sheet.getByRole("button", { name: "Issue", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New issue" }).waitFor();
 
   // The agent writes it behind the page: a lane says so until the issue is open.
   let view = null;

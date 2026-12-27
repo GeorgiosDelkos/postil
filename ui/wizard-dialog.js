@@ -27,12 +27,15 @@ import {
 } from "./settings-controls.js";
 import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-requests.js";
 import {
+  PLANNER_HINT,
   addReviewer,
   moveReviewer,
   removeReviewer,
   sameJson,
   setAgent,
   setAgentModel,
+  setPlanner,
+  setPlannerModel,
   setReviewerModel,
 } from "./settings.js";
 import {
@@ -431,6 +434,21 @@ export function wizardDialog(
         ),
       );
     }
+
+    const planner = agentSlotControl("wizard-planner", ui.draft, models.models, {
+      slot: ui.draft.planner,
+      label: "Planner",
+      emptyLabel: "Automatic",
+      disabled: ui.saving,
+      onAgent: (name) => {
+        const next = setPlanner(ui.draft, name);
+        if (next.settings) updateDraft(next.settings);
+      },
+      onModel: (model) => updateDraft(setPlannerModel(ui.draft, model).settings),
+    });
+    const plans = settingSection("Plans", planner);
+    plans.firstChild.title = PLANNER_HINT;
+    parts.push(plans);
 
     const slot = agentSlotControl("wizard-agent", ui.draft, models.models, {
       disabled: ui.saving,

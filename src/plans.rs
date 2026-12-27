@@ -177,6 +177,11 @@ pub(crate) struct PlanSession {
     pub(crate) active_role: Option<PlanTurnRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) agent: Option<String>,
+    /// Whether the engineer picked `agent` for this plan, rather than the settings: one picked
+    /// plans even while it is turned off there. A model or an effort picked for the agent shown
+    /// picks the agent too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) agent_picked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
     /// The effort level picked for the planner; `None` leaves it to the settings' word for
@@ -527,6 +532,7 @@ impl PlanManager {
         };
 
         let labels = clean_labels(input.labels);
+        let agent = clean_opt(input.agent);
         let plan = PlanSession {
             id,
             repo_path,
@@ -544,7 +550,8 @@ impl PlanManager {
             turns: Vec::new(),
             active_run_id: None,
             active_role: None,
-            agent: clean_opt(input.agent),
+            agent_picked: agent.is_some(),
+            agent,
             model: clean_opt(input.model),
             effort: None,
             last_error: None,
@@ -613,6 +620,7 @@ impl PlanManager {
                 plan.effort = None;
             }
 
+            plan.agent_picked = agent.is_some();
             plan.agent = agent;
         }
 

@@ -118,6 +118,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::GET, Method::POST, Method::DELETE],
         "GET, POST, or DELETE ?id=<plan id>",
     ),
+    ("/api/plans/agents", &[Method::GET], "GET"),
     (
         "/api/plans/update",
         &[Method::PUT],

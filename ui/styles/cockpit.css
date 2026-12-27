@@ -1605,6 +1605,24 @@ button.sheet-row:hover {
   font-size: var(--fs-sm);
 }
 
+/* Who plans the new plan: the agent and its model, one height with what they are for. */
+.sheet-planner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 28px;
+}
+
+.sheet-planner-label {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.sheet-planner-controls {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
 /* The update sheet (ui/update-dialog.js): what it says, then the release's own notes. */
 .update-say {
   margin: 0;

@@ -638,6 +638,71 @@ fn a_pipeline_and_a_plan_start_from_what_was_merged_since_the_last_pull() {
     site.shutdown();
 }
 
+/// Sends plan `id` a message, waits for the planner to end, and gives who that was.
+fn planned_by(site: &Site, id: &serde_json::Value) -> String {
+    let turn = serde_json::json!({ "id": id, "prompt": "Draft it" }).to_string();
+    let (status, body) = post(site, "postil://localhost/api/plans/turn", &turn);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+
+    loop {
+        let plans = get_json(site, "postil://localhost/api/plans");
+        let plans = plans["plans"].as_array().unwrap();
+        let plan = plans.iter().find(|plan| plan["id"] == *id).unwrap();
+        if plan["activeRunId"].is_null() {
+            return plan["agent"].as_str().unwrap().to_owned();
+        }
+
+        assert!(Instant::now() < deadline, "the planner still works: {plan}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Turning an agent off ends what the settings had it do, a plan it wrote included; the one the
+/// engineer picked for a plan goes on with it.
+#[test]
+fn an_agent_turned_off_plans_on_only_where_it_was_picked() {
+    let repo = TempRepo::new("plan-agent-off");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let (site, _nudges) = run_site(&repo, "plain");
+    let create = |title: &str, agent: Option<&str>| {
+        let plan = serde_json::json!({
+            "repoPath": repo.root, "repoName": "repo", "title": title, "agent": agent
+        });
+        let (status, body) = post(&site, "postil://localhost/api/plans", &plan.to_string());
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].clone()
+    };
+    let fake = fake_agent("plain");
+    let turned_on = |on: &[&str]| {
+        serde_json::json!({
+            "customAgents": [
+                { "name": "Fake", "command": fake },
+                { "name": "Other", "command": fake },
+            ],
+            "enabledAgents": on,
+            "agent": { "name": on[0] },
+        })
+        .to_string()
+    };
+    let (status, body) = save(&site, &turned_on(&["Fake", "Other"]));
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let chosen = create("By the settings", None);
+    let picked = create("By the engineer", Some("Fake"));
+    assert_eq!(planned_by(&site, &chosen), "Fake");
+    assert_eq!(planned_by(&site, &picked), "Fake");
+
+    let (status, body) = save(&site, &turned_on(&["Other"]));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(planned_by(&site, &chosen), "Other");
+    assert_eq!(planned_by(&site, &picked), "Fake");
+    site.shutdown();
+}
+
 /// On a branch with no commit there is nothing to cut the plan's worktree from: the turn is
 /// refused as it was before its prompt listed a commit's files, and no run is left on the plan.
 #[test]
