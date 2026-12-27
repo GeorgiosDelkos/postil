@@ -132,6 +132,22 @@ pub(super) fn fake_gh(repo: &TempRepo) -> PathBuf {
     gh
 }
 
+/// The project's page would show an older fix as the newest, and offer its push, while another
+/// window's is under way or done.
+#[test]
+fn the_page_lists_a_pipeline_another_window_started() {
+    let repo = TempRepo::new("lane-other-window");
+    repo.write("src/main.rs", "fn main() {}\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let (other, _quiet) = run_site(&repo, "pipeline");
+    let listed = |site: &Site| get_json(site, "postil://localhost/api/pipelines");
+    assert_eq!(listed(&other), serde_json::json!([]));
+
+    let id = start(&site, &issue("easy", 31, false));
+    assert_eq!(listed(&other)[0]["id"], id.as_str());
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+}
+
 #[test]
 fn lane_requests_the_page_could_get_wrong_are_refused() {
     let repo = TempRepo::new("lane-refused");

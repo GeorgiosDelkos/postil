@@ -661,9 +661,10 @@ impl Site {
             // Each of these takes `?repo=<path>` to act in that repository's runner, open or
             // in the background, without switching the open project (issues #301, #302).
             "/api/pipelines" => on(method, &Method::GET, "GET", || {
-                Ok(self
-                    .runner_in(query, true)?
-                    .with_pipelines(|list| to_json(&list)))
+                let runner = self.runner_in(query, true)?;
+                runner.follow_pipelines();
+
+                Ok(runner.with_pipelines(|list| to_json(&list)))
             }),
             "/api/lane/start" => on(
                 method,

@@ -488,6 +488,9 @@ pub(crate) struct Runner {
     /// Last `FileStamp` of `pipelines.json` loaded or written by this runner, so saves skip
     /// rereading and fingerprinting 200 pipelines when no other process modified the file.
     pipelines_stamp: Mutex<Option<crate::repo::FileStamp>>,
+    /// The stamp `pipelines.json` had when the page's list last took what another window wrote
+    /// ([`Runner::follow_pipelines`]).
+    pipelines_followed: Mutex<Option<crate::repo::FileStamp>>,
     /// Optional Site-level callback asking sibling pooled repositories to evict idle worktrees
     /// when this repository's volume stays below `room::FLOOR` after exhausting its own.
     space_reclaimer: Mutex<Option<SpaceReclaimer>>,
@@ -639,6 +642,7 @@ impl Runner {
             pipeline_waits: Mutex::new(stage_limits::waits_in(&pipelines)),
             pipelines: Mutex::new(pipelines),
             pipelines_stamp: Mutex::new(pipelines_stamp),
+            pipelines_followed: Mutex::new(None),
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),

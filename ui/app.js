@@ -48,6 +48,7 @@ import {
   takePending,
 } from "./pending-open.js";
 import { readChoice, saveChoice } from "./storage.js";
+import { pipelinesToRead } from "./hub-model-pipelines.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
@@ -806,6 +807,25 @@ const welcome = welcomeScreen({
 
 const pipelineGate = planGateView();
 
+// Reads the project's pipelines and runs again when the Hub tells of one another window started
+// or moved on: once for each such change, as the Hub's word may also be the older one.
+let pipelinesAsked = "";
+async function followPipelines(hub, root) {
+  const had = pipelineGate.pipelines();
+  const toRead = root ? pipelinesToRead(hub, root, had) : "";
+  if (toRead === pipelinesAsked) return;
+
+  pipelinesAsked = toRead;
+  if (!toRead) return;
+
+  await pipelineGate.sync();
+  if (pipelineGate.pipelines() === had) return;
+
+  // Their runs and their threads moved on with them.
+  runs.forget();
+  await runs.sync();
+}
+
 async function startLaneInCurrentRepo(payload) {
   const { path, body } = laneRoute(payload);
   const response = await fetch(path, { method: "POST", body: JSON.stringify(body) });
@@ -981,8 +1001,11 @@ const hub = hubView({
   clearDone: (id, label) => runsMain.deleteWorkItem(id, label),
   onBadgeChange: updateHubBadge,
   // A pull request marked ready, back to draft, closed or merged elsewhere than in its thread.
-  onItems: (hub) =>
-    runs.followPullRequests(hub, state.projectOpen ? (state.repo?.root ?? null) : null),
+  onItems: (hub) => {
+    const root = state.projectOpen ? (state.repo?.root ?? null) : null;
+    runs.followPullRequests(hub, root);
+    void followPipelines(hub, root);
+  },
   onHiddenChange: () => dock.draw(),
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
@@ -1773,6 +1796,9 @@ async function refresh() {
   }
 
   if (!state.projectOpen) return;
+
+  // Another window may have started a pipeline or moved one on.
+  void pipelineGate.sync();
 
   // The definitions index looks at the files again on its own thread (src/definitions.rs);
   // nothing here waits for it. Even with the composer open: the index moves no line.

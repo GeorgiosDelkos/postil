@@ -1549,6 +1549,11 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, chose(true, "R1")).shown,
     false,
   );
+  // The page's own pipeline, the newer, has commits to push too: those go first.
+  const pullRequest = { state: "open", lastPushed: "a" };
+  const ahead = { ...item, thread: { id: "R9", state: "open", tip: "b", pullRequest } };
+  assert.equal(fixNoticeOf(ahead, waits).shown, false);
+  assert.equal(fixNoticeOf(ahead, waits, chose(true)).shown, true);
   // Until then the fix shows only where its push is what the Review stage waits for.
   for (const stage of [
     { id: "review_ci", next: "respond", unpushedFix },

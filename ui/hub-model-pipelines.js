@@ -23,6 +23,22 @@ export function pickReadOnlyReview(list) {
   return submitted[0] ?? readOnly.toSorted(byNewest)[0] ?? null;
 }
 
+// `item`, the Hub's copy of the pull request whose pipelines `list` holds, with the head Postil
+// itself last pushed (a thread's `lastPushed`, at `lastPushedAt`) where the Hub has not read a
+// later one: until its next sync the Hub holds the head from before the push.
+function withPushedHead(list, threads, item) {
+  const [newest] = (list ?? [])
+    .map((pipe) => threads?.[pipe.id]?.pullRequest)
+    .filter((pr) => pr?.lastPushed && pr.lastPushedAt)
+    .toSorted((a, b) => b.lastPushedAt - a.lastPushedAt);
+  const read = item?.settling ? 0 : (item?.headAsOf ?? 0);
+  if (!newest || read >= newest.lastPushedAt) return item;
+
+  const { lastPushed: headOid, lastPushedAt: headAsOf } = newest;
+
+  return { ...item, headOid, headAsOf, settling: false };
+}
+
 // The work of another pipeline of the same pull request that GitHub does not have: of `list`,
 // the pull request's pipelines, the newest that may write, is not `shown` (the one the item
 // stands for, whose own thread the item already reads) and is not at work, whose thread holds
@@ -32,6 +48,7 @@ export function pickReadOnlyReview(list) {
 // `outdated` when they were made on a head the pull request moved on from: their push would be
 // refused, so a fix that may still be pushed is told of before a newer one that is out of date.
 export function unpushedFixOf(list, threads, shown = null, item = null) {
+  const known = withPushedHead(list, threads, item);
   const waiting = (list ?? [])
     .filter((pipe) => pipe.writablePr && pipe.id !== shown?.id && !isPipelineActive(pipe))
     .map((pipe) => {
@@ -39,7 +56,7 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
       const pr = thread?.pullRequest ?? null;
       const open = thread && thread.state !== "discarded" && pr?.state === "open";
 
-      return { pipe, state: open ? unpushedState(pr, thread.tip, item) : "none" };
+      return { pipe, state: open ? unpushedState(pr, thread.tip, known) : "none" };
     })
     .filter(({ state }) => state !== "none")
     .map(({ pipe, state }) => ({ pipe, outdated: state === "outdated" }))
@@ -50,6 +67,20 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
   const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
 
   return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated };
+}
+
+// The pipelines of the open project, at `root`, that the Hub's list `hub` tells of and `known`,
+// the project's own, lacks or has at another status or stage, as one text: another window
+// started or moved them on, which tells this one nothing. Empty when there is none.
+export function pipelinesToRead(hub, root, known) {
+  const standing = (pipe) => `${pipe.status} ${pipe.currentStage ?? 0}`;
+  const had = new Map((known ?? []).map((pipe) => [pipe.id, standing(pipe)]));
+
+  return (hub?.items ?? [])
+    .filter((item) => item.repoPath === root && item.pipeline?.id)
+    .filter(({ pipeline }) => had.get(pipeline.id) !== standing(pipeline))
+    .map(({ pipeline }) => `${pipeline.id} ${standing(pipeline)}`)
+    .join(", ");
 }
 
 const waitsForEngineer = (pipe) =>
