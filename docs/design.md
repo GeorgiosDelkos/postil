@@ -215,9 +215,11 @@ Rules for this app:
   recorded (`headAsOf`, `lastPushedAt`; a pipeline records the head `gh` gives as it starts,
   which the Hub may not have read yet) and not while Postil's own change settles; commits
   GitHub's head already is were pushed from elsewhere. The row says so in words, the lane and
-  its page lead with what the pull request itself waits for, and the thread leads nothing:
-  it offers no Push, Mark ready or Merge (which would refuse its commits), only to be read
-  or dropped. Another repository's pipeline is read the same way (`thread::unpushed`).
+  its page lead with what the pull request itself waits for (on its Review side, the row also
+  tells of the page's own last fix, which it opens on the Work side, and of the issue's work
+  that opened the pull request), and the thread leads nothing: it offers no Push, Mark ready
+  or Merge (which would refuse its commits), only to be read or dropped. Another repository's
+  pipeline is read the same way (`thread::unpushed`).
 - **A review of a draft leads on to Mark ready.** The dock of a read-only review of a pull
   request (an issue's Review stage, or the pull request's own) offers Mark ready while the pull
   request is an open draft, as its Checks side does, reading the Review stage

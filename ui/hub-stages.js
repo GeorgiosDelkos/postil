@@ -2,7 +2,12 @@
 // with two, and where the work of another repository stands.
 
 import { laneLabel, prQuickFixAction, unpushedState } from "./hub.js";
-import { canRetryPipeline, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
+import {
+  canRetryPipeline,
+  isPipelineActive,
+  pipelineStatusLabel,
+  prNumberOf,
+} from "./runs-overview.js";
 import { buildItemTimeline } from "./timeline-model.js";
 import { isEmbeddablePipeline, issueStageOfPipeline, prMergeKey } from "./pipeline-rules.js";
 import { summarizePostFixReview } from "./review-standing.js";
@@ -289,15 +294,32 @@ export function fixNoticeOf(item, stage, chose = null) {
   const leads = pushes && !hasUnpushedStageCommits(item);
   const shown = chose?.pipelineId === fix.pipelineId ? chose.shown : leads;
   const by = fix.agent || "an agent";
+  const [the, an] = fix.opened ? ["The work", "The work"] : ["The earlier fix", "An earlier fix"];
   const text = fix.outdated
     ? shown
-      ? `The earlier fix by ${by}, out of date: the pull request moved on after it`
-      : `An earlier fix by ${by} is out of date: the pull request moved on after it`
+      ? `${the} by ${by}, out of date: the pull request moved on after it`
+      : `${an} by ${by} is out of date: the pull request moved on after it`
     : shown
       ? `The fix by ${by}, not pushed yet`
       : `A fix by ${by} is not pushed yet`;
 
   return { pipelineId: fix.pipelineId, text, shown, outdated: Boolean(fix.outdated) };
+}
+
+// What the Review stage of a pull request says of the fix its Work side holds, while that side is
+// not `shown`: its commits were made on a head the pull request moved on from, so no push can
+// send them. As `fixNoticeOf`, with `own`, or null. An issue's page says nothing of it: its lane
+// leads to the pull request.
+export function ownFixNoticeOf(item, stage, shown) {
+  const fix = item?.kind === "pr" ? item.pipeline : null;
+  if (shown || !fix?.writablePr || stage?.id !== "review_ci") return null;
+  if (isPipelineActive(fix) || item.liveRun) return null;
+  if (effectiveStagePr(item, fix)?.state !== "open") return null;
+  if (stageCommitsState(item) !== "outdated") return null;
+
+  const text = "The last fix is out of date: the pull request moved on after it";
+
+  return { pipelineId: fix.id, text, shown: false, outdated: true, own: true };
 }
 
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is

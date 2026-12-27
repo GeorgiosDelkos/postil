@@ -64,10 +64,26 @@ export function unpushedFixOf(list, threads, shown = null, item = null) {
   if (waiting.length === 0) return null;
 
   const { pipe, outdated } = waiting[0];
-  const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
   const asks = autopilotAsksWhy(pipe);
 
-  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated, asks };
+  return { pipelineId: pipe.id, threadId: pipe.id, agent: writerOf(pipe), outdated, asks };
+}
+
+// The agent that last wrote in `pipe`, or "".
+const writerOf = (pipe) =>
+  (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent ?? "";
+
+// As `unpushedFixOf`, the work of `pipe`, the issue's pipeline that opened pull request `item`,
+// when it is out of date, or null: the pull request's page tells of nothing else of it. `opened`
+// tells it from a fix.
+export function outdatedOpenerOf(pipe, thread, item) {
+  const pr = thread?.pullRequest;
+  if (isPipelineActive(pipe) || pr?.state !== "open") return null;
+  if (unpushedState(pr, thread.tip, item) !== "outdated") return null;
+
+  const of = { pipelineId: pipe.id, threadId: pipe.id, agent: writerOf(pipe) };
+
+  return { ...of, outdated: true, asks: null, opened: true };
 }
 
 // The pipelines of the open project, at `root`, that the Hub's list `hub` tells of and `known`,

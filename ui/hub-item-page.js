@@ -10,6 +10,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   itemHasPr,
+  ownFixNoticeOf,
   planGateOf,
   resolveEmbeddedTarget,
   reviewEmbedsWork,
@@ -84,7 +85,6 @@ export function itemPage({
     const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
     // Gone, pushed or let go of: a later fix starts from where its push leads again.
     if (!fix) ui.fixShownByItem.delete(selected.id);
-    renderFixNotice(dom, selected, fix);
     const embeddedTarget = fix?.shown
       ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
       : resolveEmbeddedTarget(selected, activeStage, {
@@ -104,6 +104,11 @@ export function itemPage({
     const showReviewToggle =
       activeStage?.id === "review_ci" && Boolean(availEmbedKey) && hasPrForSubToggle;
     const showMergeToggle = activeStage?.id === "merge" && Boolean(availEmbedKey);
+    const ownFix = showReviewToggle
+      ? ownFixNoticeOf(selected, activeStage, Boolean(embeddedTarget))
+      : null;
+    // The newer fix is told of first, unless the earlier one may still be pushed.
+    renderFixNotice(dom, selected, fix && !fix.outdated ? fix : (ownFix ?? fix));
 
     // The two ways to look at the stage, for one that has two.
     let modes = [];
@@ -359,7 +364,8 @@ export function itemPage({
   }
 
   // The row over a pull request's page that says a fix of it is not pushed, and leads to the
-  // fix's own thread, where Push is, or back to what the page showed.
+  // fix's own thread, where Push is, or back to what the page showed. That of the page's `own`
+  // fix leads to its Work side, and goes.
   function renderFixNotice(dom, selected, fix) {
     const digest = JSON.stringify([selected.id, fix]);
     if (digest === ui.noticeDigest) return;
@@ -386,6 +392,15 @@ export function itemPage({
         ? "Open the fix's thread, to read it or drop it"
         : "Open the fix's thread, where its commits are pushed from";
     row.addEventListener("click", () => {
+      if (fix.own) {
+        const isFocused = document.activeElement === row;
+        ui.reviewSubModeByItem.set(selected.id, "embedded");
+        render();
+        if (isFocused) dom.head.querySelector('.segment[aria-pressed="true"]')?.focus();
+
+        return;
+      }
+
       ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
       render();
     });
