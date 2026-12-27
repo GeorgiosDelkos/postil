@@ -8,6 +8,7 @@ import { buildRepoHubTree } from "./hub.js";
 import { countItems, itemFilter } from "./hub-model-filter.js";
 import {
   opensHere,
+  outdatedOpenerOf,
   pickBestPipeline,
   pickReadOnlyReview,
   showsWithoutItem,
@@ -297,7 +298,10 @@ function joinPullRequest(parent, children) {
   // open), as its page offers the merge only then.
   if (opened && opensHere(parent.pipeline, parent.thread)) {
     opened.openedBy = parent.pipeline;
-    if (!opened.pipeline?.writablePr) opened.prThread = parent.thread;
+    if (!opened.pipeline?.writablePr) {
+      opened.prThread = parent.thread;
+      opened.unpushedFix ??= outdatedOpenerOf(parent.pipeline, parent.thread, opened.hubItem);
+    }
   } else if (opened && !parent.isActiveRepo && mergesElsewhere(parent.pipeline)) {
     // In a repository not open, no thread is read: its pipeline's summary says the same.
     opened.openedBy = parent.pipeline;

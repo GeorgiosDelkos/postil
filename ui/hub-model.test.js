@@ -762,7 +762,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
 });
 
 test("a pull request knows the issue pipeline that opened it only while that thread still works", () => {
-  const modelWith = (state) =>
+  const modelWith = (state, { pull = {}, tip = "bbb", status = "completed" } = {}) =>
     buildUnifiedHubModel({
       hubView: {
         repos: [{ path: "/repo", name: "repo", selected: true }],
@@ -784,19 +784,18 @@ test("a pull request knows the issue pipeline that opened it only while that thr
             isDraft: false,
             linkedIssues: [22],
             checks: [],
+            ...pull,
           },
         ],
       },
-      pipelines: [
-        { id: "R57", kind: "issue", number: 22, lane: "easy", status: "completed", createdAt: 1 },
-      ],
+      pipelines: [{ id: "R57", kind: "issue", number: 22, lane: "easy", status, createdAt: 1 }],
       threads: {
         R57: {
           id: "R57",
           state,
           mode: "work",
           fork: "aaa",
-          tip: "bbb",
+          tip,
           pullRequest: { url: "https://github.com/o/r/pull/23", state: "open", lastPushed: "bbb" },
         },
       },
@@ -810,6 +809,23 @@ test("a pull request knows the issue pipeline that opened it only while that thr
   const discarded = modelWith("discarded");
   assert.equal(discarded.openedBy, undefined);
   assert.equal(discarded.prThread, undefined);
+
+  // Commits made there since, on a head the pull request moved on from: its page says so.
+  const moved = { headOid: "ddd", headAsOf: 1 };
+  assert.deepEqual(modelWith("open", { pull: moved, tip: "ccc" }).unpushedFix, {
+    pipelineId: "R57",
+    threadId: "R57",
+    agent: "",
+    outdated: true,
+    asks: null,
+    opened: true,
+  });
+  // Not while they may still be pushed, with none made, at work, or discarded.
+  const still = { headOid: "bbb", headAsOf: 1 };
+  assert.equal(modelWith("open", { pull: still, tip: "ccc" }).unpushedFix, null);
+  assert.equal(modelWith("open", { pull: moved }).unpushedFix, null);
+  assert.equal(modelWith("open", { pull: moved, tip: "ccc", status: "running" }).unpushedFix, null);
+  assert.equal(modelWith("discarded", { pull: moved, tip: "ccc" }).unpushedFix, null);
 });
 
 // #311: in a repository that is not open no thread is read: the issue pipeline's summary says
