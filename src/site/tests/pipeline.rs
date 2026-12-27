@@ -148,6 +148,37 @@ fn the_page_lists_a_pipeline_another_window_started() {
     wait_for_pipeline(&site, &nudges, &id, "completed");
 }
 
+/// One another process has at work, whose owner lock is held, is said to run in another window.
+#[test]
+fn the_page_is_told_which_pipelines_another_window_has_at_work() {
+    let repo = TempRepo::new("lane-in-other-window");
+    repo.write("src/main.rs", "fn main() {}\n");
+    let (first, nudges) = run_site(&repo, "pipeline");
+    let id = start(&first, &issue("easy", 31, false));
+    let done = wait_for_pipeline(&first, &nudges, &id, "completed");
+    assert_eq!(done["inOtherWindow"], serde_json::Value::Null);
+    drop(first);
+
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let other = std::process::id() + 6;
+    let owners = file.with_file_name("owners");
+    fs::create_dir_all(&owners).unwrap();
+
+    let held = fs::File::create(owners.join(format!("{other}.lock"))).unwrap();
+    held.try_lock().unwrap();
+
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    stored["pipelines"][0]["ownerPid"] = other.into();
+    stored["pipelines"][0]["status"] = "running".into();
+    fs::write(&file, stored.to_string()).unwrap();
+
+    let (site, _quiet) = run_site(&repo, "pipeline");
+    let listed = get_json(&site, "postil://localhost/api/pipelines");
+    assert_eq!(listed[0]["id"], id.as_str());
+    assert_eq!(listed[0]["inOtherWindow"], true);
+}
+
 #[test]
 fn lane_requests_the_page_could_get_wrong_are_refused() {
     let repo = TempRepo::new("lane-refused");

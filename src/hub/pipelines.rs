@@ -151,7 +151,7 @@ impl PipelineBrief {
             .or_else(|| Some(p.id.clone()));
         let owner = if p.owner_pid == Some(std::process::id()) {
             PipelineOwner::Here
-        } else if p.status == PipelineStatus::Running && p.owner_pid.is_some() {
+        } else if p.runs_elsewhere() {
             // One whose owner died reads as stopped by now (`pipeline::read_pipelines_summary`).
             PipelineOwner::RunningElsewhere
         } else {

@@ -24,6 +24,27 @@ use crate::settings::Settings;
 /// Most bytes of a pull request's diff the page is sent ([`Site::hub_pull_diff`]).
 const MAX_PULL_DIFF_BYTES: usize = 1024 * 1024;
 
+/// A pipeline as `/api/pipelines` gives it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PagePipeline<'a> {
+    #[serde(flatten)]
+    pipeline: &'a PipelineRun,
+    /// Another Postil process has it at work: nothing here can stop or answer it. Not named as
+    /// the Hub's `runsElsewhere`, with which the page shows no more than a summary of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    in_other_window: bool,
+}
+
+impl<'a> PagePipeline<'a> {
+    fn of(pipeline: &'a PipelineRun) -> Self {
+        Self {
+            pipeline,
+            in_other_window: pipeline.runs_elsewhere(),
+        }
+    }
+}
+
 /// The body of `POST /api/lane/retry`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -664,7 +685,11 @@ impl Site {
                 let runner = self.runner_in(query, true)?;
                 runner.follow_pipelines();
 
-                Ok(runner.with_pipelines(|list| to_json(&list)))
+                Ok(runner.with_pipelines(|list| {
+                    let shown: Vec<_> = list.iter().map(|each| PagePipeline::of(each)).collect();
+
+                    to_json(&shown)
+                }))
             }),
             "/api/lane/start" => on(
                 method,

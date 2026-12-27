@@ -1242,6 +1242,7 @@ export function runsView({
       "pipeline",
       pipeline.id,
       pipeline.status,
+      Boolean(pipeline.inOtherWindow),
       pipeline.stages,
       pipeline.plan,
       pipeline.planJudge,
@@ -1469,6 +1470,14 @@ export function runsView({
         title: failed ? `${failed.label} ${stopped ? "stopped" : "failed"}` : "Stopped",
         sub: said,
       });
+    }
+
+    // Its runs are the other window's, which alone stops and answers them.
+    if (pipeline.inOtherWindow) {
+      const { agent, label } = pipeline.stages?.[pipeline.currentStage] ?? {};
+      const title = `${label ?? "It"} runs in another window`;
+
+      return hero({ tone: "work", icon: "bolt", agent, title, sub: said, busy: true });
     }
 
     if (pipeline.status === "running") {

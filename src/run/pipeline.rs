@@ -426,6 +426,13 @@ impl PipelineRun {
         self.autopilot_end == Some(AutopilotEnd::UnderWay)
     }
 
+    /// Whether another Postil process has it at work. One whose owner is gone reads as stopped
+    /// by then ([`Runner::follow_pipelines`]).
+    pub(crate) fn runs_elsewhere(&self) -> bool {
+        self.status == PipelineStatus::Running
+            && self.owner_pid.is_some_and(|pid| pid != std::process::id())
+    }
+
     /// Whether anything of it goes on that ends with the Postil it goes on in
     /// ([`mark_interrupted`]).
     fn under_way(&self) -> bool {

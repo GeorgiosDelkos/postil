@@ -565,6 +565,49 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   await view.locator(".work-crumb-btn", { hasText: "Tidy the slot lock" }).waitFor();
 });
 
+// This window has none of the runs of a pipeline another one has at work: it says where it runs,
+// not that its next stage is about to start.
+test("a pipeline at work in another window says so, and offers no Stop", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const stage = (label, runId, status, index) => ({
+    kind: "implement",
+    label,
+    agent: "Fake",
+    status,
+    runId,
+    index,
+  });
+  const pipeline = {
+    id: "R70",
+    lane: "middle",
+    kind: "issue",
+    number: 9,
+    title: "Tidy the slot lock",
+    humanGate: false,
+    useMemory: false,
+    status: "running",
+    inOtherWindow: true,
+    currentStage: 1,
+    stages: [
+      stage("Implementer", "R70", "completed", 0),
+      stage("Peer Reviewer", "R71", "running", 1),
+    ],
+    createdAt: 1,
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.evaluate(() => window.postil.runChanged());
+  await openWorkView(page);
+  await openLane(page, { hasText: "Tidy the slot lock" });
+  const hub = page.locator("#hub");
+  await hub.getByText("Peer Reviewer runs in another window").waitFor();
+  assert.equal(await hub.getByRole("button", { name: "Stop" }).count(), 0);
+
+  // That window is gone, and this one took it up: its next stage starts here.
+  pipeline.inOtherWindow = false;
+  await page.evaluate(() => window.postil.runChanged());
+  await hub.getByText("Starting the next stage").waitFor();
+});
+
 test("a stage of the row leaves a stage pill's run, whose dock leads to the item's own work (#268)", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
