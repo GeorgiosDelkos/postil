@@ -15976,7 +15976,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     const number = new URL(route.request().url()).searchParams.get("number");
     asked.push(number);
 
-    const many = Array.from({ length: 100 }, (_, at) => file(`many/${at}.txt`, 1)).join("");
+    const many = Array.from({ length: 100 }, (_, at) => file(`many/${at}.txt`, 1))
+      .join("")
+      .replace("+new", "+ok // \u202elive");
     const diff = file("ci.yml", 1) + file("long.txt", longLines) + many;
 
     return route.fulfill({ json: { diff, cut: 1, head: shownHead } });
@@ -16341,6 +16343,28 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await step("review_ci").getAttribute("data-state"), "done");
   await dock.locator(".is-main", { hasText: "Merge" }).waitFor();
   assert.match(await hub.locator(".brief.tone-done").innerText(), /Trivial, no review needed/);
+
+  // A character that turns what follows around is written out, and its file says so.
+  const turned = hub.locator('.brief-file[data-path="many/0.txt"]');
+  await turned.getByText("Hidden characters").waitFor();
+  assert.equal(await hub.getByText("Hidden characters").count(), 1);
+  await turned.locator(".brief-file-path").click();
+  const mark = turned.locator(".changes-line.add .unseen");
+  assert.equal(await mark.getAttribute("data-code"), "U+202E");
+  // The text after it stands after it, read from left to right.
+  const [marked, first, last] = await mark.evaluate((node) => {
+    const at = (from) => {
+      const range = document.createRange();
+      range.setStart(node.nextSibling, from);
+      range.setEnd(node.nextSibling, from + 1);
+
+      return range.getBoundingClientRect().left;
+    };
+
+    return [node.getBoundingClientRect().left, at(0), at(3)];
+  });
+  assert.ok(marked < first && first < last, `${marked}, ${first}, ${last}`);
+  await turned.locator(".brief-file-path").click();
 
   // Far down in a file its row is still there, to tick it Viewed: it folds, and stays in sight.
   const row = (path) => hub.locator(`.brief-file[data-path="${path}"]`);

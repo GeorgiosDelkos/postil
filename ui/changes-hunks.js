@@ -2,7 +2,7 @@
 // comments and the findings beside them.
 
 import { languageForPath, renderDiffText } from "./diff-parts.js";
-import { countText, el, plainButton } from "./dom.js";
+import { countText, el, plainButton, seenCode } from "./dom.js";
 import { labeledMarkdown, markdownView } from "./markdown-view.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import { hunkRisk, intralinePair, intralinePairs } from "./patch.js";
@@ -106,7 +106,7 @@ export function changesHunks({ view, viewEl, noteCard, commentCard, openMemory, 
       const fold = plainButton("changes-hunk changes-fold");
       fold.title = "Show the hunk";
       fold.append(
-        el("span", "changes-hunk-header", hunk.header),
+        seenCode("span", "changes-hunk-header", hunk.header),
         el("span", "changes-stats", `+${count("add")} -${count("del")}`),
         riskLabel(shownRisk),
       );
@@ -120,7 +120,7 @@ export function changesHunks({ view, viewEl, noteCard, commentCard, openMemory, 
     }
 
     const head = el("div", "changes-hunk");
-    head.append(el("span", "changes-hunk-header", hunk.header));
+    head.append(seenCode("span", "changes-hunk-header", hunk.header));
     if (shownRisk) head.append(riskLabel(shownRisk));
     block.append(head);
     const append = view.diffMode === "split" ? appendSplitLines : appendLines;

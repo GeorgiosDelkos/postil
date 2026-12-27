@@ -18,7 +18,7 @@ import { changesFind } from "./changes-find.js";
 import { INITIAL_LINE_BUDGET, LINES_SHOWN, changesHunks } from "./changes-hunks.js";
 import { changesWalkthrough } from "./changes-walkthrough.js";
 import { highlightDiffContainer } from "./diff-parts.js";
-import { countText, el, errorText, scrollSmoothly } from "./dom.js";
+import { countText, el, errorText, scrollSmoothly, seenCode } from "./dom.js";
 import { onLines } from "./note-place.js";
 import { findingsByLine, notesByLine, parsePatch, walkthrough } from "./patch.js";
 import { segmented } from "./settings-controls.js";
@@ -657,7 +657,7 @@ export function changesView({
   function fileHead(file) {
     const head = el("header", "changes-file-head");
     const status = { added: "new", deleted: "deleted", modified: "" }[file.status];
-    head.append(el("span", "changes-path", file.path));
+    head.append(seenCode("span", "changes-path", file.path));
     if (status) head.append(el("span", `changes-status ${file.status}`, status));
     head.append(el("span", "changes-stats", `+${file.added} -${file.removed}`));
 

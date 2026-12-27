@@ -1,7 +1,7 @@
 // Shared diff-line text rendering and progressive tree-sitter syntax highlighting used by both
 // `ui/changes-view.js` and `ui/pr-review-diff.js`.
 
-import { el } from "./dom.js";
+import { appendSeen, appendTokens, el } from "./dom.js";
 
 // Maps file path extensions to tree-sitter highlight language names for syntax-colored diff lines.
 const DIFF_LANG_BY_EXT = {
@@ -50,14 +50,12 @@ export function languageForPath(path) {
 export function renderTokensWithRange(span, tokens, range) {
   span.replaceChildren();
   if (!range || range.start >= range.end) {
-    for (const [cls, slice] of tokens) {
-      if (cls) span.append(el("span", cls, slice));
-      else span.append(slice);
-    }
+    appendTokens(span, tokens);
 
     return;
   }
 
+  const total = tokens.reduce((sum, [, slice]) => sum + slice.length, 0);
   let pos = 0;
   for (const [cls, slice] of tokens) {
     let local = 0;
@@ -70,14 +68,15 @@ export function renderTokensWithRange(span, tokens, range) {
           ? Math.min(pos + slice.length, range.start)
           : pos + slice.length;
       const part = slice.slice(local, endAbs - pos);
+      const goesOn = endAbs < total;
       if (inHit) {
-        const mark = el("mark", "changes-intraline", part);
+        const mark = appendSeen(el("mark", "changes-intraline"), part, goesOn);
         if (cls) mark.classList.add(cls);
         span.append(mark);
       } else if (cls) {
-        span.append(el("span", cls, part));
+        span.append(appendSeen(el("span", cls), part, goesOn));
       } else {
-        span.append(part);
+        appendSeen(span, part, goesOn);
       }
 
       local = endAbs - pos;
@@ -98,14 +97,16 @@ export function renderDiffText(text, range = null, lang = null) {
   }
 
   if (!range || range.start >= range.end) {
-    span.textContent = text;
+    appendSeen(span, text);
 
     return span;
   }
 
-  if (range.start > 0) span.append(text.slice(0, range.start));
-  span.append(el("mark", "changes-intraline", text.slice(range.start, range.end)));
-  if (range.end < text.length) span.append(text.slice(range.end));
+  const isLast = range.end >= text.length;
+  const changed = el("mark", "changes-intraline");
+  if (range.start > 0) appendSeen(span, text.slice(0, range.start), true);
+  span.append(appendSeen(changed, text.slice(range.start, range.end), !isLast));
+  if (!isLast) appendSeen(span, text.slice(range.end));
 
   return span;
 }

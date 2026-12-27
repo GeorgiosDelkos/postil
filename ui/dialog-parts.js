@@ -2,7 +2,7 @@
 // picker of reviewers, the summary a run leads with, the tabs below it, the warning an ask
 // shows, a list's filter pill and search box, and a permission request's card.
 
-import { closeButton, countText, el, plainButton } from "./dom.js";
+import { closeButton, countText, el, plainButton, seenCode } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { partLines } from "./line-diff.js";
 import { keyFor, permissionKeys } from "./run.js";
@@ -70,7 +70,7 @@ export function diffView(diff) {
   const view = el("pre", "tool-diff");
   const marks = { same: "  ", del: "- ", add: "+ " };
   for (const line of partLines(diff)) {
-    view.append(el("span", line.kind, `${marks[line.kind]}${line.text}\n`));
+    view.append(seenCode("span", line.kind, `${marks[line.kind]}${line.text}\n`));
   }
 
   return view;

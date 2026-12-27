@@ -2,6 +2,7 @@
 // for the changes view. Plain functions, apart from the document, so `node --test` runs them.
 
 import { onLines } from "./note-place.js";
+import { written } from "./unseen.js";
 
 // The files of `patch`, in its order. Each is `{ path, from, modes, status, binary, tooLarge,
 // added, removed, hunks }`: `from` is the path of a renamed file before, else null;
@@ -105,7 +106,7 @@ export function parsePatch(patch, tooLarge = []) {
 // where it was before, and its mode, which says whether it can be run.
 export function movedSays({ from, modes }) {
   const says = [];
-  if (from) says.push(`Was ${from}`);
+  if (from) says.push(`Was ${written(from)}`);
   if (modes) says.push(`Mode ${modes.join(" → ")}`);
 
   return says.join(" · ") || null;

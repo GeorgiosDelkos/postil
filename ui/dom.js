@@ -1,5 +1,7 @@
 // Small DOM helpers shared by the page's modules.
 
+import { seenParts } from "./unseen.js";
+
 export const $ = (id) => document.getElementById(id);
 
 // Whether `event`, a key event, belongs to an input method's composition (picking or
@@ -163,12 +165,38 @@ export function plainButton(className, text) {
   return button;
 }
 
-// Appends a line of colored code to `node`: `tokens` are its `[class, text]` pairs
-// (src/highlight.rs), a token with no class being plain text.
-export function appendTokens(node, tokens) {
-  for (const [className, text] of tokens) {
-    node.append(className ? el("span", className, text) : text);
+// Appends code `text` to `node`, each character that is not drawn (unseen.js) in a mark, which
+// draws its name and keeps it from changing how the rest is drawn. The text stays what it is, for
+// what copies it or counts in it. `goesOn` when more follows on its line. Returns `node`.
+export function appendSeen(node, text, goesOn = false) {
+  for (const part of seenParts(text, goesOn)) {
+    if (part.code === undefined) {
+      node.append(part);
+      continue;
+    }
+
+    const mark = el("span", "unseen", part.char);
+    mark.dataset.code = part.code;
+    mark.title = `${part.code}: a character that is not drawn, and may hide what the text says`;
+    node.append(mark);
   }
+
+  return node;
+}
+
+// A `tag` of code `text`, as `appendSeen` draws it.
+export const seenCode = (tag, className, text) => appendSeen(el(tag, className), text);
+
+// Appends a line of colored code to `node`: `tokens` are its `[class, text]` pairs
+// (src/highlight.rs), a token with no class being plain text. `goesOn` when more follows on it.
+export function appendTokens(node, tokens, goesOn = false) {
+  tokens.forEach(([className, text], at) => {
+    const next = tokens[at + 1];
+    const more = next ? !next[1].startsWith("\n") : goesOn;
+    if (className) node.append(appendSeen(el("span", className), text, more));
+    else appendSeen(node, text, more);
+  });
+
   return node;
 }
 
