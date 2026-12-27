@@ -242,6 +242,7 @@ JSON, so a script or an agent can read and write them too.
 | `~/.config/postil/settings.json`       | Agents, the default agent, reviewers, the look |
 | `~/.config/postil/layout.json`         | The widths of the panes                        |
 | `~/.config/postil/panics.log`          | Errors in Postil's own code, secrets masked   |
+| `~/.config/postil/quota.json`          | Each agent's last read account limits          |
 | `~/.config/postil/recent.json`         | The projects, which the Hub follows            |
 | `~/.config/postil/update.json`         | When GitHub was last asked for an update       |
 | `~/.config/postil/usage.jsonl`         | Each run's tokens and cost                     |

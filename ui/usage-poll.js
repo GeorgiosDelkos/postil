@@ -2,7 +2,8 @@
 // asking the providers for their quotas.
 
 const POLL_MS = 1000;
-const MAX_POLLS = 45;
+// Longer than a check of the server's lasts at most (`LOADING_TIMEOUT`, src/usage/quota.rs).
+const MAX_POLLS = 150;
 
 // Whether the server is still reading what `view` says.
 export function isReading(view) {

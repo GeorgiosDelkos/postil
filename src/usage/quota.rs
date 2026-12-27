@@ -3,7 +3,8 @@
 //! Each probe runs on a short-lived thread; every subprocess it starts has a hard timeout,
 //! and its process group is killed once its output ends or at the timeout, matching
 //! `agents::Scanner` (`run_timed`). Results are cached briefly in memory so reopening the Usage
-//! dialog does not spam provider endpoints, and nothing runs while the dialog is closed. Secrets
+//! dialog does not spam provider endpoints, the last reading of each agent is kept in a file for
+//! the next start, and nothing runs while the dialog is closed. Secrets
 //! (OAuth tokens) are piped to `/usr/bin/curl` over stdin (`--config -`), never passed in process
 //! arguments.
 
@@ -13,14 +14,14 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::acp::METHOD_NOT_FOUND;
@@ -31,6 +32,7 @@ use crate::usage::now_secs;
 use crate::usage::parse_rfc3339_secs;
 
 mod claude;
+mod claude_code;
 
 use claude::probe_claude;
 
@@ -60,16 +62,26 @@ const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
 const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 
 /// Hard limit on one subprocess a probe runs (`security`, `curl`, `codex app-server`,
-/// `agy -p /usage`, or `grok agent stdio`). Most probes run one; Claude's usually two (the
-/// Keychain read, then the usage request). When that request is refused it reads the Keychain
-/// again, and asks again if Claude Code changed the token meanwhile. Arbitrary: long enough for
-/// `agy` to start its local language server when cold, short enough that the dialog does not
+/// `agy -p /usage`, `claude -p /usage`, or `grok agent stdio`). Most probes run one; Claude's
+/// usually two (the Keychain read, then the usage request). When that request is refused it reads
+/// the Keychain again, and asks again if Claude Code changed the token meanwhile; then, as with an
+/// expired one, it asks Claude Code itself (its version, then `/usage`). Arbitrary: long enough
+/// for `agy` to start its local language server when cold, short enough that the dialog does not
 /// show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Covers three subprocesses at their limit, one more than Claude's probe usually runs.
-const LOADING_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() * 3 + 10);
+/// Covers the six subprocesses Claude's probe runs at most, each at its limit.
+const LOADING_TIMEOUT: Duration =
+    Duration::from_secs(PROBE_TIMEOUT.as_secs() * 5 + claude_code::USAGE_TIMEOUT.as_secs() + 10);
+
+/// How long a saved reading's window counts when it does not say when it resets: a 5-hour one no
+/// longer than it lasts, any other a day.
+const SAVED_SESSION_AGE: Duration = Duration::from_hours(5);
+const SAVED_WINDOW_AGE: Duration = Duration::from_hours(24);
+
+/// Most bytes of the saved readings read. Arbitrary: a few agents' numbers take under 10 KB.
+const MAX_SAVED_BYTES: u64 = 1 << 20;
 
 /// Result of checking Autopilot's quota gate for a pipeline's agents.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +101,7 @@ pub(crate) fn has_live_quota(name: &str) -> bool {
 }
 
 /// State of a live quota probe for one agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum QuotaStatus {
     Loading,
@@ -99,7 +111,7 @@ pub(crate) enum QuotaStatus {
 }
 
 /// One rolling or per-model quota window reported by a provider.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuotaWindow {
@@ -120,7 +132,7 @@ pub(crate) struct QuotaWindow {
 }
 
 /// Extra spend or credit balance reported alongside quota windows.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreditInfo {
@@ -161,7 +173,7 @@ impl CreditInfo {
 }
 
 /// Normalized live quota report for one agent.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuotaReport {
@@ -190,6 +202,10 @@ pub(crate) struct QuotaReport {
     /// preserves any prior `last_ok` reading.
     #[serde(skip)]
     pub(crate) unverified_unavailable: bool,
+    /// Read by an earlier Postil ([`read_saved`]): shown until a check of this one gets through,
+    /// but never acted on, as the engineer may have signed in to another account since.
+    #[serde(skip)]
+    pub(crate) is_saved: bool,
 }
 
 impl QuotaReport {
@@ -205,6 +221,7 @@ impl QuotaReport {
             retry_after: None,
             retry_at: None,
             unverified_unavailable: false,
+            is_saved: false,
         }
     }
 
@@ -339,6 +356,10 @@ pub(crate) struct QuotaPoller {
 
 #[derive(Default)]
 struct PollerState {
+    /// Where the last successful readings are kept for the next start, if anywhere.
+    file: Option<PathBuf>,
+    /// Those of the last time Postil ran, for an agent not asked about since.
+    saved: HashMap<String, QuotaReport>,
     /// The id the next probe gets.
     next_probe: u64,
     entries: HashMap<String, CachedQuota>,
@@ -362,14 +383,28 @@ impl CachedQuota {
         } else {
             self.last_ok.as_ref()
         };
-        report.filter(|report| report.is_current(now))
+        report.filter(|report| !report.is_saved && report.is_current(now))
     }
 }
 
 impl QuotaPoller {
-    /// A poller using the real provider probes. Starts no background work until asked.
-    pub(crate) fn live() -> Self {
-        Self::new(probe_agent)
+    /// A poller using the real provider probes, which keeps each last successful reading in `file`.
+    /// Starts no background work until asked.
+    pub(crate) fn live(file: Option<PathBuf>) -> Self {
+        Self::new(probe_agent).keeping(file)
+    }
+
+    /// Takes the readings `file` holds, and keeps each new one there.
+    fn keeping(self, file: Option<PathBuf>) -> Self {
+        {
+            let mut state = lock(&self.state);
+            state.saved = file
+                .as_deref()
+                .map_or_default(|file| read_saved(file, now_secs()));
+            state.file = file;
+        }
+
+        self
     }
 
     /// A poller whose probes call `probe`, used by tests without network or CLIs.
@@ -506,7 +541,8 @@ impl QuotaPoller {
                 let prev_last_ok = state
                     .entries
                     .get(name)
-                    .and_then(|entry| entry.last_ok.clone());
+                    .map_or_else(|| state.saved.get(name), |entry| entry.last_ok.as_ref())
+                    .cloned();
                 let probe = state.next_probe;
                 state.next_probe += 1;
                 let loading = prev_last_ok
@@ -621,18 +657,23 @@ fn store(
     mut report: QuotaReport,
     error_ttl: Duration,
 ) {
+    // What the file is to hold of `name` from now on, written once the state is free again.
+    let mut to_save: Option<Option<QuotaReport>> = None;
     if report.status == QuotaStatus::Error {
         let wait = error_wait(&report, error_ttl);
         report.retry_at = Some(now_secs().saturating_add(wait.as_secs()));
     }
-    let mut state = lock(state);
+    let mut guard = lock(state);
+    let state = &mut *guard;
     if let Some(entry) = state.entries.get_mut(name)
         && entry.probe == probe
     {
+        entry.updated = Instant::now();
         match report.status {
             QuotaStatus::Ok => {
                 entry.last_ok = Some(report.clone());
-                entry.report = report;
+                entry.report = report.clone();
+                to_save = Some(Some(report));
             }
             QuotaStatus::Error => {
                 if let Some(ok) = &entry.last_ok {
@@ -647,17 +688,70 @@ fn store(
                 }
             }
             QuotaStatus::Unavailable => {
-                if !report.unverified_unavailable {
-                    entry.last_ok = None;
-                }
+                let is_verified = !report.unverified_unavailable;
                 entry.report = report;
+                if is_verified {
+                    entry.last_ok = None;
+                    to_save = Some(None);
+                }
             }
             QuotaStatus::Loading => {
                 entry.report = report;
             }
         }
-        entry.updated = Instant::now();
     }
+
+    let file = state.file.clone();
+    drop(guard);
+    if let Some((file, reading)) = file.zip(to_save) {
+        keep_saved(&file, name, reading);
+    }
+}
+
+/// The readings `file` holds of when Postil last ran, by agent, with only the windows that did not
+/// reset by `now`. None from a file that is not there or cannot be read: each is asked for again.
+fn read_saved(file: &Path, now: u64) -> HashMap<String, QuotaReport> {
+    // Looked at before it is opened: a FIFO would hold the start up.
+    let is_readable =
+        fs::metadata(file).is_ok_and(|found| found.is_file() && found.len() <= MAX_SAVED_BYTES);
+    let bytes = is_readable.then(|| fs::read(file).ok()).flatten();
+    let mut saved: HashMap<String, QuotaReport> = bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    saved.retain(|_, report| {
+        report.is_saved = true;
+        let read_at = report.fetched_at.unwrap_or(0);
+        report.windows.retain(|window| {
+            let is_session = window.short_label.as_deref() == Some("5h");
+            let lasts = if is_session {
+                SAVED_SESSION_AGE
+            } else {
+                SAVED_WINDOW_AGE
+            };
+            let ends = read_at.saturating_add(lasts.as_secs());
+
+            window.resets_at.unwrap_or(ends) > now
+        });
+
+        !report.windows.is_empty() || report.credits.is_some()
+    });
+
+    saved
+}
+
+/// Keeps `reading` as agent `name`'s in `file`, or takes the one there out. The others stay as the
+/// file has them, which another window may have written; of two windows that write at once, one's
+/// is lost, and is read again at its next check. What cannot be written is asked for again
+/// at the next start.
+fn keep_saved(file: &Path, name: &str, reading: Option<QuotaReport>) {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _writing = lock(&WRITES);
+    let mut saved = read_saved(file, now_secs());
+    match reading {
+        Some(reading) => saved.insert(name.to_owned(), reading),
+        None => saved.remove(name),
+    };
+    drop(crate::files::save_json_relaxed(file, &saved));
 }
 
 /// How long a failed check `report` is kept before the next ask checks again: `error_ttl`,
@@ -671,7 +765,7 @@ fn error_wait(report: &QuotaReport, error_ttl: Duration) -> Duration {
 /// Dispatches a live quota probe for a built-in agent name.
 fn probe_agent(name: &str, search_path: &OsStr) -> QuotaReport {
     match name {
-        "Claude" => probe_claude(),
+        "Claude" => probe_claude(search_path),
         "Codex" => probe_codex(search_path),
         "Antigravity" => probe_antigravity(search_path),
         "Grok" => probe_grok(search_path),

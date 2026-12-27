@@ -12,6 +12,7 @@ import {
   formatTokens,
   hasQuotaData,
   hiddenQuotaWarning,
+  lastReadText,
   mergeUsageView,
   nextQuotaRetry,
   quotaTone,
@@ -284,4 +285,17 @@ test("an agent whose quota check failed keeps its place in the top bar, and says
   );
   assert.equal(merged.agents[0].quota.retryAt, 1_000);
   assert.equal(merged.agents[0].quota.windows.length, 1);
+});
+
+test("numbers kept past a failed check say when they were read", () => {
+  const read = new Date(2026, 11, 27, 8, 5);
+  const quota = { status: "error", fetchedAt: read.getTime() / 1000 };
+  assert.equal(lastReadText(quota, new Date(2026, 11, 27, 21, 57)), "as of 08:05");
+  assert.equal(lastReadText(quota, new Date(2026, 11, 28, 7, 0)), "as of Dec 27, 08:05");
+  const checking = { ...quota, status: "loading" };
+  assert.equal(lastReadText(checking, new Date(2026, 11, 27, 8, 10)), "");
+  assert.equal(lastReadText(checking, new Date(2026, 11, 27, 9, 0)), "as of 08:05");
+  assert.equal(lastReadText({ ...quota, status: "ok" }), "");
+  assert.equal(lastReadText({ status: "error" }), "");
+  assert.equal(lastReadText(undefined), "");
 });

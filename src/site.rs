@@ -453,7 +453,7 @@ impl Site {
             issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             agents,
-            quotas: QuotaPoller::live(),
+            quotas: QuotaPoller::live(config.map(|dir| dir.join("quota.json"))),
             sessions: SessionScanner::disabled(),
             self_weak: OnceLock::new(),
             signals,
