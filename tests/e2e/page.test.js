@@ -603,9 +603,32 @@ test("a pipeline at work in another window says so, and offers no Stop", async (
   assert.equal(await hub.getByRole("button", { name: "Stop" }).count(), 0);
 
   // That window is gone, and this one took it up: its next stage starts here.
-  pipeline.inOtherWindow = false;
-  await page.evaluate(() => window.postil.runChanged());
+  const becomes = async (now) => {
+    Object.assign(pipeline, now);
+    await page.evaluate(() => window.postil.runChanged());
+  };
+  await becomes({ inOtherWindow: false });
   await hub.getByText("Starting the next stage").waitFor();
+
+  // Nothing is offered that only the other window can do, until it closes.
+  const there = hub.getByText("Open in another window: act on it there");
+  const button = (name) => hub.getByRole("button", { name, exact: true });
+  await becomes({ inOtherWindow: true, status: "failed" });
+  await there.waitFor();
+  assert.equal(await button("Retry").count(), 0);
+  await becomes({ inOtherWindow: false });
+  await button("Retry").waitFor();
+  assert.equal(await there.count(), 0);
+
+  const plan = { summary: "Lock once", steps: [{ path: "", change: "Take it first" }] };
+  await becomes({ inOtherWindow: true, status: "awaitingGate", plan });
+  await there.waitFor();
+  await hub.getByText("Take it first").waitFor();
+  assert.equal(await button("Approve").count(), 0);
+  assert.equal(await hub.getByPlaceholder("Say what to change").count(), 0);
+  await becomes({ inOtherWindow: false });
+  await button("Approve").waitFor();
+  await hub.getByPlaceholder("Say what to change").waitFor();
 });
 
 test("a stage of the row leaves a stage pill's run, whose dock leads to the item's own work (#268)", async (t) => {
