@@ -32,8 +32,8 @@ function isOfWriting(text, at, char, goesOn) {
   if (DRAWN_SIGN.test(char)) return true;
 
   // Whole characters, each matched alone: an engine may miss one of two halves before a `$`.
-  const before = [...text.slice(Math.max(0, at - 2), at)].at(-1) ?? "";
-  const after = [...text.slice(next, next + 2)][0] ?? "";
+  const before = Array.from(text.slice(Math.max(0, at - 2), at)).at(-1) ?? "";
+  const after = Array.from(text.slice(next, next + 2))[0] ?? "";
   if (SELECTOR.test(char)) {
     // A keycap is a digit, U+FE0F and U+20E3.
     return (
