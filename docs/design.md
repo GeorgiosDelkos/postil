@@ -290,7 +290,11 @@ Rules for this app:
   does not lead then, though it stays at hand: an owner may be let past a rule. What GitHub or
   someone else goes on with waits; the rest is under You, and so is a pull request that waits
   for an approval the engineer can give: someone else's, in a repository they write to
-  (`canApprove`), until they reviewed it. A check that waits for a deployment to
+  (`canApprove`), until they reviewed it. So is one whose review someone asks of the engineer by
+  name (`reviewAsked`), as soon as its checks pass, even when its evaluation found it trivial:
+  its lane is marked "Asked", stands before the others that wait, and says "Your review is asked
+  for" first, until they review it, with a comment too. Asked of a
+  team, GitHub does not tell whether the engineer is in it, so that is not said. A check that waits for a deployment to
   be approved is one for someone to act on, not a running one. The Checks light counts only the
   checks that passed as passed.
   - The full fetch reads this from `gh pr list` (`mergeStateStatus`, `autoMergeRequest`), and

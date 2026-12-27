@@ -787,6 +787,7 @@ fn hub_lists_pull(site: &Site, root: &Path, number: u64, head: &str) {
     pr.kind = WorkKind::PullRequest;
     pr.url = format!("https://github.com/owner/repo/pull/{number}");
     pr.head_oid = Some(head.to_owned());
+    pr.review_asked = true;
     site.hub.seed_snapshot(&root, vec![pr]);
 }
 
@@ -840,7 +841,7 @@ fn a_pull_request_of_no_thread_is_merged_at_the_commit_shown_and_leaves_the_hub(
 }
 
 /// The engineer's own review goes to GitHub for a pull request of any followed repository, on the
-/// commit they saw; an approval is kept with it, and a comment changes nothing.
+/// commit they saw; an approval is kept with it, and a comment only ends the wait for a review.
 #[test]
 fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull_request() {
     const PR_REVIEW: &str = "postil://localhost/api/pr/review";
@@ -871,8 +872,28 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     let here = r#"{"number": 9, "head": "def", "verdict": "approve", "body": "", "comments": []}"#;
     assert_eq!(post(&site, PR_REVIEW, here).0, StatusCode::BAD_REQUEST);
 
+    // GitHub is read again after each review, and lists it still.
+    let listed = |decision: &str| {
+        let pulls = serde_json::json!([{
+            "number": 9, "title": "one", "body": "", "state": "OPEN",
+            "url": "https://github.com/owner/repo/pull/9", "headRefOid": "def",
+            "headRefName": "one", "baseRefName": "trunk", "reviewDecision": decision,
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+        }]);
+        fs::write(gh.join("prs"), pulls.to_string()).unwrap();
+    };
+    listed("");
+    let is_asked = || {
+        let root = site_root(&other.root);
+        let item = site.hub.find_item(&root, WorkKind::PullRequest, 9);
+
+        item.unwrap().review_asked
+    };
+    assert!(is_asked());
+
     let (status, body) = ask("def", "comment", "Nice");
     assert_eq!((status, kept()), (StatusCode::OK, None), "{body}");
+    assert!(!is_asked(), "whoever asked for the review has it");
 
     fs::write(gh.join("fail"), "").unwrap();
     assert_ne!(ask("def", "approve", "").0, StatusCode::OK);
@@ -880,13 +901,7 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     fs::remove_file(gh.join("fail")).unwrap();
 
     // What GitHub makes of an approval is read at once, not at the next sync.
-    let listed = serde_json::json!([{
-        "number": 9, "title": "one", "body": "", "url": "https://github.com/owner/repo/pull/9",
-        "headRefOid": "def", "headRefName": "one", "baseRefName": "trunk", "state": "OPEN",
-        "reviewDecision": "APPROVED", "createdAt": "2026-01-01T00:00:00Z",
-        "updatedAt": "2026-01-01T00:00:00Z",
-    }]);
-    fs::write(gh.join("prs"), listed.to_string()).unwrap();
+    listed("APPROVED");
     let approve = crate::github::PrReviewVerdict::Approve;
     let (status, body) = ask("def", "approve", "");
     assert_eq!(status, StatusCode::OK, "{body}");

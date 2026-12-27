@@ -824,6 +824,12 @@
   white-space: nowrap;
 }
 
+/* Someone waits for the engineer's own review. */
+.line-asked {
+  margin-right: 4px;
+  color: var(--attention);
+}
+
 .line-tag.is-repo {
   color: var(--repo);
 }

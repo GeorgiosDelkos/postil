@@ -381,6 +381,12 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     // stands under another repository's work names its own.
     if (repo) tag.classList.add("is-repo", `repo-hue-${repo.hue}`);
     if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
+    if (lane.isAsked) {
+      const asked = el("span", "line-asked", "Asked");
+      asked.title = "Someone waits for your review";
+      tag.prepend(asked, " ");
+    }
+
     who.append(icon, title, tag);
     node.append(who, trackNode(lane, axis, rise), actNode(lane, axis));
 

@@ -177,6 +177,10 @@ pub(crate) struct HubItem {
     /// can write to the repository.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) can_approve: bool,
+    /// Whether someone asks the engineer by name to review it, until they do. GitHub tells of a
+    /// team it asks, but not whether the engineer is in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) review_asked: bool,
     /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
     /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
@@ -2305,9 +2309,9 @@ impl HubManager {
         );
     }
 
-    /// Stores what the engineer said of pull request `number` of `repo_path`, unless it is at
-    /// another commit by now, and has the next sync read GitHub in full, for its word on it.
-    pub(crate) fn set_own_review(&self, repo_path: &str, number: u64, review: &OwnReview) {
+    /// Notes that the engineer reviewed pull request `number` of `repo_path`, whatever they said
+    /// of it: nobody waits for them any more. The next sync reads GitHub in full.
+    pub(crate) fn note_reviewed(&self, repo_path: &str, number: u64) {
         let canonical = canonical_or_raw(repo_path);
         {
             let mut inner = lock(&self.inner);
@@ -2318,6 +2322,17 @@ impl HubManager {
             }
         }
 
+        self.change_item(
+            repo_path,
+            |item| item.is(WorkKind::PullRequest, number) && item.review_asked,
+            |slot| slot.review_asked = false,
+        );
+    }
+
+    /// Stores what the engineer said of pull request `number` of `repo_path`, unless it is at
+    /// another commit by now. GitHub's word on it is read once it is noted
+    /// ([`Self::note_reviewed`]).
+    pub(crate) fn set_own_review(&self, repo_path: &str, number: u64, review: &OwnReview) {
         self.change_item(
             repo_path,
             |item| {

@@ -5,7 +5,7 @@
 import { hero, pill } from "./cockpit-parts.js";
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
-import { briefOf, filesLabel, formatAge, reviewNeed } from "./hub.js";
+import { briefOf, filesLabel, formatAge, isReviewAsked, reviewNeed } from "./hub.js";
 import { fetchJson } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
@@ -39,12 +39,13 @@ const STATUS = {
 // What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
 // `reviewed` is whether a review of it as it is now is done, which ends the question.
 export function verdictOf(item, reviewed = false) {
-  const why = briefOf(item)?.reason ?? "";
+  const asked = isReviewAsked(item) ? "Your review is asked for" : "";
+  const why = [asked, briefOf(item)?.reason].filter(Boolean).join(" · ");
   if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
 
   const failed = item.aiEvalError ?? "";
   // A draft is still to be marked ready, and an approval GitHub asks for is a review.
-  const isAsked = item.isDraft || item.reviewDecision === "REVIEW_REQUIRED";
+  const isAsked = item.isDraft || item.reviewDecision === "REVIEW_REQUIRED" || isReviewAsked(item);
 
   return {
     review: { tone: "fail", icon: "eye", title: "Needs a review", why },

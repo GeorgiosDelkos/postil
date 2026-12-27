@@ -1,6 +1,6 @@
 // Where the review of a pull request stands, from the reviews on record and the runs after them.
 
-import { ownReviewOf, reviewNeed } from "./hub.js";
+import { isReviewAsked, ownReviewOf, reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
 import { openFindingsOf, reviewOutcome } from "./run-review.js";
 
@@ -167,7 +167,8 @@ export function reviewStanding({
 
 // Whether pull request `prItem`, open and ready, is to be reviewed before the merge leads, from
 // where its review stands: always while a review of it left something open, and with none of the
-// work as it is now, unless its evaluation found it trivial (hub.js, `reviewNeed`). `fixed` is
+// work as it is now, unless its evaluation found it trivial (hub.js, `reviewNeed`) and nobody asks
+// the engineer for theirs. `fixed` is
 // whether a fix of what a review found was pushed. False for one the Hub does not list, of which
 // nothing is known.
 export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}) {
@@ -177,7 +178,7 @@ export function reviewComesFirst(prItem, { standing = null, fixed = false } = {}
   if (fixed || prItem.reviewDecision === "APPROVED") return false;
   if (standing?.state === "done") return false;
 
-  return standing?.state === "open" || reviewNeed(prItem) !== "trivial";
+  return standing?.state === "open" || isReviewAsked(prItem) || reviewNeed(prItem) !== "trivial";
 }
 
 // What leads the dock of a pull request that is open, from where its review stands

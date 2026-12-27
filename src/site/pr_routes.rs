@@ -104,19 +104,18 @@ impl Site {
         let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
         let runner = self.runner()?;
         let outcome = runner.submit_pr_review(&request)?;
-        if request.verdict != PrReviewVerdict::Comment {
-            self.read_after_review(runner.repo().root());
-        }
+        self.read_after_review(runner.repo().root(), request.number);
 
         Ok(to_json(&outcome))
     }
 
-    /// Has the Hub read the pull requests of the repository at `root` again, one of which was
-    /// just reviewed from here: whether GitHub lets it be merged now is its to say, and the next
+    /// Has the Hub read the pull requests of the repository at `root` again, of which `number` was
+    /// just reviewed from here: nobody waits for that review any more, and whether GitHub lets it be merged now is its to say, and the next
     /// sync may be an hour away.
-    fn read_after_review(&self, root: &Path) {
-        self.hub
-            .sync_repo(&root.to_string_lossy(), self.triages_with_memory());
+    fn read_after_review(&self, root: &Path, number: u64) {
+        let root = root.to_string_lossy();
+        self.hub.note_reviewed(&root, number);
+        self.hub.sync_repo(&root, self.triages_with_memory());
     }
 
     /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
@@ -297,8 +296,8 @@ impl Site {
             };
             self.hub
                 .set_own_review(&root.to_string_lossy(), number, &review);
-            self.read_after_review(&root);
         }
+        self.read_after_review(&root, number);
 
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }

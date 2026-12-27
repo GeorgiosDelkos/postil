@@ -3,6 +3,7 @@
 import { countText } from "./dom.js";
 import {
   briefOf,
+  isReviewAsked,
   checksRanOn,
   closedWords,
   isConflictingPr,
@@ -153,6 +154,8 @@ export function buildReviewAndCiStage({
   // Reviewed as it is, by whoever: it needs no other review before the merge.
   const isReviewed =
     standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
+
+  const isAsked = isReviewAsked(prItem);
 
   // "done" or "open" once the engineer's own word on it, from its page, is what stands.
   const engineerSays = standing.source === "you" ? standing.state : null;
@@ -320,12 +323,14 @@ export function buildReviewAndCiStage({
     } else if (prOpen && hold?.id === "review") {
       // One more review, posted from here, may be the approval it needs.
       state = "upcoming";
-      next = standing.state === "done" ? "wait" : "review";
+      next = standing.state === "done" && !isAsked ? "wait" : "review";
       headline = hold.says;
       const need = reviewNeed(prItem);
       if (next === "review" && need === "review") {
         state = "attention";
         tone = "fail";
+      } else if (isAsked) {
+        state = "attention";
       } else if (next === "review" && prItem.canApprove && need !== "evaluating") {
         // The engineer's own approval is what it waits for, not only someone else's.
         state = "attention";
@@ -363,6 +368,11 @@ export function buildReviewAndCiStage({
       state = "upcoming";
       next = "review";
       headline = "Awaiting review or CI checks";
+    }
+
+    // Whoever asked waits for the engineer, however far an agent's review of it got.
+    if (isAsked && prOpen && ["review", "submit", "merge"].includes(next)) {
+      headline = `Your review is asked for · ${headline}`;
     }
   }
 
@@ -454,6 +464,7 @@ function unreviewedStands(prItem, standing) {
   }
 
   const need = reviewNeed(prItem);
+  const isAsked = isReviewAsked(prItem);
   if (standing.state === "open" || need === "review") {
     const why = briefOf(prItem)?.reason;
     const headline =
@@ -465,6 +476,13 @@ function unreviewedStands(prItem, standing) {
       next: "review",
       headline: [headline, why].filter(Boolean).join(" · "),
     };
+  }
+
+  // Whoever asked waits, whatever its evaluation says of it or is still to say.
+  if (isAsked) {
+    const says = need === "trivial" ? "Found trivial" : unreviewedSays(standing);
+
+    return { state: "attention", tone: "rest", next: "review", headline: says };
   }
 
   // Nothing says that it can go unread, so it waits for the engineer; its evaluation, which is
