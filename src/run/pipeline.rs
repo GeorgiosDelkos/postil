@@ -21,6 +21,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
+use crate::hub::brief::sensitive_kind;
 use crate::lane::{
     self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
     PlanStanding, ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
@@ -270,10 +271,14 @@ pub(crate) enum AutopilotEnd {
     /// Being taken. One a load finds with no live Postil behind it was cut short
     /// ([`store::end_if_interrupted`]).
     UnderWay,
-    /// The pull request was opened, or the fix pushed.
+    /// The pull request was opened, or the fix pushed; or the engineer it asked ([`Self::Asks`])
+    /// did so, or applied or discarded the work.
     Done,
     /// Not taken, and why: the work is left for the engineer as a pipeline of their own is.
     Left { why: String },
+    /// Not taken until the engineer, who is told at once, has read what the work changes, and why:
+    /// it is theirs to open or push then. Only this work waits; nothing else is held for it.
+    Asks { why: String },
     /// Taken, and refused or failed, saying why.
     Failed { why: String },
 }
@@ -4543,7 +4548,10 @@ impl Runner {
                 self.pipeline(id)
                     .and_then(|pipeline| self.issue_closed_meanwhile(&pipeline, step))
             }) {
-                None => return self.send_checked(id, step, &tip),
+                None => match self.risk_of_sending(id, step, &tip) {
+                    None => return self.send_checked(id, step, &tip),
+                    Some(why) => AutopilotEnd::Asks { why },
+                },
                 Some(why) => AutopilotEnd::Left { why },
             },
             Some(Checked::Not(why)) => AutopilotEnd::Left { why },
@@ -4552,6 +4560,40 @@ impl Runner {
             },
         };
         self.end_autopilot_step(id, end);
+    }
+
+    /// Why the engineer is to read the work of thread `id` at commit `tip` before `step` sends it
+    /// to GitHub (owner's choice, 2026-12-27), or `None` when it may go: it changes what runs with
+    /// the repository's rights or who may do what ([`sensitive_kind`]), which a push alone can
+    /// start, or a submodule, whose changes are not in it. Work that cannot be read is not known to
+    /// be safe. Every commit counts, as each is sent, but of a fix only what the pull request does
+    /// not have yet.
+    fn risk_of_sending(&self, id: &str, step: AutopilotStep, tip: &str) -> Option<String> {
+        let changed = self.thread_record(id).map(|thread| {
+            let pushed = thread
+                .pull_request
+                .and_then(|pr| pr.last_pushed)
+                .filter(|_| step == AutopilotStep::Push);
+
+            self.repo
+                .changed_with_submodules(&pushed.unwrap_or(thread.fork), tip)
+        });
+        let Some(Ok(changed)) = changed else {
+            return Some("what it changes could not be read".to_owned());
+        };
+
+        changed.iter().find_map(|(path, is_submodule)| {
+            let kind = if *is_submodule {
+                "a submodule"
+            } else {
+                sensitive_kind(path)?
+            };
+
+            Some(format!(
+                "it changes {kind}: {}",
+                crate::review::one_line(path)
+            ))
+        })
     }
 
     /// Why Autopilot takes no further step, when it was turned off.
@@ -4680,6 +4722,33 @@ impl Runner {
         if let Some(tell) = told {
             tell(self.repo.root(), ended);
         }
+    }
+
+    /// The engineer dealt with the work of pipeline `id`: what Autopilot asked them of it
+    /// ([`AutopilotEnd::Asks`]) is answered, and is not said again of work added to it later.
+    pub(super) fn answer_autopilot(&self, id: &str) {
+        let answered = {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(id) else {
+                return;
+            };
+            if !matches!(pipeline.autopilot_end, Some(AutopilotEnd::Asks { .. })) {
+                return;
+            }
+
+            pipeline.autopilot_end = Some(AutopilotEnd::Done);
+            let answered = pipeline.clone();
+            self.persist_pipelines(&mut map);
+
+            answered
+        };
+
+        let told = lock(&self.autopilot_answered_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), &answered);
+        }
+
+        self.pipeline_changed();
     }
 
     /// Records what came of Autopilot's step for pipeline `id`, and tells Autopilot's history

@@ -458,6 +458,7 @@ impl Runner {
             if let Some(opened) = opened {
                 runner.notify_pr_opened(opened);
             }
+            runner.answer_autopilot(&thread_id);
 
             // Opened, so the next Open would find it: the engineer needs its URL now.
             recorded.map_err(|error| Error::GitHub {
@@ -757,6 +758,7 @@ impl Runner {
             if let Some(pr) = &push.thread.pull_request {
                 runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
             }
+            runner.answer_autopilot(&thread_id);
 
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&push.tip);

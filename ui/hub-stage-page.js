@@ -27,7 +27,7 @@ import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
 import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
-import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
 
 // How long Review stays "Starting…" after its request returned, for the review to show as
@@ -312,10 +312,15 @@ export function stagePages({
 
     // Only work done there is ready for its draft; work under way leads to Build below.
     const doneThere = !selected.isActiveRepo && pipe?.status === "completed";
+    const asks = autopilotAsksWhy(pipe);
     if (doneThere && !["applied", "discarded"].includes(pipe.threadState)) {
       return buildStageFallbackCard({
         icon: "pr",
-        title: `Ready for a pull request in ${selected.repoName}`,
+        tone: asks ? "you" : "rest",
+        title: asks
+          ? "Autopilot stopped to ask you"
+          : `Ready for a pull request in ${selected.repoName}`,
+        sub: asks ? `${asks[0].toUpperCase()}${asks.slice(1)}.` : null,
         hint: `Pipeline ${pipe.id} is done. Switch to that repository to open its draft.`,
         primaryLabel: `Switch to ${selected.repoName}`,
         onPrimary: at.switchRepo,

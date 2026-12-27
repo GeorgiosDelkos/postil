@@ -244,14 +244,16 @@ export function buildPlanBridgeStage(
 // where to go from here.
 export function buildStageFallbackCard({
   icon = "compass",
+  tone = "rest",
   title,
+  sub = null,
   hint,
   primaryLabel = null,
   onPrimary = null,
   secondaryLabel = null,
   onSecondary = null,
 }) {
-  const head = hero({ tone: "rest", icon, title });
+  const head = hero({ tone, icon, title, sub });
   if (hint) head.title = hint;
   const acts = [];
   if (secondaryLabel && onSecondary) acts.push(pill(secondaryLabel, onSecondary));

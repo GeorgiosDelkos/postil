@@ -174,6 +174,13 @@ test("what Autopilot did not do for its pipeline is said until the engineer has 
     why: "gh said no",
   });
 
+  const asks = { state: "asks", why: "it changes a workflow: ci.yml" };
+  assert.equal(
+    autopilotStepNote(issue(asks), open).text,
+    "Autopilot stopped to ask you: it changes a workflow: ci.yml. Read it, then open the pull request.",
+  );
+  assert.match(autopilotStepNote(fix(asks), { hasPr: true, ahead: true }).text, /then push it\.$/);
+
   // Left when the engineer answered its decision: nothing to open while its reviews still run.
   const reviewing = { ...issue({ state: "left", why: "you decided" }), status: "running" };
   assert.equal(autopilotStepNote(reviewing, open), null);

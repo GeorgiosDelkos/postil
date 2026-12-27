@@ -214,6 +214,7 @@ impl Runner {
             // while still holding `_lock` so `live_threads` does not scan dead lock files.
             remove_thread_lock(&self.repo.runs_dir(), id);
             self.resolve_decision_status(id, status);
+            self.answer_autopilot(id);
         }
 
         // A pipeline's thread ended is a change of the Hub's, which shows its item's lane by

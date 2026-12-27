@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::hub::HubItem;
 use crate::lane::{DecisionRequest, Lane, StageKind, WorkKind};
 use crate::repo::{FileStamp, Repo};
-use crate::run::pipeline::{self, PipelineRun, PipelineStatus, PrSubmitted, StageStatus};
+use crate::run::pipeline::{
+    self, AutopilotEnd, PipelineRun, PipelineStatus, PrSubmitted, StageStatus,
+};
 use crate::sync::lock;
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
@@ -95,6 +97,10 @@ pub(crate) struct HubPipelineSummary {
     /// its runs (issue #270).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) waiting: Option<HubPipelineWaiting>,
+    /// Why Autopilot stopped to ask the engineer before it sent the work to GitHub, if it did
+    /// ([`AutopilotEnd::Asks`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) autopilot_asks: Option<String>,
 }
 
 /// The request a run of a pipeline's thread waits on the engineer for
@@ -139,6 +145,7 @@ pub(crate) struct PipelineBrief {
     head_oid: Option<String>,
     owner: PipelineOwner,
     waiting: Option<HubPipelineWaiting>,
+    autopilot_asks: Option<String>,
 }
 
 impl PipelineBrief {
@@ -180,6 +187,10 @@ impl PipelineBrief {
             active_run_id,
             created_at: p.created_at,
             pr_review_submitted: p.pr_review_submitted.clone(),
+            autopilot_asks: match &p.autopilot_end {
+                Some(AutopilotEnd::Asks { why }) => Some(why.clone()),
+                _ => None,
+            },
             findings_count: p.findings.len(),
             decision: p
                 .decision
@@ -576,6 +587,7 @@ fn summarize_pipeline(
         thread_state: thread.map(|t| t.state.clone()),
         runs_elsewhere: best.owner == PipelineOwner::RunningElsewhere,
         waiting: best.waiting.clone(),
+        autopilot_asks: best.autopilot_asks.clone(),
     }
 }
 

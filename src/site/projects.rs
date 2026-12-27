@@ -17,6 +17,7 @@ use super::http::{
 };
 use super::views::{FolderRequest, LiveRun, RecentProject};
 use super::{Project, Site, autopilot};
+use crate::autopilot::AutopilotOutcome;
 use crate::definitions::Definitions;
 use crate::error::{Error, Result, error_chain};
 use crate::hub::canonical_or_raw;
@@ -385,12 +386,28 @@ impl Site {
         runner.set_issue_closed_check(Arc::new(move |number| hub.is_issue_closed(&root, number)));
 
         let (history, hub_changed) = (self.autopilot.clone(), Arc::clone(&self.signals.hub));
+        let (hub, settings_file) = (self.hub.clone(), self.settings_file.clone());
         runner.set_autopilot_ended_callback(Arc::new(move |repo_root, pipeline| {
-            if let Some((outcome, detail)) = autopilot::step_outcome(pipeline)
-                && history.record_step(repo_root, &pipeline.id, outcome, detail)
-            {
+            let Some((outcome, detail)) = autopilot::step_outcome(pipeline) else {
+                return;
+            };
+
+            if outcome == AutopilotOutcome::AskedFirst {
+                let file = settings_file.as_deref();
+                let level =
+                    file.map(|file| settings::load(file).settings.autopilot().notifications);
+                hub.raise_autopilot_asks(repo_root, pipeline, &detail, level.unwrap_or_default());
+            }
+
+            if history.record_step(repo_root, &pipeline.id, outcome, detail) {
                 (hub_changed)();
             }
+        }));
+
+        let hub = self.hub.clone();
+        runner.set_autopilot_answered_callback(Arc::new(move |repo_root, pipeline| {
+            let item = (pipeline.kind, pipeline.number);
+            hub.close_autopilot_asks(&repo_root.to_string_lossy(), item);
         }));
 
         // Read from the file at each step, which is rare: Autopilot turned off since its launch

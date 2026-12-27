@@ -668,6 +668,70 @@ fn autopilot_opens_no_pull_request_its_agent_wrote_no_text_for() {
     );
 }
 
+/// Work that changes what GitHub runs is not sent there before the engineer read it: it stops, they
+/// are told, and nothing else waits for it (owner's choice, 2026-12-27).
+#[test]
+fn autopilot_asks_before_it_sends_a_workflow_and_goes_on_with_the_rest() {
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-asks", "pipeline-pr");
+    enable_autopilot(&site, &[]);
+    set_check(&site, &repo, "test -f a.txt");
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut risky = sample_auto_issue(&path, 5, "Speed up the workflow");
+    risky.recommended_lane = crate::lane::Lane::Easy;
+    let plain = sample_auto_issue(&path, 6, "Fix the typo");
+    // One listed at a time: beside another, an issue waits for its evaluation first.
+    let comes = |item: &crate::hub::HubItem| {
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        let event = sample_opened_event("ev", item);
+        site.process_autopilot_events(&[event], std::slice::from_ref(item));
+
+        stepped(&site, item.number)
+    };
+
+    let asks = comes(&risky);
+    let why = "it changes a workflow: .github/workflows/ci.yml";
+    assert_eq!(asks["status"], "completed", "{asks}");
+    assert_eq!(
+        asks["autopilotEnd"],
+        serde_json::json!({ "state": "asks", "why": why })
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    let branches = || git_out(&bare, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches(), "trunk", "nothing was pushed");
+
+    let says = format!("Stopped to ask you before it could open the draft pull request: {why}");
+    assert_eq!(history(&site)[0], ("askedFirst".to_owned(), says.clone()));
+    let events = get_json(&site, "postil://localhost/api/hub");
+    let told = &events["events"][0];
+    assert_eq!(told["summary"], says, "{events}");
+    assert_eq!(told["read"], false, "{events}");
+
+    let done = comes(&plain);
+    assert_eq!(done["autopilotEnd"]["state"], "done", "{done}");
+    assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+
+    // Read, it is the engineer's to open.
+    let id = asks["id"].as_str().unwrap();
+    assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
+    settled(&site, &nudges, id);
+    assert_eq!(opened(&gh), 2);
+    assert_answered(&site, 5);
+}
+
+/// What Autopilot asked about the work of item `number` is answered: its pipeline says no more
+/// that it asks, and no entry of it waits in the Activity bell.
+fn assert_answered(site: &Site, number: u64) {
+    assert_eq!(stepped(site, number)["autopilotEnd"]["state"], "done");
+
+    let hub = get_json(site, "postil://localhost/api/hub");
+    let mut events = hub["events"].as_array().unwrap().iter();
+    let asked = events.find(|event| {
+        event["number"] == number && event["summary"].as_str().unwrap().starts_with("Stopped")
+    });
+    assert_eq!(asked.expect("it was told")["read"], true, "{hub}");
+}
+
 /// Whatever the agent says of its checks, Autopilot opens nothing when its log shows one that
 /// failed, or none: the work waits at Open PR, and says why.
 #[test]
@@ -1043,6 +1107,27 @@ fn a_fix_autopilot_makes_of_failing_checks_is_pushed_once() {
             "Pushed the fix to the pull request".to_owned()
         )
     );
+}
+
+/// A fix that changes a workflow is not pushed before the engineer read it, and is theirs to push.
+#[test]
+fn a_fix_that_changes_a_workflow_asks_before_it_is_pushed() {
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-fix-asks", "pipeline-checks");
+    let (mut pr, failed) = failing_pull_request(&repo, &site, &gh);
+    pr.title = "Speed up the workflow".to_owned();
+    let on_remote = || git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]);
+    let head = on_remote();
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    assert_eq!(done["autopilotEnd"]["state"], "asks", "{done}");
+    assert_eq!(on_remote(), head, "nothing was pushed");
+
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(ask(&site, "pr/push", id).0, StatusCode::OK);
+    let record = settled(&site, &nudges, id);
+    assert_eq!(on_remote(), record["tip"].as_str().unwrap());
+    assert_answered(&site, 12);
 }
 
 /// The pull request's branch moved on the remote since the fix started from it: the push is

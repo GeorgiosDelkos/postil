@@ -54,6 +54,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     openedPullRequest: "Opened a draft pull request",
     pushedFix: "Pushed the fix",
     skippedPullRequest: "Left for you to finish",
+    askedFirst: "Stopped to ask you",
     failed: "Failed",
   };
   for (const [outcome, words] of Object.entries(said)) {

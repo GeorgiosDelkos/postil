@@ -3282,9 +3282,21 @@ engineer turns on one by one.
   (`<common git dir>/postil/copies/<name>.lock`) is taken before it is made: one a crash left has a
   free lock, and goes as the repository opens.
 
-  What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
-  with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
-  pushed, skipped, failed). A step left or failed is shown with the pipeline's thread, with
+  **Risky work asks first** (owner's choice, 2026-12-27). Work whose check passed is not sent when
+  it changes a file a pull request's evaluation always has a person read (`sensitive_kind`: what
+  CI runs, permissions and repository rules, files for secrets) or a submodule, since a push alone
+  can start a changed workflow with the repository's secrets; nor when what it changes cannot be
+  read. Every commit counts, as each is sent: a secret one adds and a later one deletes is in the
+  history. Of a fix, only what the pull request does not have yet counts. That one step then ends
+  as `asks` (`askedFirst` in the history), with an unread entry in the Activity bell and a desktop
+  notification, and the engineer opens the pull request or pushes once they read it. Only that
+  work waits: it holds no slot, and its repository's other issues, fixes and reviews go on. A
+  review of the same pull request waits, as for any fix not pushed yet. Once the engineer opens,
+  pushes, applies or discards the work the question is answered (`done`), and its entry is read.
+
+  What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left or
+  asking with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
+  pushed, skipped, asked, failed). A step left, asking or failed is shown with the pipeline's thread, with
   its reason, until the engineer has opened the pull request or pushed; a failure is also
   the thread's pull request error, as after a click. Nothing is tried a second time. An
   opening or a push under way keeps its project busy, as after a click, and so does a

@@ -3061,6 +3061,7 @@ rl.on('line', (line) => {{
                 thread_state,
                 runs_elsewhere: false,
                 waiting: None,
+                autopilot_asks: None,
             };
 
         let mut with_linked_pr = sample_issue(1, "Has open PR", "2026-01-01T00:00:00Z");

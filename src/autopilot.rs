@@ -27,7 +27,8 @@ pub(crate) use ci_log::{
     cached_ci_failure_excerpt, fetch_ci_failure_excerpt_sync, prefetch_ci_failures,
 };
 pub(crate) use notify::{
-    notify_events, notify_request, request_summary, tells_of_a_pipeline_s_wait,
+    AUTOPILOT_ASKS, notify_events, notify_request, request_summary, tells_autopilot_asks,
+    tells_of_a_pipeline_s_wait,
 };
 
 /// The count in each history entry's id, one for the process across managers (a test makes
@@ -118,6 +119,9 @@ pub(crate) enum AutopilotOutcome {
     /// A pipeline Autopilot launched completed, and its pull request was not opened or
     /// pushed to: the work waits for the engineer, and the detail says why.
     SkippedPullRequest,
+    /// As [`Self::SkippedPullRequest`], as the engineer is to read what the work changes before it
+    /// goes to GitHub ([`crate::run::pipeline::AutopilotEnd::Asks`]).
+    AskedFirst,
     Failed,
 }
 
@@ -143,7 +147,11 @@ impl AutopilotOutcome {
     fn ends_a_step(self) -> bool {
         matches!(
             self,
-            Self::OpenedPullRequest | Self::PushedFix | Self::SkippedPullRequest | Self::Failed
+            Self::OpenedPullRequest
+                | Self::PushedFix
+                | Self::SkippedPullRequest
+                | Self::AskedFirst
+                | Self::Failed
         )
     }
 }

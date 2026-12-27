@@ -87,6 +87,7 @@ const OUTCOMES = {
   openedPullRequest: ["Opened a draft pull request", "work"],
   pushedFix: ["Pushed the fix", "work"],
   skippedPullRequest: ["Left for you to finish", "you"],
+  askedFirst: ["Stopped to ask you", "you"],
   failed: ["Failed", "fail"],
 };
 

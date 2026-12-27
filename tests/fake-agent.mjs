@@ -1034,6 +1034,11 @@ async function prompt(id, params) {
         // judges of a pull request, which only read, get here too.
         const implementing = promptText.includes("You are implementing a GitHub issue");
         if (implementing) writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        // Work that changes what GitHub runs, when its issue asks for that.
+        if (implementing && promptText.includes("Speed up the workflow")) {
+          mkdirSync(`${process.cwd()}/.github/workflows`, { recursive: true });
+          writeFileSync(`${process.cwd()}/.github/workflows/ci.yml`, "on: push\n");
+        }
         // The check it reports as passed: seen in its log, unless it never ran it or it failed.
         const checked = writesPr || scenario === "pipeline-checks";
         if (implementing && checked && scenario !== "pipeline-pr-unchecked") {
