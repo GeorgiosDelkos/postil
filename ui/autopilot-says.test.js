@@ -41,6 +41,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     deferredChecks: "Waiting for its checks",
     deferredDisk: "Waiting for disk space",
     skippedDuplicate: "Skipped: already covered",
+    skippedOutOfTries: "Left for you to fix",
     skippedActivePipeline: "Skipped: already under way",
     skippedIgnoredLabel: "Skipped: label",
     skippedNotMyPr: "Skipped: not your pull request",
@@ -302,6 +303,8 @@ test("the Autopilot sheet leaves out what an item has gone on from", () => {
     entryOf("taken before", 48, "planIssue", "launched", { revision: "1", pipelineId: "R8" }),
     entryOf("fix", 9, "fixFailingCi", "launched", { kind: "pullRequest", pipelineId: "R5" }),
     entryOf("review lost", 9, "reviewPr", "droppedPending", { kind: "pullRequest" }),
+    entryOf("gave up", 10, "fixFailingCi", "skippedOutOfTries"),
+    entryOf("gave up before", 10, "fixFailingCi", "skippedOutOfTries"),
     entryOf("same id, other project", 8, "reviewPr", "launched", {
       repoPath: "/other",
       pipelineId: "R4",
@@ -319,6 +322,7 @@ test("the Autopilot sheet leaves out what an item has gone on from", () => {
     "taken before",
     "fix",
     "review lost",
+    "gave up",
     "same id, other project",
   ]);
   assert.deepEqual(ids(null), []);

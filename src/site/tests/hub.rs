@@ -3193,7 +3193,7 @@ fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
 
     let view = get_json(&site, AUTOPILOT);
     let newest = &view["entries"][0];
-    assert_eq!(newest["outcome"], "skippedDuplicate", "{view}");
+    assert_eq!(newest["outcome"], "skippedOutOfTries", "{view}");
     assert!(
         newest["detail"].as_str().unwrap().contains("3 times"),
         "{view}"

@@ -60,7 +60,7 @@ export function autopilotRule(rule) {
 }
 
 // What came of a rule's match, and its colour: sage for what was started, amber for what
-// waits, red for what failed, grey for what was passed over.
+// waits or is left to the engineer, red for what failed, grey for what was passed over.
 const OUTCOMES = {
   launched: ["Started", "work"],
   deferredQuota: ["Waiting for quota", "you"],
@@ -74,6 +74,7 @@ const OUTCOMES = {
   deferredDailyLimit: ["Waiting for the daily limit", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
+  skippedOutOfTries: ["Left for you to fix", "you"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
   skippedIgnoredLabel: ["Skipped: label", "rest"],
   skippedNotMyPr: ["Skipped: not your pull request", "rest"],
@@ -177,6 +178,11 @@ export function autopilotRows(ap) {
         [...newer, ...pending].some(instead) ||
         entries.some((other) => instead(other) && taken(other))
       );
+    }
+
+    // Each commit that fails after the last try is recorded: the newest says it for them all.
+    if (entry.outcome === "skippedOutOfTries") {
+      return !newer.some((other) => other.outcome === entry.outcome && sameItem(other, entry));
     }
 
     const ended = ({ repoPath, pipelineId }) =>
