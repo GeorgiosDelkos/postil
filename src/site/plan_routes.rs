@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wry::http::{Method, StatusCode};
 
-use crate::agents::AgentChoice;
+use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::effort::{EffortChoice, EffortJob};
 use crate::error::{Error, Result};
 use crate::github::{self, NewIssue};
@@ -75,6 +75,23 @@ struct PlanPublishRequest {
     create_new: bool,
 }
 
+/// Who can plan here, for the page to show and offer.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PlannersView {
+    /// The names of the agents that can start here: those turned on in the settings, then the
+    /// built-in ones found that are not.
+    agents: Vec<String>,
+    /// The one that plans when none is picked, as [`Site::resolve_plan_agent`] has it; `None`
+    /// when no agent is found.
+    planner: Option<PlannerView>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PlannerView {
+    name: String,
+    model: Option<String>,
+}
+
 /// Bundled parameters for [`Site::launch_plan_run`].
 struct LaunchPlanRun<'a> {
     plan: PlanSession,
@@ -104,6 +121,7 @@ impl Site {
                 Method::DELETE => json_or_error(self.delete_plan(query)),
                 _ => not_allowed("GET, POST, or DELETE ?id=<plan id>"),
             },
+            "/api/plans/agents" => on(method, &Method::GET, "GET", || Ok(self.planners())),
             "/api/plans/update" => on(method, &Method::PUT, "PUT {\"id\": \"P1\", ...}", || {
                 self.update_plan(body)
             }),
@@ -161,7 +179,7 @@ impl Site {
             .collect();
         let gh_available = matches!(
             self.agents.find_program("gh"),
-            crate::agents::ProgramLookup::Found(_)
+            agents::ProgramLookup::Found(_)
         );
         to_json(&serde_json::json!({
             "plans": plans,
@@ -220,6 +238,14 @@ impl Site {
         Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
     }
 
+    /// The reply to `GET /api/plans/agents`; waits for the agent scan.
+    fn planners(&self) -> Vec<u8> {
+        let search_path = self.agents.wait();
+        let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
+
+        to_json(&planners_view(&self.current_settings(), &installed))
+    }
+
     /// [`Site::resolve_plan_agent`] among the agents installed here; waits for the agent scan.
     pub(super) fn plan_agent(
         &self,
@@ -229,7 +255,7 @@ impl Site {
         judge_avoid_agent: Option<&str>,
     ) -> Result<AgentChoice> {
         let search_path = self.agents.wait();
-        let installed = |choice: &AgentChoice| crate::agents::is_installed(choice, &search_path);
+        let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
 
         Self::resolve_plan_agent(settings, agent, model, judge_avoid_agent, &installed)
     }
@@ -246,8 +272,25 @@ impl Site {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        let settings = &settings.for_planning(req_agent, installed);
         if let Some(name) = req_agent {
+            if agents::built_in(name).is_some() && !settings.is_enabled(name) {
+                return Err(Error::BadRequest(format!(
+                    "{name} was not found on this computer: pick another planner"
+                )));
+            }
+
             return settings.choice(name, req_model);
+        }
+
+        if settings.enabled_agent_names().is_empty() {
+            return Err(Error::BadRequest(no_agent_found()));
+        }
+
+        if judge_avoid_agent.is_none()
+            && let Some(planner) = settings.planner()
+        {
+            return settings.choice(&planner.name, req_model.or(planner.model));
         }
 
         // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
@@ -868,6 +911,40 @@ impl Site {
     }
 }
 
+/// Why nothing can plan, and what to do about it.
+fn no_agent_found() -> String {
+    let known: Vec<&str> = BUILT_IN.iter().map(|agent| agent.name).collect();
+
+    format!(
+        "no coding agent was found on this computer: install one ({}), or add yours in Settings",
+        known.join(", ")
+    )
+}
+
+fn planners_view(settings: &Settings, installed: lane::Installed<'_>) -> PlannersView {
+    let all = settings.for_planning(None, installed);
+    let mut agents: Vec<String> = all
+        .enabled_agent_names()
+        .iter()
+        .filter(|name| all.choice(name, None).is_ok_and(|it| installed(&it)))
+        .cloned()
+        .collect();
+    for name in agents::built_in_found(installed) {
+        if !agents.iter().any(|listed| listed == name) {
+            agents.push(name.to_owned());
+        }
+    }
+
+    let planner = Site::resolve_plan_agent(settings, None, None, None, installed)
+        .ok()
+        .map(|choice| PlannerView {
+            name: choice.name,
+            model: choice.model,
+        });
+
+    PlannersView { agents, planner }
+}
+
 /// Whether `run_id` names a run: not the token a launch holds the session by until its run has a
 /// number ([`crate::plans::PlanManager::next_launch_token`]).
 fn has_run(run_id: &str) -> bool {
@@ -947,4 +1024,85 @@ fn order_sub_issues_by_deps(subs: &[PlanSubIssue]) -> Vec<PlanSubIssue> {
     }
 
     state.ordered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::RawSettings;
+
+    fn settings(json: serde_json::Value) -> Settings {
+        let raw: RawSettings = serde_json::from_value(json).unwrap();
+
+        Settings::try_from(raw).unwrap()
+    }
+
+    /// Who plans with `picked`, of the agents `here`: the name and the model, or the refusal.
+    fn planner(settings: &Settings, picked: Option<&str>, here: &[&str]) -> (String, String) {
+        let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
+
+        Site::resolve_plan_agent(settings, picked, None, None, &installed).map_or_else(
+            |error| ("refused".to_owned(), error.to_string()),
+            |choice| (choice.name, choice.model.unwrap_or_default()),
+        )
+    }
+
+    fn slot(name: &str, model: &str) -> (String, String) {
+        (name.to_owned(), model.to_owned())
+    }
+
+    #[test]
+    fn with_no_agent_turned_on_the_ones_found_plan_and_judge() {
+        let fresh = Settings::default();
+        assert_eq!(planner(&fresh, None, &["Grok", "Codex"]), slot("Codex", ""));
+
+        let installed = |choice: &AgentChoice| ["Grok", "Codex"].contains(&choice.name.as_str());
+        let judge = Site::resolve_plan_agent(&fresh, None, None, Some("Codex"), &installed);
+        assert_eq!(judge.unwrap().name, "Grok");
+
+        let (_, refusal) = planner(&fresh, None, &[]);
+        assert!(refusal.contains("install one (Claude, Codex"), "{refusal}");
+    }
+
+    #[test]
+    fn the_settings_planner_plans_with_its_model_and_never_judges_its_own_plan() {
+        let set = settings(serde_json::json!({
+            "enabledAgents": ["Claude", "Grok"],
+            "agent": { "name": "Claude" },
+            "planner": { "name": "Grok", "model": "big" },
+            "modelTiers": { "frontier": [{ "name": "Claude", "model": "opus" }] },
+        }));
+        let both = ["Claude", "Grok"];
+        assert_eq!(planner(&set, None, &both), slot("Grok", "big"));
+        assert_eq!(planner(&set, Some("Claude"), &both), slot("Claude", ""));
+
+        // The one chosen is gone from this computer: the plan does not wait for it.
+        assert_eq!(planner(&set, None, &["Claude"]), slot("Claude", "opus"));
+
+        let installed = |_: &AgentChoice| true;
+        let judge = Site::resolve_plan_agent(&set, None, None, Some("Grok"), &installed);
+        assert_eq!(judge.unwrap().name, "Claude");
+    }
+
+    #[test]
+    fn an_agent_found_but_not_turned_on_plans_only_when_picked() {
+        let set = settings(serde_json::json!({
+            "enabledAgents": ["Claude"],
+            "agent": { "name": "Claude" },
+        }));
+        let here = ["Claude", "Grok"];
+        assert_eq!(planner(&set, None, &here), slot("Claude", ""));
+        assert_eq!(planner(&set, Some("Grok"), &here), slot("Grok", ""));
+
+        let (_, refusal) = planner(&set, Some("Codex"), &here);
+        assert!(refusal.contains("Codex was not found"), "{refusal}");
+
+        // Claude is turned on but missing: no other agent is sent the code unasked.
+        assert_eq!(planner(&set, None, &["Grok"]), slot("Claude", ""));
+
+        let installed = |choice: &AgentChoice| here.contains(&choice.name.as_str());
+        let view = planners_view(&set, &installed);
+        assert_eq!(view.agents, here);
+        assert_eq!(view.planner.unwrap().name, "Claude");
+    }
 }

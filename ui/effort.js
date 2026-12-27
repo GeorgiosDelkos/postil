@@ -108,7 +108,7 @@ export function whoRuns(agent, model, ran) {
 }
 
 // The models `settings` use, each `{ name, model }` once: the tiers' first, then the agent
-// notes go to, the analyzer and the reviewers.
+// notes go to, the analyzer, the planner and the reviewers.
 export function modelsInUse(settings) {
   const tiers = tiersOf(settings);
   const slots = [
@@ -117,6 +117,7 @@ export function modelsInUse(settings) {
     ...(tiers.fast ?? []),
     settings.agent,
     settings.analyzer,
+    settings.planner,
     ...(settings.reviewers ?? []),
   ].filter(Boolean);
   const seen = new Map();

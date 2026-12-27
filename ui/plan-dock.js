@@ -3,7 +3,6 @@
 
 import { confirmPill, iconButton, pill } from "./cockpit-parts.js";
 import { countText, el } from "./dom.js";
-import { agentLogoIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { laneLabel } from "./hub.js";
 import { effortWord } from "./effort.js";
@@ -13,7 +12,8 @@ import {
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
-import { effortSelect, modelSelect, picker, selectBox } from "./settings-controls.js";
+import { plannerSelect } from "./plan-agents.js";
+import { effortSelect, modelSelect } from "./settings-controls.js";
 
 const LAUNCH_LANES = ["easy", "middle", "hard"];
 
@@ -46,34 +46,28 @@ export function planDock({
 
   // Who plans, how much care the work gets once it starts, and what is rarely wanted.
   function buildDrawer(plan) {
-    const { agent, enabled } = plannerOf(plan);
+    const planner = plannerOf(plan);
+    const { agent, model } = planner;
     const nodes = [];
     if (agent) {
-      const choices = enabled.includes(agent) ? enabled : [agent, ...enabled];
       const controls = el("div", "hub-wb-stage-controls plan-agent-controls");
-      const agentSelect = selectBox(
+      const agentCell = plannerSelect(
         `plan-agent-${plan.id}`,
-        "Planner agent",
-        choices.map((name) => [name, name]),
-        agent,
+        planner,
         (next) => void queuePlanPatch(plan.id, () => ({ agent: next, model: null, effort: null })),
       );
-      const agentCell = el("span", "slot-agent");
-      const logo = agentLogoIcon(agent);
-      if (logo) agentCell.append(logo);
-      agentCell.append(picker(agentSelect));
       const modelCell = modelSelect(
         `plan-model-${plan.id}`,
-        { name: agent, model: plan.model ?? null },
+        { name: agent, model },
         models.models[agent],
         (next) => pickModel(plan, agent, next),
       );
       const effortCell = effortSelect(
         `plan-effort-${plan.id}`,
-        { name: agent, model: plan.model ?? null, effort: plan.effort ?? null },
+        { name: agent, model, effort: plan.effort ?? null },
         models.models[agent],
         effortWord(getSettingsView?.()?.settings, "plan"),
-        (effort) => pickEffort(plan, agent, effort),
+        (effort) => pickEffort(plan, planner, effort),
         { of: "the planner" },
       );
       controls.append(agentCell, modelCell, effortCell);

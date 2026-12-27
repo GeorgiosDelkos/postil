@@ -10,6 +10,7 @@ import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { openNewSheet } from "./new-sheet.js";
 import { planActions, sendJson } from "./plan-actions.js";
+import { planAgents, plannerField } from "./plan-agents.js";
 import { planDock } from "./plan-dock.js";
 import {
   PLAN_QUICK_ACTIONS,
@@ -98,6 +99,11 @@ export function planView({
     onError: () => {},
   });
 
+  const agents = planAgents({ onChange: () => render() });
+  const { plannerOf } = agents;
+  // The plan can be read without them: what asks for an agent says what is wrong.
+  const loadAgents = () => void agents.load().catch(() => {});
+
   const actions = planActions({
     ui,
     upsertPlan,
@@ -144,8 +150,11 @@ export function planView({
     const settings = getSettingsView?.()?.settings;
     if (!settings) return;
 
-    const { agent } = plannerOf(plan);
-    models.request(settings, agent ? effortAsk([{ name: agent, model: plan.model ?? null }]) : {});
+    const { agent, model } = plannerOf(plan);
+    if (!agent) return;
+
+    const { customAgents } = settings;
+    models.request({ enabledAgents: [agent], customAgents }, effortAsk([{ name: agent, model }]));
   }
 
   // Another model for `plan`'s planner, which keeps the level picked only when it offers it.
@@ -161,12 +170,12 @@ export function planView({
     }).then(settleEfforts);
   }
 
-  // The level picked for `plan`'s planner, null for Auto.
-  function pickEffort(plan, agent, effort) {
+  // The level picked for `plan`'s planner, null for Auto. It is of the agent and model shown.
+  function pickEffort(plan, { agent, model }, effort) {
     void queuePlanPatch(plan.id, () => {
       ui.effortUnsure.delete(plan.id);
 
-      return { agent, effort };
+      return { agent, model, effort };
     });
   }
 
@@ -176,7 +185,8 @@ export function planView({
       void queuePlanPatch(id, (latest) => {
         if (!ui.effortUnsure.has(id)) return null;
 
-        const view = effortView(models.models[plannerOf(latest).agent], latest.model);
+        const { agent, model } = plannerOf(latest);
+        const view = effortView(models.models[agent], model);
         const { effort, unsure } = carriedEffort(latest.effort, view);
         if (unsure) return null;
 
@@ -325,15 +335,6 @@ export function planView({
 
   function isEditDraftDirty(draft) {
     return Boolean(draft) && differs(draft.base, draft);
-  }
-
-  // The agent that plans: the plan's own, or the one the settings lead to.
-  function plannerOf(plan) {
-    const settings = getSettingsView?.()?.settings;
-    const enabled = settings?.enabledAgents ?? [];
-    const fallback = settings?.modelTiers?.frontier?.[0]?.name ?? settings?.agent?.name;
-
-    return { agent: plan.agent || fallback || enabled[0] || "", enabled };
   }
 
   // What the card of `plan` says of it, and how it looks (`hero`).
@@ -519,9 +520,14 @@ export function planView({
         repos.find((r) => r.path === typed.repo)?.path ||
         (currentRoot && repos.find((r) => r.path === currentRoot)?.path) ||
         repos[0].path;
+      const planner = plannerField({
+        customAgents: getSettingsView?.()?.settings?.customAgents,
+      });
+      createDialogEl.addEventListener("close", planner.close, { once: true });
       openNewSheet({
         dialog: createDialogEl,
         kind: "plan",
+        planner: planner.node,
         repos,
         ...typed,
         repo: initialRepo,
@@ -534,6 +540,7 @@ export function planView({
             title,
             goal,
             labels,
+            ...planner.picked(),
           });
           onPlanCreated?.(created);
           render();
@@ -612,6 +619,7 @@ export function planView({
     }
 
     render();
+    if (hostChanged) loadAgents();
     if (!ui.loaded || ui.dirtyWhenHidden) {
       ui.dirtyWhenHidden = false;
       void load({ background: ui.loaded });
@@ -695,6 +703,7 @@ export function planView({
     invalidateModels() {
       models.reset();
       ui.modelsSeq += 1;
+      if (isRendered()) loadAgents();
       render();
     },
     hasDraft: () => draftTargetPlanId() !== null,

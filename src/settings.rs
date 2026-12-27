@@ -8,10 +8,11 @@
 //! way, so running an older build cannot drop a newer build's settings. A missing file is the
 //! defaults, and the first save creates it.
 //!
-//! The agent notes are sent to, the analyzer, each reviewer and each entry of a capability tier
-//! is a slot: an agent's name and the model it runs (`{"name": "Claude", "model": "opus"}`,
-//! `null` for the agent's own default). With no analyzer, analyses go to the agent notes are
-//! sent to (docs/review-assist.md, "An analysis run").
+//! The agent notes are sent to, the analyzer, the planner, each reviewer and each entry of a
+//! capability tier is a slot: an agent's name and the model it runs
+//! (`{"name": "Claude", "model": "opus"}`, `null` for the agent's own default). With no
+//! analyzer, analyses go to the agent notes are sent to (docs/review-assist.md, "An analysis
+//! run"); with no planner, plans go to the agent a Hard lane plans with.
 //!
 //! How hard the agent thinks is no part of a slot: `effort` gives each job a word, for every
 //! model ([`EffortSettings`]).
@@ -23,9 +24,9 @@
 //!   whatever the case, built-in ones included, and a command of plain words (no quotes)
 //!   whose program is a name on the search path or an absolute path;
 //! - the enabled agents are known agents, each once;
-//! - the agent notes are sent to, the analyzer, every reviewer, and every slot of a capability
-//!   tier (fast, standard, frontier), is an enabled agent. A reviewer may be listed more than
-//!   once: each entry is one independent review;
+//! - the agent notes are sent to, the analyzer, the planner, every reviewer, and every slot of a
+//!   capability tier (fast, standard, frontier), is an enabled agent. A reviewer may be
+//!   listed more than once: each entry is one independent review;
 //! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, launches 1 to 100 a day
 //!   at most when limited, and pauses at a quota threshold of 10 to 100 %; the command that checks
 //!   a repository is one line of at most 1000 characters, and its repository an absolute path;
@@ -47,12 +48,13 @@ use crate::error::{Error, Result};
 use crate::files::{Versioned, other_version, parse_versioned, save_json};
 
 /// The format version this build writes.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
-/// The older version read too: it lacks only `effort`, which takes its defaults, and the next
-/// save writes the file as [`VERSION`] (decided by the owner on 2026-12-23). An older Postil
-/// refuses a file of version 7 by its version, where its `effort` would fail it.
-const VERSION_BEFORE_EFFORT: u32 = 6;
+/// The older versions read too: they lack only `effort` (6) and `planner` (6 and 7), which take
+/// their defaults, and the next save writes the file as [`VERSION`] (decided by the owner on
+/// 2026-12-23, for `effort`). An older Postil refuses a newer file by its version, where the
+/// field it does not know would fail it.
+const VERSIONS_BEFORE: RangeInclusive<u32> = 6..=7;
 
 /// The code font sizes offered, in CSS px. 11 is the smallest Geist Mono size that stays
 /// legible on a non-Retina display; 20 fits about 100 columns in the code pane of a 1440 px
@@ -352,6 +354,9 @@ pub(crate) struct RawSettings {
     /// The agent that analyzes the repository for the map, and its model; `None` for the
     /// agent notes are sent to, with its model.
     analyzer: Option<AgentSlot>,
+    /// The agent that writes the plans of plan mode, and its model; `None` for the one a Hard
+    /// lane plans with.
+    planner: Option<AgentSlot>,
     /// The agents that review the agent's work, in order, each with its model.
     reviewers: Vec<AgentSlot>,
 
@@ -472,6 +477,14 @@ impl Settings {
         }
     }
 
+    /// The agent chosen to write plans, with its command and model; `None` when none is.
+    pub(crate) fn planner(&self) -> Option<AgentChoice> {
+        let slot = self.0.planner.as_ref()?;
+
+        // Never an error: the planner is an enabled agent (`check_choices`).
+        self.slot_choice(slot).ok()
+    }
+
     /// Ordered candidate agents for background read-only Hub issue evaluation: every enabled
     /// `Fast` capability-tier slot first, then the Analyzer, then the default agent, deduplicated
     /// by `(name, model)`.
@@ -493,6 +506,61 @@ impl Settings {
         }
 
         out
+    }
+
+    /// These settings as planning reads them, so that it takes an agent found here with nothing
+    /// set up first: with no agent turned on, the built-in ones `installed` finds are, the first
+    /// as the default. `picked`, the planner the engineer chose for one plan, is turned on too
+    /// when it is a built-in one found here. The slots of agents that are not here go, unless
+    /// none is: starting one then says what is missing.
+    pub(crate) fn for_planning(
+        &self,
+        picked: Option<&str>,
+        installed: &dyn Fn(&AgentChoice) -> bool,
+    ) -> Self {
+        let mut raw = self.0.clone();
+        let found = agents::built_in_found(installed);
+        if raw.enabled_agents.is_empty() {
+            raw.enabled_agents = found.into_iter().map(str::to_owned).collect();
+        } else if let Some(name) = picked
+            && found.contains(&name)
+            && !self.is_enabled(name)
+        {
+            raw.enabled_agents.push(name.to_owned());
+        }
+
+        let mut settings = Self(raw);
+        let here: Vec<String> = settings
+            .enabled_agent_names()
+            .iter()
+            .filter(|name| settings.choice(name, None).is_ok_and(|it| installed(&it)))
+            .cloned()
+            .collect();
+        let Some(first) = here.first() else {
+            return settings;
+        };
+
+        let raw = &mut settings.0;
+        let is_here = |slot: &AgentSlot| here.contains(&slot.name);
+        let tiers = &mut raw.model_tiers;
+        for slots in [
+            &mut raw.reviewers,
+            &mut tiers.fast,
+            &mut tiers.standard,
+            &mut tiers.frontier,
+        ] {
+            slots.retain(is_here);
+        }
+
+        raw.planner = raw.planner.take().filter(is_here);
+        if !raw.agent.as_ref().is_some_and(is_here) {
+            raw.agent = Some(AgentSlot {
+                name: first.clone(),
+                model: None,
+            });
+        }
+
+        settings
     }
 
     /// The reviewers, in order, each with its command and model.
@@ -747,6 +815,10 @@ impl RawSettings {
             self.check_slot(analyzer, |name| format!("{name:?} cannot analyze"))?;
         }
 
+        if let Some(planner) = &self.planner {
+            self.check_slot(planner, |name| format!("{name:?} cannot plan"))?;
+        }
+
         for reviewer in &self.reviewers {
             self.check_slot(reviewer, |name| format!("{name:?} cannot review"))?;
         }
@@ -847,6 +919,7 @@ impl Default for RawSettings {
             enabled_agents: Vec::new(),
             agent: None,
             analyzer: None,
+            planner: None,
             reviewers: Vec::new(),
             agent_memory: None,
             model_tiers: ModelTiers::default(),
@@ -947,8 +1020,8 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
     let shown = file.display();
     let stored: SettingsFile<RawSettings> = parse_versioned(json.as_bytes(), VERSION)
         .or_else(|error| match error {
-            Versioned::Other(VERSION_BEFORE_EFFORT) => {
-                parse_versioned(json.as_bytes(), VERSION_BEFORE_EFFORT)
+            Versioned::Other(version) if VERSIONS_BEFORE.contains(&version) => {
+                parse_versioned(json.as_bytes(), version)
             }
             other => Err(other),
         })
@@ -1052,7 +1125,7 @@ mod tests {
         save(&file, &settings, "").unwrap();
 
         let expected = r#"{
-  "version": 7,
+  "version": 8,
   "settings": {
     "theme": "dark",
     "codeFontSize": 14,
@@ -1077,6 +1150,7 @@ mod tests {
       "name": "Claude",
       "model": "sonnet"
     },
+    "planner": null,
     "reviewers": [
       {
         "name": "Claude",

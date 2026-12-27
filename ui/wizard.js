@@ -50,7 +50,7 @@ export function applyMemoryDefault(draft, memory) {
 // Turns an agent on or off inside the wizard's draft. Unlike the Settings dialog (which refuses
 // turning off an agent that is chosen as the default or a reviewer), the wizard reconciles the
 // draft automatically: turning off the default moves it to the next enabled agent (or null) and
-// removes it from reviewers and from the analyzer; turning on an agent while none is chosen
+// removes it from reviewers, the analyzer and the planner; turning on an agent while none is chosen
 // picks it as the default.
 // An agent that becomes the default runs its own default model.
 export function toggleWizardAgent(draft, name, enabled) {
@@ -68,9 +68,10 @@ export function toggleWizardAgent(draft, name, enabled) {
 
   // Analyses then go to the default agent.
   const analyzer = draft.analyzer?.name === name ? null : (draft.analyzer ?? null);
+  const planner = draft.planner?.name === name ? null : (draft.planner ?? null);
   const modelTiers = draft.modelTiers ? mapTierSlots(draft.modelTiers, without) : draft.modelTiers;
 
-  return { ...draft, enabledAgents, agent, analyzer, reviewers, modelTiers };
+  return { ...draft, enabledAgents, agent, analyzer, planner, reviewers, modelTiers };
 }
 
 // Adds or edits a custom agent in the wizard's draft. Returns `{ settings }` or `{ error }`.
@@ -158,6 +159,12 @@ export function wizardSummary(draft, models) {
       label: "Agents",
       value: draft.enabledAgents.length ? draft.enabledAgents.join(", ") : "None",
       muted: draft.enabledAgents.length === 0,
+    },
+    {
+      icon: "plan",
+      label: "Plans",
+      value: draft.planner ? slot(draft.planner) : "Automatic",
+      muted: !draft.planner,
     },
     {
       icon: "bolt",

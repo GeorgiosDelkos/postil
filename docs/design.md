@@ -589,7 +589,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hub-answer.js`, `ui/hub-answer-gate.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302), and the plan as it draws it. |
 | `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
-| `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-dock.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
+| `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-agents.js`, `ui/plan-dock.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/work-tree-nav.js`, `ui/work-tree-node.js`, `ui/work-tree-pipeline.js`, `ui/work-tree-review.js`, `ui/work-tree-runs.js`, `ui/work-tree-thread.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-gate.js`, `ui/runs-view-parts.js`, `ui/runs-view-thread.js`, `ui/runs-view-turns.js`, `ui/work-summary.js`, `ui/pr-review-cards.js`, `ui/pr-review-diff.js`, `ui/pr-review-drafts.js`, `ui/pr-review-editor.js`, `ui/pr-review-panel.js`, `ui/pr-review-post.js`, `ui/notes-panel.js`, `ui/notes-panel-{edit,list,run}.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-only-here.js`, `ui/run-tab.js`, `ui/run-dialog.js`, `ui/run-dialog-actions.js`, `ui/run-dialog-follow.js`, `ui/run-dialog-parts.js`, `ui/run-dialog-review.js`, `ui/run-dialog-steps.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
@@ -3721,13 +3721,15 @@ height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start wit
 reopens the last project, the agents above, and whether agents get team memory
 (`agentMemory`, docs/review-assist.md, "Milestone 9: team memory").
 
-The file is format version 7: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
+The file is format version 8: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
 `null` for the agent's default), `analyzer` a slot or `null` (analyses then go to `agent`, on
-its model), `reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
+its model), `planner` a slot or `null` (plans then go to the agent a Hard lane plans with),
+`reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
 tiers, the word of each job (`effort`, section "Effort per job"), the lane and Hub settings, and the proactive Hub and Autopilot settings,
 `autopilot`. Each slot names an enabled agent, so an agent in use cannot be turned
-off or removed. A file of version 6, from before `effort`, is read with the default words and
-written as version 7 by the next save (decided by the owner on 2026-12-23). A file of any other
+off or removed. A file of version 6, from before `effort`, or 7, from before `planner`, is
+read with their defaults and written as version 8 by the next save (decided by the owner on
+2026-12-23, for `effort`). A file of any other
 version, older or newer, is not read and not written over:
 the defaults are in effect and saving is off until Reset. A model id is 1 to 200 characters with no space at either end and no control
 character; whether the agent offers it is checked when a run starts (section "Runs").

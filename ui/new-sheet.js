@@ -23,6 +23,7 @@ const KINDS = {
 // one chosen. `create({ repo, title, body, labels, start })` makes it, `start` whether a plan is
 // to be drafted at once, and `switchKind(typed)` opens the sheet again as the other kind with
 // what was typed, `{ repo, title, body, labels }`. An issue has no title: all of it is `body`.
+// `planner` is the plan's row for who plans it (`plannerField`, plan-agents.js).
 export function openNewSheet({
   dialog,
   kind,
@@ -33,6 +34,7 @@ export function openNewSheet({
   labels = [],
   create,
   switchKind = null,
+  planner = null,
 }) {
   const now = KINDS[kind];
   const whole = kind === "issue";
@@ -122,7 +124,9 @@ export function openNewSheet({
     dialog,
     title: now.title,
     middle,
-    fields: whole ? [bodyField, said, labelsField] : [titleField, bodyField, labelsField],
+    fields: whole
+      ? [bodyField, said, labelsField]
+      : [titleField, bodyField, ...(planner ? [planner] : []), labelsField],
     tools,
     action: whole ? "Write it" : "Create",
     actionBusy: whole ? "Starting…" : "Creating…",
