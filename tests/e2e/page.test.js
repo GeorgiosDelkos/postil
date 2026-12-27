@@ -15990,10 +15990,17 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     url: `https://github.com/o/r/pull/55#${id}`,
     ...more,
   });
+  const answerable = (id) => ({ id, canReply: true, canSettle: true });
+  const ofTheFirst = {
+    path: "long.txt",
+    line: 40,
+    replyTo: "c1",
+    thread: answerable("T1"),
+  };
   let said = [
-    comment("c1", "Why **here**?", { path: "long.txt", line: 40 }),
-    comment("c2", "Because.", { path: "long.txt", line: 40, replyTo: "c1", author: "bob" }),
-    comment("c3", "A typo", { path: "ci.yml", line: 1, resolved: true }),
+    comment("c1", "Why **here**?", { path: "long.txt", line: 40, thread: answerable("T1") }),
+    comment("c2", "Because.", { ...ofTheFirst, author: "bob" }),
+    comment("c3", "A typo", { path: "ci.yml", line: 1, resolved: true, thread: answerable("T3") }),
     comment("c5", "Gone now", { path: "long.txt", line: 7, outdated: true }),
     comment("c6", "Far down", { path: "long.txt", line: 590 }),
     comment("c7", "Was it wrong?", { path: "ci.yml", line: 1, before: true }),
@@ -16128,6 +16135,57 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   said = later;
   await talk.locator("button", { hasText: "Try again" }).click();
   await talk.locator(".brief-says").waitFor({ state: "detached" });
+
+  // A reply is written in the conversation: one refused keeps its words, one posted is read back.
+  const answers = [];
+  let isRefused = true;
+  await page.route(/\/api\/pr\/(reply|resolve)/, (route) => {
+    const sent = route.request().postDataJSON();
+    answers.push(sent);
+    if (isRefused) return route.fulfill({ status: 502, body: "gh is offline" });
+
+    said =
+      sent.thread === undefined
+        ? [...said, comment("c12", sent.body, ofTheFirst)]
+        : said.map((each) => (each.id === "c1" ? { ...each, resolved: true } : each));
+
+    return route.fulfill({ json: { ok: true } });
+  });
+  const asking = talk.locator(".brief-thread", { hasText: "Why here?" });
+  await asking.locator("button", { hasText: "Reply" }).click();
+  assert.equal(await asking.locator("button", { hasText: "Post reply" }).isDisabled(), true);
+  await page.keyboard.type("Moved it");
+  await page.keyboard.press("Meta+Enter");
+  await asking.getByText("Not done: gh is offline").waitFor();
+  assert.equal(await asking.locator("textarea").inputValue(), "Moved it");
+  const focusKey = () => page.evaluate(() => document.activeElement.dataset.focusKey);
+  assert.equal(await focusKey(), "brief-reply-text:T1");
+  isRefused = false;
+  await asking.locator("button", { hasText: "Post reply" }).click();
+  await asking.locator(".is-reply", { hasText: "Moved it" }).waitFor();
+  assert.equal(await asking.locator("textarea").count(), 0);
+  assert.deepEqual(answers.at(-1), { number: 55, comment: "c1", body: "Moved it" });
+
+  // One refused leaves the keyboard on its own button. A call that failed and was done all the
+  // same, as one timed out may be, did not fail.
+  isRefused = true;
+  await asking.locator("button", { hasText: "Resolve" }).press("Enter");
+  await asking.getByText("Not done: gh is offline").waitFor();
+  assert.equal(await focusKey(), "brief-settle:T1");
+  await asking.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Late");
+  said = [...said, comment("c13", "Late", ofTheFirst)];
+  await page.keyboard.press("Meta+Enter");
+  await asking.locator(".is-reply", { hasText: "Late" }).waitFor();
+  assert.equal(await asking.locator("textarea").count(), 0);
+  assert.equal(await asking.getByText("Not done").count(), 0);
+  isRefused = false;
+
+  // Resolved, it is among those dealt with, where it can be opened again.
+  await asking.locator("button", { hasText: "Resolve" }).click();
+  const settled = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
+  await settled.locator("button", { hasText: "Open again" }).waitFor();
+  assert.deepEqual(answers.at(-1), { number: 55, thread: "T1", resolved: true });
 
   await step("merge").click();
   const dock = hub.locator(".dock-acts");

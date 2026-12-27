@@ -174,6 +174,8 @@ fn startup_repo(
 const REPO_ROUTES: &[&str] = &[
     "/api/pr/merge",
     "/api/pr/review",
+    "/api/pr/reply",
+    "/api/pr/resolve",
     "/api/lane/start",
     "/api/lane/resolve-conflicts",
     "/api/lane/gate/approve",

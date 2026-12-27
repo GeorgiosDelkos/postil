@@ -2,7 +2,6 @@
 //! `gh` keeps the engineer's sign-in, finds the repository from the checkout's remotes, and
 //! knows GitHub Enterprise hosts; Postil holds no token of its own.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
@@ -345,6 +344,9 @@ pub(crate) struct GhPrComment {
     /// Whether its conversation is resolved on GitHub. Only [`pr_comments`] reads it.
     #[serde(default)]
     pub(crate) resolved: bool,
+    /// Its conversation, for an inline comment. Only [`pr_comments`] reads it.
+    #[serde(default)]
+    pub(crate) thread: Option<GhPrThread>,
 }
 
 /// What others said of a pull request, for the one who reviews it.
@@ -1474,15 +1476,18 @@ pub(crate) fn pr_talk(
         let mut out = inline
             .join()
             .expect("the inline comments thread does not panic")?;
-        let (resolved, mut talk) = standing
+        let (threads, mut talk) = standing
             .join()
             .expect("the resolved comments thread does not panic")?;
         for comment in &mut out {
-            comment.resolved = resolved.contains(&comment.id)
-                || comment
-                    .reply_to
-                    .as_ref()
-                    .is_some_and(|first| resolved.contains(first));
+            let first = comment.reply_to.as_ref();
+            let found = threads
+                .get(&comment.id)
+                .or_else(|| first.and_then(|first| threads.get(first)));
+            if let Some((thread, resolved)) = found {
+                comment.resolved = *resolved;
+                comment.thread = Some(thread.clone());
+            }
         }
         out.extend(conversation?);
         talk.comments = out;
@@ -1494,9 +1499,9 @@ pub(crate) fn pr_talk(
 /// How many pages of a hundred conversations are read of a pull request, at most.
 const MAX_THREAD_PAGES: usize = 20;
 
-/// The ids ([`GhPrComment::id`]) of the first hundred comments of each resolved conversation on the
-/// diff of PR `number`, the later ones being replies to the first, and where its reviews stand, a
-/// [`GhPrTalk`] without comments: only GraphQL says either.
+/// By the id ([`GhPrComment::id`]) of each of its first hundred comments, the later ones being
+/// replies to the first, every conversation on the diff of PR `number` with whether it is resolved,
+/// and where its reviews stand, a [`GhPrTalk`] without comments: only GraphQL says either.
 ///
 /// # Errors
 ///
@@ -1506,20 +1511,21 @@ fn fetch_standing(
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Result<(HashSet<String>, GhPrTalk)> {
+) -> Result<(Threads, GhPrTalk)> {
     let repo = resolve_repo(program, dir, search_path)?;
     let unread = || Error::GitHub {
         command: "gh api graphql".to_owned(),
         message: format!("which comments of #{number} are resolved could not be read"),
     };
     let (owner, name) = repo.slug.split_once('/').ok_or_else(unread)?;
-    let mut resolved = HashSet::new();
+    let mut found = Threads::new();
     let mut after = String::new();
     for _ in 0..MAX_THREAD_PAGES {
         let query = format!(
             "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ \
              headRefOid viewerDidAuthor reviewThreads(first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} \
-             nodes {{ isResolved comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
+             nodes {{ id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve \
+             comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
              latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
              authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
              reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
@@ -1540,21 +1546,18 @@ fn fetch_standing(
             }));
         };
         for thread in nodes {
-            if thread["isResolved"].as_bool() != Some(true) {
-                continue;
-            }
-
+            let known = conversation::thread_of(thread);
             let comments = thread["comments"]["nodes"].as_array();
             let ids = comments
                 .into_iter()
                 .flatten()
                 .filter_map(|comment| comment["databaseId"].as_u64());
-            resolved.extend(ids.map(inline_id));
+            found.extend(ids.map(|id| (inline_id(id), known.clone())));
         }
 
         let page = &threads["pageInfo"];
         if page["hasNextPage"].as_bool() != Some(true) {
-            return Ok((resolved, reviews_of(pull)));
+            return Ok((found, reviews_of(pull)));
         }
 
         let cursor = page["endCursor"].as_str().ok_or_else(unread)?;
@@ -1651,6 +1654,7 @@ fn fetch_inline_pr_comments(
                     .and_then(Value::as_u64)
                     .map(inline_id),
                 resolved: false,
+                thread: None,
             })
         })
         .collect())
@@ -1729,6 +1733,7 @@ fn conversation_comments(
                 is_review_comment: false,
                 reply_to: None,
                 resolved: false,
+                thread: None,
             })
         })
         .collect()
@@ -1849,6 +1854,8 @@ mod check_runs;
 mod ci_log;
 use check_runs::latest_checks;
 pub(crate) mod closing;
+pub(crate) mod conversation;
+use conversation::{GhPrThread, Threads};
 mod reviews;
 use reviews::resolve_repo;
 #[cfg(test)]

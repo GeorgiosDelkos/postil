@@ -1902,7 +1902,8 @@ fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
     let threads = |page: &str| {
         format!(
             r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"pageInfo":{page},
-            "nodes":[{{"isResolved":true,"comments":{{"nodes":[{{"databaseId":1}}]}}}},
+            "nodes":[{{"id":"T1","isResolved":true,"viewerCanReply":true,"viewerCanResolve":true,
+            "viewerCanUnresolve":false,"comments":{{"nodes":[{{"databaseId":1}}]}}}},
             {{"isResolved":true,"comments":{{"nodes":[{{"databaseId":5}}]}}}},
             {{"isResolved":false,"comments":{{"nodes":[{{"databaseId":2}}]}}}}]}}}}}}}}}}"#
         )
@@ -1920,6 +1921,11 @@ fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
     ];
     assert_eq!(resolved, want);
     assert_eq!(listed[2].reply_to.as_deref(), Some("rc-1"));
+    let thread = listed[2].thread.as_ref().unwrap();
+    assert_eq!(
+        (thread.id.as_str(), thread.can_reply, thread.can_settle),
+        ("T1", true, false)
+    );
 
     // Not known for all: a resolved one would read as still to address.
     let endless = threads(r#"{"hasNextPage":true,"endCursor":"c\"1"}"#);
@@ -1932,6 +1938,37 @@ fn a_comment_is_resolved_with_its_conversation_or_none_is_listed() {
     gh.answer("api-graphql", refused, "", 1);
     let said = read().unwrap_err().to_string();
     assert!(said.contains("not yours to read"), "{said}");
+}
+
+#[test]
+fn a_conversation_is_resolved_once_github_says_so() {
+    let gh = FakeGh::new("gh-settle");
+    gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+    let settle = |resolved| {
+        conversation::settle_thread(&gh.program(), gh.dir(), search(), (9, "T\"1"), resolved)
+    };
+
+    // One answer for both calls: whose conversation it is, and that it is resolved.
+    let done = |slug: &str| {
+        format!(
+            r#"{{"data":{{"node":{{"pullRequest":{{"number":9,"repository":{{"nameWithOwner":"{slug}"}}}}}},
+            "resolveReviewThread":{{"thread":{{"isResolved":true}}}}}}}}"#
+        )
+    };
+    gh.answer("api-graphql", &done("else/r"), "", 0);
+    assert!(matches!(settle(true), Err(Error::BadRequest(_))));
+    assert!(!gh.calls().join("\n").contains("mutation"));
+
+    gh.answer("api-graphql", &done("O/r"), "", 0);
+    settle(true).unwrap();
+    let asked = gh.calls().join("\n");
+    assert!(asked.contains(r#"threadId: "T\"1""#), "{asked}");
+    assert!(settle(false).is_err());
+
+    let refused = r#"{"data":{"resolveReviewThread":null},"errors":[{"message":"not yours"}]}"#;
+    gh.answer("api-graphql", refused, "", 1);
+    let said = settle(true).unwrap_err().to_string();
+    assert!(said.contains("not yours"), "{said}");
 }
 
 #[test]

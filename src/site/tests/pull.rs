@@ -890,6 +890,42 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
     drop(repo);
 }
 
+/// A conversation on the lines of any followed repository's pull request is answered there, never
+/// on one the Hub does not list, and is resolved only once GitHub says so.
+#[test]
+fn a_conversation_is_answered_on_a_pull_request_the_hub_lists() {
+    let (_repo, site, _nudges, gh, _bare) = published("pull-answers");
+    let other = TempRepo::new("pull-answers-other");
+    other.write("b.txt", "b\n");
+    other.commit();
+    hub_lists_pull(&site, &other.root, 9, "def");
+    let ask = |route: &str, request: serde_json::Value| {
+        let route = in_repo(&format!("postil://localhost/api/pr/{route}"), &other.root);
+
+        post(&site, &route, &request.to_string())
+    };
+    let reply = |number: u64, comment: &str| {
+        let request = serde_json::json!({ "number": number, "comment": comment, "body": "Yes" });
+
+        ask("reply", request)
+    };
+
+    let (status, body) = reply(9, "rc-4");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (number, comment) in [(8, "rc-4"), (9, "rv-0"), (9, "rc-4/../5")] {
+        assert_eq!(reply(number, comment).0, StatusCode::BAD_REQUEST);
+    }
+
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    let posted: Vec<_> = calls.lines().filter(|call| call.contains("POST")).collect();
+    assert_eq!(posted.len(), 1, "{calls}");
+    assert!(posted[0].contains("/pulls/9/comments/4/replies"), "{calls}");
+
+    // The fake `gh` says nothing of a conversation: not known to be resolved is not resolved.
+    let settle = serde_json::json!({ "number": 9, "thread": "T1", "resolved": true });
+    assert_ne!(ask("resolve", settle).0, StatusCode::OK);
+}
+
 /// `gh pr merge` ends well when it only queued the pull request: nothing is recorded as merged
 /// or cleaned up, by a thread's merge or by number, until GitHub merges it.
 #[test]
