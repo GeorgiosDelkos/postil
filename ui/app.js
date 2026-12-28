@@ -786,6 +786,7 @@ const welcome = welcomeScreen({
   beforeSwitch: () => files.flushPendingSave(),
   onSwitch: showProjects,
   goBack: leaveProjects,
+  canGoBack: () => isFromHub || state.projectOpen,
   onRecentRemoved: (path) => hub.recentRemoved(path),
   onToggle() {
     if (!welcome.isShown()) isFromHub = false;

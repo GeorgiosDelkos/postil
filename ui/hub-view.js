@@ -11,7 +11,7 @@ import { answerSheet } from "./hub-answer.js";
 import { hubBar } from "./hub-bar.js";
 import { RANGE_KEY, hubHome } from "./hub-home.js";
 import { itemActions } from "./hub-item-actions.js";
-import { itemPage } from "./hub-item-page.js";
+import { itemPage, writesInPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
 import { launchParts } from "./hub-launch.js";
 import { hubLoading } from "./hub-load.js";
@@ -22,7 +22,7 @@ import { hubShell } from "./hub-shell.js";
 import { stagePages } from "./hub-stage-page.js";
 import { hubState } from "./hub-state.js";
 import { triageParts } from "./hub-triage.js";
-import { hubWork } from "./hub-work.js";
+import { hubWork, isListed } from "./hub-work.js";
 import { issueWriting } from "./hub-writing.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { forgetArmed } from "./second-click.js";
@@ -401,9 +401,10 @@ export function hubView({
       models.request(settingsView.settings, effortAsk(slots));
     }
 
-    work.pruneItemMaps(model);
-    const selected = work.activeUnifiedItem(model) ?? keptWhileWriting(dom);
+    const active = work.activeUnifiedItem(model);
+    const selected = keptWhileWriting(dom, active) ?? active;
     if (selected !== ui.keptItem) ui.keptItem = null;
+    work.pruneItemMaps(model);
     ui.drawnItem = selected;
     tellIfGone(ui.keptItem ? null : selected);
     keepSelection(selected);
@@ -434,15 +435,24 @@ export function hubView({
     }
   }
 
-  // The item of the open page when it is listed no more while the engineer writes in it: its page
-  // stays until they leave it. Taken away, the keys they go on typing would press what comes in
-  // its place. Null while they write nothing.
-  function keptWhileWriting(dom) {
+  // The item of the open page when GitHub lists it no more while the engineer writes in it: its
+  // page stays until they leave it. Taken away, the keys they go on typing would press what comes
+  // in its place. Null while they write nothing. `active` is what is left of the item, or null:
+  // the work here on it, whose own page has no place for a review, but the box of its agent.
+  function keptWhileWriting(dom, active) {
     const item = ui.drawnItem;
     if (!item || item.id !== ui.selectedId) return null;
+    if (active && (isListed(active) || !isListed(item))) return null;
 
     const box = document.activeElement;
     if (!box?.matches("textarea, input") || !dom.itemView.contains(box)) return null;
+    if (active && !writesInPage(dom)) return null;
+
+    // It stays on the stage and the side it shows, with the box, once the box is left too.
+    if (ui.keptItem !== item && ui.shownStage?.id === item.id && writesInPage(dom)) {
+      ui.manualStageByItem.set(item.id, ui.shownStage.stageId);
+      ui.reviewSubModeByItem.set(item.id, "ci");
+    }
 
     ui.keptItem = item;
 

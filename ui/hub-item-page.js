@@ -24,6 +24,14 @@ import { summarizePostFixReview } from "./review-standing.js";
 import { inspectedStage } from "./timeline-model.js";
 import { uiIcon } from "./ui-icons.js";
 
+// Whether the engineer writes in the open item's own page, and not in the Work or Plan view
+// mounted in it.
+export function writesInPage(dom) {
+  const box = document.activeElement;
+
+  return Boolean(box?.matches("textarea, input") && dom.wbScroll.contains(box));
+}
+
 // `work` is the Hub's items (hub-work.js), `renderStagePage` draws a stage's own page,
 // `mergeSays` what a merge from it says (hub-merge.js), and `nextKey` names what waits next.
 export function itemPage({
@@ -71,29 +79,40 @@ export function itemPage({
   // Draws the stages of `selected` and, under them, the one shown.
   function renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds = null) {
     const timeline = selected.timeline;
-    const manualStageId = ui.manualStageByItem.get(selected.id) ?? null;
+    // Written in, the page keeps its stage and its side until the engineer picks another: one
+    // that came by itself would take the box away.
+    const picked = ui.stagePickedFor === selected.id;
+    const isHeld = !picked && ui.shownStage?.id === selected.id && writesInPage(dom);
+    const manualStageId = isHeld
+      ? ui.shownStage.stageId
+      : (ui.manualStageByItem.get(selected.id) ?? null);
     const activeStage = inspectedStage(timeline, manualStageId);
     dom.spine.render(selected.id, timeline, activeStage);
     ui.shownStage = { id: selected.id, lane: laneOf(selected), stageId: activeStage?.id ?? null };
-    const picked = ui.stagePickedFor === selected.id;
     ui.stagePickedFor = null;
 
     const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
-    const reviewSubMode =
-      ui.reviewSubModeByItem.get(selected.id) ??
-      reviewSubModeFor(selected, activeStage, { localPipelineIds });
+    const reviewSubMode = isHeld
+      ? "ci"
+      : (ui.reviewSubModeByItem.get(selected.id) ??
+        reviewSubModeFor(selected, activeStage, { localPipelineIds }));
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
-    const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
+    const choseFix = isHeld
+      ? { pipelineId: selected.unpushedFix?.pipelineId, shown: false }
+      : ui.fixShownByItem.get(selected.id);
+    const fix = fixNoticeOf(selected, activeStage, choseFix);
     // Gone, pushed or let go of: a later fix starts from where its push leads again.
     if (!fix) ui.fixShownByItem.delete(selected.id);
     const embeddedTarget = fix?.shown
       ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
-      : resolveEmbeddedTarget(selected, activeStage, {
-          planSubMode,
-          reviewSubMode,
-          mergeSubMode,
-          localPipelineIds,
-        });
+      : isHeld
+        ? null
+        : resolveEmbeddedTarget(selected, activeStage, {
+            planSubMode,
+            reviewSubMode,
+            mergeSubMode,
+            localPipelineIds,
+          });
     const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
       localPipelineIds,
     });
@@ -412,7 +431,7 @@ export function itemPage({
 
     ui.noticeDigest = digest;
     const what = { pr: "pull request", issue: "issue" }[selected.kind] ?? "work";
-    const says = `This ${what} is no longer on the Hub. The page stays until you leave it`;
+    const says = `This ${what} is not listed any more. The page stays until you leave it`;
     const row = plainButton("sheet-row is-link tone-you");
     row.dataset.focusKey = "kept-notice";
     row.append(

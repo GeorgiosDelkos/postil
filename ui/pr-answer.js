@@ -42,16 +42,29 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
     if (!states.has(id)) states.set(id, { text: "", isOpen: false, doing: null, error: null });
 
     const state = states.get(id);
-    const kept = keptDrafts().get(id) ?? "";
-    // Written further, or posted, in another window.
-    const isOther = kept !== (state.text.trim() ? state.text : "");
-    if (isOther && !state.doing) Object.assign(state, { text: kept, isOpen: Boolean(kept) });
+    const theirs = otherText(id, state);
+    if (theirs !== null) Object.assign(state, { text: theirs, isOpen: Boolean(theirs) });
 
     return state;
   }
 
-  // Whether a reply to `talk`, a conversation, is being written.
-  const isWriting = ([{ thread }]) => Boolean(thread?.canReply && stateOf(thread.id).isOpen);
+  // What another window made of the reply `state` holds, "" once it posted it, or null when it
+  // is the same here.
+  function otherText(id, state) {
+    const kept = keptDrafts().get(id) ?? "";
+    const isOther = kept !== (state.text.trim() ? state.text : "");
+
+    return isOther && !state.doing ? kept : null;
+  }
+
+  // Whether a reply to `talk`, a conversation, is being written. It only looks: the box on screen
+  // would not show words taken over from another window here, and post them.
+  function isWriting([{ thread }]) {
+    const state = states.get(thread?.id);
+    if (!thread?.canReply || !state) return false;
+
+    return Boolean(otherText(thread.id, state) ?? state.isOpen);
+  }
 
   // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
   function answerRow(item, talk) {

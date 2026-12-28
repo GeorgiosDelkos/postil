@@ -24,7 +24,7 @@ const ARRIVE_MS = 900;
 // screen hides; `onToggle()` runs as it shows or hides; `onQuestionDropped(path)` runs when the
 // run question about opening `path` is left unanswered; `projectState()` says how the open
 // project stands, `{ tone, text }`. `onSwitch()` shows this screen when the project's name is
-// clicked, and `goBack()` leaves it for what it was shown over.
+// clicked, and `goBack()` leaves it for what it was shown over, when `canGoBack()`.
 
 export function welcomeScreen({
   state,
@@ -35,6 +35,7 @@ export function welcomeScreen({
   beforeSwitch,
   onSwitch = null,
   goBack = null,
+  canGoBack = () => state.projectOpen,
   onQuestionDropped = () => {},
   onRecentRemoved = () => {},
   onToggle = () => {},
@@ -55,6 +56,7 @@ export function welcomeScreen({
     openProject: (path) => requestProject("api/open", path),
     chooseFolder,
     goBack: goBack ?? (() => hideWelcome()),
+    canGoBack,
     onRead: drawGreeting,
     onRemoved: onRecentRemoved,
   });

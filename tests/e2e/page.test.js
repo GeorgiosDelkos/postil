@@ -16943,6 +16943,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.keyboard.type("first");
   assert.equal(await which.locator("textarea").inputValue(), "The first");
 
+  // What another window wrote there meanwhile is not posted for what this one shows.
+  await page.evaluate(() => localStorage.setItem("postil.replies", '[["D0","Not shown"]]'));
+  await page.evaluate(() => window.postil.hubChanged());
+  await page.waitForTimeout(300);
+  const shownReply = await which.locator("textarea").inputValue();
+  isRefused = true;
+  await which.locator("button", { hasText: "Post reply" }).click();
+  await which.getByText("Not done: gh is offline").waitFor();
+  assert.equal(answers.at(-1).body, shownReply);
+  isRefused = false;
+  await which.locator("textarea").fill("The first");
+
   // Closed, it goes behind Show all, which has the keyboard then and goes on with the first
   // conversation that was not listed.
   await page.keyboard.press("Escape");
@@ -17005,6 +17017,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   );
 
   // Merged by a teammate while words are typed in it, its page stays until it is left.
+  await step("triage").click();
   const words = own.locator("textarea").last();
   await words.focus();
   await page.keyboard.type("One ");
@@ -17012,9 +17025,12 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   items = items.filter((each) => each.number !== 55);
   await page.evaluate(() => window.postil.hubChanged());
   const kept55 = hub.locator('[data-focus-key="kept-notice"]');
-  await kept55.getByText("This pull request is no longer on the Hub").waitFor();
+  await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("last word");
   assert.equal(await words.inputValue(), "One last word");
+  assert.equal(await step("triage").getAttribute("aria-current"), "step");
+  await step("merge").click();
+  assert.equal(await step("merge").getAttribute("aria-current"), "step");
   await kept55.click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
   items = open55;
