@@ -254,7 +254,9 @@ Rules for this app:
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
   home, and the signal over the dock says that the pull request is merged, from whichever Merge
   it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
-  `tellMerged`), as one that left the list may have been closed. With words of the engineer's own
+  `tellMerged`), as one that left the list may have been closed. The page of a pull request or an
+  issue that ended elsewhere goes home too, and the signal says how it ended, with View on GitHub
+  (`tellGone`). With words of the engineer's own
   review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
   and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
