@@ -727,7 +727,7 @@ impl fmt::Display for Error {
             ),
             Self::WriteKept { path, source } => write!(
                 f,
-                "cannot keep it in {} ({source}); it stays in this window until it closes",
+                "cannot keep it in {} ({source}); it stays in this window until it closes or opens another project",
                 path.display()
             ),
             Self::AgentNotFound { program } => write!(

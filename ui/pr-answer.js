@@ -4,12 +4,20 @@
 import { pill } from "./cockpit-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
 import { postText } from "./hub-load.js";
-import { changeKept, keptMark, keptValue } from "./kept.js";
+import {
+  changeKept,
+  claimKept,
+  isPostedElsewhere,
+  keptMark,
+  keptValue,
+  releaseKept,
+} from "./kept.js";
 
-// The reply not posted yet, by conversation.
+// The reply not posted yet, by conversation: `{ text }`.
 const STORE = "replies";
 
-const keepDraft = (id, text) => changeKept(STORE, id, () => (text.trim() ? text : null));
+const keepDraft = (id, text) =>
+  changeKept(STORE, id, (kept) => (text.trim() || kept?.posting ? { ...kept, text } : null));
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
 // they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
@@ -33,7 +41,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
   // What another window made of the reply `state` holds, "" once it posted it, or null when it
   // is the same here.
   function otherText(id, state) {
-    const kept = keptValue(STORE, id) ?? "";
+    const kept = keptValue(STORE, id)?.text ?? "";
     const isOther = kept !== (state.text.trim() ? state.text : "");
 
     return isOther && !state.doing ? kept : null;
@@ -70,6 +78,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       Object.assign(state, { doing, error: null });
       show();
       try {
+        if (doing === "reply") await claimKept(STORE, thread.id);
         await postText(`${route}?repo=${encodeURIComponent(item.repoPath)}`, {
           number: item.number,
           ...body,
@@ -77,6 +86,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         done();
       } catch (error) {
         state.error = errorText(error);
+        if (doing === "reply") releaseKept(STORE, thread.id, (kept) => (kept?.text ? kept : null));
       }
 
       // This row says what is being done until GitHub was read. A call that gave up waiting may
@@ -94,7 +104,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         if (doing !== "reply") return;
 
         // What another window wrote meanwhile stays.
-        changeKept(STORE, thread.id, (kept) => (kept === body.body ? null : kept));
+        releaseKept(STORE, thread.id, (kept) => (kept?.text === body.body ? null : kept));
         Object.assign(state, { text: "", isOpen: false });
       }
     }
@@ -152,7 +162,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       const area = el("textarea", "field");
       area.rows = 2;
       area.value = state.text;
-      area.readOnly = Boolean(state.doing);
+      area.readOnly = Boolean(state.doing) || isPostedElsewhere(STORE, thread.id);
       area.placeholder = "Your reply";
       area.setAttribute("aria-label", "Your reply");
       area.dataset.focusKey = keys.text;
@@ -179,11 +189,12 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
 
     function show() {
       const { doing, isOpen, text, error } = state;
-      const isBusy = Boolean(doing);
+      const isElsewhere = isPostedElsewhere(STORE, thread.id);
+      const isBusy = Boolean(doing) || isElsewhere;
       const acts = el("div", "brief-answer-acts");
       const nodes = [];
       if (thread.canReply && isOpen) {
-        const label = doing === "reply" ? "Posting…" : "Post reply";
+        const label = doing === "reply" || isElsewhere ? "Posting…" : "Post reply";
         const post = pill(label, send, {
           icon: "ask",
           key: `brief-reply-post:${thread.id}`,

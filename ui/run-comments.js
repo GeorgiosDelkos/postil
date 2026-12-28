@@ -3,7 +3,7 @@
 // follow-up. Postil keeps them, between launches too (kept.js), until they are sent or the thread
 // ends. Nothing here draws, so `node --test` runs it.
 
-import { changeKept, keptValue, keptValues } from "./kept.js";
+import { changeKept, keptValue, keptValues, newId } from "./kept.js";
 import { lineOnly } from "./patch.js";
 import { runNumber, threadEnd, threadRoot } from "./run-threads.js";
 import { isPipelineActive } from "./runs-overview.js";
@@ -85,17 +85,15 @@ export function runComments({ repo }) {
   return {
     list,
 
-    // Adds `comment`, or with the `id` of one kept, puts it in its place.
+    // Adds `comment`, or with the `id` of one kept, puts it in its place. No id is given twice:
+    // another window may have sent the one being edited, and written others since.
     save(target, comment) {
-      keep(target, (kept) => {
-        if (kept.some(({ id }) => id === comment.id)) {
-          return kept.map((each) => (each.id === comment.id ? comment : each));
-        }
-
-        const last = Math.max(0, ...kept.map(({ id }) => id));
-
-        return [...kept, { ...comment, id: last + 1 }];
-      });
+      const saved = { ...comment, id: comment.id ?? newId() };
+      keep(target, (kept) =>
+        kept.some(({ id }) => id === saved.id)
+          ? kept.map((each) => (each.id === saved.id ? saved : each))
+          : [...kept, saved],
+      );
     },
 
     // Takes out the comments that still read as `gone` do: one edited meanwhile stays.

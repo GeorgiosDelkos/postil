@@ -10,7 +10,8 @@ import { fetchJson, postJson } from "./hub-load.js";
 
 // By `idOf(store, key)`: the `text` Postil has, null for none, as last read; the `changes` it does
 // not have yet; the `value` they make of it, or undefined until it is asked for; whether one is
-// being sent; and when it was last answered (`answeredAt`, of `answers`).
+// being sent, and `sent`, which resolves once that ended; and when it was last answered
+// (`answeredAt`, of `answers`).
 const entries = new Map();
 // How often another window's changes were read, by store and by entry.
 const marks = new Map();
@@ -18,6 +19,14 @@ const listeners = [];
 let answers = 0;
 let reading = null;
 let isFailing = false;
+let watching = null;
+// This window's posts under way, by what `claimKept` names them.
+const claims = new Set();
+// How long after its start a post another window has under way counts as one that never ended, its
+// window closed: longer than GitHub is waited for.
+const POST_TAKES = 180_000;
+const LOOK_EVERY = 2000;
+const SOON = 1000;
 let tellError = () => {};
 
 const idOf = (store, key) => `${store}\n${key}`;
@@ -32,6 +41,7 @@ function entryOf(store, key) {
       changes: [],
       value: undefined,
       isSending: false,
+      sent: null,
       answeredAt: 0,
     });
   }
@@ -58,6 +68,10 @@ function takeText(entry, text) {
 // Another window changed `entry`, which holds `text` now.
 function takeOthers(entry, text) {
   takeText(entry, text);
+  markOthers(entry);
+}
+
+function markOthers(entry) {
   for (const name of [entry.store, idOf(entry.store, entry.key)]) {
     marks.set(name, (marks.get(name) ?? 0) + 1);
   }
@@ -74,9 +88,11 @@ function fail(error) {
 }
 
 // Sends the changes of `entry`, one call at a time: those made meanwhile go together after it.
-async function send(entry) {
-  if (entry.isSending) return;
+function send(entry) {
+  if (!entry.isSending) entry.sent = sendAll(entry);
+}
 
+async function sendAll(entry) {
   entry.isSending = true;
   const { store, key } = entry;
   try {
@@ -92,6 +108,7 @@ async function send(entry) {
       } else {
         takeOthers(entry, text);
         tellListeners();
+        watchPosts();
       }
     }
   } catch (error) {
@@ -121,7 +138,7 @@ export function changeKept(store, key, change) {
   const value = change(valueOf(entry));
   entry.changes.push(change);
   entry.value = value;
-  void send(entry);
+  send(entry);
 }
 
 // A number that is another one once this window read what others made of `store`, or of its entry
@@ -159,12 +176,74 @@ async function readNow() {
       takeOthers(entry, text);
       isOther = true;
     }
-    isFailing = false;
-    for (const entry of entries.values()) if (entry.changes.length > 0) void send(entry);
+    const unsent = [...entries.values()].filter(({ changes }) => changes.length > 0);
+    // What could not be sent may fail again, which was said.
+    if (unsent.length === 0) isFailing = false;
+    unsent.forEach(send);
     if (isOther) tellListeners();
+    watchPosts();
   } catch (error) {
     fail(error);
   }
+}
+
+// Resolves once nothing is being sent.
+export const keptSettled = () => Promise.all([...entries.values()].map(({ sent }) => sent));
+
+// A name no other window gives.
+export const newId = () => crypto.getRandomValues(new Uint32Array(3)).join("-");
+
+const isElsewhere = (value) =>
+  Boolean(value?.posting) &&
+  !claims.has(value.posting.by) &&
+  Date.now() - value.posting.at < POST_TAKES;
+
+// Whether another window is posting what `store` holds under `key`.
+export const isPostedElsewhere = (store, key) => isElsewhere(keptValue(store, key));
+
+// Holds what `store` keeps under `key`, an object, for this window to post: rejects when another
+// one is posting it, or changed what this one shows. `releaseKept` ends it.
+export async function claimKept(store, key) {
+  const shown = keptMark(store, key);
+  await keptSettled();
+  await readKept();
+  if (isPostedElsewhere(store, key)) throw new Error("another window is posting it");
+  if (keptMark(store, key) !== shown) {
+    throw new Error("another window changed it: read it again before you post it");
+  }
+
+  const posting = { by: newId(), at: Date.now() };
+  claims.add(posting.by);
+  // One that came first keeps it.
+  changeKept(store, key, (kept) => (isElsewhere(kept) ? kept : { ...kept, posting }));
+  await keptSettled();
+  if (isPostedElsewhere(store, key)) throw new Error("another window is posting it");
+}
+
+// Ends the post this window has under way, if any, and makes `change` as `changeKept` does.
+export function releaseKept(store, key, change) {
+  changeKept(store, key, (kept) => {
+    if (!kept?.posting || !claims.has(kept.posting.by)) return change(kept);
+
+    const { posting: _, ...rest } = kept;
+
+    return change(rest);
+  });
+}
+
+// While another window posts, what comes of it is looked for: it takes the words away, or leaves
+// them, and one that closed meanwhile leaves its mark.
+function watchPosts() {
+  clearTimeout(watching);
+  const held = [...entries.values()].filter((entry) => isElsewhere(valueOf(entry)));
+  if (held.length === 0) return;
+
+  watching = setTimeout(async () => {
+    await readKept();
+    const left = held.filter((entry) => valueOf(entry)?.posting && !isElsewhere(valueOf(entry)));
+    left.forEach(markOthers);
+    if (left.length > 0) tellListeners();
+  }, LOOK_EVERY);
 }
 
 // Reads it now and whenever the window is used again. `onChange` runs once others' changes were
@@ -172,7 +251,11 @@ async function readNow() {
 export function followKept({ onChange, onError }) {
   listeners.push(onChange);
   tellError = onError;
-  window.addEventListener("focus", () => void readKept());
+  window.addEventListener("focus", () => {
+    void readKept();
+    // What was typed last in the window just left may still have been on its way.
+    setTimeout(() => void readKept(), SOON);
+  });
 
   return readKept();
 }

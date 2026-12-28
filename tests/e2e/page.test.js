@@ -17632,7 +17632,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await which.locator("textarea").inputValue(), "The first");
 
   // What another window wrote there meanwhile is not posted for what this one shows.
-  await writeElsewhere(page, "replies", "D0", "Not shown");
+  await writeElsewhere(page, "replies", "D0", { text: "Not shown" });
   await page.evaluate(() => window.postil.hubChanged());
   await page.waitForTimeout(300);
   const shownReply = await which.locator("textarea").inputValue();
@@ -17932,6 +17932,29 @@ test("two windows go on with one review of a pull request", async (t) => {
   await one.comment("a.txt").waitFor({ state: "detached" });
   assert.equal(await one.comment("b.txt").inputValue(), "From two");
   assert.equal(await one.words.inputValue(), "Reads very well");
+
+  // Posted from one, it cannot be posted from the other meanwhile, nor after.
+  const posts = [];
+  const { promise: taken, resolve: take } = Promise.withResolvers();
+  for (const view of [page, other]) {
+    await view.route(/\/api\/pr\/review/, async (route) => {
+      posts.push(route.request().postDataJSON().body);
+      await taken;
+      await route.fulfill({ json: { ok: true } });
+    });
+  }
+  const comment = (view) => view.locator("#hub .brief-own button", { hasText: "Comment" });
+  await comment(page).click();
+  await until(page, () => document.querySelector("#hub .brief-own").innerText.includes("Posting"));
+  await use(other);
+  await other.locator("#hub .brief-own").getByText("Another window is posting it").waitFor();
+  assert.equal(await comment(other).isDisabled(), true);
+  assert.equal(await two.words.evaluate((area) => area.readOnly), true);
+  take();
+  await two.comment("b.txt").waitFor({ state: "detached" });
+  assert.equal(await two.words.inputValue(), "");
+  assert.equal(await two.words.evaluate((area) => area.readOnly), false);
+  assert.deepEqual(posts, ["Reads very well"]);
 });
 
 test("a failed check's log is read when asked for, and shown under it", async (t) => {

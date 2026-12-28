@@ -92,19 +92,26 @@ test("comments are kept per project and thread, and one edited while it was sent
   comments.save(target, { ...at, body: "Two" });
   const sent = comments.list(target);
   assert.deepEqual(
-    sent.map(({ id, body }) => [id, body]),
-    [
-      [1, "One"],
-      [2, "Two"],
-    ],
+    sent.map(({ body }) => body),
+    ["One", "Two"],
   );
 
-  comments.save(target, { ...at, id: 2, body: "Two, edited" });
+  comments.save(target, { ...at, id: sent[1].id, body: "Two, edited" });
   comments.remove(target, sent);
   assert.deepEqual(
     comments.list(target).map(({ body }) => body),
     ["Two, edited"],
   );
+
+  // Sent from another window while it was edited here, with another written since.
+  comments.remove(target, comments.list(target));
+  comments.save(target, { ...at, body: "Three" });
+  comments.save(target, { ...at, id: sent[0].id, body: "One, edited" });
+  assert.deepEqual(
+    comments.list(target).map(({ body }) => body),
+    ["Three", "One, edited"],
+  );
+  comments.remove(target, comments.list(target).slice(1));
 
   assert.deepEqual(comments.list({ ...target, started: 9 }), [], "a later thread given its id");
   repo = "/b";

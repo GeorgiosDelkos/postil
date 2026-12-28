@@ -1847,11 +1847,17 @@ write it would drop the other's words. Decided with the owner on 2026-12-28.
   and the page makes its change again on that (`ui/kept.js`). So two windows that comment on two
   lines of one pull request keep both comments. Of the words of a whole review or of one comment,
   written in both at the same moment, those written last stay.
-- **Shown when the window is used again.** A window reads the file when it starts and when it gets
-  the focus, and draws again what another one changed. A comment being written keeps its box and the
+- **Shown when the window is used again.** A window reads the file when it starts, and when it gets
+  the focus and a second later, and draws again what another one changed. A comment being written keeps its box and the
   keyboard. While a review or a reply is being posted, what others wrote waits until that ended.
-- **When it cannot be written**, the page says so once, keeps the words until the window closes, and
-  tries again with the next change or the next focus. A file a newer Postil wrote is left alone.
+- **Posted once.** A window that posts a review or a reply reads the entry again first, and stops
+  when another one changed what it shows. It marks the entry as being posted (`claimKept`): the
+  others hold their boxes, say so, and look every 2 s for how that ended. A mark older than 3
+  minutes is of a window that closed.
+- **When it cannot be written**, the page says so once, keeps the words until the window closes or
+  opens another project, and tries again with the next change or the next focus. Opening another
+  project waits for what is being kept. A file that cannot be read, or that a newer Postil wrote, is
+  left alone and takes nothing off the screen.
 
 ### Worktrees
 

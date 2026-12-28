@@ -19,7 +19,7 @@ import { fileLinksChanged, setFileLinks } from "./markdown-links.js";
 import { setDictationContext } from "./dictation.js";
 import { dictationBridge } from "./dictation-bridge.js";
 import { $, backButton, countText, el, keepClicksAcrossRedraws } from "./dom.js";
-import { followKept } from "./kept.js";
+import { followKept, keptSettled } from "./kept.js";
 import { showError, showToast, toastOverDialogs } from "./toast.js";
 import { loadIcons } from "./ui-icons.js";
 import { armIn } from "./confirm-keys.js";
@@ -785,7 +785,7 @@ const welcome = welcomeScreen({
   codeEl,
   guardDraft,
   leaveFocus,
-  beforeSwitch: () => files.flushPendingSave(),
+  beforeSwitch: () => Promise.all([files.flushPendingSave(), keptSettled()]),
   onSwitch: showProjects,
   goBack: leaveProjects,
   canGoBack: () => isFromHub || state.projectOpen,

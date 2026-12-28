@@ -4,16 +4,19 @@
 //!
 //! The page says what an entry holds, as text this module does not read. An entry changes only
 //! from what the page last read of it ([`change`]), under the file's lock (`kept.lock`), so a
-//! window that did not see another's words cannot replace them. A file a newer Postil wrote reads
-//! as empty and is never replaced.
+//! window that did not see another's words cannot replace them. A file that cannot be read, or that
+//! a newer Postil wrote, is an error and not an empty one: the page would take every word off the
+//! screen, and the next change would replace it.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::files::{Stored, load_versioned, lock, save_json_relaxed};
+use crate::files::{Stored, load_versioned, lock, save_json};
 
 /// The format version this build reads and writes.
 const VERSION: u32 = 1;
@@ -71,11 +74,30 @@ pub(crate) struct Outcome {
     text: Option<String>,
 }
 
-/// Everything in `file`. Empty when it is missing, unreadable, or from a newer build.
-pub(crate) fn all(file: &Path) -> Stores {
+/// Everything in `file`, empty when there is none, or one that does not parse.
+///
+/// # Errors
+///
+/// [`Error::WriteKept`] when it cannot be read, or is a newer build's.
+pub(crate) fn all(file: &Path) -> Result<Stores> {
+    // `load_versioned` does not tell a file it cannot read from none.
+    if let Err(source) = File::open(file)
+        && source.kind() != io::ErrorKind::NotFound
+    {
+        return Err(failed(file, source));
+    }
+
     match load_versioned::<KeptFile>(file, VERSION) {
-        Stored::Current(kept) => kept.stores,
-        Stored::Newer | Stored::Nothing => Stores::new(),
+        Stored::Current(kept) => Ok(kept.stores),
+        Stored::Nothing => Ok(Stores::new()),
+        Stored::Newer => Err(failed(file, io::Error::other("a newer Postil wrote it"))),
+    }
+}
+
+fn failed(file: &Path, source: io::Error) -> Error {
+    Error::WriteKept {
+        path: file.to_owned(),
+        source,
     }
 }
 
@@ -85,7 +107,7 @@ pub(crate) fn all(file: &Path) -> Stores {
 /// # Errors
 ///
 /// [`Error::BadRequest`] for a text over [`MAX_TEXT`], and [`Error::WriteKept`] when the file
-/// cannot be locked or written, or is a newer build's.
+/// cannot be locked, read or written, or is a newer build's.
 pub(crate) fn change(file: &Path, change: Change) -> Result<Outcome> {
     let Change {
         store,
@@ -97,18 +119,9 @@ pub(crate) fn change(file: &Path, change: Change) -> Result<Outcome> {
         return Err(Error::BadRequest("this text is too long to keep".into()));
     }
 
-    let failed = |source| Error::WriteKept {
-        path: file.to_owned(),
-        source,
-    };
-    let _held = lock(&file.with_extension("lock")).map_err(|error| failed(error.into()))?;
-    let mut stores = match load_versioned::<KeptFile>(file, VERSION) {
-        Stored::Current(kept) => kept.stores,
-        Stored::Nothing => Stores::new(),
-        Stored::Newer => {
-            return Err(failed(std::io::Error::other("a newer Postil wrote it")));
-        }
-    };
+    let lock_file = file.with_extension("lock");
+    let _held = lock(&lock_file).map_err(|error| failed(file, error.into()))?;
+    let mut stores = all(file)?;
 
     let entries = stores.entry(store).or_default();
     let at = entries.iter().position(|(name, _)| *name == key);
@@ -134,7 +147,7 @@ pub(crate) fn change(file: &Path, change: Change) -> Result<Outcome> {
         version: VERSION,
         stores,
     };
-    save_json_relaxed(file, &kept).map_err(failed)?;
+    save_json(file, &kept).map_err(|source| failed(file, source))?;
 
     Ok(Outcome {
         done: true,
@@ -187,7 +200,7 @@ mod tests {
         assert_eq!(ask(&file, "b", None, Some("3")), outcome(true, Some("3")));
         assert_eq!(ask(&file, "a", Some("2"), None), outcome(true, None));
         let left = Stores::from([(Store::Replies, vec![("b".to_owned(), "3".to_owned())])]);
-        assert_eq!(all(&file), left);
+        assert_eq!(all(&file).unwrap(), left);
     }
 
     #[test]
@@ -200,7 +213,7 @@ mod tests {
         ask(&file, "0", Some("x"), Some("y"));
         ask(&file, "new", None, Some("x"));
 
-        let kept = &all(&file)[&Store::Replies];
+        let kept = &all(&file).unwrap()[&Store::Replies];
         assert_eq!(kept.len(), ENTRIES_KEPT);
         assert_eq!(kept[0].0, "2", "1 was changed longest ago");
         assert_eq!(kept[ENTRIES_KEPT - 2].0, "0");
@@ -212,7 +225,7 @@ mod tests {
         let file = dir.path().join("kept.json");
         let newer = r#"{"version": 99, "stores": []}"#;
         std::fs::write(&file, newer).unwrap();
-        assert_eq!(all(&file), Stores::new());
+        assert!(matches!(all(&file), Err(Error::WriteKept { .. })));
 
         let asked = Change {
             store: Store::OwnReviews,

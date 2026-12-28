@@ -151,7 +151,7 @@ impl Site {
             ("/api/layout", &Method::GET) => json(self.layout()),
             ("/api/layout", &Method::PUT) => json_or_error(self.save_layout(body)),
             ("/api/layout", _) => not_allowed("GET the pane widths or PUT new ones"),
-            (_, &Method::GET) => json(self.kept()),
+            (_, &Method::GET) => json_or_error(self.kept()),
             (_, &Method::POST) => json_or_error(self.keep(body)),
             _ => not_allowed("GET what is kept or POST a change of it"),
         }
@@ -190,8 +190,10 @@ impl Site {
     }
 
     /// The reply to `GET /api/kept`: what the engineer wrote and did not send, by store.
-    pub(super) fn kept(&self) -> Vec<u8> {
-        to_json(&self.kept_file.as_deref().map_or_default(kept::all))
+    pub(super) fn kept(&self) -> Result<Vec<u8>> {
+        let file = self.kept_file.as_deref().ok_or(Error::NoHome)?;
+
+        kept::all(file).map(|stores| to_json(&stores))
     }
 
     /// The reply to `POST /api/kept`: makes the change in the body, unless another window made

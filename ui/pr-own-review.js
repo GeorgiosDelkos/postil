@@ -6,7 +6,15 @@ import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton } from "./dom.js";
 import { formatAge, ownReviewOf, pastOwnReviewOf } from "./hub.js";
 import { postText } from "./hub-load.js";
-import { changeKept, keptMark, keptValue, keptValues } from "./kept.js";
+import {
+  changeKept,
+  claimKept,
+  isPostedElsewhere,
+  keptMark,
+  keptValue,
+  keptValues,
+  releaseKept,
+} from "./kept.js";
 import { uiIcon } from "./ui-icons.js";
 
 // By pull request, what was written and not posted: `{ text, comments }`, each comment as
@@ -25,6 +33,13 @@ const isWritten = ({ body }) => Boolean(body.trim());
 
 const isBegun = ({ text, comments }) => Boolean(text.trim()) || comments.some(isWritten);
 
+// What is kept, `kept`, as a draft: one posted without words holds only that it is being posted.
+const draftIn = (kept) => ({
+  ...kept,
+  text: kept?.text ?? "",
+  comments: [...(kept?.comments ?? [])],
+});
+
 // Tells of a pull request whether the engineer wrote a review of it that is not posted, in any
 // window, as it is kept now.
 export function unpostedReviews() {
@@ -33,7 +48,7 @@ export function unpostedReviews() {
   return (item) => {
     const draft = kept.get(keyOf(item));
 
-    return Boolean(draft) && isBegun(draft);
+    return Boolean(draft) && isBegun(draftIn(draft));
   };
 }
 
@@ -85,7 +100,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     // What is being posted stays as it is until it was.
     if (state.mark !== mark && !state.verdict) {
       state.mark = mark;
-      takeKept(draft, keptValue(STORE, key) ?? { text: "", comments: [] });
+      takeKept(draft, draftIn(keptValue(STORE, key)));
     }
 
     return draft;
@@ -110,15 +125,15 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   }
 
   // Makes `change` to the draft of `key`, here and in what is kept, which another window may have
-  // written in too.
-  function keep(key, change) {
+  // written in too. `store` is `releaseKept` once a post ended.
+  function keep(key, change, store = changeKept) {
     // As it is on screen: what others wrote is taken in once the page is drawn again.
     change(drafts.get(key) ?? draftOf(key));
-    changeKept(STORE, key, (kept) => {
-      const draft = { text: kept?.text ?? "", comments: [...(kept?.comments ?? [])] };
+    store(STORE, key, (kept) => {
+      const draft = draftIn(kept);
       change(draft);
 
-      return draft.text.trim() || draft.comments.length > 0 ? draft : null;
+      return draft.text.trim() || draft.comments.length > 0 || draft.posting ? draft : null;
     });
   }
 
@@ -150,6 +165,9 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const next = (!isListed && line) || section?.querySelector('[data-focus-key="own-review"]');
     next?.focus({ preventScroll: true });
   }
+
+  // Whether the review of `key` is being posted, from here or from another window.
+  const isHeld = (key) => Boolean(stateOf(key).verdict) || isPostedElsewhere(STORE, key);
 
   // Whether what is written of `key` can be changed: not while it is being posted.
   function holdBoxes(key, isHeld) {
@@ -215,7 +233,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const area = el("textarea", "field");
     area.rows = 2;
     area.value = comment.body;
-    area.readOnly = Boolean(stateOf(key).verdict);
+    area.readOnly = isHeld(key);
     area.placeholder = "Your comment, posted with your review";
     area.setAttribute("aria-label", `Your comment on line ${comment.line}`);
     area.dataset.focusKey = `own-comment:${name}`;
@@ -233,7 +251,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   const removeButton = (key, comment, focusKey) =>
     holdButton("trash", "Remove the comment", () => remove(key, comment), {
       key: focusKey,
-      disabled: Boolean(stateOf(key).verdict),
+      disabled: isHeld(key),
     });
 
   // The row of a comment in the review's list, `{ row, says }`: a click goes to its line in the
@@ -298,6 +316,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     holdBoxes(key, true);
     redraw();
     try {
+      await claimKept(STORE, key);
       await postText(`api/pr/review?repo=${encodeURIComponent(item.repoPath)}`, {
         number: item.number,
         head: head ?? "",
@@ -310,14 +329,16 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       const isPosted = (each) =>
         begun.includes(each) ||
         sent.some((one) => isSamePlace(one, each) && one.body === each.body);
-      keep(key, (each) => {
+      const takeOut = (each) => {
         if (each.text === text) each.text = "";
         each.comments = each.comments.filter((comment) => !isPosted(comment));
-      });
+      };
+      keep(key, takeOut, releaseKept);
       state.posted = { verdict, head };
       onPosted(item);
     } catch (error) {
       state.error = errorText(error);
+      keep(key, () => {}, releaseKept);
     } finally {
       state.verdict = null;
       holdBoxes(key, false);
@@ -333,13 +354,15 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const { verdict, error } = state;
     const shown = headOf(item);
     const { text } = draftOf(key);
-    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark]);
+    const held = isHeld(key);
+    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held]);
     if (state.section && state.drawnFor === drawnFor) {
       state.says.textContent = saysOf(item, state);
 
       return state.section;
     }
 
+    holdBoxes(key, held);
     const section = el("section", "brief-own");
     const head = el("header", "brief-section-head");
     const says = el("span", "brief-quiet", saysOf(item, state));
@@ -348,13 +371,13 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const area = el("textarea", "field");
     area.rows = 3;
     area.value = text;
-    area.readOnly = Boolean(verdict);
+    area.readOnly = held;
     area.placeholder = "What do you think of it?";
     area.setAttribute("aria-label", "Your review");
     area.dataset.focusKey = "own-review";
 
     const act = (name) => () => void post(item, key, name);
-    const options = (name) => ({ key: `own-review:${name}`, disabled: Boolean(verdict) });
+    const options = (name) => ({ key: `own-review:${name}`, disabled: held });
     // GitHub takes neither without words.
     const worded = [pill("Comment", act("comment"), { icon: "ask", ...options("comment") })];
     const acts = el("div", "brief-own-acts");
@@ -384,7 +407,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       listComments(item, key, written, rows);
       const count = draftOf(key).comments.filter(isWritten).length;
       const isBlank = !area.value.trim() && count === 0;
-      for (const button of worded) button.disabled = Boolean(verdict) || isBlank;
+      for (const button of worded) button.disabled = held || isBlank;
       const more = count > 0 ? ` with ${countText(count, "comment")} on lines` : "";
       goes.textContent = isOwn
         ? "GitHub lets no one approve their own pull request"
@@ -410,6 +433,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   // What stands beside the section's title: the review being posted, or what was last posted.
   function saysOf(item, { verdict, posted }) {
     if (verdict) return "Posting…";
+    if (isPostedElsewhere(STORE, keyOf(item))) return "Another window is posting it…";
 
     const isPosted = posted && posted.head === headOf(item);
     const own = ownReviewOf(item);
@@ -427,8 +451,14 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   // Whether the engineer wrote something of `item` that is not posted yet.
   const isUnposted = (item) => isBegun(draftOf(keyOf(item)));
 
-  // Changes once another window wrote in the review of `item`: its comments are under other lines.
-  const othersWrote = (item) => keptMark(STORE, keyOf(item));
+  // Changes once this window took in what another one wrote in the review of `item`: its comments
+  // are under other lines.
+  function othersWrote(item) {
+    const key = keyOf(item);
+    draftOf(key);
+
+    return stateOf(key).mark;
+  }
 
   return { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted, othersWrote };
 }
