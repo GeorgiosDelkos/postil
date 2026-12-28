@@ -3718,7 +3718,8 @@ fn the_engineers_own_review_stands_until_github_is_read_after_it() {
     let approved = || pull(Some((Approve, 100)), "a");
     assert_eq!(kept(approved(), pull(None, "a"), 90), Some(Approve));
     assert_eq!(kept(approved(), pull(None, "a"), 101), None);
-    assert_eq!(kept(approved(), pull(None, "b"), 90), None);
+    // Of an earlier commit it stays known, for the page to say so.
+    assert_eq!(kept(approved(), pull(None, "b"), 90), Some(Approve));
 
     // GitHub has it too, however long ago it was posted.
     assert_eq!(kept(pull(None, "a"), approved(), 101), Some(Approve));

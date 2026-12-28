@@ -351,7 +351,9 @@ Rules for this app:
   alone on a pull request of their own, as GitHub takes no more. It is posted on the commit
   shown (`POST /api/pr/review?repo=<path>`, refused once the pull request moved on), never on
   another, and what it decided counts at once (`ownReview`), until the first read of GitHub
-  begun after it, whose own word then has it, dismissed or replaced there included. An approval
+  begun after it, whose own word then has it, dismissed or replaced there included. Once commits
+  come after it, the page says that they reviewed it before those (`pastOwnReviewOf`), and what
+  they said no longer counts here. An approval
   settles what an agent's review of the pull request found that had ended before it, not another
   person's request for changes. On the Review stage the lanes come after that, and
   the checks last unless they hold the pull request up. The diff comes from
