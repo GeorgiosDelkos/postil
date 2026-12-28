@@ -67,10 +67,14 @@
     grid-row: 5;
   }
 
-  /* The name of what is shown stays whole before its counts do. */
+  /* The counts give way before the name of what is shown does: by so much that the name's share
+     of a shortage rounds to nothing, as a part of a pixel would end it in an ellipsis. */
   .map-full .map-crumbs {
-    flex: 1 0 auto;
-    max-width: 75%;
+    flex: 1 1 auto;
+  }
+
+  .map-full .map-counts {
+    flex-shrink: 100000;
   }
 
   .map-full .map-top {
