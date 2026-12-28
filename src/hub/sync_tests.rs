@@ -3582,6 +3582,67 @@ fn commented_on(fake: &Fake) {
     );
 }
 
+/// Comments written just before a pull request ended are told with it, once, whether it ended on
+/// GitHub or was merged here: no later fetch has it.
+#[test]
+fn the_last_comments_on_a_pull_request_are_told_as_it_ends() {
+    let ended = |fake: &Fake| {
+        let words = r#""viewerDidAuthor":true,"comments":{"nodes":[
+            {"createdAt":"2026-11-30T01:00:00Z","body":"Old","author":{"login":"ann"}},
+            {"createdAt":"2026-12-01T01:00:00Z","body":"Why?","author":{"login":"ann"}}
+        ]},"reviews":{"nodes":[]},"reviewThreads":{"nodes":[]}"#;
+        let reply = format!(r#"{{"data":{{"repository":{{"p5":{{"state":"MERGED",{words}}}}}}}}}"#);
+        fake.answer("graphql", &reply, "", 0);
+        fake.answer("prs", "[]", "", 0);
+    };
+    let said = |fake: &Fake| {
+        let feed = lock(&fake.hub.inner).events.all();
+
+        feed.into_iter()
+            .map(|event| event.summary)
+            .collect::<Vec<_>>()
+    };
+    let why = "@ann commented: \u{201c}Why?\u{201d}";
+
+    let there = watching_a_draft("hub-last-words");
+    ended(&there);
+    there.sync(true);
+    let mut told = said(&there);
+    told.sort();
+    assert_eq!(told, [why, "PR merged"]);
+    there.sync(true);
+    assert_eq!(said(&there).len(), 2);
+
+    // Merged here, only the comment is news. Until GitHub can be asked it is owed.
+    let here = watching_a_draft("hub-last-words-here");
+    here.hub
+        .prune_merged_pr(Path::new(&here.repo), Some(5), &[], false);
+    here.answer("prs", "[]", "", 0);
+    here.answer("graphql", "", "offline", 1);
+    here.sync(true);
+    assert_eq!(said(&here), [""; 0]);
+    ended(&here);
+    here.sync(true);
+    assert_eq!(said(&here), [why]);
+    here.sync(true);
+    assert_eq!(said(&here).len(), 1);
+
+    // Of a reply that lacks a part, how it ended is told, and the words at the next fetch.
+    let part = watching_a_draft("hub-last-words-part");
+    part.answer("prs", "[]", "", 0);
+    let reply = r#"{"data":{"repository":{"p5":{"state":"MERGED","comments":null}}}}"#;
+    part.answer("graphql", reply, "", 0);
+    part.sync(true);
+    assert_eq!(said(&part), ["PR merged"]);
+    ended(&part);
+    part.sync(true);
+    let mut told = said(&part);
+    told.sort();
+    assert_eq!(told, [why, "PR merged"]);
+    part.sync(true);
+    assert_eq!(said(&part).len(), 2);
+}
+
 /// The comments one fetch finds are one entry in their own words, which the next does not repeat.
 #[test]
 fn comments_on_ones_own_pull_request_are_told_once() {

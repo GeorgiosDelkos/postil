@@ -2771,6 +2771,75 @@ button.sheet-row:hover {
   margin-top: 2px;
 }
 
+/* An image it changes, before beside after. */
+.changed-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.changed-images.is-whole {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.changed-image {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.changed-image figcaption {
+  display: flex;
+  gap: 8px;
+}
+
+.changed-image-place {
+  display: flex;
+  overflow: auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+}
+
+/* What is see-through in it shows as squares, on which both dark and light parts are seen. */
+.changed-image-whole {
+  padding: 0;
+  border: 1px solid var(--border);
+  background: repeating-conic-gradient(var(--checker-dim) 0% 25%, var(--checker-lit) 0% 50%) 0 0 /
+    16px 16px;
+  cursor: zoom-in;
+}
+
+.changed-image-whole img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+}
+
+.changed-image-whole .is-drawn {
+  width: 200px;
+}
+
+.is-whole .changed-image-whole {
+  flex: none;
+  cursor: zoom-out;
+}
+
+.is-whole .changed-image-whole img {
+  max-width: none;
+  max-height: none;
+}
+
+.is-whole .changed-image-whole .is-drawn {
+  width: 640px;
+}
+
 .brief-diff {
   padding-bottom: 8px;
   background: var(--canvas);
@@ -2783,6 +2852,32 @@ button.sheet-row:hover {
 
 .brief-diff .changes-line {
   grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr);
+}
+
+/* What was said on an issue since its plan was made, at the plan's gate. */
+.gate-said {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.gate-said[hidden] {
+  display: none;
+}
+
+.gate-said p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.gate-said-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .brief-more {

@@ -365,6 +365,7 @@ impl Site {
                 "GET ?repo=<path>&number=<pull request>&from=<commit>&head=<commit>",
                 || self.hub_pull_since(query),
             ),
+            "/api/hub/pull/image" => self.respond_pull_image(method, query),
             "/api/hub/pull/comments" => on(
                 method,
                 &Method::GET,
@@ -659,7 +660,7 @@ impl Site {
     }
 
     /// The pull request of the Hub that `query` names, as `repo=<path>&number=<n>`.
-    fn asked_pull(&self, query: &str) -> Result<crate::hub::HubItem> {
+    pub(super) fn asked_pull(&self, query: &str) -> Result<crate::hub::HubItem> {
         self.asked_item(query, WorkKind::PullRequest)
     }
 

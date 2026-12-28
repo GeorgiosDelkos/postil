@@ -55,6 +55,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
 
     if (path.starts_with("/api/pr/") && path != "/api/pr/draft-comments")
         || path.starts_with("/api/thread/pr")
+        || path.starts_with("/api/hub/pull/")
+        || path == "/api/hub/issue/comments"
     {
         return true;
     }
@@ -392,6 +394,9 @@ mod tests {
 
         let slow = [
             ("GET", "postil://localhost/api/hub"),
+            ("GET", "postil://localhost/api/hub/pull/diff?number=1"),
+            ("GET", "postil://localhost/api/hub/pull/image?number=1"),
+            ("GET", "postil://localhost/api/hub/issue/comments?number=1"),
             ("GET", "postil://localhost/api/search?q=foo"),
             ("GET", "postil://localhost/api/working-diff"),
             ("GET", "postil://localhost/api/image?path=docs/pic.png"),
