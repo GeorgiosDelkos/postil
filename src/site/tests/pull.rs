@@ -787,7 +787,7 @@ fn hub_lists_pull(site: &Site, root: &Path, number: u64, head: &str) {
     pr.kind = WorkKind::PullRequest;
     pr.url = format!("https://github.com/owner/repo/pull/{number}");
     pr.head_oid = Some(head.to_owned());
-    pr.review_asked = true;
+    pr.review_asked = Some(true);
     site.hub.seed_snapshot(&root, vec![pr]);
 }
 
@@ -887,7 +887,7 @@ fn the_engineers_own_review_is_posted_at_the_commit_shown_and_kept_with_the_pull
         let root = site_root(&other.root);
         let item = site.hub.find_item(&root, WorkKind::PullRequest, 9);
 
-        item.unwrap().review_asked
+        item.unwrap().review_asked == Some(true)
     };
     assert!(is_asked());
 

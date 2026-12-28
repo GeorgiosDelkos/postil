@@ -135,7 +135,7 @@ fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Va
     item.own_review = before.and_then(|before| before.own_review.clone());
     item.can_approve = before.is_some_and(|before| before.can_approve);
 
-    item.review_asked = before.is_some_and(|before| before.review_asked);
+    item.review_asked = before.and_then(|before| before.review_asked);
 
     let Some(repository) = repository else { return };
     let pulls = repository["pullRequests"]["nodes"].as_array();
@@ -144,9 +144,9 @@ fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Va
         .flatten()
         .find(|pull| pull["number"].as_u64() == Some(item.number));
     if let Some(requests) = pull.and_then(|pull| pull["reviewRequests"]["nodes"].as_array()) {
-        item.review_asked = requests
-            .iter()
-            .any(|request| request["requestedReviewer"]["isViewer"].as_bool() == Some(true));
+        let is_mine =
+            |request: &Value| request["requestedReviewer"]["isViewer"].as_bool() == Some(true);
+        item.review_asked = Some(requests.iter().any(is_mine));
     }
 
     let Some(permission) = repository["viewerPermission"].as_str() else {
@@ -383,14 +383,14 @@ mod tests {
 
         let mine = asking(json!({ "nodes": [team, of(false), of(true)] }));
         let items = marked(mine, &HashMap::new());
-        assert_eq!(asked(&items), [true, false]);
+        assert_eq!(asked(&items), [Some(true), None], "the second was not read");
 
         let prev = by_number(items);
         for unread in [None, asking(Value::Null)] {
-            assert_eq!(asked(&marked(unread, &prev)), [true, false]);
+            assert_eq!(asked(&marked(unread, &prev)), [Some(true), None]);
         }
         let others = asking(json!({ "nodes": [team, of(false)] }));
-        assert_eq!(asked(&marked(others, &prev)), [false; 2]);
+        assert_eq!(asked(&marked(others, &prev)), [Some(false), None]);
     }
 
     /// Where two approvals are required GitHub still asks for one after the engineer's own.

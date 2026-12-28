@@ -12,12 +12,13 @@ use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
 /// Version 2 added the events of a run that waits for the engineer ([`HubEventKind::AgentWaits`],
-/// [`HubEventKind::AgentStopped`]), and version 3 that of an agent that ran a gated call
-/// unasked ([`HubEventKind::AgentUnasked`]): an older Postil cannot read an event kind it does
+/// [`HubEventKind::AgentStopped`]), version 3 that of an agent that ran a gated call unasked
+/// ([`HubEventKind::AgentUnasked`]), and version 4 that of a review asked of the engineer
+/// ([`HubEventKind::PrReviewAsked`]): an older Postil cannot read an event kind it does
 /// not know, and would set aside the whole file as unreadable and start a new one, so each
 /// new kind raises the version, and an older Postil then leaves the file alone. A file of
-/// version 1 or 2 has the same shape, with fewer kinds, and reads as it is.
-const EVENTS_VERSION: u32 = 3;
+/// version 1 to 3 has the same shape, with fewer kinds, and reads as it is.
+const EVENTS_VERSION: u32 = 4;
 const MAX_EVENTS: usize = 200;
 
 /// Specific state transition observed for a monitored issue or pull request.
@@ -30,6 +31,9 @@ pub(crate) enum HubEventKind {
     PrOpened,
     PrUpdated,
     PrReadyForReview,
+    /// Someone asks the engineer for their review ([`HubItem::review_asked`]), the first time or
+    /// again once a sync saw it answered. Of a draft it is told once it is ready.
+    PrReviewAsked,
     PrCiFailed,
     PrCiRecovered,
     PrConflicting,
@@ -61,7 +65,9 @@ impl HubEventKind {
     pub(crate) const fn is_high_signal(self, priority: Priority) -> bool {
         match self {
             // A run that waits for the engineer is urgent: nothing goes on until they answer.
-            Self::PrCiFailed
+            // A review asked of them by name is, too: someone waits for it.
+            Self::PrReviewAsked
+            | Self::PrCiFailed
             | Self::PrChangesRequested
             | Self::PrConflicting
             | Self::AgentWaits
@@ -88,6 +94,7 @@ impl HubEventKind {
             Self::PrOpened => "New pull request opened",
             Self::PrUpdated => "New commits pushed",
             Self::PrReadyForReview => "PR marked ready for review",
+            Self::PrReviewAsked => "Your review was asked for",
             Self::PrCiFailed => "CI checks failing",
             Self::PrCiRecovered => "CI checks recovered",
             Self::PrConflicting => "Merge conflict detected",
@@ -274,10 +281,10 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
     drop(held);
 }
 
-/// The events in `file`: one of version 1 or 2 has the same shape, with fewer kinds.
+/// The events in `file`: one of version 1 to 3 has the same shape, with fewer kinds.
 fn load_events(file: &Path) -> Stored<EventsFile> {
     load_versioned_migrating(file, EVENTS_VERSION, |stored, raw| {
-        matches!(stored, 1 | 2)
+        matches!(stored, 1..=3)
             .then(|| serde_json::from_value::<EventsFile>(raw).ok())
             .flatten()
     })
@@ -348,6 +355,12 @@ fn settled(item: &HubItem) -> Option<(&str, Option<&str>)> {
         .map(|checks| (checks.state.as_str(), checks.head_oid.as_deref()))
 }
 
+/// Whether someone waits for the engineer's review of `item`: of a draft nobody does yet, as the
+/// page has it (`isReviewAsked`, ui/hub.js).
+fn awaits_review(item: &HubItem) -> bool {
+    item.review_asked == Some(true) && !item.is_draft
+}
+
 fn diff_pr_transition(
     prev: &HubItem,
     next: &HubItem,
@@ -355,6 +368,10 @@ fn diff_pr_transition(
     seq: &mut u64,
     out: &mut Vec<HubEvent>,
 ) {
+    // First, as a notification of several events says the first in words.
+    if prev.review_asked.is_some() && !awaits_review(prev) && awaits_review(next) {
+        out.push(make_event(next, HubEventKind::PrReviewAsked, now, seq));
+    }
     if prev.is_draft && !next.is_draft {
         out.push(make_event(next, HubEventKind::PrReadyForReview, now, seq));
     }
@@ -471,6 +488,9 @@ pub(crate) fn diff_items(
         match prev_map.get(&(item.kind, item.number)) {
             None if prev_cut.may_hide(item) => {}
             None => {
+                if awaits_review(item) {
+                    out.push(make_event(item, HubEventKind::PrReviewAsked, now, seq));
+                }
                 out.push(make_event(item, HubEventKind::opened(item.kind), now, seq));
                 // Failed before it was first seen (between two syncs): no later snapshot can
                 // tell it, as each would compare one failure with the same failure.
@@ -593,10 +613,10 @@ pub(crate) mod tests {
     }
 
     /// A feed written before Postil raised events of its own (version 1), or before it raised
-    /// one for an unasked call (version 2), reads as it was, and is saved as version 3, which
-    /// an older Postil leaves alone.
+    /// one for an unasked call (version 2) or a review asked (version 3), reads as it was, and is
+    /// saved as version 4, which an older Postil leaves alone.
     #[test]
-    fn an_older_feed_reads_and_is_saved_as_version_3() {
+    fn an_older_feed_reads_and_is_saved_as_version_4() {
         let dir = crate::testing::TempDir::new("hub-events-v1");
         let file = dir.path().join("hub-events.json");
         let mut seq = 0;
@@ -607,7 +627,7 @@ pub(crate) mod tests {
             &mut seq,
         );
         event.read = true;
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let older = serde_json::json!({ "version": version, "events": [event] });
             std::fs::write(&file, older.to_string()).unwrap();
 
@@ -625,7 +645,7 @@ pub(crate) mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(saved["version"], 3);
+        assert_eq!(saved["version"], 4);
         assert_eq!(saved["events"][0]["eventKind"], "agentUnasked");
         assert_eq!(EventStore::load(&file).all(), [unasked, event]);
     }
@@ -669,6 +689,47 @@ pub(crate) mod tests {
                 HubEventKind::PrChangesRequested,
                 HubEventKind::PrUpdated,
             ]
+        );
+    }
+
+    /// A review asked of the engineer is told once, and again when it is asked again.
+    #[test]
+    fn a_review_asked_of_the_engineer_is_urgent_and_told_once() {
+        let of = |asked: Option<bool>, is_draft: bool| {
+            let mut pr = make_pr(10, "sha1");
+            pr.review_asked = asked;
+            pr.is_draft = is_draft;
+
+            [pr]
+        };
+        let pr = |asked: bool| of(Some(asked), false);
+        let mut seq = 0;
+        let mut kinds = |prev: &[HubItem], next: &[HubItem]| -> Vec<HubEventKind> {
+            let events = diff_items(prev, next, 200, &mut seq);
+
+            events.iter().map(|event| event.event_kind).collect()
+        };
+        let asked = HubEventKind::PrReviewAsked;
+        assert_eq!(kinds(&pr(false), &pr(true)), [asked]);
+        assert_eq!(kinds(&pr(true), &pr(true)), []);
+        assert_eq!(
+            kinds(&pr(true), &pr(false)),
+            [],
+            "reviewed, or asked no more"
+        );
+        assert_eq!(kinds(&[], &pr(true)), [asked, HubEventKind::PrOpened]);
+        assert!(asked.is_high_signal(Priority::P3));
+
+        // One found once GitHub is read for it at last may be an old one.
+        assert_eq!(kinds(&of(None, false), &pr(true)), []);
+
+        // A draft is not to be reviewed yet: told when it is ready.
+        let draft = of(Some(true), true);
+        assert_eq!(kinds(&of(Some(false), true), &draft), []);
+        assert_eq!(kinds(&[], &draft), [HubEventKind::PrOpened]);
+        assert_eq!(
+            kinds(&draft, &pr(true)),
+            [asked, HubEventKind::PrReadyForReview]
         );
     }
 

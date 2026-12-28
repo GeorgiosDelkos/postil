@@ -408,6 +408,26 @@ fn notifications_follow_the_level_and_batch_into_one() {
     assert!(body.starts_with("CI checks failing"), "{body}");
 }
 
+/// A new pull request that asks for the engineer's review is one piece of news, and leads.
+#[test]
+fn a_review_asked_leads_the_notification_and_is_counted_once() {
+    let pr = sample_pr("alice", &[], false);
+    let event = |kind| sample_event(&pr, kind);
+    let asked = event(HubEventKind::PrReviewAsked);
+    let opened = event(HubEventKind::PrOpened);
+    let told = |events: &[HubEvent]| notification_for(events, NotificationLevel::All).unwrap();
+
+    let (title, body) = told(&[opened.clone(), asked.clone()]);
+    assert_eq!(title, "Postil · postil");
+    assert!(body.starts_with("Your review was asked for"), "{body}");
+
+    let mut other = opened;
+    other.number += 1;
+    let (title, body) = told(&[other, asked]);
+    assert_eq!(title, "Postil · 2 updates");
+    assert!(body.starts_with("Your review was asked for"), "{body}");
+}
+
 /// A busy repository's skips fill the history: they go before a launch does, so the
 /// launches made for a pull request still count, here and after a restart.
 #[test]

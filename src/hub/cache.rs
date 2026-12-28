@@ -1,6 +1,6 @@
 //! Hub per-repo cache persistence, recall job collection, and sync state carry-over.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -206,14 +206,35 @@ pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at:
         .collect();
     for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
         let known = said.get(&item.number).copied().cloned();
-        // GitHub was read before that review reached it, and still lists them as asked.
-        item.review_asked &= known.as_ref().is_none_or(|own| own.at < read_at);
         item.own_review = item
             .own_review
             .take()
             .into_iter()
             .chain(known.filter(|own| own.at >= read_at))
             .max_by_key(|own| own.at);
+    }
+}
+
+/// Takes back the request for the engineer's review of each pull request of `items` they reviewed
+/// from here (`reviewed`, with when) no earlier than GitHub was read, from `read_at` on: it listed
+/// them as asked still. A later read tells itself, and that review is let go.
+pub(super) fn end_requests(reviewed: &mut Vec<(u64, u64)>, items: &mut [HubItem], read_at: u64) {
+    reviewed.retain(|&(_, at)| at >= read_at);
+    for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
+        if reviewed.iter().any(|&(number, _)| number == item.number) {
+            item.review_asked = item.review_asked.map(|_| false);
+        }
+    }
+}
+
+/// Has a pull request of `items` that is new since `prev`, a list cut at `cut`, read as not asked
+/// of the engineer while GitHub was not read for it: a request the next read finds is news.
+pub(super) fn await_requests(prev: &[HubItem], cut: &events::ListCut, items: &mut [HubItem]) {
+    let known: HashSet<(WorkKind, u64)> = prev.iter().map(|i| (i.kind, i.number)).collect();
+    for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
+        if !known.contains(&(item.kind, item.number)) && !cut.may_hide(item) {
+            item.review_asked.get_or_insert(false);
+        }
     }
 }
 

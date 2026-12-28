@@ -2706,17 +2706,17 @@ engineer turns on one by one.
   empty at start, as every Postil file is; while a Postil runs, it keeps the list it holds and
   writes it whole at its next change.
 - **What is kept.** A repository's last snapshot of its items is kept in
-  `<git dir>/postil/hub-cache.json` (version 4), with the time it was taken, the events
+  `<git dir>/postil/hub-cache.json` (version 5), with the time it was taken, the events
   check's `ETag`, and when the full fetch it is of started and landed, so the Hub shows
-  something at once after a restart and other windows can take that fetch (below). Version 3
-  is the same without the full fetch's times, and is read as it is. One an older Postil wrote
-  is let go, and the sync that replaces it, as a first sync, makes no events. An older Postil
-  running beside this one, as at any such change of version, reads a version 4 cache as newer:
-  it neither reads nor writes it, and after a restart it starts that repository cold. Events are
+  something at once after a restart and other windows can take that fetch (below). One
+  of another version is let go, and the sync that replaces it, as a first sync, makes no events.
+  An older Postil running beside this one reads a newer cache as such: it neither reads nor
+  writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
-  updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
-  approved, with changes requested, whose checks failed or recovered, merged or closed; and,
-  raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
+  updated or closed; a pull request opened, pushed to, marked ready for review, whose review is
+  asked of the engineer (urgent: sent at high signal; of a draft, once it is ready),
+  conflicting, approved, with changes requested, whose checks failed or recovered, merged or
+  closed; and, raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
   whose stage was stopped as nobody answered (below, "A run that waits for the engineer"). A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
@@ -3628,8 +3628,9 @@ engineer turns on one by one.
   that runs it. Another window keeps its own events in memory and does not show this one's
   until it starts again, when a read mark saved here holds (a save merges read marks). The events feed is version 2 from then on, and
   version 3 once Postil raises an entry for a call an agent ran without asking (`agentUnasked`,
-  issue #316): an older Postil cannot read an event kind it does not know, and would set the
-  whole file aside. A file of version 1 or 2 reads as it is, and an older Postil leaves a file
+  issue #316), and version 4 with a review asked of the engineer (`prReviewAsked`): an older
+  Postil cannot read an event kind it does not know, and would set the
+  whole file aside. A file of version 1 to 3 reads as it is, and an older Postil leaves a file
   of a newer version alone, showing an empty Activity feed and saving none over it.
 - **A stage's time, and what the engineer is told.** A pipeline's stage is stopped once nothing
   was heard from its agent for 30 minutes, or once it ran for 3 hours (`StageLimits`,
