@@ -387,6 +387,12 @@ Rules for this app:
   of the commit they were shown; the comments from
   `GET /api/hub/pull/comments` with the same query, read again when GitHub says it was
   updated, after five minutes (resolving a conversation may be no update), or when asked.
+- **An issue's page shows its conversation too**, under its words on the Triage stage
+  (`GET /api/hub/issue/comments`, same query, read again as a pull request's is): its comments
+  read down, the newest five at first, the others at a click. A comment hidden on GitHub (spam, or
+  out of date) is left out, as a pull request's general ones are; of a review and of a comment on
+  a line, `gh` does not say. Postil puts none of an
+  issue's comments in an agent's prompt: anyone can write one.
 - **One reviewed before opens on what changed since** (owner, 2026-12-28; `ui/pr-since.js`), all
   its changes at a click: from the commit of the engineer's last review, whatever it said, to the
   one shown (`lastRead` of `GET /api/hub/pull/comments`;

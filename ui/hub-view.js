@@ -228,6 +228,10 @@ export function hubView({
     revealItem,
     openCloseIssueDialog: actions.openCloseIssueDialog,
     reEvaluate: lanes.reEvaluate,
+    redraw: () => {
+      ui.wbDigest = null;
+      render();
+    },
   });
   const launch = launchParts({
     ui,

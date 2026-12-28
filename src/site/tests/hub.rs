@@ -4235,6 +4235,36 @@ fn what_was_said_of_a_listed_pull_request_is_sent_or_its_failure_said() {
 }
 
 #[test]
+fn what_was_said_of_a_listed_issue_is_sent_without_what_was_hidden() {
+    let repo = TempRepo::new("hub-issue-comments");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("issue-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/sh\ncase \"$*\" in\n\
+        *'issue view 41 --json comments'*) echo '{\"comments\":[\
+        {\"body\":\"talk\",\"author\":{\"login\":\"ann\"}},\
+        {\"body\":\"spam\",\"author\":{\"login\":\"eve\"},\"isMinimized\":true}]}' ;;\n\
+        *) exit 1 ;;\nesac\n";
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[bin]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let listed = [41, 42].map(|number| sample_auto_issue(&path, number, "Save"));
+    site.hub.seed_snapshot(&path, listed.to_vec());
+
+    let uri = format!("postil://localhost/api/hub/issue/comments?repo={path}&number=");
+    let said = get_json(&site, &format!("{uri}41"));
+    let comments = said["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1, "{said}");
+    assert_eq!(comments[0]["author"], "ann");
+
+    let (status, body) = get(&site, &format!("{uri}43"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = get(&site, &format!("{uri}42"));
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+}
+
+#[test]
 fn a_failed_check_s_log_is_read_for_a_job_of_the_pull_request_alone() {
     let repo = TempRepo::new("hub-check-log");
     repo.write("a.txt", "a\n");

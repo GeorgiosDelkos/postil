@@ -1,5 +1,6 @@
-// What others said of a pull request on GitHub, for the one who reviews it: the conversations of
-// its page (pr-brief.js), and what the work view (runs-view-thread.js) shows of a comment too.
+// What others said of a pull request or an issue on GitHub, for the one who reviews it: the
+// conversations of its page (pr-brief.js, hub-triage.js), and what the work view
+// (runs-view-thread.js) shows of a comment too.
 
 import { pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton, webUrl } from "./dom.js";
@@ -21,6 +22,9 @@ const MAX_COMMENT = 60_000;
 const READ_FOR = 5 * 60_000;
 // The pull requests whose comments are kept, the last read first to stay.
 const READS_KEPT = 12;
+
+// GitHub's own name for an account that was deleted.
+const GHOST = "ghost";
 
 const NO_TALKS = { got: null, talks: [], head: null };
 
@@ -44,13 +48,14 @@ export function commentLink({ url, author }) {
   link.href = href;
   link.rel = "noopener noreferrer";
   link.title = "Open the comment on GitHub";
-  link.setAttribute("aria-label", `Open the comment by ${author || "reviewer"} on GitHub`);
+  link.setAttribute("aria-label", `Open the comment by ${author || GHOST} on GitHub`);
   link.append(uiIcon("externalLink"));
 
   return link;
 }
 
 const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
+const isIssue = ({ kind }) => kind === "issue";
 const lastAt = (talk) => Math.max(...talk.map(madeAt));
 // The conversation last written in first.
 const byLastWritten = (a, b) => lastAt(b) - lastAt(a);
@@ -143,6 +148,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
         listed: new Set(),
         inFold: new Set(),
         held: [],
+        // The first comments of the conversations drawn: a new comment on an issue comes below
+        // those being read, and takes none of them away.
+        drawn: new Set(),
         section: null,
         drawnFor: null,
         onLines: NO_TALKS,
@@ -169,7 +177,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
     let error = null;
     try {
       const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
-      talk = await fetchJson(`api/hub/pull/comments?${query}`);
+      const kind = isIssue(item) ? "issue" : "pull";
+      talk = await fetchJson(`api/hub/${kind}/comments?${query}`);
     } catch (failure) {
       error = errorText(failure);
     }
@@ -204,7 +213,10 @@ export function prConversations({ filesOf, showFile, redraw }) {
       return read.section;
     }
 
-    const talks = conversationsOf(read.talk?.comments ?? []);
+    // Of an issue's comments of one second, which GitHub gives in order, the last is the newest;
+    // those of a pull request are mostly of one review, and stay in its order.
+    const comments = read.talk?.comments ?? [];
+    const talks = conversationsOf(isIssue(item) ? comments.toReversed() : comments);
     const section = el("section", "brief-talk");
     section.append(sectionHead(item, read, talks));
     if (read.error) section.append(errorLine(item, read));
@@ -214,7 +226,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
     // One listed stays so while a reply to it is written, whatever others do meanwhile: resolve
     // it, or start conversations that come before it.
     const { listed, inFold } = read;
-    const first = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
+    const isFirst = ([{ id }], at) =>
+      read.isAll || at < THREADS_SHOWN || (isIssue(item) && read.drawn.has(id));
+    const first = talks.open.filter(isFirst);
     const rest = talks.open.filter((talk) => !first.includes(talk));
     const settled = talks.resolved.filter((talk) => listed.has(threadOf(talk)) && isWriting(talk));
     // One in the fold is listed once it is opened again.
@@ -222,6 +236,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
       (talk) => (listed.has(threadOf(talk)) || inFold.has(threadOf(talk))) && isWriting(talk),
     );
     const shown = [...first, ...pushedOut, ...settled].toSorted(byLastWritten);
+    // An issue's comments follow from each other: they read down, the newest last.
+    if (isIssue(item)) shown.reverse();
     section.append(
       ...shown.map((talk) => (settled.includes(talk) ? settledBox : talkBox)(item, read, talk)),
     );
@@ -229,6 +245,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
       listed: new Set(shown.map(threadOf)),
       inFold: new Set(),
       held: [...pushedOut, ...settled],
+      drawn: new Set(shown.map(([{ id }]) => id)),
     });
     const hidden = rest.filter((talk) => !pushedOut.includes(talk));
     if (hidden.length > 0) {
@@ -238,13 +255,15 @@ export function prConversations({ filesOf, showFile, redraw }) {
           read.isAll = true;
           redraw();
           // The keyboard goes on with the first conversation that was not shown.
-          boxOf(read, hidden[0][0].id)?.querySelector("button, a")?.focus({ preventScroll: true });
+          const next = isIssue(item) ? hidden.at(-1) : hidden[0];
+          boxOf(read, next[0].id)?.querySelector("button, a")?.focus({ preventScroll: true });
         },
         { key: "brief-talk-all" },
       );
       const line = el("div", "brief-talk-more");
       line.append(all);
-      section.append(line);
+      if (isIssue(item)) section.querySelector(".brief-thread").before(line);
+      else section.append(line);
     }
 
     const folded = talks.resolved.filter((talk) => !settled.includes(talk));
@@ -257,7 +276,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   function sectionHead(item, read, { open, resolved }) {
     const counts = [
-      open.length > 0 ? `${open.length} open` : "",
+      open.length > 0 && isIssue(item) ? countText(open.length, "comment") : "",
+      open.length > 0 && !isIssue(item) ? `${open.length} open` : "",
       resolved.length > 0 ? `${resolved.length} resolved` : "",
     ];
     const known = counts.filter(Boolean).join(", ") || "No comments yet";
@@ -297,8 +317,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // Who approved the pull request or asked for changes, and whose review is awaited.
   function reviewRows({ reviews, awaited, awaitedOthers }) {
     const rows = reviews.map((review, at) => {
-      // GitHub's own name for an account that was deleted.
-      const author = review.author || "ghost";
+      const author = review.author || GHOST;
       const { tone, icon, says, notes } = reviewSays(review, awaited.includes(author));
       const row = el("div", `brief-review tone-${tone}`);
       row.append(
@@ -469,7 +488,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     const box = el("div", `brief-comment${comment.replyTo ? " is-reply" : ""}`);
     const head = el("div", "brief-comment-head");
     head.append(
-      el("strong", "", `@${comment.author || "reviewer"}`),
+      el("strong", "", `@${comment.author || GHOST}`),
       el("span", ours ? "brief-quiet" : "tone-attention", says),
     );
     const time = ageOf(comment);
