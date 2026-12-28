@@ -21,8 +21,9 @@ const ARRIVE_MS = 900;
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
-// screen hides; `onToggle()` runs as it shows or hides; `onQuestionDropped(path)` runs when the
-// run question about opening `path` is left unanswered; `projectState()` says how the open
+// screen hides; `onToggle()` runs as it shows or hides; `onPicked()` runs when a project asked
+// for on this screen opens, before the page reloads into it; `onQuestionDropped(path)` runs when
+// the run question about opening `path` is left unanswered; `projectState()` says how the open
 // project stands, `{ tone, text }`. `onSwitch()` shows this screen when the project's name is
 // clicked, and `goBack()` leaves it for what it was shown over, when `canGoBack()`.
 
@@ -39,6 +40,7 @@ export function welcomeScreen({
   onQuestionDropped = () => {},
   onRecentRemoved = () => {},
   onToggle = () => {},
+  onPicked = () => {},
   loadQuote = null,
   projectState = () => ({ tone: "work", text: "" }),
 }) {
@@ -113,6 +115,7 @@ export function welcomeScreen({
     }
 
     if (response.ok) {
+      if (!welcomeEl.hidden) onPicked();
       window.ipc?.postMessage("maximize");
       location.reload();
 

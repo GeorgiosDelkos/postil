@@ -64,12 +64,11 @@
   --accent-border: rgb(156 196 178 / 36%);
   --note: #e0ad68;
   --note-wash: rgb(224 173 104 / 10%);
-  /* The thread from a note's card to its lines (ui/note-thread.js): its hot core, the glow
-     about it, the wide aura, and the two wisps beside it. */
-  --thread-core: #fff3df;
-  --thread-glow: #ffb964;
-  --thread-aura: #ff9d5c;
-  --thread-wisp: #ffd2f0;
+  /* The light a note's card and its lines share while the pointer is on the card
+     (ui/card-light.js): its hot core, the glow about it and the wide aura. */
+  --note-lit-core: #fff3df;
+  --note-lit-glow: #ffb964;
+  --note-lit-aura: #ff9d5c;
 
   /* Lines a run added and removed, and a run that needs the engineer. */
   --added: #a8c98c;
@@ -127,6 +126,11 @@
   --syntax-comment: #7d7b75;
   --syntax-constant: #e0b88a;
   --syntax-punctuation: #a9a7a1;
+  --syntax-number: #f0a58a;
+  --syntax-macro: #6ed0dc;
+  --syntax-attribute: #e6d06a;
+  --syntax-parameter: #e8c9d8;
+  --syntax-lifetime: #ee8fae;
 
   /* Monospace stack for code, diffs, line numbers, and aligned tables. */
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
@@ -233,10 +237,9 @@
     --accent-border: rgb(47 105 82 / 34%);
     --note: #8f6510;
     --note-wash: rgb(143 101 16 / 9%);
-    --thread-core: #8a5a06;
-    --thread-glow: #d9912a;
-    --thread-aura: #f0a94e;
-    --thread-wisp: #c9609c;
+    --note-lit-core: #8a5a06;
+    --note-lit-glow: #d9912a;
+    --note-lit-aura: #f0a94e;
 
     --added: #406a18;
     --added-wash: rgb(64 106 24 / 9%);
@@ -281,6 +284,11 @@
     --syntax-comment: #7c7972;
     --syntax-constant: #9a5b16;
     --syntax-punctuation: #55524c;
+    --syntax-number: #a8452a;
+    --syntax-macro: #0d626e;
+    --syntax-attribute: #7a6200;
+    --syntax-parameter: #7d4e6a;
+    --syntax-lifetime: #a82f5d;
 
     /* OpenCode's light logo. */
     --agent-logo-faint: 0.2;
@@ -1280,118 +1288,33 @@ body.tray-collapsed > #divider-tray {
   color: var(--note);
 }
 
-/* The lines a thread ends on (ui/note-thread.js) glow from the note's stripe outwards. */
-.ln.threaded {
+/* The lines of the card the pointer is on (ui/card-light.js), a note's or a memory's, glow from
+   the stripe outwards in the card's light. */
+.ln.note-lit {
+  --lit: var(--note-lit-glow);
+  --lit-ink: var(--note-lit-core);
+}
+
+.ln.memory-lit {
+  --lit: var(--tone, var(--hippius));
+  --lit-ink: var(--tone, var(--hippius));
+}
+
+.ln.note-lit,
+.ln.memory-lit {
   background: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--thread-glow) 30%, transparent),
-    color-mix(in srgb, var(--thread-glow) 9%, transparent) 55%,
+    color-mix(in srgb, var(--lit) 30%, transparent),
+    color-mix(in srgb, var(--lit) 9%, transparent) 55%,
     transparent 96%
   );
-  box-shadow: inset 3px 0 14px -4px var(--thread-glow);
+  box-shadow: inset 3px 0 14px -4px var(--lit);
 }
 
-.ln.threaded .n {
-  color: var(--thread-core);
-  text-shadow: 0 0 10px var(--thread-glow);
-}
-
-/* The thread itself: over the panes, under every sheet, and nothing the pointer can meet. */
-.note-thread {
-  position: fixed;
-  z-index: 4;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-}
-
-.note-thread path {
-  fill: none;
-  stroke-linecap: round;
-  opacity: 0;
-  transition: opacity 260ms ease;
-}
-
-.note-thread.is-on path:not(.thread-spark) {
-  transition:
-    stroke-dashoffset 420ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 200ms ease;
-}
-
-.thread-aura {
-  stroke: var(--thread-aura);
-  stroke-width: 14;
-  filter: url("#note-thread-far");
-}
-
-.thread-glow {
-  stroke: var(--thread-glow);
-  stroke-width: 4;
-  filter: url("#note-thread-near");
-}
-
-.thread-wisp {
-  stroke: var(--thread-wisp);
-  stroke-width: 1;
-  filter: url("#note-thread-fine");
-}
-
-.thread-core {
-  stroke: url("#note-thread-ink");
-  stroke-width: 1.3;
-}
-
-.thread-spark {
-  stroke: var(--thread-core);
-  stroke-width: 2.2;
-  filter: url("#note-thread-fine");
-}
-
-.thread-ink-end {
-  stop-color: var(--thread-core);
-}
-
-.thread-ink-middle {
-  stop-color: var(--thread-glow);
-}
-
-.note-thread.is-on .thread-aura {
-  opacity: 0.3;
-}
-
-.note-thread.is-on .thread-glow {
-  opacity: 0.75;
-}
-
-.note-thread.is-on .thread-wisp {
-  opacity: 0.4;
-}
-
-.note-thread.is-on .thread-core {
-  opacity: 1;
-}
-
-.thread-halo {
-  fill: var(--thread-glow);
-  opacity: 0;
-  filter: url("#note-thread-near");
-  transition: opacity 300ms ease 300ms;
-}
-
-.thread-knot {
-  fill: var(--thread-core);
-  opacity: 0;
-  transition: opacity 160ms ease 320ms;
-}
-
-.note-thread.is-on .thread-halo {
-  opacity: 0.85;
-}
-
-.note-thread.is-on .thread-knot {
-  opacity: 1;
+.ln.note-lit .n,
+.ln.memory-lit .n {
+  color: var(--lit-ink);
+  text-shadow: 0 0 10px var(--lit);
 }
 
 /* After the note rules: a selection over a noted line must show as selected. */
@@ -1463,6 +1386,11 @@ body.tray-collapsed > #divider-tray {
 .ln .note-chip.resolved {
   border-style: dashed;
   opacity: 0.75;
+}
+
+/* A note's intent is two shapes of one ink: a change is filled, a question the outline alone. */
+.ln .note-chip.is-ask {
+  background: none;
 }
 
 /* The map's node on a line (docs/review-assist.md, "The link shown in the code"): a stripe at
@@ -1579,25 +1507,21 @@ body.tray-collapsed > #divider-tray {
   color: inherit;
 }
 
+/* A memory is in memory's own ink, and its icon tells a decision from the rest
+   (memory-marks.js). A gotcha alone is in the colour of what needs the engineer, as it does
+   before the line is touched: its tick on the edge and its line's tint have no icon to say so. */
+.ln[data-memory-tone],
+.memory-tick,
+.memory-mark,
+.memory-icon {
+  --tone: var(--hippius);
+}
+
 .ln[data-memory-tone="warning"],
 .memory-tick.warning,
 .memory-mark.warning,
 .memory-icon.warning {
-  --tone: var(--note);
-}
-
-.ln[data-memory-tone="important"],
-.memory-tick.important,
-.memory-mark.important,
-.memory-icon.important {
-  --tone: var(--accent);
-}
-
-.ln[data-memory-tone="info"],
-.memory-tick.info,
-.memory-mark.info,
-.memory-icon.info {
-  --tone: var(--info);
+  --tone: var(--attention);
 }
 
 /* The open file was checked and has no memories, beside its count of lines. */
@@ -1667,6 +1591,34 @@ body.tray-collapsed > #divider-tray {
   padding: 1px 0;
 }
 
+/* A note's tick stands in a lane of its own, on the rail's left; beside notes, the memories'
+   ticks keep to the right, so that neither covers the other on one line. */
+.note-rail-tick {
+  position: absolute;
+  left: 1px;
+  width: 6px;
+  height: 14px;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--note) content-box;
+  transform: translateY(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.note-rail-tick:hover {
+  padding: 1px 0;
+}
+
+.note-rail-tick.resolved {
+  opacity: 0.45;
+}
+
+.memory-rail:has(.note-rail-tick) .memory-tick {
+  width: 8px;
+}
+
 /* A code column under 520 px has no room for chips; the stripes stay. `.code` is the
    container. */
 @container (width < 520px) {
@@ -1698,6 +1650,24 @@ body.tray-collapsed > #divider-tray {
 }
 .p {
   color: var(--syntax-punctuation);
+}
+/* The kinds a grammar tells apart beyond those seven (`STYLES` in src/highlight.rs): a
+   number, a macro, an attribute, a parameter, which leans, and a label or lifetime. */
+.nu {
+  color: var(--syntax-number);
+}
+.mc {
+  color: var(--syntax-macro);
+}
+.at {
+  color: var(--syntax-attribute);
+}
+.pa {
+  color: var(--syntax-parameter);
+  font-style: italic;
+}
+.lt {
+  color: var(--syntax-lifetime);
 }
 
 /* Composer: a card beside the selected lines, or over the code's end. Placed by code-view.js. */
@@ -1914,14 +1884,30 @@ body.map-alone > .composer-host {
     background-color 220ms ease;
 }
 
-/* The card a thread starts from (ui/note-thread.js): a rim of the thread's light. */
-.note-item.threaded > .note {
-  border-color: color-mix(in srgb, var(--thread-glow) 70%, transparent);
-  background: color-mix(in srgb, var(--thread-glow) 5%, var(--card));
+/* The card the pointer is on (ui/card-light.js): a rim of the light its lines glow with. */
+.note-item.note-lit > .note {
+  --lit: var(--note-lit-glow);
+  --lit-aura: var(--note-lit-aura);
+}
+
+.note.memory-card.memory-lit {
+  --lit: var(--hippius);
+  --lit-aura: var(--hippius);
+}
+
+.note.memory-card.memory-lit.warning {
+  --lit: var(--attention);
+  --lit-aura: var(--attention);
+}
+
+.note-item.note-lit > .note,
+.note.memory-card.memory-lit {
+  border-color: color-mix(in srgb, var(--lit) 70%, transparent);
+  background: color-mix(in srgb, var(--lit) 5%, var(--card));
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--thread-glow) 18%, transparent),
-    0 0 22px color-mix(in srgb, var(--thread-glow) 22%, transparent),
-    0 0 60px -8px color-mix(in srgb, var(--thread-aura) 28%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--lit) 18%, transparent),
+    0 0 22px color-mix(in srgb, var(--lit) 22%, transparent),
+    0 0 60px -8px color-mix(in srgb, var(--lit-aura) 28%, transparent);
 }
 
 .note:hover {

@@ -55,19 +55,25 @@ export function memoryMarks(memories, lineCount) {
   return new Map([...byLine].map(([line, found]) => [line, memoryMark(found)]));
 }
 
-// The ticks for the marks `byLine` (`memoryMarks`) on an edge where 0-based line `line` is at
-// `topOf(line)` px: one for each line, but one for lines closer than `gap` px to the first of
-// them, which would cover each other. Each is `{ lines, top, mark }`, down the file.
-export function memoryTicks(byLine, topOf, gap) {
+// Where ticks for the 0-based lines `lines` stand on an edge where line `line` is at `topOf(line)`
+// px: one for each line, but one for lines closer than `gap` px to the first of them, which would
+// cover each other. Each is `{ lines, top }`, down the file.
+export function ticksAt(lines, topOf, gap) {
   const groups = [];
-  for (const line of [...byLine.keys()].toSorted((a, b) => a - b)) {
+  for (const line of lines.toSorted((a, b) => a - b)) {
     const top = topOf(line);
     const last = groups.at(-1);
     if (last && top - last.top < gap) last.lines.push(line);
     else groups.push({ lines: [line], top });
   }
 
-  return groups.map((group) => ({
+  return groups;
+}
+
+// The ticks for the marks `byLine` (`memoryMarks`) on such an edge (`ticksAt`), each
+// `{ lines, top, mark }`.
+export function memoryTicks(byLine, topOf, gap) {
+  return ticksAt([...byLine.keys()], topOf, gap).map((group) => ({
     ...group,
     mark: memoryMark(group.lines.flatMap((line) => byLine.get(line).memories)),
   }));

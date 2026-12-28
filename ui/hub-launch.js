@@ -24,6 +24,10 @@ import { stageWord } from "./effort.js";
 import { issueStageOfPipeline, prStageOfPipeline } from "./pipeline-rules.js";
 import { hasPlanJudge } from "./hub-lane.js";
 
+// How many of a lane's three dots are lit (`.lane-size` in cockpit.css); a lane the engineer
+// puts together has no size of its own.
+const LANE_SIZE = { easy: 1, middle: 2, hard: 3 };
+
 const LANE_SAYS = {
   issue: {
     easy: "One agent",
@@ -246,6 +250,15 @@ export function launchParts({
       }
 
       const name = el("strong", "lane-name", laneLabel(candidate));
+      const size = LANE_SIZE[candidate];
+      if (size) {
+        // How much of a lane it is: more or less of one light, never a hue of its own.
+        const dots = el("span", "lane-size");
+        dots.setAttribute("aria-hidden", "true");
+        for (let at = 1; at <= 3; at += 1) dots.append(el("i", at <= size ? "" : "is-off"));
+        name.append(dots);
+      }
+
       if (rec) name.append(uiIcon("sparkles", "lane-rec"));
       opt.append(path, name, el("span", "lane-says", LANE_SAYS[summaryKind]?.[candidate] ?? ""));
       opt.addEventListener("click", () => {
