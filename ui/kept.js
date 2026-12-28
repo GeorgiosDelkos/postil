@@ -19,6 +19,8 @@ const listeners = [];
 let answers = 0;
 let reading = null;
 let isFailing = false;
+// The entries another window was posting when last looked at, and what looks at them next.
+const watched = new Set();
 let watching = null;
 // This window's posts under way, by what `claimKept` names them.
 const claims = new Set();
@@ -181,9 +183,10 @@ async function readNow() {
     if (unsent.length === 0) isFailing = false;
     unsent.forEach(send);
     if (isOther) tellListeners();
-    watchPosts();
   } catch (error) {
     fail(error);
+  } finally {
+    watchPosts();
   }
 }
 
@@ -232,18 +235,22 @@ export function releaseKept(store, key, change) {
 }
 
 // While another window posts, what comes of it is looked for: it takes the words away, or leaves
-// them, and one that closed meanwhile leaves its mark.
+// them, and one that closed meanwhile leaves its mark, which holds nothing once it is old.
 function watchPosts() {
   clearTimeout(watching);
-  const held = [...entries.values()].filter((entry) => isElsewhere(valueOf(entry)));
-  if (held.length === 0) return;
+  let isOver = false;
+  for (const entry of watched) {
+    if (isElsewhere(valueOf(entry))) continue;
 
-  watching = setTimeout(async () => {
-    await readKept();
-    const left = held.filter((entry) => valueOf(entry)?.posting && !isElsewhere(valueOf(entry)));
-    left.forEach(markOthers);
-    if (left.length > 0) tellListeners();
-  }, LOOK_EVERY);
+    watched.delete(entry);
+    if (valueOf(entry)?.posting) {
+      markOthers(entry);
+      isOver = true;
+    }
+  }
+  for (const entry of entries.values()) if (isElsewhere(valueOf(entry))) watched.add(entry);
+  if (watched.size > 0) watching = setTimeout(() => void readKept(), LOOK_EVERY);
+  if (isOver) tellListeners();
 }
 
 // Reads it now and whenever the window is used again. `onChange` runs once others' changes were

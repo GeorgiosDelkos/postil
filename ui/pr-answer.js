@@ -86,7 +86,6 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         done();
       } catch (error) {
         state.error = errorText(error);
-        if (doing === "reply") releaseKept(STORE, thread.id, (kept) => (kept?.text ? kept : null));
       }
 
       // This row says what is being done until GitHub was read. A call that gave up waiting may
@@ -95,6 +94,10 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       await readAgain(item, (comments) => {
         if (state.error && isDone(comments)) done();
       });
+      // Not before it is known: another window would post it again.
+      if (state.error && doing === "reply") {
+        releaseKept(STORE, thread.id, (kept) => (kept?.text ? kept : null));
+      }
       goOnFrom(state.error ? used : next);
 
       function done() {

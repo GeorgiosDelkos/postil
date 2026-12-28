@@ -180,6 +180,31 @@ test("one window posts what is kept, as long as it is what it shows", async () =
   assert.equal(stores.get("own-reviews").size, 0);
 });
 
+test("a post another window never ended holds nothing for good, whatever reads fail", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const drain = async () => {
+    for (let at = 0; at < 20; at += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  elsewhere("replies", "p", { text: "Yes", posting: { by: "other", at: Date.now() } });
+  await readKept();
+  assert.equal(isPostedElsewhere("replies", "p"), true);
+
+  // A read that fails stops no looking, and one just after the mark is old tells of it.
+  problem = "gone";
+  t.mock.timers.tick(2000);
+  await drain();
+  problem = null;
+  const mark = keptMark("replies", "p");
+  changes = 0;
+  t.mock.timers.tick(180_000);
+  await drain();
+  assert.equal(isPostedElsewhere("replies", "p"), false);
+  assert.notEqual(keptMark("replies", "p"), mark);
+  assert.equal(changes, 1);
+  await readKept();
+  assert.equal(changes, 1);
+});
+
 test("what could not be kept is said once, and kept once it can be", async () => {
   problem = "disk full";
   changeKept("replies", "a", () => "o");
