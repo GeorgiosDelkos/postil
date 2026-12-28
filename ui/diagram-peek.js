@@ -129,10 +129,16 @@ export function diagramPeek({
     return row;
   }
 
+  // Closes the card of a node that is no longer the selected one.
+  function sync() {
+    if (shownId !== view.selected) close();
+  }
+
   return {
     show,
     close,
     redraw,
+    sync,
     isOpen: () => shownId !== null,
     // The width the card takes from the diagram, with the gap beside it, in CSS px.
     room: () => (card.isConnected ? card.offsetWidth + 16 : 0),

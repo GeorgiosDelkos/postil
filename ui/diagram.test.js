@@ -251,7 +251,7 @@ test("in a wide pane a flow's steps wind in rows, and one that is no chain reads
 
 test("a boundary's cards stand in the row or the column that shows the diagram larger", () => {
   // Boundaries one under another, each of a chain of `count` cards.
-  const laidOut = (boundaries, count) => {
+  const laidOut = (boundaries, count, isWide = true) => {
     const nodes = [];
     const edges = [];
     for (let at = 0; at < boundaries; at += 1) {
@@ -265,8 +265,10 @@ test("a boundary's cards stand in the row or the column that shows the diagram l
       if (at > 0) edges.push(edge(`D1.${(at - 1) * 100 + 2}`, id(2)));
     }
 
-    return layoutDiagram(diagram(nodes, edges), dagre, new Map());
+    return layoutDiagram(diagram(nodes, edges), dagre, new Map(), isWide);
   };
+  const beside = laidOut(3, 3, false);
+  assert.equal(beside.byId.get("D1.2").x, beside.byId.get("D1.4").x, "columns in a narrow pane");
   const few = laidOut(3, 3);
   assert.equal(few.byId.get("D1.2").y, few.byId.get("D1.4").y, "three side by side, thrice");
   const many = laidOut(1, 12);

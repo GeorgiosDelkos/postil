@@ -37,9 +37,9 @@ import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";
 
-// The width of the pane from which a flow is laid out for a wide one, in CSS px: past the widest
-// it is beside the code in an ordinary window.
-const WIDE_PANE = 900;
+// The width of the pane from which a diagram is laid out for a wide one, in CSS px: the map alone
+// has more in every window, and beside the code it has less until its divider is dragged there.
+const WIDE_PANE = 640;
 
 // The kinds a diagram is, as the switcher names them.
 const KINDS = [
@@ -210,7 +210,7 @@ export function diagramView({
     },
     onResize: () => {
       const { drawn } = view;
-      if (drawn && drawn.isWide !== isWideFor(drawn.diagram)) drawDiagram(drawn.diagram);
+      if (drawn && drawn.isWide !== isWidePane()) drawDiagram(drawn.diagram);
     },
   });
   const {
@@ -737,14 +737,12 @@ export function diagramView({
 
   // ---- The diagram -------------------------------------------------------------------------
 
-  // Whether `diagram` is laid out for a wide pane, which only a flow's layout asks
-  // (diagram-layout.js, `layoutRows`): any other keeps its cards, and its place, at every width.
-  const isWideFor = (diagram) => diagram.kind === "flow" && body.clientWidth >= WIDE_PANE;
+  const isWidePane = () => body.clientWidth >= WIDE_PANE;
 
   function drawDiagram(diagram) {
     // Skip tearing down and rebuilding the entire SVG when the same diagram and change state
     // are already drawn (e.g. when `render()` runs for a status-strip update or map open).
-    const isWide = isWideFor(diagram);
+    const isWide = isWidePane();
     const { drawn } = view;
     if (drawn?.diagram === diagram && drawn.change === view.change && drawn.isWide === isWide) {
       syncDrawn();
@@ -802,6 +800,7 @@ export function diagramView({
   // diagram is opened again (`openDiagram`), the search, and the code pane's line.
   function syncDrawn() {
     view.codeNode = codeNodeNow();
+    peek.sync();
     syncSelected();
     syncRings();
     pan.centrePending();
@@ -879,11 +878,15 @@ export function diagramView({
     syncSelected();
     const box = view.drawn.positioned.byId.get(id);
     const alone = isAlone();
-    if (alone && (show || peek.isOpen())) peek.show(id);
+    if (!alone) peek.close();
+    else if (show || peek.isOpen()) peek.show(id);
+
+    // The focus first: one that lands on a card out of view centres it, without regard to what
+    // covers the diagram.
+    view.drawn.cards.get(id)?.focus({ preventScroll: true });
     if (alone && !centre) pan.glideInto(box, peek.room());
     else pan.glideToBox(box);
 
-    view.drawn.cards.get(id)?.focus({ preventScroll: true });
     if (show && !alone) showCode(box);
   }
 
@@ -916,6 +919,20 @@ export function diagramView({
   body.addEventListener("pointerdown", () => {
     dragged = false;
   });
+  // The second click of a double click may land on the card the first one opened over the pointer:
+  // it is still the node's, and presses nothing there.
+  body.addEventListener(
+    "click",
+    (event) => {
+      if (event.detail !== 2 || !lastCardClick || !event.target.closest(".map-peek")) return;
+
+      event.stopPropagation();
+      const box = view.drawn?.positioned.byId.get(lastCardClick.id);
+      lastCardClick = null;
+      if (box && !dialogEl.open) openNode(box.node);
+    },
+    { capture: true },
+  );
   body.addEventListener("click", (event) => {
     const last = lastCardClick;
     lastCardClick = null;
@@ -952,7 +969,9 @@ export function diagramView({
   function revealNode(diagramId, nodeId) {
     // A stripe or chip of the code is the checkout's: shown on the repository's map.
     const left = leaveChange();
-    if (!left && view.drawn?.diagram.id === diagramId && view.drawn.cards.has(nodeId)) {
+    const { drawn } = view;
+    const isPlaced = drawn?.diagram.id === diagramId && drawn.isWide === isWidePane();
+    if (!left && isPlaced && drawn.cards.has(nodeId)) {
       select(nodeId, { show: false, centre: true });
 
       return;
@@ -1053,7 +1072,7 @@ export function diagramView({
 
     if (!view.drawn) return;
 
-    if (event.key === "Escape" && peek.isOpen()) {
+    if (event.key === "Escape" && peek.isOpen() && isAlone()) {
       // The card over the map goes first, before what the page would close.
       event.stopPropagation();
       peek.close();

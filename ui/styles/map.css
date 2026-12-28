@@ -850,7 +850,7 @@
    counted as 100. It ends off the edge, and stays there. */
 .map-edge-spark {
   fill: none;
-  stroke: var(--text-strong);
+  stroke: var(--knob);
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-dasharray: 5 200;
@@ -1064,11 +1064,16 @@
 
 /* After the ring: the selected node shows as selected when a search also matches it. */
 .map-node.selected .map-node-box {
-  fill: color-mix(in srgb, var(--ink) 14%, var(--raised));
+  fill: color-mix(in srgb, var(--ink) 9%, var(--raised));
   stroke: var(--ink);
   stroke-width: 2;
   stroke-dasharray: none;
   filter: drop-shadow(0 0 12px color-mix(in srgb, var(--ink) 42%, transparent));
+}
+
+/* Its own fill lights it: both together would dim the words on it. */
+.map-node.selected .map-node-sheen {
+  opacity: 0;
 }
 
 .map-node:focus-visible .map-node-box,
@@ -1086,6 +1091,7 @@ body.keyboard-input .map-node:focus .map-node-box {
   width: min(320px, calc(100% - 32px));
   max-height: calc(100% - 76px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;

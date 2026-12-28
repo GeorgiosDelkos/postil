@@ -17,8 +17,10 @@ const SPACING = { nodesep: 24, ranksep: 48, edgesep: 18, marginx: 24, marginy: 2
 const OUTER_RANKSEP = 72;
 // Kept free under a diagram shown whole, for the legend and the zoom over the pane's foot.
 const FOOT = 40;
-// The pane a diagram is laid out for: the map alone in a window of 1440 by 900.
-const PANE = { width: 1420, height: 700 };
+// The panes a diagram is laid out for: the map alone in a window of 1440 by 900, and beside the
+// code.
+const WIDE = { width: 1420, height: 700 };
+const NARROW = { width: 400, height: 700 };
 // The most nodes laid out in both directions: more would take the layout past its budget
 // (ui/bench.js).
 const MAX_TWICE = 80;
@@ -36,7 +38,8 @@ const LABEL_GAP = 4;
 // edges, and a node's box has a fixed size. The nodes and edges themselves are this call's:
 // every read of `api/analysis` places their code references again, so a reference that moved
 // has new lines in the same shape.
-// `isWide` says that the pane is: a flow's steps wind in rows there (`layoutRows`).
+// `isWide` says that the pane is: what is shown larger differs, and a flow winds in rows there
+// (`layoutRows`).
 // Returns `{ width, height, nodes, groups, edges, byId }`: `nodes` the cards and `groups` the
 // boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
 // `edges` each `{ edge, points, axis, labelPos }`, `axis` how an edge dagre did not route bends
@@ -89,12 +92,13 @@ function layoutWith(diagram, dagre, isWide) {
   if (diagram.kind === "flow" || nodes > MAX_TWICE || !boundaries(diagram).size) return down;
 
   const across = layoutInside(diagram, dagre, "LR");
+  const pane = isWide ? WIDE : NARROW;
 
-  return fits(across) > fits(down) ? across : down;
+  return fits(across, pane) > fits(down, pane) ? across : down;
 }
 
-// How large a layout is drawn when the whole of it is shown in `PANE`.
-const fits = ({ width, height }) => Math.min(PANE.width / width, PANE.height / height, 1);
+// How large a layout is drawn when the whole of it is shown in `pane`.
+const fits = ({ width, height }, pane) => Math.min(pane.width / width, pane.height / height, 1);
 
 // The coordinates of a flow's steps wound in rows, each row going on under the end of the one
 // before, back the other way: a column of steps leaves a wide window empty and is too small to
@@ -116,7 +120,7 @@ function layoutRows({ nodes, edges }) {
   const left = (columns) => (columns - (nodes.length % columns)) % columns;
   let columns = 2;
   for (let more = 3; more <= Math.min(nodes.length, 5); more += 1) {
-    const larger = fits(sizeOf(more)) - fits(sizeOf(columns));
+    const larger = fits(sizeOf(more), WIDE) - fits(sizeOf(columns), WIDE);
     if (larger > 0 || (larger === 0 && left(more) <= left(columns))) columns = more;
   }
 

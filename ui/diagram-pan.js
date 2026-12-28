@@ -152,7 +152,8 @@ export function diagramPan({ view, body, onDrag, onResize }) {
   body.addEventListener(
     "wheel",
     (event) => {
-      if (!view.drawn) return;
+      // The card over the map scrolls what of it does not fit.
+      if (!view.drawn || event.target.closest(".map-peek")) return;
 
       event.preventDefault();
       stopGlide();

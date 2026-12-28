@@ -9596,6 +9596,12 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.locator("#map .map-body").click({ position: { x: 8, y: 8 } });
   await peek.waitFor({ state: "detached" });
 
+  // The kind shown, chosen again, lets the selection go, and the card with it.
+  await node(page, "Parser").click();
+  await peek.waitFor();
+  await page.locator("#map").getByRole("button", { name: "Architecture" }).click();
+  await peek.waitFor({ state: "detached" });
+
   // Its Show code goes to the lines.
   await node(page, "Parser").click();
   await peek.getByRole("button", { name: "Show code" }).click();
