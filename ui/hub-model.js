@@ -10,6 +10,7 @@ import {
   opensHere,
   outdatedOpenerOf,
   pickBestPipeline,
+  pickFoundReview,
   pickReadOnlyReview,
   showsWithoutItem,
   unpushedFixOf,
@@ -245,6 +246,7 @@ function githubItem(hubItem, { repo, parentIssueId, isActiveRepo, byItem, thread
     parentIssueId,
     pipeline,
     prReviewPipeline: review,
+    foundReview: kind === "pr" ? pickFoundReview(localList) : null,
     submittedPrReview: review?.prReviewSubmitted ?? pipeline?.prReviewSubmitted ?? null,
     thread: isActiveRepo && pipeline?.id ? (threads[pipeline.id] ?? null) : null,
     unpushedFix:
@@ -271,6 +273,7 @@ function localItem(repoPath, fields) {
     parentIssueId: null,
     pipeline: null,
     prReviewPipeline: null,
+    foundReview: null,
     thread: null,
     plan: null,
     liveRun: null,
@@ -309,6 +312,7 @@ function joinPullRequest(parent, children) {
 
   parent.linkedPrItem = primary.hubItem;
   parent.prReviewPipeline = primary.pipeline;
+  parent.foundReview = primary.foundReview;
   parent.submittedPrReview = primary.submittedPrReview;
   parent.prWorkAt = primary.workAt;
   if (primary.pipeline?.writablePr) {

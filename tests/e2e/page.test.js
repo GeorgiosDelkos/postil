@@ -11783,9 +11783,15 @@ test("what a review of the open project found shows where a verdict is given, a 
   await found.getByText("Needs a test.").waitFor();
   assert.match(await found.innerText(), /1 finding[\s\S]*F1\s+src\/a\.rs:1/);
 
-  pipelines = [PR_REVIEW, fix];
-  await openMerge();
-  await found.getByText("Needs a test.").waitFor();
+  // Nor does an older one that was posted, or a newer one that failed, take its place.
+  const prReviewSubmitted = { verdict: "comment", commentsCount: 1, submittedAt: 3 };
+  const older = { ...PR_REVIEW, id: "R-old", prReviewSubmitted, createdAt: 0 };
+  const failed = { ...PR_REVIEW, id: "R-failed", status: "failed", findings: [], createdAt: 3 };
+  for (const others of [[fix], [older, fix], [failed]]) {
+    pipelines = [PR_REVIEW, ...others];
+    await openMerge();
+    await found.getByText("Needs a test.").waitFor();
+  }
   assert.deepEqual(
     asked.filter((search) => search.includes("repo=")),
     [],
@@ -11793,7 +11799,6 @@ test("what a review of the open project found shows where a verdict is given, a 
   );
 
   // Posted, it is among what was said on GitHub.
-  const prReviewSubmitted = { verdict: "comment", commentsCount: 1, submittedAt: 3 };
   pipelines = [{ ...PR_REVIEW, prReviewSubmitted }];
   await openMerge();
   await page.locator("#hub .brief-own").waitFor();

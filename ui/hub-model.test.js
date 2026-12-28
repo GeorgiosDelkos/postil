@@ -1418,3 +1418,52 @@ test("a switch to another project's work shows the run under way, any other work
   }
   assert.equal(runToShowOf({ status: "running" }), null);
 });
+
+test("a pull request's page, and its issue's, show the findings of the review not posted yet", () => {
+  const item = (kind, number, more) => ({
+    kind,
+    repoPath: "/r",
+    number,
+    title: "t",
+    url: `https://github.com/o/r/${kind === "issue" ? "issues" : "pull"}/${number}`,
+    checks: [],
+    ...more,
+  });
+  const pipe = (id, createdAt, more) => ({
+    id,
+    createdAt,
+    kind: "pullRequest",
+    number: 8,
+    status: "completed",
+    stages: [],
+    findings: [],
+    ...more,
+  });
+  const chosen = (...pipelines) => {
+    const { byId } = buildUnifiedHubModel({
+      hubView: {
+        repos: [{ path: "/r", name: "r", selected: true }],
+        items: [
+          item("issue", 1, { linkedPr: { number: 8 } }),
+          item("pullRequest", 8, { linkedIssues: [1] }),
+        ],
+      },
+      pipelines,
+      threads: {},
+      activeRepoPath: "/r",
+    });
+    const ids = ["pr:/r::8", "issue:/r::1"].map((id) => byId.get(id).foundReview?.id ?? null);
+    assert.equal(ids[0], ids[1], "the issue shows what its pull request does");
+
+    return ids[0];
+  };
+  const posted = pipe("R1", 1, { prReviewSubmitted: { submittedAt: 2 } });
+  const review = pipe("R2", 3, { findings: [{ id: "F1" }] });
+  const fix = pipe("R3", 4, { writablePr: true });
+  assert.equal(chosen(posted, review, fix), "R2");
+  assert.equal(chosen(review, pipe("R4", 5, { status: "failed" })), "R2");
+  assert.equal(chosen(review, pipe("R4", 5, { status: "running" }), fix), "R2");
+  assert.equal(chosen(review, pipe("R4", 5)), "R4", "a later review that found nothing");
+  assert.equal(chosen(posted, fix), "R1");
+  assert.equal(chosen(fix), null);
+});

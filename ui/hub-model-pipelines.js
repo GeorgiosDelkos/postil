@@ -23,6 +23,16 @@ export function pickReadOnlyReview(list) {
   return submitted[0] ?? readOnly.toSorted(byNewest)[0] ?? null;
 }
 
+// The review of a pull request whose findings its page shows: of `list`, its pipelines, the newest
+// that only reads. One that failed, was stopped or still runs, and found nothing so far, says
+// nothing of the pull request, and leaves that to the one before it.
+export function pickFoundReview(list) {
+  const saysSomething = (pipe) => pipe.status === "completed" || pipe.findings?.length > 0;
+  const reviews = (list ?? []).filter((pipe) => !pipe.writablePr && saysSomething(pipe));
+
+  return reviews.toSorted(byNewest)[0] ?? null;
+}
+
 // `item`, the Hub's copy of the pull request whose pipelines `list` holds, with the head Postil
 // itself last pushed (a thread's `lastPushed`, at `lastPushedAt`) where the Hub has not read a
 // later one: until its next sync the Hub holds the head from before the push.
