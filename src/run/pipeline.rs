@@ -20,7 +20,7 @@ use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
-use crate::github::issue_talk::IssueTalk;
+use crate::github::issue_talk::{IssueTalk, POSTED_PLAN};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::hub::brief::sensitive_kind;
 use crate::lane::{
@@ -2759,11 +2759,18 @@ impl Runner {
         ))
     }
 
-    /// [`Self::issue_talk`] of an issue; a pull request has its own.
-    fn talk_on(&self, kind: WorkKind, number: u64) -> Option<IssueTalk> {
-        (kind == WorkKind::Issue)
-            .then(|| self.issue_talk(number))
-            .flatten()
+    /// What the work `request` starts is told was said on its issue; a pull request has its own.
+    fn talk_on(&self, request: &StartPipelineRequest) -> Option<IssueTalk> {
+        if request.kind != WorkKind::Issue {
+            return None;
+        }
+        let talk = self.issue_talk(request.number)?;
+
+        Some(if request.approved_plan.is_some() {
+            talk.without_plans(POSTED_PLAN)
+        } else {
+            talk
+        })
     }
 
     /// The pipeline a start of `request` makes, its first stage running with no run yet, and
@@ -2842,6 +2849,7 @@ impl Runner {
         };
 
         let draft = PipelineRun {
+            talk: self.talk_on(&request),
             id: String::new(),
             lane: request.lane,
             kind: request.kind,
@@ -2870,7 +2878,6 @@ impl Runner {
             revised_plan: None,
             evaluation: request.evaluation,
             issue_words: request.issue_words,
-            talk: self.talk_on(request.kind, request.number),
             findings: Vec::new(),
             memories,
             implement_run_id: None,

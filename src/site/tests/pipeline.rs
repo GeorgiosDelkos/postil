@@ -132,6 +132,54 @@ pub(super) fn fake_gh(repo: &TempRepo) -> PathBuf {
     gh
 }
 
+/// The comments stay with the pipeline for its later stages, and the page, which asks for the list
+/// often, is not sent them.
+#[test]
+fn an_issue_s_pipeline_keeps_what_was_said_on_it_and_a_pull_request_s_asks_for_nothing() {
+    let repo = TempRepo::new("lane-issue-talk");
+    repo.write("src/main.rs", "fn main() {}\n");
+    let gh = fake_gh(&repo);
+    let script = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls"
+case "$*" in
+'issue view'*) echo '{"comments":[{"body":"Use a map","author":{"login":"ann"},
+"authorAssociation":"OWNER","createdAt":"t1"}]}' ;;
+'repo view'*) echo 'https://github.com/o/r' ;;
+*collaborators/ann/permission*) echo admin ;;
+*) exit 1 ;;
+esac
+"#;
+    fs::write(gh.join("gh"), script).unwrap();
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+
+    let id = start(&site, &issue("easy", 31, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["talk"], serde_json::Value::Null);
+
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let talk = &stored["pipelines"][0]["talk"];
+    assert_eq!(talk["said"][0]["body"], "Use a map", "{stored}");
+    let read: crate::github::issue_talk::IssueTalk = serde_json::from_value(talk.clone()).unwrap();
+    assert!(read.quoted().contains("@ann, t1:"));
+
+    fs::write(gh.join("calls"), "").unwrap();
+    let request = serde_json::json!({
+        "lane": "easy", "kind": "pullRequest", "number": 12, "title": "Make a say b",
+    });
+    drop(post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &request.to_string(),
+    ));
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains("pr ") && !calls.contains("issue view"),
+        "{calls}"
+    );
+}
+
 /// The project's page would show an older fix as the newest, and offer its push, while another
 /// window's is under way or done.
 #[test]
@@ -2150,7 +2198,7 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
 
     let got = got(&fresh);
     for part in [
-        "The task:\n\nThe title, labels, branch names and description below",
+        "The task:\n\nThe title, labels, branch names, description and comments below",
         "\n\nGitHub Issue #52: Split the slot lock",
         "Implementation plan, which no engineer has approved:\n\n```text\nSummary: Refactor locks\n",
         &format!("The implementer (Fake, {implement}) answered:\n\n"),
