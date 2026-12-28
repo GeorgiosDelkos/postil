@@ -15,6 +15,7 @@ import {
   keptValues,
   releaseKept,
 } from "./kept.js";
+import { takeAlong } from "./pr-answer.js";
 import { uiIcon } from "./ui-icons.js";
 
 // By pull request, what was written and not posted: `{ text, comments }`, each comment as
@@ -346,8 +347,19 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     }
   }
 
-  // The review of open pull request `item`; `isOwn` when the engineer opened it, which leaves them
-  // a comment alone. The section stays the same node while it shows the same.
+  // All that is written of `key`: the overall words, and each comment under its line's name.
+  function wordsOf(key) {
+    const { text, comments } = draftOf(key);
+    const onLines = comments
+      .filter(isWritten)
+      .map(({ path, line, body }) => `${path}:${line}\n${body.trim()}`);
+
+    return [text.trim(), ...onLines].filter(Boolean).join("\n\n");
+  }
+
+  // The review of pull request `item`, open or kept as it ended (`isKept`, pr-brief.js); `isOwn`
+  // when the engineer opened it, which leaves them a comment alone. The section stays the same
+  // node while it shows the same.
   function ownReviewSection(item, { isOwn = false } = {}) {
     const key = keyOf(item);
     const state = stateOf(key);
@@ -355,7 +367,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const shown = headOf(item);
     const { text } = draftOf(key);
     const held = isHeld(key);
-    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held]);
+    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held, item.endedAs]);
     if (state.section && state.drawnFor === drawnFor) {
       state.says.textContent = saysOf(item, state);
 
@@ -401,6 +413,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     acts.append(goes, ...worded, ...(approve ? [approve] : []));
 
+    const taken = item.endedAs ? takeAlong(() => wordsOf(key), "own-review:copy") : null;
     const written = el("div", "brief-own-rows");
     const rows = new Map();
     const refresh = () => {
@@ -408,6 +421,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       const count = draftOf(key).comments.filter(isWritten).length;
       const isBlank = !area.value.trim() && count === 0;
       for (const button of worded) button.disabled = held || isBlank;
+      if (taken) taken.copy.disabled = isBlank;
       const more = count > 0 ? ` with ${countText(count, "comment")} on lines` : "";
       goes.textContent = isOwn
         ? "GitHub lets no one approve their own pull request"
@@ -424,7 +438,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     section.append(head, written, area);
     if (error) section.append(el("div", "brief-own-error", `Not posted: ${error}`));
-    section.append(acts);
+    section.append(taken?.acts ?? acts);
     Object.assign(state, { section, says, drawnFor, refresh });
 
     return section;
