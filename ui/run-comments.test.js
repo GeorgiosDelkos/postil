@@ -9,13 +9,9 @@ import {
   runComments,
 } from "./run-comments.js";
 
-let stored = new Map();
 beforeEach(() => {
-  stored = new Map();
-  globalThis.localStorage = {
-    getItem: (key) => stored.get(key) ?? null,
-    setItem: (key, value) => stored.set(key, value),
-  };
+  globalThis.fetch = async (_route, { body }) =>
+    new Response(JSON.stringify({ done: true, text: JSON.parse(body).now }));
 });
 
 const index = [
@@ -120,17 +116,6 @@ test("comments are kept per project and thread, and one edited while it was sent
   assert.equal(comments.list(target).length, 1);
   comments.forgetEnded({ R1: { state: "applied" } }, index);
   assert.deepEqual(comments.list(target), []);
-});
-
-test("a comment the page could not keep says so", () => {
-  globalThis.localStorage.setItem = () => {
-    throw new Error("full");
-  };
-  const comments = runComments({ repo: () => "/a" });
-  assert.equal(
-    comments.save(targetOf("R1"), { path: "a", line: 1, snippet: "", body: "x" }),
-    false,
-  );
 });
 
 test("a comment follows its line, and one whose line is gone is on none", () => {

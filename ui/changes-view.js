@@ -461,7 +461,9 @@ export function changesView({
   function saveComment(comment) {
     if (!view.takes) return "This thread ended: its agent takes no more comments.";
 
-    return comments.save(view.takes, comment) ? null : "The comment could not be kept.";
+    comments.save(view.takes, comment);
+
+    return null;
   }
 
   // The number of new-side line `line` of `path`, as drawn; undefined when it is not.

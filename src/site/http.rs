@@ -53,6 +53,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/page-keys.js", "text/javascript"),
     page_file!("/pending-open.js", "text/javascript"),
     page_file!("/storage.js", "text/javascript"),
+    page_file!("/kept.js", "text/javascript"),
     page_file!("/workspace.js", "text/javascript"),
     page_file!("/finding-notes.js", "text/javascript"),
     page_file!("/icons.js", "text/javascript"),
@@ -413,6 +414,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::WriteFolders { .. }
         | Error::WritePrDrafts { .. }
         | Error::WriteLayout { .. }
+        | Error::WriteKept { .. }
         | Error::ReadUsage { .. }
         | Error::ReadRun { .. }
         | Error::NoHome

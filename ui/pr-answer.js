@@ -4,30 +4,12 @@
 import { pill } from "./cockpit-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
 import { postText } from "./hub-load.js";
-import { readChoice, saveChoice } from "./storage.js";
+import { changeKept, keptMark, keptValue } from "./kept.js";
 
-const STORAGE_KEY = "postil.replies";
-// The conversations whose unposted reply is kept, the last written in first to stay.
-const DRAFTS_KEPT = 50;
+// The reply not posted yet, by conversation.
+const STORE = "replies";
 
-function keptDrafts() {
-  try {
-    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
-
-    return new Map(kept.filter(([, text]) => typeof text === "string"));
-  } catch {
-    return new Map();
-  }
-}
-
-function keepDraft(id, text) {
-  // Read again: another window may have written in another conversation since.
-  const kept = keptDrafts();
-  kept.delete(id);
-  if (text.trim()) kept.set(id, text);
-  if (kept.size > DRAFTS_KEPT) kept.delete(kept.keys().next().value);
-  saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
-}
+const keepDraft = (id, text) => changeKept(STORE, id, () => (text.trim() ? text : null));
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
 // they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
@@ -51,7 +33,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
   // What another window made of the reply `state` holds, "" once it posted it, or null when it
   // is the same here.
   function otherText(id, state) {
-    const kept = keptDrafts().get(id) ?? "";
+    const kept = keptValue(STORE, id) ?? "";
     const isOther = kept !== (state.text.trim() ? state.text : "");
 
     return isOther && !state.doing ? kept : null;
@@ -112,7 +94,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         if (doing !== "reply") return;
 
         // What another window wrote meanwhile stays.
-        if (keptDrafts().get(thread.id) === body.body) keepDraft(thread.id, "");
+        changeKept(STORE, thread.id, (kept) => (kept === body.body ? null : kept));
         Object.assign(state, { text: "", isOpen: false });
       }
     }
@@ -235,5 +217,8 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
     return row;
   }
 
-  return { answerRow, isWriting };
+  // Changes once another window wrote a reply.
+  const othersWrote = () => keptMark(STORE);
+
+  return { answerRow, isWriting, othersWrote };
 }

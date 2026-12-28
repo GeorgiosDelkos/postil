@@ -228,10 +228,7 @@ export function hubView({
     revealItem,
     openCloseIssueDialog: actions.openCloseIssueDialog,
     reEvaluate: lanes.reEvaluate,
-    redraw: () => {
-      ui.wbDigest = null;
-      render();
-    },
+    redraw: redrawPage,
   });
   const launch = launchParts({
     ui,
@@ -376,6 +373,12 @@ export function hubView({
       ui.liveRaf = null;
       render();
     });
+  }
+
+  // Draws the open item's page again too, which `render` leaves alone while the item is the same.
+  function redrawPage() {
+    ui.wbDigest = null;
+    render();
   }
 
   function render() {
@@ -591,6 +594,8 @@ export function hubView({
     },
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
+    // What the engineer wrote in another window was read: it is drawn, with nothing read again.
+    redraw: redrawPage,
     recentRemoved: loading.recentRemoved,
     findPrItem: work.findPrItem,
     awaitMerge,

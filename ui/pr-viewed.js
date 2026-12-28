@@ -2,22 +2,10 @@
 // (pr-brief.js), kept between launches: one whose own changes are others by now, after a push,
 // is no longer viewed, and says so.
 
-import { readChoice, saveChoice } from "./storage.js";
-
-const STORAGE_KEY = "postil.viewed-files";
-// The pull requests whose ticks are kept, the last ticked in first to stay.
-const PULLS_KEPT = 50;
+import { changeKept, keptMark, keptValue } from "./kept.js";
 
 // By pull request, a list each of `[name, sign]`, as `nameOf` names a file.
-function keptPulls() {
-  try {
-    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
-
-    return new Map(kept.filter(([, marks]) => marks.every(Array.isArray)));
-  } catch {
-    return new Map();
-  }
-}
+const STORE = "viewed-files";
 
 // A file that became a link is two of one path, one deleted and one added.
 const nameOf = ({ path, status }) => `${status} ${path}`;
@@ -38,7 +26,6 @@ export function signOf(file) {
 }
 
 export function viewedFiles() {
-  let pulls = keptPulls();
   const signs = new WeakMap();
 
   function signed(file) {
@@ -47,7 +34,7 @@ export function viewedFiles() {
     return signs.get(file);
   }
 
-  const marksOf = (pull) => new Map(pulls.get(pull));
+  const marksOf = (pull) => new Map(keptValue(STORE, pull) ?? []);
 
   // Whether `file` of `pull` was ticked Viewed: "viewed", "changed" when with other changes than
   // it has now, or null.
@@ -59,17 +46,18 @@ export function viewedFiles() {
   }
 
   function mark(pull, file, isViewed) {
-    // Read again: another window may have ticked since.
-    pulls = keptPulls();
-    const marks = marksOf(pull);
-    if (isViewed) marks.set(nameOf(file), signed(file));
-    else marks.delete(nameOf(file));
+    const [name, sign] = [nameOf(file), signed(file)];
+    changeKept(STORE, pull, (kept) => {
+      const marks = new Map(kept ?? []);
+      if (isViewed) marks.set(name, sign);
+      else marks.delete(name);
 
-    pulls.delete(pull);
-    if (marks.size > 0) pulls.set(pull, [...marks]);
-    if (pulls.size > PULLS_KEPT) pulls.delete(pulls.keys().next().value);
-    saveChoice(STORAGE_KEY, JSON.stringify([...pulls]));
+      return marks.size > 0 ? [...marks] : null;
+    });
   }
 
-  return { standingOf, mark };
+  // Changes once another window ticked a file of `pull`.
+  const othersTicked = (pull) => keptMark(STORE, pull);
+
+  return { standingOf, mark, othersTicked };
 }

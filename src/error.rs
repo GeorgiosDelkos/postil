@@ -219,6 +219,13 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
+    /// The engineer's unsent words could not be kept.
+    WriteKept {
+        /// The file's path.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
     /// An agent's program is not on the search path.
     AgentNotFound {
         /// The program as the agent's command names it.
@@ -718,6 +725,11 @@ impl fmt::Display for Error {
                 "cannot save the pane widths to {} (they apply in this window only)",
                 path.display()
             ),
+            Self::WriteKept { path, source } => write!(
+                f,
+                "cannot keep it in {} ({source}); it stays in this window until it closes",
+                path.display()
+            ),
             Self::AgentNotFound { program } => write!(
                 f,
                 "cannot find the agent's program {program} (install it, or change the agent's \
@@ -1011,6 +1023,7 @@ impl std::error::Error for Error {
             | Self::WriteFolders { source, .. }
             | Self::WritePrDrafts { source, .. }
             | Self::WriteLayout { source, .. }
+            | Self::WriteKept { source, .. }
             | Self::ReadUsage { source, .. }
             | Self::ReadRun { source, .. }
             | Self::WriteWorktree { source, .. }

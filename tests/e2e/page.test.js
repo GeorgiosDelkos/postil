@@ -297,6 +297,22 @@ async function clickThenRedraw(page, button) {
   await page.waitForTimeout(450);
 }
 
+// Keeps `value` under `key` of `store` as another window would, and goes back to `page`.
+async function writeElsewhere(page, store, key, value) {
+  await page.evaluate(
+    async ([name, entry, now]) => {
+      const stores = await (await fetch("api/kept")).json();
+      const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
+      const body = JSON.stringify({ store: name, key: entry, was, now });
+      const { done } = await (await fetch("api/kept", { method: "POST", body })).json();
+      if (!done) throw new Error("the entry changed meanwhile");
+
+      window.dispatchEvent(new Event("focus"));
+    },
+    [store, key, JSON.stringify(value)],
+  );
+}
+
 async function openHubView(page) {
   await page.locator("#toggle-hub").click();
 }
@@ -5949,11 +5965,8 @@ test("once a run's thread is discarded, its changes take notes and its comments 
   await detail.getByRole("button", { name: "Click again to discard" }).click();
   await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
   await changes.locator(".changes-comment").waitFor({ state: "detached" });
-  assert.equal(
-    await page.evaluate(() => localStorage.getItem("postil.run-comments")),
-    "{}",
-    "nothing of them is kept",
-  );
+  const { "run-comments": left } = await api("api/kept");
+  assert.deepEqual(left, [], "nothing of them is kept");
   await page.keyboard.press("Escape");
   await line.click();
   await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
@@ -17345,6 +17358,11 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.keyboard.type("Was it wrong?");
   assert.match(await own.innerText(), /ci\.yml:1\s+Was it wrong\?[\s\S]*with 1 comment on lines/);
   assert.equal(await act("Comment").isEnabled(), true);
+  await until(page, async () => {
+    const { "own-reviews": kept } = await (await fetch("api/kept")).json();
+
+    return kept?.[0][1].includes("Was it wrong?");
+  });
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openHubView(page);
@@ -17383,17 +17401,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   // Another window's comment on the same pull request is kept beside this one's.
   await ci.locator(".changes-line.del button.changes-number").click();
   const theirs = { path: "long.txt", line: 3, side: "RIGHT", body: "Theirs", commit: head };
-  await page.evaluate(
-    ([key, comment]) =>
-      localStorage.setItem(
-        "postil.own-reviews",
-        JSON.stringify([[key, { text: "", comments: [comment] }]]),
-      ),
-    [`${repo.root}\n55`, theirs],
-  );
+  await writeElsewhere(page, "own-reviews", `${repo.root}\n55`, { text: "", comments: [theirs] });
   await page.keyboard.type("Mine");
-  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem("postil.own-reviews")));
-  assert.deepEqual(kept[0][1].comments, [theirs, { ...line, body: "Mine" }]);
+  await own.locator(".brief-own-row", { hasText: "Theirs" }).waitFor();
+  assert.equal(await onLine.inputValue(), "Mine");
+  await until(page, async () => {
+    const { "own-reviews": kept } = await (await fetch("api/kept")).json();
+    const bodies = JSON.parse(kept[0][1]).comments.map(({ body }) => body);
+
+    return bodies.join() === "Theirs,Mine";
+  });
+  await own.locator(".brief-own-row", { hasText: "Theirs" }).locator("button").last().dblclick();
+  await own.locator(".brief-own-row", { hasText: "Theirs" }).waitFor({ state: "detached" });
 
   assert.equal(await ci.locator(".changes-line.del + .brief-said").count(), 1);
 
@@ -17424,7 +17443,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await which.locator("textarea").inputValue(), "The first");
 
   // What another window wrote there meanwhile is not posted for what this one shows.
-  await page.evaluate(() => localStorage.setItem("postil.replies", '[["D0","Not shown"]]'));
+  await writeElsewhere(page, "replies", "D0", "Not shown");
   await page.evaluate(() => window.postil.hubChanged());
   await page.waitForTimeout(300);
   const shownReply = await which.locator("textarea").inputValue();
@@ -17606,6 +17625,124 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.waitForFunction(
     () => document.activeElement.dataset.focusKey === "brief-viewed:many/0.txt",
   );
+});
+
+// Two Postils do not share the page's own storage, as these two pages do not: what is written in
+// one is in the other once that is used again, and neither loses the other's.
+test("two windows go on with one review of a pull request", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const head = "a".repeat(40);
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 7,
+    title: "Retry the upload",
+    url: "https://github.com/o/r/pull/7",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    headRef: "retry",
+    headOid: head,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeState: "CLEAN",
+    checks: [],
+    additions: 2,
+    deletions: 0,
+    changedFiles: 2,
+    checksState: "passing",
+    priority: "P3",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    memoriesChecked: true,
+    revision: "1",
+  };
+  const added = (path) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+hi\n`;
+  const thread = { id: "T1", canReply: true, canSettle: true };
+  const asks = { id: "c1", author: "sam", body: "Why?", createdAt: item.createdAt, thread };
+  const talk = { comments: [asks], reviews: [], awaited: [], awaitedOthers: 0, isOwn: false, head };
+  const goTo = async (view) => {
+    await view.route(/\/api\/hub(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const real = await response.json();
+      const listed = { path: repo.root, name: repo.name, selected: true, exists: true };
+      const json = { ...real, ghAvailable: true, repos: [{ ...listed, lastSynced: 1 }] };
+      Object.assign(json, { items: [item], events: [], unreadEvents: 0 });
+      await route.fulfill({ response, json });
+    });
+    await view.route(/\/api\/hub\/pull\/diff/, (route) =>
+      route.fulfill({ json: { diff: added("a.txt") + added("b.txt"), cut: 0, head } }),
+    );
+    await view.route(/\/api\/hub\/pull\/comments/, (route) => route.fulfill({ json: talk }));
+    await view.goto(page.url());
+    await view.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await openHubView(view);
+    await openLane(view, `pr:${repo.root}::7`);
+    await partsOf(view).words.waitFor();
+  };
+  const partsOf = (view) => {
+    const file = (path) => view.locator(`#hub .brief-file[data-path="${path}"]`);
+
+    return {
+      file,
+      words: view.locator("#hub .brief-own > textarea"),
+      line: (path) => file(path).locator(".changes-line.add button.changes-number"),
+      comment: (path) => file(path).locator(".brief-own-comment textarea"),
+      viewed: (path) => file(path).locator(".brief-viewed"),
+      thread: view.locator("#hub .brief-talk .brief-thread", { hasText: "Why?" }),
+    };
+  };
+  const use = (view) => view.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const other = await newPage(t);
+  await goTo(page);
+  await goTo(other);
+  const [one, two] = [partsOf(page), partsOf(other)];
+  for (const parts of [one, two]) {
+    for (const path of ["a.txt", "b.txt"]) {
+      await parts.file(path).evaluate((file) => (file.open = true));
+    }
+  }
+
+  // Each writes on a line, without having seen the other's.
+  await one.line("a.txt").click();
+  await page.keyboard.type("From one");
+  await one.words.fill("Reads well");
+  await one.viewed("a.txt").click();
+  await one.thread.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Because");
+  await two.line("b.txt").click();
+  await other.keyboard.type("From two");
+  await use(other);
+  await until(other, () => document.querySelector("#hub .brief-own > textarea").value !== "");
+  assert.equal(await two.words.inputValue(), "Reads well");
+  assert.equal(await two.comment("a.txt").inputValue(), "From one");
+  assert.equal(await two.comment("b.txt").inputValue(), "From two");
+  await two.file("a.txt").locator('.brief-viewed[aria-pressed="true"]').waitFor();
+  assert.equal(await two.thread.locator("textarea").inputValue(), "Because");
+
+  // The other goes on with it, and takes a comment away.
+  await two.words.fill("Reads very well");
+  await two.file("a.txt").locator(".brief-own-comment button").dblclick();
+  await until(other, async () => {
+    const { "own-reviews": kept } = await (await fetch("api/kept")).json();
+
+    return !kept[0][1].includes("From one");
+  });
+  await use(page);
+  await one.comment("a.txt").waitFor({ state: "detached" });
+  assert.equal(await one.comment("b.txt").inputValue(), "From two");
+  assert.equal(await one.words.inputValue(), "Reads very well");
 });
 
 test("a failed check's log is read when asked for, and shown under it", async (t) => {

@@ -1,16 +1,16 @@
 // The engineer's comments on what a thread of runs changed (docs/design.md, "Comments on a run's
 // changes"): written in the changes view, kept by thread, and sent to its agent together, as one
-// follow-up. The page keeps them itself, between launches too (`localStorage`), until they are
-// sent or the thread ends. Nothing here draws, so `node --test` runs it.
+// follow-up. Postil keeps them, between launches too (kept.js), until they are sent or the thread
+// ends. Nothing here draws, so `node --test` runs it.
 
+import { changeKept, keptValue, keptValues } from "./kept.js";
 import { lineOnly } from "./patch.js";
 import { runNumber, threadEnd, threadRoot } from "./run-threads.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { isUnfinished } from "./runs-view-parts.js";
-import { readChoice, saveChoice } from "./storage.js";
 import { pipelineTailId, runIdsOf } from "./work-tree-pipeline.js";
 
-const STORAGE_KEY = "postil.run-comments";
+const STORE = "run-comments";
 
 // How much of a commented line is quoted to the agent: a minified one is longer than the file.
 const MAX_QUOTE = 300;
@@ -72,68 +72,47 @@ export function isLatestEdit(to, { index, pipelines }) {
 export function runComments({ repo }) {
   const keyOf = ({ thread, started }) => JSON.stringify([repo(), thread, started]);
 
-  // Read each time: another window of the project may have written since.
-  function read() {
-    try {
-      return JSON.parse(readChoice(STORAGE_KEY)) ?? {};
-    } catch {
-      return {};
-    }
-  }
+  const list = (target) => keptValue(STORE, keyOf(target)) ?? [];
 
-  // Keeps `comments` for `target`, and returns whether the page could.
-  function write(target, comments) {
-    const all = read();
-    if (comments.length) all[keyOf(target)] = comments;
-    else delete all[keyOf(target)];
+  // Makes `change` to the list of comments kept for `target`.
+  const keep = (target, change) =>
+    changeKept(STORE, keyOf(target), (kept) => {
+      const comments = change(kept ?? []);
 
-    const text = JSON.stringify(all);
-    saveChoice(STORAGE_KEY, text);
-
-    return readChoice(STORAGE_KEY) === text;
-  }
-
-  const list = (target) => read()[keyOf(target)] ?? [];
+      return comments.length > 0 ? comments : null;
+    });
 
   return {
     list,
 
     // Adds `comment`, or with the `id` of one kept, puts it in its place.
     save(target, comment) {
-      const kept = list(target);
-      if (kept.some(({ id }) => id === comment.id)) {
-        return write(
-          target,
-          kept.map((each) => (each.id === comment.id ? comment : each)),
-        );
-      }
+      keep(target, (kept) => {
+        if (kept.some(({ id }) => id === comment.id)) {
+          return kept.map((each) => (each.id === comment.id ? comment : each));
+        }
 
-      const last = Math.max(0, ...kept.map(({ id }) => id));
+        const last = Math.max(0, ...kept.map(({ id }) => id));
 
-      return write(target, [...kept, { ...comment, id: last + 1 }]);
+        return [...kept, { ...comment, id: last + 1 }];
+      });
     },
 
     // Takes out the comments that still read as `gone` do: one edited meanwhile stays.
     remove(target, gone) {
       const texts = new Set(gone.map(({ id, body }) => JSON.stringify([id, body])));
-      write(
-        target,
-        list(target).filter(({ id, body }) => !texts.has(JSON.stringify([id, body]))),
-      );
+      keep(target, (kept) => kept.filter(({ id, body }) => !texts.has(JSON.stringify([id, body]))));
     },
 
     // Forgets the comments on each thread that ended, by the records read so far (`records`, by
     // thread id): they can be sent to no one.
     forgetEnded(records, index) {
-      const all = read();
+      const all = keptValues(STORE);
       const ended = index.filter(({ id }) => records[id] && !isUnfinished(records[id]));
       const gone = ended
         .map(({ id, startedAt }) => keyOf({ thread: id, started: startedAt ?? null }))
-        .filter((key) => key in all);
-      if (gone.length === 0) return;
-
-      for (const key of gone) delete all[key];
-      saveChoice(STORAGE_KEY, JSON.stringify(all));
+        .filter((key) => all.has(key));
+      for (const key of gone) changeKept(STORE, key, () => null);
     },
   };
 }
