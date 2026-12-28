@@ -84,9 +84,13 @@ export function stageMerges({
   // The pull requests whose merge was asked for here and not told of yet, by address.
   const awaited = new Map();
 
-  // The merge of `pull` was asked for: once the Hub says it is merged, so does the page.
+  // The merge of `pull` was asked for: once the Hub says it is merged, so does the page. It may
+  // have been read so before the merge was answered, and says nothing new then.
   function awaitMerge(pull) {
-    if (pull) awaited.set(pull.url, pull);
+    if (!pull) return;
+
+    awaited.set(pull.url, pull);
+    if (ui.data) tellMerged(ui.data);
   }
 
   const repoOf = (hub, pull) => hub.repos?.find(({ path }) => path === pull.repoPath);

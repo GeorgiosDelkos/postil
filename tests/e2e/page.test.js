@@ -14583,9 +14583,10 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
 
-  // The first merge is refused, as the server refuses one with commits not pushed yet.
+  // The first merge is refused, as the server refuses one with commits not pushed yet. The Hub is
+  // read with the second one in it before that is answered.
   let refuse = true;
-  await page.route("**/api/thread/pr/merge", (route) => {
+  await page.route("**/api/thread/pr/merge", async (route) => {
     if (refuse) {
       refuse = false;
 
@@ -14594,6 +14595,10 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     const { thread, method } = JSON.parse(route.request().postData());
     merged.push([thread, method]);
     items = [];
+    const read = page.waitForResponse(/\/api\/hub(\?|$)/);
+    await page.evaluate(() => window.postil.hubChanged());
+    await read;
+    await page.waitForTimeout(200);
 
     return route.fulfill({ json: { ok: true } });
   });
