@@ -1415,7 +1415,7 @@ function hideHub({ persist = true } = {}) {
 // Shows the projects to switch to, over the Hub or the workspace.
 function showProjects() {
   // While an open is under way the Hub is hidden already, and `leaveForProject` knows of it.
-  if (!welcome.isShown() && !state.switching) isFromHub = hub.isShown();
+  if (!welcome.isShown()) isFromHub = hub.isShown() || (state.switching && isFromHub);
   hideHub({ persist: false });
   welcome.show();
 }

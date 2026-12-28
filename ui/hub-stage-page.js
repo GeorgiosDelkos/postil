@@ -511,7 +511,10 @@ export function stagePages({
       );
       if (work) return mainPill("See the work", "activity", () => jump(work.id));
 
-      const waits = stages.some(({ id, state }) => id === "open_pr" && state === "attention");
+      // Failed is the review before the pull request: the work itself is done.
+      const opens = ["attention", "failed"];
+      const waits =
+        isDone && stages.some((each) => each.id === "open_pr" && opens.includes(each.state));
 
       return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "cyan") : null;
     }
