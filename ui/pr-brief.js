@@ -160,8 +160,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
   // look at, and `rest`, what Postil's review found, the issues it is for, its own words, what was
   // said of it, its changes and the engineer's own review.
-  // `reviewed` and `isContested` as `verdictOf` takes them, `isBusy` while a run of Postil's is at work on it, and
-  // `within` the item whose page this is, an issue's for the pull request it is built in.
+  // `reviewed` and `isContested` as `verdictOf` takes them, `isBusy` while a run of Postil's
+  // is at work on it, and `within` the item whose page this is, an issue's for the pull request it
+  // is built in.
   // `review` is the pipeline whose findings show, when it is a review not posted yet.
   function briefParts(
     item,
