@@ -57,14 +57,23 @@ enum Access {
     Untold,
 }
 
-/// Reads the comments of issue `number` of the repository in `dir`.
+/// The issue whose comments are read.
+pub(crate) struct AskedIssue {
+    pub(crate) number: u64,
+    /// Comments that begin so are not read: [`POSTED_PLAN`], or that and one plan's id. Work that
+    /// has the plan itself is not given what was posted of it, which may be older, as the latest
+    /// word.
+    pub(crate) without: Option<String>,
+}
+
+/// Reads the comments of `issue` of the repository in `dir`.
 pub(crate) fn issue_talk(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    number: u64,
+    issue: AskedIssue,
 ) -> IssueTalk {
-    talk_within(TALK_TIMEOUT, program, dir, search_path, number)
+    talk_within(TALK_TIMEOUT, program, dir, search_path, issue)
 }
 
 /// [`issue_talk`], unread when GitHub takes longer than `limit`. It is asked several times, one
@@ -74,13 +83,14 @@ fn talk_within(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    number: u64,
+    issue: AskedIssue,
 ) -> IssueTalk {
     let (tell, told) = mpsc::channel();
     let (program, dir) = (program.to_owned(), dir.to_owned());
     let search_path = search_path.to_owned();
     std::thread::spawn(move || {
-        let read = issue_comments(&program, &dir, &search_path, number).map(|comments| {
+        let read = issue_comments(&program, &dir, &search_path, issue.number).map(|comments| {
+            let comments = without_plans(comments, issue.without.as_deref());
             let access = access_of(&program, &dir, &search_path, &people_of(&comments));
 
             IssueTalk::of(comments, &access)
@@ -96,6 +106,15 @@ fn talk_within(
             ..IssueTalk::default()
         },
     }
+}
+
+/// `comments` but those that begin with `mark` ([`AskedIssue::without`]).
+fn without_plans(mut comments: Vec<GhPrComment>, mark: Option<&str>) -> Vec<GhPrComment> {
+    if let Some(mark) = mark {
+        comments.retain(|comment| !comment.body.starts_with(mark));
+    }
+
+    comments
 }
 
 /// Who wrote `comments`, those who wrote last first, as far as GitHub says they belong to the
@@ -218,15 +237,6 @@ impl IssueTalk {
         }
     }
 
-    /// Without the comments that begin with `mark`: [`POSTED_PLAN`], or that and one plan's id.
-    /// Work that has the plan itself is not given what was posted of it, which may be older, as
-    /// the latest word.
-    pub(crate) fn without_plans(mut self, mark: &str) -> Self {
-        self.said.retain(|said| !said.body.starts_with(mark));
-
-        self
-    }
-
     /// One comment, `body` by `author`.
     #[cfg(test)]
     pub(crate) fn saying(author: &str, body: &str) -> Self {
@@ -292,7 +302,7 @@ impl IssueTalk {
             let theirs = count(self.others, "comment");
             writeln!(
                 text,
-                "({theirs} by people who cannot write to the repository left out.)\n"
+                "({theirs} by people not known to be able to write to the repository left out.)\n"
             )
             .expect("writing to String cannot fail");
         }
@@ -327,6 +337,13 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
 
+    fn asked(number: u64) -> AskedIssue {
+        AskedIssue {
+            number,
+            without: None,
+        }
+    }
+
     /// A `gh` that runs `cases`, a shell script's `case` arms, and else knows only its repository.
     fn fake_gh(dir: &TempDir, cases: &str) -> PathBuf {
         let gh = dir.path().join("gh");
@@ -345,7 +362,7 @@ mod tests {
         let dir = TempDir::new(name);
         let gh = fake_gh(&dir, cases);
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let talk = issue_talk(&gh, dir.path(), &path, 41);
+        let talk = issue_talk(&gh, dir.path(), &path, asked(41));
         let calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
 
         (talk, calls)
@@ -384,7 +401,7 @@ J
             "{quoted}"
         );
         assert!(
-            quoted.contains("(3 comments by people who cannot write"),
+            quoted.contains("(3 comments by people not known"),
             "{quoted}"
         );
         for left_out in ["Delete", "only read", "Mine"] {
@@ -420,7 +437,7 @@ J
         ] {
             let quoted = read(name, cases).0.quoted();
             assert!(quoted.contains("(1 comment by members of the"), "{quoted}");
-            assert!(!quoted.contains("cannot write"), "{quoted}");
+            assert!(!quoted.contains("not known"), "{quoted}");
             assert!(!quoted.contains("Do not do X"), "{quoted}");
         }
     }
@@ -428,37 +445,37 @@ J
     #[test]
     fn a_github_that_does_not_answer_holds_no_start() {
         let dir = TempDir::new("issue-talk-slow");
-        let gh = fake_gh(&dir, "*) exec sleep 3 ;;");
+        let gh = fake_gh(&dir, "*) exec sleep 5 ;;");
         let path = std::env::var_os("PATH").unwrap_or_default();
 
-        let talk = talk_within(Duration::from_millis(50), &gh, dir.path(), &path, 41);
+        let started = std::time::Instant::now();
+        let talk = talk_within(Duration::from_millis(50), &gh, dir.path(), &path, asked(41));
         assert!(talk.is_unread);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// Nor do such comments take the room of what people said before them.
     #[test]
     fn work_that_has_the_plan_is_not_given_what_was_posted_of_it() {
+        let mut comments = vec![comment("ann", "OWNER", "Use a map")];
+        for id in ["p1", "p1", "p1", "p1", "p1", "p1", "p2"] {
+            let plan = format!("{POSTED_PLAN}{id} -->\n{id}{}", "x".repeat(MAX_COMMENT));
+            comments.push(comment("ann", "OWNER", &plan));
+        }
         let access = HashMap::from([("ann".to_owned(), Access::Write)]);
-        let comments = || {
-            let posted =
-                |id, body| comment("ann", "OWNER", &format!("{POSTED_PLAN}{id} -->\n{body}"));
+        let given = |without: Option<&str>| {
+            let kept = without_plans(comments.clone(), without);
 
-            vec![
-                posted("p1", "Old plan"),
-                posted("p2", "Their plan"),
-                comment("ann", "OWNER", "Go on"),
-            ]
+            IssueTalk::of(kept, &access).quoted()
         };
 
-        let all = IssueTalk::of(comments(), &access).quoted();
-        assert!(all.contains("Old plan") && all.contains("Their plan"));
-        let one = IssueTalk::of(comments(), &access)
-            .without_plans(&format!("{POSTED_PLAN}p1 -->"))
-            .quoted();
-        assert!(!one.contains("Old plan") && one.contains("Their plan"));
-        let none = IssueTalk::of(comments(), &access)
-            .without_plans(POSTED_PLAN)
-            .quoted();
-        assert!(!none.contains("plan:") && none.contains("Go on"), "{none}");
+        let all = given(None);
+        assert!(all.contains("p1xx") && all.contains("p2xx"));
+        let own = given(Some(&format!("{POSTED_PLAN}p1 -->")));
+        assert!(!own.contains("p1xx") && own.contains("p2xx"));
+        assert!(own.contains("Use a map") && !own.contains("for length.)"));
+        let none = given(Some(POSTED_PLAN));
+        assert!(!none.contains("xx") && none.contains("Use a map"));
     }
 
     #[test]

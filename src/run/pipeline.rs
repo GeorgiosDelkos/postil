@@ -20,7 +20,7 @@ use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
-use crate::github::issue_talk::{IssueTalk, POSTED_PLAN};
+use crate::github::issue_talk::{AskedIssue, IssueTalk, POSTED_PLAN};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::hub::brief::sensitive_kind;
 use crate::lane::{
@@ -2746,8 +2746,8 @@ impl Runner {
         self.launch_first_stage(draft, fork, settings.team_memory(), is_draft)
     }
 
-    /// What was said on issue `number`, for an agent that works on it; `None` without `gh`.
-    pub(crate) fn issue_talk(&self, number: u64) -> Option<IssueTalk> {
+    /// What was said on `issue`, for an agent that works on it; `None` without `gh`.
+    pub(crate) fn issue_talk(&self, issue: AskedIssue) -> Option<IssueTalk> {
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path)?;
 
@@ -2755,7 +2755,7 @@ impl Runner {
             &gh,
             self.repo.root(),
             &search_path,
-            number,
+            issue,
         ))
     }
 
@@ -2764,12 +2764,11 @@ impl Runner {
         if request.kind != WorkKind::Issue {
             return None;
         }
-        let talk = self.issue_talk(request.number)?;
+        let has_plan = request.approved_plan.is_some();
 
-        Some(if request.approved_plan.is_some() {
-            talk.without_plans(POSTED_PLAN)
-        } else {
-            talk
+        self.issue_talk(AskedIssue {
+            number: request.number,
+            without: has_plan.then(|| POSTED_PLAN.to_owned()),
         })
     }
 

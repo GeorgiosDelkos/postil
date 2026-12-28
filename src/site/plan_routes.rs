@@ -9,7 +9,7 @@ use wry::http::{Method, StatusCode};
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::effort::{EffortChoice, EffortJob};
 use crate::error::{Error, Result};
-use crate::github::issue_talk::{IssueTalk, POSTED_PLAN};
+use crate::github::issue_talk::{AskedIssue, IssueTalk, POSTED_PLAN};
 use crate::github::{self, NewIssue};
 use crate::lane::{self, Lane, StageKind, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest};
@@ -1009,9 +1009,10 @@ fn with_guidance(
 
 /// What was said on issue `number`, for an agent that has plan `id` itself.
 fn talk_beside(id: &str, runner: &crate::run::Runner, number: u64) -> Option<IssueTalk> {
-    let talk = runner.issue_talk(number)?;
-
-    Some(talk.without_plans(&format!("{POSTED_PLAN}{id} -->")))
+    runner.issue_talk(AskedIssue {
+        number,
+        without: Some(format!("{POSTED_PLAN}{id} -->")),
+    })
 }
 
 /// The commit a plan's run starts from and the files its prompt lists

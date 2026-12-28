@@ -164,18 +164,16 @@ esac
     let read: crate::github::issue_talk::IssueTalk = serde_json::from_value(talk.clone()).unwrap();
     assert!(read.quoted().contains("@ann, t1:"));
 
+    fs::write(gh.join("gh"), FAKE_GH).unwrap();
+    fs::write(gh.join("head"), git_out(&repo.root, &["rev-parse", "HEAD"])).unwrap();
     fs::write(gh.join("calls"), "").unwrap();
     let request = serde_json::json!({
         "lane": "easy", "kind": "pullRequest", "number": 12, "title": "Make a say b",
     });
-    drop(post(
-        &site,
-        "postil://localhost/api/lane/start",
-        &request.to_string(),
-    ));
+    start(&site, &request);
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
     assert!(
-        calls.contains("pr ") && !calls.contains("issue view"),
+        calls.contains("pr diff") && !calls.contains("issue view"),
         "{calls}"
     );
 }
