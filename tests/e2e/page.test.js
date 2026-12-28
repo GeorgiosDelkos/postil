@@ -301,11 +301,17 @@ async function clickThenRedraw(page, button) {
 async function writeElsewhere(page, store, key, value) {
   await page.evaluate(
     async ([name, entry, now]) => {
-      const stores = await (await fetch("api/kept")).json();
-      const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
-      const body = JSON.stringify({ store: name, key: entry, was, now });
-      const { done } = await (await fetch("api/kept", { method: "POST", body })).json();
-      if (!done) throw new Error("the entry changed meanwhile");
+      // The page under test may be keeping what was just typed: then it is read again, as a
+      // window does.
+      let isKept = false;
+      for (let tries = 0; !isKept && tries < 20; tries += 1) {
+        const stores = await (await fetch("api/kept")).json();
+        const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
+        const body = JSON.stringify({ store: name, key: entry, was, now });
+        const reply = await fetch("api/kept", { method: "POST", body });
+        isKept = (await reply.json()).done;
+      }
+      if (!isKept) throw new Error("the entry changed each time");
 
       window.dispatchEvent(new Event("focus"));
     },
