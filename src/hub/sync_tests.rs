@@ -3602,6 +3602,35 @@ fn comments_on_ones_own_pull_request_are_told_once() {
     assert_eq!(lock(&fake.hub.inner).events.all().len(), 1);
 }
 
+/// A review that asks for changes is one entry, with its words: the urgent one.
+#[test]
+fn a_review_that_decides_is_told_once_with_its_words() {
+    let fake = watching_a_draft("hub-verdict");
+    let decided = one_pr(true)
+        .replace("2026-12-01T00:00:00Z", "2026-12-01T02:00:00Z")
+        .replace(
+            r#""number":5"#,
+            r#""number":5,"reviewDecision":"CHANGES_REQUESTED""#,
+        );
+    fake.answer("prs", &decided, "", 0);
+    fake.answer(
+        "graphql",
+        r#"{"data":{"repository":{"p5":{"viewerDidAuthor":true,"comments":{"nodes":[]},
+            "reviews":{"nodes":[{"submittedAt":"2026-12-01T01:00:00Z","state":"CHANGES_REQUESTED",
+            "body":"Round it","author":{"login":"ann"}}]},"reviewThreads":{"nodes":[]}}}}}"#,
+        "",
+        0,
+    );
+    fake.sync(true);
+
+    assert_eq!(raised(&fake), [HubEventKind::PrChangesRequested]);
+    let feed = lock(&fake.hub.inner).events.all();
+    assert_eq!(
+        feed[0].summary,
+        "@ann asked for changes: \u{201c}Round it\u{201d}"
+    );
+}
+
 /// What was said while the repository was not selected is no news, at the next fetch or later.
 #[test]
 fn comments_made_while_a_repository_was_not_selected_are_never_told() {

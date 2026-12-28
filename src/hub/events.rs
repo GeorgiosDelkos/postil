@@ -404,17 +404,33 @@ fn diff_pr_transition(
     }
 
     let (before, after) = (&prev.review_decision, &next.review_decision);
-    if became(before, after, "CHANGES_REQUESTED") {
-        out.push(make_event(next, HubEventKind::PrChangesRequested, now, seq));
-    } else if became(before, after, "APPROVED") {
-        out.push(make_event(next, HubEventKind::PrApproved, now, seq));
+    let decided = [
+        ("CHANGES_REQUESTED", HubEventKind::PrChangesRequested),
+        ("APPROVED", HubEventKind::PrApproved),
+    ]
+    .into_iter()
+    .find(|(state, _)| became(before, after, state));
+    let verdict = decided.and_then(|(state, _)| {
+        let talk = next.talk.as_ref()?;
+
+        talk.verdict_since(prev.talk.as_ref(), state)
+    });
+    if let Some((_, kind)) = decided {
+        let mut event = make_event(next, kind, now, seq);
+        if let Some(verdict) = verdict {
+            event.summary.clone_from(&verdict.says);
+        }
+        out.push(event);
     }
 
     if prev.head_oid != next.head_oid && next.head_oid.is_some() {
         out.push(make_event(next, HubEventKind::PrUpdated, now, seq));
     }
 
-    push_commented(prev.talk.as_ref(), next, now, seq, out);
+    // What the reviewer wrote is told with their decision.
+    if verdict.is_none_or(|verdict| !verdict.is_all) {
+        push_commented(prev.talk.as_ref(), next, now, seq, out);
+    }
 }
 
 /// Adds the event of what others wrote on `item` since `before` was read, if they did.

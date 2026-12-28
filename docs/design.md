@@ -2752,7 +2752,9 @@ engineer turns on one by one.
   follows their own words in a conversation on the lines of another's (`prCommented`,
   `src/hub/talk.rs`), never what a bot or the engineer wrote. All that a sync finds on one pull
   request is one entry: the first words of a single comment, else how many there are and from
-  whom. It is sent at the level "Everything" only. Each full fetch asks GitHub, in one more query,
+  whom. It is sent at the level "Everything" only. What comes with a review that decides (an
+  approval, or changes requested) is told in the entry of that decision, which says who gave it
+  and why. Each full fetch asks GitHub, in one more query,
   about the pull requests that changed since their comments were last read, ten at most, the
   engineer's own first, then the longest waiting; one not read is asked about at the next. What
   was said while the repository was not selected, or on a pull request before Postil first saw
