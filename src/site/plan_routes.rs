@@ -9,6 +9,7 @@ use wry::http::{Method, StatusCode};
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::effort::{EffortChoice, EffortJob};
 use crate::error::{Error, Result};
+use crate::github::issue_talk::{AskedIssue, IssueTalk, POSTED_PLAN};
 use crate::github::{self, NewIssue};
 use crate::lane::{self, Lane, StageKind, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest};
@@ -523,6 +524,9 @@ impl Site {
         let memories = self.plan_memories(&settings, &plan, prompt_text);
         let (fork, repo_files) = plan_base(&runner);
 
+        let source = plan.source_issue.as_ref().map(|src| src.number);
+        let talk = source.and_then(|number| talk_beside(&plan.id, &runner, number));
+
         // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
         // in the prompt rather than overwritten with a stale pre-I/O snapshot.
         let plan = self.plan(&req.id)?;
@@ -543,6 +547,7 @@ impl Site {
             &crate::plans::TurnReference {
                 memories: &memories,
                 evaluation: evaluation.as_ref(),
+                talk: talk.as_ref(),
                 repo_files: &repo_files,
             },
             req.split,
@@ -582,13 +587,19 @@ impl Site {
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let memories = self.plan_memories(&settings, &plan, &plan.goal);
         let (fork, repo_files) = plan_base(&runner);
+        let source = plan.source_issue.as_ref().map(|src| src.number);
+        let talk = source.and_then(|number| talk_beside(&plan.id, &runner, number));
         let plan = self.plan(&req.id)?;
         self.check_judgeable(&plan)?;
 
         let base_judge_prompt = planning_judge_prompt(
             &plan,
-            &memories,
-            &repo_files,
+            &crate::plans::TurnReference {
+                memories: &memories,
+                evaluation: None,
+                talk: talk.as_ref(),
+                repo_files: &repo_files,
+            },
             PromptProfile::of(&choice.name),
         )?;
         let full_prompt = with_guidance(
@@ -706,7 +717,7 @@ impl Site {
     fn publish_plan_comment(&self, plan: &PlanSession, src: &LinkedIssue) -> Result<Vec<u8>> {
         let (gh, search_path) = self.gh()?;
         let comment_body = format!(
-            "<!-- postil-plan:{} -->\n# Implementation Plan\n\n{}",
+            "{POSTED_PLAN}{} -->\n# Implementation Plan\n\n{}",
             plan.id,
             format_plan_as_issue_body(plan, &[])
         );
@@ -994,6 +1005,14 @@ fn with_guidance(
 ) -> String {
     let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
     crate::standards::attach_to_prompt(prompt, role, &guidance)
+}
+
+/// What was said on issue `number`, for an agent that has plan `id` itself.
+fn talk_beside(id: &str, runner: &crate::run::Runner, number: u64) -> Option<IssueTalk> {
+    runner.issue_talk(AskedIssue {
+        number,
+        without: Some(format!("{POSTED_PLAN}{id} -->")),
+    })
 }
 
 /// The commit a plan's run starts from and the files its prompt lists

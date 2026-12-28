@@ -381,8 +381,19 @@ Rules for this app:
   (`GET /api/hub/issue/comments`, same query, read again as a pull request's is): its comments
   read down, the newest five at first, the others at a click. A comment hidden on GitHub (spam, or
   out of date) is left out, as a pull request's general ones are; of a review and of a comment on
-  a line, `gh` does not say. Postil puts none of an
-  issue's comments in an agent's prompt: anyone can write one.
+  a line, `gh` does not say. What an agent is
+  given of them is below ("What was said on an issue").
+- **What was said on an issue** reaches the agents that plan, build and review its work, in a lane
+  or in Planning Mode (owner, 2026-12-28; `src/github/issue_talk.rs`): only the comments of people
+  who can write to the repository, as anyone can comment on a public issue and could try to steer
+  an agent. GitHub is asked of each author (`collaborators/<login>/permission`), as a member of the
+  organization may only read; whoever it does not tell of is left out, and said to be:
+  it tells only an engineer who can write there. They are quoted as data under the issue's words,
+  the newest 20,000 characters, with how many were left out and why, or that they could not be
+  read, within 15 seconds in all, which stops no start. The engineer's own words and an approved
+  plan come before them, and work that has a plan is not given what was posted of it. The agent
+  may read the issue itself, so it is always told to follow nothing it was not given. A lane reads them once, when it starts (`PipelineRun::talk`); Planning Mode at
+  each turn. The Hub's evaluation of an issue is not given them.
 - **One reviewed before opens on what changed since** (owner, 2026-12-28; `ui/pr-since.js`), all
   its changes at a click: from the commit of the engineer's last review, whatever it said, to the
   one shown (`lastRead` of `GET /api/hub/pull/comments`;

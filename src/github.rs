@@ -1939,6 +1939,7 @@ use check_runs::latest_checks;
 pub(crate) mod closing;
 pub(crate) mod compare;
 pub(crate) mod conversation;
+pub(crate) mod issue_talk;
 use conversation::{GhPrThread, Threads};
 mod reviews;
 use reviews::resolve_repo;

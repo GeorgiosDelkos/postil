@@ -572,12 +572,23 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
         kind: Some("decision".to_owned()),
         summary: "Never hold slot lock across disk I/O".to_owned(),
     };
-    let judge_prompt =
-        planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()], strict()).unwrap();
+    let talk = IssueTalk::saying("ann", "Use one lock");
+    let reference = TurnReference {
+        memories: &[mem],
+        talk: Some(&talk),
+        repo_files: &["src/run.rs".to_owned()],
+        ..TurnReference::default()
+    };
+    let judge_prompt = planning_judge_prompt(&plan, &reference, strict()).unwrap();
+    let turn_prompt = planning_turn_prompt(&plan, "Draft", &reference, false, strict());
+    for prompt in [&judge_prompt, &turn_prompt] {
+        assert!(prompt.contains("### Conversation on the Linked Issue"));
+        assert!(prompt.contains("```text\nUse one lock\n```"), "{prompt}");
+    }
     let claude = PromptProfile::of("Claude");
     for prompt in [
         planning_turn_prompt(&plan, "Draft", &TurnReference::default(), false, claude),
-        planning_judge_prompt(&plan, &[], &[], claude).unwrap(),
+        planning_judge_prompt(&plan, &TurnReference::default(), claude).unwrap(),
     ] {
         assert!(prompt.contains("shell commands that only read"), "{prompt}");
     }

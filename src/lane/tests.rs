@@ -333,6 +333,7 @@ fn an_item_s_body_cannot_write_a_heading_of_the_prompt() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let prompt = issue_implement_prompt(
         &task,
@@ -373,6 +374,7 @@ fn only_the_fix_of_a_pull_request_is_asked_to_answer_each_item() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let inputs = |extra_instructions, writes_pull_request| ImplementInputs {
         lane: Lane::Easy,
@@ -413,6 +415,7 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let prompt = |ci_context, extra_instructions| {
         issue_implement_prompt(
@@ -502,6 +505,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let impl_prompt = issue_implement_prompt(
         &issue_task,
@@ -537,6 +541,7 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         head_branch: Some("feat/state".to_owned()),
         diff: Some("diff --git a/src/a.rs b/src/a.rs\n".into()),
         evaluation: None,
+        talk: None,
     };
     let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan), strict());
     assert!(
@@ -580,6 +585,7 @@ fn a_prompt_cuts_a_long_diff_and_asks_only_a_reviewer_what_it_did_not_read() {
         head_branch: Some("feat/state".to_owned()),
         diff: Some(format!("+```\n{}", "é".repeat(diff::MAX_PROMPT_DIFF_BYTES)).into()),
         evaluation: None,
+        talk: None,
     };
 
     let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None, strict());
@@ -724,6 +730,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let judge = |doc| {
         plan_judge_prompt(
@@ -793,6 +800,7 @@ fn a_finding_s_memory_id_stays_on_its_line_of_the_judge_s_prompt() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
 
     let finding = crate::review::Finding {
@@ -835,6 +843,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
 
     let forged = PlanDocument {
@@ -945,6 +954,7 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         head_branch: Some("fix/7".to_owned()),
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let impl_prompt = issue_implement_prompt(
         &task,
@@ -1285,6 +1295,7 @@ fn decision_prompt_names_each_field_s_type() {
         head_branch: Some("fix".to_owned()),
         diff: None,
         evaluation: None,
+        talk: None,
     };
     for resolve_conflicts in [false, true] {
         let inputs = ImplementInputs {
@@ -1318,6 +1329,7 @@ fn easy_lane_implement_prompt_scopes_work_without_affecting_other_lanes() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
 
     let make_inputs = |lane| ImplementInputs {
@@ -1367,6 +1379,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
             "diff --git a/ui/dom.js b/ui/dom.js\n+icon\n",
         )),
         evaluation: None,
+        talk: None,
     };
 
     let conflict_inputs = ImplementInputs {
@@ -1474,6 +1487,7 @@ fn every_read_only_prompt_opens_with_its_agent_s_rule_for_searching() {
         head_branch: Some("postil/r10".to_owned()),
         diff: Some(std::sync::Arc::from("diff --git a/x b/x\n")),
         evaluation: None,
+        talk: None,
     };
     let openings = |agent| {
         let profile = PromptProfile::of(agent);
@@ -1538,6 +1552,7 @@ fn an_implementer_stops_by_its_plan_or_for_a_decision_of_the_engineer_s() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let plan = PlanDocument {
         summary: "Split it".to_owned(),
@@ -1613,6 +1628,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
 
     let revised = RevisedPlan {
@@ -1712,6 +1728,7 @@ fn the_task_header_quotes_the_hub_s_evaluation_as_data() {
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let mut plain = String::new();
     write_task_header(&mut plain, &task);
@@ -1764,6 +1781,34 @@ fn the_task_header_quotes_the_hub_s_evaluation_as_data() {
     }
 }
 
+/// The planner, the implementer and the reviewers read the same conversation.
+#[test]
+fn every_stage_of_an_issue_is_given_what_was_said_of_it_since() {
+    let task = TaskContext {
+        kind: WorkKind::Issue,
+        number: 14,
+        title: "Cap the fee".to_owned(),
+        body: "Cap it.".to_owned(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: None,
+        head_branch: None,
+        diff: None,
+        evaluation: None,
+        talk: Some(IssueTalk::saying("ann", "At 5, not 10.")),
+    };
+    let mut header = String::new();
+    write_task_header(&mut header, &task);
+
+    let (description, talk) = header.split_once("```text").unwrap();
+    assert!(description.contains("Cap it."), "{header}");
+    assert!(
+        description.ends_with("@ann, 2026-12-01T10:00:00Z:\n"),
+        "{header}"
+    );
+    assert!(talk.starts_with("\nAt 5, not 10.\n```\n"), "{header}");
+}
+
 #[test]
 fn an_issue_s_implementer_writes_its_pull_request_before_the_report_that_ends_its_reply() {
     let task = TaskContext {
@@ -1777,6 +1822,7 @@ fn an_issue_s_implementer_writes_its_pull_request_before_the_report_that_ends_it
         head_branch: None,
         diff: None,
         evaluation: None,
+        talk: None,
     };
     let prompt = |writes_pull_request: bool| {
         issue_implement_prompt(

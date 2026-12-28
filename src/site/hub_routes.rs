@@ -2,6 +2,7 @@
 //! lanes' pipelines and the work they leave: `/api/hub`, `/api/autopilot`, `/api/lane`,
 //! `/api/lanes`, `/api/pipelines` and `/api/work`, with the bodies they read.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,13 +30,25 @@ const MAX_PULL_DIFF_BYTES: usize = 1024 * 1024;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PagePipeline<'a> {
+    /// Without what was said on its issue, which is long and which the page does not show.
     #[serde(flatten)]
-    pipeline: &'a PipelineRun,
+    pipeline: Cow<'a, PipelineRun>,
     /// Another Postil process holds it, at work or waiting for the engineer: nothing here can
     /// stop, answer or retry it. Not named as the Hub's `runsElsewhere`, with which the page
     /// shows no more than a summary of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     in_other_window: bool,
+}
+
+/// `pipeline` as the page is sent it ([`PagePipeline`]).
+fn for_page(pipeline: &PipelineRun) -> Cow<'_, PipelineRun> {
+    if pipeline.talk.is_none() {
+        return Cow::Borrowed(pipeline);
+    }
+    let mut shown = pipeline.clone();
+    shown.talk = None;
+
+    Cow::Owned(shown)
 }
 
 /// The body of `POST /api/lane/retry`.
@@ -742,7 +755,7 @@ impl Site {
                     let shown: Vec<_> = list
                         .iter()
                         .map(|&pipeline| PagePipeline {
-                            pipeline,
+                            pipeline: for_page(pipeline),
                             in_other_window: runner.is_held_elsewhere(pipeline),
                         })
                         .collect();
