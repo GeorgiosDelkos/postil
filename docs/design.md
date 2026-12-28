@@ -2754,7 +2754,8 @@ engineer turns on one by one.
   request is one entry: the first words of a single comment, else how many there are and from
   whom. It is sent at the level "Everything" only. What comes with a review that decides (an
   approval, or changes requested) is told in the entry of that decision, which says who gave it
-  and why. Each full fetch asks GitHub, in one more query,
+  and why, and what others wrote in one of its own. A decision that is not read together with its
+  review names nobody. Each full fetch asks GitHub, in one more query,
   about the pull requests that changed since their comments were last read, ten at most, the
   engineer's own first, then the longest waiting; one not read is asked about at the next. What
   was said while the repository was not selected, or on a pull request before Postil first saw

@@ -3617,7 +3617,7 @@ fn a_review_that_decides_is_told_once_with_its_words() {
         "graphql",
         r#"{"data":{"repository":{"p5":{"viewerDidAuthor":true,"comments":{"nodes":[]},
             "reviews":{"nodes":[{"submittedAt":"2026-12-01T01:00:00Z","state":"CHANGES_REQUESTED",
-            "body":"Round it","author":{"login":"ann"}}]},"reviewThreads":{"nodes":[]}}}}}"#,
+            "authorCanPushToRepository":true,"body":"Round it","author":{"login":"ann"}}]},"reviewThreads":{"nodes":[]}}}}}"#,
         "",
         0,
     );

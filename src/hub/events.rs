@@ -428,23 +428,31 @@ fn diff_pr_transition(
     }
 
     // What the reviewer wrote is told with their decision.
-    if verdict.is_none_or(|verdict| !verdict.is_all) {
-        push_commented(prev.talk.as_ref(), next, now, seq, out);
-    }
+    let says = match verdict {
+        Some(verdict) => verdict.others.as_ref(),
+        None => said_since(prev.talk.as_ref(), next),
+    };
+    push_commented(says, next, now, seq, out);
 }
 
-/// Adds the event of what others wrote on `item` since `before` was read, if they did.
+/// What the feed says of what others wrote on `item` since `before` was read, if they did.
+fn said_since<'a>(before: Option<&PullTalk>, item: &'a HubItem) -> Option<&'a String> {
+    let news = item.talk.as_ref()?.news_since(before)?;
+
+    Some(&news.says)
+}
+
+/// Adds the event of the comments on `item` that `says` tells of, if any.
 fn push_commented(
-    before: Option<&PullTalk>,
+    says: Option<&String>,
     item: &HubItem,
     now: u64,
     seq: &mut u64,
     out: &mut Vec<HubEvent>,
 ) {
-    let talk = item.talk.as_ref();
-    if let Some(news) = talk.and_then(|talk| talk.news_since(before)) {
+    if let Some(says) = says {
         let mut event = make_event(item, HubEventKind::PrCommented, now, seq);
-        event.summary.clone_from(&news.says);
+        event.summary.clone_from(says);
         out.push(event);
     }
 }
@@ -538,7 +546,7 @@ pub(crate) fn diff_items(
                 if matches!(settled(item), Some(("failing", _))) {
                     out.push(make_event(item, HubEventKind::PrCiFailed, now, seq));
                 }
-                push_commented(None, item, now, seq, &mut out);
+                push_commented(said_since(None, item), item, now, seq, &mut out);
             }
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
