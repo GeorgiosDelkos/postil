@@ -11711,6 +11711,90 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
+// A verdict is given on the Merge stage too, where the review's own page is not beside it.
+test("what a review of the open project found shows where a verdict is given, a later fix or not", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const pull = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: PR_REVIEW.number,
+    title: PR_REVIEW.title,
+    url: "https://github.com/o/r/pull/7",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    checks: [],
+    priority: "P2",
+    memories: [],
+    affectedComponents: [],
+    linkedIssues: [],
+    revision: "1",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    headRef: "b",
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const fix = { ...PR_REVIEW, id: "R-fix", writablePr: true, findings: [], createdAt: 2 };
+  let pipelines = [PR_REVIEW];
+  const asked = [];
+  await page.route(/\/api\/pipelines(\?|$)/, (route) => {
+    asked.push(new URL(route.request().url()).search);
+
+    return route.fulfill({ json: pipelines });
+  });
+  const found = page.locator("#hub .brief-found");
+  const openMerge = async () => {
+    await page.reload();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await openHubView(page);
+    await openLane(page, `pr:${repo.root}::7`);
+    await stageOf(page, "merge").click();
+  };
+
+  await openMerge();
+  await found.getByText("Needs a test.").waitFor();
+  assert.match(await found.innerText(), /1 finding[\s\S]*F1\s+src\/a\.rs:1/);
+
+  // Nor does an older one that was posted, or a newer one that failed, take its place.
+  const prReviewSubmitted = { verdict: "comment", commentsCount: 1, submittedAt: 3 };
+  const older = { ...PR_REVIEW, id: "R-old", prReviewSubmitted, createdAt: 0 };
+  const failed = { ...PR_REVIEW, id: "R-failed", status: "failed", findings: [], createdAt: 3 };
+  for (const others of [[fix], [older, fix], [failed]]) {
+    pipelines = [PR_REVIEW, ...others];
+    await openMerge();
+    await found.getByText("Needs a test.").waitFor();
+  }
+  assert.deepEqual(
+    asked.filter((search) => search.includes("repo=")),
+    [],
+    "at hand already",
+  );
+
+  // Posted, it is among what was said on GitHub.
+  pipelines = [{ ...PR_REVIEW, prReviewSubmitted }];
+  await openMerge();
+  await page.locator("#hub .brief-own").waitFor();
+  assert.equal(await found.count(), 0);
+});
+
 test("a review's findings and comments stand under their lines in the diff", async (t) => {
   const { page } = await openProject(t, "plain");
   const finding = (id, line, path = "src/a.rs") => ({

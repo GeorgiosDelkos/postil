@@ -287,6 +287,7 @@ export function itemPage({
       selected.isAnswered,
       selected.pipeline?.waiting,
       pipelineSays(selected.prReviewPipeline),
+      foundSays(selected.foundReview),
       elsewhereMergeId(selected),
       elsewhereStandOf(selected),
       ui.data?.repos?.find((repo) => repo.path === selected.repoPath)?.exists,
@@ -314,6 +315,13 @@ export function itemPage({
     const stages = (pipe.stages ?? []).map((stage) => [stage.status, stage.runId, stage.effortRan]);
 
     return [pipe.id, pipe.status, pipe.currentStage, stages];
+  }
+
+  // What a stage page draws of what `review` found (pr-found.js), for the redraw check.
+  function foundSays(review) {
+    const findings = (review?.findings ?? []).map(({ id, settled }) => [id, settled]);
+
+    return [review?.id, review?.status, Boolean(review?.prReviewSubmitted), findings];
   }
 
   // What the review of `selected` by the settings' reviewers came to, for the redraw check.

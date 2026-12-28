@@ -119,7 +119,8 @@ export function stagePages({
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
-      isElsewhere: !selected.isActiveRepo,
+      // Of a repository that is not open, only the pipeline the Hub names is known.
+      review: selected.foundReview ?? prItem.pipeline,
     });
   }
 

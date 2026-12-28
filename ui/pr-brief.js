@@ -160,15 +160,16 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // said of it, its changes and the engineer's own review.
   // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
   // `within` the item whose page this is, an issue's for the pull request it is built in.
-  // `isElsewhere` for one of a repository that is not open, whose findings show here alone.
-  function briefParts(item, { reviewed = false, isBusy = false, within = null, isElsewhere } = {}) {
+  // `review` is the pipeline whose findings show, when it is a review not posted yet.
+  function briefParts(item, { reviewed = false, isBusy = false, within = null, review } = {}) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
+    const ofReview = { ...item, pipeline: review };
 
     return {
       head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
       rest: [
-        ...(isOpen && isElsewhere && showsFound(item) ? [foundSection(item)] : []),
+        ...(isOpen && showsFound(ofReview) ? [foundSection(ofReview)] : []),
         ...issuesSection(item, within),
         aboutSection(item),
         ...(isOpen ? [conversationSection(item), changesSection(item)] : []),

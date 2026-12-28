@@ -346,11 +346,11 @@ Rules for this app:
 - **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
-  where to look first; for one of a repository that is not open, what Postil's review found and did
-  not post yet, each finding with its place and the fix proposed, those of a
-  review posted before it ran again folded
-  (`ui/pr-found.js`, from `GET /api/pipelines?repo=<path>`), as the open project's Work view shows
-  its own; the open issues it closes or is linked to, each with its own words at a
+  where to look first; what Postil's review found and did not post yet,
+  each finding with its place and the fix proposed, those of a review posted before it ran again
+  folded (`ui/pr-found.js`; of a repository that is not open, from
+  `GET /api/pipelines?repo=<path>`), so that no approval is given beside findings not shown;
+  the open issues it closes or is linked to, each with its own words at a
   click; its own labels, branches, author and words, a long text folded, before the changes they
   explain; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
   asked for changes (green only for an approval of the commit it is at, by one who may write to
