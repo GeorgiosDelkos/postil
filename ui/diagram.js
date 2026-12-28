@@ -71,6 +71,26 @@ export function edgeLabel(label) {
   return { text, width: Math.max(28, roomOf(text) * 6 + 16) };
 }
 
+// The curve an edge across boundaries takes from `a` to `b`, as a Bézier's four points: it leaves
+// and enters along `axis` ("x" or "y"), the side of the boxes it joins, so it bends between them
+// and not over them.
+export function curveOf([a, b], axis) {
+  const along = b[axis] - a[axis];
+  const bend = Math.sign(along) * Math.min(Math.abs(along) * 0.5, 130);
+  const moved = (point, by) => ({ ...point, [axis]: point[axis] + by });
+
+  return [a, moved(a, bend), moved(b, -bend), b];
+}
+
+// The point at `t`, 0 to 1, of the curve `curveOf` gives.
+export function curveAt([a, c, d, b], t) {
+  const u = 1 - t;
+  const at = (key) =>
+    u ** 3 * a[key] + 3 * u ** 2 * t * c[key] + 3 * u * t ** 2 * d[key] + t ** 3 * b[key];
+
+  return { x: at("x"), y: at("y") };
+}
+
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
 // spaces when possible and ellipsising the final line when text overflows, and a word cut to
 // fit a line.

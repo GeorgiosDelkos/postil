@@ -1,16 +1,29 @@
 // The layout of the map's diagrams, by dagre (ui/vendor/): where each card, boundary, edge and
 // edge label is, in CSS px at zoom 1.
 
-import { LABEL_HEIGHT, addTo, boundaries, edgeLabel } from "./diagram.js";
+import { LABEL_HEIGHT, addTo, boundaries, curveAt, curveOf, edgeLabel } from "./diagram.js";
 
-// A node's card in CSS px, at zoom 1: a header row (kind icon or step badge + label) and up to
-// two wrapped summary lines. Fixed, so a change of the code font never lays the diagram out again.
-export const NODE_WIDTH = 204;
-export const NODE_HEIGHT = 68;
+// A node's card in CSS px, at zoom 1: its orb (kind icon or step number), and beside it the label
+// over up to two wrapped summary lines. Fixed, so a change of the code font never lays the diagram
+// out again.
+export const NODE_WIDTH = 232;
+export const NODE_HEIGHT = 72;
 
-// dagre's spacing, in CSS px: compact horizontally so multi-node ranks stay legible in the map
-// pane, with generous vertical rank separation for pill edge labels and curved arrows.
-const SPACING = { nodesep: 28, ranksep: 64, edgesep: 18, marginx: 24, marginy: 28 };
+// dagre's spacing, in CSS px: as close as pill edge labels and curved arrows allow, since every
+// px between cards makes the whole diagram, fitted to its pane, smaller to read.
+const SPACING = { nodesep: 24, ranksep: 48, edgesep: 18, marginx: 24, marginy: 24 };
+// Between the ranks outside every boundary, where the edges across boundaries run: room for two
+// of their labels, one over the other, where they cross.
+const OUTER_RANKSEP = 72;
+// Kept free under a diagram shown whole, for the legend and the zoom over the pane's foot.
+const FOOT = 40;
+// The panes a diagram is laid out for: the map alone in a window of 1440 by 900, and beside the
+// code.
+const WIDE = { width: 1420, height: 700 };
+const NARROW = { width: 400, height: 700 };
+// The most nodes laid out in both directions: more would take the layout past its budget
+// (ui/bench.js).
+const MAX_TWICE = 80;
 // Padding inside a boundary box around its laid-out children, with room at the top for its header
 // pill.
 const GROUP_PAD = 18;
@@ -25,19 +38,23 @@ const LABEL_GAP = 4;
 // edges, and a node's box has a fixed size. The nodes and edges themselves are this call's:
 // every read of `api/analysis` places their code references again, so a reference that moved
 // has new lines in the same shape.
-// Returns `{ width, height, nodes, groups, edges, byId }`: `nodes` the cards and `groups` the
-// boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
-// `edges` each `{ edge, points, labelPos }`, `labelPos` where dagre put the edge's label or null;
-// `byId` every node and group by id.
-export function layoutDiagram(diagram, dagre, cache) {
+// `isWide` says that the pane is: what is shown larger differs, and a flow winds in rows there
+// (`layoutRows`).
+// Returns `{ width, height, arrangement, nodes, groups, edges, byId }`: `arrangement` the way
+// chosen, "down", "across" or "rows"; `nodes` the cards and `groups` the boundaries with
+// children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
+// `edges` each `{ edge, points, axis, labelPos }`, `axis` how an edge dagre did not route bends
+// (diagram.js, `curveOf`) or null, and `labelPos` where the edge's label goes, or null for its
+// middle; `byId` every node and group by id.
+export function layoutDiagram(diagram, dagre, cache, isWide = false) {
   const key = diagram.id;
   const shape = JSON.stringify([
     diagram.nodes.map((node) => [node.id, node.group ?? null]),
     diagram.edges.map((edge) => [edge.from, edge.to, edge.label ?? ""]),
   ]);
   let geometry = cache.get(key);
-  if (geometry?.run !== diagram.run || geometry?.shape !== shape) {
-    geometry = { ...layoutWith(diagram, dagre), run: diagram.run, shape };
+  if (geometry?.run !== diagram.run || geometry?.shape !== shape || geometry?.isWide !== isWide) {
+    geometry = { ...layoutWith(diagram, dagre, isWide), run: diagram.run, shape, isWide };
     cache.set(key, geometry);
   }
 
@@ -51,23 +68,95 @@ export function layoutDiagram(diagram, dagre, cache) {
     (parents.has(node.id) ? groups : nodes).push(placed);
   }
 
-  const lines = diagram.edges.map(
-    (edge, index) => geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to)),
-  );
+  const lines = joinedLines(diagram.edges, geometry.points, byId);
   // Kept with the geometry, as it is as dear.
   geometry.spots ??= labelSpots(diagram.edges, lines, geometry, nodes);
   const edges = diagram.edges.map((edge, index) => ({
     edge,
-    points: lines[index],
+    ...lines[index],
     labelPos: geometry.labelPos[index] ?? geometry.spots.get(index) ?? null,
   }));
 
-  return { width: geometry.width, height: geometry.height, nodes, groups, edges, byId };
+  return {
+    width: geometry.width,
+    height: geometry.height + FOOT,
+    arrangement: geometry.arrangement,
+    nodes,
+    groups,
+    edges,
+    byId,
+  };
 }
 
-// `diagram`'s coordinates by dagre: `{ width, height, boxes, points, labelPos }`, `boxes` each
+// `diagram`'s coordinates, the cards in a boundary one under another or side by side, whichever
+// shows the whole diagram larger: a boundary of a few cards in a row leaves the sides of a wide
+// window empty, and one of a long chain side by side is wider than any. A flow's steps always
+// read downwards, or in rows in a wide pane.
+function layoutWith(diagram, dagre, isWide) {
+  const rows = isWide && diagram.kind === "flow" ? layoutRows(diagram) : null;
+  if (rows) return { ...rows, arrangement: "rows" };
+
+  const down = { ...layoutInside(diagram, dagre, "TB"), arrangement: "down" };
+  const nodes = diagram.nodes.length;
+  if (diagram.kind === "flow" || nodes > MAX_TWICE || !boundaries(diagram).size) return down;
+
+  const across = { ...layoutInside(diagram, dagre, "LR"), arrangement: "across" };
+  const pane = isWide ? WIDE : NARROW;
+
+  return fits(across, pane) > fits(down, pane) ? across : down;
+}
+
+// How large a layout is drawn when the whole of it is shown in `pane`.
+const fits = ({ width, height }, pane) => Math.min(pane.width / width, pane.height / height, 1);
+
+// The coordinates of a flow's steps wound in rows, each row going on under the end of the one
+// before, back the other way: a column of steps leaves a wide window empty and is too small to
+// read. Of the numbers of columns, the one drawn largest, then the one that fills its rows best,
+// and of those the squarest.
+// Null for a flow of few steps, with boundaries, or with an edge that is not from a step to the
+// next, which would run behind the cards between.
+function layoutRows({ nodes, edges }) {
+  const order = new Map(nodes.map((node, index) => [node.id, index]));
+  const isStep = ({ from, to }) => order.get(to) === order.get(from) + 1;
+  if (nodes.length < 4 || nodes.some((node) => node.group) || !edges.every(isStep)) return null;
+
+  const labels = edges.filter((edge) => edge.label).map((edge) => edgeLabel(edge.label).width);
+  const stepX = NODE_WIDTH + Math.max(56, ...labels.map((width) => width + 36));
+  const stepY = NODE_HEIGHT + 64;
+  const sizeOf = (columns) => ({
+    width: (columns - 1) * stepX + NODE_WIDTH + SPACING.marginx * 2,
+    height: (Math.ceil(nodes.length / columns) - 1) * stepY + NODE_HEIGHT + SPACING.marginy * 2,
+  });
+  const left = (columns) => (columns - (nodes.length % columns)) % columns;
+  let columns = 2;
+  for (let more = 3; more <= Math.min(nodes.length, 5); more += 1) {
+    const larger = fits(sizeOf(more), WIDE) - fits(sizeOf(columns), WIDE);
+    const isLong = Math.ceil(nodes.length / columns) > columns;
+    const isFuller = left(more) < left(columns) || (left(more) === left(columns) && isLong);
+    if (larger > 0 || (larger === 0 && isFuller)) columns = more;
+  }
+
+  const boxes = new Map();
+  for (const [index, node] of nodes.entries()) {
+    const row = Math.floor(index / columns);
+    const along = index % columns;
+    boxes.set(node.id, {
+      x: SPACING.marginx + (row % 2 ? columns - 1 - along : along) * stepX,
+      y: SPACING.marginy + row * stepY,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+    });
+  }
+
+  const none = edges.map(() => null);
+
+  return { ...sizeOf(columns), boxes, points: none, labelPos: none };
+}
+
+// `diagram`'s coordinates by dagre, the cards in its boundaries ranked along `rankdir` and what
+// is outside them downwards: `{ width, height, boxes, points, labelPos }`, `boxes` each
 // node's `{ x, y, width, height }` by id, `points` each edge's route by its index in
-// `diagram.edges`, or null for one crossing boundaries, which is drawn straight, and
+// `diagram.edges`, or null for one drawn as a line between two sides (`joinedLines`), and
 // `labelPos` its label's centre by the same index, or null.
 //
 // Laid out bottom-up with plain (non-compound) dagre graphs, one per boundary and one at the
@@ -77,7 +166,7 @@ export function layoutDiagram(diagram, dagre, cache) {
 // 2. Lifting cross-boundary edges to their boundary ancestors lets dagre rank boundaries and
 //    external nodes/stores properly top-to-bottom instead of piling unranked nodes to one side.
 // 3. Each boundary gets dedicated header padding so its label never collides with its cards.
-function layoutWith(diagram, dagre) {
+function layoutInside(diagram, dagre, rankdir) {
   const parents = boundaries(diagram);
   const group = new Map(diagram.nodes.map((node) => [node.id, node.group ?? null]));
   const childrenOf = new Map();
@@ -145,8 +234,15 @@ function layoutWith(diagram, dagre) {
     // First lay out any child boundaries so we know their exact dimensions.
     const subLayouts = new Map();
     const graph = new dagre.graphlib.Graph({ compound: false, multigraph: true });
-    const margins = container === null ? SPACING : { ...SPACING, marginx: 0, marginy: 0 };
-    graph.setGraph({ rankdir: "TB", ...margins });
+    const margins =
+      container === null
+        ? { ...SPACING, ranksep: parents.size ? OUTER_RANKSEP : SPACING.ranksep }
+        : { ...SPACING, marginx: 0, marginy: 0 };
+
+    // Cards no edge joins are all of one rank, which goes across the ranks' direction: side by
+    // side only when that is downwards.
+    const isJoined = container !== null && edgesByContainer.has(container);
+    graph.setGraph({ rankdir: isJoined ? rankdir : "TB", ...margins });
 
     // Map raw node ids to opaque index keys (`n0`, `n1`, ...) so vendored dagre's plain `{}`
     // graphlib tables can never be polluted by `__proto__`, `constructor`, or `toString` ids.
@@ -240,6 +336,8 @@ function layoutWith(diagram, dagre) {
     for (const [edgeIndex, name] of laid) {
       const edge = diagram.edges[edgeIndex];
       const data = graph.edge({ v: dagreId(edge.from), w: dagreId(edge.to), name });
+      if (isAhead(boxes.get(edge.from), boxes.get(edge.to), data.points)) continue;
+
       routed.set(edgeIndex, data.points);
       if (Number.isFinite(data.x) && Number.isFinite(data.y)) {
         labelPositions.set(edgeIndex, { x: data.x, y: data.y });
@@ -258,17 +356,91 @@ function layoutWith(diagram, dagre) {
   return { width: root.width, height: root.height, boxes: root.boxes, points, labelPos };
 }
 
-// The line between the centres of boxes `from` and `to`, cut where it leaves each box.
-function straight(from, to) {
-  const centre = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  const a = centre(from);
-  const b = centre(to);
+// Whether `points`, dagre's route, goes from a card to one straight ahead with nothing between
+// them: dagre bows such a route by a few px, where a line between the two sides is straight.
+function isAhead(from, to, points) {
+  const NEAR = 24;
+  const [a, b] = [centre(from), centre(to)];
 
-  return [border(from, a, b), border(to, b, a)];
+  return ["x", "y"].some(
+    (key) =>
+      Math.abs(a[key] - b[key]) < 1 && points.every((at) => Math.abs(at[key] - a[key]) < NEAR),
+  );
 }
 
-// Where the labels dagre did not place go, by their edge's index. An edge dagre did not route is
-// drawn straight, under the cards between its ends: its label goes where none of them is over
+// The lines of `edges`, each `{ points, axis }`: dagre's route in `routes`, by the edge's index,
+// or, for one without, a line between the sides of its two boxes that face each other. The ends of
+// several such lines on one side of a box are spread along it, in the order of the boxes they
+// lead to, so that they do not meet in a point.
+function joinedLines(edges, routes, byId) {
+  const ends = new Map();
+  const lines = edges.map((edge, index) => {
+    if (routes[index]) return { points: routes[index], axis: null };
+
+    const [from, to] = [byId.get(edge.from), byId.get(edge.to)];
+    const line = facing(from, to);
+    if (line.isInside) return line;
+
+    const { axis, points } = line;
+    const across = axis === "y" ? "x" : "y";
+    for (const [box, point, other] of [
+      [from, points[0], to],
+      [to, points[1], from],
+    ]) {
+      const toward = centre(other)[across];
+      addTo(ends, `${box.id}\0${axis}\0${point[axis]}`, { box, point, across, toward });
+    }
+
+    return line;
+  });
+
+  for (const side of ends.values()) {
+    side.sort((a, b) => a.toward - b.toward);
+    for (const [index, { box, point, across, toward }] of side.entries()) {
+      const breadth = across === "x" ? box.width : box.height;
+      const lean = Math.max(-0.08, Math.min(0.08, (toward - point[across]) / breadth));
+      const place = side.length === 1 ? lean : ((index + 0.5) / side.length - 0.5) * 0.7;
+      point[across] += place * breadth;
+    }
+  }
+
+  return lines;
+}
+
+const centre = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+// The line between the middles of the sides of `from` and `to` that face each other, and the
+// `axis` it leaves and enters them along. Boxes one in the other, an edge to a card's own
+// boundary, have no such sides (`isInside`): their centres' line then, cut where it leaves each.
+function facing(from, to) {
+  const a = centre(from);
+  const b = centre(to);
+  const gap = (at, size) =>
+    Math.max(to[at] - (from[at] + from[size]), from[at] - (to[at] + to[size]));
+  const above = gap("y", "height");
+  const beside = gap("x", "width");
+  if (above < 0 && beside < 0) {
+    const axis = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x) ? "y" : "x";
+
+    return { points: [border(from, a, b), border(to, b, a)], axis, isInside: true };
+  }
+
+  // Beside each other when hardly any room lies between them the other way.
+  const axis = above >= Math.min(beside, SPACING.nodesep) ? "y" : "x";
+  const size = axis === "y" ? "height" : "width";
+  const side = Math.sign(b[axis] - a[axis]) / 2;
+
+  return {
+    points: [
+      { ...a, [axis]: a[axis] + side * from[size] },
+      { ...b, [axis]: b[axis] - side * to[size] },
+    ],
+    axis,
+  };
+}
+
+// Where the labels dagre did not place go, by their edge's index. An edge dagre did not route
+// passes under the cards between its ends: its label goes where none of them is over
 // the line, and no other label either, or, with no such place, where no card is.
 function labelSpots(edges, lines, { points, labelPos }, cards) {
   const pill = (label, { x, y }) => {
@@ -284,25 +456,21 @@ function labelSpots(edges, lines, { points, labelPos }, cards) {
   for (const [index, edge] of edges.entries()) {
     if (!edge.label || labelPos[index] || points[index]) continue;
 
-    const line = lines[index];
+    const curve = curveOf(lines[index].points, lines[index].axis);
     const half = { x: edgeLabel(edge.label).width / 2, y: LABEL_HEIGHT / 2 };
-    const spot = clearSpot(line, [...cards, ...taken], half) ?? clearSpot(line, cards, half);
+    const spot = clearSpot(curve, [...cards, ...taken], half) ?? clearSpot(curve, cards, half);
     spots.set(index, spot);
-    const [a, b] = line;
-    taken.push(pill(edge.label, spot ?? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }));
+    taken.push(pill(edge.label, spot ?? curveAt(curve, 0.5)));
   }
 
   return spots;
 }
 
-// The middle of the longest stretch of the line from `a` to `b` where a label of half the size
-// `half` is over none of `boxes`, or null when one is everywhere: the line's own middle then.
-export function clearSpot([a, b], boxes, half) {
+// The middle of the longest stretch of `curve` (diagram.js, `curveOf`) where a label of half the
+// size `half` is over none of `boxes`, or null when one is everywhere: its own middle then.
+export function clearSpot(curve, boxes, half) {
   const STEPS = 48;
-  const at = (step) => ({
-    x: a.x + ((b.x - a.x) * step) / STEPS,
-    y: a.y + ((b.y - a.y) * step) / STEPS,
-  });
+  const at = (step) => curveAt(curve, step / STEPS);
   const covered = ({ x, y }) =>
     boxes.some(
       (box) =>

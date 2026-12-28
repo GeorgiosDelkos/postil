@@ -27,6 +27,55 @@
   gap: 8px;
 }
 
+/* Across a wide window, the header and the tools share one row, and the diagram has the other. */
+@media (min-width: 1000px) {
+  .code-pane.map-full > .map-pane:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(0, auto);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  }
+
+  .map-full .map-pane > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .map-full .map-pane > .map-header {
+    grid-area: 1 / 1;
+    min-height: var(--header-height);
+  }
+
+  .map-full .map-pane > .map-tools {
+    grid-area: 1 / 2;
+    flex-wrap: nowrap;
+    padding-left: 0;
+  }
+
+  .map-full .map-pane > .map-flows {
+    grid-row: 2;
+  }
+
+  .map-full .map-pane > .map-unmapped {
+    grid-row: 3;
+  }
+
+  .map-full .map-pane > .map-run {
+    grid-row: 4;
+  }
+
+  .map-full .map-pane > .map-body {
+    grid-row: 5;
+  }
+
+  .map-full .map-top {
+    flex: none;
+  }
+
+  .map-full .map-search {
+    flex: 1 1 240px;
+  }
+}
+
 /* The room between the change map's way back and the counts, cut with an ellipsis when short. */
 .map-crumbs {
   flex: 1 0 56px;
@@ -100,36 +149,31 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* Borderless underline tabs matching the app's unified navigation & filter strip. */
+/* The kinds of a diagram, a switch of choices whose one that shows is lit in the map's ink. */
 .map-kinds {
   flex: none;
-  height: 28px;
   display: inline-flex;
-  align-items: center;
   gap: 2px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
+  padding: 2px;
+  background: var(--pill-bg);
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .map-kind {
   height: 28px;
-  padding: 0 10px;
-  margin-bottom: -1px;
-  background: transparent;
+  padding: 0 12px;
+  background: none;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
   transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .map-kind:hover {
@@ -142,11 +186,11 @@
 }
 
 .map-kind[aria-pressed="true"] {
-  background: transparent;
-  box-shadow: none;
-  border-bottom-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
+  background: color-mix(in srgb, var(--map) var(--glow-fill), transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--map-border),
+    0 0 14px color-mix(in srgb, var(--map) 22%, transparent);
+  color: var(--map);
 }
 
 .map-search {
@@ -422,12 +466,21 @@
 
 .map-body:has(.map-canvas) {
   cursor: grab;
-  background-image: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--border) 72%, transparent) 1px,
-    transparent 1px
-  );
-  background-size: 24px 24px;
+  /* The map's light from above, over a ruled page of dots. */
+  background-image:
+    radial-gradient(
+      ellipse 70% 60% at 50% 0,
+      color-mix(in srgb, var(--map) 9%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      circle,
+      color-mix(in srgb, var(--text-muted) 20%, transparent) 1px,
+      transparent 1.5px
+    );
+  background-size:
+    auto,
+    24px 24px;
 }
 
 .map-body.panning {
@@ -577,45 +630,119 @@
 }
 
 .map-legend-swatch {
+  flex: none;
   width: 8px;
   height: 8px;
-  border-radius: 3px;
-  flex: none;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ink) 60%, transparent);
 }
 
-.map-legend-item.kind-component .map-legend-swatch {
-  background: var(--map);
-}
-
-.map-legend-item.kind-store .map-legend-swatch {
-  background: var(--syntax-type);
-}
-
-.map-legend-item.kind-external .map-legend-swatch {
-  background: color-mix(in srgb, var(--info) 20%, transparent);
-  border: 1.25px dashed var(--info);
-}
-
-.map-legend-item.kind-boundary .map-legend-swatch {
-  background: color-mix(in srgb, var(--card) 70%, transparent);
-  border: 1.25px dashed var(--border-strong);
-}
-
-.map-legend-item.kind-touched .map-legend-swatch {
-  background: var(--added);
+.map-legend-item.kind-external .map-legend-swatch,
+.map-legend-item.kind-near .map-legend-swatch {
+  background: none;
+  border: 1.5px dashed var(--ink);
 }
 
 .map-legend-item.kind-near .map-legend-swatch {
-  background: transparent;
-  border: 1.5px solid var(--added);
+  border-style: solid;
 }
 
-/* Boundaries: soft translucent zones with a clickable header pill at the top-left. */
+.map-legend-item.kind-boundary .map-legend-swatch {
+  width: 12px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--repo-1) 16%, transparent);
+  border: 1px solid var(--repo-1);
+  box-shadow: none;
+}
+
+/* The ink of a node's kind, and of what is drawn for it: its card, its edges' ends, its arrow, its
+   place in the legend, and the card over the map (docs/design.md, "The colour map"). */
+.map-pane .kind-component {
+  --ink: var(--map);
+}
+
+.map-pane .kind-store {
+  --ink: var(--syntax-type);
+}
+
+.map-pane .kind-external {
+  --ink: var(--info);
+}
+
+.map-pane .kind-boundary {
+  --ink: var(--text-muted);
+}
+
+.map-pane :is(.kind-touched, .kind-near),
+.map-pane .map-node.touched {
+  --ink: var(--added);
+}
+
+.map-arrow path {
+  fill: color-mix(in srgb, var(--ink) 88%, var(--text-muted));
+}
+
+.map-edge-ink stop {
+  stop-color: var(--ink);
+}
+
+/* The halo round an orb: a gradient, not a blur, which would be drawn again on each frame of a
+   pan. */
+.map-halo stop {
+  stop-color: var(--ink);
+}
+
+.map-halo-core {
+  stop-opacity: var(--map-halo);
+}
+
+.map-halo-mid {
+  stop-opacity: calc(var(--map-halo) * 0.36);
+}
+
+.map-halo-edge {
+  stop-opacity: 0;
+}
+
+.map-sheen stop {
+  stop-color: var(--ink);
+}
+
+.map-sheen-top {
+  stop-opacity: var(--map-sheen);
+}
+
+.map-sheen-end {
+  stop-opacity: 0.02;
+}
+
+/* Boundaries: zones lit in the colour of their place, with a clickable header pill at the
+   top-left. */
+.map-group {
+  --place: var(--repo-1);
+}
+
+.map-group.place-2 {
+  --place: var(--repo-3);
+}
+
+.map-group.place-3 {
+  --place: var(--repo-2);
+}
+
+.map-group.place-4 {
+  --place: var(--repo-5);
+}
+
+.map-group.place-5 {
+  --place: var(--repo-4);
+}
+
 .map-group-box {
-  fill: color-mix(in srgb, var(--card) 56%, transparent);
-  stroke: color-mix(in srgb, var(--border-strong) 58%, var(--border));
+  fill: color-mix(in srgb, var(--place) 7%, transparent);
+  stroke: color-mix(in srgb, var(--place) 32%, transparent);
   stroke-width: 1;
-  stroke-dasharray: 5 4;
   transition:
     fill 120ms ease,
     stroke 120ms ease;
@@ -628,12 +755,12 @@
 }
 
 .map-group-head.dimmed {
-  opacity: 0.56;
+  opacity: 0.45;
 }
 
 .map-group-head-bg {
-  fill: color-mix(in srgb, var(--surface) 92%, var(--raised));
-  stroke: var(--border);
+  fill: color-mix(in srgb, var(--place) 14%, var(--surface));
+  stroke: color-mix(in srgb, var(--place) 34%, transparent);
   stroke-width: 1;
   transition:
     fill 120ms ease,
@@ -641,67 +768,40 @@
 }
 
 .map-group-dot {
-  fill: var(--text-muted);
-  opacity: 0.72;
-  transition:
-    fill 120ms ease,
-    opacity 120ms ease;
+  fill: var(--place);
 }
 
 .map-group-label {
-  fill: var(--text-soft);
+  fill: color-mix(in srgb, var(--place) 72%, var(--text-strong));
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.015em;
-  transition: fill 120ms ease;
 }
 
 .map-group-head:hover .map-group-head-bg {
-  fill: var(--hover);
-  stroke: var(--border-strong);
-}
-
-.map-group-head:hover .map-group-label {
-  fill: var(--text-strong);
-}
-
-.map-group-head:hover .map-group-dot {
-  fill: var(--accent);
-  opacity: 1;
+  fill: color-mix(in srgb, var(--place) 24%, var(--surface));
+  stroke: var(--place);
 }
 
 /* A search match, or the boundary of the code pane's line; before the selection, as for cards. */
 .map-group-head.ringed .map-group-head-bg {
   stroke: var(--accent);
-}
-
-.map-group-head.ringed .map-group-label,
-.map-group-head.ringed .map-group-dot {
-  fill: var(--accent);
-  opacity: 1;
+  stroke-width: 2;
 }
 
 .map-group-head.selected .map-group-head-bg,
 .map-group-head:focus-visible .map-group-head-bg {
-  fill: color-mix(in srgb, var(--map) 10%, var(--surface));
-  stroke: var(--map);
+  fill: color-mix(in srgb, var(--place) 30%, var(--surface));
+  stroke: var(--place);
+  stroke-width: 2;
 }
 
-.map-group-head.selected .map-group-label,
-.map-group-head.selected .map-group-dot,
-.map-group-head:focus-visible .map-group-label,
-.map-group-head:focus-visible .map-group-dot {
-  fill: var(--map);
-  opacity: 1;
-}
-
-/* Edges: soft curves by default, crisp on hover or when tracing a selected/hovered node. */
+/* Edges: a line of light from the ink of one end to the ink of the other. */
 .map-edge {
   transition: opacity 120ms ease;
 }
 
 .map-edge.dimmed {
-  opacity: 0.22;
+  opacity: 0.16;
 }
 
 .map-edge-hit {
@@ -711,42 +811,63 @@
   cursor: pointer;
 }
 
+.map-edge-glow,
 .map-edge-line {
   fill: none;
-  stroke: color-mix(in srgb, var(--text-muted) 56%, var(--border-strong));
-  stroke-width: 1.45;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.85;
   pointer-events: none;
   transition:
-    stroke 120ms ease,
     stroke-width 120ms ease,
     opacity 120ms ease;
 }
 
+.map-edge[class*="kind-"] :is(.map-edge-glow, .map-edge-line) {
+  stroke: var(--ink);
+}
+
+.map-edge-glow {
+  stroke-width: 6;
+  opacity: 0.1;
+}
+
+.map-edge-line {
+  stroke-width: 1.5;
+  opacity: 0.72;
+}
+
+.map-edge.connected .map-edge-glow {
+  stroke-width: 9;
+  opacity: 0.26;
+}
+
 .map-edge.connected .map-edge-line {
-  stroke: var(--accent);
-  stroke-width: 1.9;
+  stroke-width: 2;
   opacity: 1;
 }
 
-.map-edge.connected-selected .map-edge-line {
-  stroke: var(--map);
-  stroke-width: 1.9;
-  opacity: 1;
+/* The light that runs along a lit edge (diagram-highlight.js, `setSpark`), the edge's length
+   counted as 100. It ends off the edge, and stays there. */
+.map-edge-spark {
+  fill: none;
+  stroke: var(--knob);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 5 200;
+  stroke-dashoffset: 6;
+  opacity: 0.9;
+  pointer-events: none;
+  animation: map-run-along 1.1s ease-in-out 3 both;
 }
 
-.map-arrow {
-  fill: color-mix(in srgb, var(--text-muted) 56%, var(--border-strong));
-}
+@keyframes map-run-along {
+  from {
+    stroke-dashoffset: 6;
+  }
 
-.map-arrow-accent {
-  fill: var(--accent);
-}
-
-.map-arrow-map {
-  fill: var(--map);
+  to {
+    stroke-dashoffset: -101;
+  }
 }
 
 .map-edge-label {
@@ -754,12 +875,9 @@
 }
 
 .map-edge-label-bg {
-  fill: color-mix(in srgb, var(--surface) 92%, var(--raised));
-  stroke: color-mix(in srgb, var(--border-strong) 68%, var(--border));
+  fill: var(--surface);
+  stroke: var(--border-strong);
   stroke-width: 1;
-  transition:
-    fill 120ms ease,
-    stroke 120ms ease;
 }
 
 .map-edge-label-text {
@@ -767,23 +885,18 @@
   font-size: var(--fs-xs);
   font-weight: 500;
   text-anchor: middle;
-  transition: fill 120ms ease;
 }
 
 .map-edge.connected .map-edge-label-bg {
   fill: var(--raised);
-  stroke: color-mix(in srgb, var(--accent) 55%, var(--border));
+  stroke: var(--text-muted);
 }
 
 .map-edge.connected .map-edge-label-text {
   fill: var(--text-strong);
 }
 
-.map-edge.connected-selected .map-edge-label-bg {
-  stroke: color-mix(in srgb, var(--map) 55%, var(--border));
-}
-
-/* Node cards: soft elevated surfaces with subtle semantic accents per kind. */
+/* Node cards: glass in the ink of the kind, and an orb that glows in it. */
 .map-node {
   cursor: pointer;
   outline: none;
@@ -791,17 +904,21 @@
 }
 
 .map-node.dimmed {
-  opacity: 0.56;
+  opacity: 0.4;
 }
 
 /* When searching, softly dim non-matching cards so matches stand out immediately. */
 .map-canvas.map-searching .map-node:not(.matched):not(.selected) {
-  opacity: 0.38;
+  opacity: 0.3;
+}
+
+.map-canvas.map-searching .map-edge:not(.connected) {
+  opacity: 0.16;
 }
 
 .map-node-box {
   fill: var(--raised);
-  stroke: color-mix(in srgb, var(--border-strong) 75%, var(--border));
+  stroke: color-mix(in srgb, var(--ink) 34%, var(--border));
   stroke-width: 1;
   transition:
     fill 120ms ease,
@@ -809,78 +926,49 @@
     stroke-width 120ms ease;
 }
 
-.map-node-accent {
-  fill: color-mix(in srgb, var(--map) 72%, var(--border));
-  transition: fill 120ms ease;
+.map-node-sheen,
+.map-node-halo {
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }
 
-.map-node-icon-bg {
-  fill: color-mix(in srgb, var(--map) 12%, var(--surface));
-  transition: fill 120ms ease;
+.map-node-halo {
+  opacity: 0.62;
+}
+
+.map-node-orb {
+  fill: color-mix(in srgb, var(--ink) var(--glow-fill), var(--surface));
+  stroke: color-mix(in srgb, var(--ink) 72%, transparent);
+  stroke-width: 1.5;
+  transition: stroke 120ms ease;
 }
 
 .map-node-icon {
   fill: none;
-  stroke: var(--map);
-  stroke-width: 1.35;
+  stroke: var(--ink);
+  stroke-width: 1.3;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: stroke 120ms ease;
 }
 
-/* Data stores: soft muted teal tint and cylinder icon. */
-.map-node.kind-store .map-node-box {
-  fill: color-mix(in srgb, var(--syntax-type) 5%, var(--raised));
-  stroke: color-mix(in srgb, var(--syntax-type) 24%, var(--border));
+/* A flow's step number, in the orb. */
+.map-node-step {
+  fill: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
 }
 
-.map-node.kind-store .map-node-accent {
-  fill: color-mix(in srgb, var(--syntax-type) 78%, var(--border));
-}
-
-.map-node.kind-store .map-node-icon-bg {
-  fill: color-mix(in srgb, var(--syntax-type) 13%, var(--surface));
-}
-
-.map-node.kind-store .map-node-icon {
-  stroke: var(--syntax-type);
-}
-
-/* External services: soft dashed border, slightly recessed surface, steel icon. */
+/* External services are outside what the repository holds: a dashed edge. */
 .map-node.kind-external .map-node-box {
-  fill: color-mix(in srgb, var(--surface) 74%, var(--raised));
-  stroke: color-mix(in srgb, var(--info) 32%, var(--border));
-  stroke-dasharray: 4 3;
-}
-
-.map-node.kind-external .map-node-accent {
-  fill: color-mix(in srgb, var(--info) 70%, var(--border));
-}
-
-.map-node.kind-external .map-node-icon-bg {
-  fill: color-mix(in srgb, var(--info) 12%, var(--surface));
-}
-
-.map-node.kind-external .map-node-icon {
-  stroke: var(--info);
-}
-
-/* Childless boundary drawn as a card. */
-.map-node.kind-boundary .map-node-accent {
-  fill: var(--border-strong);
-}
-
-.map-node.kind-boundary .map-node-icon-bg {
-  fill: color-mix(in srgb, var(--text-muted) 12%, var(--surface));
-}
-
-.map-node.kind-boundary .map-node-icon {
-  stroke: var(--text-muted);
+  stroke: color-mix(in srgb, var(--ink) 52%, var(--border));
+  stroke-dasharray: 5 4;
 }
 
 .map-node-label {
   fill: var(--text-strong);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: -0.005em;
 }
@@ -890,105 +978,68 @@
   font-size: var(--fs-xs);
 }
 
-.map-node-deeper-bg {
-  fill: color-mix(in srgb, var(--hover) 72%, var(--surface));
-  stroke: var(--border);
-  stroke-width: 1;
-  transition:
-    fill 120ms ease,
-    stroke 120ms ease;
-}
-
 .map-node-deeper {
-  fill: var(--text-muted);
-  font-size: var(--fs-md);
+  fill: var(--ink);
+  font-size: var(--fs-lg);
   font-weight: 600;
   text-anchor: middle;
-  transition: fill 120ms ease;
 }
 
 .map-node.neighbor .map-node-box {
-  stroke: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  stroke: color-mix(in srgb, var(--ink) 66%, var(--border));
 }
 
 .map-node:hover .map-node-box {
   fill: var(--hover);
-  stroke: var(--border-strong);
+  stroke: var(--ink);
 }
 
-.map-node:hover .map-node-deeper-bg {
-  fill: var(--raised);
-  stroke: var(--border-strong);
+.map-node:is(:hover, .neighbor, .selected) .map-node-halo {
+  opacity: 1;
 }
 
-.map-node:hover .map-node-deeper {
-  fill: var(--text-strong);
-}
-
-/* The agent's citation never matched the code: the card says so and is drawn dashed. */
+/* The agent's citation never matched the code: the card says so, and its light is out. */
 .map-node.unverified .map-node-box {
   stroke: var(--border-strong);
-  stroke-dasharray: 4 3;
+  stroke-dasharray: 5 4;
 }
 
-.map-node.unverified .map-node-accent {
-  fill: var(--attention);
+.map-node.unverified :is(.map-node-halo, .map-node-sheen) {
+  opacity: 0;
 }
 
 .map-node.unverified .map-node-summary {
   fill: var(--attention);
 }
 
+/* Its code moved or went since the analysis: dashed in the note color, which Update fixes. A
+   boundary is marked as a card is. */
 .map-node.outdated .map-node-summary {
   fill: var(--note);
 }
 
-.map-node.outdated .map-node-accent {
-  fill: var(--note);
-}
-
-/* Its code moved or went since the analysis: dashed in the note color, which Update fixes. A
-   boundary is marked as a card is. */
 .map-node.outdated .map-node-box,
 .map-group.outdated .map-group-box {
   stroke: var(--note);
-  stroke-dasharray: 4 3;
+  stroke-dasharray: 5 4;
 }
 
 .map-group.unverified .map-group-box {
   stroke: var(--border-strong);
-  stroke-dasharray: 4 3;
+  stroke-dasharray: 5 4;
 }
 
-/* A flow's step number badge, before the label. */
-.map-node-step-bg {
-  fill: var(--map-wash);
-  stroke: color-mix(in srgb, var(--map) 42%, var(--border));
-  stroke-width: 1;
-}
-
-.map-node-step {
-  fill: var(--map);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-anchor: middle;
-}
-
-/* A change map's touched node: filled with the added color mixed into the card's own, opaque, so
-   the edges drawn behind cards do not show through, and light enough that the label
-   and summary keep their contrast in both palettes. */
+/* A change map's touched node, whole in the added color. The card stays opaque, so the edges
+   drawn behind cards do not show through, and light enough that the label and summary keep
+   their contrast in both palettes. */
 .map-node.touched .map-node-box {
-  fill: color-mix(in srgb, var(--added) 15%, var(--raised));
+  fill: color-mix(in srgb, var(--added) 13%, var(--raised));
   stroke: var(--added);
   stroke-width: 1.5;
 }
 
 .map-node.touched:hover .map-node-box {
   fill: color-mix(in srgb, var(--added) 20%, var(--hover));
-}
-
-.map-node.touched .map-node-accent {
-  fill: var(--added);
 }
 
 /* One edge from a touched node: outlined only. Before the ring and the selection, which win. */
@@ -999,33 +1050,179 @@
 }
 
 .map-group.touched .map-group-box {
-  fill: color-mix(in srgb, var(--added) 10%, var(--card));
+  fill: color-mix(in srgb, var(--added) 10%, transparent);
   stroke: var(--added);
   stroke-width: 1.5;
 }
 
 /* A search match, or the node of the code pane's line. */
 .map-node.ringed .map-node-box {
-  fill: color-mix(in srgb, var(--accent) 8%, var(--raised));
   stroke: var(--accent);
-  stroke-width: 1.75;
+  stroke-width: 2;
+  stroke-dasharray: none;
 }
 
 /* After the ring: the selected node shows as selected when a search also matches it. */
 .map-node.selected .map-node-box {
-  fill: color-mix(in srgb, var(--map) 10%, var(--raised));
-  stroke: var(--map);
-  stroke-width: 1.75;
+  fill: color-mix(in srgb, var(--ink) 9%, var(--raised));
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-dasharray: none;
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--ink) 42%, transparent));
 }
 
-.map-node.selected .map-node-accent {
-  fill: var(--map);
+/* Its own fill lights it: both together would dim the words on it. */
+.map-node.selected .map-node-sheen {
+  opacity: 0;
 }
 
 .map-node:focus-visible .map-node-box,
 body.keyboard-input .map-node:focus .map-node-box {
-  stroke: var(--map);
-  stroke-width: 2;
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+/* The card a click opens over a map that has the window to itself (ui/diagram-peek.js). */
+.map-peek {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 3;
+  width: min(320px, calc(100% - 32px));
+  max-height: calc(100% - 76px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background:
+    radial-gradient(
+      circle at 32px 30px,
+      color-mix(in srgb, var(--ink) var(--glow-fill), transparent),
+      transparent 180px
+    ),
+    color-mix(in srgb, var(--surface) 93%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--ink) 34%, transparent);
+  border-radius: 18px;
+  box-shadow: var(--shadow-small);
+  color: var(--text-soft);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  cursor: default;
+}
+
+/* Beside the code, a click shows the code: no card is opened there, and one left open waits. */
+.code-pane:not(.map-full) .map-peek {
+  display: none;
+}
+
+.map-peek-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.map-peek-orb {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0 3px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 16px 2px color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+.map-peek-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.map-peek-title b {
+  color: var(--text-strong);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.map-peek-kind {
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.map-peek-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.map-peek-links {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -6px;
+}
+
+.map-peek-link {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 6px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-peek-link:hover {
+  background: var(--hover);
+}
+
+.map-peek-link:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.map-peek-way {
+  flex: none;
+  color: var(--ink);
+}
+
+.map-peek-other {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-peek-how {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-peek-more {
+  padding: 3px 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.map-peek-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Analyze deeper and Trace from here, in a node's dialog. */

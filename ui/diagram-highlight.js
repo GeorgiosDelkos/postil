@@ -1,6 +1,7 @@
 // What is lit on the drawn diagram: the nodes a run under way changed, those the search matches,
 // the code pane's node, and what is joined to the node or edge under the pointer.
 
+import { svgEl } from "./diagram-svg.js";
 import { searchNodes } from "./diagram.js";
 import { changedPaths } from "./status.js";
 
@@ -46,10 +47,14 @@ export function diagramHighlight({ view, body, runs, isPanning }) {
     }
   }
 
-  function setEdgeMarker(edge, marker) {
-    if (edge.marker === marker) return;
-    edge.marker = marker;
-    edge.path.setAttribute("marker-end", marker);
+  // A light that runs along a lit edge, the way it points, and is gone after a few runs, so a
+  // diagram left alone draws no frames (map.css, `map-run-along`).
+  function setSpark(edge, lit) {
+    if (lit === Boolean(edge.spark)) return;
+
+    edge.spark?.remove();
+    edge.spark = lit ? svgEl("path", "map-edge-spark", { d: edge.d, pathLength: 100 }) : null;
+    if (lit) edge.el.insertBefore(edge.spark, edge.el.querySelector(".map-edge-label"));
   }
 
   // Softly highlights the edges and neighbors connected to the hovered or selected node,
@@ -62,15 +67,13 @@ export function diagramHighlight({ view, body, runs, isPanning }) {
     const active = hoveredEdge ? null : (hoveredNode ?? view.selected);
     const joins = ({ el, from, to }) =>
       hoveredEdge ? el === hoveredEdge : Boolean(active) && (from === active || to === active);
-    const accent = hovering ? "url(#map-arrow-accent)" : "url(#map-arrow-map)";
     const peers = new Set([active]);
     for (const edge of edgeEls) {
       const joined = joins(edge);
       if (joined) peers.add(edge.from).add(edge.to);
       edge.el.classList.toggle("connected", joined);
-      edge.el.classList.toggle("connected-selected", joined && !hovering);
       edge.el.classList.toggle("dimmed", !joined && (hovering || Boolean(active)));
-      setEdgeMarker(edge, joined ? accent : "url(#map-arrow)");
+      setSpark(edge, joined);
     }
 
     for (const [id, card] of cards) {

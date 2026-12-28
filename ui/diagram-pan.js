@@ -13,8 +13,9 @@ const PINCH_RATE = 0.01;
 
 // `view` is the map's state (diagram-view.js), of which this keeps `transforms`, reads `drawn`,
 // and clears `pendingCentre` once that node is centred; `body` holds the drawn diagram.
-// `onDrag()` follows a drag that moved.
-export function diagramPan({ view, body, onDrag }) {
+// `onDrag()` follows a drag that moved, and `onResize()` a new size of `body`, before the diagram
+// is moved to it.
+export function diagramPan({ view, body, onDrag, onResize }) {
   // The frame a glide asked for, and the one a pan or zoom is drawn in, or null.
   let glide = null;
   let scheduled = null;
@@ -151,7 +152,8 @@ export function diagramPan({ view, body, onDrag }) {
   body.addEventListener(
     "wheel",
     (event) => {
-      if (!view.drawn) return;
+      // The card over the map scrolls what of it does not fit.
+      if (!view.drawn || event.target.closest(".map-peek")) return;
 
       event.preventDefault();
       stopGlide();
@@ -197,7 +199,11 @@ export function diagramPan({ view, body, onDrag }) {
   // A drag on the background pans; one that starts on a card or zoom control leaves the click to
   // it.
   body.addEventListener("pointerdown", (event) => {
-    if (!view.drawn || event.button !== 0 || event.target.closest("[data-node-id], .map-zoom"))
+    if (
+      !view.drawn ||
+      event.button !== 0 ||
+      event.target.closest("[data-node-id], .map-zoom, .map-peek")
+    )
       return;
 
     stopGlide();
@@ -234,6 +240,7 @@ export function diagramPan({ view, body, onDrag }) {
     if (rect) cachedViewport = { width: rect.width, height: rect.height };
     if (!view.drawn || viewport().width === 0) return;
 
+    onResize();
     followSize();
     fitOnce();
     drawTransform(transform());
@@ -250,6 +257,24 @@ export function diagramPan({ view, body, onDrag }) {
     const off =
       left + box.width * scale < 0 || left > width || top + box.height * scale < 0 || top > height;
     if (off) glideToBox(box);
+  }
+
+  // Pans just so far that all of `box` is in view, left of what covers `covered` px at the right.
+  function glideInto(box, covered) {
+    followSize();
+    const EDGE = 16;
+    const now = transform();
+    const { width, height } = viewport();
+    const into = (at, size, room) => {
+      if (size + EDGE * 2 > room) return (room - size) / 2;
+
+      return Math.min(Math.max(at, EDGE), room - EDGE - size);
+    };
+    const left = now.x + box.x * now.scale;
+    const top = now.y + box.y * now.scale;
+    const dx = into(left, box.width * now.scale, width - covered) - left;
+    const dy = into(top, box.height * now.scale, height) - top;
+    if (dx !== 0 || dy !== 0) glideTo({ ...now, x: now.x + dx, y: now.y + dy });
   }
 
   // Quiet floating zoom/fit controls in the bottom-right corner of the canvas.
@@ -322,6 +347,7 @@ export function diagramPan({ view, body, onDrag }) {
     glideToFit,
     glideToBox,
     glideIfOff,
+    glideInto,
     centrePending,
     zoomControls,
   };

@@ -116,6 +116,9 @@
 
   --glow-fill: 16%;
   --glow-fill-hover: 24%;
+  /* The map's light: how strong the halo round a node's orb is, and the ink on its card. */
+  --map-halo: 0.62;
+  --map-sheen: 0.17;
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -268,6 +271,8 @@
 
     --glow-fill: 7%;
     --glow-fill-hover: 12%;
+    --map-halo: 0.34;
+    --map-sheen: 0.1;
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
