@@ -79,6 +79,8 @@ export function hubWork({
       return model.byId.get(ui.selectedId) ?? null;
     }
 
+    const kept = ui.keptItem?.id === ui.selectedId ? ui.keptItem : null;
+
     // A local thread whose pull request the Hub has read since is that pull request's item now,
     // and a plan just published its issue's (`buildUnifiedHubModel`): its page stays open.
     return (
@@ -86,7 +88,7 @@ export function hubWork({
         (it) =>
           (it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId) ||
           (it.plan?.id && unifiedItemId("plan", it.plan.id) === ui.selectedId),
-      ) ?? null
+      ) ?? kept
     );
   }
 

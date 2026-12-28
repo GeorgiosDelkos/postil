@@ -30,8 +30,10 @@ function keepDraft(id, text) {
 }
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
-// they say by then, once `onRead(comments)` ran on what was read.
-export function prAnswers({ readAgain }) {
+// they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
+// the control that shows conversation `id` when it is not listed, and `redraw()` draws the page
+// again.
+export function prAnswers({ readAgain, foldOf, redraw }) {
   // By conversation: the reply being written (`text`, shown when `isOpen`), what is being done
   // (`doing`), and why the last thing was not (`error`).
   const states = new Map();
@@ -48,8 +50,8 @@ export function prAnswers({ readAgain }) {
     return state;
   }
 
-  // Whether a reply to `talk`, a conversation drawn before, is being written.
-  const isWriting = ([{ thread }]) => Boolean(thread?.canReply && states.get(thread.id)?.isOpen);
+  // Whether a reply to `talk`, a conversation, is being written.
+  const isWriting = ([{ thread }]) => Boolean(thread?.canReply && stateOf(thread.id).isOpen);
 
   // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
   function answerRow(item, talk) {
@@ -88,12 +90,7 @@ export function prAnswers({ readAgain }) {
       await readAgain(item, (comments) => {
         if (state.error && isDone(comments)) done();
       });
-      if (document.activeElement !== document.body) return;
-
-      // A conversation resolved meanwhile is folded once its reply is posted.
-      const keyed = (key) => document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-      const to = keyed(state.error ? used : next) ?? keyed("brief-resolved");
-      to?.focus({ preventScroll: true });
+      goOnFrom(state.error ? used : next);
 
       function done() {
         state.error = null;
@@ -105,6 +102,15 @@ export function prAnswers({ readAgain }) {
         if (keptDrafts().get(thread.id) === body.body) keepDraft(thread.id, "");
         Object.assign(state, { text: "", isOpen: false });
       }
+    }
+
+    // Gives the keyboard, when nothing has it, to the control `key` names, or to what the
+    // conversation went behind, as one resolved meanwhile does once its reply is posted.
+    function goOnFrom(key) {
+      if (document.activeElement !== document.body) return;
+
+      const keyed = (name) => document.querySelector(`[data-focus-key="${CSS.escape(name)}"]`);
+      (keyed(key) ?? keyed(foldOf(item, thread.id)))?.focus({ preventScroll: true });
     }
 
     function send() {
@@ -140,6 +146,11 @@ export function prAnswers({ readAgain }) {
       show();
       const to = isOpen ? "textarea" : `[data-focus-key="${CSS.escape(keys.reply)}"]`;
       row.querySelector(to).focus({ preventScroll: !isOpen });
+      if (isOpen) return;
+
+      // It may have been listed for its reply alone.
+      redraw();
+      goOnFrom(keys.reply);
     }
 
     function writingBox(sendButton) {

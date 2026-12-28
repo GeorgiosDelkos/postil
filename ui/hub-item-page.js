@@ -111,6 +111,7 @@ export function itemPage({
     // The newer fix is told of first, unless the earlier one may still be pushed.
     const fixNotice = fix && !fix.outdated ? fix : (ownFix ?? fix);
     if (fixNotice) renderFixNotice(dom, selected, fixNotice);
+    else if (selected === ui.keptItem) renderKeptNotice(dom, selected);
     else renderIssueNotice(dom, selected, issueNoticeOf(selected, activeStage));
 
     // The two ways to look at the stage, for one that has two.
@@ -402,6 +403,26 @@ export function itemPage({
       render();
     });
     keepFocus(dom.notice, () => dom.notice.replaceChildren(row));
+  }
+
+  // The row over the page of `selected`, listed no more, that stays for what is written in it.
+  function renderKeptNotice(dom, selected) {
+    const digest = JSON.stringify([selected.id, "kept"]);
+    if (digest === ui.noticeDigest) return;
+
+    ui.noticeDigest = digest;
+    const what = { pr: "pull request", issue: "issue" }[selected.kind] ?? "work";
+    const says = `This ${what} is no longer on the Hub. The page stays until you leave it`;
+    const row = plainButton("sheet-row is-link tone-you");
+    row.dataset.focusKey = "kept-notice";
+    row.append(
+      uiIcon("alertCircle"),
+      el("span", "sheet-row-text", says),
+      el("span", "sheet-row-say", "Leave"),
+    );
+    row.title = "Back to the timeline";
+    row.addEventListener("click", backToLine);
+    dom.notice.replaceChildren(row);
   }
 
   // The row over an issue's page that says it changed on GitHub under its work (`notice`), and

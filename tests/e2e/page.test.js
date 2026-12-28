@@ -12569,6 +12569,21 @@ test("the projects screen greets by name, shows the project's light, and leads b
   await page.locator("#code-pane").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
 
+  // Asked for in the Hub, they lead back to it: by Escape, and by the open project's tile.
+  const hub = page.locator("#hub");
+  await page.locator("#toggle-hub").click();
+  await hub.waitFor({ state: "visible" });
+  for (const leave of [() => page.keyboard.press("Escape"), () => tiles.first().click()]) {
+    await page.locator("#repo-name").click();
+    await welcome.waitFor({ state: "visible" });
+    assert.equal(await hub.isVisible(), false);
+    await leave();
+    await hub.waitFor({ state: "visible" });
+    assert.equal(await welcome.isVisible(), false);
+  }
+  await page.locator("#toggle-files").click();
+  await hub.waitFor({ state: "hidden" });
+
   // With no project opened before there is nowhere to have been.
   await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
   await page.locator("#repo-name").click();
@@ -16927,6 +16942,23 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await talk.locator("button", { hasText: "Show all 7" }).waitFor();
   await page.keyboard.type("first");
   assert.equal(await which.locator("textarea").inputValue(), "The first");
+
+  // Closed, it goes behind Show all, which has the keyboard then and goes on with the first
+  // conversation that was not listed.
+  await page.keyboard.press("Escape");
+  assert.equal(await which.count(), 0);
+  assert.equal(await focusKey(), "brief-talk-all");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(answered), "e6");
+
+  // One resolved while a reply to it is written is folded once that is closed.
+  await which.locator("button", { hasText: "Go on with your reply" }).click();
+  said = said.map((each) => (each.id === "d0" ? { ...each, resolved: true } : each));
+  await readTalkAgain();
+  await which.getByText("resolved while you were writing").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await talk.locator(":scope > .brief-thread", { hasText: "Which one?" }).count(), 0);
+  assert.equal(await focusKey(), "brief-resolved");
   said = saidSoFar;
   await readTalkAgain();
   await which.waitFor({ state: "detached" });
@@ -16971,6 +17003,26 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     await page.evaluate(() => document.activeElement.getAttribute("aria-label")),
     "Comment on line 1",
   );
+
+  // Merged by a teammate while words are typed in it, its page stays until it is left.
+  const words = own.locator("textarea").last();
+  await words.focus();
+  await page.keyboard.type("One ");
+  const open55 = items;
+  items = items.filter((each) => each.number !== 55);
+  await page.evaluate(() => window.postil.hubChanged());
+  const kept55 = hub.locator('[data-focus-key="kept-notice"]');
+  await kept55.getByText("This pull request is no longer on the Hub").waitFor();
+  await page.keyboard.type("last word");
+  assert.equal(await words.inputValue(), "One last word");
+  await kept55.click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+  items = open55;
+  await page.evaluate(() => window.postil.hubChanged());
+  await openLane(page, `pr:${repo.root}::55`);
+  assert.equal(await words.inputValue(), "One last word");
+  assert.equal(await kept55.count(), 0);
+  await words.fill("");
 
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("summary").click();

@@ -402,8 +402,10 @@ export function hubView({
     }
 
     work.pruneItemMaps(model);
-    const selected = work.activeUnifiedItem(model);
-    tellIfGone(selected);
+    const selected = work.activeUnifiedItem(model) ?? keptWhileWriting(dom);
+    if (selected !== ui.keptItem) ui.keptItem = null;
+    ui.drawnItem = selected;
+    tellIfGone(ui.keptItem ? null : selected);
     keepSelection(selected);
     if (selected) work.requestThreadsForItem(selected, localPipelineIds);
     if (selected?.hubItem) settleLane(selected.hubItem, settingsView);
@@ -430,6 +432,21 @@ export function hubView({
       renderHome(dom);
       if (orphaned) focusHome(dom);
     }
+  }
+
+  // The item of the open page when it is listed no more while the engineer writes in it: its page
+  // stays until they leave it. Taken away, the keys they go on typing would press what comes in
+  // its place. Null while they write nothing.
+  function keptWhileWriting(dom) {
+    const item = ui.drawnItem;
+    if (!item || item.id !== ui.selectedId) return null;
+
+    const box = document.activeElement;
+    if (!box?.matches("textarea, input") || !dom.itemView.contains(box)) return null;
+
+    ui.keptItem = item;
+
+    return item;
   }
 
   // Says how the item of the open page ended, once, as GitHub lists it no more. The page goes

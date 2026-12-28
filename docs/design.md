@@ -256,8 +256,9 @@ Rules for this app:
   it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
   `tellMerged`), as one that left the list may have been closed. The page of a pull request or an
   issue that ended elsewhere goes home too, and the signal says how it ended, with View on GitHub
-  (`tellGone`). With words of the engineer's own
-  review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
+  (`tellGone`), but for one the engineer is writing in: it stays until they leave it, under a row
+  that says so (`keptWhileWriting`, ui/hub-view.js), as the keys they go on typing would press
+  what comes in its place. With words of the engineer's own review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
   and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
