@@ -222,7 +222,7 @@ export function planGate({
       plan?.invariants?.length &&
         peek("rules", "shieldCheck", "What must stay true", () => bullets(plan.invariants)),
       plan?.risks?.length && peek("risks", "alertCircle", "Risks", () => bullets(plan.risks)),
-      plan?.tests?.length && peek("tests", "check", "Tests", () => bullets(plan.tests)),
+      plan?.tests?.length && peek("tests", "flask", "Tests", () => bullets(plan.tests)),
     ].filter(Boolean);
     if (!plan) sections.push(buildArchitectPlanCard(pipeline));
     if (peeks.length > 0) {
