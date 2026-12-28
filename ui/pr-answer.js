@@ -4,30 +4,20 @@
 import { pill } from "./cockpit-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
 import { postText } from "./hub-load.js";
-import { readChoice, saveChoice } from "./storage.js";
+import {
+  changeKept,
+  claimKept,
+  isPostedElsewhere,
+  keptMark,
+  keptValue,
+  releaseKept,
+} from "./kept.js";
 
-const STORAGE_KEY = "postil.replies";
-// The conversations whose unposted reply is kept, the last written in first to stay.
-const DRAFTS_KEPT = 50;
+// The reply not posted yet, by conversation: `{ text }`.
+const STORE = "replies";
 
-function keptDrafts() {
-  try {
-    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
-
-    return new Map(kept.filter(([, text]) => typeof text === "string"));
-  } catch {
-    return new Map();
-  }
-}
-
-function keepDraft(id, text) {
-  // Read again: another window may have written in another conversation since.
-  const kept = keptDrafts();
-  kept.delete(id);
-  if (text.trim()) kept.set(id, text);
-  if (kept.size > DRAFTS_KEPT) kept.delete(kept.keys().next().value);
-  saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
-}
+const keepDraft = (id, text) =>
+  changeKept(STORE, id, (kept) => (text.trim() || kept?.posting ? { ...kept, text } : null));
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
 // they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
@@ -51,7 +41,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
   // What another window made of the reply `state` holds, "" once it posted it, or null when it
   // is the same here.
   function otherText(id, state) {
-    const kept = keptDrafts().get(id) ?? "";
+    const kept = keptValue(STORE, id)?.text ?? "";
     const isOther = kept !== (state.text.trim() ? state.text : "");
 
     return isOther && !state.doing ? kept : null;
@@ -88,6 +78,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       Object.assign(state, { doing, error: null });
       show();
       try {
+        if (doing === "reply") await claimKept(STORE, thread.id);
         await postText(`${route}?repo=${encodeURIComponent(item.repoPath)}`, {
           number: item.number,
           ...body,
@@ -103,6 +94,10 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       await readAgain(item, (comments) => {
         if (state.error && isDone(comments)) done();
       });
+      // Not before it is known: another window would post it again.
+      if (state.error && doing === "reply") {
+        releaseKept(STORE, thread.id, (kept) => (kept?.text ? kept : null));
+      }
       goOnFrom(state.error ? used : next);
 
       function done() {
@@ -112,7 +107,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         if (doing !== "reply") return;
 
         // What another window wrote meanwhile stays.
-        if (keptDrafts().get(thread.id) === body.body) keepDraft(thread.id, "");
+        releaseKept(STORE, thread.id, (kept) => (kept?.text === body.body ? null : kept));
         Object.assign(state, { text: "", isOpen: false });
       }
     }
@@ -170,7 +165,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       const area = el("textarea", "field");
       area.rows = 2;
       area.value = state.text;
-      area.readOnly = Boolean(state.doing);
+      area.readOnly = Boolean(state.doing) || isPostedElsewhere(STORE, thread.id);
       area.placeholder = "Your reply";
       area.setAttribute("aria-label", "Your reply");
       area.dataset.focusKey = keys.text;
@@ -197,11 +192,12 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
 
     function show() {
       const { doing, isOpen, text, error } = state;
-      const isBusy = Boolean(doing);
+      const isElsewhere = isPostedElsewhere(STORE, thread.id);
+      const isBusy = Boolean(doing) || isElsewhere;
       const acts = el("div", "brief-answer-acts");
       const nodes = [];
       if (thread.canReply && isOpen) {
-        const label = doing === "reply" ? "Posting…" : "Post reply";
+        const label = doing === "reply" || isElsewhere ? "Posting…" : "Post reply";
         const post = pill(label, send, {
           icon: "ask",
           key: `brief-reply-post:${thread.id}`,
@@ -235,5 +231,8 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
     return row;
   }
 
-  return { answerRow, isWriting };
+  // Changes once another window wrote a reply.
+  const othersWrote = () => keptMark(STORE);
+
+  return { answerRow, isWriting, othersWrote };
 }

@@ -6,12 +6,20 @@ import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton } from "./dom.js";
 import { formatAge, ownReviewOf, pastOwnReviewOf } from "./hub.js";
 import { postText } from "./hub-load.js";
-import { readChoice, saveChoice } from "./storage.js";
+import {
+  changeKept,
+  claimKept,
+  isPostedElsewhere,
+  keptMark,
+  keptValue,
+  keptValues,
+  releaseKept,
+} from "./kept.js";
 import { uiIcon } from "./ui-icons.js";
 
-const STORAGE_KEY = "postil.own-reviews";
-// The pull requests whose unposted words are kept, the last written in first to stay.
-const DRAFTS_KEPT = 50;
+// By pull request, what was written and not posted: `{ text, comments }`, each comment as
+// `POST /api/pr/review` takes it.
+const STORE = "own-reviews";
 
 const POSTED = {
   comment: "Your comment is on GitHub",
@@ -19,35 +27,28 @@ const POSTED = {
   requestChanges: "You asked for changes",
 };
 
-// What was written and not posted before, by pull request: `{ text, comments }`, each comment as
-// `POST /api/pr/review` takes it.
-function keptDrafts() {
-  try {
-    const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
-
-    return new Map(
-      kept.filter(([, draft]) => Array.isArray(draft?.comments) && typeof draft.text === "string"),
-    );
-  } catch {
-    return new Map();
-  }
-}
-
 const keyOf = (item) => `${item.repoPath}\n${item.number}`;
 
 const isWritten = ({ body }) => Boolean(body.trim());
 
 const isBegun = ({ text, comments }) => Boolean(text.trim()) || comments.some(isWritten);
 
+// What is kept, `kept`, as a draft: one posted without words holds only that it is being posted.
+const draftIn = (kept) => ({
+  ...kept,
+  text: kept?.text ?? "",
+  comments: [...(kept?.comments ?? [])],
+});
+
 // Tells of a pull request whether the engineer wrote a review of it that is not posted, in any
 // window, as it is kept now.
 export function unpostedReviews() {
-  const kept = keptDrafts();
+  const kept = keptValues(STORE);
 
   return (item) => {
     const draft = kept.get(keyOf(item));
 
-    return Boolean(draft) && isBegun(draft);
+    return Boolean(draft) && isBegun(draftIn(draft));
   };
 }
 
@@ -78,6 +79,8 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
         verdict: null,
         error: null,
         posted: null,
+        // What others wrote of it is in this window's draft up to here (`keptMark`).
+        mark: -1,
         section: null,
         says: null,
         drawnFor: null,
@@ -89,32 +92,58 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   }
 
   function draftOf(key) {
-    if (!drafts.has(key)) drafts.set(key, keptDrafts().get(key) ?? { text: "", comments: [] });
+    if (!drafts.has(key)) drafts.set(key, { text: "", comments: [] });
 
-    return drafts.get(key);
+    const draft = drafts.get(key);
+    const state = stateOf(key);
+    const mark = keptMark(STORE, key);
+    // What is being posted stays as it is until it was.
+    if (state.mark !== mark && !state.verdict) {
+      state.mark = mark;
+      takeKept(draft, draftIn(keptValue(STORE, key)));
+    }
+
+    return draft;
   }
 
-  // Makes `change` to the draft of `key`, here and in what is kept, read again for it: another
-  // window may have written since, of the same pull request too.
-  function keep(key, change) {
-    change(draftOf(key));
+  // Makes `draft`, this window's, say what is kept, which another window may have changed. A
+  // comment both have stays the same one, with its box, and one with nothing in it yet stays.
+  function takeKept(draft, { text, comments }) {
+    draft.text = text;
+    const known = draft.comments;
+    const kept = comments.map((comment) => {
+      const own = known.find((each) => isSamePlace(each, comment));
+      if (!own) return { ...comment };
 
-    const kept = keptDrafts();
-    const draft = kept.get(key) ?? { text: "", comments: [] };
-    change(draft);
-    kept.delete(key);
-    if (draft.text.trim() || draft.comments.length > 0) kept.set(key, draft);
-    if (kept.size > DRAFTS_KEPT) kept.delete(kept.keys().next().value);
-    saveChoice(STORAGE_KEY, JSON.stringify([...kept]));
+      own.body = comment.body;
+      const area = boxes.get(own)?.querySelector("textarea");
+      if (area && area.value !== own.body) area.value = own.body;
+
+      return own;
+    });
+    draft.comments = kept.concat(known.filter((each) => !kept.includes(each) && !isWritten(each)));
+  }
+
+  // Makes `change` to the draft of `key`, here and in what is kept, which another window may have
+  // written in too. `store` is `releaseKept` once a post ended.
+  function keep(key, change, store = changeKept) {
+    // As it is on screen: what others wrote is taken in once the page is drawn again.
+    change(drafts.get(key) ?? draftOf(key));
+    store(STORE, key, (kept) => {
+      const draft = draftIn(kept);
+      change(draft);
+
+      return draft.text.trim() || draft.comments.length > 0 || draft.posting ? draft : null;
+    });
   }
 
   // Keeps what `comment`, one of this window's draft, says now.
   function keepComment(key, comment) {
+    const written = isWritten(comment) ? [{ ...comment }] : [];
     keep(key, (draft) => {
       const at = draft.comments.findIndex((each) => isSamePlace(each, comment));
       if (at >= 0 && draft.comments[at] === comment) return;
 
-      const written = isWritten(comment) ? [{ ...comment }] : [];
       if (at >= 0) draft.comments.splice(at, 1, ...written);
       else draft.comments.push(...written);
     });
@@ -136,6 +165,9 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const next = (!isListed && line) || section?.querySelector('[data-focus-key="own-review"]');
     next?.focus({ preventScroll: true });
   }
+
+  // Whether the review of `key` is being posted, from here or from another window.
+  const isHeld = (key) => Boolean(stateOf(key).verdict) || isPostedElsewhere(STORE, key);
 
   // Whether what is written of `key` can be changed: not while it is being posted.
   function holdBoxes(key, isHeld) {
@@ -201,7 +233,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const area = el("textarea", "field");
     area.rows = 2;
     area.value = comment.body;
-    area.readOnly = Boolean(stateOf(key).verdict);
+    area.readOnly = isHeld(key);
     area.placeholder = "Your comment, posted with your review";
     area.setAttribute("aria-label", `Your comment on line ${comment.line}`);
     area.dataset.focusKey = `own-comment:${name}`;
@@ -219,7 +251,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   const removeButton = (key, comment, focusKey) =>
     holdButton("trash", "Remove the comment", () => remove(key, comment), {
       key: focusKey,
-      disabled: Boolean(stateOf(key).verdict),
+      disabled: isHeld(key),
     });
 
   // The row of a comment in the review's list, `{ row, says }`: a click goes to its line in the
@@ -284,6 +316,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     holdBoxes(key, true);
     redraw();
     try {
+      await claimKept(STORE, key);
       await postText(`api/pr/review?repo=${encodeURIComponent(item.repoPath)}`, {
         number: item.number,
         head: head ?? "",
@@ -296,14 +329,16 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       const isPosted = (each) =>
         begun.includes(each) ||
         sent.some((one) => isSamePlace(one, each) && one.body === each.body);
-      keep(key, (each) => {
+      const takeOut = (each) => {
         if (each.text === text) each.text = "";
         each.comments = each.comments.filter((comment) => !isPosted(comment));
-      });
+      };
+      keep(key, takeOut, releaseKept);
       state.posted = { verdict, head };
       onPosted(item);
     } catch (error) {
       state.error = errorText(error);
+      keep(key, () => {}, releaseKept);
     } finally {
       state.verdict = null;
       holdBoxes(key, false);
@@ -318,13 +353,16 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const state = stateOf(key);
     const { verdict, error } = state;
     const shown = headOf(item);
-    const drawnFor = JSON.stringify([shown, isOwn, verdict, error]);
+    const { text } = draftOf(key);
+    const held = isHeld(key);
+    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held]);
     if (state.section && state.drawnFor === drawnFor) {
       state.says.textContent = saysOf(item, state);
 
       return state.section;
     }
 
+    holdBoxes(key, held);
     const section = el("section", "brief-own");
     const head = el("header", "brief-section-head");
     const says = el("span", "brief-quiet", saysOf(item, state));
@@ -332,14 +370,14 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     const area = el("textarea", "field");
     area.rows = 3;
-    area.value = draftOf(key).text;
-    area.readOnly = Boolean(verdict);
+    area.value = text;
+    area.readOnly = held;
     area.placeholder = "What do you think of it?";
     area.setAttribute("aria-label", "Your review");
     area.dataset.focusKey = "own-review";
 
     const act = (name) => () => void post(item, key, name);
-    const options = (name) => ({ key: `own-review:${name}`, disabled: Boolean(verdict) });
+    const options = (name) => ({ key: `own-review:${name}`, disabled: held });
     // GitHub takes neither without words.
     const worded = [pill("Comment", act("comment"), { icon: "ask", ...options("comment") })];
     const acts = el("div", "brief-own-acts");
@@ -369,16 +407,16 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       listComments(item, key, written, rows);
       const count = draftOf(key).comments.filter(isWritten).length;
       const isBlank = !area.value.trim() && count === 0;
-      for (const button of worded) button.disabled = Boolean(verdict) || isBlank;
+      for (const button of worded) button.disabled = held || isBlank;
       const more = count > 0 ? ` with ${countText(count, "comment")} on lines` : "";
       goes.textContent = isOwn
         ? "GitHub lets no one approve their own pull request"
         : `Goes to GitHub under your name${more}`;
     };
     area.addEventListener("input", () => {
-      const text = area.value;
+      const written = area.value;
       keep(key, (draft) => {
-        draft.text = text;
+        draft.text = written;
       });
       refresh();
     });
@@ -395,6 +433,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   // What stands beside the section's title: the review being posted, or what was last posted.
   function saysOf(item, { verdict, posted }) {
     if (verdict) return "Posting…";
+    if (isPostedElsewhere(STORE, keyOf(item))) return "Another window is posting it…";
 
     const isPosted = posted && posted.head === headOf(item);
     const own = ownReviewOf(item);
@@ -412,5 +451,14 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   // Whether the engineer wrote something of `item` that is not posted yet.
   const isUnposted = (item) => isBegun(draftOf(keyOf(item)));
 
-  return { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted };
+  // Changes once this window took in what another one wrote in the review of `item`: its comments
+  // are under other lines.
+  function othersWrote(item) {
+    const key = keyOf(item);
+    draftOf(key);
+
+    return stateOf(key).mark;
+  }
+
+  return { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted, othersWrote };
 }

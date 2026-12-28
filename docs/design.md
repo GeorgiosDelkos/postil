@@ -597,6 +597,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted threads (a pull request's, and those Autopilot launched) and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The projects, `~/.config/postil/recent.json`, for the welcome screen; the Hub follows them. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
+| `src/kept.rs`, `ui/kept.js` | What the engineer wrote and did not send, and the files they ticked Viewed, `~/.config/postil/kept.json`, the same in every window ("What is written and not sent"). |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
 | `src/panics.rs` | The log of panics, and catching one on a thread that others wait for ("When Postil's own code panics"). |
@@ -1816,7 +1817,7 @@ not to their own files as notes, whose line numbers it would not match. Decided 
   (`commentTarget`): a click on a new-side line number opens the composer for a comment. Changes
   of a thread applied or discarded, and what is not committed yet, take notes as before.
 - **Kept until sent.** Each comment shows as a card under its line, with Edit and Delete, and a
-  bar at the foot of the view counts them. The page keeps them itself (`localStorage`), by
+  bar at the foot of the view counts them. Postil keeps them ("What is written and not sent"), by
   project and thread, with the time the thread's first run started, since a deleted run's id may
   be given again: closing the view, or Postil, loses none, and leaving the view with some says so.
   They go once sent, or once the thread is applied or discarded. `Esc` leaves the composer of a
@@ -1830,6 +1831,33 @@ not to their own files as notes, whose line numbers it would not match. Decided 
   none shown does, its card is at the top of the view with the line it was on. The follow-up then
   says only near which line it is, as it does for a blank line, and for every comment sent from a
   view that ends before the thread's latest edit (`isLatestEdit`).
+
+### What is written and not sent
+
+What the engineer writes stays when a page is drawn again, a project is switched or Postil quits:
+their own review of a pull request, a reply to a conversation, their comments on a run's changes,
+and which files they ticked Viewed. `src/kept.rs` keeps them in `~/.config/postil/kept.json` for
+every window, since two running Postils do not see each other's `localStorage`, and the last to
+write it would drop the other's words. Decided with the owner on 2026-12-28.
+
+- **One entry a pull request, conversation or thread**, in one of four stores. Each keeps the 200
+  entries changed last. The Rust side does not read what an entry says.
+- **Nothing is replaced unseen.** `POST /api/kept` names the text the window last read. When
+  another window changed the entry since, nothing is written, the reply has the text it holds,
+  and the page makes its change again on that (`ui/kept.js`). So two windows that comment on two
+  lines of one pull request keep both comments. Of the words of a whole review or of one comment,
+  written in both at the same moment, those written last stay.
+- **Shown when the window is used again.** A window reads the file when it starts, and when it gets
+  the focus and a second later, and draws again what another one changed. A comment being written keeps its box and the
+  keyboard. While a review or a reply is being posted, what others wrote waits until that ended.
+- **Posted once.** A window that posts a review or a reply reads the entry again first, and stops
+  when another one changed what it shows. It marks the entry as being posted (`claimKept`): the
+  others hold their boxes, say so, and look every 2 s for how that ended. A mark older than 3
+  minutes is of a window that closed.
+- **When it cannot be written**, the page says so once, keeps the words until the window closes or
+  opens another project, and tries again with the next change or the next focus. Opening another
+  project waits for what is being kept. A file that cannot be read, or that a newer Postil wrote, is
+  left alone and takes nothing off the screen.
 
 ### Worktrees
 

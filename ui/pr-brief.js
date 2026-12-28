@@ -103,12 +103,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
   const { foundSection } = reviewFindings({ filesOf: diffOf, showFile, redraw });
-  const { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted } = ownReviews({
-    redraw,
-    headOf,
-    showFile,
-    onPosted: conversations.readNow,
-  });
+  const own = ownReviews({ redraw, headOf, showFile, onPosted: conversations.readNow });
+  const { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted } = own;
 
   const pullOf = (item) => `${item.repoPath}\n${item.number}`;
 
@@ -370,6 +366,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return drawn();
   }
 
+  // Changes once another window ticked a file of `item`, or wrote on a line of it.
+  const othersKept = (item) => [viewed.othersTicked(pullOf(item)), own.othersWrote(item)];
+
   // What the pull request changes: how much, and a row a file with its diff under it. The
   // section stays the same node while it shows the same, so an open file stays open.
   function changesSection(item) {
@@ -390,6 +389,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       since?.name,
       since?.read.error,
       isSince,
+      othersKept(item),
     ]);
     if (read.section && read.drawnFor === drawnFor) {
       const drawn = read.section;

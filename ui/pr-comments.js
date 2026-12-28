@@ -124,7 +124,11 @@ function ageOf({ createdAt }) {
 export function prConversations({ filesOf, showFile, redraw }) {
   // By pull request: the comments last read, and what the reviewer opened of them.
   const reads = new Map();
-  const { answerRow, isWriting } = prAnswers({ readAgain: readWhatIsNew, foldOf, redraw });
+  const { answerRow, isWriting, othersWrote } = prAnswers({
+    readAgain: readWhatIsNew,
+    foldOf,
+    redraw,
+  });
 
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
@@ -202,7 +206,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
     const drawnFor = () => {
       const held = read.held.filter(isWriting).map(threadOf);
 
-      return JSON.stringify([read.got, read.error, read.isAll, Boolean(files), error, held]);
+      const drawn = [read.got, read.error, read.isAll, Boolean(files), error, held, othersWrote()];
+
+      return JSON.stringify(drawn);
     };
     if (read.section && read.drawnFor === drawnFor()) {
       for (const age of read.section.querySelectorAll("time")) {

@@ -1,15 +1,16 @@
-//! HTTP route handlers for `/api/run*`, `/api/runs`, `/api/thread*`, and `/api/layout`.
+//! HTTP route handlers for `/api/run*`, `/api/runs`, `/api/thread*`, `/api/layout`, and
+//! `/api/kept`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wry::http::Method;
+use wry::http::{Method, StatusCode};
 
 use super::Site;
 use super::http::{
     Reply, given, json_or_error, not_allowed, not_found, on, parse_body, query_param, query_value,
-    to_json,
+    reply, to_json,
 };
 use super::views::{
     AddressPrCommentsBody, AnswerPermission, AnswerQuestion, ApplyThreadBody, AskRun, CancelRun,
@@ -19,6 +20,7 @@ use super::views::{
 use crate::agents;
 use crate::effort::EffortJob;
 use crate::error::{Error, Result, error_chain};
+use crate::kept;
 use crate::layout::{self, Layout, RawLayout};
 use crate::repo::Repo;
 use crate::review::Stage;
@@ -141,6 +143,20 @@ impl Site {
         }
     }
 
+    /// The replies to `/api/layout` and `/api/kept`, which every window of this Mac shares.
+    pub(super) fn respond_kept(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
+        let json = |body| reply(StatusCode::OK, "application/json", body);
+
+        match (path, method) {
+            ("/api/layout", &Method::GET) => json(self.layout()),
+            ("/api/layout", &Method::PUT) => json_or_error(self.save_layout(body)),
+            ("/api/layout", _) => not_allowed("GET the pane widths or PUT new ones"),
+            (_, &Method::GET) => json_or_error(self.kept()),
+            (_, &Method::POST) => json_or_error(self.keep(body)),
+            _ => not_allowed("GET what is kept or POST a change of it"),
+        }
+    }
+
     /// The reply to `GET /api/layout`: the pane widths and their limits.
     pub(super) fn layout(&self) -> Vec<u8> {
         let layout = self
@@ -171,6 +187,23 @@ impl Site {
         layout::save(file, &layout)?;
 
         Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `GET /api/kept`: what the engineer wrote and did not send, by store.
+    pub(super) fn kept(&self) -> Result<Vec<u8>> {
+        let file = self.kept_file.as_deref().ok_or(Error::NoHome)?;
+
+        kept::all(file).map(|stores| to_json(&stores))
+    }
+
+    /// The reply to `POST /api/kept`: makes the change in the body, unless another window made
+    /// one first (`kept::change`).
+    pub(super) fn keep(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let change = serde_json::from_slice(body)
+            .map_err(|error| Error::BadRequest(format!("unreadable change: {error}")))?;
+        let file = self.kept_file.as_deref().ok_or(Error::NoHome)?;
+
+        kept::change(file, change).map(|outcome| to_json(&outcome))
     }
 
     /// The open project's repository and its runner, read together: two separate reads could

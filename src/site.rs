@@ -282,6 +282,9 @@ pub(crate) struct Site {
     /// Where the pane widths are kept (`layout.rs`); `None`, for the same reason as
     /// `recent_file`, keeps them in each window only, until it closes.
     layout_file: Option<PathBuf>,
+    /// Where the engineer's unsent words are kept (`kept.rs`); `None`, for the same reason as
+    /// `recent_file`, keeps them in each window only, until it closes.
+    kept_file: Option<PathBuf>,
     /// Where completed runs' usage records are appended (`usage/ledger.rs`).
     usage_file: Option<PathBuf>,
     /// Cached parsed records of `usage_file`, keyed by `(modified, len)` so repeated usage
@@ -436,6 +439,7 @@ impl Site {
             settings_file: config.map(|dir| dir.join(SETTINGS_FILE)),
             settings_cache: Mutex::new(None),
             layout_file: config.map(|dir| dir.join("layout.json")),
+            kept_file: config.map(|dir| dir.join("kept.json")),
             usage_file: config.map(|dir| dir.join("usage.jsonl")),
             ledger_cache: Mutex::new(None),
             user_name: OnceLock::new(),
@@ -923,11 +927,7 @@ impl Site {
             | "/api/open-editor"
             | "/api/highlight"
             | "/api/highlight/batch") => self.respond_workspace(path, method, query, body),
-            "/api/layout" => match *method {
-                Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
-                Method::PUT => json_or_error(self.save_layout(body)),
-                _ => not_allowed("GET the pane widths or PUT new ones"),
-            },
+            path @ ("/api/layout" | "/api/kept") => self.respond_kept(path, method, body),
             path if path.starts_with("/api/analysis") => self.respond_analysis(request),
             "/api/runs" => on(method, &Method::GET, "GET", || self.runs(query)),
             path if path == "/api/run" || path.starts_with("/api/run/") => {
@@ -1384,6 +1384,7 @@ impl std::fmt::Debug for Site {
             .field("recent_file", &self.recent_file)
             .field("settings_file", &self.settings_file)
             .field("layout_file", &self.layout_file)
+            .field("kept_file", &self.kept_file)
             .field("usage_file", &self.usage_file)
             .field("agents", &self.agents)
             .field("quotas", &self.quotas)
