@@ -11221,12 +11221,14 @@ test("an issue's page reads its conversation down, the newest comments first sho
     });
   });
   await page.route(/\/api\/hub\/evaluate/, (route) => route.fulfill({ json: item }));
+  const now = Date.now();
   const comments = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
     id: `c${n}`,
     author: "bob",
     association: "MEMBER",
     body: `Comment **${n}**`,
-    createdAt: new Date(Date.now() - (60 - n) * 60_000).toISOString(),
+    // The last two were made in the same second.
+    createdAt: new Date(now - (60 - Math.min(n, 6)) * 60_000).toISOString(),
     url: `https://github.com/o/r/issues/41#issuecomment-${n}`,
   }));
   let isDown = true;

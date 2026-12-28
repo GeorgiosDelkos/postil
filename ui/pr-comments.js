@@ -75,10 +75,8 @@ export function conversationsOf(comments) {
       else talks.set(key, [comment]);
     }
 
-    // GitHub gives them in the order they were made, which tells those of one second apart.
     return [...talks.values()]
       .filter((talk) => talk.some(({ body }) => wordsOf(body)))
-      .toReversed()
       .toSorted(byLastWritten);
   };
   const { open, resolved } = commentThreads(comments);
@@ -215,7 +213,10 @@ export function prConversations({ filesOf, showFile, redraw }) {
       return read.section;
     }
 
-    const talks = conversationsOf(read.talk?.comments ?? []);
+    // Of an issue's comments of one second, which GitHub gives in order, the last is the newest;
+    // those of a pull request are mostly of one review, and stay in its order.
+    const comments = read.talk?.comments ?? [];
+    const talks = conversationsOf(isIssue(item) ? comments.toReversed() : comments);
     const section = el("section", "brief-talk");
     section.append(sectionHead(item, read, talks));
     if (read.error) section.append(errorLine(item, read));
