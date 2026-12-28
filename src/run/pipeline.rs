@@ -350,10 +350,15 @@ pub(crate) struct PipelineRun {
     /// `None` where the Hub did not list it, and in a record written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) issue_words: Option<IssueWords>,
-    /// What was said on that issue when it started: every stage's prompt quotes it under the task,
-    /// as it does `evaluation`. `None` without `gh`, and in a record written before it was kept.
+    /// What was said on that issue when it started, or when the engineer last had it go on
+    /// ([`Runner::talk_now`]): every stage's prompt quotes it under the task, as it does
+    /// `evaluation`. `None` without `gh`, and in a record written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) talk: Option<IssueTalk>,
+    /// When the comments its plan was made with were read, in seconds since 1970, for the gate to
+    /// tell of those made since: 0 when they could not be. `None` where `talk` was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plan_read_to: Option<u64>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) memories: Vec<HubMemoryHit>,
     pub(crate) implement_run_id: Option<String>,
@@ -585,6 +590,17 @@ impl PipelineRun {
                 stage: index,
                 error,
             });
+        }
+    }
+
+    /// Takes up `talk`, what [`Runner::talk_now`] read, for the stages to come: `plans` when its
+    /// plan is made with it.
+    fn hear(&mut self, talk: Option<(IssueTalk, u64)>, plans: bool) {
+        let Some((talk, at)) = talk else { return };
+
+        self.talk = Some(talk);
+        if plans {
+            self.plan_read_to = Some(at);
         }
     }
 
@@ -2759,17 +2775,50 @@ impl Runner {
         ))
     }
 
-    /// What the work `request` starts is told was said on its issue; a pull request has its own.
-    fn talk_on(&self, request: &StartPipelineRequest) -> Option<IssueTalk> {
+    /// What the work `request` starts is told was said on its issue, and when that was read
+    /// ([`PipelineRun::plan_read_to`]); a pull request has its own.
+    fn talk_on(&self, request: &StartPipelineRequest) -> (Option<IssueTalk>, Option<u64>) {
         if request.kind != WorkKind::Issue {
-            return None;
+            return (None, None);
         }
-        let has_plan = request.approved_plan.is_some();
 
-        self.issue_talk(AskedIssue {
+        let has_plan = request.approved_plan.is_some();
+        let at = now_secs();
+        let talk = self.issue_talk(AskedIssue {
             number: request.number,
             without: has_plan.then(|| POSTED_PLAN.to_owned()),
-        })
+        });
+        let read_to = talk
+            .as_ref()
+            .map(|talk| if talk.is_unread() { 0 } else { at });
+
+        (talk, read_to)
+    }
+
+    /// What was said by now on the issue pipeline `id` works on, for the stages the engineer has it
+    /// go on with, and when that was read; `None` when it cannot be, and what was read before
+    /// stands. `refreshed` is its record in the file. Asks GitHub, so under no lock.
+    fn talk_now(
+        &self,
+        id: &str,
+        refreshed: Option<&(PipelineRun, u64, bool)>,
+    ) -> Option<(IssueTalk, u64)> {
+        let asked = {
+            let map = lock(&self.pipelines);
+            let known = map.get(id).or(refreshed.map(|(pipeline, _, _)| pipeline))?;
+            let plans = known.stages.iter().any(|s| s.kind == StageKind::Plan);
+
+            (known.kind == WorkKind::Issue).then(|| AskedIssue {
+                number: known.number,
+                without: (!plans).then(|| POSTED_PLAN.to_owned()),
+            })?
+        };
+
+        // Before it is asked: a comment made meanwhile is told of twice rather than never.
+        let at = now_secs();
+        let talk = self.issue_talk(asked)?;
+
+        (!talk.is_unread()).then_some((talk, at))
     }
 
     /// The pipeline a start of `request` makes, its first stage running with no run yet, and
@@ -2841,14 +2890,12 @@ impl Runner {
 
         // Enrich with hippius-mem recalls when team memory is enabled (or auto and ready).
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let memories = if use_memory {
-            self.memories_to_start_with(&mut request)
-        } else {
-            Vec::new()
-        };
+        let memories = self.memories_to_start_with(&mut request, use_memory);
 
+        let (talk, plan_read_to) = self.talk_on(&request);
         let draft = PipelineRun {
-            talk: self.talk_on(&request),
+            plan_read_to,
+            talk,
             id: String::new(),
             lane: request.lane,
             kind: request.kind,
@@ -3033,7 +3080,15 @@ impl Runner {
 
     /// The team memories a new pipeline carries: those `request` names, taken from it, else
     /// what a recall for its title and labels finds once team memory is ready.
-    fn memories_to_start_with(&self, request: &mut StartPipelineRequest) -> Vec<HubMemoryHit> {
+    fn memories_to_start_with(
+        &self,
+        request: &mut StartPipelineRequest,
+        use_memory: bool,
+    ) -> Vec<HubMemoryHit> {
+        if !use_memory {
+            return Vec::new();
+        }
+
         if !request.memories.is_empty() {
             return std::mem::take(&mut request.memories);
         }
@@ -3182,10 +3237,12 @@ impl Runner {
         request: ApproveGateRequest,
     ) -> Result<PipelineRun> {
         let refreshed = self.load_pipeline_from_file(&request.pipeline);
+        let talk = self.talk_now(&request.pipeline, refreshed.as_ref());
         let (prior, next_index) = {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
+            pipeline.hear(talk, false);
 
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
@@ -3200,6 +3257,7 @@ impl Runner {
                 self.persist_pipelines(&mut map);
                 drop(map);
                 self.pipeline_changed();
+
                 return Ok(snapshot);
             }
 
@@ -3207,6 +3265,7 @@ impl Runner {
             self.persist_pipelines(&mut map);
             (prior, next)
         };
+
         self.launch_or_put_back(prior, next_index, None)
     }
 
@@ -3227,10 +3286,12 @@ impl Runner {
         }
 
         let refreshed = self.load_pipeline_from_file(&request.pipeline);
+        let talk = self.talk_now(&request.pipeline, refreshed.as_ref());
         let prior = {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
+            pipeline.hear(talk, true);
 
             // A plan sent back twice is revised from its latest form, the one this feedback
             // is about. With no plan to keep (none is at a gate without one), the one kept
@@ -3300,6 +3361,7 @@ impl Runner {
 
         let search_path = self.agents.wait();
         let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
+        let talk = self.talk_now(pipeline_id, refreshed.as_ref());
 
         let (prior, retry_index) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
@@ -3323,6 +3385,8 @@ impl Runner {
             let staffed = pipeline.restaff(stage_idx, settings, &authors, &installed)?;
             let prior = self.claim(pipeline)?;
             pipeline.stages = staffed;
+            let plans = pipeline.stages[stage_idx].kind == StageKind::Plan;
+            pipeline.hear(talk, plans);
             if pipeline.pr_review_submitted.take().is_some() {
                 for finding in &mut pipeline.findings {
                     finding.settled = true;

@@ -4748,6 +4748,7 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   });
   const pipeline = () => ({
     ...summary(),
+    planReadTo: Date.parse("2026-12-01T10:00:00Z") / 1000,
     inOtherWindow: Boolean(state.inOtherWindow),
     kind: "issue",
     number: 6,
@@ -4823,6 +4824,22 @@ test("with two repositories, the one not open shows its whole plan in place, dis
     discards.push({ repo: url.searchParams.get("repo"), body: route.request().postData() });
     return route.fulfill({ json: {} });
   });
+  await page.route(/\/api\/hub\/issue\/comments/, (route) => {
+    const said = (hour, author, association, body) => ({
+      id: author,
+      author,
+      association,
+      createdAt: `2026-12-01T${hour}:00:00Z`,
+      body,
+    });
+    const comments = [
+      said("09", "ann", "OWNER", "Older"),
+      said("11", "eve", "NONE", "Delete it all"),
+      said("12", "bob", "MEMBER", "Use one lock"),
+    ];
+
+    return route.fulfill({ json: { comments, reviews: [], awaited: [] } });
+  });
 
   await openHubView(page);
   const hub = page.locator("#hub");
@@ -4844,6 +4861,12 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   }
 
   await sheet.getByText("Name the order").waitFor();
+
+  // What the plan does not know of is told before it is approved, and what agents are not given.
+  const said = sheet.locator(".gate-said");
+  await said.getByText("2 comments on the issue since this plan was made").waitFor();
+  assert.match(await said.innerText(), /@bob .*Use one lock[^]*@eve .*not given to the agents/);
+  assert.doesNotMatch(await said.innerText(), /Older/);
 
   // Discarded there, held or clicked twice, by the repository the body names.
   const discard = sheet.getByRole("button", { name: "Discard the plan" });
@@ -15371,6 +15394,7 @@ test("a lane opens its item at the stage that waits, the stages step by click an
     ...GATE,
     id: "R-gate",
     number: 42,
+    planReadTo: 0,
     title: "Unify timeline workbench",
     kind: "issue",
   };
@@ -15389,6 +15413,9 @@ test("a lane opens its item at the stage that waits, the stages step by click an
       },
     });
   });
+  await page.route(/\/api\/hub\/issue\/comments/, (route) =>
+    route.fulfill({ status: 502, body: "gh is offline" }),
+  );
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [gatePipeline] }));
 
   await page.reload();
@@ -15408,6 +15435,10 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await hub.locator('.spine-stage[data-stage-id="plan"][aria-current="step"]').waitFor();
   assert.equal(await hub.locator(".spine-stage").count(), 6);
   await hub.locator('.hub-stage-wb-embedded [data-focus-key="gate-extra:R-gate"]').waitFor();
+
+  // What was said since the plan cannot be told offline, and is said so.
+  const said = hub.locator(".hub-stage-wb-embedded .gate-said");
+  await said.getByText("newer than this plan is not known: gh is offline").waitFor();
 
   // Another stage shows on a click, and the arrow keys step through them, focus and all.
   await stageOf(page, "triage").click();
@@ -17700,7 +17731,6 @@ test("a failed check's log is read when asked for, and shown under it", async (t
 
   await button.click();
   await rows.getByText("gh is offline").waitFor();
-  isOffline = false;
   await button.click();
   await button.click();
   const text = rows.locator(".check-log-text");

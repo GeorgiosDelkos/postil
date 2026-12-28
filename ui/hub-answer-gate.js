@@ -5,6 +5,7 @@
 import { holdButton, pill } from "./cockpit-parts.js";
 import { confirmOf } from "./confirm-keys.js";
 import { el } from "./dom.js";
+import { gateComments } from "./gate-comments.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { showToast } from "./toast.js";
 
@@ -99,9 +100,9 @@ function proposalGroup(proposals, checked) {
   return group;
 }
 
-// The gate of pipeline `pipe`: `parts` to draw, `checked`, the ids of the proposals ticked, and
-// `field`, the box to write in, whose id is `fieldId`.
-export function gateForm(pipe, fieldId) {
+// The gate of pipeline `pipe` of the repository at `repoPath`: `parts` to draw, `checked`, the ids
+// of the proposals ticked, and `field`, the box to write in, whose id is `fieldId`.
+export function gateForm(pipe, fieldId, repoPath) {
   const checked = new Set(pipe.acceptedProposals ?? []);
   const proposals = pipe.planJudge?.proposals ?? [];
 
@@ -113,7 +114,9 @@ export function gateForm(pipe, fieldId) {
   field.placeholder = "Say what to change";
   field.value = pipe.extraInstructions ?? "";
 
+  const said = gateComments(pipe, repoPath);
   const parts = [
+    ...(said ? [said] : []),
     ...planParts(pipe),
     ...judgeParts(pipe.planJudge),
     ...(proposals.length ? [proposalGroup(proposals, checked)] : []),
