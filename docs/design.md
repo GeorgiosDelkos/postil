@@ -173,10 +173,14 @@ Rules for this app:
   succeeds. A dialog opened after a signal lies over it, and takes the presses there.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
-  switches project), the three views in the middle (Timeline, Code, Map), and at the right a
+  switches project), the views in the middle (Timeline, Code, Map), and at the right a
   ring for the team's memory, a ring per agent with what is left of its quota, which opens
   Usage, the activity bell and Settings. In a narrow window the views move left to leave the
-  rings their room; the window is never under 720 x 480. The
+  rings their room; the window is never under 720 x 480. In the Hub the bar has the Timeline
+  and Code alone and names no project (asked for by the owner on 2026-12-28): the Hub shows every
+  project followed, and the Map is a view of the code, whose button unfolds from Code's side with
+  the workspace and folds back in the Hub. With no project open the pill stays, as the way to
+  open one. A project chosen on the projects opens on its code, whatever view was left. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
   its head, and by the repository when there are more; Up, Down, Home and End move the focus

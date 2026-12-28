@@ -37,7 +37,7 @@ import { uiIcon } from "./ui-icons.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
-// How tall a tick on the code's right edge is, in px (app.css, `.memory-tick`, `.note-tick`).
+// How tall a tick on the code's right edge is, in px (`.memory-tick`, `.note-rail-tick`).
 const TICK_HEIGHT = 14;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
@@ -564,7 +564,7 @@ export function codeView({
   });
 
   railEl.addEventListener("click", (event) => {
-    if (event.target.classList.contains("note-tick")) {
+    if (event.target.classList.contains("note-rail-tick")) {
       goToLine(Number(event.target.dataset.line) + 1, state.file?.path);
 
       return;

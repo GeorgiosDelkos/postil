@@ -1580,7 +1580,7 @@ body.tray-collapsed > #divider-tray {
 
 /* A note's tick stands in a lane of its own, on the rail's left; beside notes, the memories'
    ticks keep to the right, so that neither covers the other on one line. */
-.note-tick {
+.note-rail-tick {
   position: absolute;
   left: 1px;
   width: 6px;
@@ -1594,15 +1594,15 @@ body.tray-collapsed > #divider-tray {
   pointer-events: auto;
 }
 
-.note-tick:hover {
+.note-rail-tick:hover {
   padding: 1px 0;
 }
 
-.note-tick.resolved {
+.note-rail-tick.resolved {
   opacity: 0.45;
 }
 
-.memory-rail:has(.note-tick) .memory-tick {
+.memory-rail:has(.note-rail-tick) .memory-tick {
   width: 8px;
 }
 

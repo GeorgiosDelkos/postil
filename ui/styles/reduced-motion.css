@@ -56,6 +56,10 @@
     transition: none;
   }
 
+  .top-views #toggle-map,
+  body.hub-mode .top-views #toggle-map,
+  .top-bar .repo-pill,
+  body.hub-mode:not(.no-project) .top-bar .repo-pill,
   .note-item.note-lit > .note,
   .note.memory-card.memory-lit {
     transition: none;

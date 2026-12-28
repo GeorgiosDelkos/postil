@@ -125,7 +125,7 @@ export function memoryTick({ lines, top, mark }) {
 // the keyboard has the cards.
 export function noteTick({ lines, top, notes }) {
   const label = notes.map((mark) => mark.label).join("\n\n");
-  const tick = markButton("note-tick", "", label);
+  const tick = markButton("note-rail-tick", "", label);
   tick.setAttribute("aria-label", `Note. ${label}`);
   tick.classList.toggle(
     "resolved",

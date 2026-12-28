@@ -148,6 +148,60 @@
   width: 40px;
 }
 
+/* The Map is a view of the code. Its button unfolds from Code's side when the workspace shows,
+   and folds back into it in the Hub, which has the Hub and Code alone. */
+.top-views #toggle-map {
+  overflow: hidden;
+  transition:
+    width 360ms cubic-bezier(0.34, 1.45, 0.64, 1),
+    margin-left 360ms cubic-bezier(0.34, 1.45, 0.64, 1),
+    opacity 220ms ease 60ms,
+    scale 360ms cubic-bezier(0.34, 1.45, 0.64, 1),
+    filter 260ms ease,
+    visibility 0s;
+}
+
+body.hub-mode .top-views #toggle-map {
+  width: 0;
+  min-width: 0;
+  margin-left: -4px;
+  padding-inline: 0;
+  opacity: 0;
+  scale: 0.5;
+  filter: blur(4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    width 240ms ease-in,
+    margin-left 240ms ease-in,
+    opacity 160ms ease,
+    scale 240ms ease-in,
+    filter 200ms ease,
+    visibility 0s linear 240ms;
+}
+
+/* The Hub shows every project followed, so it names none: the open one's name comes back with
+   its workspace. With no project open the pill stays, as the way to open one. */
+.top-bar .repo-pill {
+  transition:
+    opacity 220ms ease,
+    translate 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+body.hub-mode:not(.no-project) .top-bar .repo-pill {
+  opacity: 0;
+  translate: -8px 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 160ms ease,
+    translate 200ms ease-in,
+    visibility 0s linear 200ms;
+}
+
 .top-views .icon-button[aria-pressed="true"],
 .dock .icon-button[aria-pressed="true"] {
   background: var(--pill-active);

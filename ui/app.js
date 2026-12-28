@@ -802,6 +802,9 @@ const welcome = welcomeScreen({
     if (!welcome.isShown()) isFromHub = false;
     pressViews();
   },
+  // A project chosen on the projects is asked for itself: it opens on its code, whatever view
+  // the page was left in. What the Hub asked to go on with there is kept apart (pending-open.js).
+  onPicked: () => saveMode("reader"),
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
     return res.ok ? res.json() : null;

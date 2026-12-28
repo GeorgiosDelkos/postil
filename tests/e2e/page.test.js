@@ -168,7 +168,7 @@ async function openProject(t, scenario = "flood", route = "new", { files, asShip
     await fetch(site, { method: "DELETE" }).catch(() => {});
   });
   await page.goto(site.href);
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   const api = async (path, options) => {
     const response = await fetch(new URL(path, site), options);
     const text = await response.text();
@@ -364,7 +364,7 @@ test("a request that a reload cuts off is no error of the page", async (t) => {
   await held;
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   assert.match(thrown.join("\n"), /Load failed/);
 });
 
@@ -756,7 +756,7 @@ test("a stage of the row leaves a stage pill's run, whose dock leads to the item
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done, other] }));
   await page.route(/api\/run\?id=R\d+$/, (route) => route.fulfill({ status: 404, body: "gone" }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   const shown = (id) =>
@@ -886,7 +886,7 @@ test("an issue whose lane was discarded while it built reads as not started, its
     discarded.status = status;
     discarded.stages = [implementer("R71", status === "stopped" ? "failed" : "completed")];
     await page.reload();
-    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
     await openHubView(page);
     await openLane(page, `issue:${repo.root}::12`);
 
@@ -978,7 +978,7 @@ test("another repository's finished PR review reads as waiting to be submitted, 
   ]) {
     review.prReviewSubmitted = submitted;
     await page.reload();
-    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
     await openHubView(page);
     await openLane(page, "pr:/api::10");
     await stageOf(page, "triage").click();
@@ -1769,7 +1769,7 @@ async function openWorkedLane(
     return route.fallback();
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
   await openWorkView(page);
   await openLane(page, { hasText: "Tidy the slot lock" });
@@ -2070,7 +2070,7 @@ test("a review's comment being edited stays where it is, under the findings", as
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: comments }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.addStyleTag({ content: ".work-findings-section { min-height: 900px; }" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
@@ -2102,7 +2102,7 @@ test("a finished lane says on top how many findings nothing answered, and its Re
   delete runs.R2;
   runs.R3 = run("R3", { agent: "Judge" });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Tidy the slot lock" });
   await head.getByText("1 open finding").waitFor();
@@ -2123,7 +2123,7 @@ test("a finding being edited as the judge rejects it goes on as the engineer's c
   await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -2165,7 +2165,7 @@ test("the text of a rejected finding is shown before it is posted, and typing go
     return route.fulfill({ json: { inlinePosted: 0, foldedIntoBody: 0 } });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -8093,7 +8093,7 @@ test("a note has a tick on the code's right edge, and its card lights its line",
   await openFile(page, "long.txt");
 
   // The tick stands half-way down the pane, and goes to the note's line.
-  const tick = page.locator(".note-tick");
+  const tick = page.locator(".note-rail-tick");
   await tick.waitFor();
   const pane = await page.locator("#code").boundingBox();
   const box = await tick.boundingBox();
@@ -8102,7 +8102,9 @@ test("a note has a tick on the code's right edge, and its card lights its line",
   await page.locator('.ln.jumped[data-line="499"]').waitFor();
 
   // The pointer on the note's card lights the card and its line, and nothing is drawn between.
-  const card = page.locator("#notes .note-item").filter({ hasText: "Half-way." });
+  // The tests list every note (`openProject`): beside its line, a card is tied to it.
+  await page.locator("#notes-all").click();
+  const card = page.locator("#notes .margin-track .note-item").filter({ hasText: "Half-way." });
   await card.hover();
   await page.locator('.ln.note-lit[data-line="499"]').waitFor();
   assert.equal(await page.locator(".note-item.note-lit").count(), 1);
@@ -8415,7 +8417,7 @@ async function openLongNameProject(t) {
 
   // The page reads the settings as it loads; these were written after.
   await opened.page.reload();
-  await opened.page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await opened.page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
 
   return opened;
 }
@@ -10511,7 +10513,7 @@ test("commits made while the page was closed force the update as it opens", asyn
   writeFileSync(join(root, "src/a.rs"), "fn a() {\n}\n");
   execFileSync("git", ["-C", root, "commit", "-q", "-am", "Drop one"]);
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   if (!(await page.locator("#map").isVisible())) await page.locator("#toggle-map").click();
   const short = execFileSync("git", ["-C", root, "rev-parse", "--short=7", "HEAD"])
     .toString()
@@ -11602,7 +11604,7 @@ test("a review given only a part of a long diff says so, and which files", async
   const partial = { ...PR_REVIEW, diffLeftOut: { files: ["src/b.rs", "src/c.rs"], more: 0 } };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [partial] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const said = page.locator("#hub .hub-stage-wb-embedded .hub-banner.tone-warn");
@@ -11671,7 +11673,7 @@ test("a review stopped before its end says so, and one button leads its dock", a
     });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
 
@@ -11713,7 +11715,7 @@ test("a review that failed says why above its findings", async (t) => {
   };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [failed] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
 
@@ -11764,7 +11766,7 @@ test("a review the server posted but could not record is not offered to be poste
     });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -11808,7 +11810,7 @@ test("saved diff comments that cannot be read stop the review from being posted 
     return route.fulfill({ json: { inlinePosted: 1, foldedIntoBody: 0 } });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -11837,7 +11839,7 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.evaluate(() => {
     window.posted = [];
     window.ipc.postMessage = (message) => window.posted.push(message);
@@ -11928,7 +11930,7 @@ test("what a review of the open project found shows where a verdict is given, a 
   const found = page.locator("#hub .brief-found");
   const openMerge = async () => {
     await page.reload();
-    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
     await openHubView(page);
     await openLane(page, `pr:${repo.root}::7`);
     await stageOf(page, "merge").click();
@@ -11986,7 +11988,7 @@ test("a review's findings and comments stand under their lines in the diff", asy
   const older = { path: "src/a.rs", line: 5, side: "RIGHT", body: "Of before.", commit: "old" };
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [older] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Make a say b" });
@@ -12148,7 +12150,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Make a say b" });
@@ -12241,7 +12243,7 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Make a say b" });
@@ -12380,7 +12382,7 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Fix PR #7 findings" });
 
@@ -12417,7 +12419,7 @@ test("a review's summary does not hold the send step", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Make a say b" });
@@ -12448,7 +12450,7 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
     route.fulfill({ json: { inlinePosted: 1, foldedIntoBody: 0 } }),
   );
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   await page.locator("#hub .hub-stage-wb-embedded button", { hasText: /^Post$/ }).click();
@@ -12609,7 +12611,7 @@ test("a note edit in Hub outlives leaving Hub, and another note's Edit waits for
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openWorkView(page);
   await openLane(page, "open-notes");
@@ -12638,7 +12640,7 @@ test("Enter on a Work Tree row opens it in Hub", async (t) => {
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.locator("#toggle-files").click();
   const row = page.locator('#inbox .inbox-row[data-kind="open-notes"]');
   await row.focus();
@@ -12691,7 +12693,7 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
     held.push(route) === 1 || released ? route.fulfill({ json: open }) : undefined,
   );
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.evaluate(() => {
     window.posted = [];
     window.ipc.postMessage = (message) => window.posted.push(message);
@@ -12734,7 +12736,7 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
     return route.fulfill({ json: pipeline });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await page.evaluate(() => {
     window.posted = [];
     window.ipc.postMessage = (message) => window.posted.push(message);
@@ -12774,7 +12776,7 @@ test("the Plan Gate's Discard stays armed when the gate is drawn again, and asks
     return route.fulfill({ json: {} });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Split the slot lock" });
@@ -12919,8 +12921,11 @@ test("the projects screen greets by name, shows the project's light, and leads b
   const hub = page.locator("#hub");
   await page.locator("#toggle-hub").click();
   await hub.waitFor({ state: "visible" });
+  // The Hub names no project and has no Map: the menu's Switch Project asks for the projects.
+  await page.locator(".repo-pill").waitFor({ state: "hidden" });
+  await page.locator("#toggle-map").waitFor({ state: "hidden" });
   for (const leave of [() => page.keyboard.press("Escape"), () => tiles.first().click()]) {
-    await page.locator("#repo-name").click();
+    await page.evaluate(() => window.postil.menu("switch-project"));
     await welcome.waitFor({ state: "visible" });
     assert.equal(await hub.isVisible(), false);
     await leave();
@@ -12929,6 +12934,8 @@ test("the projects screen greets by name, shows the project's light, and leads b
   }
   await page.locator("#toggle-files").click();
   await hub.waitFor({ state: "hidden" });
+  await page.locator(".repo-pill").waitFor({ state: "visible" });
+  await page.locator("#toggle-map").waitFor({ state: "visible" });
 
   // With no project opened before there is nowhere to have been.
   await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
@@ -14049,7 +14056,7 @@ test("a fix run of findings asked for again after it failed to start makes no no
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Applied issue with findings" });
   const fix = page.locator("#hub").getByRole("button", { name: "Fix All Findings (2)" });
@@ -14142,7 +14149,7 @@ test("finished work shows its summary and its files, and its changes lead back t
   );
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
   await openLane(page, { hasText: "Finished work" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
@@ -14262,7 +14269,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openWorkView(page);
 
   // Issue pipeline without PR shows Open PR (primary) without duplicating the horizontal
@@ -14462,7 +14469,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, `issue:${repo.root}::90`);
@@ -14667,7 +14674,7 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, `pr:${repo.root}::93`);
@@ -14827,7 +14834,7 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, `pr:${repo.root}::41`);
@@ -14998,7 +15005,7 @@ test("a draft its thread opened, marked ready elsewhere than in the thread, is m
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, `issue:${repo.root}::97`);
@@ -15174,7 +15181,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   });
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, `issue:${repo.root}::80`);
@@ -15291,7 +15298,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   // item opens at Review as the pull request then stands.
   const reopen = async (state) => {
     await page.reload();
-    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
     await openHubView(page);
     await openLane(page, `issue:${repo.root}::80`);
     await stageOf(page, "review_ci").click();
@@ -15459,7 +15466,7 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [gatePipeline] }));
 
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
 
   const hub = page.locator("#hub");
@@ -15975,7 +15982,7 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
   const { root } = await api("api/repo");
   writeFileSync(join(root, "docs/pic.png"), solidPng(120, 60, [61, 122, 98]));
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   const asked = [];
   page.on("request", (request) => asked.push(request.url()));
   await openFile(page, "docs/guide.md");
@@ -16637,7 +16644,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
     });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
 
   // Failing checks alone: the lane is the failing tone's, with its mark, and leads to the fix.
@@ -16705,7 +16712,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   // request moved on from. It is out of date: it leads nothing, and nothing offers its push.
   items[1] = pull(7, "Split the slot lock", { headOid: "ccc", headAsOf: 1 });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await lane(7).waitFor();
   await lane(6).locator(".line-ask", { hasText: "Fix" }).waitFor();
@@ -16744,7 +16751,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   pipelines.pop();
   items[1] = pull(7, "Split the slot lock", { ...failing, headOid: "ccc", headAsOf: 1 });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::7`);
   await outdated.waitFor();
@@ -16810,7 +16817,7 @@ test("an issue's evaluation says which open issue it repeats, quietly, where its
     });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `issue:${repo.root}::14`);
 
@@ -16920,7 +16927,7 @@ test("a pull request reviewed before shows what changed since, and all its chang
       : route.fulfill({ status: 502, body: "gh is offline" });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::55`);
 
@@ -17102,7 +17109,7 @@ test("a pull request's page shows an image it changes, before and after", async 
     return route.fulfill({ contentType: "image/svg+xml", body });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::55`);
 
@@ -17321,7 +17328,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
       : route.fulfill({ status: 502, body: "gh is offline" });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::55`);
 
@@ -17580,7 +17587,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     return kept?.[0][1].includes("Was it wrong?");
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::55`);
   await own.locator(".brief-path", { hasText: "ci.yml:1" }).click();
@@ -17658,7 +17665,13 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.keyboard.type("first");
   assert.equal(await which.locator("textarea").inputValue(), "The first");
 
-  // What another window wrote there meanwhile is not posted for what this one shows.
+  // What another window wrote there meanwhile is not posted for what this one shows. The page
+  // keeps the reply at each key typed: the other window writes once the last of them is kept.
+  await until(page, async () => {
+    const { replies = [] } = await (await fetch("api/kept")).json();
+
+    return replies.some(([key, kept]) => key === "D0" && kept.includes("The first"));
+  });
   await writeElsewhere(page, "replies", "D0", { text: "Not shown" });
   await page.evaluate(() => window.postil.hubChanged());
   await page.waitForTimeout(300);
@@ -17902,7 +17915,7 @@ test("two windows go on with one review of a pull request", async (t) => {
     );
     await view.route(/\/api\/hub\/pull\/comments/, (route) => route.fulfill({ json: talk }));
     await view.goto(page.url());
-    await view.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await view.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
     await openHubView(view);
     await openLane(view, `pr:${repo.root}::7`);
     await partsOf(view).words.waitFor();
@@ -18054,7 +18067,7 @@ test("a failed check's log is read when asked for, and shown under it", async (t
       : route.fulfill({ json: { log } });
   });
   await page.reload();
-  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
   await openHubView(page);
   await openLane(page, `pr:${repo.root}::7`);
 
