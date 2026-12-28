@@ -30,6 +30,8 @@ const LINE_CHARS = 2000;
 const FILES_SHOWN = 100;
 // The diffs kept, the last read first to stay.
 const DIFFS_KEPT = 12;
+// How long changes that are here wait to know whether the engineer reviewed them before.
+const SINCE_WAIT_MS = 3000;
 const MAX_TEXT = 60_000;
 
 const SIGNS = { add: "+", del: "−" };
@@ -90,8 +92,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const drawing = new WeakMap();
   // By pull request, where the engineer is in its changes, through the pushes to it: the files
   // `open` with how many of their entries are drawn, those `asked` for, and the control that had
-  // the focus (`held`) when they began to be read again; and the review since which they are shown
-  // unless all of them were asked for (`allFor`, as `sinceOf` names it).
+  // the focus (`held`) when they began to be read again; and the `side` they picked, "since"
+  // or "all", for the review and the commit `name` (`sinceOf`) is of (`picked`).
   const places = new Map();
   // The changes to which lines were added since what others said on them was last shown.
   const linesAdded = new Set();
@@ -118,7 +120,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
   function placeIn(pull) {
     if (!places.has(pull)) {
-      places.set(pull, { open: new Map(), asked: new Set(), held: null, allFor: null });
+      places.set(pull, { open: new Map(), asked: new Set(), held: null, picked: null });
     }
 
     return places.get(pull);
@@ -137,8 +139,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const read = {
       pull: pullOf(item),
       files: null,
-      // Those drawn: `files`, or what came since the engineer's review.
+      // Those drawn: `files`, or what came since the engineer's review; `isLate` when all of them
+      // were shown before that was known, and stay.
       shown: null,
+      isLate: false,
       cut: 0,
       head: null,
       error: null,
@@ -160,7 +164,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       .catch((error) => {
         read.error = errorText(error);
       })
-      .finally(redraw);
+      .finally(() => {
+        redraw();
+        setTimeout(() => {
+          if (sinceOf(item) !== "reading") return;
+
+          read.isLate = true;
+          redraw();
+        }, SINCE_WAIT_MS);
+      });
 
     return read;
   }
@@ -177,7 +189,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (!lastRead || isOwn || !head || lastRead.commit === head) return null;
 
     const { commit: from, at } = lastRead;
-    const read = from ? reviews.between(item, from, head) : { replaced: true };
+    const known = lastRead.baseChanged ? { baseChanged: true } : { replaced: true };
+    const read = from && !lastRead.baseChanged ? reviews.between(item, from, head) : known;
 
     return read.isReading ? "reading" : { name: `${from}\n${head}`, from, at, head, read };
   }
@@ -289,7 +302,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (read.shown !== read.files && !holds(read.shown, path, place)) {
       // It is among all changes, not among those since the review.
       if (holds(read.files, path, place) || (!file && holds(read.files, path, null))) {
-        placeIn(read.pull).allFor = sinceOf(item).name;
+        placeIn(read.pull).picked = { name: sinceOf(item).name, side: "all" };
         read.wanted = { path, place };
         redraw();
 
@@ -362,16 +375,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const read = diffOf(item);
     const lookAt = briefOf(item)?.lookAt ?? [];
     const place = placeIn(read.pull);
-    const since = sinceOf(item);
-    const isReading = !read.error && (!read.files || since === "reading");
-    const isSince = !isReading && Boolean(since?.read?.files) && place.allFor !== since.name;
+    const found = sinceOf(item);
+    const isReading = !read.error && (!read.files || (found === "reading" && !read.isLate));
+    const since = found === "reading" ? null : found;
+    const news = !isReading && since?.read.files ? filesSince(since.read, read) : null;
+    const side = place.picked?.name === since?.name ? place.picked?.side : null;
+    const isSince = Boolean(news) && (side ? side === "since" : !read.isLate);
     const drawnFor = JSON.stringify([
       isReading,
       read.error,
       lookAt,
       place.asked.size,
       since?.name,
-      since?.read?.error,
+      since?.read.error,
       isSince,
     ]);
     if (read.section && read.drawnFor === drawnFor) {
@@ -395,22 +411,24 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       place.open = new Map(open.map((file) => [file.dataset.path, drawnIn(file)]));
     }
 
-    const news = isSince && read.files ? filesSince(since.read, read) : null;
-    read.shown = news?.files ?? read.files;
+    read.shown = isSince ? news.files : read.files;
+    // Of files whose lines came since, some may be left out; those of a merge are all here.
+    const { cut } = isSince ? since.read : read;
     const section = el("section", "brief-changes");
     const count = el("span", "brief-quiet");
     // How many files it has, and how many the engineer is done with.
     const showCount = () => {
       const all = read.shown ?? [];
-      const cut = news ? since.read.cut : read.cut;
       const done = all.filter((file) => isViewed(read.pull, file)).length;
       const says = done > 0 ? `, ${done === all.length + cut ? "all" : done} viewed` : "";
-      const files = news ? all.length + cut : (item.changedFiles ?? 0);
+      const files = isSince ? all.length + cut : (item.changedFiles ?? 0);
       count.textContent = `${filesLabel(files)}${says}`;
     };
     showCount();
-    section.append(changesHead(news ? sizeOf(news.files) : item, count));
-    if (!isReading && !read.error && since) section.append(sinceRow(item, since, isSince));
+    section.append(changesHead(isSince ? sizeOf(news.files) : item, count));
+    if (!isReading && !read.error && since) {
+      section.append(sinceRow(item, since, news ? (isSince ? "since" : "all") : null));
+    }
     if (read.error) {
       const retry = pill(
         "Try again",
@@ -434,11 +452,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       }
     } else {
       const { pull, shown: files } = read;
-      const { cut } = news ? since.read : read;
-      const says = news ? "Nothing it changes is different since your review" : null;
+      const says = isSince ? "Nothing it changes is different since your review" : null;
       const at = { lookAt, place, onViewed: showCount, says };
       section.append(...fileRows(item, { pull, files, cut }, at));
-      if (news && since.read.hasMerge) section.append(mergeRow(news.leftOut));
+      if (isSince && since.read.hasMerge) section.append(mergeRow(news.takenBack));
       if (place.held) requestAnimationFrame(() => giveBackFocus(section, place));
     }
 
@@ -460,22 +477,23 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // What says that `item` was reviewed before (`since`, as `sinceOf`), and picks between what came
-  // after that and all its changes, or why there is nothing to pick.
-  function sinceRow(item, since, isSince) {
+  // after that and all its changes, `side` being shown, or, without one, why there is none to pick.
+  function sinceRow(item, since, side) {
     const { name, from, at, head, read } = since;
     const row = el("div", "brief-says brief-since");
     const says = el("span");
     row.append(says);
-    if (read.replaced) {
-      says.textContent =
-        "The commits you reviewed were replaced by a rebase or a force push. " +
-        "What changed since cannot be told, so these are all changes.";
+    if (!side) {
+      const why = read.replaced
+        ? "The commits you reviewed were replaced by a rebase or a force push."
+        : read.baseChanged
+          ? "It goes to another base branch since your review."
+          : read.error
+            ? `GitHub could not be read: ${read.error}.`
+            : "Another branch was merged in since your review, and it is too long to compare here.";
+      says.textContent = `${why} What changed since cannot be told, so these are all changes.`;
+      if (!read.error) return row;
 
-      return row;
-    }
-
-    if (read.error) {
-      says.textContent = `What changed since your review could not be read, so these are all changes: ${read.error}`;
       const retry = () => {
         reviews.readAgain(item, from, head);
         redraw();
@@ -489,9 +507,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     age.dateTime = at;
     const code = el("code", "", from.slice(0, 7));
     says.append("You reviewed ", code, " ", age);
-    if (isSince) says.append(". An approval covers all changes.");
-    const choose = (side) => {
-      placeIn(pullOf(item)).allFor = side === "all" ? name : null;
+    if (side === "since") says.append(". An approval covers all changes.");
+    const choose = (picked) => {
+      placeIn(pullOf(item)).picked = { name, side: picked };
       redraw();
     };
     const sides = [
@@ -499,23 +517,25 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       ["all", "All changes"],
     ];
     const label = "Which changes to show";
-    row.append(segmented("brief-since", sides, isSince ? "since" : "all", choose, { label }));
+    row.append(segmented("brief-since", sides, side, choose, { label }));
 
     return row;
   }
 
-  // What a merge into the branch does to the changes since a review, `leftOut` files not shown.
-  function mergeRow(leftOut) {
-    const others =
-      leftOut > 0
-        ? ` ${countText(leftOut, "file")} this pull request does not change ${leftOut === 1 ? "is" : "are"} left out.`
+  // How the changes since a review are told once another branch was merged in, with the files
+  // `takenBack`, by name.
+  function mergeRow(takenBack) {
+    const row = el("div", "brief-says");
+    const back =
+      takenBack.length > 0
+        ? ` No longer among its changes: ${takenBack.map(written).join(", ")}.`
         : "";
-
-    return el(
-      "div",
-      "brief-says",
-      `Another branch was merged in since your review, and its lines may be among these.${others}`,
+    row.append(
+      "Another branch was merged in since your review, so a file whose changes are others now " +
+        `shows all of them.${back}`,
     );
+
+    return row;
   }
 
   // The lines `files` add and take away, as a pull request's item has them.

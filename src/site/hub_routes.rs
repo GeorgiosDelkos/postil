@@ -553,10 +553,10 @@ impl Site {
     /// Replies to `GET /api/hub/pull/since?repo=<path>&number=<n>&from=<commit>&head=<commit>`:
     /// what came to an open pull request of any repository the Hub lists between two commits of
     /// it, the one its reviewer read and the one shown, cut as [`Self::hub_pull_diff`] is.
-    /// `replaced` when the first is no part of the second any more; `hasMerge` when the diff may
-    /// hold what was merged into its branch.
+    /// `replaced` when the first is no part of the second any more; `hasMerge` when another branch
+    /// was merged in between, and `diff` is all the pull request changed at the first.
     fn hub_pull_since(&self, query: &str) -> Result<Vec<u8>> {
-        #[derive(Default, Serialize)]
+        #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct PullSince<'a> {
             replaced: bool,
@@ -570,25 +570,22 @@ impl Site {
         let head = filled(query, "head", "<commit>")?;
         let (gh, search_path) = self.gh()?;
         let root = Path::new(&item.repo_path);
-        let since = crate::github::compare::changed_since(&gh, root, &search_path, (&from, &head))?;
-        let reply = match &since {
-            Since::Replaced => PullSince {
-                replaced: true,
-                ..PullSince::default()
-            },
-            Since::Added { diff, has_merge } => {
-                let (diff, cut) = whole_files(diff);
-
-                PullSince {
-                    replaced: false,
-                    has_merge: *has_merge,
-                    diff,
-                    cut,
-                }
-            }
+        let base = item.base_ref.as_deref().ok_or_else(|| {
+            Error::BadRequest(format!("the base branch of #{} is not known", item.number))
+        })?;
+        let commits = (base, from.as_str(), head.as_str());
+        let since = crate::github::compare::changed_since(&gh, root, &search_path, commits)?;
+        let (diff, cut) = match &since {
+            Since::Replaced => ("", 0),
+            Since::Added(diff) | Since::Merged(diff) => whole_files(diff),
         };
 
-        Ok(to_json(&reply))
+        Ok(to_json(&PullSince {
+            replaced: matches!(since, Since::Replaced),
+            has_merge: matches!(since, Since::Merged(_)),
+            diff,
+            cut,
+        }))
     }
 
     /// Replies to `GET /api/hub/pull/comments?repo=<path>&number=<n>`: what was said on GitHub of

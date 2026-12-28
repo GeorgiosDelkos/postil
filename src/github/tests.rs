@@ -1828,12 +1828,12 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         })
     };
     let head = serde_json::json!({ "oid": "new" });
-    let said = |own: bool, state: &str, body: &str, reply_to: Option<&str>| {
+    let said = |own: bool, state: &str, body: &str, count: u64, reply_to: Option<&str>| {
         let reply_to = reply_to.map(|id| serde_json::json!({ "id": id }));
         serde_json::json!({
             "viewerDidAuthor": own, "state": state, "body": body,
             "submittedAt": format!("{state} {body}").trim(), "commit": { "oid": "old" },
-            "comments": { "nodes": [{ "replyTo": reply_to }] },
+            "comments": { "totalCount": count, "nodes": [{ "replyTo": reply_to }] },
         })
     };
     let pull = serde_json::json!({
@@ -1848,13 +1848,15 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
             review("APPROVED", "zoe", true, serde_json::Value::Null),
         ] },
         "reviews": { "nodes": [
-            said(true, "APPROVED", "", None),
-            said(true, "COMMENTED", "Rename it", None),
-            said(false, "APPROVED", "", None),
-            // A reply in a conversation says nothing of the commits since.
-            said(true, "COMMENTED", "", Some("C1")),
-            said(true, "PENDING", "", None),
+            said(true, "APPROVED", "", 0, None),
+            said(true, "COMMENTED", "Rename it", 0, None),
+            said(false, "APPROVED", "", 0, None),
+            // Replies in conversations, or one comment, say nothing of the commits since.
+            said(true, "COMMENTED", "", 2, Some("C1")),
+            said(true, "COMMENTED", "", 1, None),
+            said(true, "PENDING", "", 0, None),
         ] },
+        "timelineItems": { "nodes": [{ "createdAt": "COMMENTED Rename it later" }] },
         // A team's name is not read: gh may lack the right to.
         "reviewRequests": { "nodes": [
             { "requestedReviewer": { "login": "mira" } },
@@ -1893,6 +1895,7 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
     let last = LastRead {
         commit: Some("old".to_owned()),
         at: "COMMENTED Rename it".to_owned(),
+        base_changed: true,
     };
     assert_eq!(talk.last_read, Some(last));
 
@@ -1907,7 +1910,8 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         "commit { oid }",
         "reviewRequests(first: 100)",
         "reviews(last: 100)",
-        "replyTo { id }",
+        "totalCount nodes { replyTo { id }",
+        "itemTypes: [BASE_REF_CHANGED_EVENT]",
         "... on Bot { login }",
     ] {
         assert!(asked.contains(field), "{field} in {asked}");

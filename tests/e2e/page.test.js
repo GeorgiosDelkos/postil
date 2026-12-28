@@ -16713,9 +16713,11 @@ test("a pull request reviewed before shows what changed since, and all its chang
   const asked = [];
   const came = file("greet.txt", "@@ -1,3 +1,3 @@\n top\n hello\n-yuo\n+you");
   let since = { replaced: false, hasMerge: false, diff: came, cut: 0 };
-  await page.route(/\/api\/hub\/pull\/since/, (route) => {
+  let held = Promise.resolve();
+  await page.route(/\/api\/hub\/pull\/since/, async (route) => {
     const query = new URL(route.request().url()).searchParams;
     asked.push([query.get("from"), query.get("head")]);
+    await held;
 
     return since
       ? route.fulfill({ json: since })
@@ -16759,14 +16761,21 @@ test("a pull request reviewed before shows what changed since, and all its chang
   await changes.locator('.changes-line.is-pointed[data-new="2"]').waitFor();
   assert.equal(await side("All changes").getAttribute("aria-checked"), "true");
 
-  // Pushed to again, it is on what is new again; a merge's own files are counted only.
+  // Pushed to again, it is on what is new again. With a merge among the commits, what it changed
+  // at the review tells which files have other changes now, and which are gone.
   const isNow = async (headOid, text) => {
     item = { ...item, headOid, revision: headOid, updatedAt: new Date().toISOString() };
     await page.evaluate(() => window.postil.hubChanged());
     await changes.getByText(text).waitFor();
   };
-  since = { ...since, hasMerge: true, diff: came + file("base.txt", "@@ -1 +1 @@\n-n\n+m") };
-  await isNow(third, "1 file this pull request does not change is left out");
+  const greeted = file("greet.txt", "@@ -1 +1,2 @@\n top\n+hello");
+  const kept = file("old.txt", "@@ -1 +1,3 @@\n x\n+y\n+z");
+  since = {
+    ...since,
+    hasMerge: true,
+    diff: greeted + kept + file("gone.txt", "@@ -0,0 +1 @@\n+m"),
+  };
+  await isNow(third, "No longer among its changes: gone.txt.");
   assert.deepEqual(await paths(), ["greet.txt"]);
 
   // Where it cannot be told, all changes show, and why.
@@ -16776,6 +16785,26 @@ test("a pull request reviewed before shows what changed since, and all its chang
   assert.equal(await changes.getByRole("radio").count(), 0);
   since = null;
   await isNow("e".repeat(40), "gh is offline");
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+  lastRead = { ...lastRead, baseChanged: true };
+  await isNow("f".repeat(40), "It goes to another base branch since your review");
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+
+  // While GitHub is slow to tell, all changes show; once it did, they stay, with the choice.
+  lastRead = { commit: first, at: ago };
+  since = { replaced: false, hasMerge: false, diff: came, cut: 0 };
+  let release;
+  held = new Promise((resolve) => {
+    release = resolve;
+  });
+  item = { ...item, headOid: "9".repeat(40), revision: "slow", updatedAt: ago };
+  await page.evaluate(() => window.postil.hubChanged());
+  await changes.getByText("Reading the changes…").waitFor();
+  await files.nth(1).waitFor();
+  assert.equal(await changes.locator(".brief-since").count(), 0);
+  release();
+  await side("All changes").waitFor();
+  assert.equal(await side("All changes").getAttribute("aria-checked"), "true");
   assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
 
   // Reviewed as it is now, or never, there is nothing to pick.

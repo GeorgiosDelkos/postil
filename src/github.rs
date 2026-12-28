@@ -377,6 +377,10 @@ pub(crate) struct LastRead {
     /// The commit they reviewed; `None` when a force push took it away.
     pub(crate) commit: Option<String>,
     pub(crate) at: String,
+    /// Whether the pull request went to another base branch after it, which changes what it holds
+    /// without a commit.
+    #[serde(rename = "baseChanged")]
+    pub(crate) base_changed: bool,
 }
 
 /// An approval of a pull request, or a request for changes to it.
@@ -1542,7 +1546,9 @@ fn fetch_standing(
              latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
              authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
              reviews(last: 100) {{ nodes {{ viewerDidAuthor state submittedAt body commit {{ oid }} \
-             comments(first: 1) {{ nodes {{ replyTo {{ id }} }} }} }} }} \
+             comments(first: 1) {{ totalCount nodes {{ replyTo {{ id }} }} }} }} }} \
+             timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT]) {{ nodes {{ \
+             ... on BaseRefChangedEvent {{ createdAt }} }} }} \
              reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
              ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} \
              }} }} }} }} }} }}",
@@ -1616,25 +1622,35 @@ fn reviews_of(pull: &Value) -> GhPrTalk {
         awaited,
         awaited_others,
         is_own: flag(pull, "viewerDidAuthor"),
-        last_read: nodes("reviews").rev().find_map(last_read),
+        last_read: nodes("reviews").rev().find_map(last_read).map(|last| {
+            let changed = nodes("timelineItems").map(|event| text(event, "createdAt"));
+
+            LastRead {
+                // GitHub's times are all of one form, so their order is that of their text.
+                base_changed: changed.max().is_some_and(|at| at > last.at),
+                ..last
+            }
+        }),
     }
 }
 
 /// `review` as the engineer's last look at the pull request, or `None` when it is none: another's,
-/// one not posted yet, or a mere reply in a conversation, which GitHub makes a review of the commit
-/// the pull request is at then, read or not.
+/// one not posted yet, or mere replies in conversations or one comment on a line, which GitHub
+/// makes a review of the commit the pull request is at then, whether all of it was read or not.
 fn last_read(review: &Value) -> Option<LastRead> {
-    let first = &review["comments"]["nodes"][0];
-    let is_reply = text(review, "state") == "COMMENTED"
+    let comments = &review["comments"];
+    let is_remark = text(review, "state") == "COMMENTED"
         && text(review, "body").trim().is_empty()
-        && first["replyTo"].is_object();
-    if !flag(review, "viewerDidAuthor") || text(review, "state") == "PENDING" || is_reply {
+        && (comments["totalCount"].as_u64() <= Some(1)
+            || comments["nodes"][0]["replyTo"].is_object());
+    if !flag(review, "viewerDidAuthor") || text(review, "state") == "PENDING" || is_remark {
         return None;
     }
 
     Some(LastRead {
         commit: review["commit"]["oid"].as_str().map(str::to_owned),
         at: text(review, "submittedAt"),
+        base_changed: false,
     })
 }
 

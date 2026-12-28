@@ -4,6 +4,7 @@
 import { errorText } from "./dom.js";
 import { fetchJson } from "./hub-load.js";
 import { parsePatch } from "./patch.js";
+import { signOf } from "./pr-viewed.js";
 
 // The comparisons kept, the last read first to stay.
 const KEPT = 12;
@@ -13,28 +14,42 @@ const KEPT = 12;
 // is itself of all changes.
 export const placeAmongAll = (entry) => (entry.at === undefined ? entry : entry.at);
 
-// The files of `since`, `{ files, hasMerge }`, a diff from a commit of the pull request to the one
-// it is at, beside `all`, `{ files, cut }`, all it changes: `{ files, leftOut }`. Each file has
-// `whole`, the same file of `all`, or null, and each of its lines `at` (`placeAmongAll`): its old
-// numbers are of the earlier commit, not of the base that comments go by. A file the pull request
-// does not change came with what was merged into its branch, and is only counted in `leftOut`;
-// without a merge its change was taken back, which is news.
+// What of `all`, `{ files, cut }`, all changes of a pull request, came after a review, by `since`
+// (`sinceReviews`): `{ files, takenBack }`, the files to show and the names of those it changed at
+// the review and does not any more. Null when it cannot be told of one too long to be here whole.
 export function filesSince(since, all) {
+  return since.hasMerge
+    ? filesOfOthers(since, all)
+    : { files: linesSince(since, all), takenBack: [] };
+}
+
+// Once another branch was merged in, `since` holds all changes as they were at the review: the
+// files whose own changes are others now, each with all of them.
+function filesOfOthers(since, all) {
+  if (since.cut > 0 || all.cut > 0) return null;
+
+  const signs = new Map(since.files.map((file) => [file.path, signOf(file)]));
+  const files = all.files.filter((file) => signs.get(file.path) !== signOf(file));
+  for (const { path } of all.files) signs.delete(path);
+
+  return { files, takenBack: [...signs.keys()] };
+}
+
+// Otherwise it holds the lines that came. Each file has `whole`, the same file of `all`, or null,
+// and each of its lines `at` (`placeAmongAll`): its old numbers are of the earlier commit, not of
+// the base that comments go by.
+function linesSince(since, all) {
   const wholes = new Map(all.files.map((file) => [file.path, file]));
-  const isOther = ({ path }) => since.hasMerge && all.cut === 0 && !wholes.has(path);
-  const files = since.files
-    .filter((file) => !isOther(file))
-    .map((file) => {
-      const whole = wholes.get(file.path) ?? null;
-      const kept = (whole?.hunks ?? []).flatMap(({ lines }) => lines);
-      const places = new Map(kept.filter((line) => line.new !== null).map((l) => [l.new, l]));
-      const placed = (line) => ({ ...line, at: places.get(line.new) ?? null });
-      const hunks = file.hunks.map((hunk) => ({ ...hunk, lines: hunk.lines.map(placed) }));
 
-      return { ...file, hunks, whole };
-    });
+  return since.files.map((file) => {
+    const whole = wholes.get(file.path) ?? null;
+    const kept = (whole?.hunks ?? []).flatMap(({ lines }) => lines);
+    const places = new Map(kept.filter((line) => line.new !== null).map((l) => [l.new, l]));
+    const placed = (line) => ({ ...line, at: places.get(line.new) ?? null });
+    const hunks = file.hunks.map((hunk) => ({ ...hunk, lines: hunk.lines.map(placed) }));
 
-  return { files, leftOut: since.files.length - files.length };
+    return { ...file, hunks, whole };
+  });
 }
 
 // Reads what changed since a review, `redraw()` running once it is here.

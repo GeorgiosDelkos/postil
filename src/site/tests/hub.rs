@@ -4150,6 +4150,7 @@ fn what_changed_since_a_commit_of_a_pull_request_is_sent() {
         echo \"$*\" >> calls\n\
         case \"$*\" in\n\
         *'repo view'*) echo 'https://github.com/o/r' ;;\n\
+        *main%23...*github.diff*) printf 'diff --git a/then b/then\\n' ;;\n\
         *github.diff*) printf 'diff --git a/a b/a\\n' ;;\n\
         *) if [ -e fail ]; then cat fail >&2; exit 1; fi; cat told ;;\nesac\n";
     fs::write(bin.join("gh"), script).unwrap();
@@ -4158,6 +4159,7 @@ fn what_changed_since_a_commit_of_a_pull_request_is_sent() {
     let path = repo.root.to_string_lossy().into_owned();
     let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
     pull.kind = WorkKind::PullRequest;
+    pull.base_ref = Some("main#".to_owned());
     site.hub.seed_snapshot(&path, vec![pull]);
 
     let (from, head) = ("a".repeat(40), "b".repeat(40));
@@ -4170,9 +4172,11 @@ fn what_changed_since_a_commit_of_a_pull_request_is_sent() {
     let says = |replaced: bool, has_merge: bool, diff: &str| serde_json::json!({ "replaced": replaced, "hasMerge": has_merge, "diff": diff, "cut": 0 });
     let diff = "diff --git a/a b/a\n";
     assert_eq!(since("ahead\t2\t0\n"), says(false, false, diff));
-    assert_eq!(since("ahead\t2\t1\n"), says(false, true, diff));
+    // With a merge among them, what the pull request changed then is what tells.
+    let then = "diff --git a/then b/then\n";
+    assert_eq!(since("ahead\t2\t1\n"), says(false, true, then));
     // GitHub lists no more than 250 commits: a merge may be among the others.
-    assert_eq!(since("ahead\t251\t0\n"), says(false, true, diff));
+    assert_eq!(since("ahead\t251\t0\n"), says(false, true, then));
     assert_eq!(since("identical\t0\t0\n"), says(false, false, ""));
     // After a rebase the commit is no part of the pull request, and GitHub drops it in time.
     assert_eq!(since("diverged\t3\t0\n"), says(true, false, ""));
