@@ -25,7 +25,9 @@ function keptDrafts() {
   try {
     const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
 
-    return new Map(kept.filter(([, draft]) => Array.isArray(draft?.comments)));
+    return new Map(
+      kept.filter(([, draft]) => Array.isArray(draft?.comments) && typeof draft.text === "string"),
+    );
   } catch {
     return new Map();
   }

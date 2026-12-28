@@ -10,6 +10,7 @@ import {
   laneOfRuns,
   plainTitle,
   laneTag,
+  markUnposted,
   lanesOf,
   moodOf,
   nextLabel,
@@ -651,4 +652,31 @@ test("a pull request whose review is asked of the engineer stands before the oth
     ],
   );
   assert.match(lanes[0].why, /^Your review is asked for · Not reviewed/);
+});
+
+test("a review begun and not posted marks its open pull request once", () => {
+  const pull = (number, extra) => ({ kind: "pullRequest", number, ...extra });
+  const [alone, spoken, handed, gone, ended] = [
+    pull(1),
+    pull(2),
+    pull(3),
+    pull(4, { synthetic: true, closedOnGitHub: true }),
+    pull(5),
+  ];
+  const lanes = [
+    { id: "alone", kind: "pr", group: "you", item: { hubItem: alone } },
+    { id: "spoken", kind: "issue", group: "work", item: { linkedPrItem: spoken } },
+    { id: "issue", kind: "issue", group: "next", item: { linkedPrItem: handed } },
+    { id: "handed", kind: "pr", group: "you", item: { hubItem: handed } },
+    { id: "gone", kind: "pr", group: "you", item: { hubItem: gone } },
+    { id: "ended", kind: "pr", group: "done", item: { hubItem: ended } },
+    { id: "none", kind: "issue", group: "next", item: { hubItem: { kind: "issue", number: 6 } } },
+    { id: "work", kind: "thread", group: "you" },
+  ];
+  markUnposted(lanes, () => true);
+  const marked = lanes.filter((lane) => lane.isUnposted).map((lane) => lane.id);
+  assert.deepEqual(marked, ["alone", "spoken", "handed"]);
+
+  markUnposted(lanes, () => false);
+  assert.ok(lanes.every((lane) => !lane.isUnposted));
 });
