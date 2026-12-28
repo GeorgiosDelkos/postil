@@ -82,7 +82,12 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
     if (!thread?.canReply && !thread?.canSettle) return null;
 
     const state = stateOf(thread.id);
-    if (item.endedAs && !state.isOpen && !state.text.trim()) return null;
+    if (item.endedAs) {
+      if (!state.isOpen && !state.text.trim() && !state.doing) return null;
+
+      // Emptied to be written anew, the box stays.
+      state.isOpen ||= Boolean(state.text.trim());
+    }
 
     const row = el("div", "brief-answer");
     const keys = {
@@ -214,16 +219,18 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
 
     function show() {
       const { doing, isOpen, text, error } = state;
-      if (item.endedAs) {
+      const isElsewhere = isPostedElsewhere(STORE, thread.id);
+      const isBusy = Boolean(doing) || isElsewhere;
+      const failure = error ? [el("div", "brief-own-error", `Not done: ${error}`)] : [];
+      // One being posted as the pull request ended may be on GitHub yet.
+      if (item.endedAs && !isBusy) {
         const { acts, copy } = takeAlong(() => state.text.trim(), `brief-reply-copy:${thread.id}`);
         copy.disabled = !text.trim();
-        row.replaceChildren(writingBox(copy), acts);
+        row.replaceChildren(writingBox(copy), ...failure, acts);
 
         return;
       }
 
-      const isElsewhere = isPostedElsewhere(STORE, thread.id);
-      const isBusy = Boolean(doing) || isElsewhere;
       const acts = el("div", "brief-answer-acts");
       const nodes = [];
       if (thread.canReply && isOpen) {
@@ -253,8 +260,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         acts.append(pill(label, settle, { ...options, disabled: isBusy }));
       }
 
-      if (error) nodes.push(el("div", "brief-own-error", `Not done: ${error}`));
-      row.replaceChildren(...nodes, acts);
+      row.replaceChildren(...nodes, ...failure, acts);
     }
     show();
 

@@ -14689,7 +14689,7 @@ test("the page of an issue closed on GitHub goes home and says so, with a way to
 
   const closed = {
     id: "E1",
-    timestamp: 1,
+    timestamp: Math.floor(Date.now() / 1000),
     repoPath: repo.root,
     repoName: repo.name,
     kind: "issue",

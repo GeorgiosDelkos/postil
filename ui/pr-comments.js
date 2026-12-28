@@ -367,7 +367,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
       icon: "refresh",
       key: "brief-talk-retry",
     });
-    line.append(el("span", "", `${what} could not be read: ${read.error}`), retry);
+    line.append(el("span", "", `${what} could not be read: ${read.error}`));
+    if (!item.endedAs) line.append(retry);
 
     return line;
   }
@@ -396,7 +397,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // A conversation resolved while a reply to it is written.
   function settledBox(item, read, talk) {
     const box = talkBox(item, read, talk);
-    const says = "This conversation was resolved while you were writing. You can still reply.";
+    const still = item.endedAs ? "" : " You can still reply.";
+    const says = `This conversation was resolved while you were writing.${still}`;
     box.querySelector(".brief-answer").before(el("div", "brief-quiet", says));
 
     return box;
