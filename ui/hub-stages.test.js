@@ -2486,7 +2486,7 @@ test("the Review light says the engineer reviewed it before the last commits, un
 
 test("an issue edited or closed on GitHub after its work began is said to be, on each stage but Triage", () => {
   const hubItem = { title: "Greet", body: "Say hello.\n- [ ] in Greek" };
-  const pipeline = { id: "R1", status: "completed", ...hubItem };
+  const pipeline = { id: "R1", status: "completed", ...hubItem, issueWords: {} };
   const item = { kind: "issue", isActiveRepo: true, hubItem, pipeline };
   const says = (now = {}, extra = {}, stage = "implement") =>
     issueNoticeOf({ ...item, hubItem: { ...hubItem, ...now }, ...extra }, { id: stage })?.text;
@@ -2507,6 +2507,18 @@ test("an issue edited or closed on GitHub after its work began is said to be, on
     says({ closedOnGitHub: true, synthetic: true }),
     "The issue was closed on GitHub after this work began",
   );
+
+  // Work that began from a plan has the plan's words: the issue's own of then are kept beside.
+  const planned = { ...pipeline, title: "Plan", body: "## Steps", issueWords: hubItem };
+  assert.equal(says({}, { pipeline: planned }), undefined);
+  assert.equal(says({ body: "Say kalimera." }, { pipeline: planned }), edited);
+  assert.equal(says({ body: "x" }, { pipeline: { ...planned, issueWords: undefined } }), undefined);
+
+  // Closed with its pull request, whose merge is not read yet; with it open still, it says so.
+  const left = { thread: { pullRequest: { state: "open" } } };
+  const closed = { closedOnGitHub: true, synthetic: true };
+  assert.equal(says(closed, left), undefined);
+  assert.match(says(closed, { ...left, linkedPrItem: {} }), /was closed on GitHub/);
 
   // Dropped, merged (which closes it), of another repository, or with nothing begun.
   const now = { title: "Wave", closedOnGitHub: true };

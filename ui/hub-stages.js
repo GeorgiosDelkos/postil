@@ -328,31 +328,41 @@ export function ownFixNoticeOf(item, stage, shown) {
   return { pipelineId: fix.id, text, shown: false, outdated: true, own: true };
 }
 
-// An issue's text as its work reads it: ticking a task off, or a line's end, changes nothing of it.
+// An issue's text without what is no edit of it: a task ticked off, or a line's end.
 const taskOf = (text) =>
-  (text ?? "")
-    .replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]/gm, "$1[ ]")
-    .replace(/[ \t\r]+$/gm, "")
+  text
+    .split("\n")
+    .map((line) => line.trimEnd().replace(/^([ \t>]*(?:[-*+]|\d+[.)])[ \t]+)\[[xX]\]/, "$1[ ]"))
+    .join("\n")
     .trim();
+
+const isEdited = (was, now) => was !== now && taskOf(was ?? "") !== taskOf(now ?? "");
 
 // What the page of issue `item` says over each of its stages but Triage, whose page holds the
 // issue's words: that it was edited, or closed, on GitHub after the work here on it began
-// (`pipeline`, which keeps the words its agents were given). `{ text }`, or null, as when that
-// work was dropped, or its pull request merged, which closes the issue.
+// (`issueWords` of its pipeline keeps what it said then, where that is not the pipeline's own
+// title and body, as with a plan's). `{ text, closed }`, or null, as when that work was dropped, or
+// its pull request merged, which closes the issue.
 export function issueNoticeOf(item, stage) {
   const pipe = item?.kind === "issue" && item.isActiveRepo ? item.pipeline : null;
   if (!pipe || !item.hubItem || stage?.id === "triage" || isItemLaneDiscarded(item)) return null;
-  if (effectiveStagePr(item, pipe)?.state === "merged") return null;
+
+  const pr = effectiveStagePr(item, pipe);
+  if (pr?.state === "merged") return null;
 
   if (item.hubItem.closedOnGitHub) {
-    return { text: "The issue was closed on GitHub after this work began" };
+    // Its pull request left the list with it: how that ended is still being read.
+    if (pr?.state === "open" && !item.linkedPrItem) return null;
+
+    return { text: "The issue was closed on GitHub after this work began", closed: true };
   }
 
-  // One made up of the pipeline, and what a summary lacks, tell of no edit.
-  if (item.hubItem.synthetic || pipe.body === undefined) return null;
+  const { issueWords } = pipe;
+  // One made up of the pipeline, and a pipeline that kept no words, tell of no edit.
+  if (item.hubItem.synthetic || !issueWords) return null;
 
-  const isRenamed = taskOf(pipe.title) !== taskOf(item.hubItem.title);
-  const isRewritten = taskOf(pipe.body) !== taskOf(item.hubItem.body);
+  const isRenamed = isEdited(issueWords.title ?? pipe.title, item.hubItem.title);
+  const isRewritten = isEdited(issueWords.body ?? pipe.body, item.hubItem.body);
   if (!isRenamed && !isRewritten) return null;
 
   const what =
@@ -362,7 +372,7 @@ export function issueNoticeOf(item, stage) {
         ? "title was"
         : "description was";
 
-  return { text: `The issue's ${what} edited after this work began` };
+  return { text: `The issue's ${what} edited after this work began`, closed: false };
 }
 
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is

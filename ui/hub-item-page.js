@@ -420,8 +420,8 @@ export function itemPage({
     const row = plainButton("sheet-row is-link tone-you");
     row.dataset.focusKey = "issue-notice";
     row.append(uiIcon("alertCircle"), el("span", "sheet-row-text", notice.text));
-    row.append(el("span", "sheet-row-say", "Read it"));
-    row.title = "The issue as it is on GitHub now";
+    row.append(el("span", "sheet-row-say", notice.closed ? "Look" : "Read it"));
+    row.title = notice.closed ? "The issue, as Postil last read it" : "What the issue says now";
     row.addEventListener("click", () => {
       const isFocused = document.activeElement === row;
       ui.manualStageByItem.set(selected.id, "triage");

@@ -3642,7 +3642,8 @@ engineer turns on one by one.
 - **An issue that changed under its work says so** (`issueNoticeOf`, ui/hub-stages.js). A row over
   each stage of its page but Triage says that its title or description was edited, or the issue
   closed, on GitHub after the work began, and leads to its words as they are now. The pipeline
-  keeps the words its agents were given; a task ticked off is no edit. Of the open project only,
+  keeps what the issue said then (`issueWords`), which a plan's words, given to its agents in
+  their place, are not; a task ticked off is no edit. Of the open project only,
   as another repository's summary has no words.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
