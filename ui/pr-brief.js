@@ -7,7 +7,7 @@ import { hero, pill } from "./cockpit-parts.js";
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
 import { briefOf, filesLabel, formatAge, isReviewAsked, reviewNeed } from "./hub.js";
-import { fetchJson } from "./hub-load.js";
+import { fetchJson, queryOf } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
@@ -815,13 +815,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // Where the image `path` of `item` is read, as it is at the commit shown, or as it was before:
   // at commit `from`, or without one where the pull request left its base.
   function imageRoute(item, path, isBefore, from) {
-    const query = new URLSearchParams({
-      repo: item.repoPath,
-      number: item.number,
-      path,
-      at: (isBefore && from) || headOf(item) || "",
-    });
-    if (isBefore && !from) query.set("before", "true");
+    const at = (isBefore && from) || headOf(item) || "";
+    // Of another base it is another picture: `base` tells the two routes apart.
+    const ofBase = isBefore && !from ? { before: true, base: item.baseRef ?? "" } : {};
+    const query = queryOf({ repo: item.repoPath, number: item.number, path, at, ...ofBase });
 
     return `api/hub/pull/image?${query}`;
   }

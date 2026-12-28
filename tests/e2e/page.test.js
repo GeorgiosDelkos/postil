@@ -16999,8 +16999,8 @@ test("a pull request's page shows an image it changes, before and after", async 
     "diff --git a/logo.png b/logo.png\nindex 1..2 100644\n" +
     "Binary files a/logo.png and b/logo.png differ\n";
   const others =
-    "diff --git a/new.png b/new.png\nnew file mode 100644\nindex 0..3\n" +
-    "Binary files /dev/null and b/new.png differ\n" +
+    "diff --git a/my new.png b/my new.png\nnew file mode 100644\nindex 0..3\n" +
+    "Binary files /dev/null and b/my new.png differ\n" +
     "diff --git a/art.svg b/art.svg\n--- a/art.svg\n+++ b/art.svg\n" +
     '@@ -1 +1 @@\n-<svg width="20"/>\n+<svg width="40"/>\n';
   await page.route(/\/api\/hub\/pull\/diff/, (route) =>
@@ -17018,9 +17018,11 @@ test("a pull request's page shows an image it changes, before and after", async 
   const asked = [];
   let isOffline = true;
   await page.route(/\/api\/hub\/pull\/image/, (route) => {
+    // As the server reads it, which knows no `+` for a space.
+    assert.doesNotMatch(route.request().url(), /\+/);
     const query = new URL(route.request().url()).searchParams;
     asked.push([query.get("path"), query.get("at"), query.get("before")]);
-    if (query.get("path") === "new.png" && isOffline) {
+    if (query.get("path") === "my new.png" && isOffline) {
       return route.fulfill({ status: 502, body: "gh is offline" });
     }
     const wide = query.get("before") || query.get("at") === first ? 20 : 40;
@@ -17065,15 +17067,42 @@ test("a pull request's page shows an image it changes, before and after", async 
   const drawn = file("art.svg").getByRole("img", { name: "After: art.svg" });
   assert.equal((await drawn.boundingBox()).width, 200);
   assert.equal(await file("art.svg").locator(".changes-line").count(), 2);
-  await see("new.png");
-  await figure("new.png", "New").getByText("Not shown: gh is offline").waitFor();
-  assert.equal(await file("new.png").locator("figure").count(), 1);
+  await see("my new.png");
+  await figure("my new.png", "New").getByText("Not shown: gh is offline").waitFor();
+  assert.equal(await file("my new.png").locator("figure").count(), 1);
   isOffline = false;
-  await file("new.png").getByRole("button", { name: "Try again" }).click();
-  await file("new.png").getByRole("img", { name: "New: new.png" }).waitFor();
+  await file("my new.png").getByRole("button", { name: "Try again" }).press("Enter");
+  await file("my new.png").getByRole("img", { name: "New: my new.png" }).waitFor();
 
-  await file("logo.png").getByRole("button", { name: "After: logo.png" }).click();
-  await changes.locator(".changed-images.is-whole").waitFor();
+  const focused = () => page.evaluate(() => document.activeElement.querySelector("img")?.alt);
+  await until(page, () => Boolean(document.activeElement.querySelector(":scope > img")));
+  assert.equal(await focused(), "New: my new.png");
+
+  // Shown in full size, it stays so when the changes are drawn again, with the keyboard on it.
+  const whole = file("logo.png").getByRole("button", { name: "After: logo.png", pressed: true });
+  await file("logo.png").getByRole("button", { name: "After: logo.png" }).press("Enter");
+  await whole.waitFor();
+  asked.length = 0;
+  item.brief = {
+    headOid: head,
+    needsReview: true,
+    reason: "Look at it.",
+    summary: "A new logo.",
+    lookAt: [{ path: "art.svg", note: "It is wider." }],
+  };
+  await page.evaluate(() => window.postil.hubChanged());
+  await file("art.svg").locator(".brief-note", { hasText: "It is wider." }).waitFor();
+  await whole.waitFor();
+  assert.equal(await focused(), "After: logo.png");
+  assert.deepEqual(asked, []);
+
+  // Of another base, what was there before is another picture.
+  item.baseRef = "release";
+  await page.evaluate(() => window.postil.hubChanged());
+  await until(page, () => document.querySelector(".changed-images.is-whole") === null);
+  await see("logo.png");
+  await figure("logo.png", "Before").getByText("20 × 10").waitFor();
+  assert.ok(asked.some((each) => each.join() === ["logo.png", head, "true"].join()));
 });
 
 test("a pull request's page tells its reviewer whether it needs a review, where to look, what it changes and why", async (t) => {

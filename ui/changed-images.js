@@ -6,9 +6,9 @@ import { written } from "./unseen.js";
 
 // The names the route reads as images (src/site/image_routes.rs, `Kind`).
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/iu;
-// Read at a time: each asks GitHub up to twice, on workers other reads of GitHub need too.
+// Read at a time: each asks GitHub up to three times, on workers other reads of GitHub need too.
 const AT_ONCE = 2;
-// The images kept, the last read first to stay.
+// The images kept, and the boxes of them, the last asked for first to stay.
 const KEPT = 12;
 
 // The sides `file` (patch.js, `parsePatch`) has a picture on, each `{ name, path, isBefore }`: none
@@ -33,6 +33,7 @@ export function sizeText(bytes) {
 }
 
 const kept = new Map();
+const boxes = new Map();
 const waiting = [];
 let reading = 0;
 
@@ -73,18 +74,33 @@ function imageAt(route) {
   });
   kept.set(route, read);
   if (kept.size > KEPT) kept.delete(kept.keys().next().value);
-  read.catch(() => kept.delete(route));
+  read.catch(() => {
+    if (kept.get(route) === read) kept.delete(route);
+  });
   readNext();
 
   return read;
 }
 
 // The pictures of `file`, side by side, or null when it has none. `routeOf(side)` is where one of
-// `imageSides` is read, which happens once they come in sight.
+// `imageSides` is read, which happens once they come in sight. The same box for the same pictures,
+// so they stay as they are when the page is drawn again.
 export function changedImages(file, routeOf) {
   const sides = imageSides(file);
   if (sides.length === 0) return null;
 
+  const routes = sides.map(routeOf);
+  const key = JSON.stringify(routes);
+  const known = boxes.get(key);
+  boxes.delete(key);
+  const box = known ?? boxOf(sides, routes);
+  boxes.set(key, box);
+  if (boxes.size > KEPT) boxes.delete(boxes.keys().next().value);
+
+  return box;
+}
+
+function boxOf(sides, routes) {
   const box = el("div", "changed-images");
   const inSight = new IntersectionObserver((entries) => {
     if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
@@ -92,7 +108,7 @@ export function changedImages(file, routeOf) {
     inSight.disconnect();
     for (const { read } of figures) void read();
   });
-  const figures = sides.map((side) => figureOf(side, routeOf(side), box));
+  const figures = sides.map((side, at) => figureOf(side, routes[at], box));
   box.append(...figures.map(({ node }) => node));
   inSight.observe(box);
 
@@ -108,6 +124,7 @@ function figureOf({ name, path }, route, box) {
   node.append(caption, place);
 
   async function read() {
+    const isFocused = place.contains(document.activeElement);
     says.textContent = "Reading…";
     place.replaceChildren();
     try {
@@ -129,6 +146,12 @@ function figureOf({ name, path }, route, box) {
       again.addEventListener("click", () => void read());
       place.append(el("span", "brief-quiet", `Not shown: ${why}`), again);
     }
+
+    const button = place.querySelector("button");
+    button.dataset.focusKey = `brief-image:${route}`;
+    if (isFocused && document.activeElement === document.body) {
+      button.focus({ preventScroll: true });
+    }
   }
 
   return { node, read };
@@ -140,8 +163,12 @@ function wholeButton(image, box) {
   const button = plainButton("changed-image-whole");
   button.title = "Show in full size, or fitted";
   button.append(image);
+  button.setAttribute("aria-pressed", String(box.classList.contains("is-whole")));
   button.addEventListener("click", () => {
-    box.classList.toggle("is-whole");
+    const isWhole = box.classList.toggle("is-whole");
+    for (const each of box.querySelectorAll(".changed-image-whole")) {
+      each.setAttribute("aria-pressed", String(isWhole));
+    }
     button.scrollIntoView({ block: "nearest" });
   });
 

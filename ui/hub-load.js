@@ -25,6 +25,13 @@ export const postText = (route, body) =>
   fetchText(route, { method: "POST", body: JSON.stringify(body) });
 export const postJson = async (route, body) => JSON.parse(await postText(route, body));
 
+// `values` as a route's query. The server reads a `+` as it is, which `URLSearchParams` writes for
+// a space.
+export const queryOf = (values) =>
+  Object.entries(values)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join("&");
+
 export function hubLoading({
   ui,
   render,
