@@ -77,8 +77,10 @@ export function stageMerges({
     return id ? (getThreads()[id] ?? null) : null;
   }
 
-  // The addresses of those told of with a refused merge as the Hub was last read (`tellEnded`).
+  // The pull requests whose merge asked for here was told of, "repo\nnumber" each, and whether
+  // the Hub as last read had one told of (`tellEnded`).
   const told = new Set();
+  let toldNow = false;
   // The pull requests whose merge was asked for here and not told of yet, by address.
   const awaited = new Map();
 
@@ -111,6 +113,9 @@ export function stageMerges({
     }
     if (merged.length === 0) return;
 
+    toldNow = true;
+    for (const { repoPath, number } of merged) told.add(`${repoPath}\n${number}`);
+
     // Together, as a second signal would take the place of the first.
     const [one, ...others] = merged;
     const words =
@@ -130,30 +135,31 @@ export function stageMerges({
   // Says what became of a refused merge whose pull request `hub`, just read, lists no more (closed
   // or merged on GitHub meanwhile): its page leaves with it, as after a merge that went through.
   function tellEnded(hub) {
-    told.clear();
+    toldNow = false;
     tellMerged(hub);
     for (const [id, { message, pull, refusedAt }] of ui.mergeRefusedByItem) {
       if (Date.now() - refusedAt > REFUSAL_FRESH_MS) continue;
       if (!pull || !hasLeft(hub, pull)) continue;
 
       ui.mergeRefusedByItem.delete(id);
-      told.add(pull.url);
+      toldNow = true;
       say(`PR #${pull.number} is no longer open. The merge asked for here: ${message}`, "you");
     }
   }
 
-  // Says how `item`, a Hub item whose page just left the screen by itself, ended: closed or merged
-  // elsewhere, which the events of the Hub just read name. What a merge made here ended, the
-  // pull request or an issue of it, is told of by that merge (`tellMerged`).
+  // Says how `item`, the Hub item of the page open, ended as it left GitHub's list, by a merge or
+  // a close elsewhere. A merge Postil only found on GitHub is in `mergedHere` too, and has no
+  // event. One the Hub names no end of (past the end of a long list, or closed here, which says
+  // so itself) is not told of, nor what a merge asked for here ended, an issue of it included.
   function tellGone(item) {
     const hub = ui.data;
-    if (item.synthetic || !hub || !hasLeft(hub, item) || told.has(item.url)) return;
+    if (!hub || toldNow || !hasLeft(hub, item)) return;
 
     const isPull = item.kind === "pullRequest";
-    const mergedHere = repoOf(hub, item).mergedHere ?? [];
     const pulls = isPull ? [item.number] : issueLinkedPrNumbers(item);
-    if (pulls.some((number) => mergedHere.includes(number))) return;
+    if (pulls.some((number) => told.has(`${item.repoPath}\n${number}`))) return;
 
+    const mergedHere = repoOf(hub, item).mergedHere ?? [];
     const eventKind = isPull ? "prClosedOrMerged" : "issueClosed";
     const events = (hub.events ?? []).filter(
       (event) =>
@@ -162,13 +168,16 @@ export function stageMerges({
         event.repoPath === item.repoPath,
     );
     const [last] = events.toSorted((one, other) => other.timestamp - one.timestamp);
+    const ended = pulls.some((number) => mergedHere.includes(number))
+      ? isPull
+        ? "PR merged"
+        : "Issue closed"
+      : last?.summary;
+    if (!ended) return;
+
     const url = webUrl(item.url);
     const action = url ? { label: "View on GitHub", run: () => openLink(url) } : null;
-    say(
-      `${last?.summary ?? "No longer open"} · ${item.repoName} #${item.number}: ${item.title}`,
-      "you",
-      action,
-    );
+    say(`${ended} · ${item.repoName} #${item.number}: ${item.title}`, "you", action);
   }
 
   // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as

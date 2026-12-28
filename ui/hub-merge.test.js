@@ -129,7 +129,7 @@ test("a merge asked for here is told once the Hub holds it as done, and never on
 });
 
 test("an item whose page is open is told of as it ends elsewhere, not as a merge made here ends it", (t) => {
-  const { ui, tellGone, log } = mergesOver(t);
+  const { ui, tellEnded, tellGone, awaitMerge, log } = mergesOver(t);
   const pull = {
     ...PULL,
     kind: "pullRequest",
@@ -141,6 +141,7 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
   const says = (item, { repo = {}, events = [], items = [] } = {}) => {
     log.length = 0;
     ui.data = { repos: [{ path: "/repo", selected: true, ...repo }], items, events };
+    tellEnded(ui.data);
     tellGone(item);
 
     return log.map(([, text]) => text);
@@ -161,14 +162,23 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
   ];
   assert.deepEqual(says(pull, { events }), ["PR merged · web #23: Bump serde"]);
   assert.deepEqual(says(issue, { events }), ["Issue closed · web #5: Bump serde"]);
-  assert.deepEqual(says(pull), ["No longer open · web #23: Bump serde"]);
 
-  // Listed still, its repository taken off the Hub, or ended by a merge made here.
+  // A merge Postil found on GitHub has no event, but its record.
+  const closes = { ...issue, linkedPr: { number: 23 } };
+  const repo = { mergedHere: [23] };
+  assert.deepEqual(says(pull, { repo }), ["PR merged · web #23: Bump serde"]);
+  assert.deepEqual(says(closes, { repo }), ["Issue closed · web #5: Bump serde"]);
+
+  // No end known of it (past the end of a long list), listed still, or its repository taken off.
+  assert.deepEqual(says(pull), []);
   assert.deepEqual(says(pull, { events, items: [pull] }), []);
   assert.deepEqual(says(pull, { events, repo: { selected: false } }), []);
-  assert.deepEqual(says(pull, { events, repo: { mergedHere: [23] } }), []);
-  const closes = { ...issue, linkedPr: { number: 23 } };
-  assert.deepEqual(says(closes, { events, repo: { mergedHere: [23] } }), []);
+
+  // A merge asked for here says so itself, once, whatever it ended.
+  awaitMerge(pull);
+  assert.deepEqual(says(issue, { events, repo }), ["PR #23 is merged: Bump serde"]);
+  assert.deepEqual(says(pull, { events, repo }), []);
+  assert.deepEqual(says(closes, { events, repo }), []);
 });
 
 test("a refusal is not told of a pull request merged since, from any item that shows it", async (t) => {

@@ -403,9 +403,7 @@ export function hubView({
 
     work.pruneItemMaps(model);
     const selected = work.activeUnifiedItem(model);
-    // A page the engineer leaves is no longer selected as this draws: this one left by itself.
-    if (ui.selectedId && !selected && ui.shownHubItem) tellGone(ui.shownHubItem);
-    ui.shownHubItem = selected?.hubItem ?? null;
+    tellIfGone(selected);
     keepSelection(selected);
     if (selected) work.requestThreadsForItem(selected, localPipelineIds);
     if (selected?.hubItem) settleLane(selected.hubItem, settingsView);
@@ -432,6 +430,16 @@ export function hubView({
       renderHome(dom);
       if (orphaned) focusHome(dom);
     }
+  }
+
+  // Says how the item of the open page ended, once, as GitHub lists it no more. The page goes
+  // with it, or stays for the work here on it. One the engineer left is not the selected one.
+  function tellIfGone(selected) {
+    const { id, item } = ui.listedItem ?? {};
+    const listed = selected?.hubItem?.synthetic ? null : (selected?.hubItem ?? null);
+    if (item && !listed && ui.selectedId === id) tellGone(item);
+
+    ui.listedItem = listed && { id: selected.id, item: listed };
   }
 
   // What is kept of the item open, as `selected` has it now, or null once none is.
