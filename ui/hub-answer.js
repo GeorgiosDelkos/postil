@@ -274,7 +274,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       return;
     }
 
-    const form = gateForm(pipe, `${dialogEl.id}-say`);
+    const form = gateForm(pipe, `${dialogEl.id}-say`, target.repoPath);
     panel.body.replaceChildren(...form.parts);
     const { discard, revise, approve } = gateButtons(pipe, form, target, send);
     foot([discard, revise, approve]);

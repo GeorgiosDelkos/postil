@@ -7,6 +7,7 @@ import { showToast } from "./toast.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
+import { gateComments } from "./gate-comments.js";
 import { toggleSwitch } from "./settings-controls.js";
 
 // `ui` is the view's own state; the gate keeps its drafts in `ui.gateState`.
@@ -160,7 +161,8 @@ export function planGate({
     if (!isHeld) ui.dom.drawSay(say);
 
     const prose = (text) => markdownView(text, "hub-prose");
-    const sections = [];
+    const said = isHeld ? null : gateComments(pipeline, repoRoot?.());
+    const sections = said ? [said] : [];
 
     // The card on top holds one line of it, and what is approved is read whole.
     const summary = plan?.summary?.trim() ?? "";
