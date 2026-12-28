@@ -96,9 +96,9 @@ test("laneSummary and laneLabel describe all lanes for issues and PRs", () => {
   assert.equal(laneLabel("hard"), "Hard");
   assert.equal(laneLabel("custom"), "Custom");
   assert.match(laneSummary("easy", "issue"), /no review/);
-  assert.match(laneSummary("hard", "issue"), /2 Frontier/);
-  assert.match(laneSummary("hard", "pullRequest"), /2 Frontier audits/);
-  assert.match(laneSummary("custom", "issue"), /Customized stage roster/);
+  assert.match(laneSummary("hard", "issue"), /Two agents plan/);
+  assert.match(laneSummary("hard", "pullRequest"), /Two agents review/);
+  assert.match(laneSummary("custom", "issue"), /each stage/);
 });
 
 test("applyStageOverride updates agent/model and recomputes diversity flags", () => {
@@ -127,7 +127,7 @@ test("memoryBackendSummary distinguishes local trial vault vs paid remote S3", (
       state: { kind: "ready" },
       backend: { kind: "s3", bucket: "team-vault" },
     }).detail,
-    "Remote S3 · team-vault",
+    "Remote S3, team-vault",
   );
   assert.equal(memoryBackendSummary({ state: { kind: "missing" } }).kind, "absent");
   assert.equal(

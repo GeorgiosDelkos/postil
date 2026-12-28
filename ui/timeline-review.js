@@ -217,7 +217,7 @@ export function buildReviewAndCiStage({
         prPipeline.status === "awaitingGate"
           ? "Fix PR Plan Gate awaiting approval"
           : prPipeline.writablePr
-            ? `Fixing PR · ${stage?.label ?? "Implementer"}…`
+            ? `Fixing PR, ${stage?.label ?? "Implementer"}…`
             : `${stage?.label ?? "Reviewing PR"}…`;
       subline = runAgentSubline(liveRun, stage, nowMs);
     } else if (postFix.live) {
@@ -273,9 +273,7 @@ export function buildReviewAndCiStage({
       state = "attention";
       next = "submit";
       headline =
-        n > 0
-          ? `PR review ready · ${countText(n, "finding")}`
-          : "PR review clean · ready to submit";
+        n > 0 ? `PR review ready, ${countText(n, "finding")}` : "PR review clean, ready to submit";
     } else if (ahead) {
       state = "attention";
       next = "push";
@@ -315,7 +313,7 @@ export function buildReviewAndCiStage({
     } else if (postedUnfixedFindingsCount > 0 && standing.state === "open") {
       state = "attention";
       next = "fix";
-      headline = `Review posted · ${countText(postedUnfixedFindingsCount, "finding")} to address`;
+      headline = `Review posted, ${countText(postedUnfixedFindingsCount, "finding")} to address`;
     } else if (prDraft) {
       state = "attention";
       ({ next, headline, subline } = draftSays(standing, checksRanOn(prItem)));
@@ -341,13 +339,11 @@ export function buildReviewAndCiStage({
       } else if (next === "review" && prItem.canApprove && need !== "evaluating") {
         // The engineer's own approval is what it waits for, not only someone else's.
         state = "attention";
-        headline = `${hold.says} · yours counts`;
+        headline = `${hold.says}, yours counts`;
       } else if (engineerSays === "done") {
         // Until GitHub was read after it, what GitHub makes of the approval is not known.
         const isRead = (prItem.headAsOf ?? 0) >= prItem.ownReview.at;
-        headline = isRead
-          ? "You approved it · GitHub asks for another approval"
-          : "You approved it";
+        headline = isRead ? "You approved it, GitHub asks for another approval" : "You approved it";
       }
     } else if (prOpen && hold) {
       state = hold.waits ? "active" : "attention";
@@ -360,16 +356,16 @@ export function buildReviewAndCiStage({
         state = "done";
         next = "merge";
         headline = fixedAfterReview
-          ? "Review posted & fixes pushed · ready to merge"
+          ? "Review posted & fixes pushed, ready to merge"
           : (readiness?.counts.passed ?? 0) > 0
-            ? `All clear · ${readiness.failures.detail}`
+            ? `All clear, ${readiness.failures.detail}`
             : prItem?.reviewDecision === "APPROVED"
-              ? "Review approved · ready to merge"
-              : "Reviewed · ready to merge";
+              ? "Review approved, ready to merge"
+              : "Reviewed, ready to merge";
       } else {
         ({ state, tone, next, headline } = unreviewedStands(prItem, standing));
         const passed = (readiness?.counts.passed ?? 0) > 0 && tone !== "fail";
-        if (passed) headline = `${headline} · ${readiness.failures.detail}`;
+        if (passed) headline = `${headline}, ${readiness.failures.detail}`;
       }
     } else if (prOpen) {
       state = "upcoming";
@@ -379,7 +375,7 @@ export function buildReviewAndCiStage({
 
     // Whoever asked waits for the engineer, however far an agent's review of it got.
     if (isAsked && prOpen && ["review", "submit"].includes(next)) {
-      headline = `Your review is asked for · ${headline}`;
+      headline = `Your review is asked for, ${headline}`;
     }
   }
 
@@ -416,7 +412,7 @@ function draftSays({ state, why }, ciRan) {
   if (state === "open" && why === "unpushed") {
     return {
       next: "review",
-      headline: "Draft PR · its review's fixes are not on GitHub",
+      headline: "Draft PR, its review's fixes are not on GitHub",
       subline: readyAsk,
     };
   }
@@ -426,21 +422,21 @@ function draftSays({ state, why }, ciRan) {
       return {
         next: "ready",
         headline: ciRan
-          ? "Draft PR reviewed · its checks ran · mark it ready"
-          : "Draft PR reviewed · mark ready to start CI",
+          ? "Draft PR reviewed, its checks ran, mark it ready"
+          : "Draft PR reviewed, mark ready to start CI",
         subline: "Marking it ready promotes the draft on GitHub",
       };
     case "open":
       // A review of the pull request that was not posted, behind a fix of before it.
       return {
         next: "fix",
-        headline: "Draft PR reviewed · its findings are open",
+        headline: "Draft PR reviewed, its findings are open",
         subline: readyAsk,
       };
     case "stale":
       return {
         next: "review",
-        headline: "Draft PR · reviewed before the last commits",
+        headline: "Draft PR, reviewed before the last commits",
         subline: ciRan
           ? "Review the new commits; marking it ready does not review"
           : "Review the new commits; marking it ready starts CI and does not review",
@@ -448,15 +444,15 @@ function draftSays({ state, why }, ciRan) {
     case "lane":
       return {
         next: "review",
-        headline: "Draft PR open · reviewed in the lane only",
+        headline: "Draft PR open, reviewed in the lane only",
         subline: readyAsk,
       };
     default:
       return {
         next: "review",
         headline: ciRan
-          ? "Draft PR open · review it before marking it ready"
-          : "Draft PR open · review before triggering CI",
+          ? "Draft PR open, review it before marking it ready"
+          : "Draft PR open, review before triggering CI",
         subline: readyAsk,
       };
   }
@@ -474,13 +470,13 @@ function unreviewedStands(prItem, standing) {
   if (standing.state === "open" || need === "review") {
     const why = briefOf(prItem)?.reason;
     const headline =
-      standing.state === "none" ? "Needs a review" : `${unreviewedSays(standing)} · review it`;
+      standing.state === "none" ? "Needs a review" : `${unreviewedSays(standing)}, review it`;
 
     return {
       state: "attention",
       tone: "fail",
       next: "review",
-      headline: [headline, why].filter(Boolean).join(" · "),
+      headline: [headline, why].filter(Boolean).join(", "),
     };
   }
 
@@ -493,7 +489,7 @@ function unreviewedStands(prItem, standing) {
     state: isEvaluating ? "upcoming" : "attention",
     tone: "rest",
     next: "review",
-    headline: `${unreviewedSays(standing)} · ${known}`,
+    headline: `${unreviewedSays(standing)}, ${known}`,
   };
 }
 
@@ -505,7 +501,7 @@ function askedStands(prItem, standing, hold) {
   const isApproved = prItem.reviewDecision === "APPROVED";
   const isNeeded = need === "review" && !isApproved;
   const says = isNeeded
-    ? ["Needs a review", briefOf(prItem).reason].filter(Boolean).join(" · ")
+    ? ["Needs a review", briefOf(prItem).reason].filter(Boolean).join(", ")
     : (hold?.says ??
       (isApproved
         ? "Approved on GitHub already"
@@ -582,7 +578,7 @@ export function buildMergeStage({
   const isHeld = hold && (standing !== "failing" || hold.id === "queue");
 
   let state = "upcoming";
-  let headline = "Auto-retires once merged";
+  let headline = "Not started yet";
   let subline = "";
 
   // What the lane's button says, when it is not Merge.
@@ -599,7 +595,7 @@ export function buildMergeStage({
     subline = "Apply them or clean them up";
   } else if (prMerged) {
     state = "done";
-    headline = "Merged — lifecycle complete";
+    headline = "Merged";
   } else if (prClosed) {
     // Merged or not is not known of one only gone from GitHub's list: nothing failed.
     state = prGone ? "upcoming" : "failed";
@@ -623,7 +619,7 @@ export function buildMergeStage({
     // that opened it").
     const how = MERGE_SAYS[prItem?.mergeMethod] ?? "Regular merge commit";
     if (mergesHere ?? Boolean(pr)) {
-      subline = `${how} · deletes the local branch & retires item`;
+      subline = `${how}, deletes the local branch & retires item`;
     } else if (prItem) {
       subline = how;
     }

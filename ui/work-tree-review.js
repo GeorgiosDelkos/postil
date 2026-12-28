@@ -39,7 +39,7 @@ export function peerReviewOf(id, runs) {
 // says it from their logs.
 function outcomeOf(stages, findingsCount) {
   const found = (word) =>
-    findingsCount > 0 ? `${countText(findingsCount, "finding")} · ${word}` : word;
+    findingsCount > 0 ? `${countText(findingsCount, "finding")}, ${word}` : word;
   if (stages.some(waitsForYou)) return WAITS_FOR_YOU;
   if (stages.some(isLive)) return { icon: "working", tone: "live", label: "Reviewing…" };
 
@@ -99,7 +99,7 @@ function reviewerLeaf(parentKey, threadId, stage, reviewers) {
     parentKey,
     kind: "review-stage",
     depth: 2,
-    label: `${reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
+    label: `${reviewer ?? ""}. ${stage.agent || "Reviewer"}, ${role}`,
     sub: stage.id,
     badge: stage.id,
     ...runMark(stage),

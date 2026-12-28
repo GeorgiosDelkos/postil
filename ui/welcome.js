@@ -1,21 +1,17 @@
 // The projects screen.
 //
-// One window shows one project. Without one, or to switch, this screen opens like a book: on
-// the left page the greeting and the day's quote, on the right the projects as a table of
-// contents, the open one lit by how it stands, and Open a folder; a folder dropped on the
-// window opens too. Opening another project replaces the current one in the Rust process; the
-// page then reloads, which resets everything it drew.
+// One window shows one project. Without one, or to switch, this screen lists the projects, the
+// open one first with how it stands, and Open a folder; a folder dropped on the window opens too.
+// Opening another project replaces the current one in the Rust process; the page then reloads,
+// which resets everything it drew.
 
-import { $, el } from "./dom.js";
+import { $ } from "./dom.js";
 import { showToast } from "./toast.js";
 import { welcomeMessage } from "./welcome-message.js";
 import { projectList } from "./welcome-projects.js";
-import { dailyFallbackQuote, dayLine, nextFallbackQuote, partOfDay } from "./welcome-quotes.js";
 
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
-// How long the screen's parts take to come in as it shows (cockpit.css, `.is-arriving`).
-const ARRIVE_MS = 900;
 
 // `state` is the page's state: the screen reads `projectOpen` and `repo`, and sets
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
@@ -36,15 +32,8 @@ export function welcomeScreen({
   onQuestionDropped = () => {},
   onRecentRemoved = () => {},
   onToggle = () => {},
-  loadQuote = null,
   projectState = () => ({ tone: "work", text: "" }),
 }) {
-  let userName = null;
-  let currentQuote = dailyFallbackQuote();
-  let quoteLoadedOnce = false;
-  let quoteBusy = false;
-  let arriving = null;
-
   const message = welcomeMessage({ onDropped: onQuestionDropped });
   const projects = projectList({
     state,
@@ -53,7 +42,6 @@ export function welcomeScreen({
     openProject: (path) => requestProject("api/open", path),
     chooseFolder,
     goBack: () => hideWelcome(),
-    onRead: drawGreeting,
     onRemoved: onRecentRemoved,
   });
 
@@ -177,85 +165,14 @@ export function welcomeScreen({
     return state.switching;
   }
 
-  function drawGreeting() {
-    // Nowhere yet, before the first project.
-    const [said, mark] = projects.isEmpty() ? ["Welcome", "."] : ["Where were we", "?"];
-    $("welcome-title").textContent = userName ? `${said}, ${userName}${mark}` : `${said}${mark}`;
-    drawQuote();
-  }
-
-  // The quote as an epigraph: its words, who said them, and that another can be asked for.
-  // Drawn only when it changed, so that what comes in with it comes in once.
-  let quoteDrawn = null;
-  function drawQuote() {
-    const words = `${currentQuote.quote}\n${currentQuote.author}`;
-    if (quoteDrawn === words) return;
-
-    quoteDrawn = words;
-    const by = el("span", "welcome-quote-by");
-    by.append(
-      el("span", "welcome-quote-author", `— ${currentQuote.author}`),
-      el("span", "welcome-quote-more", "Another"),
-    );
-    $("welcome-quote").replaceChildren(
-      el("span", "welcome-quote-text", `“${currentQuote.quote}”`),
-      by,
-    );
-  }
-
-  // The hour colours the page, and the day stands over the greeting.
-  function drawDay(now = new Date()) {
-    const part = partOfDay(now);
-    for (const each of ["morning", "afternoon", "evening", "night"]) {
-      welcomeEl.classList.remove(`at-${each}`);
-    }
-
-    welcomeEl.classList.add(`at-${part}`);
-    $("welcome-day").textContent = dayLine(now);
-  }
-
-  // Reads the day's quote, or with `fresh` another; one of the page's own without an answer.
-  async function refreshQuote({ fresh = false } = {}) {
-    if (quoteBusy) return;
-
-    quoteBusy = true;
-    let data = null;
-    try {
-      data = await loadQuote?.({ fresh });
-      quoteLoadedOnce = true;
-    } catch {
-      // The page has quotes of its own.
-    }
-
-    quoteBusy = false;
-    if (data?.userName) userName = data.userName;
-    if (data?.quote && data?.author) currentQuote = { quote: data.quote, author: data.author };
-    else if (fresh) currentQuote = nextFallbackQuote(currentQuote.quote);
-
-    drawGreeting();
-  }
-
   function showWelcome() {
     leaveFocus();
     document.body.classList.add("welcome-mode");
     document.body.classList.toggle("no-project", !state.projectOpen);
-    const wasHidden = welcomeEl.hidden;
     welcomeEl.hidden = false;
 
     // A question hidden with the screen (a draft to save first) still stands.
     message.showStanding();
-    // The parts come in one after another, once: what is drawn again later stands still, as
-    // does a screen shown again while it shows (an open that failed).
-    if (wasHidden) {
-      welcomeEl.classList.add("is-arriving");
-      clearTimeout(arriving);
-      arriving = setTimeout(() => welcomeEl.classList.remove("is-arriving"), ARRIVE_MS);
-      arriving.unref?.();
-    }
-
-    drawDay();
-    drawGreeting();
-    if (loadQuote && !quoteLoadedOnce) void refreshQuote();
     // With no project open, the list waits to be read: Open a folder alone would look like a
     // first run for a moment.
     if (projects.isKnown() || state.projectOpen) projects.draw();
@@ -269,8 +186,6 @@ export function welcomeScreen({
   // `keepQuestion` hid it for), nor while an answer is on its way: its outcome decides.
   function hideWelcome({ keepQuestion = false } = {}) {
     const wasShown = !welcomeEl.hidden;
-    clearTimeout(arriving);
-    welcomeEl.classList.remove("is-arriving");
     if (!keepQuestion && wasShown && !state.switching) message.drop();
     document.body.classList.remove("welcome-mode");
     welcomeEl.hidden = true;
@@ -281,7 +196,6 @@ export function welcomeScreen({
     codeEl.focus();
   }
 
-  $("welcome-quote").addEventListener("click", () => void refreshQuote({ fresh: true }));
   const openSwitcher = () => {
     onBeforeShow();
     showWelcome();

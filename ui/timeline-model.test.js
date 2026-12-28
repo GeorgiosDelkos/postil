@@ -61,7 +61,6 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   );
   assert.equal(evaluating.defaultStageId, "triage");
   assert.equal(evaluating.stages[0].state, "active");
-  assert.equal(evaluating.stages[0].subline, "Updated 2m ago");
   assert.equal(evaluating.stages[0].headline, "Evaluating issue against codebase…");
 
   const possiblyFixed = buildItemTimeline(
@@ -185,7 +184,7 @@ test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open
   assert.equal(livePerm.defaultStageId, "implement");
   assert.equal(livePerm.stages[2].state, "attention");
   assert.match(livePerm.stages[2].headline, /cargo test --locked/);
-  assert.match(livePerm.stages[2].subline, /Claude · opus · 2m 5s/);
+  assert.match(livePerm.stages[2].subline, /Claude, opus, 2m 5s/);
 
   // 4. Pre-PR live peer review is reachable (does NOT get hijacked as Implement follow-up).
   const prePrReview = buildItemTimeline(
@@ -639,7 +638,7 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
   assert.equal(staleFix.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.equal(staleFix.stages.find((s) => s.id === "merge").state, "upcoming");
 
-  // Issue with linked PR running writable Fix PR shows "Fixing PR · Implementer…" and
+  // Issue with linked PR running writable Fix PR shows "Fixing PR, Implementer…" and
   // "Review: 2 findings" (never stale "Applying PR follow-up fixes…" or "Review: Not reviewed").
   const issueFixingPr = buildItemTimeline(
     issueItem({
@@ -676,7 +675,7 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
   );
   const reviewStage = issueFixingPr.stages.find((s) => s.id === "review_ci");
   assert.equal(reviewStage.state, "active");
-  assert.equal(reviewStage.headline, "Fixing PR · Implementer…");
+  assert.equal(reviewStage.headline, "Fixing PR, Implementer…");
   assert.deepEqual(
     [reviewStage.review.state, reviewStage.review.findings],
     ["open", 2],
@@ -728,7 +727,7 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
 
   const fresh = review(item());
   assert.equal(fresh.state, "attention");
-  assert.equal(fresh.headline, "Draft PR open · review before triggering CI");
+  assert.equal(fresh.headline, "Draft PR open, review before triggering CI");
   assert.match(fresh.subline, /starts CI; it does not review/);
 
   // Reviewed on GitHub, or by a read-only review here that was posted clean: Mark ready is next,
@@ -747,7 +746,7 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   ]) {
     const stage = review(reviewed);
     assert.equal(stage.state, "attention");
-    assert.equal(stage.headline, "Draft PR reviewed · mark ready to start CI");
+    assert.equal(stage.headline, "Draft PR reviewed, mark ready to start CI");
     assert.equal(stage.next, "ready");
     assert.equal(stage.review.state, "done");
   }
@@ -779,10 +778,10 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
     checks: [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }],
   };
   const ranFresh = review(item({ hubItem: ran }));
-  assert.equal(ranFresh.headline, "Draft PR open · review it before marking it ready");
+  assert.equal(ranFresh.headline, "Draft PR open, review it before marking it ready");
   assert.equal(ranFresh.subline, "Marking it ready does not review");
   const ranReviewed = review(item({ hubItem: { ...ran, reviewDecision: "APPROVED" } }));
-  assert.equal(ranReviewed.headline, "Draft PR reviewed · its checks ran · mark it ready");
+  assert.equal(ranReviewed.headline, "Draft PR reviewed, its checks ran, mark it ready");
   assert.equal(ranReviewed.next, "ready");
 
   // Skipped checks did not run (Postil's own workflows skip drafts): CI still starts on ready.
@@ -790,13 +789,13 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   const skippedReviewed = review(
     item({ hubItem: { ...draft, checks: [skipped], reviewDecision: "APPROVED" } }),
   );
-  assert.equal(skippedReviewed.headline, "Draft PR reviewed · mark ready to start CI");
+  assert.equal(skippedReviewed.headline, "Draft PR reviewed, mark ready to start CI");
   const skippedFresh = review(item({ hubItem: { ...draft, checks: [skipped] } }));
   assert.equal(skippedFresh.subline, "Marking it ready starts CI; it does not review");
   const mixed = { ...ran, checks: [skipped, ...ran.checks], reviewDecision: "APPROVED" };
   assert.equal(
     review(item({ hubItem: mixed })).headline,
-    "Draft PR reviewed · its checks ran · mark it ready",
+    "Draft PR reviewed, its checks ran, mark it ready",
   );
 
   assert.equal(reviewStanding().state, "none");
@@ -937,13 +936,13 @@ test("the Review stage says what it waits for, and never Mark ready over an open
   assert.deepEqual(says(review(item({ postFixReview: chain(), workAt: 1 }))), [
     "ready",
     "done",
-    "Draft PR reviewed · mark ready to start CI",
+    "Draft PR reviewed, mark ready to start CI",
   ]);
   // The work was changed after the review: it is reviewed again before it is marked ready.
   assert.deepEqual(says(review(item({ postFixReview: chain(), workAt: 3 }))), [
     "review",
     "stale",
-    "Draft PR · reviewed before the last commits",
+    "Draft PR, reviewed before the last commits",
   ]);
 
   // What the review found is next, and old findings are no longer what the stage says.
@@ -967,7 +966,7 @@ test("the Review stage says what it waits for, and never Mark ready over an open
   assert.deepEqual(says(review(lane)), [
     "review",
     "lane",
-    "Draft PR open · reviewed in the lane only",
+    "Draft PR open, reviewed in the lane only",
   ]);
 
   // The Hub linked the issue to another pull request than its thread opened: the thread's
@@ -1057,7 +1056,7 @@ test("failing checks come before what a review of the pull request left to do", 
 
   assert.equal(
     reviewOfPr(openPr("SUCCESS", { pipeline: readerOf("completed") })).headline,
-    "PR review ready · 1 finding",
+    "PR review ready, 1 finding",
   );
 
   // Conflicts lead the same way.
@@ -1220,8 +1219,8 @@ test("commits made on a head the pull request moved on from lead to no push", ()
   // Out of date, the item waits for what the pull request does, as one with nothing to push:
   // as one whose head is the tip, pushed from elsewhere.
   const says = (stage) => [stage.next, stage.headline];
-  assert.deepEqual(says(at("ddd")), ["review", "Not reviewed · Not evaluated"]);
-  assert.deepEqual(says(at("ccc")), ["review", "Not reviewed · Not evaluated"]);
+  assert.deepEqual(says(at("ddd")), ["review", "Not reviewed, Not evaluated"]);
+  assert.deepEqual(says(at("ccc")), ["review", "Not reviewed, Not evaluated"]);
 });
 
 // #246: a ready pull request whose checks pass and that nobody reviewed does not show its Review
@@ -1248,7 +1247,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   const merge = unreviewed.stages.find((s) => s.id === "merge");
   assert.deepEqual([review.state, review.tone, review.next], ["attention", "rest", "review"]);
   assert.equal(review.review.state, "none");
-  assert.match(review.headline, /^Not reviewed · Not evaluated · /);
+  assert.match(review.headline, /^Not reviewed, Not evaluated, /);
   assert.equal(merge.state, "upcoming");
   assert.equal(unreviewed.defaultStageId, "review_ci");
 
@@ -1269,7 +1268,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   assert.deepEqual(says(needed), ["attention", "fail", "review", "review_ci"]);
   assert.equal(
     needed.stages.find((s) => s.id === "review_ci").headline,
-    "Needs a review · Changes a workflow",
+    "Needs a review, Changes a workflow",
   );
   assert.deepEqual(says(evaluated(false)), ["done", null, "merge", "merge"]);
   assert.deepEqual(says(evaluated(false, { checks: [] })), ["done", null, "merge", "merge"]);
@@ -1315,10 +1314,10 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   assert.deepEqual(says(askedOf(false)), waits);
   assert.deepEqual(says(askedOf(false, evaluating)), waits);
   assert.deepEqual(says(askedOf(true)), ["attention", "fail", "review", "review_ci"]);
-  assert.equal(reviewSays(askedOf(false)), "Your review is asked for · Found trivial");
+  assert.equal(reviewSays(askedOf(false)), "Your review is asked for, Found trivial");
   assert.equal(
     reviewSays(askedOf(true)),
-    "Your review is asked for · Needs a review · Changes a workflow",
+    "Your review is asked for, Needs a review, Changes a workflow",
   );
 
   // So it does whatever was said before, by them or by others, and whatever else holds it back.
@@ -1333,7 +1332,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   ]) {
     const item = askedOf(false, extra);
     assert.deepEqual(says(item), waits, why);
-    assert.equal(reviewSays(item), `Your review is asked for · ${why}`);
+    assert.equal(reviewSays(item), `Your review is asked for, ${why}`);
     assert.equal(item.stages.find((s) => s.id === "review_ci").reviewed, false, why);
   }
 
@@ -1348,7 +1347,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
   assert.equal(reviewSays(approvedByYou), "You approved it", "GitHub was not read since");
   assert.equal(
     reviewSays(evaluated(false, { ...trivial, ownReview, headAsOf: 101 })),
-    "You approved it · GitHub asks for another approval",
+    "You approved it, GitHub asks for another approval",
   );
 
   // With a review of Postil's under way or not posted, it says so too.
@@ -1401,7 +1400,7 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
     [asked.state, asked.next, asked.review.state, asked.review.why],
     ["attention", "review", "open", "changes"],
   );
-  assert.match(asked.headline, /^Changes requested · /);
+  assert.match(asked.headline, /^Changes requested, /);
 });
 
 // #247: a pull request's own Merge stage says what its dock's Merge does: by the work that opened
@@ -1425,7 +1424,7 @@ test("a pull request's Merge stage says what its merge does as its dock does it"
     ...extra,
   });
   const subline = (item) => buildItemTimeline(item).stages.find((s) => s.id === "merge").subline;
-  const postil = "Regular merge commit · deletes the local branch & retires item";
+  const postil = "Regular merge commit, deletes the local branch & retires item";
   const byNumber = "Regular merge commit";
   assert.equal(subline(pr({ openedBy: { id: "R57", status: "completed" } })), postil);
   assert.equal(
@@ -1561,7 +1560,7 @@ test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)"
     const discarded = buildItemTimeline(item);
     assert.equal(discarded.defaultStageId, "triage");
     assert.equal(discarded.needsAttention, false);
-    assert.equal(discarded.stages[0].headline, "Ready to plan or implement");
+    assert.equal(discarded.stages[0].headline, "Ready to plan or build");
     assert.equal(discarded.stages[1].state, "upcoming");
     assert.equal(discarded.stages[1].headline, "Plan discarded (Hard lane, R6)");
     for (const stage of discarded.stages.slice(2)) assert.equal(stage.state, "upcoming");
@@ -1626,7 +1625,7 @@ test("a lane discarded while it built leaves the issue to start afresh, unless i
       const timeline = buildItemTimeline(item);
       assert.equal(timeline.defaultStageId, "triage");
       assert.equal(timeline.needsAttention, false);
-      assert.equal(timeline.stages[0].headline, "Ready to plan or implement");
+      assert.equal(timeline.stages[0].headline, "Ready to plan or build");
       const build = timeline.stages.find((stage) => stage.id === "implement");
       assert.equal(build.state, "upcoming");
       assert.equal(build.headline, said);
@@ -1639,7 +1638,7 @@ test("a lane discarded while it built leaves the issue to start afresh, unless i
     issueItem({ pipeline: middle, thread: { id: "R7", state: "open" } }),
   );
   assert.equal(onlyStopped.defaultStageId, "implement");
-  assert.equal(onlyStopped.stages[2].headline, "Implementation stopped");
+  assert.equal(onlyStopped.stages[2].headline, "Build stopped");
 
   // A lane whose thread opened a pull request keeps its stages, merged with cleanup or not.
   const opened = buildItemTimeline(

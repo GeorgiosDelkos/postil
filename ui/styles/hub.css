@@ -141,13 +141,6 @@ body.hub-mode > .divider {
   border-top: 0;
 }
 
-.hub-eval-top-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
 .hub-eval-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -278,8 +271,6 @@ body.hub-mode > .divider {
 .hub-banner {
   padding: 10px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--attention-border);
-  border-left: 3px solid var(--attention);
   background: var(--note-wash);
   color: var(--text);
   font-size: var(--fs-sm);
@@ -296,30 +287,15 @@ body.hub-mode > .divider {
 }
 
 .hub-banner.tone-info {
-  border-color: var(--info-border);
-  border-left-color: var(--info);
   background: var(--info-wash);
 }
 
 .hub-banner.tone-done {
-  border-color: var(--accent-border);
-  border-left-color: var(--added);
   background: var(--added-wash);
 }
 
 .hub-banner.tone-error {
-  border-color: var(--removed-border);
-  border-left-color: var(--removed);
   background: var(--removed-wash);
-}
-
-.hub-label-chip {
-  font-size: var(--fs-xs);
-  padding: 0 5px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border);
-  background: var(--canvas);
-  color: var(--text-muted);
 }
 
 .hub-subhead {
@@ -334,24 +310,6 @@ body.hub-mode > .divider {
   padding: 8px var(--card-pad-x);
   border-radius: var(--radius-md);
   background: var(--card);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-}
-
-.hub-eval-card.tone-attention {
-  border-left-color: var(--attention);
-}
-
-.hub-eval-card.tone-note {
-  border-left-color: var(--note);
-}
-
-.hub-eval-card.tone-accent {
-  border-left-color: var(--accent);
-}
-
-.hub-eval-card.tone-muted {
-  border-left-color: var(--border-strong);
 }
 
 .hub-eval-top {
@@ -360,60 +318,6 @@ body.hub-mode > .divider {
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
-}
-
-.hub-eval-score {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-soft);
-}
-
-.hub-eval-score.tone-attention {
-  color: var(--attention);
-}
-
-.hub-eval-score.tone-note {
-  color: var(--note);
-}
-
-.hub-eval-score.tone-accent {
-  color: var(--accent);
-}
-
-.hub-score-track {
-  width: 44px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-  display: inline-flex;
-}
-
-.hub-score-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-.hub-score-fill.tone-attention {
-  background: var(--attention);
-}
-
-.hub-score-fill.tone-note {
-  background: var(--note);
-}
-
-.hub-score-fill.tone-accent {
-  background: var(--accent);
-}
-
-.hub-score-fill.tone-muted {
-  background: var(--text-muted);
 }
 
 .hub-insp-text {
@@ -859,10 +763,10 @@ body.hub-mode > .divider {
 .hub-prose .md-quote,
 .run-message .md-quote {
   margin: 0 0 12px;
-  padding: 8px 14px;
-  border-left: 3px solid var(--accent-border);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  background: var(--surface);
+  padding: 0 14px;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0;
+  background: none;
   color: var(--text-soft);
 }
 
@@ -1061,12 +965,10 @@ body.hub-mode > .divider {
 }
 
 /* GitHub's five standard alerts ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) plus
-   Postil's [!INFO] extension: semantic wash fills, left accent bar, and aligned title badges. */
+   Postil's [!INFO] extension: a wash in the colour of its kind, and its title with a mark. */
 .hub-prose .md-alert,
 .run-message .md-alert {
   padding: 11px 14px;
-  border: 1px solid var(--info-border);
-  border-left: 3px solid var(--info);
   border-radius: var(--radius-sm);
   background: var(--info-wash);
   color: var(--text);
@@ -1103,8 +1005,6 @@ body.hub-mode > .divider {
 .run-message .md-alert-note,
 .hub-prose .md-alert-info,
 .run-message .md-alert-info {
-  border-color: var(--info-border);
-  border-left-color: var(--info);
   background: var(--info-wash);
 }
 
@@ -1117,8 +1017,6 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-tip,
 .run-message .md-alert-tip {
-  border-color: var(--accent-border);
-  border-left-color: var(--added);
   background: var(--added-wash);
 }
 
@@ -1129,13 +1027,11 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-tip .md-alert-title::before,
 .run-message .md-alert-tip .md-alert-title::before {
-  content: "✦";
+  content: "✓";
 }
 
 .hub-prose .md-alert-important,
 .run-message .md-alert-important {
-  border-color: var(--map-border);
-  border-left-color: var(--map);
   background: var(--map-wash);
 }
 
@@ -1151,8 +1047,6 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-warning,
 .run-message .md-alert-warning {
-  border-color: var(--attention-border);
-  border-left-color: var(--note);
   background: var(--note-wash);
 }
 
@@ -1169,8 +1063,6 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-caution,
 .run-message .md-alert-caution {
-  border-color: var(--removed-border);
-  border-left-color: var(--removed);
   background: var(--removed-wash);
 }
 
@@ -1388,8 +1280,6 @@ body.hub-mode > .divider {
   padding: 8px var(--card-pad-x);
   border-radius: var(--radius-md);
   background: var(--card);
-  border: 1px solid var(--border);
-  border-left: 2px solid var(--accent);
   font-size: var(--fs-sm);
 }
 
@@ -1437,24 +1327,18 @@ body.hub-mode > .divider {
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
 }
 
 .hub-ai-rel.tone-done {
   color: var(--added);
-  border-color: var(--added);
 }
 
 .hub-ai-rel.tone-attention {
   color: var(--attention);
-  border-color: var(--attention);
 }
 
 .hub-ai-rel.tone-note {
   color: var(--note);
-  border-color: var(--note);
 }
 
 .hub-ai-rel.tone-muted {
@@ -1463,7 +1347,6 @@ body.hub-mode > .divider {
 
 .hub-ai-eval-meta {
   color: var(--text-muted);
-  font-family: var(--font-mono);
 }
 
 .hub-ai-eval-summary {
@@ -1586,7 +1469,6 @@ body.hub-mode > .divider {
 }
 
 .plan-verdict {
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--note);
@@ -1720,7 +1602,6 @@ body.hub-mode > .divider {
   padding: 0 6px;
   color: var(--removed);
   font-size: var(--fs-xs);
-  font-weight: 600;
 }
 
 /* Close-issue action strip inside Triage AI evaluation card */

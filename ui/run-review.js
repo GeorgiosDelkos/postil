@@ -188,7 +188,7 @@ export function reviewOutcome(review) {
     return {
       icon: "failed",
       tone: "failed",
-      label: found > 0 ? `${countText(found, "finding")} · Failed` : "Failed",
+      label: found > 0 ? `${countText(found, "finding")}, Failed` : "Failed",
       emptyMessage: "Review failed before finishing. Click a reviewer to inspect its log.",
     };
   }
@@ -197,7 +197,7 @@ export function reviewOutcome(review) {
     return {
       icon: "stopped",
       tone: "attention",
-      label: found > 0 ? `${countText(found, "finding")} · Stopped` : "Stopped",
+      label: found > 0 ? `${countText(found, "finding")}, Stopped` : "Stopped",
       emptyMessage: "Review stopped before finishing. Click a reviewer to inspect its log.",
     };
   }

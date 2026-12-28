@@ -28,7 +28,7 @@ export function changesHunks({ view, viewEl, noteCard, commentCard, openMemory, 
       for (const link of viewEl.querySelectorAll(".finding-memory[data-memory-id]")) {
         const id = link.dataset.memoryId;
         const summary = cited.summary(id);
-        const text = summary ? `${id} · ${summary}` : id;
+        const text = summary ? `${id}: ${summary}` : id;
         if (link.textContent !== text) link.textContent = text;
       }
     },
@@ -78,7 +78,7 @@ export function changesHunks({ view, viewEl, noteCard, commentCard, openMemory, 
       count > LINES_SHOWN
         ? `${LINES_SHOWN} ${collapsed ? "" : "more "}of ${count} lines`
         : `${collapsed ? "" : "the other "}${countText(count, "line")}`;
-    const words = [`Show ${next}`, ...hidden].join(" · ");
+    const words = [`Show ${next}`, ...hidden].join(", ");
     const button = plainButton("button changes-more", words);
     button.addEventListener("click", more);
 

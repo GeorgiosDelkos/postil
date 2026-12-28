@@ -96,7 +96,7 @@ export function stagePages({
   // page goes with the merge, and what the engineer wrote on it.
   const mergeQuestion = (prItem) =>
     prItem?.kind === "pullRequest" && isUnposted(prItem)
-      ? "Your review is not posted · merge"
+      ? "Merge without posting your review"
       : null;
 
   // Draws `stage` of item `selected`, and its actions in the dock: Next with none.
@@ -301,7 +301,7 @@ export function stagePages({
           ? `PR #${pr.number} is open${pr.isDraft ? ", a draft" : ""}`
           : "A pull request is open",
         hint: prHub
-          ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
+          ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)}, +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
           : "Its checks and its review are in the next stage.",
         primaryLabel: "Review and CI",
         onPrimary: () => jump("review_ci"),

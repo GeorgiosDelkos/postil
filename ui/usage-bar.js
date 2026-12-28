@@ -158,7 +158,7 @@ export function usageBar({ stripEl, openUsage }) {
         isUnknown: !text,
         says: [text || unknownSays(agent), text && lastReadText(agent.quota), hidden?.text]
           .filter(Boolean)
-          .join(" · "),
+          .join(", "),
       };
     });
     const key = JSON.stringify(rings);
@@ -173,7 +173,7 @@ export function usageBar({ stripEl, openUsage }) {
     const ring = el("span", `quota-ring tone-${tone}${isUnknown ? " is-unknown" : ""}`);
     if (left !== null) ring.append(ringSvg(left));
     ring.append(agentLogoIcon(name) ?? el("span", "", name[0]));
-    ring.title = `${name} · ${says}`;
+    ring.title = `${name}, ${says}`;
 
     return ring;
   }

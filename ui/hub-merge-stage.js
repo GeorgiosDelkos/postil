@@ -66,7 +66,7 @@ export function summarizeMergeCodeReview(
   if (findings > 0) {
     const word = findings === 1 ? "finding" : "findings";
 
-    return { value: `Review posted · ${findings} ${word}`, tone: "attention" };
+    return { value: `Review posted, ${findings} ${word}`, tone: "attention" };
   }
 
   if (submitted) return { value: "Review posted", tone: "attention" };
@@ -271,7 +271,7 @@ function checksLamp(prHub) {
   // Neither passed nor failed: skipped, or ended with no result (`mergeHold`).
   const rest = checks.length - passed;
   if (passed > 0) {
-    return { value: `${passed} pass${rest > 0 ? ` · ${rest} not run` : ""}`, tone: "done" };
+    return { value: `${passed} pass${rest > 0 ? `, ${rest} not run` : ""}`, tone: "done" };
   }
 
   if (rest > 0) return { value: `${rest} not run`, tone: "neutral" };

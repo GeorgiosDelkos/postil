@@ -119,12 +119,12 @@ describe("buildWorkTree", () => {
       }),
     });
     const said = new Map(tree.allRoots.map((node) => [node.key, node.sub]));
-    assert.equal(said.get("thread:R1"), "Claude · Applied");
-    assert.equal(said.get("thread:R2"), "Claude · Discarded");
-    assert.equal(said.get("thread:R3"), "Claude · Done");
+    assert.equal(said.get("thread:R1"), "Claude, Applied");
+    assert.equal(said.get("thread:R2"), "Claude, Discarded");
+    assert.equal(said.get("thread:R3"), "Claude, Done");
     assert.ok(!said.get("thread:R4").includes("Applied"), said.get("thread:R4"));
-    assert.equal(said.get("thread:R5"), "Claude · PR merged");
-    assert.equal(said.get("thread:R6"), "Claude · PR closed");
+    assert.equal(said.get("thread:R5"), "Claude, PR merged");
+    assert.equal(said.get("thread:R6"), "Claude, PR closed");
     assert.ok(!said.get("thread:R7").includes("Applied"), said.get("thread:R7"));
   });
 
@@ -342,13 +342,13 @@ describe("a pull request reviewed more than once", () => {
     assert.deepEqual(
       tree.openPrs.map((n) => [n.key, n.sub]),
       [
-        ["pipeline:R50", "PR #7 · Reviewed · Open PR"],
-        ["pipeline:R40", "PR #143 · Reviewed · Open PR"],
+        ["pipeline:R50", "PR #7, Reviewed, Open PR"],
+        ["pipeline:R40", "PR #143, Reviewed, Open PR"],
       ],
     );
     assert.deepEqual(
       tree.done.map((n) => [n.key, n.sub]),
-      [["pipeline:R20", "PR #143 · Earlier review"]],
+      [["pipeline:R20", "PR #143, Earlier review"]],
     );
     assert.equal(tree.openPrsCount, 2);
   });
@@ -420,7 +420,7 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     });
     const idleTree = buildWorkTree({ pipelines: [decisionPipe] });
     assert.equal(idleTree.needsYou.length, 1);
-    assert.equal(idleTree.needsYou[0].sub, "Issue #142 · Needs Decision");
+    assert.equal(idleTree.needsYou[0].sub, "Issue #142, Needs Decision");
 
     const busyTree = buildWorkTree({
       pipelines: [decisionPipe],
@@ -627,13 +627,13 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.deepEqual(
       tree.needsYou.map((n) => [n.key, n.sub]),
       [
-        ["pipeline:R71", "Issue #71 · Review & push"],
-        ["pipeline:R70", "Issue #70 · Open draft PR"],
+        ["pipeline:R71", "Issue #71, Review & push"],
+        ["pipeline:R70", "Issue #70, Open draft PR"],
       ],
     );
     assert.deepEqual(
       tree.openPrs.map((n) => [n.key, n.sub]),
-      [["pipeline:R72", "Issue #72 · Draft PR"]],
+      [["pipeline:R72", "Issue #72, Draft PR"]],
     );
 
     // A thread still where it started has no commit: no pull request is offered for it.
@@ -645,7 +645,7 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.deepEqual(unchanged.needsYou, []);
     assert.deepEqual(
       unchanged.allRoots.map((n) => [n.key, n.sub]),
-      [["pipeline:R70", "Issue #70 · No changes"]],
+      [["pipeline:R70", "Issue #70, No changes"]],
     );
     assert.equal(tree.done.length, 0);
   });

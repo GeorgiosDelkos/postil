@@ -422,7 +422,7 @@ test("a memory's body is drawn as text, never HTML, and cut at 64 KiB", () =>
       const tags = new Set([...dialogEl.nodes()].map((node) => node.tagName));
       for (const tag of ["IMG", "A", "SCRIPT"]) assert.ok(!tags.has(tag), `no ${tag}`);
       assert.ok(dialogEl.text.includes("<img src=x onerror=alert(1)>"), "shown as text");
-      assert.ok(dialogEl.text.includes("Remember · 5CrAuthor · anchored in the vault"));
+      assert.ok(dialogEl.text.includes("Remember, 5CrAuthor, anchored in the vault"));
       assert.ok(!dialogEl.text.includes("Cut at"));
 
       dialog.open("mem_01BIG");
@@ -698,7 +698,7 @@ test("a finding's memory shows its id, then its summary once read, and opens it"
         opened.push(id),
       );
       assert.equal(named.tagName, "BUTTON");
-      assert.equal(named.textContent, "mem_01A · a.rs parses lazily");
+      assert.equal(named.textContent, "mem_01A: a.rs parses lazily");
       assert.equal(named.attributes.get("data-memory"), "mem_01A");
       named.click();
       assert.deepEqual(opened, ["mem_01A"]);
@@ -755,7 +755,7 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
     async (asked) => {
       const dialogEl = new FakeElement("dialog");
       const { dialog, told } = rememberOn(dialogEl);
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", path: "a.txt", body: "keep it short" });
+      dialog.open({ note: "N1", where: "N1, a.txt:1", path: "a.txt", body: "keep it short" });
       assert.equal(dialogEl.open, true);
       assert.ok(dialogEl.text.includes("Drafting from the thread…"));
       await settle();
@@ -891,7 +891,7 @@ test("a Save still pending when its dialog closes goes on, and says how it went"
       for (const expected of ["saved", "failed"]) {
         const dialogEl = new FakeElement("dialog");
         const { dialog, told } = rememberOn(dialogEl);
-        dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "" });
+        dialog.open({ note: "N1", where: "N1, a.txt:1", body: "" });
         await settle();
         one(dialogEl, "remember-save").click();
         await settle();
@@ -939,7 +939,7 @@ test("a check that cannot run leaves Save, and a near-duplicate offers Save anyw
       const dialogEl = new FakeElement("dialog");
       // No origin remote: the whole team's memory is the only scope.
       const { dialog, told } = rememberOn(dialogEl, null);
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "never sent" });
+      dialog.open({ note: "N1", where: "N1, a.txt:1", body: "never sent" });
       await settle();
       assert.equal(one(dialogEl, "remember-body").value, "never sent");
       assert.ok(dialogEl.text.includes("A summary is checked once written."));
@@ -994,7 +994,7 @@ test("a draft that fails falls back to the note's text, and closing early stops 
     async (asked) => {
       const dialogEl = new FakeElement("dialog");
       const { dialog } = rememberOn(dialogEl);
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+      dialog.open({ note: "N1", where: "N1, a.txt:1", body: "keep it short" });
       await settle();
       assert.equal(one(dialogEl, "remember-body").value, "keep it short");
       assert.equal(
@@ -1009,7 +1009,7 @@ test("a draft that fails falls back to the note's text, and closing early stops 
 
       // Closed while the agent drafts: its run is stopped, and no poll follows.
       draft = null;
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+      dialog.open({ note: "N1", where: "N1, a.txt:1", body: "keep it short" });
       await settle();
       dialogEl.close();
       await settle();
@@ -1036,7 +1036,7 @@ test("a draft given up on, unread or out of time, stops its run", async () => {
   const stopped = async (asked, problem) => {
     const dialogEl = new FakeElement("dialog");
     const { dialog } = rememberOn(dialogEl);
-    dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+    dialog.open({ note: "N1", where: "N1, a.txt:1", body: "keep it short" });
     await settle();
     assert.equal(one(dialogEl, "run-notice").textContent, `No draft: ${problem}`);
     const cancels = asked.bodies.filter((body, at) => asked[at] === "POST api/run/cancel");
@@ -1076,7 +1076,7 @@ test("closing before the draft's start is answered stops the run it started", ()
     async (asked) => {
       const dialogEl = new FakeElement("dialog");
       const { dialog, told } = rememberOn(dialogEl);
-      dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+      dialog.open({ note: "N1", where: "N1, a.txt:1", body: "keep it short" });
       dialogEl.close();
       await settle();
       const cancel = asked.indexOf("POST api/run/cancel");

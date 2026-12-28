@@ -40,7 +40,7 @@ const STATUS = {
 // `reviewed` is whether a review of it as it is now is done, which ends the question.
 export function verdictOf(item, reviewed = false) {
   const asked = isReviewAsked(item) ? "Your review is asked for" : "";
-  const why = [asked, briefOf(item)?.reason].filter(Boolean).join(" · ");
+  const why = [asked, briefOf(item)?.reason].filter(Boolean).join(", ");
   if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
 
   const failed = item.aiEvalError ?? "";
@@ -211,7 +211,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     const by = [`Evaluated by ${brief.agent}`, formatAge(brief.writtenAt)];
-    body.append(el("p", "brief-by", by.filter(Boolean).join(" · ")));
+    body.append(el("p", "brief-by", by.filter(Boolean).join(", ")));
     card.append(body);
 
     return card;
@@ -329,7 +329,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const showCount = () => {
       const all = read.files ?? [];
       const done = all.filter((file) => viewed.standingOf(read.pull, file) === "viewed").length;
-      const says = done > 0 ? ` · ${done === all.length + read.cut ? "all" : done} viewed` : "";
+      const says = done > 0 ? `, ${done === all.length + read.cut ? "all" : done} viewed` : "";
       count.textContent = `${filesLabel(item.changedFiles ?? 0)}${says}`;
     };
     showCount();

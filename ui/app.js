@@ -481,7 +481,7 @@ const remember = rememberDialog($("remember-dialog"), {
 function rememberNote(note) {
   remember.open({
     note: note.id,
-    where: `${note.id} · ${fullPlace(note)}`,
+    where: `${note.id}, ${fullPlace(note)}`,
     path: tiedPath(note, state.repo),
     body: note.body,
   });
@@ -784,10 +784,6 @@ const welcome = welcomeScreen({
   onBeforeShow: () => hideHub({ persist: false }),
   onRecentRemoved: (path) => hub.recentRemoved(path),
   onToggle: () => pressViews(),
-  loadQuote: async ({ fresh = false } = {}) => {
-    const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
-    return res.ok ? res.json() : null;
-  },
   projectState: () => {
     const { attentionCount, liveCount } = runsMain.badgeState();
     if (attentionCount > 0) return { tone: "you", text: `${attentionCount} for you` };

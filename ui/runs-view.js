@@ -1465,7 +1465,7 @@ export function runsView({
         pipeline.stages?.[pipeline.currentStage];
       const who = [stage?.runId === liveRun.id ? stage.label : null, liveRun.agent];
 
-      return runHero(liveRun, { who: who.filter(Boolean).join(" · "), said });
+      return runHero(liveRun, { who: who.filter(Boolean).join(", "), said });
     }
 
     if (gone) {
@@ -1882,7 +1882,7 @@ export function runsView({
       if (logo) top.append(logo);
       const part = judges ? "judges and fixes" : "proposes";
       top.append(
-        el("span", "runs-stage-label", `${reviewer ?? ""}. ${name} · ${part}`),
+        el("span", "runs-stage-label", `${reviewer ?? ""}. ${name}, ${part}`),
         el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
         el("span", "run-chevron", "›"),
       );
@@ -1954,7 +1954,7 @@ export function runsView({
           live,
           perm,
           runs.answer,
-          `Permission · ${live.id} · ${live.agent}`,
+          `Permission, ${live.id}, ${live.agent}`,
           `perm:detail:${live.id}:${perm.request}`,
         );
         card.classList.add("runs-attention-card");
@@ -2070,7 +2070,7 @@ export function runsView({
 
     drawFrame(
       runHero(activeRun, {
-        who: turnsOnly ? `Run · ${root.agent}` : root.agent,
+        who: turnsOnly ? `Run, ${root.agent}` : root.agent,
         said: [root.id, ...(parts?.info ?? []), ...(fill ? [contextMeter(fill)] : [])],
         review,
         settled: wasSettled(record)

@@ -165,43 +165,36 @@ export function wizardSummary(draft, models) {
   const slot = (each) => formatSlot(each, models[each.name]);
   return [
     {
-      icon: "users",
       label: "Agents",
       value: draft.enabledAgents.length ? draft.enabledAgents.join(", ") : "None",
       muted: draft.enabledAgents.length === 0,
     },
     {
-      icon: "plan",
       label: "Plans",
       value: draft.planner ? slot(draft.planner) : "Automatic",
       muted: !draft.planner,
     },
     {
-      icon: "scale",
       label: "Judges plans",
       value: draft.planJudge ? slot(draft.planJudge) : "Automatic",
       muted: !draft.planJudge,
     },
     {
-      icon: "bolt",
       label: "Builds",
       value: draft.agent ? slot(draft.agent) : "Not chosen yet",
       muted: draft.agent === null,
     },
     {
-      icon: "eye",
       label: "Reviews",
       value: draft.reviewers.length ? draft.reviewers.map(slot).join(" → ") : "You",
       muted: draft.reviewers.length === 0,
     },
     {
-      icon: "sun",
       label: "Look",
-      value: `${themeLabel} · ${draft.codeFontSize} px · ${draft.tabWidth}-space tabs`,
+      value: `${themeLabel}, ${draft.codeFontSize} px, ${draft.tabWidth}-space tabs`,
       muted: false,
     },
     {
-      icon: "folder",
       label: "Starts with",
       value: draft.reopenLastProject ? "The last project" : "Your projects",
       muted: false,
@@ -216,7 +209,7 @@ export function readinessItems(tools, needsNpx) {
     {
       name: "git",
       found: tools.git,
-      detail: tools.git ?? "Not found on PATH — required to open repositories",
+      detail: tools.git ?? "Not found on PATH. Needed to open repositories",
       status: tools.git ? "ok" : "warning",
     },
     {
@@ -225,14 +218,14 @@ export function readinessItems(tools, needsNpx) {
       detail:
         tools.npx ??
         (needsNpx
-          ? "Not found on PATH — needed by your selected agent"
-          : "Not installed — optional, needed for Claude and Codex adapters"),
+          ? "Not found on PATH. Needed by your selected agent"
+          : "Not installed. Needed for Claude and Codex"),
       status: tools.npx ? "ok" : needsNpx ? "warning" : "muted",
     },
     {
       name: "gh",
       found: tools.gh,
-      detail: tools.gh ?? "Not installed — optional, used to open draft pull requests",
+      detail: tools.gh ?? "Not installed. Needed to open draft pull requests",
       status: tools.gh ? "ok" : "muted",
     },
   ];

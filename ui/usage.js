@@ -159,7 +159,7 @@ export function tokenBreakdownTitle(row) {
 
   if (row.thoughtTokens > 0) parts.push(`Thought: ${row.thoughtTokens.toLocaleString()}`);
 
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 // Primary compact quota windows (`5h`, `wk`, `1d`, `mo`) for the sidebar strip and agent

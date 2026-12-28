@@ -25,11 +25,11 @@ export function nodeDialog({
 }) {
   function openNode(shownNode) {
     const node = checkoutNode(shownNode);
-    const where = { found: node.kind, outdated: `${node.kind} · outdated` };
+    const where = { found: node.kind, outdated: `${node.kind}, outdated` };
     const head = dialogHeader({
       title: node.label,
       titleId: "node-dialog-title",
-      where: where[nodeState(node)] ?? `${node.kind} · not found in code`,
+      where: where[nodeState(node)] ?? `${node.kind}, not found in code`,
       onClose: () => dialogEl.close(),
     });
     dialogEl.replaceChildren(head, nodeBody(node), nodeFooter(node));
@@ -66,7 +66,7 @@ export function nodeDialog({
     if (noted.length) {
       const cards = el("div", "node-notes");
       for (const note of noted) cards.append(noteCard(note));
-      main.append(section(noted.length === 1 ? "Note" : `Notes · ${noted.length}`, cards));
+      main.append(section(noted.length === 1 ? "Note" : "Notes", cards));
     }
 
     const analysis = shownAnalysis();

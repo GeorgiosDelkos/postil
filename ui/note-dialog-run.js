@@ -18,7 +18,7 @@ export function runSections(note, run, { openRun, review, openMemory }) {
   return [
     dialogSection(`What ${run.agent} said about ${note.id}`, saidView(note, run, openRun)),
     ...changedSection(note, run),
-    dialogSection(`History · ${run.id} · ${run.agent}`, historyView(note, run)),
+    dialogSection(`History, ${run.id}, ${run.agent}`, historyView(note, run)),
     findingsSection(note, run, review, openMemory),
   ];
 }
@@ -119,7 +119,7 @@ function stepView(className, ...parts) {
 // its verdict, in full (docs/design.md, "Reviews").
 function findingsSection(note, run, { of: review, names, isBusy, start }, openMemory) {
   const findings = review?.findings.filter((finding) => finding.note === note.id) ?? [];
-  const about = review ? ` · ${findings.length} about ${note.id}` : "";
+  const about = review ? `, ${findings.length} about ${note.id}` : "";
   const part = reviewSection(`Review of ${run.id}${about}`, {
     reviewed: Boolean(review),
     names,

@@ -127,6 +127,6 @@ test("the history keeps the latest places, dropping the oldest", async () => {
 });
 
 test("countLine says how many are listed and that they match by name", () => {
-  assert.equal(countLine(2, 2), "2 definitions · by name");
-  assert.equal(countLine(50, 312), "50 of 312 definitions · by name");
+  assert.equal(countLine(2, 2), "2 definitions, by name");
+  assert.equal(countLine(50, 312), "50 of 312 definitions, by name");
 });

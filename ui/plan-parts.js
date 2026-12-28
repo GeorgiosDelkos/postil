@@ -63,7 +63,7 @@ export function planParts({
     const split = pill(
       "Let the planner split it",
       () => void sendTurn(plan, PLAN_QUICK_ACTIONS[2].prompt, { split: true }),
-      { icon: "sparkles", disabled: busy, key: "sub-split" },
+      { icon: "branch", disabled: busy, key: "sub-split" },
     );
     split.title = "One issue per pull request, instead of one for all of it";
     tools.append(add, split);
@@ -140,7 +140,7 @@ export function planParts({
     const after = sub.dependsOn?.length ? `After ${sub.dependsOn.join(", ")}` : "";
     const text = el("div", "row-text");
     text.append(title);
-    const said = [after, sub.summary].filter(Boolean).join(" · ");
+    const said = [after, sub.summary].filter(Boolean).join(", ");
     if (said) text.append(el("span", "plan-subissue-summary", said));
     const end = el("span", "row-end");
     end.append(el("span", "num", sub.id));
@@ -276,7 +276,8 @@ export function planParts({
       const step = el("span", "lane-step");
       step.append(uiIcon(icon));
       path.append(step);
-      button.append(path, el("strong", "lane-name", name), el("span", "lane-says", says));
+      button.title = says;
+      button.append(path, el("strong", "lane-name", name));
       button.addEventListener("click", run);
 
       return button;
@@ -284,7 +285,7 @@ export function planParts({
     const ask = (index) => () => void sendTurn(plan, PLAN_QUICK_ACTIONS[index].prompt);
     const planner = plannerOf(plan).agent || "The planner";
     cards.append(
-      card("sparkles", "Draft it", `${planner} reads the code`, ask(0), busy),
+      card("pencil", "Draft it", `${planner} reads the code`, ask(0), busy),
       card("ask", "Ask me first", "Questions before a plan", ask(1), busy),
       card("note", "Write it", "By hand", () => showPart(plan, "edit"), false),
     );
@@ -327,7 +328,7 @@ export function planParts({
       for (const [index, label, icon] of [
         [1, "Ask me first", "ask"],
         [3, "Tighten the tests", "check"],
-        [0, "Draft it again", "sparkles"],
+        [0, "Draft it again", "refresh"],
       ]) {
         const { prompt } = PLAN_QUICK_ACTIONS[index];
         const key = `plan-ask:${index}`;

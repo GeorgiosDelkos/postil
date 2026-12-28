@@ -225,10 +225,6 @@
   border-color: var(--accent);
 }
 
-.runs-card.is-gate {
-  border-left: 2px solid var(--attention);
-}
-
 .runs-card-top {
   display: flex;
   align-items: center;
@@ -373,16 +369,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
   height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--text-soft);
+  color: var(--text-muted);
 }
 
 .work-findings-stats {
@@ -443,7 +433,6 @@
   padding: 12px 14px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-md);
   color: var(--text);
   font: inherit;
@@ -454,18 +443,6 @@
     border-color 120ms ease;
 }
 
-.runs-stage-card.stage-completed {
-  border-left-color: var(--added);
-}
-
-.runs-stage-card.stage-running {
-  border-left-color: var(--accent);
-}
-
-.runs-stage-card.stage-failed {
-  border-left-color: var(--removed);
-}
-
 .runs-stage-card:disabled {
   cursor: default;
   opacity: var(--disabled-opacity);
@@ -473,9 +450,7 @@
 
 .runs-stage-card:not(:disabled):hover {
   background: var(--hover);
-  border-top-color: var(--border-strong);
-  border-right-color: var(--border-strong);
-  border-bottom-color: var(--border-strong);
+  border-color: var(--border-strong);
 }
 
 .runs-stage-card-top {
@@ -496,7 +471,6 @@
 }
 
 .runs-stage-state {
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--text-muted);
 }
@@ -679,10 +653,6 @@
   color: var(--accent);
 }
 
-.runs-followup-prompt {
-  border-left: 3px solid var(--accent);
-}
-
 .runs-tool-row {
   display: flex;
   align-items: center;
@@ -743,7 +713,6 @@
   flex-direction: column;
   background: var(--card);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-md);
   overflow: hidden;
   transition:
@@ -753,18 +722,6 @@
 
 .runs-finding-card:hover {
   border-color: var(--border-strong);
-}
-
-.runs-finding-card.tone-attention {
-  border-left-color: var(--attention);
-}
-
-.runs-finding-card.tone-done {
-  border-left-color: var(--added);
-}
-
-.runs-finding-card.tone-muted {
-  border-left-color: var(--text-muted);
 }
 
 .runs-finding-card.is-excluded {
@@ -789,10 +746,6 @@
 
 .work-finding-row.is-excluded {
   opacity: 0.54;
-}
-
-.work-pr-comment-card {
-  border-left-color: var(--accent);
 }
 
 .work-finding-row:hover {
@@ -913,8 +866,6 @@
   margin: 0 16px 14px;
   padding: 11px 14px;
   background: var(--added-wash);
-  border: 1px solid var(--accent-border);
-  border-left: 3px solid var(--added);
   border-radius: var(--radius-sm);
 }
 

@@ -384,7 +384,7 @@ export function changesView({
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     setHeader(
       view.shown.title,
-      `${countText(files.length, "file")} · +${added} -${removed}`,
+      `${countText(files.length, "file")}, +${added} -${removed}`,
       controls(),
     );
     const parts = [];
@@ -619,7 +619,7 @@ export function changesView({
 
     if (viewedFiles.has(file.path)) {
       const hidden = hiddenMarks(entriesOf(file), marks, []);
-      head.lastElementChild.before(el("span", "changes-stats", hidden.join(" · ")));
+      head.lastElementChild.before(el("span", "changes-stats", hidden.join(", ")));
 
       return part;
     }

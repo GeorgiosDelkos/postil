@@ -166,7 +166,7 @@ export function sendStep({
 
     lastPill = key;
     focusPill.replaceChildren(counted(open, "open note"));
-    if (open > 0 && !isFull) focusPill.append(" · Send", el("kbd", "", "⌘⇧↵"));
+    if (open > 0 && !isFull) focusPill.append(", Send", el("kbd", "", "⌘⇧↵"));
     focusPill.disabled = open === 0 || isFull;
   }
 
@@ -277,7 +277,7 @@ export function sendStep({
     warn(uncommittedWarning(reply));
     if (preview) {
       const files = counted(reply.files.length, "file");
-      $("file-meta").textContent = `${counted(ids.length, "note")} · ${files}`;
+      $("file-meta").textContent = `${counted(ids.length, "note")}, ${files}`;
     }
 
     previewEl.replaceChildren(...promptParts(reply));

@@ -726,7 +726,7 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
     { prHub, prThread, unpushed: false },
   );
   assert.deepEqual(postedFindings, {
-    value: "Review posted · 2 findings",
+    value: "Review posted, 2 findings",
     tone: "attention",
   });
 
@@ -775,7 +775,7 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
     { prHub, prThread, unpushed: false },
   );
   assert.deepEqual(stillFixing, {
-    value: "Review posted · 2 findings",
+    value: "Review posted, 2 findings",
     tone: "attention",
   });
 });
@@ -1322,7 +1322,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
 
     // A fresh draft: not reviewed, said once; one line for the checks that have not run.
     const fresh = draw(issue9());
-    assert.equal(fresh.title, "Draft PR #9 · not reviewed");
+    assert.equal(fresh.title, "Draft PR #9, not reviewed");
     assert.equal(fresh.review, "none");
     assert.deepEqual(fresh.dock, ["Mark ready (starts CI)", "Review!"]);
     assert.equal(fresh.lamps, false);
@@ -1330,7 +1330,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
       fresh.rows.map(([key]) => key),
       ["changes", "pr", "checks"],
     );
-    assert.match(fresh.rows.at(-1)[1], /Not run · CI starts when you mark it ready/);
+    assert.match(fresh.rows.at(-1)[1], /Not run, CI starts when you mark it ready/);
     assert.match(fresh.head.textContent, /CI starts when you mark it ready/);
     // Only rows that lead somewhere are buttons, and only those look like links.
     assert.deepEqual(fresh.linked, ["button", "button"]);
@@ -1340,19 +1340,19 @@ test("the Review stage shows the pull request as it stands, and leads with what 
     // Reviewed, and nothing changed since: Mark ready leads, in one click.
     const clean = chainOf(reviewerRun("R2"));
     const reviewed = draw(issue9({ postFixReview: clean, workAt: 1 }));
-    assert.equal(reviewed.title, "Draft PR #9 · reviewed");
+    assert.equal(reviewed.title, "Draft PR #9, reviewed");
     assert.deepEqual(reviewed.dock, ["Review again", "Mark ready (starts CI)!"]);
-    assert.match(reviewed.rows[0][1], /Review.*Fake · 1h ago/);
+    assert.match(reviewed.rows[0][1], /Review.*Fake, 1h ago/);
     click(reviewed.acts.at(-1));
     assert.deepEqual(calls, ["ready"]);
 
     // A turn after the review: reviewed before the last commits, Review leads again and Mark
     // ready asks first.
     const stale = draw(issue9({ postFixReview: clean, workAt: 3 }));
-    assert.equal(stale.title, "Draft PR #9 · reviewed before the last commits");
+    assert.equal(stale.title, "Draft PR #9, reviewed before the last commits");
     assert.equal(stale.review, "stale");
     assert.deepEqual(stale.dock, ["Mark ready (starts CI)", "Review again!"]);
-    assert.equal(stale.stage.headline, "Draft PR · reviewed before the last commits");
+    assert.equal(stale.stage.headline, "Draft PR, reviewed before the last commits");
     calls.length = 0;
     click(stale.acts[0]);
     assert.deepEqual(calls, [], "asked first");
@@ -1363,12 +1363,12 @@ test("the Review stage shows the pull request as it stands, and leads with what 
       findings: [1, 2, 3, 4, 5, 6, 7].map((n) => finding(`F${n}`, `finding ${n}`)),
     });
     const open = draw(issue9({ postFixReview: found }));
-    assert.equal(open.title, "Draft PR #9 · 7 findings open");
+    assert.equal(open.title, "Draft PR #9, 7 findings open");
     assert.equal(open.stage.next, "fix");
     assert.deepEqual(open.dock, ["Review again", "Mark ready (starts CI)", "See the findings!"]);
     const listed = open.rows.filter(([key]) => key.startsWith("finding"));
     assert.equal(listed.length, 6, "five, and a line for the rest");
-    assert.match(listed[0][1], /F1 · finding 1.*src\/a\.rs:3 · not judged/);
+    assert.match(listed[0][1], /F1: finding 1.*src\/a\.rs:3, not judged/);
     assert.match(listed.at(-1)[1], /and 2 more/);
 
     // Seven, all but the last fixed: that one is the first listed.
@@ -1385,8 +1385,8 @@ test("the Review stage shows the pull request as it stands, and leads with what 
       findings: words.map((word, at) => finding(`F${at + 1}`, `finding ${at + 1}`, word)),
     });
     const oneLeft = draw(issue9({ postFixReview: left }));
-    assert.equal(oneLeft.title, "Draft PR #9 · 1 finding open");
-    assert.match(oneLeft.rows.find(([key]) => key.startsWith("finding"))[1], /F7 · finding 7/);
+    assert.equal(oneLeft.title, "Draft PR #9, 1 finding open");
+    assert.match(oneLeft.rows.find(([key]) => key.startsWith("finding"))[1], /F7: finding 7/);
 
     // Only the lane reviewed it: said so, and an independent review still leads.
     const laneOnly = draw(
@@ -1399,7 +1399,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
         },
       }),
     );
-    assert.equal(laneOnly.title, "Draft PR #9 · reviewed in the lane");
+    assert.equal(laneOnly.title, "Draft PR #9, reviewed in the lane");
     assert.deepEqual(laneOnly.dock, ["Mark ready (starts CI)", "Review!"]);
     assert.match(withClass(laneOnly.acts[0], "mark-ready-ask")[0].textContent, /Lane review only/);
 
@@ -1409,7 +1409,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
     const unpushed = draw(ahead);
     assert.equal(unpushed.stage.next, "push");
     assert.deepEqual(unpushed.dock, ["Review again", "Push…!"]);
-    assert.equal(unpushed.title, "Draft PR #9 · commits not pushed");
+    assert.equal(unpushed.title, "Draft PR #9, commits not pushed");
     calls.length = 0;
     click(unpushed.acts.at(-1));
     assert.deepEqual(calls, ["work"]);
@@ -1435,7 +1435,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
     assert.deepEqual(allSkipped.dock, ["Mark ready (starts CI)", "Review!"]);
     assert.match(allSkipped.head.textContent, /CI starts when you mark it ready/);
     assert.equal(ran.lamps, true);
-    assert.equal(ran.stage.headline, "Draft PR reviewed · its checks ran · mark it ready");
+    assert.equal(ran.stage.headline, "Draft PR reviewed, its checks ran, mark it ready");
     assert.match(ran.acts.at(-1).title, /Its checks already ran/);
     const ranFresh = draw(issue9({ linkedPrItem: { ...draft9, checks: [passed] } }));
     assert.deepEqual(ranFresh.dock, ["Mark ready", "Review!"]);
@@ -1446,7 +1446,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
       const over = issue9({ linkedPrItem: null, postFixReview: clean });
       over.thread = { ...over.thread, pullRequest: { url: PR9, state, isDraft: true } };
       const gone = draw(over);
-      assert.equal(gone.title, `PR #9 · ${state}`);
+      assert.equal(gone.title, `PR #9, ${state}`);
       assert.equal(gone.review, state);
       assert.deepEqual(gone.dock, []);
     }
@@ -1476,11 +1476,11 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
     // Approved on GitHub: the headline says to mark it ready, and so does the dock.
     const approved = prItem({ ...draft9, reviewDecision: "APPROVED" });
     assert.deepEqual(readinessOf(approved), [
-      "Draft PR reviewed · mark ready to start CI",
+      "Draft PR reviewed, mark ready to start CI",
       ["Mark ready (starts CI)!"],
     ]);
     assert.deepEqual(readinessOf(prItem(draft9)), [
-      "Draft PR open · review before triggering CI",
+      "Draft PR open, review before triggering CI",
       ["Mark ready (starts CI)"],
     ]);
     assert.deepEqual(readinessOf(prItem({ ...draft9, reviewDecision: "CHANGES_REQUESTED" })), [
@@ -1500,11 +1500,11 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
     const checks = [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }];
     const ranApproved = prItem({ ...draft9, checks, reviewDecision: "APPROVED" });
     assert.deepEqual(readinessOf(ranApproved), [
-      "Draft PR reviewed · its checks ran · mark it ready",
+      "Draft PR reviewed, its checks ran, mark it ready",
       ["Mark ready!"],
     ]);
     assert.deepEqual(readinessOf(prItem({ ...draft9, checks })), [
-      "Draft PR open · review it before marking it ready",
+      "Draft PR open, review it before marking it ready",
       ["Mark ready"],
     ]);
     assert.deepEqual(merge(ranApproved), ["Mark ready!"]);
@@ -1514,13 +1514,13 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
     const skipped = { name: "test", status: "COMPLETED", conclusion: "SKIPPED" };
     const skippedApproved = prItem({ ...draft9, checks: [skipped], reviewDecision: "APPROVED" });
     assert.deepEqual(readinessOf(skippedApproved), [
-      "Draft PR reviewed · mark ready to start CI",
+      "Draft PR reviewed, mark ready to start CI",
       ["Mark ready (starts CI)!"],
     ]);
     assert.deepEqual(merge(skippedApproved), ["Mark ready (starts CI)!"]);
     const mixed = prItem({ ...draft9, checks: [skipped, ...checks], reviewDecision: "APPROVED" });
     assert.deepEqual(readinessOf(mixed), [
-      "Draft PR reviewed · its checks ran · mark it ready",
+      "Draft PR reviewed, its checks ran, mark it ready",
       ["Mark ready!"],
     ]);
   });
@@ -2000,8 +2000,8 @@ test("a run that waits in another repository is named once when it is its pipeli
       }),
     );
   const parts = (built) => withClass(built.nodes[0], "hero-part").map((node) => node.textContent);
-  assert.deepEqual(parts(card("R5")), ["·Question: Which?", "·R5"]);
-  assert.deepEqual(parts(card("R7")), ["·Question: Which?", "·R7", "·R5"]);
+  assert.deepEqual(parts(card("R5")), ["Question: Which?", "R5"]);
+  assert.deepEqual(parts(card("R7")), ["Question: Which?", "R7", "R5"]);
   // Its hover text names it once too (#311).
   assert.match(card("R5").nodes[0].title, /^Run R5 waits for you\. /);
   assert.match(card("R7").nodes[0].title, /^Run R7 of pipeline R5 waits for you\. /);
@@ -2110,7 +2110,7 @@ test("a finished PR review that waits to be submitted never reads Discarded", ()
   const pipe = finishedReview();
   // Another repository open: no timeline item, only what the Hub sends.
   const elsewhere = lastRunSummary(prReviewItem(pipe), pipe, null);
-  assert.equal(elsewhere.summaryText, "Easy Lane · Completed — Ready to Submit Review");
+  assert.equal(elsewhere.summaryText, "Easy Lane, Completed, Ready to Submit Review");
   assert.equal(elsewhere.readyForAction, true);
 
   // Its own repository open, the PR read from its thread: the PR row, never Discarded.
@@ -2122,14 +2122,14 @@ test("a finished PR review that waits to be submitted never reads Discarded", ()
     },
   };
   const here = lastRunSummary(prReviewItem(pipe), pipe, selected);
-  assert.equal(here.summaryText, "Easy Lane · PR #10 (open · draft)");
+  assert.equal(here.summaryText, "Easy Lane, PR #10 (open, draft)");
   assert.equal(here.readyForAction, true);
 });
 
 test("a submitted PR review reads Review Submitted, not Discarded", () => {
   const pipe = finishedReview({ prReviewSubmitted: true });
   const summary = lastRunSummary(prReviewItem(pipe), pipe, null);
-  assert.equal(summary.summaryText, "Easy Lane · Review Submitted");
+  assert.equal(summary.summaryText, "Easy Lane, Review Submitted");
   assert.equal(summary.readyForAction, false);
 });
 
@@ -2138,24 +2138,21 @@ test("a finished lane whose thread was discarded or applied still says so", () =
   const discarded = { id: "R2", lane: "middle", status: "completed", threadState: "discarded" };
   assert.equal(
     lastRunSummary(issue, discarded, null).summaryText,
-    "Middle Lane · Completed · Discarded",
+    "Middle Lane, Completed, Discarded",
   );
   const applied = { ...discarded, threadState: "applied" };
-  assert.equal(
-    lastRunSummary(issue, applied, null).summaryText,
-    "Middle Lane · Completed · Applied",
-  );
+  assert.equal(lastRunSummary(issue, applied, null).summaryText, "Middle Lane, Completed, Applied");
 
   // A fix to a pull request (writable) whose thread was discarded is discarded.
   const fix = { ...discarded, writablePr: true };
   const pr = prReviewItem(fix);
-  assert.equal(lastRunSummary(pr, fix, null).summaryText, "Middle Lane · Completed · Discarded");
+  assert.equal(lastRunSummary(pr, fix, null).summaryText, "Middle Lane, Completed, Discarded");
 });
 
 test("a PR review that failed or was stopped says so, never Discarded", () => {
   for (const [status, said] of [
-    ["failed", "Easy Lane · Failed"],
-    ["stopped", "Easy Lane · Stopped"],
+    ["failed", "Easy Lane, Failed"],
+    ["stopped", "Easy Lane, Stopped"],
   ]) {
     const pipe = finishedReview({ status });
     const summary = lastRunSummary(prReviewItem(pipe), pipe, null);
@@ -2166,7 +2163,7 @@ test("a PR review that failed or was stopped says so, never Discarded", () => {
   const fix = finishedReview({ status: "failed", writablePr: true });
   assert.equal(
     lastRunSummary(prReviewItem(fix), fix, null).summaryText,
-    "Easy Lane · Failed · Discarded",
+    "Easy Lane, Failed, Discarded",
   );
 });
 
@@ -2179,7 +2176,7 @@ test("a PR review of a pull request since merged or closed waits for no submissi
       prThread: { pullRequest: { url: "https://github.com/o/api/pull/10", state } },
     };
     const summary = lastRunSummary(prReviewItem(pipe), pipe, selected);
-    assert.equal(summary.summaryText, `Easy Lane · PR #10 (${state})`);
+    assert.equal(summary.summaryText, `Easy Lane, PR #10 (${state})`);
     assert.equal(summary.readyForAction, false);
   }
 });

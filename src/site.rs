@@ -33,7 +33,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
-use serde::Serialize;
 use wry::http::{Method, Request, StatusCode};
 
 #[cfg(test)]
@@ -203,41 +202,6 @@ const OPEN_PROJECT_READS: &[&str] = &[
     "/api/thread/only-here",
 ];
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WelcomeQuoteView {
-    quote: Option<String>,
-    author: Option<String>,
-    live: bool,
-    user_name: Option<String>,
-}
-
-/// Resolves the user's first name for the Welcome greeting from `git config --global user.name`
-/// or `$USER`, returning `None` when neither yields a readable name.
-fn resolve_user_first_name() -> Option<String> {
-    if let Ok(output) = std::process::Command::new("git")
-        .args(["config", "--global", "user.name"])
-        .output()
-        && output.status.success()
-    {
-        let full = String::from_utf8_lossy(&output.stdout);
-        if let Some(first) = full.split_whitespace().next() {
-            return Some(first.to_owned());
-        }
-    }
-
-    let raw = std::env::var("USER").ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let mut chars = trimmed.chars();
-    let first = chars.next()?;
-
-    Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
-}
-
 /// Everything the page can ask for.
 ///
 /// Shared across the request worker pool (`spawn_site_worker`), so the open project sits behind
@@ -287,8 +251,6 @@ pub(crate) struct Site {
     /// Cached parsed records of `usage_file`, keyed by `(modified, len)` so repeated usage
     /// polls do not re-read and re-parse `usage.jsonl`.
     ledger_cache: Mutex<Option<LedgerCache>>,
-    /// Cached user first name for the personal Welcome greeting.
-    user_name: OnceLock<Option<String>>,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live (`thread.rs`);
     /// `None` when the home folder is unknown, which refuses every send.
     home: Option<PathBuf>,
@@ -438,7 +400,6 @@ impl Site {
             layout_file: config.map(|dir| dir.join("layout.json")),
             usage_file: config.map(|dir| dir.join("usage.jsonl")),
             ledger_cache: Mutex::new(None),
-            user_name: OnceLock::new(),
             home: home.map(Path::to_owned),
             models: ModelProber::live(agents.clone()),
             memory,
@@ -850,7 +811,6 @@ impl Site {
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
             "/api/recent" => self.respond_recent(method, query),
-            "/api/welcome/quote" => on(method, &Method::GET, "GET", || Ok(self.welcome_quote())),
             "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::open)
             }),
@@ -1168,19 +1128,6 @@ impl Site {
             .spawn(move || child.wait());
 
         Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.
-    /// Quotes come strictly from the bundled offline collection (`ui/welcome-quotes.js`); Postil
-    /// never phones home to a third-party quote API.
-    fn welcome_quote(&self) -> Vec<u8> {
-        let user_name = self.user_name.get_or_init(resolve_user_first_name).clone();
-        to_json(&WelcomeQuoteView {
-            quote: None,
-            author: None,
-            live: false,
-            user_name,
-        })
     }
 
     /// The reply to `GET /api/file?path=<path>`: its lines, highlighted. Cached by its stamp.

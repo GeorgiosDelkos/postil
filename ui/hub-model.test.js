@@ -758,7 +758,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
   const settling = { ...passing, settling: true };
   assert.equal(modelOf(settling).byId.get("pr:/repo::18").unpushedFix.outdated, false);
   const now = movedOn.timeline.stages.find((each) => each.id === "review_ci");
-  assert.deepEqual([now.next, now.headline], ["submit", "PR review clean · ready to submit"]);
+  assert.deepEqual([now.next, now.headline], ["submit", "PR review clean, ready to submit"]);
 });
 
 test("a pull request knows the issue pipeline that opened it only while that thread still works", () => {
@@ -1062,9 +1062,9 @@ test("another repository's review with findings is not said to be clean", () => 
   };
 
   const found = stageWith(3);
-  assert.deepEqual([found.next, found.headline], ["submit", "PR review ready · 3 findings"]);
+  assert.deepEqual([found.next, found.headline], ["submit", "PR review ready, 3 findings"]);
   assert.deepEqual([found.review.state, found.review.findings], ["open", 3]);
-  assert.equal(stageWith(0).headline, "PR review clean · ready to submit");
+  assert.equal(stageWith(0).headline, "PR review clean, ready to submit");
 
   // Posted, what it said on GitHub counts, not that it was posted.
   const posted = stageWith(3, { verdict: "comment", commentsCount: 2, submittedAt: 1 });
@@ -1217,7 +1217,7 @@ test("an issue whose agent asks opens on the question, though its pull request's
   assert.deepEqual(opensOn({ status: "running", asking, pull }), {
     stage: "implement",
     key: "pipeline:R1",
-    why: "Checks failing · Question: Which?",
+    why: "Checks failing, Question: Which?",
   });
 });
 
@@ -1270,8 +1270,8 @@ test("work whose pull request ended waits for the engineer while it holds commit
     const item = endedItem({ pipelines, threads: [threadOn69({ pullState })] });
     const says = headlinesOf(item);
     assert.equal(item.hubItem.endedAs, pullState);
-    assert.equal(says.triage, `PR #69 · ${words} on GitHub`);
-    assert.equal(says.fix, "Implemented · commits not pushed");
+    assert.equal(says.triage, `PR #69, ${words} on GitHub`);
+    assert.equal(says.fix, "Built, commits not pushed");
     assert.equal(says.merge, `${words} with commits not pushed`);
 
     const { group, ask } = laneOf(item);

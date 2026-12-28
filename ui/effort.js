@@ -101,10 +101,10 @@ export function settleEfforts(stages, reports) {
   return changed ? next : stages;
 }
 
-// Who does a job, in words: "Claude · opus · xhigh". `ran` is the effort the run had, as the
+// Who does a job, in words: "Claude, opus, xhigh". `ran` is the effort the run had, as the
 // agent reported it (`{ level, notice }`): without a level nothing is said of it.
 export function whoRuns(agent, model, ran) {
-  return [agent, model, ran?.level].filter(Boolean).join(" · ");
+  return [agent, model, ran?.level].filter(Boolean).join(", ");
 }
 
 // The models `settings` use, each `{ name, model }` once: the tiers' first, then the agent

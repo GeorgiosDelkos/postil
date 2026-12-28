@@ -53,12 +53,12 @@ export function lastRunSummary(item, pipe, selected = null) {
   if (pipe.status === "needsDecision") {
     says = "Needs your decision";
   } else if (readyWritablePr) {
-    says = "Completed — Ready to Review & Push";
+    says = "Completed, Ready to Review & Push";
   } else if (pr) {
-    const draft = pr.state === "open" && pr.isDraft ? " · draft" : "";
+    const draft = pr.state === "open" && pr.isDraft ? ", draft" : "";
     says = `${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draft})`;
   } else if (linkedOpenPr) {
-    says = `PR #${linkedOpenPr.number} (${linkedOpenPr.isDraft ? "open · draft" : "open"})`;
+    says = `PR #${linkedOpenPr.number} (${linkedOpenPr.isDraft ? "open, draft" : "open"})`;
   } else if (
     !readOnlyPrReview &&
     ((ended && !canRetryPipeline(pipe, threadState)) ||
@@ -66,18 +66,18 @@ export function lastRunSummary(item, pipe, selected = null) {
   ) {
     // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
     // pull request): the lanes below start it again.
-    says += threadState === "applied" ? " · Applied" : " · Discarded";
+    says += threadState === "applied" ? ", Applied" : ", Discarded";
   } else if (done && item.kind === "issue" && threadState === "open") {
-    says = "Completed — Ready to Open PR";
+    says = "Completed, Ready to Open PR";
   } else if (done && readOnlyPrReview) {
-    says = prSubmitted ? "Review Submitted" : "Completed — Ready to Submit Review";
+    says = prSubmitted ? "Review Submitted" : "Completed, Ready to Submit Review";
   }
 
   const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open";
   const readyToSubmit = readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open");
   const readyForAction =
     pipe.status === "needsDecision" || readyWritablePr || (done && (readyToOpen || readyToSubmit));
-  const summaryText = `${laneLabel(pipe.lane)} Lane · ${says}`;
+  const summaryText = `${laneLabel(pipe.lane)} Lane, ${says}`;
 
   return { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction };
 }

@@ -383,7 +383,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const isPosted = posted && posted.head === headOf(item);
     const own = ownReviewOf(item);
     if (own && !(isPosted && posted.verdict === "comment")) {
-      return `${POSTED[own.verdict]} · ${formatAge(own.at)}`;
+      return `${POSTED[own.verdict]}, ${formatAge(own.at)}`;
     }
 
     return isPosted ? POSTED[posted.verdict] : "";
