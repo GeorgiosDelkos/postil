@@ -16637,6 +16637,156 @@ test("an issue's evaluation says which open issue it repeats, quietly, where its
   );
 });
 
+test("a pull request reviewed before shows what changed since, and all its changes at a click", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const [first, second, third] = ["a", "b", "c"].map((letter) => letter.repeat(40));
+  const ago = new Date(Date.now() - 3_600_000).toISOString();
+  let item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 55,
+    title: "Greet by name",
+    body: "Greets.",
+    url: "https://github.com/o/r/pull/55",
+    labels: [],
+    assignees: [],
+    author: "ann",
+    createdAt: ago,
+    updatedAt: ago,
+    headRef: "greet",
+    headOid: second,
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeState: "CLEAN",
+    additions: 4,
+    deletions: 0,
+    changedFiles: 2,
+    checksState: "",
+    checks: [],
+    priority: "P3",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    const seen = { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 };
+    await route.fulfill({
+      response,
+      json: { ...real, ghAvailable: true, repos: [seen], items: [item], events: [] },
+    });
+  });
+  const file = (name, hunk) =>
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${hunk}\n`;
+  const whole =
+    file("greet.txt", "@@ -1 +1,3 @@\n top\n+hello\n+you") +
+    file("old.txt", "@@ -1 +1,3 @@\n x\n+y\n+z");
+  await page.route(/\/api\/hub\/pull\/diff/, (route) =>
+    route.fulfill({ json: { diff: whole, cut: 0, head: item.headOid } }),
+  );
+  await page.route(/\/api\/hub\/evaluate/, (route) => route.fulfill({ json: item }));
+  let lastRead = { commit: first, at: ago };
+  await page.route(/\/api\/hub\/pull\/comments/, (route) => {
+    const comment = {
+      id: "c1",
+      body: "Why y?",
+      author: "bob",
+      association: "MEMBER",
+      createdAt: ago,
+      url: "https://github.com/o/r/pull/55#c1",
+      path: "old.txt",
+      line: 2,
+    };
+    const json = { head: item.headOid, comments: [comment], reviews: [], awaited: [], lastRead };
+
+    return route.fulfill({ json });
+  });
+  const asked = [];
+  const came = file("greet.txt", "@@ -1,3 +1,3 @@\n top\n hello\n-yuo\n+you");
+  let since = { replaced: false, hasMerge: false, diff: came, cut: 0 };
+  await page.route(/\/api\/hub\/pull\/since/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    asked.push([query.get("from"), query.get("head")]);
+
+    return since
+      ? route.fulfill({ json: since })
+      : route.fulfill({ status: 502, body: "gh is offline" });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::55`);
+
+  // It opens on what came after the review alone.
+  const changes = page.locator("#hub .brief-changes");
+  const files = changes.locator(".brief-file");
+  const paths = () => files.evaluateAll((rows) => rows.map((row) => row.dataset.path));
+  const side = (name) => changes.getByRole("radio", { name });
+  await changes.getByText("You reviewed aaaaaaa 1h ago").waitFor();
+  assert.deepEqual(await paths(), ["greet.txt"]);
+  assert.match(await changes.innerText(), /1 file[\s\S]*An approval covers all changes/);
+  assert.deepEqual(asked, [[first, second]]);
+
+  // A line the pull request has takes a comment, one it never had does not.
+  const row = (kind) => changes.locator(`.changes-line.${kind}`);
+  assert.equal(await row("del").locator("button").count(), 0);
+  await row("add").locator("button").click();
+  await page.keyboard.type("Better");
+
+  // The same comment stands on the same line among all changes.
+  await side("All changes").click();
+  await changes.locator('.brief-file[data-path="old.txt"]').waitFor();
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+  const line = changes.locator('.brief-file[data-path="greet.txt"] .changes-line[data-new="3"]');
+  assert.equal(await line.locator("+ .brief-own-comment textarea").inputValue(), "Better");
+  await side("Since your review").click();
+  await changes.locator('.brief-file[data-path="old.txt"]').waitFor({ state: "detached" });
+
+  // What was said on a line that did not change since leads to it among all changes.
+  await page
+    .locator("#hub .brief-talk")
+    .getByRole("button", { name: /old\.txt/ })
+    .click();
+  await changes.locator('.changes-line.is-pointed[data-new="2"]').waitFor();
+  assert.equal(await side("All changes").getAttribute("aria-checked"), "true");
+
+  // Pushed to again, it is on what is new again; a merge's own files are counted only.
+  const isNow = async (headOid, text) => {
+    item = { ...item, headOid, revision: headOid, updatedAt: new Date().toISOString() };
+    await page.evaluate(() => window.postil.hubChanged());
+    await changes.getByText(text).waitFor();
+  };
+  since = { ...since, hasMerge: true, diff: came + file("base.txt", "@@ -1 +1 @@\n-n\n+m") };
+  await isNow(third, "1 file this pull request does not change is left out");
+  assert.deepEqual(await paths(), ["greet.txt"]);
+
+  // Where it cannot be told, all changes show, and why.
+  since = { replaced: true, hasMerge: false, diff: "", cut: 0 };
+  await isNow("d".repeat(40), "The commits you reviewed were replaced");
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+  assert.equal(await changes.getByRole("radio").count(), 0);
+  since = null;
+  await isNow("e".repeat(40), "gh is offline");
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+
+  // Reviewed as it is now, or never, there is nothing to pick.
+  lastRead = { commit: item.headOid, at: ago };
+  item = { ...item, updatedAt: "2026-12-28T00:00:00Z", revision: "again" };
+  await page.evaluate(() => window.postil.hubChanged());
+  await changes.locator(".brief-since").waitFor({ state: "detached" });
+  await files.nth(1).waitFor();
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+});
+
 test("a pull request's page tells its reviewer whether it needs a review, where to look, what it changes and why", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

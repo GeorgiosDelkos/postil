@@ -4139,6 +4139,59 @@ fn a_pull_request_s_diff_is_sent_by_whole_files() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// What came to a pull request after a commit of it, or why that cannot be told.
+#[test]
+fn what_changed_since_a_commit_of_a_pull_request_is_sent() {
+    let repo = TempRepo::new("hub-pull-since");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("since-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\n\
+        echo \"$*\" >> calls\n\
+        case \"$*\" in\n\
+        *'repo view'*) echo 'https://github.com/o/r' ;;\n\
+        *github.diff*) printf 'diff --git a/a b/a\\n' ;;\n\
+        *) if [ -e fail ]; then cat fail >&2; exit 1; fi; cat told ;;\nesac\n";
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&bin));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pull = sample_auto_issue(&path, 56, "Bump tokio");
+    pull.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(&path, vec![pull]);
+
+    let (from, head) = ("a".repeat(40), "b".repeat(40));
+    let uri = format!("postil://localhost/api/hub/pull/since?repo={path}&number=56&head={head}");
+    let since = |told: &str| {
+        fs::write(bin.join("told"), told).unwrap();
+
+        get_json(&site, &format!("{uri}&from={from}"))
+    };
+    let says = |replaced: bool, has_merge: bool, diff: &str| serde_json::json!({ "replaced": replaced, "hasMerge": has_merge, "diff": diff, "cut": 0 });
+    let diff = "diff --git a/a b/a\n";
+    assert_eq!(since("ahead\t2\t0\n"), says(false, false, diff));
+    assert_eq!(since("ahead\t2\t1\n"), says(false, true, diff));
+    // GitHub lists no more than 250 commits: a merge may be among the others.
+    assert_eq!(since("ahead\t251\t0\n"), says(false, true, diff));
+    assert_eq!(since("identical\t0\t0\n"), says(false, false, ""));
+    // After a rebase the commit is no part of the pull request, and GitHub drops it in time.
+    assert_eq!(since("diverged\t3\t0\n"), says(true, false, ""));
+    let fail = |why: &str| fs::write(bin.join("fail"), why).unwrap();
+    fail("gh: Not Found (HTTP 404)");
+    assert_eq!(since(""), says(true, false, ""));
+
+    let calls = fs::read_to_string(bin.join("calls")).unwrap();
+    let asked = format!("repos/o/r/compare/{from}...{head}");
+    assert!(calls.contains(&asked), "{calls}");
+
+    // Not read, it is not said to be replaced.
+    fail("gh: Server Error (HTTP 502)");
+    let (status, body) = get(&site, &format!("{uri}&from={from}"));
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let (status, body) = get(&site, &format!("{uri}&from=main"));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
 #[test]
 fn what_was_said_of_a_listed_pull_request_is_sent_or_its_failure_said() {
     let repo = TempRepo::new("hub-pull-comments");

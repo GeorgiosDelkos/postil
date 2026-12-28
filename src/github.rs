@@ -366,6 +366,17 @@ pub(crate) struct GhPrTalk {
     /// request for changes to it.
     #[serde(rename = "isOwn")]
     pub(crate) is_own: bool,
+    /// The review the engineer posted last, whatever it said.
+    #[serde(rename = "lastRead")]
+    pub(crate) last_read: Option<LastRead>,
+}
+
+/// Where a pull request was when the engineer last reviewed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LastRead {
+    /// The commit they reviewed; `None` when a force push took it away.
+    pub(crate) commit: Option<String>,
+    pub(crate) at: String,
 }
 
 /// An approval of a pull request, or a request for changes to it.
@@ -1530,6 +1541,8 @@ fn fetch_standing(
              comments(first: 100) {{ nodes {{ databaseId }} }} }} }} \
              latestOpinionatedReviews(first: 100) {{ nodes {{ state submittedAt url \
              authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
+             reviews(last: 100) {{ nodes {{ viewerDidAuthor state submittedAt body commit {{ oid }} \
+             comments(first: 1) {{ nodes {{ replyTo {{ id }} }} }} }} }} \
              reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
              ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} \
              }} }} }} }} }} }}",
@@ -1603,7 +1616,26 @@ fn reviews_of(pull: &Value) -> GhPrTalk {
         awaited,
         awaited_others,
         is_own: flag(pull, "viewerDidAuthor"),
+        last_read: nodes("reviews").rev().find_map(last_read),
     }
+}
+
+/// `review` as the engineer's last look at the pull request, or `None` when it is none: another's,
+/// one not posted yet, or a mere reply in a conversation, which GitHub makes a review of the commit
+/// the pull request is at then, read or not.
+fn last_read(review: &Value) -> Option<LastRead> {
+    let first = &review["comments"]["nodes"][0];
+    let is_reply = text(review, "state") == "COMMENTED"
+        && text(review, "body").trim().is_empty()
+        && first["replyTo"].is_object();
+    if !flag(review, "viewerDidAuthor") || text(review, "state") == "PENDING" || is_reply {
+        return None;
+    }
+
+    Some(LastRead {
+        commit: review["commit"]["oid"].as_str().map(str::to_owned),
+        at: text(review, "submittedAt"),
+    })
 }
 
 /// The [`GhPrComment::id`] of the inline comment GitHub numbers `id`.
@@ -1857,6 +1889,7 @@ mod check_runs;
 mod ci_log;
 use check_runs::latest_checks;
 pub(crate) mod closing;
+pub(crate) mod compare;
 pub(crate) mod conversation;
 use conversation::{GhPrThread, Threads};
 mod reviews;

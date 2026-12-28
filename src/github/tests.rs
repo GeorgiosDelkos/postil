@@ -1828,6 +1828,14 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         })
     };
     let head = serde_json::json!({ "oid": "new" });
+    let said = |own: bool, state: &str, body: &str, reply_to: Option<&str>| {
+        let reply_to = reply_to.map(|id| serde_json::json!({ "id": id }));
+        serde_json::json!({
+            "viewerDidAuthor": own, "state": state, "body": body,
+            "submittedAt": format!("{state} {body}").trim(), "commit": { "oid": "old" },
+            "comments": { "nodes": [{ "replyTo": reply_to }] },
+        })
+    };
     let pull = serde_json::json!({
         "headRefOid": "new",
         "viewerDidAuthor": true,
@@ -1838,6 +1846,14 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
             review("CHANGES_REQUESTED", "leo", false, head),
             // A force push took its commit away.
             review("APPROVED", "zoe", true, serde_json::Value::Null),
+        ] },
+        "reviews": { "nodes": [
+            said(true, "APPROVED", "", None),
+            said(true, "COMMENTED", "Rename it", None),
+            said(false, "APPROVED", "", None),
+            // A reply in a conversation says nothing of the commits since.
+            said(true, "COMMENTED", "", Some("C1")),
+            said(true, "PENDING", "", None),
         ] },
         // A team's name is not read: gh may lack the right to.
         "reviewRequests": { "nodes": [
@@ -1874,6 +1890,11 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
     );
     assert_eq!(talk.head, "new");
     assert!(talk.is_own);
+    let last = LastRead {
+        commit: Some("old".to_owned()),
+        at: "COMMENTED Rename it".to_owned(),
+    };
+    assert_eq!(talk.last_read, Some(last));
 
     // What is read of the reply is asked for.
     let asked = gh.calls().join("\n");
@@ -1885,6 +1906,8 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         "submittedAt",
         "commit { oid }",
         "reviewRequests(first: 100)",
+        "reviews(last: 100)",
+        "replyTo { id }",
         "... on Bot { login }",
     ] {
         assert!(asked.contains(field), "{field} in {asked}");

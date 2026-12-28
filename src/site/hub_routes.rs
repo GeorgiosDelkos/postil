@@ -13,6 +13,7 @@ use super::http::{Reply, filled, not_found, on, parse_body, query_value, to_json
 use super::pr_routes::parse_pr_number_query;
 use crate::error::{Error, Result};
 use crate::github::NewRepo;
+use crate::github::compare::Since;
 use crate::hub::CheckedOut;
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
@@ -345,6 +346,12 @@ impl Site {
                 "GET ?repo=<path>&number=<pull request>",
                 || self.hub_pull_diff(query),
             ),
+            "/api/hub/pull/since" => on(
+                method,
+                &Method::GET,
+                "GET ?repo=<path>&number=<pull request>&from=<commit>&head=<commit>",
+                || self.hub_pull_since(query),
+            ),
             "/api/hub/pull/comments" => on(
                 method,
                 &Method::GET,
@@ -534,24 +541,54 @@ impl Site {
                 .sync_repo(&item.repo_path, self.triages_with_memory());
         }
 
-        let parts = crate::lane::sections(&diff);
-        let mut shown = 0;
-        let whole = parts
-            .iter()
-            .take_while(|part| {
-                shown += part.len();
-
-                shown <= MAX_PULL_DIFF_BYTES
-            })
-            .count();
-        let end = parts[..whole].iter().map(|part| part.len()).sum::<usize>();
-        let start = diff.len() - parts.iter().map(|part| part.len()).sum::<usize>();
+        let (diff, cut) = whole_files(&diff);
 
         Ok(to_json(&PullDiff {
-            diff: &diff[start..start + end],
-            cut: parts.len() - whole,
+            diff,
+            cut,
             head: head.as_deref(),
         }))
+    }
+
+    /// Replies to `GET /api/hub/pull/since?repo=<path>&number=<n>&from=<commit>&head=<commit>`:
+    /// what came to an open pull request of any repository the Hub lists between two commits of
+    /// it, the one its reviewer read and the one shown, cut as [`Self::hub_pull_diff`] is.
+    /// `replaced` when the first is no part of the second any more; `hasMerge` when the diff may
+    /// hold what was merged into its branch.
+    fn hub_pull_since(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Default, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PullSince<'a> {
+            replaced: bool,
+            has_merge: bool,
+            diff: &'a str,
+            cut: usize,
+        }
+
+        let item = self.asked_pull(query)?;
+        let from = filled(query, "from", "<commit>")?;
+        let head = filled(query, "head", "<commit>")?;
+        let (gh, search_path) = self.gh()?;
+        let root = Path::new(&item.repo_path);
+        let since = crate::github::compare::changed_since(&gh, root, &search_path, (&from, &head))?;
+        let reply = match &since {
+            Since::Replaced => PullSince {
+                replaced: true,
+                ..PullSince::default()
+            },
+            Since::Added { diff, has_merge } => {
+                let (diff, cut) = whole_files(diff);
+
+                PullSince {
+                    replaced: false,
+                    has_merge: *has_merge,
+                    diff,
+                    cut,
+                }
+            }
+        };
+
+        Ok(to_json(&reply))
     }
 
     /// Replies to `GET /api/hub/pull/comments?repo=<path>&number=<n>`: what was said on GitHub of
@@ -1015,4 +1052,23 @@ impl IssuePrBlock {
     pub(super) const fn verb(&self) -> &'static str {
         if self.merged { "merged" } else { "open" }
     }
+}
+
+/// The start of `diff`, up to a whole file within [`MAX_PULL_DIFF_BYTES`], and how many files are
+/// left out.
+fn whole_files(diff: &str) -> (&str, usize) {
+    let parts = crate::lane::sections(diff);
+    let mut shown = 0;
+    let whole = parts
+        .iter()
+        .take_while(|part| {
+            shown += part.len();
+
+            shown <= MAX_PULL_DIFF_BYTES
+        })
+        .count();
+    let end = parts[..whole].iter().map(|part| part.len()).sum::<usize>();
+    let start = diff.len() - parts.iter().map(|part| part.len()).sum::<usize>();
+
+    (&diff[start..start + end], parts.len() - whole)
 }

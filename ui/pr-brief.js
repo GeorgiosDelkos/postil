@@ -13,7 +13,9 @@ import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
 import { reviewFindings, showsFound } from "./pr-found.js";
 import { ownReviews } from "./pr-own-review.js";
+import { filesSince, placeAmongAll, sinceReviews } from "./pr-since.js";
 import { viewedFiles } from "./pr-viewed.js";
+import { segmented } from "./settings-controls.js";
 import { uiIcon } from "./ui-icons.js";
 import { hasUnseen, written } from "./unseen.js";
 
@@ -88,11 +90,13 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const drawing = new WeakMap();
   // By pull request, where the engineer is in its changes, through the pushes to it: the files
   // `open` with how many of their entries are drawn, those `asked` for, and the control that had
-  // the focus (`held`) when they began to be read again.
+  // the focus (`held`) when they began to be read again; and the review since which they are shown
+  // unless all of them were asked for (`allFor`, as `sinceOf` names it).
   const places = new Map();
   // The changes to which lines were added since what others said on them was last shown.
   const linesAdded = new Set();
   const viewed = viewedFiles();
+  const reviews = sinceReviews({ redraw });
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
   const { foundSection } = reviewFindings({ filesOf: diffOf, showFile, redraw });
@@ -113,7 +117,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   function placeIn(pull) {
-    if (!places.has(pull)) places.set(pull, { open: new Map(), asked: new Set(), held: null });
+    if (!places.has(pull)) {
+      places.set(pull, { open: new Map(), asked: new Set(), held: null, allFor: null });
+    }
 
     return places.get(pull);
   }
@@ -131,6 +137,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const read = {
       pull: pullOf(item),
       files: null,
+      // Those drawn: `files`, or what came since the engineer's review.
+      shown: null,
       cut: 0,
       head: null,
       error: null,
@@ -155,6 +163,23 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       .finally(redraw);
 
     return read;
+  }
+
+  // Where the engineer's last review of `item` leaves its changes: null without one of an earlier
+  // commit, else `{ name, from, at, head, read }`, `read` what came since (`sinceReviews`), its
+  // commit `from` null when a force push took it away. "reading" until it is known.
+  function sinceOf(item) {
+    const { talk, error } = talkOf(item);
+    if (!talk) return error ? null : "reading";
+
+    const head = headOf(item);
+    const { lastRead, isOwn } = talk;
+    if (!lastRead || isOwn || !head || lastRead.commit === head) return null;
+
+    const { commit: from, at } = lastRead;
+    const read = from ? reviews.between(item, from, head) : { replaced: true };
+
+    return read.isReading ? "reading" : { name: `${from}\n${head}`, from, at, head, read };
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
@@ -261,6 +286,17 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const { section } = read;
     const files = [...(section?.querySelectorAll(".brief-file") ?? [])];
     const file = files.find((each) => each.dataset.path === path);
+    if (read.shown !== read.files && !holds(read.shown, path, place)) {
+      // It is among all changes, not among those since the review.
+      if (holds(read.files, path, place) || (!file && holds(read.files, path, null))) {
+        placeIn(read.pull).allFor = sinceOf(item).name;
+        read.wanted = { path, place };
+        redraw();
+
+        return;
+      }
+    }
+
     read.wanted = file ? null : { path, place };
     if (!file) {
       // One of a change of many files has no row until it is asked for.
@@ -280,7 +316,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     // Its own event comes only later, and the line is looked for now.
     drawing.get(file)();
     file.querySelector("summary").focus({ preventScroll: true });
-    const line = place && lineIn(file, read.files, place);
+    const line = place && lineIn(file, read.shown, place);
     if (!line) {
       file.scrollIntoView({ block: "start" });
 
@@ -291,12 +327,24 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     line.classList.add("is-pointed");
   }
 
+  // Whether `files` hold `path`, and the line `place` names in it, if any.
+  function holds(files, path, place) {
+    const file = files?.find((each) => each.path === path);
+    if (!file || !place) return Boolean(file);
+
+    const side = place.before ? "old" : "new";
+
+    return file.hunks.some(({ lines }) =>
+      lines.some((line) => placeAmongAll(line)?.[side] === place.line),
+    );
+  }
+
   // The row of the line `place` names in the open `file`, drawing up to it, or null when the
   // changes do not hold it.
   function lineIn(file, files, { line, before }) {
+    if (!holds(files, file.dataset.path, { line, before })) return null;
+
     const side = before ? "old" : "new";
-    const { hunks } = files.find((each) => each.path === file.dataset.path);
-    if (!hunks.some(({ lines }) => lines.some((each) => each[side] === line))) return null;
 
     const drawn = () => file.querySelector(`.changes-line[data-${side}="${line}"]`);
     let more = file.querySelector(".brief-more");
@@ -314,7 +362,18 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const read = diffOf(item);
     const lookAt = briefOf(item)?.lookAt ?? [];
     const place = placeIn(read.pull);
-    const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, place.asked.size]);
+    const since = sinceOf(item);
+    const isReading = !read.error && (!read.files || since === "reading");
+    const isSince = !isReading && Boolean(since?.read?.files) && place.allFor !== since.name;
+    const drawnFor = JSON.stringify([
+      isReading,
+      read.error,
+      lookAt,
+      place.asked.size,
+      since?.name,
+      since?.read?.error,
+      isSince,
+    ]);
     if (read.section && read.drawnFor === drawnFor) {
       const drawn = read.section;
       // Lines whose colours came while another item was open have none yet. By then a push may
@@ -336,17 +395,22 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       place.open = new Map(open.map((file) => [file.dataset.path, drawnIn(file)]));
     }
 
+    const news = isSince && read.files ? filesSince(since.read, read) : null;
+    read.shown = news?.files ?? read.files;
     const section = el("section", "brief-changes");
     const count = el("span", "brief-quiet");
     // How many files it has, and how many the engineer is done with.
     const showCount = () => {
-      const all = read.files ?? [];
-      const done = all.filter((file) => viewed.standingOf(read.pull, file) === "viewed").length;
-      const says = done > 0 ? `, ${done === all.length + read.cut ? "all" : done} viewed` : "";
-      count.textContent = `${filesLabel(item.changedFiles ?? 0)}${says}`;
+      const all = read.shown ?? [];
+      const cut = news ? since.read.cut : read.cut;
+      const done = all.filter((file) => isViewed(read.pull, file)).length;
+      const says = done > 0 ? `, ${done === all.length + cut ? "all" : done} viewed` : "";
+      const files = news ? all.length + cut : (item.changedFiles ?? 0);
+      count.textContent = `${filesLabel(files)}${says}`;
     };
     showCount();
-    section.append(changesHead(item, count));
+    section.append(changesHead(news ? sizeOf(news.files) : item, count));
+    if (!isReading && !read.error && since) section.append(sinceRow(item, since, isSince));
     if (read.error) {
       const retry = pill(
         "Try again",
@@ -359,7 +423,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       const line = el("div", "brief-says");
       line.append(el("span", "", `The changes could not be read: ${read.error}`), retry);
       section.append(line);
-    } else if (!read.files) {
+    } else if (isReading) {
       section.append(el("div", "brief-says", "Reading the changes…"));
       if (last) section.style.minHeight = `${last.offsetHeight}px`;
       const { activeElement } = document;
@@ -369,7 +433,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         place.held = keyed.dataset.focusKey ?? row?.dataset.focusKey ?? null;
       }
     } else {
-      section.append(...fileRows(item, read, { lookAt, place, onViewed: showCount }));
+      const { pull, shown: files } = read;
+      const { cut } = news ? since.read : read;
+      const says = news ? "Nothing it changes is different since your review" : null;
+      const at = { lookAt, place, onViewed: showCount, says };
+      section.append(...fileRows(item, { pull, files, cut }, at));
+      if (news && since.read.hasMerge) section.append(mergeRow(news.leftOut));
       if (place.held) requestAnimationFrame(() => giveBackFocus(section, place));
     }
 
@@ -379,7 +448,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     Object.assign(read, { section, drawnFor, said: { talks: null, boxes: new Map() } });
     // Before the page puts the focus back, which may have been in one.
     showSaid(item);
-    if (read.files && read.wanted) {
+    if (!isReading && read.files && read.wanted) {
       requestAnimationFrame(() => {
         if (!section.isConnected || !read.wanted) return;
 
@@ -390,6 +459,81 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return section;
   }
 
+  // What says that `item` was reviewed before (`since`, as `sinceOf`), and picks between what came
+  // after that and all its changes, or why there is nothing to pick.
+  function sinceRow(item, since, isSince) {
+    const { name, from, at, head, read } = since;
+    const row = el("div", "brief-says brief-since");
+    const says = el("span");
+    row.append(says);
+    if (read.replaced) {
+      says.textContent =
+        "The commits you reviewed were replaced by a rebase or a force push. " +
+        "What changed since cannot be told, so these are all changes.";
+
+      return row;
+    }
+
+    if (read.error) {
+      says.textContent = `What changed since your review could not be read, so these are all changes: ${read.error}`;
+      const retry = () => {
+        reviews.readAgain(item, from, head);
+        redraw();
+      };
+      row.append(pill("Try again", retry, { icon: "refresh", key: "brief-since-retry" }));
+
+      return row;
+    }
+
+    const age = el("time", "", formatAge(at));
+    age.dateTime = at;
+    const code = el("code", "", from.slice(0, 7));
+    says.append("You reviewed ", code, " ", age);
+    if (isSince) says.append(". An approval covers all changes.");
+    const choose = (side) => {
+      placeIn(pullOf(item)).allFor = side === "all" ? name : null;
+      redraw();
+    };
+    const sides = [
+      ["since", "Since your review"],
+      ["all", "All changes"],
+    ];
+    const label = "Which changes to show";
+    row.append(segmented("brief-since", sides, isSince ? "since" : "all", choose, { label }));
+
+    return row;
+  }
+
+  // What a merge into the branch does to the changes since a review, `leftOut` files not shown.
+  function mergeRow(leftOut) {
+    const others =
+      leftOut > 0
+        ? ` ${countText(leftOut, "file")} this pull request does not change ${leftOut === 1 ? "is" : "are"} left out.`
+        : "";
+
+    return el(
+      "div",
+      "brief-says",
+      `Another branch was merged in since your review, and its lines may be among these.${others}`,
+    );
+  }
+
+  // The lines `files` add and take away, as a pull request's item has them.
+  function sizeOf(files) {
+    const sum = (key) => files.reduce((all, file) => all + file[key], 0);
+
+    return { additions: sum("added"), deletions: sum("removed") };
+  }
+
+  // The file whose tick stands for `file`: of those since a review, the same with all its changes.
+  const tickedOf = (file) => (file.whole === undefined ? file : file.whole);
+
+  function isViewed(pull, file) {
+    const ticked = tickedOf(file);
+
+    return Boolean(ticked) && viewed.standingOf(pull, ticked) === "viewed";
+  }
+
   // Shows in the changes of `item` what others said on their lines, each conversation under its
   // line where that is drawn, and how many comments each file has. `isMore` once lines were added.
   function showSaid(item, isMore = false) {
@@ -398,7 +542,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     const { talks, head } = talksOnLines(item);
     const { said, section } = read;
-    for (const age of section.querySelectorAll(".brief-said time")) {
+    for (const age of section.querySelectorAll(":is(.brief-said, .brief-since) time")) {
       age.textContent = formatAge(age.dateTime);
     }
     if (said.talks === talks && !isMore) return;
@@ -508,16 +652,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return head;
   }
 
-  function fileRows(item, { pull, files, cut }, { lookAt, place, onViewed }) {
+  // `says` is what stands in place of the files with none.
+  function fileRows(item, { pull, files, cut }, { lookAt, place, onViewed, says }) {
     const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
     const looked = new Set([...place.asked, ...lookAt.map(({ path }) => path)]);
     const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
     const rows = shown.map((file) =>
       fileRow(item, file, {
         notes: lookAt.filter(({ path }) => path === file.path).map(({ note }) => note),
-        isOpen:
-          place.open.has(file.path) ||
-          (lines <= OPEN_LINES && viewed.standingOf(pull, file) !== "viewed"),
+        isOpen: place.open.has(file.path) || (lines <= OPEN_LINES && !isViewed(pull, file)),
         drawn: place.open.get(file.path) ?? 0,
         onViewed,
       }),
@@ -527,7 +670,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       rows.push(el("div", "brief-says", `${countText(more, "more file")} on GitHub`));
     }
 
-    if (rows.length === 0) rows.push(el("div", "brief-says", "It changes no file"));
+    if (rows.length === 0) rows.push(el("div", "brief-says", says ?? "It changes no file"));
 
     return rows;
   }
@@ -584,12 +727,17 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       event.preventDefault();
       fold();
     });
-    const [news, button] = viewedTick(pullOf(item), file, (isViewed) => {
-      if (isViewed) fold();
+    const ticked = tickedOf(file);
+    const onTick = (isDone) => {
+      if (isDone) fold();
       else row.open = true;
 
       onViewed();
-    });
+    };
+    // Taken back since the review, the pull request no longer has it to tick.
+    const [news, button] = ticked
+      ? viewedTick(pullOf(item), ticked, onTick)
+      : [el("span", "brief-quiet", "No longer among its changes"), ""];
     head.append(news, size, button, uiIcon("chevronDown", "brief-chevron"));
     row.append(head);
 
@@ -611,7 +759,10 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       row.append(box);
       // As far as the last comment written on it, whose box may be typed in.
       const last = entriesOf(file).findLastIndex(
-        (entry) => entry.header === undefined && isCommented(item, file.path, entry),
+        (entry) =>
+          entry.header === undefined &&
+          placeAmongAll(entry) &&
+          isCommented(item, file.path, placeAmongAll(entry)),
       );
       drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1, drawn));
     };
@@ -679,7 +830,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const shown = entries.slice(start, start + most);
     for (const entry of shown) {
       part.append(entry.header === undefined ? lineRow(item, file, entry, lang) : hunkRow(entry));
-      const written = entry.header === undefined ? writtenOn(item, file.path, entry) : null;
+      const place = entry.header === undefined ? placeAmongAll(entry) : null;
+      const written = place && writtenOn(item, file.path, place);
       if (written) part.append(written);
     }
     box.append(part);
@@ -707,14 +859,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
   const hunkRow = ({ header }) => seenCode("div", "changes-hunk", header);
 
-  // A line of `file`: its number, on the side it is on, takes a comment.
+  // A line of `file`: its number, on the side it is on, takes a comment where all changes of the
+  // pull request hold the line.
   function lineRow(item, file, entry, lang) {
     const text =
       entry.text.length > LINE_CHARS ? `${entry.text.slice(0, LINE_CHARS)}… (cut)` : entry.text;
     const row = el("div", `changes-line ${entry.kind}`);
-    if (entry.old !== null) row.dataset.old = entry.old;
-    if (entry.new !== null) row.dataset.new = entry.new;
-    const number = numberButton(item, file.path, entry, row);
+    const place = placeAmongAll(entry);
+    if (place && place.old !== null) row.dataset.old = place.old;
+    if (place && place.new !== null) row.dataset.new = place.new;
+    const own = entry.kind === "del" ? entry.old : entry.new;
+    const number = place
+      ? numberButton(item, file.path, place, row)
+      : el("span", "changes-number", String(own));
     const other = entry.kind === "del" ? entry.new : entry.old;
     const plain = el("span", "changes-number", other === null ? "" : String(other));
     row.append(
