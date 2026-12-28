@@ -17796,7 +17796,11 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   ];
   events[0].summary = "PR closed without merging";
   await page.evaluate(() => window.postil.hubChanged());
+  const issue12 = items.find((each) => each.number === 12);
+  items = items.map((each) => (each === issue12 ? { ...each, title: "Named anew" } : each));
+  await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request was closed without merging").waitFor();
+  await hub.locator(".item-title", { hasText: "Named anew" }).waitFor();
   assert.equal(await words.inputValue(), "Half said");
   await words.fill("");
   items = open55;

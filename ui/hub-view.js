@@ -453,8 +453,12 @@ export function hubView({
 
     const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
     // Kept already, whether or not its box still has the keyboard: how it ended may be read since.
+    // The issue itself goes on, with the pull request it lost.
     if (item === ui.keptItem && (active === item || lostPull)) {
-      ui.keptItem = withEnd(item);
+      const { linkedPrItem } = item;
+      const grafted = lostPull && { ...active, linkedPrItem };
+      if (grafted) grafted.timeline = buildItemTimeline(grafted);
+      ui.keptItem = withEnd(grafted || item);
 
       return ui.keptItem;
     }
