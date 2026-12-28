@@ -583,6 +583,19 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
   return gathered([...lanes.values(), ...sources]).concat(orderLanes(finished));
 }
 
+// Marks the lanes of open pull requests of which the engineer began a review and did not post it,
+// as `isUnposted(item)` tells: an issue's lane only where its pull request has none of its own.
+export function markUnposted(lanes, isUnposted) {
+  const own = new Set(lanes.filter(({ kind }) => kind === "pr").map(({ item }) => item?.hubItem));
+  for (const lane of lanes) {
+    const linked = lane.item?.linkedPrItem;
+    const pull = linked ?? lane.item?.hubItem;
+    // One GitHub lists no more is over, or was not read: its page takes no review.
+    const isOpen = pull?.kind === "pullRequest" && !pull.synthetic && lane.group !== "done";
+    lane.isUnposted = isOpen && !(linked && own.has(linked)) && isUnposted(pull);
+  }
+}
+
 // Each lane after the one it came from, the families in the order of their most pressing lane.
 function gathered(lanes) {
   const byId = new Map(lanes.map((lane) => [lane.id, lane]));

@@ -25,7 +25,9 @@ function keptDrafts() {
   try {
     const kept = JSON.parse(readChoice(STORAGE_KEY) ?? "[]");
 
-    return new Map(kept.filter(([, draft]) => Array.isArray(draft?.comments)));
+    return new Map(
+      kept.filter(([, draft]) => Array.isArray(draft?.comments) && typeof draft.text === "string"),
+    );
   } catch {
     return new Map();
   }
@@ -34,6 +36,20 @@ function keptDrafts() {
 const keyOf = (item) => `${item.repoPath}\n${item.number}`;
 
 const isWritten = ({ body }) => Boolean(body.trim());
+
+const isBegun = ({ text, comments }) => Boolean(text.trim()) || comments.some(isWritten);
+
+// Tells of a pull request whether the engineer wrote a review of it that is not posted, in any
+// window, as it is kept now.
+export function unpostedReviews() {
+  const kept = keptDrafts();
+
+  return (item) => {
+    const draft = kept.get(keyOf(item));
+
+    return Boolean(draft) && isBegun(draft);
+  };
+}
 
 const isSamePlace = (one, other) =>
   ["path", "line", "side", "commit"].every((part) => one[part] === other[part]);
@@ -394,11 +410,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
   }
 
   // Whether the engineer wrote something of `item` that is not posted yet.
-  function isUnposted(item) {
-    const { text, comments } = draftOf(keyOf(item));
-
-    return Boolean(text.trim()) || comments.some(isWritten);
-  }
+  const isUnposted = (item) => isBegun(draftOf(keyOf(item)));
 
   return { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted };
 }

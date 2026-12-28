@@ -5,8 +5,17 @@ import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus, plainButton } from "./dom.js";
 import { autopilotDockLabel, autopilotWaiting } from "./autopilot-says.js";
 import { byRepository } from "./line-groups.js";
-import { laneOf, laneOfRuns, laneTag, lanesOf, nextLabel, nextLanes } from "./line-model.js";
+import {
+  laneOf,
+  laneOfRuns,
+  laneTag,
+  lanesOf,
+  markUnposted,
+  nextLabel,
+  nextLanes,
+} from "./line-model.js";
 import { confirmOf } from "./confirm-keys.js";
+import { unpostedReviews } from "./pr-own-review.js";
 import { actOnSecondClick } from "./second-click.js";
 import { saveChoice } from "./storage.js";
 import { uiIcon } from "./ui-icons.js";
@@ -112,6 +121,7 @@ export function hubHome({
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
     const lanes = writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
+    markUnposted(lanes, unpostedReviews());
 
     // In the order the timeline draws them, which breaks ties in the order Space steps in.
     return manyRepos() ? byRepository(lanes, openRepoName()) : lanes;

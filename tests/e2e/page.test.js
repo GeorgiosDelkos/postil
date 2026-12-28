@@ -14583,9 +14583,10 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
 
-  // The first merge is refused, as the server refuses one with commits not pushed yet.
+  // The first merge is refused, as the server refuses one with commits not pushed yet. The Hub is
+  // read with the second one in it before that is answered.
   let refuse = true;
-  await page.route("**/api/thread/pr/merge", (route) => {
+  await page.route("**/api/thread/pr/merge", async (route) => {
     if (refuse) {
       refuse = false;
 
@@ -14594,6 +14595,10 @@ test("a pull request an issue's pipeline built and a review read is merged from 
     const { thread, method } = JSON.parse(route.request().postData());
     merged.push([thread, method]);
     items = [];
+    const read = page.waitForResponse(/\/api\/hub(\?|$)/);
+    await page.evaluate(() => window.postil.hubChanged());
+    await read;
+    await page.waitForTimeout(200);
 
     return route.fulfill({ json: { ok: true } });
   });
@@ -14794,8 +14799,15 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   assert.deepEqual(asked, [merge]);
 
   // Under way, it says so and takes no other click; done, the item is gone.
-  // Words of a review not posted yet go with the page, so the question names them.
+  // Words of a review not posted yet go with the page, so the question names them, and the
+  // timeline marks its pull request until they are posted.
   await hub.locator(".brief-own textarea").fill("Does it close on an error?");
+  await page.locator('#hub button[title*="imeline"]').click();
+  const lane = laneOf(page, "pr:");
+  assert.equal(await lane.locator(".line-asked").textContent(), "Unposted");
+  await lane.getByRole("button", { name: /Your review is not posted$/ }).click();
+  await stageOf(page, "merge").click();
+  await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
   await twice("Your review is not posted · merge");
   await hub.locator(".hub-banner", { hasText: "Merging the pull request on GitHub" }).waitFor();
   assert.equal(await mergeBtn.isDisabled(), true);
