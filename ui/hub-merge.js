@@ -4,8 +4,8 @@
 import { fetchJson, postText } from "./hub-load.js";
 import { elsewhereMergeId } from "./pipeline-rules.js";
 import { prNumberOf } from "./runs-overview.js";
-import { errorText } from "./dom.js";
-import { methodOf, repoRoute } from "./hub.js";
+import { errorText, openLink, webUrl } from "./dom.js";
+import { issueLinkedPrNumbers, methodOf, repoRoute } from "./hub.js";
 
 // How often, and for how long at most, the record of a thread of a repository not open is
 // read while the merge asked from its Merge stage is under way.
@@ -77,6 +77,8 @@ export function stageMerges({
     return id ? (getThreads()[id] ?? null) : null;
   }
 
+  // The addresses of those told of with a refused merge as the Hub was last read (`tellEnded`).
+  const told = new Set();
   // The pull requests whose merge was asked for here and not told of yet, by address.
   const awaited = new Map();
 
@@ -128,14 +130,45 @@ export function stageMerges({
   // Says what became of a refused merge whose pull request `hub`, just read, lists no more (closed
   // or merged on GitHub meanwhile): its page leaves with it, as after a merge that went through.
   function tellEnded(hub) {
+    told.clear();
     tellMerged(hub);
     for (const [id, { message, pull, refusedAt }] of ui.mergeRefusedByItem) {
       if (Date.now() - refusedAt > REFUSAL_FRESH_MS) continue;
       if (!pull || !hasLeft(hub, pull)) continue;
 
       ui.mergeRefusedByItem.delete(id);
+      told.add(pull.url);
       say(`PR #${pull.number} is no longer open. The merge asked for here: ${message}`, "you");
     }
+  }
+
+  // Says how `item`, a Hub item whose page just left the screen by itself, ended: closed or merged
+  // elsewhere, which the events of the Hub just read name. What a merge made here ended, the
+  // pull request or an issue of it, is told of by that merge (`tellMerged`).
+  function tellGone(item) {
+    const hub = ui.data;
+    if (item.synthetic || !hub || !hasLeft(hub, item) || told.has(item.url)) return;
+
+    const isPull = item.kind === "pullRequest";
+    const mergedHere = repoOf(hub, item).mergedHere ?? [];
+    const pulls = isPull ? [item.number] : issueLinkedPrNumbers(item);
+    if (pulls.some((number) => mergedHere.includes(number))) return;
+
+    const eventKind = isPull ? "prClosedOrMerged" : "issueClosed";
+    const events = (hub.events ?? []).filter(
+      (event) =>
+        event.eventKind === eventKind &&
+        event.number === item.number &&
+        event.repoPath === item.repoPath,
+    );
+    const [last] = events.toSorted((one, other) => other.timestamp - one.timestamp);
+    const url = webUrl(item.url);
+    const action = url ? { label: "View on GitHub", run: () => openLink(url) } : null;
+    say(
+      `${last?.summary ?? "No longer open"} · ${item.repoName} #${item.number}: ${item.title}`,
+      "you",
+      action,
+    );
   }
 
   // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as
@@ -325,5 +358,5 @@ export function stageMerges({
     ];
   }
 
-  return { stageMerge, mergeSays, tellEnded, awaitMerge };
+  return { stageMerge, mergeSays, tellEnded, tellGone, awaitMerge };
 }

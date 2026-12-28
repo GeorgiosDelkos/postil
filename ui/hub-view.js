@@ -275,7 +275,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, mergeSays, tellEnded, awaitMerge } = stageMerges({
+  const { stageMerge, mergeSays, tellEnded, tellGone, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -403,6 +403,9 @@ export function hubView({
 
     work.pruneItemMaps(model);
     const selected = work.activeUnifiedItem(model);
+    // A page the engineer leaves is no longer selected as this draws: this one left by itself.
+    if (ui.selectedId && !selected && ui.shownHubItem) tellGone(ui.shownHubItem);
+    ui.shownHubItem = selected?.hubItem ?? null;
     keepSelection(selected);
     if (selected) work.requestThreadsForItem(selected, localPipelineIds);
     if (selected?.hubItem) settleLane(selected.hubItem, settingsView);

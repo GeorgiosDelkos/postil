@@ -143,6 +143,14 @@ export function webUrl(url) {
   }
 }
 
+// Opens `url` in the browser, as a click on a link to it does (src/shell.rs).
+export function openLink(url) {
+  const link = el("a");
+  link.href = url;
+  link.rel = "noopener noreferrer";
+  link.click();
+}
+
 // Scrolls `element` to `top`, gliding there unless the Mac asks for reduced motion.
 export function scrollSmoothly(element, top) {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;

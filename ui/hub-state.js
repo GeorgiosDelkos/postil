@@ -119,6 +119,8 @@ export function hubState() {
     inspMinute: null,
     liveRaf: null,
     timelineClock: null,
+    // The Hub item of the page on screen, as last drawn: what is told of once it leaves by itself.
+    shownHubItem: null,
     // The item the clock runs for, as last drawn, and the minute it was drawn in.
     clockItem: null,
     drawnMinute: null,

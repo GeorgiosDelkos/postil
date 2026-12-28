@@ -14338,6 +14338,43 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await refusal.waitFor({ state: "detached" });
 });
 
+test("the page of an issue closed on GitHub goes home and says so, with a way to it", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await listIssue(page, repo, { title: "Round the fee" });
+  await page.locator("#toggle-hub").click();
+  await openLane(page, "issue:");
+
+  const closed = {
+    id: "E1",
+    timestamp: 1,
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number: 5,
+    title: "Round the fee",
+    url: "https://github.com/o/r/issues/5",
+    revision: "1",
+    priority: "P2",
+    eventKind: "issueClosed",
+    summary: "Issue closed",
+    read: false,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const { root: path, name } = repo;
+    const repos = [{ path, name, selected: true, exists: true, lastSynced: 2 }];
+    const now = { repos, items: [], events: [closed], unreadEvents: 1 };
+    await route.fulfill({ response, json: { ...(await response.json()), ...now } });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+
+  const says = page.locator("#toast", { hasText: `Issue closed · ${repo.name} #5: Round the fee` });
+  await says.waitFor();
+  await says.getByRole("button", { name: "View on GitHub" }).waitFor();
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
+});
+
 test("a pull request no thread of Postil's opened is merged from its Merge stage at the head shown, once, and says there why GitHub refused", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
