@@ -73,7 +73,7 @@ pub(crate) struct HubPipelineSummary {
     /// whether its findings are still to be addressed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
-    /// How many findings its reviews left, which only its own repository's page reads in full:
+    /// How many findings its reviews left, which the page reads in full when it shows them:
     /// without it a review of another repository would read as clean.
     #[serde(default)]
     pub(crate) findings_count: usize,

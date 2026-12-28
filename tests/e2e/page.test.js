@@ -4128,6 +4128,7 @@ test("with two repositories, a review and a decision of the one not open say wha
       pullRequest: { url, state: "open", isDraft: false, hasUnpushedCommits: true },
     },
   };
+  let { pipeline } = review;
   await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -4138,15 +4139,42 @@ test("with two repositories, a review and a decision of the one not open say wha
           { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
           { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
         ],
-        items: [review, posted, deciding, asking, fixing, fixed],
+        items: [{ ...review, pipeline }, posted, deciding, asking, fixing, fixed],
         events: [],
         unreadEvents: 0,
+        // The page reads the Hub again and again while it syncs.
+        syncing: true,
       },
     });
   });
   await page.route(/\/api\/open$/, (route) =>
     route.fulfill({ status: 500, body: "no switch here" }),
   );
+  let offline = true;
+  let held = null;
+  await page.route(/\/api\/pipelines\?repo=/, async (route) => {
+    if (offline) return route.fulfill({ status: 502, body: "offline" });
+
+    await held?.promise;
+    const findings = [
+      {
+        id: "F1",
+        path: "src/fee.rs",
+        line: 2,
+        text: "Rounded twice <img src=x>",
+        fix: "Round once",
+      },
+      { id: "F2", text: "A better name", settled: true },
+    ];
+
+    return route.fulfill({ json: [{ ...review.pipeline, findings }] });
+  });
+  await page.route(/\/api\/hub\/pull\/diff/, (route) => {
+    const head = "diff --git a/src/fee.rs b/src/fee.rs\n--- a/src/fee.rs\n+++ b/src/fee.rs\n";
+    const diff = `${head}@@ -1,2 +1,2 @@\n one\n-two\n+2\n`;
+
+    return route.fulfill({ json: { diff, cut: 0, head: "a1" } });
+  });
 
   await openHubView(page);
   const hub = page.locator("#hub");
@@ -4182,6 +4210,46 @@ test("with two repositories, a review and a decision of the one not open say wha
   await openLane(page, "pr:/api::19");
   await hub.getByText("PR review ready · 2 findings").first().waitFor();
   assert.equal(await hub.getByText(/PR review clean/).count(), 0);
+
+  // What it found is read here, before a verdict is given: those dealt with before folded, and
+  // one that could not be read says so.
+  const found = hub.locator(".brief-found");
+  await found.getByText("could not be read").waitFor();
+  offline = false;
+  await found.getByRole("button", { name: "Try again" }).click();
+  const first = found.locator(":scope > .brief-thread");
+  await first.getByText("Rounded twice").waitFor();
+  assert.equal(await first.count(), 1);
+  assert.match(await first.innerText(), /F1\s+src\/fee\.rs:2[\s\S]*Suggested fix\s+Round once/);
+  assert.equal(await found.locator("img").count(), 0);
+  await found.getByText("1 finding · Fake", { exact: true }).waitFor();
+  await found.locator("summary", { hasText: "1 finding of the review posted before" }).click();
+  await found.getByText("A better name").waitFor();
+  await first.locator("button.brief-path").click();
+  const pointed = hub.locator(".brief-file[open] .is-pointed");
+  assert.equal(await pointed.getAttribute("data-new"), "2");
+
+  // While the review runs on, what it found before stays until it is read again.
+  held = Promise.withResolvers();
+  const again = page.waitForRequest(/\/api\/pipelines\?repo=/);
+  pipeline = { ...pipeline, status: "running", activeRunId: "R30" };
+  await again;
+  await found.getByText("1 finding · Fake · still at work", { exact: true }).waitFor();
+  assert.equal(await first.count(), 1);
+  assert.equal(await found.getByText("A better name").isVisible(), true);
+  const answered = () => page.waitForResponse(/\/api\/pipelines\?repo=/);
+  const late = answered();
+  held.resolve();
+  await late;
+  const last = answered();
+  ({ pipeline } = review);
+  await last;
+  await found.getByText("1 finding · Fake", { exact: true }).waitFor();
+  // The answer draws the dock again, which a click must not fall into.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   assert.equal(JSON.parse((await asked).postData()).path, "/api");

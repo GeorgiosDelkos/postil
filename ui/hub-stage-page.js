@@ -116,6 +116,7 @@ export function stagePages({
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
+      isElsewhere: !selected.isActiveRepo,
     });
   }
 
@@ -446,11 +447,11 @@ export function stagePages({
   }
 
   // What leads the Review stage of another repository's pull request while its own pipeline waits
-  // for the engineer: only that repository's page has what a review found and posts it. Null when
+  // for the engineer: only that repository's page posts what a review found. Null when
   // nothing there waits.
   function reviewThere({ selected, stage, pipe }) {
     const why = {
-      submit: "read what the review found and post it",
+      submit: "choose what of the review to post",
       respond: "answer it",
       push: "push its commits",
     }[stage.next];
