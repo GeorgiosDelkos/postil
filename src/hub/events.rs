@@ -32,7 +32,7 @@ pub(crate) enum HubEventKind {
     PrUpdated,
     PrReadyForReview,
     /// Someone asks the engineer for their review ([`HubItem::review_asked`]), the first time or
-    /// again after they reviewed it.
+    /// again after they reviewed it. Of a draft it is told once it is ready.
     PrReviewAsked,
     PrCiFailed,
     PrCiRecovered,
@@ -355,6 +355,12 @@ fn settled(item: &HubItem) -> Option<(&str, Option<&str>)> {
         .map(|checks| (checks.state.as_str(), checks.head_oid.as_deref()))
 }
 
+/// Whether someone waits for the engineer's review of `item`: of a draft nobody does yet, as the
+/// page has it (`isReviewAsked`, ui/hub.js).
+fn awaits_review(item: &HubItem) -> bool {
+    item.review_asked == Some(true) && !item.is_draft
+}
+
 fn diff_pr_transition(
     prev: &HubItem,
     next: &HubItem,
@@ -363,7 +369,7 @@ fn diff_pr_transition(
     out: &mut Vec<HubEvent>,
 ) {
     // First, as a notification of several events says the first in words.
-    if !prev.review_asked && next.review_asked {
+    if prev.review_asked.is_some() && !awaits_review(prev) && awaits_review(next) {
         out.push(make_event(next, HubEventKind::PrReviewAsked, now, seq));
     }
     if prev.is_draft && !next.is_draft {
@@ -482,7 +488,7 @@ pub(crate) fn diff_items(
         match prev_map.get(&(item.kind, item.number)) {
             None if prev_cut.may_hide(item) => {}
             None => {
-                if item.review_asked {
+                if awaits_review(item) {
                     out.push(make_event(item, HubEventKind::PrReviewAsked, now, seq));
                 }
                 out.push(make_event(item, HubEventKind::opened(item.kind), now, seq));
@@ -689,12 +695,14 @@ pub(crate) mod tests {
     /// A review asked of the engineer is told once, and again when it is asked again.
     #[test]
     fn a_review_asked_of_the_engineer_is_urgent_and_told_once() {
-        let pr = |asked: bool| {
+        let of = |asked: Option<bool>, is_draft: bool| {
             let mut pr = make_pr(10, "sha1");
             pr.review_asked = asked;
+            pr.is_draft = is_draft;
 
             [pr]
         };
+        let pr = |asked: bool| of(Some(asked), false);
         let mut seq = 0;
         let mut kinds = |prev: &[HubItem], next: &[HubItem]| -> Vec<HubEventKind> {
             let events = diff_items(prev, next, 200, &mut seq);
@@ -711,6 +719,18 @@ pub(crate) mod tests {
         );
         assert_eq!(kinds(&[], &pr(true)), [asked, HubEventKind::PrOpened]);
         assert!(asked.is_high_signal(Priority::P3));
+
+        // One found once GitHub is read for it at last may be an old one.
+        assert_eq!(kinds(&of(None, false), &pr(true)), []);
+
+        // A draft is not to be reviewed yet: told when it is ready.
+        let draft = of(Some(true), true);
+        assert_eq!(kinds(&of(Some(false), true), &draft), []);
+        assert_eq!(kinds(&[], &draft), [HubEventKind::PrOpened]);
+        assert_eq!(
+            kinds(&draft, &pr(true)),
+            [asked, HubEventKind::PrReadyForReview]
+        );
     }
 
     /// GitHub works out again whether a pull request merges after each push to its base: one that

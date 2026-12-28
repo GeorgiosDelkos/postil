@@ -125,7 +125,8 @@ export function fillRepos(sheet, { repos, recent, items, openRepo, mutate, choos
 
 // Events the engineer must act on: drawn red. An agent that waits for their answer, whose
 // stage was stopped as nobody answered it, or that ran a merge, a push, a GitHub write or a
-// destructive command without asking Postil, is one (src/hub/events.rs).
+// destructive command without asking Postil, is one (src/hub/events.rs). A review asked of them
+// is not: nothing went wrong.
 const ALERTS = new Set([
   "prCiFailed",
   "prConflicting",

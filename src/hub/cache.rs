@@ -206,14 +206,24 @@ pub(super) fn keep_own_reviews(prev: &[HubItem], items: &mut [HubItem], read_at:
         .collect();
     for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
         let known = said.get(&item.number).copied().cloned();
-        // GitHub was read before that review reached it, and still lists them as asked.
-        item.review_asked &= known.as_ref().is_none_or(|own| own.at < read_at);
         item.own_review = item
             .own_review
             .take()
             .into_iter()
             .chain(known.filter(|own| own.at >= read_at))
             .max_by_key(|own| own.at);
+    }
+}
+
+/// Takes back the request for the engineer's review of each pull request of `items` they reviewed
+/// from here (`reviewed`, with when) no earlier than GitHub was read, from `read_at` on: it listed
+/// them as asked still. A later read tells itself, and that review is let go.
+pub(super) fn end_requests(reviewed: &mut Vec<(u64, u64)>, items: &mut [HubItem], read_at: u64) {
+    reviewed.retain(|&(_, at)| at >= read_at);
+    for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
+        if reviewed.iter().any(|&(number, _)| number == item.number) {
+            item.review_asked = item.review_asked.map(|_| false);
+        }
     }
 }
 

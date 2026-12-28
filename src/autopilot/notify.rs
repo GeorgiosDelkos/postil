@@ -114,8 +114,24 @@ pub(super) fn request_notification(
     })
 }
 
-/// The title and body of the one notification `events` make at `level`, if any: the first
-/// matching event's words, and a count in the title when more than one matches.
+/// Whether `event`, a pull request opened or marked ready, is told already by one of `events`,
+/// which asks the engineer for its review: one piece of news, not two.
+fn is_told_by_request(event: &HubEvent, events: &[HubEvent]) -> bool {
+    let is_arrival = matches!(
+        event.event_kind,
+        HubEventKind::PrOpened | HubEventKind::PrReadyForReview
+    );
+
+    is_arrival
+        && events.iter().any(|other| {
+            other.event_kind == HubEventKind::PrReviewAsked
+                && (&other.repo_path, other.number) == (&event.repo_path, event.number)
+        })
+}
+
+/// The title and body of the one notification `events` make at `level`, if any: the words of the
+/// first matching event, a review asked of the engineer before any other, and a count in the
+/// title when more than one matches.
 pub(super) fn notification_for(
     events: &[HubEvent],
     level: NotificationLevel,
@@ -132,8 +148,10 @@ pub(super) fn notification_for(
             NotificationLevel::HighSignal => ev.event_kind.is_high_signal(ev.priority),
             NotificationLevel::All => true,
         })
+        .filter(|ev| !is_told_by_request(ev, events))
         .collect();
-    let first = *matching.first()?;
+    let asked = |ev: &&&HubEvent| ev.event_kind == HubEventKind::PrReviewAsked;
+    let first = *matching.iter().find(asked).or(matching.first())?;
     let title = if matching.len() == 1 {
         format!("Postil · {}", first.repo_name)
     } else {

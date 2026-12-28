@@ -178,9 +178,10 @@ pub(crate) struct HubItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) can_approve: bool,
     /// Whether someone asks the engineer by name to review it, until they do. GitHub tells of a
-    /// team it asks, but not whether the engineer is in it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) review_asked: bool,
+    /// team it asks, but not whether the engineer is in it. `None` until GitHub was read for it:
+    /// a request found then may be an old one, and is no news ([`events::diff_items`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_asked: Option<bool>,
     /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
     /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
@@ -785,6 +786,9 @@ struct RepoSyncState {
     /// still lists them as drafts, until one lists them ready or [`CREATED_GRACE_SECS`]
     /// passes ([`keep_ready`]).
     marked_ready: Vec<(u64, u64)>,
+    /// Pull requests the engineer reviewed from here, by number, with when: a fetch that began no
+    /// later still lists them as asked ([`cache::end_requests`]).
+    reviewed_here: Vec<(u64, u64)>,
     /// Pull requests merged from Postil in this process, by number: the page says so of the
     /// ones it asked for.
     merged_here: Vec<u64>,
@@ -2363,13 +2367,15 @@ impl HubManager {
                 && let Some(state) = inner.by_path.get_mut(key)
             {
                 state.want_full_fetch();
+                state.reviewed_here.retain(|&(known, _)| known != number);
+                state.reviewed_here.push((number, now_secs()));
             }
         }
 
         self.change_item(
             repo_path,
-            |item| item.is(WorkKind::PullRequest, number) && item.review_asked,
-            |slot| slot.review_asked = false,
+            |item| item.is(WorkKind::PullRequest, number) && item.review_asked == Some(true),
+            |slot| slot.review_asked = Some(false),
         );
     }
 
@@ -3356,6 +3362,7 @@ impl HubManager {
                     carry_sync_state(&state.items, &mut items, use_memory);
                     let read_at = adopted.map_or(started, |(read_at, _)| read_at);
                     keep_own_reviews(&state.items, &mut items, read_at);
+                    cache::end_requests(&mut state.reviewed_here, &mut items, read_at);
 
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());

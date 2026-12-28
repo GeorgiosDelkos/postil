@@ -3724,12 +3724,19 @@ fn the_engineers_own_review_stands_until_github_is_read_after_it() {
     // GitHub has it too, however long ago it was posted.
     assert_eq!(kept(pull(None, "a"), approved(), 101), Some(Approve));
 
-    // Asked for a review they gave since GitHub was read; asked again after it, they are.
-    for (read_at, asked) in [(90, false), (101, true)] {
-        let mut items = [pull(None, "a")];
-        items[0].review_asked = true;
-        cache::keep_own_reviews(&[approved()], &mut items, read_at);
-        assert_eq!(items[0].review_asked, asked, "read at {read_at}");
+    // Asked for a review they gave since GitHub was read, a comment too, which is no `own_review`;
+    // asked again after it, they are.
+    for (read_at, asked) in [(90, false), (100, false), (101, true)] {
+        let mut items = [pull(None, "a"), pull(None, "a")];
+        items[1].number = 8;
+        for item in &mut items {
+            item.review_asked = Some(true);
+        }
+        let mut reviewed = vec![(7, 100)];
+        cache::end_requests(&mut reviewed, &mut items, read_at);
+        assert_eq!(items[0].review_asked, Some(asked), "read at {read_at}");
+        assert_eq!(items[1].review_asked, Some(true), "reviewed by nobody here");
+        assert_eq!(reviewed.is_empty(), asked);
     }
 
     // Taken from another window's cache, the older word gives way to the newer.
