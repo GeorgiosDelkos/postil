@@ -4,7 +4,7 @@
 use crate::autopilot::AutopilotPlan;
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
-use crate::run::pipeline::StartPipelineRequest;
+use crate::run::pipeline::{IssueWords, StartPipelineRequest};
 
 /// The failing CI job's log excerpt as the CI-fix agent's prompt quotes it. The log is what
 /// the job printed, which a test in the pull request controls: in a fence it cannot close, and
@@ -125,6 +125,8 @@ pub(in crate::site) fn build_autopilot_request(
             .flatten(),
         ci_context_head: item.head_oid.clone(),
         evaluation: crate::hub::eval::evaluation_note(item),
+        // Its title and body are the issue's.
+        issue_words: (item.kind == WorkKind::Issue).then(IssueWords::default),
         writable_pr: plan.writable_pr,
         resolve_conflicts: false,
         conflicts_only: false,

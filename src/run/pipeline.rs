@@ -345,6 +345,10 @@ pub(crate) struct PipelineRun {
     /// then: every stage's prompt quotes it under the task ([`lane::write_task_header`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) evaluation: Option<EvaluationNote>,
+    /// What the issue it works on said when it started, for the page to tell one edited since.
+    /// `None` where the Hub did not list it, and in a record written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) issue_words: Option<IssueWords>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) memories: Vec<HubMemoryHit>,
     pub(crate) implement_run_id: Option<String>,
@@ -947,6 +951,17 @@ pub(crate) struct StageOverride {
     pub(crate) effort: Option<String>,
 }
 
+/// What an issue said on GitHub as its pipeline started, where the pipeline's own title and body
+/// are other words, such as its plan's: `None` where they are the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IssueWords {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) body: Option<String>,
+}
+
 /// Request payload to start a new Lane pipeline (`POST /api/lane/start`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1011,6 +1026,9 @@ pub(crate) struct StartPipelineRequest {
     /// [`PipelineRun::evaluation`].
     #[serde(skip)]
     pub(crate) evaluation: Option<EvaluationNote>,
+    /// Set as `evaluation` is: see [`PipelineRun::issue_words`].
+    #[serde(skip)]
+    pub(crate) issue_words: Option<IssueWords>,
     /// Set by the server when Autopilot starts the pipeline, never read from a request: see
     /// [`PipelineRun::autopilot`].
     #[serde(skip)]
@@ -2825,6 +2843,7 @@ impl Runner {
             revision_feedback: None,
             revised_plan: None,
             evaluation: request.evaluation,
+            issue_words: request.issue_words,
             findings: Vec::new(),
             memories,
             implement_run_id: None,

@@ -652,6 +652,7 @@ mod tests {
             revision_feedback: None,
             revised_plan: None,
             evaluation: None,
+            issue_words: None,
             findings: Vec::new(),
             memories: Vec::new(),
             implement_run_id: None,

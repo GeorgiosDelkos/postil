@@ -56,7 +56,8 @@ export function hubShell(hubEl, { onOpen, onClear, onStop, onRange, onSync, onRe
   wbFooter.hidden = true;
   workbenchCol.append(wbScroll, wbEmbedded, wbFooter);
 
-  // Always there, and empty unless a fix waits to be pushed: the item's rows count on it.
+  // Always there, and empty unless a fix waits to be pushed or an issue changed under its work:
+  // the item's rows count on it.
   const notice = el("div", "item-notice");
   itemView.append(head, spineHost, notice, workbenchCol);
 

@@ -3104,6 +3104,41 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
     assert_eq!(crate::site::autopilot::failing_checks_for_prompt(&pr), None);
 }
 
+/// Work that starts from a plan is given the plan's words: what the issue said then is kept beside
+/// them, and only where it is not the same.
+#[test]
+fn a_lane_keeps_what_its_issue_said_as_it_started() {
+    let repo = TempRepo::new("lane-issue-words");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut issue = sample_auto_issue(&path, 7, "Greet");
+    issue.body = "Say hello.".to_owned();
+    site.hub.seed_snapshot(&path, vec![issue]);
+
+    let words = |number: u64, title: &str, body: &str| {
+        let mut request: crate::run::pipeline::StartPipelineRequest =
+            serde_json::from_value(serde_json::json!({
+                "lane": "easy",
+                "kind": "issue",
+                "number": number,
+                "title": title,
+                "body": body,
+            }))
+            .unwrap();
+        site.fill_start_request(&mut request, &path, false);
+
+        request.issue_words.map(|words| (words.title, words.body))
+    };
+    assert_eq!(words(7, "Greet", "Say hello."), Some((None, None)));
+    assert_eq!(words(7, "Greet", ""), Some((None, None)), "filled in");
+    assert_eq!(
+        words(7, "Plan", "## Steps"),
+        Some((Some("Greet".to_owned()), Some("Say hello.".to_owned())))
+    );
+    assert_eq!(words(8, "Greet", "Say hello."), None, "not listed");
+}
+
 /// A run that pushes to a pull request whose checks fail is told the failure as the Hub read
 /// it, apart from the engineer's words: the log when it is for the commit the run starts from,
 /// else the failing checks, and nothing once no check fails. A page cannot send one.
