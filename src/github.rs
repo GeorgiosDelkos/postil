@@ -1941,6 +1941,7 @@ pub(crate) mod compare;
 pub(crate) mod conversation;
 pub(crate) mod issue_talk;
 use conversation::{GhPrThread, Threads};
+pub(crate) mod pull_file;
 mod reviews;
 use reviews::resolve_repo;
 #[cfg(test)]

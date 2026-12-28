@@ -91,7 +91,7 @@ pub(crate) fn changed_since(
 
 /// Branch name `name` as a part of an endpoint: a `#`, a `%` or a `{` in it would say something
 /// else there.
-fn in_path(name: &str) -> String {
+pub(super) fn in_path(name: &str) -> String {
     let mut path = String::with_capacity(name.len());
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"/-_.".contains(&byte) {
@@ -105,6 +105,6 @@ fn in_path(name: &str) -> String {
 }
 
 /// Whether `id` is a commit's whole id, of either length git has.
-fn is_commit(id: &str) -> bool {
+pub(super) fn is_commit(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

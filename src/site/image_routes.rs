@@ -7,10 +7,13 @@
 //! does and its first bytes must be those of that kind, so no other file is sent to the
 //! page under an image's type. The file is opened once, and it is what was opened that is
 //! checked and read.
+//!
+//! An image a pull request changes ([`Site::respond_pull_image`]) passes the same two checks, of
+//! its name and of its first bytes, and leaves under the same headers.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wry::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
@@ -18,8 +21,9 @@ use wry::http::header::{
 use wry::http::{Method, Response, StatusCode};
 
 use super::Site;
-use super::http::{Reply, not_allowed, reply, required, status_of};
+use super::http::{Reply, filled, not_allowed, query_param, reply, required, status_of};
 use crate::error::{Error, Result, error_chain};
+use crate::github::pull_file::{PullFile, pull_file};
 use crate::repo::Repo;
 use crate::standards::OPEN_NOW_NOT_A_LINK;
 
@@ -121,6 +125,34 @@ fn is_svg(bytes: &[u8]) -> bool {
         .is_some_and(|next| next.is_whitespace() || next == '>' || next == '/')
 }
 
+/// Why an image is not served.
+const TOO_LARGE: &str = "larger than the largest image shown";
+const NOT_ITS_KIND: &str = "not an image of the kind it is named";
+
+/// The kind of image `path` is named as.
+fn kind_named(path: &str) -> Result<Kind> {
+    Kind::named(path).ok_or_else(|| Error::BadRequest(format!("not an image by its name: {path}")))
+}
+
+/// The reply that gives `image`, or says why there is none.
+fn image_reply(image: Result<(Kind, Vec<u8>)>) -> Reply {
+    match image {
+        Ok((kind, bytes)) => Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, kind.content_type())
+            .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(CACHE_CONTROL, "no-store")
+            .header(CONTENT_SECURITY_POLICY, IMAGE_CSP)
+            .body(bytes.into())
+            .expect("a status code and static headers always make a valid response"),
+        Err(error) => reply(
+            status_of(&error),
+            "text/plain",
+            error_chain(&error).into_bytes(),
+        ),
+    }
+}
+
 /// `problem` with `path`, as the error of a file that is there and is no image to show.
 fn not_an_image(path: PathBuf, problem: &'static str) -> Error {
     Error::Read {
@@ -138,21 +170,57 @@ impl Site {
         if *method != Method::GET {
             return not_allowed("GET ?path=<path>");
         }
-        match required(query, "path").and_then(|path| self.image(&path)) {
-            Ok((kind, bytes)) => Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, kind.content_type())
-                .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .header(CACHE_CONTROL, "no-store")
-                .header(CONTENT_SECURITY_POLICY, IMAGE_CSP)
-                .body(bytes.into())
-                .expect("a status code and static headers always make a valid response"),
-            Err(error) => reply(
-                status_of(&error),
-                "text/plain",
-                error_chain(&error).into_bytes(),
-            ),
+
+        image_reply(required(query, "path").and_then(|path| self.image(&path)))
+    }
+
+    /// The reply to `GET /api/hub/pull/image?repo=<path>&number=<n>&path=<path>&at=<commit>`,
+    /// with `&before=true` or without: an image file of an open pull request of any repository
+    /// the Hub lists, as it is at a commit of it, or as it was in what that commit is compared
+    /// with, where the pull request left its base branch. As [`Site::respond_image`] replies.
+    pub(super) fn respond_pull_image(&self, method: &Method, query: &str) -> Reply {
+        if *method != Method::GET {
+            return not_allowed(
+                "GET ?repo=<path>&number=<pull request>&path=<path>&at=<commit>[&before=true]",
+            );
         }
+
+        image_reply(self.pull_image(query))
+    }
+
+    /// The image that `query` asks [`Site::respond_pull_image`] for: its kind and its bytes.
+    fn pull_image(&self, query: &str) -> Result<(Kind, Vec<u8>)> {
+        let item = self.asked_pull(query)?;
+        let path = filled(query, "path", "<path>")?;
+        let at = filled(query, "at", "<commit>")?;
+        let named = kind_named(&path)?;
+        let before = query_param(query, "before")?.as_deref() == Some("true");
+        let (gh, search_path) = self.gh()?;
+
+        let file = PullFile {
+            url: &item.url,
+            path: &path,
+            at: &at,
+            base: before.then_some(item.base_ref.as_deref().unwrap_or_default()),
+        };
+        let root = Path::new(&item.repo_path);
+        let limit = usize::try_from(MAX_IMAGE).unwrap_or(usize::MAX);
+        let bytes = pull_file(&gh, root, &search_path, &file, limit)?;
+        let Some(bytes) = bytes else {
+            return Err(Error::BadRequest(TOO_LARGE.to_owned()));
+        };
+        // What git holds in place of a file kept in Git LFS.
+        if bytes.starts_with(b"version https://git-lfs.github.com/") {
+            return Err(Error::BadRequest(
+                "kept in Git LFS, which is not read here".to_owned(),
+            ));
+        }
+
+        if Kind::sniffed(&bytes) != Some(named) {
+            return Err(Error::BadRequest(NOT_ITS_KIND.to_owned()));
+        }
+
+        Ok((named, bytes))
     }
 
     /// The image file `path` of the open repository: its kind and its bytes.
@@ -168,8 +236,7 @@ impl Site {
         use std::os::unix::fs::OpenOptionsExt;
 
         let repo = self.repo()?;
-        let named = Kind::named(path)
-            .ok_or_else(|| Error::BadRequest(format!("not an image by its name: {path}")))?;
+        let named = kind_named(path)?;
         let real = inside_root(&repo, path)?;
         let read_error = |source| Error::Read {
             path: real.clone(),
@@ -186,7 +253,7 @@ impl Site {
         }
 
         if too_large(meta.len()) {
-            return Err(not_an_image(real, "larger than the largest image shown"));
+            return Err(not_an_image(real, TOO_LARGE));
         }
 
         // A file that grew past the limit since its size was asked is refused too.
@@ -197,7 +264,7 @@ impl Site {
             ));
         };
         if Kind::sniffed(&bytes) != Some(named) {
-            return Err(not_an_image(real, "not an image of the kind it is named"));
+            return Err(not_an_image(real, NOT_ITS_KIND));
         }
 
         Ok((named, bytes))

@@ -2,11 +2,12 @@
 // first, as its evaluation found (src/hub/brief.rs), what others said of it, what it changes, file
 // by file, and its own words. Its Triage, Review and Merge stages all show it.
 
+import { changedImages } from "./changed-images.js";
 import { hero, pill } from "./cockpit-parts.js";
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
 import { briefOf, filesLabel, formatAge, isReviewAsked, reviewNeed } from "./hub.js";
-import { fetchJson } from "./hub-load.js";
+import { fetchJson, queryOf } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
@@ -459,7 +460,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         : since.read.hasMerge
           ? "No file has other changes than at your review"
           : "Nothing it changes is different since your review";
-      const at = { lookAt, place, onViewed: showCount, says };
+      // What came since a review is told from the commit reviewed, unless a merge is among it.
+      const from = isSince && !since.read.hasMerge ? since.from : null;
+      const at = { lookAt, place, onViewed: showCount, says, from };
       section.append(...fileRows(item, { pull, files, cut }, at));
       if (isSince && since.read.hasMerge) section.append(mergeRow(news.takenBack));
       if (place.held) requestAnimationFrame(() => giveBackFocus(section, place));
@@ -679,7 +682,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // `says` is what stands in place of the files with none.
-  function fileRows(item, { pull, files, cut }, { lookAt, place, onViewed, says }) {
+  function fileRows(item, { pull, files, cut }, { lookAt, place, onViewed, says, from }) {
     const lines = files.reduce((sum, { added, removed }) => sum + added + removed, 0);
     const looked = new Set([...place.asked, ...lookAt.map(({ path }) => path)]);
     const shown = files.filter(({ path }, at) => at < FILES_SHOWN || looked.has(path));
@@ -689,6 +692,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         isOpen: place.open.has(file.path) || (lines <= OPEN_LINES && !isViewed(pull, file)),
         drawn: place.open.get(file.path) ?? 0,
         onViewed,
+        from,
       }),
     );
     const more = cut + files.length - shown.length;
@@ -703,7 +707,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
   // File `file` of the diff of `item`, `notes` what to look at in it; its lines are drawn when it
   // opens, `drawn` of them at least. `onViewed()` runs once it was ticked Viewed, or no longer is.
-  function fileRow(item, file, { notes, isOpen, drawn, onViewed }) {
+  // `from` is the commit it changed since, or null for where the pull request left its base.
+  function fileRow(item, file, { notes, isOpen, drawn, onViewed, from }) {
     const [icon, tone, word] = STATUS[file.status] ?? STATUS.modified;
     const row = el("details", "brief-file");
     row.dataset.path = file.path;
@@ -781,6 +786,13 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
       if (moved) row.append(el("div", "brief-says", moved));
 
+      const images = changedImages(file, ({ path: at, isBefore }) =>
+        imageRoute(item, at, isBefore, from),
+      );
+      if (images) row.append(images);
+      // The picture says it all.
+      if (images && file.binary) return;
+
       const box = el("div", "brief-diff");
       row.append(box);
       // As far as the last comment written on it, whose box may be typed in.
@@ -798,6 +810,17 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     draw();
 
     return row;
+  }
+
+  // Where the image `path` of `item` is read, as it is at the commit shown, or as it was before:
+  // at commit `from`, or without one where the pull request left its base.
+  function imageRoute(item, path, isBefore, from) {
+    const at = (isBefore && from) || headOf(item) || "";
+    // Of another base it is another picture: `base` tells the two routes apart.
+    const ofBase = isBefore && !from ? { before: true, base: item.baseRef ?? "" } : {};
+    const query = queryOf({ repo: item.repoPath, number: item.number, path, at, ...ofBase });
+
+    return `api/hub/pull/image?${query}`;
   }
 
   // Whether what `file` adds, or its name, holds a character that is not drawn, but for the mark

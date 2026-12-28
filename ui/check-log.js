@@ -3,7 +3,7 @@
 
 import { pill } from "./cockpit-parts.js";
 import { el, errorText } from "./dom.js";
-import { fetchJson } from "./hub-load.js";
+import { fetchJson, queryOf } from "./hub-load.js";
 
 // The closed logs that are kept, the first first to go: one may be 48 KiB.
 const LOGS_KEPT = 20;
@@ -62,7 +62,7 @@ async function read(item, job, log) {
 
   log.isReading = true;
   log.error = null;
-  const query = new URLSearchParams({ repo: item.repoPath, number: item.number, job });
+  const query = queryOf({ repo: item.repoPath, number: item.number, job });
   try {
     log.text = (await fetchJson(`api/hub/pull/check-log?${query}`)).log;
   } catch (error) {
