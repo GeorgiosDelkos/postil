@@ -301,11 +301,17 @@ async function clickThenRedraw(page, button) {
 async function writeElsewhere(page, store, key, value) {
   await page.evaluate(
     async ([name, entry, now]) => {
-      const stores = await (await fetch("api/kept")).json();
-      const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
-      const body = JSON.stringify({ store: name, key: entry, was, now });
-      const { done } = await (await fetch("api/kept", { method: "POST", body })).json();
-      if (!done) throw new Error("the entry changed meanwhile");
+      // The page under test may be keeping what was just typed: then it is read again, as a
+      // window does.
+      let isKept = false;
+      for (let tries = 0; !isKept && tries < 20; tries += 1) {
+        const stores = await (await fetch("api/kept")).json();
+        const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
+        const body = JSON.stringify({ store: name, key: entry, was, now });
+        const reply = await fetch("api/kept", { method: "POST", body });
+        isKept = (await reply.json()).done;
+      }
+      if (!isKept) throw new Error("the entry changed each time");
 
       window.dispatchEvent(new Event("focus"));
     },
@@ -9595,7 +9601,7 @@ test("a window too narrow for the map and the code shows one at a time", async (
   assert.ok(await page.locator("#code").isVisible(), "Cmd-Shift-M switches to the code");
   await page.evaluate(() => window.postil.menu("map"));
 
-  // The node's dialog leaves the map where it is, and a click on the node goes to its code.
+  // The node's dialog leaves the map where it is, and so does a click, which opens a card over it.
   await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
@@ -9603,6 +9609,31 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await node(page, "Parser").click();
+  const peek = page.locator(".map-peek");
+  await peek.locator("b", { hasText: /^Parser$/ }).waitFor();
+  assert.ok(await page.locator("#map").isVisible(), "a click keeps the map");
+
+  // The card goes along a connection, and a click beside it, or Escape, closes it.
+  await peek.locator(".map-peek-link", { hasText: "Cache" }).click();
+  await peek.locator("b", { hasText: /^Cache$/ }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.dataset?.nodeId === "D1.2");
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  assert.ok(await page.locator("#map").isVisible(), "Escape closed the card alone");
+  await node(page, "Parser").click();
+  await peek.waitFor();
+  await page.locator("#map .map-body").click({ position: { x: 8, y: 8 } });
+  await peek.waitFor({ state: "detached" });
+
+  // The kind shown, chosen again, lets the selection go, and the card with it.
+  await node(page, "Parser").click();
+  await peek.waitFor();
+  await page.locator("#map").getByRole("button", { name: "Architecture" }).click();
+  await peek.waitFor({ state: "detached" });
+
+  // Its Show code goes to the lines.
+  await node(page, "Parser").click();
+  await peek.getByRole("button", { name: "Show code" }).click();
   await page.locator('#code-rows .ln.mapped[data-line="1"]').waitFor();
   assert.ok(!(await page.locator("#map").isVisible()));
 });
@@ -15771,6 +15802,7 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   const dock = await page.locator("#code-dock").boundingBox();
 
   await node(page, "Parser").click();
+  await page.locator(".map-peek").getByRole("button", { name: "Show code" }).click();
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isHidden(), "the code alone");
@@ -17829,13 +17861,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("said");
-  // How it ended may be read later.
+  // The box left, the words stay on the page, and how it ended may be read later.
+  await words.blur();
   events = [
     { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
   ];
   events[0].summary = "PR closed without merging";
   await page.evaluate(() => window.postil.hubChanged());
+  const issue12 = items.find((each) => each.number === 12);
+  items = items.map((each) => (each === issue12 ? { ...each, title: "Named anew" } : each));
+  await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request was closed without merging").waitFor();
+  await hub.locator(".item-title", { hasText: "Named anew" }).waitFor();
   assert.equal(await words.inputValue(), "Half said");
   await words.fill("");
   items = open55;

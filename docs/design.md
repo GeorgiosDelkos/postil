@@ -127,9 +127,11 @@ Rules for this app:
 
   The icon that is open has a wash of its colour. Three things have a colour that is neither
   a kind nor a state, and it is used for nothing else: a repository's (`--repo-1` to
-  `--repo-5`, a stripe and its lanes' numbers), an agent's (`--agent-…`, only a ring round its
+  `--repo-5`, a stripe and its lanes' numbers; on the map, where no repository is named, the
+  same five tell its boundaries apart, as places too), an agent's (`--agent-…`, only a ring round its
   logo on a lane), and the map's nodes (a component orchid, a store teal, an external service
-  steel and dashed). A quantity is never a new hue but more or less of one: of the priorities,
+  steel and dashed). A node's orb glows in that ink, the one light that says what a thing is: on
+  the map nothing waits or runs but a node an agent is changing, which is ringed in sage. A quantity is never a new hue but more or less of one: of the priorities,
   P0 is filled red, P1 outlined orange, P3 dim, and a lane's size is one, two or three dots lit.
   One ink can take two shapes: a note's chip is filled for a change and the outline alone
   for a question. A team memory is in memory's blue, and its icon tells a decision from the
@@ -692,7 +694,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/status.js`, `ui/run-reply.js`, `ui/run-review.js`, `ui/run-threads.js`, `ui/note-dialog.js`, `ui/note-dialog-{answer,footer,run}.js`, `ui/note-editor.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js`, `ui/usage-poll.js`, `ui/usage-ring.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing; following the usage while it is read, and the quota ring, which the top bar shares. |
 | `ui/diagram.js`, `ui/diagram-layout.js`, `ui/diagram-marks.js`, `ui/diagram-touched.js` | The map's rules (tested with `node --test`): a node's state, search, pan and zoom arithmetic; the layout through dagre; the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line; and what a run's diff touches. |
-| `ui/diagram-view.js`, `ui/diagram-pan.js`, `ui/diagram-highlight.js`, `ui/diagram-nodes.js`, `ui/diagram-svg.js` | The map drawn: the interactive canvas and its keyboard, its pan and zoom, what is lit on it, and its cards, boundaries and edges from pure SVG primitives. |
+| `ui/diagram-view.js`, `ui/diagram-pan.js`, `ui/diagram-highlight.js`, `ui/diagram-nodes.js`, `ui/diagram-svg.js`, `ui/diagram-peek.js` | The map drawn: the interactive canvas and its keyboard, its pan and zoom, what is lit on it, its cards, boundaries and edges from pure SVG primitives, and the card a click opens over it when it has the window to itself. |
 | `ui/diagram-run.js`, `ui/diagram-change.js`, `ui/diagram-flows.js`, `ui/diagram-unmapped.js`, `ui/diagram-cards.js`, `ui/diagram-node-dialog.js` | What stands around the diagram: the analysis run and its strip, a run's change map, the Traces list, the files not on the map, the cards in place of a diagram, and the node's dialog. |
 | `ui/dagre.js`, `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
@@ -4141,8 +4143,13 @@ reports the time, and exits with an error when it is over its budget of 150 ms.
 dagre 3.1.3 throws ("Not possible to find intersection inside of the rectangle") on some
 compound graphs with an edge between cards in two boundaries, after about 290 ms of work on the
 bench's diagram. So `layoutDiagram` (`ui/diagram-layout.js`) never gives dagre a compound graph: it
-lays out top to bottom, bottom-up, one plain graph per boundary and one at the top level. An
-edge across boundaries is drawn straight between its two boxes, and is given to the graph of
+lays out bottom-up, one plain graph per boundary and one, top to bottom, at the top level. A
+diagram of up to 80 nodes with boundaries is laid out twice, their cards one under another and
+side by side, and the one that its pane shows larger is kept, chosen for a window from 640 px
+and for the pane beside the code below that (2026-12-28: Postil's own map of 18
+nodes, 61% of its size before, is shown at 97%); more nodes would not fit the budget twice. A
+flow that is one chain of steps winds in rows from 800 px. An
+edge across boundaries is a curve between the facing sides of its two boxes, and is given to the graph of
 the boundaries' common parent as a stand-in edge between the boundaries (or outside nodes)
 holding its ends, so dagre still ranks them by it. Each boundary keeps room above its cards
 for its label. On the bench's diagram, in Node 22 on the development Mac, a layout takes 37 ms

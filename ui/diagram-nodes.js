@@ -2,16 +2,30 @@
 //
 // `mark` is "touched" or "near" on a change map, else null.
 
-import { LABEL_HEIGHT, edgeLabel, fitLabel, nodeState, roomOf, wrapLines } from "./diagram.js";
-import { edgePath, kindIcon, svgEl, svgText } from "./diagram-svg.js";
+import {
+  LABEL_HEIGHT,
+  curveAt,
+  curveOf,
+  edgeLabel,
+  fitLabel,
+  nodeState,
+  roomOf,
+  wrapLines,
+} from "./diagram.js";
+import { edgeInk, edgePath, kindIcon, svgEl, svgText } from "./diagram-svg.js";
 import { el } from "./dom.js";
 
-// A boundary with its cards in it: soft tinted zone with a clickable header pill at top-left.
-export function groupBox(box, { mark, selected }) {
-  const group = svgEl("g", `map-group ${nodeState(box.node)}`);
+// How many place colours a diagram's boundaries take turns with (`--repo-1` to `--repo-5`).
+const PLACES = 5;
+
+// A boundary with its cards in it, the diagram's `index`th: a zone lit in the colour of its place,
+// with a clickable header pill at top-left.
+export function groupBox(box, { index, mark, selected }) {
+  const place = `place-${(index % PLACES) + 1}`;
+  const group = svgEl("g", `map-group ${place} ${nodeState(box.node)}`);
   if (mark) group.classList.add(mark);
-  const labelText = fitLabel(box.node.label, Math.max(16, Math.floor((box.width - 44) / 6.5)));
-  const pillW = Math.min(box.width - 20, Math.max(52, roomOf(labelText) * 6.5 + 26));
+  const labelText = fitLabel(box.node.label, Math.max(16, Math.floor((box.width - 44) / 7)));
+  const pillW = Math.min(box.width - 20, Math.max(52, roomOf(labelText) * 6.8 + 28));
   const head = svgEl("g", "map-group-head", {
     role: "button",
     tabindex: "-1",
@@ -24,13 +38,13 @@ export function groupBox(box, { mark, selected }) {
     title,
     svgEl("rect", "map-group-head-bg", {
       x: box.x + 10,
-      y: box.y + 8,
+      y: box.y + 7,
       width: pillW,
       height: 22,
-      rx: 6,
+      rx: 11,
     }),
-    svgEl("circle", "map-group-dot", { cx: box.x + 20, cy: box.y + 19, r: 2.5 }),
-    svgText("map-group-label", box.x + 28, box.y + 22.5, labelText),
+    svgEl("circle", "map-group-dot", { cx: box.x + 22, cy: box.y + 18, r: 3 }),
+    svgText("map-group-label", box.x + 31, box.y + 22, labelText),
   );
   head.classList.toggle("selected", selected);
   group.append(
@@ -39,7 +53,7 @@ export function groupBox(box, { mark, selected }) {
       y: box.y,
       width: box.width,
       height: box.height,
-      rx: 14,
+      rx: 18,
     }),
     head,
   );
@@ -47,24 +61,34 @@ export function groupBox(box, { mark, selected }) {
   return { box: group, head };
 }
 
-export function edgeLine({ edge, points, labelPos }, byId) {
+// The `index`th edge of the diagram: its light, its line, and its label's pill.
+export function edgeLine({ edge, points, axis, labelPos }, byId, index) {
   const line = svgEl("g", "map-edge", { "data-from": edge.from, "data-to": edge.to });
-  const d = edgePath(points);
-  const fromLabel = byId.get(edge.from)?.node.label ?? edge.from;
-  const toLabel = byId.get(edge.to)?.node.label ?? edge.to;
+  const d = edgePath(points, axis);
+  const [from, to] = [byId.get(edge.from).node, byId.get(edge.to).node];
   const title = svgEl("title");
   title.textContent = edge.label
-    ? `${fromLabel} → ${toLabel}: ${edge.label}`
-    : `${fromLabel} → ${toLabel}`;
+    ? `${from.label} → ${to.label}: ${edge.label}`
+    : `${from.label} → ${to.label}`;
   const hit = svgEl("path", "map-edge-hit", { d });
-  const path = svgEl("path", "map-edge-line", { d, "marker-end": "url(#map-arrow)" });
-  line.append(title, hit, path);
+  const glow = svgEl("path", "map-edge-glow", { d });
+  const path = svgEl("path", "map-edge-line", {
+    d,
+    "marker-end": `url(#map-arrow-${to.kind})`,
+  });
+  line.append(title, hit);
+  if (from.kind === to.kind) line.classList.add(`kind-${from.kind}`);
+  else {
+    const id = `map-ink-${index}`;
+    line.append(edgeInk(id, [from.kind, to.kind], points[0], points[points.length - 1]));
+    for (const each of [glow, path]) each.setAttribute("stroke", `url(#${id})`);
+  }
+
+  line.append(glow, path);
   if (edge.label) {
     const middle =
       labelPos ??
-      (points.length === 2
-        ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
-        : points[Math.floor(points.length / 2)]);
+      (axis ? curveAt(curveOf(points, axis), 0.5) : points[Math.floor(points.length / 2)]);
     const { text, width: pillW } = edgeLabel(edge.label);
     const pill = svgEl("g", "map-edge-label");
     pill.append(
@@ -73,18 +97,23 @@ export function edgeLine({ edge, points, labelPos }, byId) {
         y: middle.y - LABEL_HEIGHT / 2,
         width: pillW,
         height: LABEL_HEIGHT,
-        rx: 6,
+        rx: LABEL_HEIGHT / 2,
       }),
-      svgText("map-edge-label-text", middle.x, middle.y + 3.5, text),
+      svgText("map-edge-label-text", middle.x, middle.y + 4, text),
     );
     line.append(pill);
   }
 
-  return { el: line, from: edge.from, to: edge.to, path };
+  return { el: line, from: edge.from, to: edge.to, d };
 }
 
-// A card: soft elevated surface with a subtle semantic accent bar, kind icon or flow step pill,
-// title, drill-down indicator, and up to two wrapped summary lines.
+// Where a card's orb is, and where its text starts.
+const ORB = { x: 29, r: 15 };
+const TEXT_X = 55;
+
+// A card: glass tinted with the ink of its kind, its orb with the kind's icon or a flow's step
+// number, and beside it the title, a sign of a diagram inside, and up to two wrapped summary
+// lines.
 export function nodeCard(box, { step, hasChild, mark, live, selected }) {
   const { node } = box;
   const state = nodeState(node);
@@ -97,77 +126,39 @@ export function nodeCard(box, { step, hasChild, mark, live, selected }) {
   const named = step ? `Step ${step}, ${node.label}` : node.label;
   if (mark) card.classList.add(mark);
   card.classList.toggle("is-live", live);
+  card.classList.toggle("selected", selected);
   card.setAttribute(
     "aria-label",
     `${named}, ${node.kind}${state === "found" ? "" : `, ${state}`}${mark ? `, ${mark}` : ""}`,
   );
   const title = svgEl("title");
   title.textContent = node.summary ? `${node.label}\n${node.summary}` : node.label;
+  const lit = mark === "touched" ? mark : node.kind;
+  const size = { width: box.width, height: box.height, rx: 14 };
+  const orb = { cx: ORB.x, cy: box.height / 2 };
   card.append(
     title,
-    svgEl("rect", "map-node-box", { width: box.width, height: box.height, rx: 10 }),
-    svgEl("rect", "map-node-accent", {
-      x: 1,
-      y: 11,
-      width: 3,
-      height: box.height - 22,
-      rx: 1.5,
-    }),
+    svgEl("rect", "map-node-box", size),
+    svgEl("rect", "map-node-sheen", { ...size, fill: `url(#map-sheen-${lit})` }),
+    svgEl("circle", "map-node-halo", { ...orb, r: 32, fill: `url(#map-halo-${lit})` }),
+    svgEl("circle", "map-node-orb", { ...orb, r: ORB.r }),
+    step
+      ? svgText("map-node-step", orb.cx, orb.cy + 4.5, String(step))
+      : kindIcon(node.kind, orb.cx - 7, orb.cy - 7),
   );
 
   const outdated = node.summary ? `outdated · ${node.summary}` : "outdated";
   const sub = { unverified: "not found in code", outdated }[state];
-  const summaryLines = wrapLines(sub ?? node.summary, 29, 2);
-  const hasSummary = summaryLines.length > 0;
-  const headerY = hasSummary ? 11 : Math.round((box.height - 20) / 2);
-
-  let left = 13;
-  let labelMax = 21;
-  if (step) {
-    const digits = String(step);
-    const badgeW = Math.max(20, digits.length * 7 + 10);
-    card.append(
-      svgEl("rect", "map-node-step-bg", { x: 13, y: headerY, width: badgeW, height: 18, rx: 5 }),
-      svgText("map-node-step", 13 + badgeW / 2, headerY + 12.5, digits),
-    );
-    left = 13 + badgeW + 8;
-    labelMax = digits.length > 1 ? 16 : 18;
-  } else {
-    card.append(
-      svgEl("rect", "map-node-icon-bg", { x: 13, y: headerY - 1, width: 20, height: 20, rx: 6 }),
-      kindIcon(node.kind, 17, headerY + 3),
-    );
-    left = 40;
-    labelMax = 19;
+  const lines = wrapLines(sub ?? node.summary, 28, 2);
+  // The label and the lines under it stand in the middle of the card's height.
+  const top = box.height / 2 + 4.5 - lines.length * 7.5;
+  const label = fitLabel(node.label, hasChild ? 20 : 23);
+  card.append(svgText("map-node-label", TEXT_X, top, label));
+  for (const [index, text] of lines.entries()) {
+    card.append(svgText("map-node-summary", TEXT_X, top + 16 + index * 14.5, text));
   }
 
-  if (hasChild) labelMax -= 3;
-  card.append(svgText("map-node-label", left, headerY + 13, fitLabel(node.label, labelMax)));
-
-  if (hasSummary) {
-    const summaryEl = svgEl("text", "map-node-summary", { x: 13, y: 44 });
-    summaryLines.forEach((lineText, index) => {
-      const tspan = svgEl("tspan", "", { x: 13, dy: index === 0 ? "0" : "14" });
-      tspan.textContent = lineText;
-      summaryEl.append(tspan);
-    });
-    card.append(summaryEl);
-  }
-
-  if (hasChild) {
-    card.append(
-      svgEl("rect", "map-node-deeper-bg", {
-        x: box.width - 28,
-        y: headerY,
-        width: 17,
-        height: 18,
-        rx: 5,
-      }),
-      svgText("map-node-deeper", box.width - 19.5, headerY + 13, "›"),
-    );
-  }
-
-  card.classList.toggle("selected", selected);
+  if (hasChild) card.append(svgText("map-node-deeper", box.width - 17, top + 0.5, "›"));
 
   return card;
 }

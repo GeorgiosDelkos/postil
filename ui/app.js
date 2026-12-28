@@ -754,6 +754,7 @@ const map = diagramView({
   dialogEl: $("node-dialog"),
   runs,
   menu,
+  isAlone: () => isMapAlone(),
   settings: () => state.settings,
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),

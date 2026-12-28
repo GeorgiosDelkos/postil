@@ -313,7 +313,11 @@ because both directions of the link stay visible.
   or unverified. Everything else is in its dialog, by the rule of "Cards and dialogs": the
   detail, every anchor, the edges in and out, the notes on its lines, Ask, and Add note.
 - **Diagram to code:** a click selects the node, opens its first anchor in the code pane and
-  tints its lines. Enter opens the node's deeper diagram when it has one, else offers Analyze
+  tints its lines. Where the map has the window to itself there is no code beside it, and a
+  click keeps the map (2026-12-28; it once left for the code, and a double click could not reach
+  the dialog): a card over the diagram says what the node is and what it is joined to, a
+  connection there leads to the next node, and Show code goes to its lines. Escape, its × or a
+  click on the background closes it. Enter opens the node's deeper diagram when it has one, else offers Analyze
   deeper.
 - **Keyboard:** the diagram is one Tab stop, its selected card or else its first. The arrow
   keys move the selection to the nearest card that way (from the pane itself, to that card),
@@ -323,7 +327,11 @@ because both directions of the link stay visible.
   visible line with no selection, is ringed in the diagram, which pans to it only when it is
   off screen.
 - **Moving:** scroll pans, pinch zooms, `0` fits. Panning to a node takes 160 ms, ease-out,
-  and nothing moves under Reduce Motion. An idle diagram draws no frames.
+  and nothing moves under Reduce Motion. An idle diagram draws no frames: the light along the
+  edges of the node under the pointer, or of the selected one, runs three times and is gone.
+- **The look** (asked for by the owner on 2026-12-28): a card is glass in the ink of its kind
+  with an orb that glows in it, a flow's step number in the orb; an edge turns from the ink of
+  one end into the ink of the other; a boundary is a zone lit in the colour of its place.
 
 ### The link shown in the code
 

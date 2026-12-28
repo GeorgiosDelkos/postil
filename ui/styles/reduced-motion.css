@@ -10,6 +10,7 @@
   .prompt-preview:not([hidden]),
   .ui-icon.spinning,
   .map-run-dot,
+  .map-edge-spark,
   .status-icon.starting,
   .status-icon.working,
   .sheet[open],
@@ -50,8 +51,11 @@
   .inbox-disclosure,
   .map-edge,
   .map-edge-line,
+  .map-edge-glow,
+  .map-kind,
   .map-node,
   .map-node-box,
+  .map-node-halo,
   .map-group-head {
     transition: none;
   }
