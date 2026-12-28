@@ -154,20 +154,22 @@ pub(crate) type Token<'a> = (&'static str, &'a str);
 /// `ui/app.css` that colors it. A capture such as `function.method` matches its longest
 /// listed prefix, here `function`. Captures not listed stay plain.
 const STYLES: &[(&str, &str)] = &[
-    ("attribute", "f"),
+    ("attribute", "at"),
     ("comment", "m"),
     ("constant", "o"),
     ("constructor", "t"),
     ("escape", "o"),
     ("function", "f"),
+    ("function.macro", "mc"),
     ("keyword", "k"),
-    ("label", "o"),
-    ("number", "o"),
+    ("label", "lt"),
+    ("number", "nu"),
     ("punctuation", "p"),
     ("string", "s"),
     ("tag", "k"),
     ("type", "t"),
     ("variable.builtin", "k"),
+    ("variable.parameter", "pa"),
 ];
 
 /// One language: the file extensions it claims and how to build its highlighter.
@@ -929,6 +931,33 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_a_parameter_a_lifetime_an_attribute_and_a_number_have_classes_of_their_own() {
+        let highlighter = Highlighter::new();
+        let text = "#[inline]\nfn f<'a>(near: &'a str) { println!(\"x\"); }\n";
+
+        let rust = highlighter.lines("main.rs", text).unwrap();
+        let classes = |line: &[Token<'_>], class: &str| -> String {
+            line.iter()
+                .filter(|(of, _)| *of == class)
+                .map(|(_, text)| *text)
+                .collect()
+        };
+        assert!(classes(&rust[0], "at").contains("inline"), "{:?}", &rust[0]);
+        assert!(rust[1].contains(&("pa", "near")), "{:?}", &rust[1]);
+        assert!(classes(&rust[1], "lt").contains('a'), "{:?}", &rust[1]);
+        assert!(
+            classes(&rust[1], "mc").contains("println"),
+            "{:?}",
+            &rust[1]
+        );
+        // A function's own name stays a function's, though `function.macro` begins with it.
+        assert!(rust[1].contains(&("f", "f")), "{:?}", &rust[1]);
+
+        let js = highlighter.lines("a.js", "const a = 12;\n").unwrap();
+        assert!(js[0].contains(&("nu", "12")), "{:?}", &js[0]);
+    }
+
+    #[test]
     fn rust_gets_classes_and_other_files_stay_plain() {
         let highlighter = Highlighter::new();
         let text = "// note\nfn main() { let s = \"hi\"; }\n";
@@ -1017,7 +1046,7 @@ mod tests {
             ),
             ("a.py", "def f():\n    return 'x'\n", &[("k", "def")]),
             ("a.go", "func main() {}\n", &[("k", "func")]),
-            ("a.json", "{\"a\": 12}\n", &[("o", "12")]),
+            ("a.json", "{\"a\": 12}\n", &[("nu", "12")]),
             ("a.toml", "name = \"x\"\n", &[("s", "\"x\"")]),
             ("Cargo.lock", "name = \"x\"\n", &[("s", "\"x\"")]),
             ("a.sh", "if true; then echo hi; fi\n", &[("k", "if")]),

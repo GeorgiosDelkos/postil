@@ -101,6 +101,8 @@
     animation: none;
   }
 
+  body > .left-rail,
+  body > .pane,
   :is(.sheet, .note-dialog)[open] {
     transition: none;
   }

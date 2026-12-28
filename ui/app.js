@@ -58,7 +58,7 @@ import { isConfigured, memoryBar, showsLoading } from "./memory-bar.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
-import { pointerLight, slideThumbs } from "./motion.js";
+import { pointerLight, rolled, sheetsLeave, slideThumbs } from "./motion.js";
 import { pollMemory, replyProblem, tiedPath } from "./memory.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
@@ -511,7 +511,8 @@ const changes = changesView({
       backButton(() => changes.close(), "Back to the file", "changes-close"),
     );
     tray.render();
-    $("file-meta").replaceChildren(...controls, el("span", "meta-counts", meta));
+    const counts = rolled(el("span", "meta-counts", meta), "changes", title);
+    $("file-meta").replaceChildren(...controls, counts);
   },
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
@@ -1642,6 +1643,7 @@ toastOverDialogs();
 hints({ root: document.body, hintEl: $("hover-hint") });
 slideThumbs();
 pointerLight();
+sheetsLeave();
 
 // ---- Input --------------------------------------------------------------------------------
 

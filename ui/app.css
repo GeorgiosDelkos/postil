@@ -124,6 +124,11 @@
   --syntax-comment: #7d7b75;
   --syntax-constant: #e0b88a;
   --syntax-punctuation: #a9a7a1;
+  --syntax-number: #f0a58a;
+  --syntax-macro: #6ed0dc;
+  --syntax-attribute: #e6d06a;
+  --syntax-parameter: #e8c9d8;
+  --syntax-lifetime: #ee8fae;
 
   /* Monospace stack for code, diffs, line numbers, and aligned tables. */
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
@@ -276,6 +281,11 @@
     --syntax-comment: #7c7972;
     --syntax-constant: #9a5b16;
     --syntax-punctuation: #55524c;
+    --syntax-number: #a8452a;
+    --syntax-macro: #0d626e;
+    --syntax-attribute: #7a6200;
+    --syntax-parameter: #7d4e6a;
+    --syntax-lifetime: #a82f5d;
 
     /* OpenCode's light logo. */
     --agent-logo-faint: 0.2;
@@ -1460,6 +1470,11 @@ body.tray-collapsed > #divider-tray {
   opacity: 0.75;
 }
 
+/* A note's intent is two shapes of one ink: a change is filled, a question the outline alone. */
+.ln .note-chip.is-ask {
+  background: none;
+}
+
 /* The map's node on a line (docs/review-assist.md, "The link shown in the code"): a stripe at
    the gutter's left edge, left of the +, dashed when the node's code is outdated. A height, not
    `bottom: 0`: an empty button is sized by its content, which `top` and `bottom` may not
@@ -1574,25 +1589,13 @@ body.tray-collapsed > #divider-tray {
   color: inherit;
 }
 
-.ln[data-memory-tone="warning"],
-.memory-tick.warning,
-.memory-mark.warning,
-.memory-icon.warning {
-  --tone: var(--note);
-}
-
-.ln[data-memory-tone="important"],
-.memory-tick.important,
-.memory-mark.important,
-.memory-icon.important {
-  --tone: var(--accent);
-}
-
-.ln[data-memory-tone="info"],
-.memory-tick.info,
-.memory-mark.info,
-.memory-icon.info {
-  --tone: var(--info);
+/* Every memory is in memory's own ink, whatever its kind: the icon tells a gotcha from a
+   decision from the rest (memory-marks.js). */
+.ln[data-memory-tone],
+.memory-tick,
+.memory-mark,
+.memory-icon {
+  --tone: var(--hippius);
 }
 
 /* The open file was checked and has no memories, beside its count of lines. */
@@ -1693,6 +1696,24 @@ body.tray-collapsed > #divider-tray {
 }
 .p {
   color: var(--syntax-punctuation);
+}
+/* The kinds a grammar tells apart beyond those seven (`STYLES` in src/highlight.rs): a
+   number, a macro, an attribute, a parameter, which leans, and a label or lifetime. */
+.nu {
+  color: var(--syntax-number);
+}
+.mc {
+  color: var(--syntax-macro);
+}
+.at {
+  color: var(--syntax-attribute);
+}
+.pa {
+  color: var(--syntax-parameter);
+  font-style: italic;
+}
+.lt {
+  color: var(--syntax-lifetime);
 }
 
 /* Composer: a card beside the selected lines, or over the code's end. Placed by code-view.js. */

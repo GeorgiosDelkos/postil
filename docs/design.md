@@ -130,7 +130,12 @@ Rules for this app:
   `--repo-5`, a stripe and its lanes' numbers), an agent's (`--agent-…`, only a ring round its
   logo on a lane), and the map's nodes (a component orchid, a store teal, an external service
   steel and dashed). A quantity is never a new hue but more or less of one: of the priorities,
-  P0 is filled red, P1 outlined orange, P3 dim.
+  P0 is filled red, P1 outlined orange, P3 dim, and a lane's size is one, two or three dots lit.
+  One ink can take two shapes: a note's chip is filled for a change and the outline alone
+  for a question. Every team memory is in memory's blue, and its icon tells a gotcha from a
+  decision from the rest. Code has twelve colours: beside keyword, function, string, type,
+  comment, constant and punctuation, a number, a macro, an attribute, a parameter (which
+  leans) and a label or lifetime (`STYLES` in `src/highlight.rs`).
 - **Lit from above, on paper.** A pane, the dock, a sheet and a menu have a one-pixel
   highlight on their top edge (`--edge-light`, in every shadow token), and the canvas has a
   faint grain (`--grain`), which also takes the banding out of the glows. The dock is glass:
@@ -531,12 +536,16 @@ Motion: every animation is short and ends still.
 | The lit wash sliding to the view, tab or segment chosen | 280 ms | spring |
 | A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
 | A count rolling to its new value | 320 ms | ease-out |
+| A sheet leaving, and the panes stepping back behind one | 150 ms, 220 ms | ease-in, ease-out |
 | A note's thread to its lines, while the pointer is on its card | 420 ms, then one spark | ease-out |
 | Sent notes flying to the Run tab, which takes the hit | 420 ms | ease-in-out |
 | Work that ended: a light down its lane, a bloom on its stage, a shake if it broke | 900 ms at most | ease-out |
 | A piece of a reply under way coming up | 260 ms | ease-out |
 
-The one-shot motions are in `ui/motion.js` and `ui/note-thread.js`. Two things move for as long
+The one-shot motions are in `ui/motion.js` and `ui/note-thread.js`. WebKit cannot hold a
+closed dialog on screen while it fades, so a sheet that closes leaves a picture of itself, a
+copy nothing can reach, which fades where the sheet stood (`sheetsLeave`); a page under
+automation gets none, as the app's other first-run parts do not show there. Two things move for as long
 as work is under way and stop with it: the lights of a live lane, and the caret at the end of a
 reply being written. The pointer lights what is under it, a card's ground and the welcome
 screen's dots, in a white that is no state's colour; that draws only while the pointer moves.
