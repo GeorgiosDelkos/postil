@@ -16732,9 +16732,10 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     answers.push(sent);
     if (isRefused) return route.fulfill({ status: 502, body: "gh is offline" });
 
+    const { resolved } = said[0];
     said =
       sent.thread === undefined
-        ? [...said, comment("c12", sent.body, ofTheFirst)]
+        ? [...said, comment(`r${answers.length}`, sent.body, { ...ofTheFirst, resolved })]
         : said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved: true } : each));
 
     return route.fulfill({ json: { ok: true } });
@@ -16769,10 +16770,31 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await asking.getByText("Not done").count(), 0);
   isRefused = false;
 
+  // One a teammate resolves while a reply to it is written stays, the keyboard in that reply; it
+  // is folded once the reply is posted.
+  const settledTalk = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
+  const resolvedByOther = (resolved) =>
+    said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved } : each));
+  await asking.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Half ");
+  said = resolvedByOther(true);
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T12:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await asking.getByText("resolved while you were writing").waitFor();
+  await page.keyboard.type("a reply");
+  assert.equal(await asking.locator("textarea").inputValue(), "Half a reply");
+  assert.equal(await settledTalk.count(), 0);
+  await page.keyboard.press("Meta+Enter");
+  await settledTalk.locator(".is-reply", { hasText: "Half a reply" }).waitFor();
+  assert.equal(await focusKey(), "brief-reply:T1");
+  said = resolvedByOther(false);
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T13:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await settledTalk.waitFor({ state: "detached" });
+
   // Resolved, it is among those dealt with, where it can be opened again.
   await asking.locator("button", { hasText: "Resolve" }).click();
-  const settled = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
-  await settled.locator("button", { hasText: "Open again" }).waitFor();
+  await settledTalk.locator("button", { hasText: "Open again" }).waitFor();
   assert.deepEqual(answers.at(-1), { number: 55, thread: "T1", resolved: true });
   await talkedOf.waitFor({ state: "detached" });
 
@@ -16888,6 +16910,27 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await hub.locator('[data-focus-key="brief-talk-again"]').evaluate((button) => button.click());
   await ci.locator(".brief-said", { hasText: "this?" }).waitFor({ state: "attached" });
   assert.ok(Math.abs((await topOfReview()) - stood) <= 2);
+
+  // Conversations started since come first, and do not push out the one a reply is written in.
+  const readTalkAgain = () =>
+    hub.locator('[data-focus-key="brief-talk-again"]').evaluate((button) => button.click());
+  const saidSoFar = said;
+  said = [comment("d0", "Which one?", { thread: answerable("D0") })];
+  await readTalkAgain();
+  const which = talk.locator(".brief-thread", { hasText: "Which one?" });
+  await which.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("The ");
+  const now = new Date().toISOString();
+  const newer = [1, 2, 3, 4, 5, 6].map((n) => comment(`e${n}`, `New ${n}`, { createdAt: now }));
+  said = [...said, ...newer];
+  await readTalkAgain();
+  await talk.locator("button", { hasText: "Show all 7" }).waitFor();
+  await page.keyboard.type("first");
+  assert.equal(await which.locator("textarea").inputValue(), "The first");
+  said = saidSoFar;
+  await readTalkAgain();
+  await which.waitFor({ state: "detached" });
+  await ci.locator(".brief-own-comment textarea").focus();
 
   // Pushed to while it is typed: it is of an earlier commit, and is typed on in the review. The
   // changes read are of a commit newer still, which what is written next is of.

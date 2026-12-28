@@ -115,7 +115,7 @@ function ageOf({ createdAt }) {
 export function prConversations({ filesOf, showFile, redraw }) {
   // By pull request: the comments last read, and what the reviewer opened of them.
   const reads = new Map();
-  const { answerRow } = prAnswers({ readAgain: readWhatIsNew });
+  const { answerRow, isWriting } = prAnswers({ readAgain: readWhatIsNew });
 
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
@@ -134,6 +134,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
         isAll: false,
         isResolvedOpen: false,
         unfolded: new Set(),
+        listed: new Set(),
         section: null,
         drawnFor: null,
         onLines: NO_TALKS,
@@ -198,16 +199,23 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
     if (read.talk) section.append(...reviewRows(read.talk));
 
-    const shown = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
+    // One listed stays so while a reply to it is written, whatever others do meanwhile: resolve
+    // it, or start conversations that come before it.
+    const isHeld = (talk) => read.listed.has(talk[0].thread?.id) && isWriting(talk);
+    const shown = talks.open.filter((talk, at) => read.isAll || at < THREADS_SHOWN || isHeld(talk));
+    const settled = talks.resolved.filter(isHeld);
+    section.append(...settled.map((talk) => settledBox(item, read, talk)));
     section.append(...shown.map((talk) => talkBox(item, read, talk)));
+    read.listed = new Set([...settled, ...shown].map(([{ thread }]) => thread?.id));
     if (talks.open.length > shown.length) {
+      const drawn = settled.length + THREADS_SHOWN;
       const all = pill(
         `Show all ${talks.open.length}`,
         () => {
           read.isAll = true;
           redraw();
           // The keyboard goes on with the first conversation that was not shown.
-          const next = read.section.querySelectorAll(".brief-thread")[THREADS_SHOWN];
+          const next = read.section.querySelectorAll(".brief-thread")[drawn];
           next?.querySelector("button, a")?.focus({ preventScroll: true });
         },
         { key: "brief-talk-all" },
@@ -217,7 +225,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
       section.append(line);
     }
 
-    if (talks.resolved.length > 0) section.append(resolvedBox(item, read, talks.resolved));
+    const folded = talks.resolved.filter((talk) => !settled.includes(talk));
+    if (folded.length > 0) section.append(resolvedBox(item, read, folded));
 
     Object.assign(read, { section, drawnFor });
 
@@ -329,6 +338,15 @@ export function prConversations({ filesOf, showFile, redraw }) {
     box.open = read.isResolvedOpen;
     draw();
     box.addEventListener("toggle", draw);
+
+    return box;
+  }
+
+  // A conversation resolved while a reply to it is written.
+  function settledBox(item, read, talk) {
+    const box = talkBox(item, read, talk);
+    const says = "This conversation was resolved while you were writing. You can still reply.";
+    box.querySelector(".brief-answer").before(el("div", "brief-quiet", says));
 
     return box;
   }

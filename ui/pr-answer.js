@@ -48,6 +48,9 @@ export function prAnswers({ readAgain }) {
     return state;
   }
 
+  // Whether a reply to `talk`, a conversation drawn before, is being written.
+  const isWriting = ([{ thread }]) => Boolean(thread?.canReply && states.get(thread.id)?.isOpen);
+
   // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
   function answerRow(item, talk) {
     const { thread, resolved } = talk[0];
@@ -87,11 +90,15 @@ export function prAnswers({ readAgain }) {
       });
       if (document.activeElement !== document.body) return;
 
-      const key = CSS.escape(state.error ? used : next);
-      document.querySelector(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
+      // A conversation resolved meanwhile is folded once its reply is posted.
+      const keyed = (key) => document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+      const to = keyed(state.error ? used : next) ?? keyed("brief-resolved");
+      to?.focus({ preventScroll: true });
 
       function done() {
         state.error = null;
+        // The reply not posted is kept, but one who resolves the conversation is done with it.
+        if (doing === "settle" && !resolved) state.isOpen = false;
         if (doing !== "reply") return;
 
         // What another window wrote meanwhile stays.
@@ -204,5 +211,5 @@ export function prAnswers({ readAgain }) {
     return row;
   }
 
-  return { answerRow };
+  return { answerRow, isWriting };
 }

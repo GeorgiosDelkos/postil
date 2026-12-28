@@ -335,7 +335,9 @@ Rules for this app:
   the repository, not asked to review again), whose review is awaited, the open
   conversations first, the last written in on top, and the resolved ones folded, each with its
   file, which a click opens at its line, and one on a line with Reply and Resolve, or Open again,
-  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`); its changes, a row a file with the diff under it (all
+  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`),
+  one a reply is being written in staying listed when others resolve it or start newer ones; its
+  changes, a row a file with the diff under it (all
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes), whose row stays in sight while its
   diff is read and says when what it adds holds characters that are not drawn, whose names every
