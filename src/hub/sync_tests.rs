@@ -3626,6 +3626,21 @@ fn the_last_comments_on_a_pull_request_are_told_as_it_ends() {
     assert_eq!(said(&here), [why]);
     here.sync(true);
     assert_eq!(said(&here).len(), 1);
+
+    // Of a reply that lacks a part, how it ended is told, and the words at the next fetch.
+    let part = watching_a_draft("hub-last-words-part");
+    part.answer("prs", "[]", "", 0);
+    let reply = r#"{"data":{"repository":{"p5":{"state":"MERGED","comments":null}}}}"#;
+    part.answer("graphql", reply, "", 0);
+    part.sync(true);
+    assert_eq!(said(&part), ["PR merged"]);
+    ended(&part);
+    part.sync(true);
+    let mut told = said(&part);
+    told.sort();
+    assert_eq!(told, [why, "PR merged"]);
+    part.sync(true);
+    assert_eq!(said(&part).len(), 2);
 }
 
 /// The comments one fetch finds are one entry in their own words, which the next does not repeat.

@@ -4139,6 +4139,89 @@ fn a_pull_request_s_diff_is_sent_by_whole_files() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// An image a pull request changes is read from its repository, at a commit of it or where that
+/// commit left the base branch, and only as the image it is named as.
+#[test]
+fn an_image_a_pull_request_changes_is_sent_as_it_is_and_as_it_was() {
+    let repo = TempRepo::new("hub-pull-image");
+    repo.write("a.txt", "a\n");
+    let bin = repo.home().join("image-gh");
+    fs::create_dir_all(&bin).unwrap();
+    let (base, head) = ("b".repeat(40), "a".repeat(40));
+    let script = format!(
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\necho \"$*\" >> calls\n\
+        case \"$*\" in\n*/compare/*) echo {base} ;;\n*gone.png*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n\
+        */git/blobs/{blob}*) base64 < is ;;\n\
+        *big.png*) printf '1100000\\nnone\\n{blob}\\n\\n' ;;\n\
+        *vast.png*) printf '10000001\\nnone\\n{blob}\\n\\n' ;;\n\
+        *) f=is; case \"$*\" in *ref={base}*) f=was ;; esac\n\
+        printf '9\\nbase64\\n{blob}\\n'; base64 < $f ;;\nesac\n",
+        blob = "c".repeat(40),
+    );
+    fs::write(bin.join("gh"), script).unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let png = |more: &[u8]| [b"\x89PNG\r\n\x1a\n\0\xff", more].concat();
+    fs::write(bin.join("was"), png(b"was")).unwrap();
+    fs::write(bin.join("is"), png(b"is")).unwrap();
+
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&bin));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pull = sample_auto_issue(&path, 56, "New logo");
+    pull.kind = WorkKind::PullRequest;
+    pull.url = "https://github.com/o/r/pull/56".to_owned();
+    pull.base_ref = Some("main#".to_owned());
+    site.hub.seed_snapshot(&path, vec![pull]);
+
+    let uri = format!("postil://localhost/api/hub/pull/image?repo={path}&number=56");
+    let ask = |rest: &str| {
+        let request = wry::http::Request::builder()
+            .uri(format!("{uri}{rest}"))
+            .body(Vec::new())
+            .unwrap();
+
+        site.respond(&request)
+    };
+    let now = ask(&format!("&path=my%20pics/a%23.png&at={head}"));
+    assert_eq!(now.status(), StatusCode::OK);
+    assert_eq!(now.body().as_ref(), png(b"is"));
+    assert_eq!(now.headers()["content-type"], "image/png");
+    assert!(now.headers().contains_key("content-security-policy"));
+    let before = ask(&format!("&path=a.png&at={head}&before=true"));
+    assert_eq!(before.body().as_ref(), png(b"was"));
+
+    // GitHub gives one past 1 MB by its blob alone.
+    let big = ask(&format!("&path=big.png&at={head}"));
+    assert_eq!(big.body().as_ref(), png(b"is"));
+
+    let calls = fs::read_to_string(bin.join("calls")).unwrap();
+    for asked in [
+        format!("repos/o/r/contents/my%20pics/a%23.png?ref={head}"),
+        format!("repos/o/r/compare/main%23...{head}"),
+        format!("repos/o/r/contents/a.png?ref={base}"),
+    ] {
+        assert!(calls.contains(&asked), "{asked}: {calls}");
+    }
+
+    let refused = |rest: &str| {
+        let (status, body) = get(&site, &format!("{uri}{rest}"));
+        assert_ne!(status, StatusCode::OK, "{rest}");
+
+        body
+    };
+    // Nothing is asked of GitHub for a path that leads elsewhere, or no commit.
+    refused(&format!("&path=../../x/contents/a.png&at={head}"));
+    refused("&path=a.png&at=main");
+    refused(&format!("&path=a.txt&at={head}"));
+    assert_eq!(fs::read_to_string(bin.join("calls")).unwrap(), calls);
+
+    assert!(refused(&format!("&path=gone.png&at={head}")).contains("404"));
+    assert!(refused(&format!("&path=a.gif&at={head}")).contains("not an image of the kind"));
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:1\n";
+    fs::write(bin.join("is"), pointer).unwrap();
+    assert!(refused(&format!("&path=a.png&at={head}")).contains("Git LFS"));
+    assert!(refused(&format!("&path=vast.png&at={head}")).contains("larger than"));
+}
+
 /// What came to a pull request after a commit of it, or why that cannot be told.
 #[test]
 fn what_changed_since_a_commit_of_a_pull_request_is_sent() {

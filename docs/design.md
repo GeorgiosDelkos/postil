@@ -351,7 +351,8 @@ Rules for this app:
   one a reply is being written in staying listed when others resolve it or start newer ones; its
   changes, a row a file with the diff under it (all
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
-  file says where it was, one whose mode changed both modes), whose row stays in sight while its
+  file says where it was, one whose mode changed both modes; an image shows as it was beside as it
+  is, `ui/changed-images.js`), whose row stays in sight while its
   diff is read and says when what it adds holds characters that are not drawn, whose names every
   diff and the code view draw in their place (`ui/unseen.js`; a direction mark makes code read as
   other code; a title, a description and a comment show them too, but for one alone that only
@@ -396,8 +397,8 @@ Rules for this app:
   may read the issue itself, so it is always told to follow nothing it was not given. A lane reads them when it starts
   and again when the engineer approves its plan, asks for another or retries a stage
   (`PipelineRun::talk`); unread then, those read before stay. The gate tells of comments made after
-  those its plan was made with were read (`planReadTo`, `ui/gate-comments.js`), and which are not
-  given to the agents. Planning Mode reads them at each turn. The Hub's evaluation of an issue is not given them.
+  the last one its plan was made with (`planReadTo`, by GitHub's clock; `ui/gate-comments.js`), looks
+  for more each minute while it shows, and says which are not given to the agents. Planning Mode reads them at each turn. The Hub's evaluation of an issue is not given them.
 - **One reviewed before opens on what changed since** (owner, 2026-12-28; `ui/pr-since.js`), all
   its changes at a click: from the commit of the engineer's last review, whatever it said, to the
   one shown (`lastRead` of `GET /api/hub/pull/comments`;
@@ -544,8 +545,13 @@ every `api/` route, is no link.
 
 The page fetches no image from anywhere but the app. Its policy (`img-src 'self' data:`,
 `src/site/http.rs`) allows none, and an image in text an agent, a teammate or GitHub wrote is
-never drawn: it is a link to its `https://` address, or its label. The one image the page
-draws is a file of the open repository in a Markdown file shown rendered in the code pane,
+never drawn: it is a link to its `https://` address, or its label. The page draws two kinds of
+image. One is an image file a pull request changes, on its page, before and after:
+`GET /api/hub/pull/image?repo=&number=&path=&at=<commit>[&before=true]` reads it from the
+repository of the pull request through `gh` (`src/github/pull_file.rs`), at a commit or where that
+commit left the base branch, with the checks and headers of the other kind below, and the page
+draws it from a `data:` address in an `<img>`, so an SVG runs nothing and loads nothing. One kept
+in Git LFS is not read. The other is a file of the open repository in a Markdown file shown rendered in the code pane,
 which comes from `GET /api/image?path=` (`src/site/image_routes.rs`). That route serves
 nothing else: the path passes the rule of reading a file and must still be under the
 repository's root once its links are followed (a file shown as text may be a link out of
@@ -649,7 +655,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/pr-comments.js`, `ui/pr-answer.js`, `ui/pr-found.js`, `ui/pr-since.js`, `ui/gate-comments.js`, `ui/pr-own-review.js`, `ui/pr-viewed.js`, `ui/check-log.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/pr-comments.js`, `ui/pr-answer.js`, `ui/pr-found.js`, `ui/pr-since.js`, `ui/changed-images.js`, `ui/gate-comments.js`, `ui/pr-own-review.js`, `ui/pr-viewed.js`, `ui/check-log.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
 | `ui/form-sheet.js`, `ui/new-sheet.js`, `ui/publish-sheet.js` | The sheet that writes something, the one for a new issue or plan, and the one that creates a project's GitHub repository (its words tested with `node --test`). |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/blocked.js`, `ui/decision-options.js` | What holds an issue back, as Up next and its page say it; the options of an implementer's decision, as its card lists them. |
@@ -2767,7 +2773,8 @@ engineer turns on one by one.
   was said while the repository was not selected, or on a pull request before Postil first saw
   it, is no news, unless it was opened since the last fetch. The last words on one that ended, on
   GitHub or by a merge here, are asked for as the next fetch asks how it ended
-  (`src/hub/ended.rs`): what is written after that is not told.
+  (`src/hub/ended.rs`), and again at the fetch after when GitHub gave them only in part or
+  more than ten had ended: what is written after that is not told.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time in
   a window, counted across the scheduler's syncs, Sync all and the sync a newly added

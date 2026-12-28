@@ -25,8 +25,9 @@ const MAX_ENDED: usize = 100;
 pub(super) struct Ends {
     /// By number.
     states: HashMap<u64, PullState>,
-    /// Those with comments the engineer was not told of, and what the feed says of them.
-    said: Vec<(HubItem, String)>,
+    /// Those with comments the engineer was not told of, and what the feed says of them: `None`
+    /// where they were not read, for the next fetch to ask for.
+    said: Vec<(HubItem, Option<String>)>,
 }
 
 /// How each pull request of `prev`, a repository's items before, that `items` no longer lists
@@ -38,7 +39,7 @@ pub(super) fn settle_gone(
     (prev, closed_here): (&HashMap<(WorkKind, u64), HubItem>, &[HubItem]),
     items: &mut Vec<HubItem>,
     cut: &ListCut,
-    ask: impl FnOnce(&str, &str) -> Option<Value>,
+    ask: impl Fn(&str, &str) -> Option<Value>,
 ) -> Ends {
     let is_here = |old: &HubItem| closed_here.iter().any(|item| item.number == old.number);
     let mut gone: Vec<&HubItem> = prev
@@ -48,7 +49,8 @@ pub(super) fn settle_gone(
         .filter(|old| !cut.may_hide(old))
         .chain(closed_here)
         .collect();
-    gone.sort_unstable_by_key(|old| Reverse(old.number));
+    // The words are asked of the first ones alone: those owed since the fetch before.
+    gone.sort_unstable_by_key(|old| (!is_here(old), Reverse(old.number)));
     gone.truncate(MAX_ENDED);
 
     let Some(own) = gone.first().and_then(|old| RepoId::of_url(&old.url)) else {
@@ -56,23 +58,26 @@ pub(super) fn settle_gone(
     };
 
     let (host, owner, name) = own.parts();
-    let pulls: Vec<String> = gone
-        .iter()
-        .enumerate()
-        .map(|(at, old)| {
-            let words = talk::asked_last_words(at);
+    let query = |words: &dyn Fn(usize) -> String| {
+        let pulls: Vec<String> = gone
+            .iter()
+            .enumerate()
+            .map(|(at, HubItem { number, .. })| {
+                let words = words(at);
 
-            format!(
-                "p{0}: pullRequest(number: {0}) {{ state {words} }}",
-                old.number
-            )
-        })
-        .collect();
-    let query = format!(
-        "query {{ repository(owner: \"{owner}\", name: \"{name}\") {{ {} }} }}",
-        pulls.join(" ")
-    );
-    let Some(reply) = ask(host, &query) else {
+                format!("p{number}: pullRequest(number: {number}) {{ state {words} }}")
+            })
+            .collect();
+
+        format!(
+            "query {{ repository(owner: \"{owner}\", name: \"{name}\") {{ {} }} }}",
+            pulls.join(" ")
+        )
+    };
+    // How they ended is known even where the words are too much to ask for.
+    let reply = ask(host, &query(&talk::asked_last_words))
+        .or_else(|| ask(host, &query(&|_| String::new())));
+    let Some(reply) = reply else {
         return Ends::default();
     };
 
@@ -90,8 +95,11 @@ pub(super) fn settle_gone(
             _ => continue,
         };
         ends.states.insert(old.number, state);
+        if old.talk.is_some() && !talk::is_whole(pull) {
+            ends.said.push((old.clone(), None));
+        }
         if let Some(says) = talk::last_words(old, pull) {
-            ends.said.push((old.clone(), says));
+            ends.said.push((old.clone(), Some(says)));
         }
     }
 
@@ -103,7 +111,7 @@ pub(super) fn settle_gone(
 pub(super) fn settle_adopted(
     before: (&HashMap<(WorkKind, u64), HubItem>, &[HubItem]),
     adopted: &mut SyncFetch,
-    ask: impl FnOnce(&str, &str) -> Option<Value>,
+    ask: impl Fn(&str, &str) -> Option<Value>,
 ) {
     if let SyncFetch::Updated {
         items, cut, ended, ..
@@ -114,9 +122,24 @@ pub(super) fn settle_adopted(
 }
 
 impl Ends {
-    /// Whether GitHub told that pull request `number` ended.
+    /// Whether GitHub told that pull request `number` ended, and the last words on it.
     pub(super) fn tells_of(&self, number: u64) -> bool {
-        self.states.contains_key(&number)
+        self.states.contains_key(&number) && !self.unread().any(|old| old.number == number)
+    }
+
+    fn unread(&self) -> impl Iterator<Item = &HubItem> {
+        self.said
+            .iter()
+            .filter(|(_, says)| says.is_none())
+            .map(|(item, _)| item)
+    }
+
+    /// Those whose last words the next fetch is to ask for, but for those `asked_before`, which
+    /// wait for it already.
+    pub(super) fn owed(&self, asked_before: &[HubItem]) -> Vec<HubItem> {
+        let is_new = |old: &&HubItem| asked_before.iter().all(|item| item.number != old.number);
+
+        self.unread().filter(is_new).cloned().collect()
     }
 
     /// Says in each event of `events` that tells of a pull request gone how it ended, and adds
@@ -136,6 +159,8 @@ impl Ends {
         }
 
         for (item, says) in self.said {
+            let Some(says) = says else { continue };
+
             let mut event = make_event(&item, HubEventKind::PrCommented, now, seq);
             event.summary = says;
             events.push(event);

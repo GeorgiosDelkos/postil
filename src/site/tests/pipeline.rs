@@ -9,6 +9,7 @@
 use super::runs::{first_of_kind, kinds};
 use super::*;
 use crate::run::RequestState;
+use crate::usage::parse_rfc3339_secs;
 
 const PIPELINES: &str = "postil://localhost/api/pipelines";
 const LANE_START: &str = "postil://localhost/api/lane/start";
@@ -188,8 +189,9 @@ fn a_plan_s_gate_has_the_issue_s_comments_read_again() {
     let script = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 case "$*" in
-'issue view'*) [ -e offline ] && exit 1; printf '{"comments":[{"body":"%s","author":{"login":"ann"},
-"authorAssociation":"OWNER","createdAt":"t1"}]}' "$(cat said)" ;;
+'issue view'*) [ -e offline ] && exit 1; printf '{"comments":[
+{"body":"<!-- postil-plan:P9 --> Old","author":{"login":"ann"},"authorAssociation":"OWNER","createdAt":"2026-12-01T00:00:00Z"},
+{"body":"%s","author":{"login":"ann"},"authorAssociation":"OWNER","createdAt":"2026-12-01T00:01:00Z"}]}' "$(cat said)" ;;
 'repo view'*) echo 'https://github.com/o/r' ;;
 *collaborators/ann/permission*) echo admin ;;
 *) exit 1 ;;
@@ -204,7 +206,10 @@ esac
         let stored: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
 
-        stored["pipelines"][0]["talk"]["said"][0]["body"].clone()
+        let said = stored["pipelines"][0]["talk"]["said"].as_array().unwrap();
+        let bodies = said.iter().map(|said| said["body"].as_str().unwrap());
+
+        bodies.map(str::to_owned).collect::<Vec<_>>()
     };
 
     // Unread, all of the comments are news at the gate.
@@ -218,17 +223,66 @@ esac
     assert_eq!(status, StatusCode::OK, "{body}");
     let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
     let read_to = gated["planReadTo"].as_u64().unwrap();
-    assert!(read_to > 0, "{gated}");
-    assert_eq!(heard(), "Use a map");
+    assert_eq!(
+        Some(read_to),
+        parse_rfc3339_secs("2026-12-01T00:01:00Z"),
+        "by GitHub's clock"
+    );
+    assert_eq!(heard(), ["<!-- postil-plan:P9 --> Old", "Use a map"]);
 
-    // Those of the approval are the implementer's: the plan did not know of them.
+    // Those of the approval are the implementer's: the plan did not know of them. What was posted
+    // of a plan is not the one approved.
     fs::write(gh.join("said"), "Use a set").unwrap();
     let approve = serde_json::json!({ "pipeline": id }).to_string();
     let (status, body) = post(&site, LANE_APPROVE, &approve);
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(heard(), "Use a set");
+    assert_eq!(heard(), ["Use a set"]);
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
     assert_eq!(done["planReadTo"], read_to, "{done}");
+}
+
+/// The comments are asked for before the gate is answered, and another window may answer it
+/// meanwhile: that stands. A retry has them read again too.
+#[test]
+fn a_gate_answered_elsewhere_while_github_is_asked_is_not_answered_again() {
+    let repo = TempRepo::new("lane-gate-race");
+    repo.write("src/main.rs", "fn main() {}\n");
+    let gh = fake_gh(&repo);
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let script = format!(
+        r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$*" in
+'issue view'*) [ -e theirs ] && mv theirs '{}'; echo '{{"comments":[{{"body":"Use a set",
+"author":{{"login":"ann"}},"authorAssociation":"OWNER","createdAt":"t1"}}]}}' ;;
+'repo view'*) echo 'https://github.com/o/r' ;;
+*collaborators/ann/permission*) echo admin ;;
+*) exit 1 ;;
+esac
+"#,
+        file.display()
+    );
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let id = start(&site, &issue("hard", 31, true));
+    wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    drop(site);
+
+    // The window that held it is gone, and another one stops it as this one asks GitHub.
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    stored["pipelines"][0]["ownerPid"] = 999_999.into();
+    fs::write(&file, stored.to_string()).unwrap();
+    stored["pipelines"][0]["status"] = "stopped".into();
+    fs::write(gh.join("theirs"), stored.to_string()).unwrap();
+    fs::write(gh.join("gh"), script).unwrap();
+    let (site, _nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, body) = post(&site, LANE_RETRY, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(fs::read_to_string(&file).unwrap().contains("Use a set"));
 }
 
 /// What cannot be read again leaves what was.

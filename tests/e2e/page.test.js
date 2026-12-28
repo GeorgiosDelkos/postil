@@ -16978,6 +16978,164 @@ test("a pull request reviewed before shows what changed since, and all its chang
   assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
 });
 
+test("a pull request's page shows an image it changes, before and after", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const [first, head] = ["a", "b"].map((letter) => letter.repeat(40));
+  const ago = new Date(Date.now() - 3_600_000).toISOString();
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number: 55,
+    title: "New logo",
+    body: "Draws it again.",
+    url: "https://github.com/o/r/pull/55",
+    labels: [],
+    assignees: [],
+    author: "ann",
+    createdAt: ago,
+    updatedAt: ago,
+    headRef: "logo",
+    headOid: head,
+    baseRef: "main",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeState: "CLEAN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 3,
+    checksState: "",
+    checks: [],
+    priority: "P3",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    const seen = { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 };
+    await route.fulfill({
+      response,
+      json: { ...real, ghAvailable: true, repos: [seen], items: [item], events: [] },
+    });
+  });
+  const logo =
+    "diff --git a/logo.png b/logo.png\nindex 1..2 100644\n" +
+    "Binary files a/logo.png and b/logo.png differ\n";
+  const others =
+    "diff --git a/my new.png b/my new.png\nnew file mode 100644\nindex 0..3\n" +
+    "Binary files /dev/null and b/my new.png differ\n" +
+    "diff --git a/art.svg b/art.svg\n--- a/art.svg\n+++ b/art.svg\n" +
+    '@@ -1 +1 @@\n-<svg width="20"/>\n+<svg width="40"/>\n';
+  await page.route(/\/api\/hub\/pull\/diff/, (route) =>
+    route.fulfill({ json: { diff: logo + others, cut: 0, head } }),
+  );
+  await page.route(/\/api\/hub\/pull\/since/, (route) =>
+    route.fulfill({ json: { replaced: false, hasMerge: false, diff: logo, cut: 0 } }),
+  );
+  await page.route(/\/api\/hub\/evaluate/, (route) => route.fulfill({ json: item }));
+  await page.route(/\/api\/hub\/pull\/comments/, (route) => {
+    const lastRead = { commit: first, at: ago };
+
+    return route.fulfill({ json: { head, comments: [], reviews: [], awaited: [], lastRead } });
+  });
+  const asked = [];
+  let isOffline = true;
+  await page.route(/\/api\/hub\/pull\/image/, (route) => {
+    // As the server reads it, which knows no `+` for a space.
+    assert.doesNotMatch(route.request().url(), /\+/);
+    const query = new URL(route.request().url()).searchParams;
+    asked.push([query.get("path"), query.get("at"), query.get("before")]);
+    if (query.get("path") === "my new.png" && isOffline) {
+      return route.fulfill({ status: 502, body: "gh is offline" });
+    }
+    const wide = query.get("before") || query.get("at") === first ? 20 : 40;
+    const body = `<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="10"><rect width="9" height="9"/></svg>`;
+
+    return route.fulfill({ contentType: "image/svg+xml", body });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `pr:${repo.root}::55`);
+
+  const changes = page.locator("#hub .brief-changes");
+  const file = (name) => changes.locator(`.brief-file[data-path="${name}"]`);
+  const figure = (name, side) => file(name).locator("figure").filter({ hasText: side });
+
+  // Of what came since the review, before is what was reviewed.
+  // Read once in sight.
+  const see = (name) => file(name).locator(".changed-images").scrollIntoViewIfNeeded();
+  await file("logo.png").waitFor();
+  assert.deepEqual(asked, []);
+  await see("logo.png");
+  await figure("logo.png", "Before").getByText("20 × 10 · 97 B").waitFor();
+  await figure("logo.png", "After").getByText("40 × 10 · 97 B").waitFor();
+  assert.deepEqual(asked.sort(), [
+    ["logo.png", first, null],
+    ["logo.png", head, null],
+  ]);
+  assert.equal(await file("logo.png").getByText("Not a text file").count(), 0);
+
+  // Of all changes, it is what the base branch had.
+  asked.length = 0;
+  await changes.getByRole("radio", { name: "All changes" }).click();
+  await file("art.svg").waitFor();
+  await see("logo.png");
+  await figure("logo.png", "Before").getByText("20 × 10").waitFor();
+  assert.ok(asked.some((each) => each.join() === ["logo.png", head, "true"].join()));
+
+  // One written as text keeps its lines, and one that could not be read says why.
+  await see("art.svg");
+  await figure("art.svg", "After").getByText("97 B").waitFor();
+  const drawn = file("art.svg").getByRole("img", { name: "After: art.svg" });
+  assert.equal((await drawn.boundingBox()).width, 200);
+  assert.equal(await file("art.svg").locator(".changes-line").count(), 2);
+  await see("my new.png");
+  await figure("my new.png", "New").getByText("Not shown: gh is offline").waitFor();
+  assert.equal(await file("my new.png").locator("figure").count(), 1);
+  isOffline = false;
+  await file("my new.png").getByRole("button", { name: "Try again" }).press("Enter");
+  await file("my new.png").getByRole("img", { name: "New: my new.png" }).waitFor();
+
+  const focused = () => page.evaluate(() => document.activeElement.querySelector("img")?.alt);
+  await until(page, () => Boolean(document.activeElement.querySelector(":scope > img")));
+  assert.equal(await focused(), "New: my new.png");
+
+  // Shown in full size, it stays so when the changes are drawn again, with the keyboard on it.
+  const whole = file("logo.png").getByRole("button", { name: "After: logo.png", pressed: true });
+  await file("logo.png").getByRole("button", { name: "After: logo.png" }).press("Enter");
+  await whole.waitFor();
+  asked.length = 0;
+  item.brief = {
+    headOid: head,
+    needsReview: true,
+    reason: "Look at it.",
+    summary: "A new logo.",
+    lookAt: [{ path: "art.svg", note: "It is wider." }],
+  };
+  await page.evaluate(() => window.postil.hubChanged());
+  await file("art.svg").locator(".brief-note", { hasText: "It is wider." }).waitFor();
+  await whole.waitFor();
+  assert.equal(await focused(), "After: logo.png");
+  assert.deepEqual(asked, []);
+
+  // Of another base, what was there before is another picture.
+  item.baseRef = "release";
+  await page.evaluate(() => window.postil.hubChanged());
+  await until(page, () => document.querySelector(".changed-images.is-whole") === null);
+  await see("logo.png");
+  await figure("logo.png", "Before").getByText("20 × 10").waitFor();
+  assert.ok(asked.some((each) => each.join() === ["logo.png", head, "true"].join()));
+});
+
 test("a pull request's page tells its reviewer whether it needs a review, where to look, what it changes and why", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
@@ -17731,6 +17889,7 @@ test("a failed check's log is read when asked for, and shown under it", async (t
 
   await button.click();
   await rows.getByText("gh is offline").waitFor();
+  isOffline = false;
   await button.click();
   await button.click();
   const text = rows.locator(".check-log-text");

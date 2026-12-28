@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{GhPrComment, issue_comments, resolve_repo, run};
 use crate::review::one_line;
+use crate::usage::parse_rfc3339_secs;
 
 /// The most characters of one comment an agent is given, and of all of them: the newest stay.
 const MAX_COMMENT: usize = 4_000;
@@ -39,6 +40,10 @@ pub(crate) struct IssueTalk {
     untold: usize,
     /// Whether the comments could not be read.
     is_unread: bool,
+    /// When the last comment read was made, by GitHub's clock, whoever wrote it
+    /// ([`IssueTalk::read_to`]).
+    #[serde(default)]
+    last_at: u64,
 }
 
 /// One comment.
@@ -90,10 +95,18 @@ fn talk_within(
     let search_path = search_path.to_owned();
     std::thread::spawn(move || {
         let read = issue_comments(&program, &dir, &search_path, issue.number).map(|comments| {
+            let last_at = comments
+                .iter()
+                .filter_map(|comment| parse_rfc3339_secs(&comment.created_at))
+                .max()
+                .unwrap_or_default();
             let comments = without_plans(comments, issue.without.as_deref());
             let access = access_of(&program, &dir, &search_path, &people_of(&comments));
 
-            IssueTalk::of(comments, &access)
+            IssueTalk {
+                last_at,
+                ..IssueTalk::of(comments, &access)
+            }
         });
         // Nobody listens any more once the time is up.
         drop(tell.send(read));
@@ -234,6 +247,17 @@ impl IssueTalk {
             others,
             untold,
             is_unread: false,
+            last_at: 0,
+        }
+    }
+
+    /// The time, in seconds since 1970, after which a comment is none of those read: 0 when they
+    /// could not be, and 1 when there was none.
+    pub(crate) fn read_to(&self) -> u64 {
+        if self.is_unread {
+            0
+        } else {
+            self.last_at.max(1)
         }
     }
 

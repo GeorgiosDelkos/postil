@@ -946,16 +946,35 @@ impl RepoSyncState {
             .collect()
     }
 
+    /// Lets go of those `ended` tells the last words on, and has the next fetch ask for those it
+    /// lacks; with `is_news` false, nothing is owed, as nothing the fetch found is told.
+    fn settle_ended(&mut self, ended: &ended::Ends, is_news: bool) {
+        if !is_news {
+            self.ended_here.clear();
+
+            return;
+        }
+
+        self.ended_here.retain(|item| !ended.tells_of(item.number));
+        self.await_last_words(ended.owed(&self.ended_here));
+    }
+
+    /// Has the next fetch ask for the last words on `ended`, pull requests in no list any more.
+    fn await_last_words(&mut self, ended: Vec<HubItem>) {
+        self.ended_here.extend(ended);
+        let over = self.ended_here.len().saturating_sub(MAX_ENDED_HERE);
+        self.ended_here.drain(..over);
+    }
+
     /// Drops item `number`, just closed or merged here, and keeps it out of the full fetches
     /// that still list it ([`prune_closed`]).
     fn record_closed(&mut self, kind: WorkKind, number: u64) {
-        let gone = self.items.extract_if(.., |held| held.is(kind, number));
+        let gone = self
+            .items
+            .extract_if(.., |held| held.is(kind, number))
+            .collect();
         if kind == WorkKind::PullRequest {
-            self.ended_here.extend(gone);
-            let over = self.ended_here.len().saturating_sub(MAX_ENDED_HERE);
-            self.ended_here.drain(..over);
-        } else {
-            drop(gone.collect::<Vec<_>>());
+            self.await_last_words(gone);
         }
         self.pending_created
             .retain(|(created, _)| !created.is(kind, number));
@@ -3416,9 +3435,7 @@ impl HubManager {
 
                     state.has_synced_once = true;
                     state.landed(ts);
-                    // Told now, or no news as nothing else is.
-                    let told = |item: &HubItem| !had_synced || ended.tells_of(item.number);
-                    state.ended_here.retain(|item| !told(item));
+                    state.settle_ended(&ended, had_synced);
 
                     // Another window's full fetch, taken from the cache, is of when it was
                     // made; the cache holds it already, and is not written again.

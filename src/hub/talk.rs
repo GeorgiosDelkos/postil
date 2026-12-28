@@ -188,7 +188,7 @@ pub(super) fn last_words(item: &HubItem, pull: &Value) -> Option<String> {
 }
 
 /// Whether GitHub gave all that was asked of `pull`: in a reply with an error, a part is null.
-fn is_whole(pull: &Value) -> bool {
+pub(super) fn is_whole(pull: &Value) -> bool {
     ["comments", "reviews", "reviewThreads"]
         .iter()
         .all(|part| pull[part]["nodes"].is_array())

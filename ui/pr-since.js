@@ -2,7 +2,7 @@
 // its page (pr-brief.js) to show in place of all its changes.
 
 import { errorText } from "./dom.js";
-import { fetchJson } from "./hub-load.js";
+import { fetchJson, queryOf } from "./hub-load.js";
 import { parsePatch } from "./patch.js";
 import { signOf } from "./pr-viewed.js";
 
@@ -70,7 +70,7 @@ export function sinceReviews({ redraw }) {
     reads.set(key, read);
     if (reads.size > KEPT) reads.delete(reads.keys().next().value);
 
-    const query = new URLSearchParams({ repo: item.repoPath, number: item.number, from, head });
+    const query = queryOf({ repo: item.repoPath, number: item.number, from, head });
     fetchJson(`api/hub/pull/since?${query}`)
       .then(({ replaced, hasMerge, diff, cut }) =>
         Object.assign(read, { replaced, hasMerge, cut, files: replaced ? null : parsePatch(diff) }),
