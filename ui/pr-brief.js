@@ -199,12 +199,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // is at work on it, and `within` the item whose page this is, an issue's for the pull request it
   // is built in.
   // `review` is the pipeline whose findings show, when it is a review not posted yet.
+  // One that ended and is kept for what is written in its page (`withEnd`, hub-view.js) can still
+  // be read and written to.
   function briefParts(
     item,
     { reviewed = false, isContested = false, isBusy = false, within = null, review } = {},
   ) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
+    const isRead = isOpen || Boolean(item.isKept);
     const ofReview = { ...item, pipeline: review };
 
     return {
@@ -213,8 +216,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         ...(isOpen && showsFound(ofReview) ? [foundSection(ofReview)] : []),
         ...issuesSection(item, within),
         aboutSection(item),
-        ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
-        ...(isOpen ? ownReviewOnceKnown(item) : []),
+        ...(isRead ? [conversationSection(item), changesSection(item)] : []),
+        ...(isRead ? ownReviewOnceKnown(item) : []),
       ],
     };
   }

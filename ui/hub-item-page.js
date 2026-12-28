@@ -435,13 +435,17 @@ export function itemPage({
 
   // The row over the page of `selected`, listed no more, that stays for what is written in it.
   function renderKeptNotice(dom, selected) {
-    const digest = JSON.stringify([selected.id, "kept"]);
+    const pull = selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem;
+    const what = pull ? "pull request" : selected.kind === "issue" ? "issue" : "work";
+    const how =
+      { merged: "was merged", closed: "was closed without merging", gone: "is no longer open" }[
+        pull?.endedAs
+      ] ?? "is not listed any more";
+    const says = `This ${what} ${how}. The page stays until you leave it`;
+    const digest = JSON.stringify([selected.id, says]);
     if (digest === ui.noticeDigest) return;
 
     ui.noticeDigest = digest;
-    const isPull = selected.kind === "pr" || Boolean(selected.linkedPrItem);
-    const what = isPull ? "pull request" : selected.kind === "issue" ? "issue" : "work";
-    const says = `This ${what} is not listed any more. The page stays until you leave it`;
     const row = plainButton("sheet-row is-link tone-you");
     row.dataset.focusKey = "kept-notice";
     row.append(

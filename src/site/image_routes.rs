@@ -177,7 +177,8 @@ impl Site {
     /// The reply to `GET /api/hub/pull/image?repo=<path>&number=<n>&path=<path>&at=<commit>`,
     /// with `&before=true` or without: an image file of an open pull request of any repository
     /// the Hub lists, as it is at a commit of it, or as it was in what that commit is compared
-    /// with, where the pull request left its base branch. As [`Site::respond_image`] replies.
+    /// with, where the pull request left its base branch. As [`Site::respond_image`] replies: a
+    /// 422 is of the picture itself, which asking again does not change.
     pub(super) fn respond_pull_image(&self, method: &Method, query: &str) -> Reply {
         if *method != Method::GET {
             return not_allowed(
@@ -185,11 +186,23 @@ impl Site {
             );
         }
 
-        image_reply(self.pull_image(query))
+        match self.pull_image(query) {
+            Ok(Err(why)) => reply(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "text/plain",
+                why.as_bytes().to_vec(),
+            ),
+            Ok(Ok(image)) => image_reply(Ok(image)),
+            Err(error) => image_reply(Err(error)),
+        }
     }
 
-    /// The image that `query` asks [`Site::respond_pull_image`] for: its kind and its bytes.
-    fn pull_image(&self, query: &str) -> Result<(Kind, Vec<u8>)> {
+    /// The image that `query` asks [`Site::respond_pull_image`] for, its kind and its bytes, or
+    /// why what the pull request holds there is not shown.
+    fn pull_image(
+        &self,
+        query: &str,
+    ) -> Result<std::result::Result<(Kind, Vec<u8>), &'static str>> {
         let item = self.asked_pull(query)?;
         let path = filled(query, "path", "<path>")?;
         let at = filled(query, "at", "<commit>")?;
@@ -207,20 +220,18 @@ impl Site {
         let limit = usize::try_from(MAX_IMAGE).unwrap_or(usize::MAX);
         let bytes = pull_file(&gh, root, &search_path, &file, limit)?;
         let Some(bytes) = bytes else {
-            return Err(Error::BadRequest(TOO_LARGE.to_owned()));
+            return Ok(Err(TOO_LARGE));
         };
         // What git holds in place of a file kept in Git LFS.
         if bytes.starts_with(b"version https://git-lfs.github.com/") {
-            return Err(Error::BadRequest(
-                "kept in Git LFS, which is not read here".to_owned(),
-            ));
+            return Ok(Err("kept in Git LFS, which is not read here"));
         }
 
         if Kind::sniffed(&bytes) != Some(named) {
-            return Err(Error::BadRequest(NOT_ITS_KIND.to_owned()));
+            return Ok(Err(NOT_ITS_KIND));
         }
 
-        Ok((named, bytes))
+        Ok(Ok((named, bytes)))
     }
 
     /// The image file `path` of the open repository: its kind and its bytes.

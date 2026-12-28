@@ -3,7 +3,7 @@
 // GitHub together under their name.
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
-import { countText, el, errorText, plainButton } from "./dom.js";
+import { copyText, countText, el, errorText, plainButton } from "./dom.js";
 import { formatAge, ownReviewOf, pastOwnReviewOf } from "./hub.js";
 import { postText } from "./hub-load.js";
 import {
@@ -346,8 +346,31 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     }
   }
 
-  // The review of open pull request `item`; `isOwn` when the engineer opened it, which leaves them
-  // a comment alone. The section stays the same node while it shows the same.
+  // What stands under a review of `item`, a pull request that ended before it was posted: Postil
+  // posts to open ones only, so the words are the engineer's to take.
+  function endedActs(key) {
+    const acts = el("div", "brief-own-acts");
+    const says = el("span", "brief-quiet", "It is no longer open: post it on GitHub yourself");
+    const copy = pill(
+      "Copy your words",
+      async () => {
+        const { text, comments } = draftOf(key);
+        const onLines = comments
+          .filter(isWritten)
+          .map(({ path, line, body }) => `${path}:${line}\n${body.trim()}`);
+        const how = await copyText([text.trim(), ...onLines].filter(Boolean).join("\n\n"));
+        says.textContent = how ? "Copied" : "Your words could not be copied";
+      },
+      { icon: "copy", key: "own-review:copy" },
+    );
+    acts.append(says, copy);
+
+    return acts;
+  }
+
+  // The review of pull request `item`, open or kept as it ended (`isKept`, pr-brief.js); `isOwn`
+  // when the engineer opened it, which leaves them a comment alone. The section stays the same
+  // node while it shows the same.
   function ownReviewSection(item, { isOwn = false } = {}) {
     const key = keyOf(item);
     const state = stateOf(key);
@@ -355,7 +378,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const shown = headOf(item);
     const { text } = draftOf(key);
     const held = isHeld(key);
-    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held]);
+    const drawnFor = JSON.stringify([shown, isOwn, verdict, error, state.mark, held, item.endedAs]);
     if (state.section && state.drawnFor === drawnFor) {
       state.says.textContent = saysOf(item, state);
 
@@ -424,7 +447,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     section.append(head, written, area);
     if (error) section.append(el("div", "brief-own-error", `Not posted: ${error}`));
-    section.append(acts);
+    section.append(item.endedAs ? endedActs(key) : acts);
     Object.assign(state, { section, says, drawnFor, refresh });
 
     return section;

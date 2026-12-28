@@ -30,7 +30,7 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
 
     return Promise.resolve(answer());
   });
-  const { stageMerge, tellEnded, tellGone, awaitMerge } = stageMerges({
+  const { stageMerge, tellEnded, tellGone, endOf, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath: () => "/repo",
     getThreads: () => threads,
@@ -45,7 +45,7 @@ function mergesOver(t, { threads = {}, answer = () => new Response("{}") } = {})
     say: (text) => log.push(["say", text]),
   });
 
-  return { ui, stageMerge, tellEnded, tellGone, awaitMerge, log };
+  return { ui, stageMerge, tellEnded, tellGone, endOf, awaitMerge, log };
 }
 
 test("a pull request no thread merges is merged once by its number, at the head drawn, in its own repository", async (t) => {
@@ -129,7 +129,7 @@ test("a merge asked for here is told once the Hub holds it as done, and never on
 });
 
 test("an item whose page is open is told of as it ends elsewhere, not as a merge made here ends it", (t) => {
-  const { ui, tellEnded, tellGone, awaitMerge, log } = mergesOver(t);
+  const { ui, tellEnded, tellGone, endOf, awaitMerge, log } = mergesOver(t);
   const pull = {
     ...PULL,
     kind: "pullRequest",
@@ -179,6 +179,7 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
   assert.deepEqual(says(issue, { events, repo }), ["PR #23 is merged: Bump serde"]);
   assert.deepEqual(says(pull, { events, repo }), []);
   assert.deepEqual(says(closes, { events, repo }), []);
+  assert.equal(endOf(pull), "PR merged");
 });
 
 test("a refusal is not told of a pull request merged since, from any item that shows it", async (t) => {

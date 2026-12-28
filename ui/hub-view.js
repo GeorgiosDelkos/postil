@@ -16,7 +16,7 @@ import { laneChoices } from "./hub-lane.js";
 import { launchParts } from "./hub-launch.js";
 import { hubLoading } from "./hub-load.js";
 import { showToast } from "./toast.js";
-import { stageMerges } from "./hub-merge.js";
+import { pullItemOf, stageMerges } from "./hub-merge.js";
 import { hubSelection } from "./hub-selection.js";
 import { hubShell } from "./hub-shell.js";
 import { stagePages } from "./hub-stage-page.js";
@@ -276,7 +276,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, mergeSays, tellEnded, tellGone, awaitMerge } = stageMerges({
+  const { stageMerge, mergeSays, tellEnded, tellGone, endOf, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -464,9 +464,27 @@ export function hubView({
       ui.reviewSubModeByItem.set(item.id, "ci");
     }
 
-    ui.keptItem = item;
+    ui.keptItem = withEnd(item);
 
-    return item;
+    return ui.keptItem;
+  }
+
+  // The kept `item` with how its pull request ended, so its stages offer no merge or review of one
+  // that is over; `isKept` leaves on its page the box that is written in. As it is while no end is
+  // known.
+  function withEnd(item) {
+    const pull = pullItemOf(item);
+    const says = pull && endOf(pull);
+    if (!says) return item;
+
+    const endedAs =
+      { "PR merged": "merged", "PR closed without merging": "closed" }[says] ?? "gone";
+    if (pull.endedAs === endedAs) return item;
+
+    const field = item.kind === "pr" ? "hubItem" : "linkedPrItem";
+    const ended = { ...item, [field]: { ...pull, endedAs, isKept: true } };
+
+    return { ...ended, timeline: buildItemTimeline(ended) };
   }
 
   // Says how the item of the open page ended, once, as GitHub lists it no more. The page goes
