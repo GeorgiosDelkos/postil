@@ -25,11 +25,12 @@ import { inspectedStage } from "./timeline-model.js";
 import { uiIcon } from "./ui-icons.js";
 
 // Whether the engineer writes in the open item's own page, and not in the Work or Plan view
-// mounted in it.
+// mounted in it. A box hidden under those views keeps the focus for a frame.
 export function writesInPage(dom) {
   const box = document.activeElement;
+  if (dom.wbScroll.hidden || !box?.matches("textarea, input")) return false;
 
-  return Boolean(box?.matches("textarea, input") && dom.wbScroll.contains(box));
+  return dom.wbScroll.contains(box);
 }
 
 // `work` is the Hub's items (hub-work.js), `renderStagePage` draws a stage's own page,
@@ -430,7 +431,8 @@ export function itemPage({
     if (digest === ui.noticeDigest) return;
 
     ui.noticeDigest = digest;
-    const what = { pr: "pull request", issue: "issue" }[selected.kind] ?? "work";
+    const isPull = selected.kind === "pr" || Boolean(selected.linkedPrItem);
+    const what = isPull ? "pull request" : selected.kind === "issue" ? "issue" : "work";
     const says = `This ${what} is not listed any more. The page stays until you leave it`;
     const row = plainButton("sheet-row is-link tone-you");
     row.dataset.focusKey = "kept-notice";

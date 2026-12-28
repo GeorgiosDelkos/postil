@@ -438,11 +438,14 @@ export function hubView({
   // The item of the open page when GitHub lists it no more while the engineer writes in it: its
   // page stays until they leave it. Taken away, the keys they go on typing would press what comes
   // in its place. Null while they write nothing. `active` is what is left of the item, or null:
-  // the work here on it, whose own page has no place for a review, but the box of its agent.
+  // the work here on it, whose own page has no place for a review, but the box of its agent; or an
+  // issue whose pull request, reviewed on its page, is listed no more.
   function keptWhileWriting(dom, active) {
     const item = ui.drawnItem;
     if (!item || item.id !== ui.selectedId) return null;
-    if (active && (isListed(active) || !isListed(item))) return null;
+
+    const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
+    if (active && !lostPull && (isListed(active) || !isListed(item))) return null;
 
     const box = document.activeElement;
     if (!box?.matches("textarea, input") || !dom.itemView.contains(box)) return null;

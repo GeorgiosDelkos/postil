@@ -17047,6 +17047,19 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
   assert.equal(await asks.locator("button").count(), 0);
 
+  // There too a review being written stays, though the pull request alone leaves the Hub.
+  await words.focus();
+  await page.keyboard.type("Half ");
+  items = items.filter((each) => each.number !== 55);
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.getByText("This pull request is not listed any more").waitFor();
+  await page.keyboard.type("said");
+  assert.equal(await words.inputValue(), "Half said");
+  await words.fill("");
+  items = open55;
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.waitFor({ state: "detached" });
+
   // A trivial one opens on Merge, which leads, past a green Review.
   await openLane(page, `pr:${repo.root}::56`);
   await hub.locator('.spine-stage[aria-current="step"]', { hasText: "Merge" }).waitFor();
