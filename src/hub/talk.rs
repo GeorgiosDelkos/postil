@@ -290,10 +290,13 @@ fn words_of(body: &str) -> Option<String> {
     let mut is_code = false;
     let shown = without_html_comments(body);
     let line = shown.lines().map(str::trim).find(|line| {
-        let is_fence = line.starts_with("```");
+        let is_fence = line
+            .strip_prefix("```")
+            .is_some_and(|info| !info.contains('`'));
         is_code ^= is_fence;
+        let is_rule = line.chars().all(|mark| "-*_#".contains(mark));
 
-        !(is_fence || is_code || line.is_empty() || line.starts_with(['>', '<']))
+        !(is_fence || is_code || is_rule || line.starts_with(['>', '<']))
     })?;
 
     let unmarked = line.trim_start_matches(['#', '-', '*']);
@@ -589,6 +592,7 @@ mod tests {
         );
         assert_eq!(told("```suggestion\nlet a = 1;\n```\nSo?"), "So?");
         assert_eq!(told("```suggestion\nlet a = 1;\n```"), "");
+        assert_eq!(told("---\n```a``` leaks"), "```a``` leaks");
         assert_eq!(told("- Rename it"), "Rename it");
         assert_eq!(told("#123 is the cause"), "#123 is the cause");
         assert_eq!(told("-1 from me"), "-1 from me");
