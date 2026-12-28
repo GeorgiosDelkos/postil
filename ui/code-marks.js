@@ -118,6 +118,23 @@ export function memoryTick({ lines, top, mark }) {
   return tick;
 }
 
+// The tick `{ lines, top, notes }` on the code's right edge for the notes that start on `lines`,
+// `notes` the mark of each (note-place.js, `noteMarks`). Out of the Tab order, as a memory's is:
+// the keyboard has the cards.
+export function noteTick({ lines, top, notes }) {
+  const label = notes.map((mark) => mark.label).join("\n\n");
+  const tick = markButton("note-tick", "", label);
+  tick.setAttribute("aria-label", `Note. ${label}`);
+  tick.classList.toggle(
+    "resolved",
+    notes.every((mark) => mark.resolved),
+  );
+  tick.dataset.line = String(lines[0]);
+  tick.style.top = `${top}px`;
+
+  return tick;
+}
+
 // Draws `mark` (app.js, `memoryMarkByLine`) on `row`, or nothing for null: its icon right after
 // the code, before any chip, and its tone, which tints the line.
 export function drawMemoryMark(row, mark) {

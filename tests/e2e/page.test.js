@@ -8084,6 +8084,33 @@ test("in a file longer than the pane, ticks stand where their lines are in it an
   assert.ok((await scrolled()) <= 300);
 });
 
+test("a note has a tick on the code's right edge, and its card lights its line", async (t) => {
+  const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
+  const { page, api } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
+  const note = { path: "long.txt", lines: { start: 500, end: 500 }, snippet: "line 500" };
+  await api("api/notes", { method: "POST", body: JSON.stringify({ ...note, body: "Half-way." }) });
+  await page.reload();
+  await openFile(page, "long.txt");
+
+  // The tick stands half-way down the pane, and goes to the note's line.
+  const tick = page.locator(".note-tick");
+  await tick.waitFor();
+  const pane = await page.locator("#code").boundingBox();
+  const box = await tick.boundingBox();
+  assert.ok(Math.abs(box.y + box.height / 2 - (pane.y + pane.height / 2)) <= 3);
+  await tick.click();
+  await page.locator('.ln.jumped[data-line="499"]').waitFor();
+
+  // The pointer on the note's card lights the card and its line, and nothing is drawn between.
+  const card = page.locator("#notes .note-item").filter({ hasText: "Half-way." });
+  await card.hover();
+  await page.locator('.ln.note-lit[data-line="499"]').waitFor();
+  assert.equal(await page.locator(".note-item.note-lit").count(), 1);
+  await page.mouse.move(1, 1);
+  await page.locator(".note-item.note-lit").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".ln.note-lit").count(), 0);
+});
+
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const note = await addNote(api, "Rename two.");

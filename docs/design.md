@@ -537,12 +537,13 @@ Motion: every animation is short and ends still.
 | A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
 | A count rolling to its new value | 320 ms | ease-out |
 | A sheet leaving, and the panes stepping back behind one | 150 ms, 220 ms | ease-in, ease-out |
-| A note's thread to its lines, while the pointer is on its card | 420 ms, then one spark | ease-out |
 | Sent notes flying to the Run tab, which takes the hit | 420 ms | ease-in-out |
 | Work that ended: a light down its lane, a bloom on its stage, a shake if it broke | 900 ms at most | ease-out |
 | A piece of a reply under way coming up | 260 ms | ease-out |
 
-The one-shot motions are in `ui/motion.js` and `ui/note-thread.js`. WebKit cannot hold a
+The one-shot motions are in `ui/motion.js`. A card of the tray and its lines of the code are
+tied by light alone, with nothing drawn between them: the note's or memory's card the pointer
+is on lights up together with its lines (`ui/card-light.js`). WebKit cannot hold a
 closed dialog on screen while it fades, so a sheet that closes leaves a picture of itself, a
 copy nothing can reach, which fades where the sheet stood (`sheetsLeave`); a page under
 automation gets none, as the app's other first-run parts do not show there. Two things move for as long

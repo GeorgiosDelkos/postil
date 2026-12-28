@@ -456,6 +456,12 @@ const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
   headerEl: $("memory-header"),
+  codeEl,
+  lineOf: (id) => {
+    const line = state.memories.find((memory) => memory.id === id)?.line;
+
+    return line ? line - 1 : null;
+  },
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open("memory"),

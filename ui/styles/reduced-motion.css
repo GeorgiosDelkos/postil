@@ -56,13 +56,8 @@
     transition: none;
   }
 
-  .note-thread path,
-  .thread-halo,
-  .thread-knot,
-  .note-thread.is-on path:not(.thread-spark),
-  .note-thread.is-on .thread-halo,
-  .note-thread.is-on .thread-knot,
-  .note-item.threaded > .note {
+  .note-item.note-lit > .note,
+  .note.memory-card.memory-lit {
     transition: none;
   }
 

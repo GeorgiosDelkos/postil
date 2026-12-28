@@ -4,6 +4,7 @@
 // memory's dialog (memory-dialog.js). Also the memory a review's finding names, on its card.
 // memory.js has the rules.
 
+import { cardLight } from "./card-light.js";
 import { el, plainButton } from "./dom.js";
 import {
   isMemoryId,
@@ -49,6 +50,7 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
 
 function memoryCard(pointer, openMemory, now) {
   const button = plainButton("note memory-card");
+  button.setAttribute("data-memory-id", pointer.id);
   const head = el("div", "note-where");
   const author = el("span", "note-place", shortAuthor(pointer.author));
   author.title = pointer.author;
@@ -65,9 +67,15 @@ function memoryCard(pointer, openMemory, now) {
 // settings. No recall runs while the tab is hidden; one runs when it shows and when a file
 // opens while it shows, and its answer is kept per file for the session (`show`, `fileOpened`).
 // `onRefreshed()` is told a Refresh ended, for what else shows memories to ask again.
+//
+// The card the pointer or the keyboard is on lights up together with its line of the code
+// (card-light.js): `codeEl` scrolls the code, and `lineOf(id)` is the 0-based line of the open
+// file that memory `id` is on, or null for one on no line.
 export function memoryTab({
   panelEl,
   headerEl,
+  codeEl,
+  lineOf,
   currentFile,
   openMemory,
   openSettings,
@@ -94,8 +102,21 @@ export function memoryTab({
   refresh.addEventListener("click", startRefresh);
   headerEl.replaceChildren(status, refresh);
 
+  const light = cardLight({ codeEl, name: "memory-lit" });
+  function point(event) {
+    const card = event.target.closest(".memory-card");
+    if (card) light.show(card, lineOf(card.getAttribute("data-memory-id")));
+    else light.hide();
+  }
+
+  panelEl.addEventListener("pointerover", point);
+  panelEl.addEventListener("pointerleave", () => light.hide());
+  panelEl.addEventListener("focusin", point);
+  panelEl.addEventListener("focusout", () => light.hide());
+
   const keyOf = (query) => `${query.path}\0${query.node ?? ""}`;
-  const draw = (reply) =>
+  function draw(reply) {
+    light.hide();
     panelEl.replaceChildren(
       ...recallView(reply, {
         nothing: "Nothing recorded for this file.",
@@ -103,6 +124,7 @@ export function memoryTab({
         openSettings,
       }),
     );
+  }
 
   function stopAsking() {
     asking?.stop();
@@ -115,6 +137,7 @@ export function memoryTab({
     const query = currentFile();
     if (!query) {
       stopAsking();
+      light.hide();
       panelEl.replaceChildren(el("div", "empty", "Open a file to see what the team recorded."));
 
       return;
@@ -186,6 +209,7 @@ export function memoryTab({
     },
     hide() {
       shown = false;
+      light.hide();
       stopAsking();
       if (!refreshing) return;
 

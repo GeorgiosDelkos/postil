@@ -6,7 +6,14 @@ import { codeComposer } from "./code-composer.js";
 import { codeCopy } from "./code-copy.js";
 import { codeFind } from "./code-find.js";
 import { codeJump } from "./code-jump.js";
-import { drawMark, drawMemoryMark, drawNoteMark, memoryButton, memoryTick } from "./code-marks.js";
+import {
+  drawMark,
+  drawMemoryMark,
+  drawNoteMark,
+  memoryButton,
+  memoryTick,
+  noteTick,
+} from "./code-marks.js";
 import { codeMenu } from "./code-menu.js";
 import {
   $,
@@ -19,7 +26,7 @@ import {
   scrollSmoothly,
 } from "./dom.js";
 import { showError } from "./toast.js";
-import { memoriesInOrder, memoryLook, memoryMark, memoryTicks } from "./memory-marks.js";
+import { memoriesInOrder, memoryLook, memoryMark, memoryTicks, ticksAt } from "./memory-marks.js";
 import { scrollToMarkdownAnchor } from "./markdown-links.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { isMarkdownPath } from "./markdown-targets.js";
@@ -30,7 +37,7 @@ import { uiIcon } from "./ui-icons.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
-// How tall a tick on the code's right edge is, in px (app.css, `.memory-tick`).
+// How tall a tick on the code's right edge is, in px (app.css, `.memory-tick`, `.note-tick`).
 const TICK_HEIGHT = 14;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
@@ -102,7 +109,7 @@ export function codeView({
   // How far down a card beside the last lines reaches (notes-margin.js), in px of the content.
   let overhang = 0;
 
-  // The ticks drawn on the code's right edge (`drawMemoryRail`).
+  // The memories' ticks drawn on the code's right edge (`drawRail`).
   let railTicks = [];
 
   let lastFileRaw = null;
@@ -130,7 +137,7 @@ export function codeView({
     const showingRendered = isRendered();
     rowsEl.hidden = showingRendered;
     markdownEl.hidden = !showingRendered;
-    drawMemoryRail();
+    drawRail();
     if (showingRendered) {
       fillMarkdown(markdownEl, fileSourceText(), {
         document: true,
@@ -492,10 +499,14 @@ export function codeView({
       return;
     }
 
+    await goToLine(memory.line, path);
+  }
+
+  // Goes to 1-based line `line` of the file `path`, if it is still the open one. As a jump to a
+  // definition: Cmd-[ goes back, and a line already gone to is no new place.
+  async function goToLine(line, path) {
     if (state.file?.path !== path) return;
 
-    // As a jump to a definition: Cmd-[ goes back, and a line already gone to is no new place.
-    const { line } = memory;
     const isThere = !isRendered() && landedLine() === line - 1;
     const left = currentPlace();
     const landing = { path, line, scrollTop: null, selection: null };
@@ -505,31 +516,45 @@ export function codeView({
     codeEl.focus({ preventScroll: true });
   }
 
-  // Draws a tick on the code's right edge for each line with a memory, where the line is in the
-  // whole file, or in a file shorter than the pane beside the line itself. Those of the whole
-  // file share one at the top, above the others.
-  function drawMemoryRail() {
+  // Draws a tick on the code's right edge for each line with a memory and each line a note
+  // starts on, where the line is in the whole file, or in a file shorter than the pane beside the
+  // line itself. The memories of the whole file share one at the top, above the others.
+  function drawRail() {
     const pane = viewportHeight || codeEl.clientHeight;
     const whole = Math.max(2 * ROWS_PADDING + lineCount() * lineHeight, overhang, pane);
     const half = TICK_HEIGHT / 2;
     const ofFile = memoriesInOrder(state.memories, lineCount()).filter(({ line }) => !line);
-    const first = ofFile.length > 0 ? half + TICK_HEIGHT : half;
-    const topOf = (line) => {
+    const topFrom = (first) => (line) => {
       const top = Math.round(((lineTop(line) + lineHeight / 2) / whole) * pane);
 
       return Math.max(first, Math.min(pane - half, top));
     };
-    railTicks = isRendered() ? [] : memoryTicks(state.memoryMarkByLine, topOf, TICK_HEIGHT);
+    const underFile = topFrom(ofFile.length > 0 ? half + TICK_HEIGHT : half);
+    railTicks = isRendered() ? [] : memoryTicks(state.memoryMarkByLine, underFile, TICK_HEIGHT);
     if (!isRendered() && ofFile.length > 0) {
       railTicks.unshift({ lines: [], top: half, mark: memoryMark(ofFile) });
     }
 
-    const key = JSON.stringify(railTicks.map(({ lines, top, mark }) => [lines, top, mark.key]));
+    const starts = [...state.noteMarkByLine].filter(([, mark]) => mark.chip).map(([line]) => line);
+    const noteTicks = isRendered()
+      ? []
+      : ticksAt(starts, topFrom(half), TICK_HEIGHT).map((group) => ({
+          ...group,
+          notes: group.lines.map((line) => state.noteMarkByLine.get(line)),
+        }));
+
+    const key = JSON.stringify([
+      railTicks.map(({ lines, top, mark }) => [lines, top, mark.key]),
+      noteTicks.map(({ lines, top, notes }) => [lines, top, notes.map((mark) => mark.key)]),
+    ]);
     if (railEl.dataset.key === key) return;
 
     railEl.dataset.key = key;
-    railEl.hidden = railTicks.length === 0;
-    railEl.replaceChildren(...railTicks.map((tick) => memoryTick(tick)));
+    railEl.hidden = railTicks.length + noteTicks.length === 0;
+    railEl.replaceChildren(
+      ...railTicks.map((tick) => memoryTick(tick)),
+      ...noteTicks.map((tick) => noteTick(tick)),
+    );
   }
 
   // The rail is beside the code, not in it: a wheel over a tick scrolls the code all the same.
@@ -539,6 +564,12 @@ export function codeView({
   });
 
   railEl.addEventListener("click", (event) => {
+    if (event.target.classList.contains("note-tick")) {
+      goToLine(Number(event.target.dataset.line) + 1, state.file?.path);
+
+      return;
+    }
+
     const tick = railTicks[[...railEl.children].indexOf(event.target)];
     if (!tick) return;
 
@@ -572,7 +603,7 @@ export function codeView({
     if (!state.file) return;
 
     redecorateRows();
-    drawMemoryRail();
+    drawRail();
     if (!headerHeld()) renderHeader(state.file.path);
   }
 
@@ -746,7 +777,7 @@ export function codeView({
     const below = Math.max(0, overhang - end);
     rowsEl.style.paddingTop = `${ROWS_PADDING + first * lineHeight}px`;
     rowsEl.style.paddingBottom = `${ROWS_PADDING + (lineCount() - last) * lineHeight + below}px`;
-    drawMemoryRail();
+    drawRail();
   }
 
   function lineRow(index) {
@@ -792,6 +823,8 @@ export function codeView({
     if (!isRendered()) {
       for (const row of rowsEl.querySelectorAll(".ln")) decorateRow(row, Number(row.dataset.line));
     }
+
+    drawRail();
 
     onActiveLine();
   }
@@ -1368,7 +1401,7 @@ export function codeView({
     const height = entries[0]?.contentRect.height ?? 0;
     if (height > 0) viewportHeight = height;
     renderCode();
-    drawMemoryRail();
+    drawRail();
     placeComposer();
   }).observe(codeEl);
 
