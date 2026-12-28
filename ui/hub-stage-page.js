@@ -117,6 +117,7 @@ export function stagePages({
 
     return briefParts(prItem, {
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
+      isContested: reviewStandingOf(selected).state === "open",
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
       // Of a repository that is not open, only the pipeline the Hub names is known.

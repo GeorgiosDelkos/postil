@@ -609,7 +609,10 @@ export function buildMergeStage({
     headline = prGone ? closedWords(prItem) : "Closed without merging";
   } else if (hasPr && prDraft) {
     state = "upcoming";
-    headline = "Mark Ready & pass CI before merging";
+    headline =
+      checksRanOn(prItem) && !inTheWay
+        ? "Mark it ready before merging"
+        : "Mark Ready & pass CI before merging";
   } else if (hasPr && prOpen && isHeld) {
     headline = hold.says;
   } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {

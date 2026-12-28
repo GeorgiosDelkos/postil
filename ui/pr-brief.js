@@ -38,15 +38,17 @@ const STATUS = {
 };
 
 // What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
-// `reviewed` is whether a review of it as it is now is done, which ends the question.
-export function verdictOf(item, reviewed = false) {
+// `reviewed` is whether a review of it as it is now is done, which ends the question, and
+// `isContested` whether one found something, or asks for changes, that is still open.
+export function verdictOf(item, reviewed = false, isContested = false) {
   const asked = isReviewAsked(item) ? "Your review is asked for" : "";
   const why = [asked, briefOf(item)?.reason].filter(Boolean).join(", ");
   if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
 
   const failed = item.aiEvalError ?? "";
   // A draft is still to be marked ready, and an approval GitHub asks for is a review.
-  const isAsked = item.isDraft || item.reviewDecision === "REVIEW_REQUIRED" || isReviewAsked(item);
+  const isAsked =
+    isContested || item.isDraft || item.reviewDecision === "REVIEW_REQUIRED" || isReviewAsked(item);
 
   return {
     review: { tone: "fail", icon: "eye", title: "Needs a review", why },
@@ -158,16 +160,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
   // look at, and `rest`, what Postil's review found, the issues it is for, its own words, what was
   // said of it, its changes and the engineer's own review.
-  // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
+  // `reviewed` and `isContested` as `verdictOf` takes them, `isBusy` while a run of Postil's is at work on it, and
   // `within` the item whose page this is, an issue's for the pull request it is built in.
   // `review` is the pipeline whose findings show, when it is a review not posted yet.
-  function briefParts(item, { reviewed = false, isBusy = false, within = null, review } = {}) {
+  function briefParts(
+    item,
+    { reviewed = false, isContested = false, isBusy = false, within = null, review } = {},
+  ) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
     const ofReview = { ...item, pipeline: review };
 
     return {
-      head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
+      head: isOpen ? [verdictCard(item, { reviewed, isContested, isBusy })] : [],
       rest: [
         ...(isOpen && showsFound(ofReview) ? [foundSection(ofReview)] : []),
         ...issuesSection(item, within),
@@ -185,9 +190,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return talk || error ? [ownReviewSection(item, { isOwn: talk?.isOwn })] : [];
   }
 
-  function verdictCard(item, reviewed, isBusy) {
+  function verdictCard(item, { reviewed, isContested, isBusy }) {
     const brief = briefOf(item);
-    const { tone, icon, title, why, busy = false } = verdictOf(item, reviewed);
+    const { tone, icon, title, why, busy = false } = verdictOf(item, reviewed, isContested);
     const isEvaluating = ui.evaluatingKey !== null || Boolean(item.aiEvaluating);
     const again = plainButton("icon-button brief-again");
     again.append(uiIcon("refresh", isEvaluating ? "spinning" : ""));
