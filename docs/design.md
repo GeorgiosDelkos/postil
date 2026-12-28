@@ -4132,7 +4132,7 @@ diagram of up to 80 nodes with boundaries is laid out twice, their cards one und
 side by side, and the one that its pane shows larger is kept, chosen for a window from 640 px
 and for the pane beside the code below that (2026-12-28: Postil's own map of 18
 nodes, 61% of its size before, is shown at 97%); more nodes would not fit the budget twice. A
-flow that is one chain of steps winds in rows in the wide one. An
+flow that is one chain of steps winds in rows from 800 px. An
 edge across boundaries is a curve between the facing sides of its two boxes, and is given to the graph of
 the boundaries' common parent as a stand-in edge between the boundaries (or outside nodes)
 holding its ends, so dagre still ranks them by it. Each boundary keeps room above its cards

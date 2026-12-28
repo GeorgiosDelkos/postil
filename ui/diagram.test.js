@@ -230,6 +230,11 @@ test("a flow's steps read top to bottom even where no edge joins them", () => {
 test("in a wide pane a flow's steps wind in rows, and one that is no chain reads down", () => {
   const steps = Array.from({ length: 6 }, (_, index) => node(`D1.${index + 1}`));
   const chain = steps.slice(1).map(({ id }, index) => edge(steps[index].id, id));
+  const few = (count) => {
+    const some = diagram(steps.slice(0, count), chain.slice(0, count - 1), { kind: "flow" });
+
+    return layoutDiagram(some, dagre, new Map(), true);
+  };
   const cache = new Map();
   const wide = layoutDiagram(diagram(steps, chain, { kind: "flow" }), dagre, cache, true);
   const at = (laid, index) => laid.byId.get(`D1.${index}`);
@@ -238,6 +243,9 @@ test("in a wide pane a flow's steps wind in rows, and one that is no chain reads
   assert.ok(at(wide, 1).x < at(wide, 2).x, "the first row goes right");
   assert.ok(at(wide, 5).x > at(wide, 6).x, "and the next one back");
   assert.ok(wide.width > wide.height);
+  assert.equal(rows.size, 2, "two full rows of three");
+  assert.deepEqual([wide.arrangement, few(4).arrangement], ["rows", "rows"]);
+  assert.equal(new Set(few(4).nodes.map(({ y }) => y)).size, 2, "four steps, two by two");
 
   // The same diagram in a narrow pane is not the wide one's from the cache.
   const narrow = layoutDiagram(diagram(steps, chain, { kind: "flow" }), dagre, cache);
@@ -269,6 +277,8 @@ test("a boundary's cards stand in the row or the column that shows the diagram l
   };
   const beside = laidOut(3, 3, false);
   assert.equal(beside.byId.get("D1.2").x, beside.byId.get("D1.4").x, "columns in a narrow pane");
+  assert.equal(beside.arrangement, "down");
+  assert.equal(laidOut(3, 3).arrangement, "across");
   const few = laidOut(3, 3);
   assert.equal(few.byId.get("D1.2").y, few.byId.get("D1.4").y, "three side by side, thrice");
   const many = laidOut(1, 12);

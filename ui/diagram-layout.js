@@ -40,8 +40,8 @@ const LABEL_GAP = 4;
 // has new lines in the same shape.
 // `isWide` says that the pane is: what is shown larger differs, and a flow winds in rows there
 // (`layoutRows`).
-// Returns `{ width, height, nodes, groups, edges, byId }`: `nodes` the cards and `groups` the
-// boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
+// Returns `{ width, height, arrangement, nodes, groups, edges, byId }`: `arrangement` the way
+// chosen, "down", "across" or "rows"; `nodes` the cards and `groups` the boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
 // `edges` each `{ edge, points, axis, labelPos }`, `axis` how an edge dagre did not route bends
 // (diagram.js, `curveOf`) or null, and `labelPos` where the edge's label goes, or null for its
 // middle; `byId` every node and group by id.
@@ -76,7 +76,15 @@ export function layoutDiagram(diagram, dagre, cache, isWide = false) {
     labelPos: geometry.labelPos[index] ?? geometry.spots.get(index) ?? null,
   }));
 
-  return { width: geometry.width, height: geometry.height + FOOT, nodes, groups, edges, byId };
+  return {
+    width: geometry.width,
+    height: geometry.height + FOOT,
+    arrangement: geometry.arrangement,
+    nodes,
+    groups,
+    edges,
+    byId,
+  };
 }
 
 // `diagram`'s coordinates, the cards in a boundary one under another or side by side, whichever
@@ -85,13 +93,13 @@ export function layoutDiagram(diagram, dagre, cache, isWide = false) {
 // read downwards, or in rows in a wide pane.
 function layoutWith(diagram, dagre, isWide) {
   const rows = isWide && diagram.kind === "flow" ? layoutRows(diagram) : null;
-  if (rows) return rows;
+  if (rows) return { ...rows, arrangement: "rows" };
 
-  const down = layoutInside(diagram, dagre, "TB");
+  const down = { ...layoutInside(diagram, dagre, "TB"), arrangement: "down" };
   const nodes = diagram.nodes.length;
   if (diagram.kind === "flow" || nodes > MAX_TWICE || !boundaries(diagram).size) return down;
 
-  const across = layoutInside(diagram, dagre, "LR");
+  const across = { ...layoutInside(diagram, dagre, "LR"), arrangement: "across" };
   const pane = isWide ? WIDE : NARROW;
 
   return fits(across, pane) > fits(down, pane) ? across : down;
@@ -102,7 +110,8 @@ const fits = ({ width, height }, pane) => Math.min(pane.width / width, pane.heig
 
 // The coordinates of a flow's steps wound in rows, each row going on under the end of the one
 // before, back the other way: a column of steps leaves a wide window empty and is too small to
-// read. Of the numbers of columns, the one drawn largest, then the one that fills its rows best.
+// read. Of the numbers of columns, the one drawn largest, then the one that fills its rows best,
+// and of those the squarest.
 // Null for a flow of few steps, with boundaries, or with an edge that is not from a step to the
 // next, which would run behind the cards between.
 function layoutRows({ nodes, edges }) {
@@ -121,7 +130,9 @@ function layoutRows({ nodes, edges }) {
   let columns = 2;
   for (let more = 3; more <= Math.min(nodes.length, 5); more += 1) {
     const larger = fits(sizeOf(more), WIDE) - fits(sizeOf(columns), WIDE);
-    if (larger > 0 || (larger === 0 && left(more) <= left(columns))) columns = more;
+    const isLong = Math.ceil(nodes.length / columns) > columns;
+    const isFuller = left(more) < left(columns) || (left(more) === left(columns) && isLong);
+    if (larger > 0 || (larger === 0 && isFuller)) columns = more;
   }
 
   const boxes = new Map();

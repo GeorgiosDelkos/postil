@@ -40,6 +40,8 @@ import { uiIcon } from "./ui-icons.js";
 // The width of the pane from which a diagram is laid out for a wide one, in CSS px: the map alone
 // has more in every window, and beside the code it has less until its divider is dragged there.
 const WIDE_PANE = 640;
+// The same for a flow, whose rows of three cards are smaller than a column of them below this.
+const WIDE_FLOW_PANE = 800;
 
 // The kinds a diagram is, as the switcher names them.
 const KINDS = [
@@ -140,6 +142,8 @@ export function diagramView({
 
   // Layouts by diagram id and run, for the session (diagram-layout.js, `layoutDiagram`).
   const layouts = new Map();
+  // How each diagram's cards were arranged when its pan and zoom were last set, by its id.
+  const arranged = new Map();
 
   let loading = null;
 
@@ -210,7 +214,7 @@ export function diagramView({
     },
     onResize: () => {
       const { drawn } = view;
-      if (drawn && drawn.isWide !== isWidePane()) drawDiagram(drawn.diagram);
+      if (drawn && drawn.isWide !== isWidePane(drawn.diagram)) drawDiagram(drawn.diagram);
     },
   });
   const {
@@ -737,12 +741,13 @@ export function diagramView({
 
   // ---- The diagram -------------------------------------------------------------------------
 
-  const isWidePane = () => body.clientWidth >= WIDE_PANE;
+  const isWidePane = ({ kind }) =>
+    body.clientWidth >= (kind === "flow" ? WIDE_FLOW_PANE : WIDE_PANE);
 
   function drawDiagram(diagram) {
     // Skip tearing down and rebuilding the entire SVG when the same diagram and change state
     // are already drawn (e.g. when `render()` runs for a status-strip update or map open).
-    const isWide = isWidePane();
+    const isWide = isWidePane(diagram);
     const { drawn } = view;
     if (drawn?.diagram === diagram && drawn.change === view.change && drawn.isWide === isWide) {
       syncDrawn();
@@ -752,11 +757,6 @@ export function diagramView({
 
     // A glide under way is towards a node of the diagram drawn before: it would pan this one.
     pan.stopMoving();
-
-    // Laid out for another width, its cards are elsewhere: it is fitted again.
-    if (drawn?.diagram.id === diagram.id && drawn.isWide !== isWide) {
-      view.transforms.delete(diagram.id);
-    }
 
     let positioned;
     try {
@@ -769,6 +769,15 @@ export function diagramView({
 
       return showCard(card);
     }
+
+    // Arranged another way than when it was last drawn, for a pane of another width, its cards are
+    // elsewhere: it is fitted again.
+    const { arrangement } = positioned;
+    if ((arranged.get(diagram.id) ?? arrangement) !== arrangement) {
+      view.transforms.delete(diagram.id);
+    }
+
+    arranged.set(diagram.id, arrangement);
 
     if (!positioned.byId.has(view.selected)) view.selected = null;
     dropHover();
@@ -970,7 +979,7 @@ export function diagramView({
     // A stripe or chip of the code is the checkout's: shown on the repository's map.
     const left = leaveChange();
     const { drawn } = view;
-    const isPlaced = drawn?.diagram.id === diagramId && drawn.isWide === isWidePane();
+    const isPlaced = drawn?.diagram.id === diagramId && drawn.isWide === isWidePane(drawn.diagram);
     if (!left && isPlaced && drawn.cards.has(nodeId)) {
       select(nodeId, { show: false, centre: true });
 
